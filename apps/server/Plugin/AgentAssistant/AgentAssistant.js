@@ -219,6 +219,7 @@ function loadAgentsFromLocalConfig() {
             }
 
             const systemPromptTemplate = systemPrompt || `You are a helpful AI assistant named {{MaidName}}.`;
+            const configuredPersonaAlias = /^\{\{(?:agent:)?([^{}]+)\}\}$/.exec(systemPromptTemplate.trim())?.[1];
             let finalSystemPrompt = systemPromptTemplate.replace(/\{\{MaidName\}\}/g, chineseName);
             if (AGENT_ALL_SYSTEM_PROMPT) finalSystemPrompt += `\n\n${AGENT_ALL_SYSTEM_PROMPT}`;
 
@@ -227,6 +228,7 @@ function loadAgentsFromLocalConfig() {
                 name: chineseName,
                 baseName: baseName || chineseName.toUpperCase(), // 兜底
                 systemPrompt: finalSystemPrompt,
+                configuredPersonaAlias,
                 maxOutputTokens: parseInt(maxOutputTokens || '40000', 10),
                 temperature: parseFloat(temperature || '0.7'),
                 description: description || `Assistant ${chineseName}.`,
@@ -836,6 +838,7 @@ async function processToolCall(args) {
 
         const link = await nativeExecution.acceptNativeTask({
             pluginName: 'AgentAssistant', nativeTaskId: delegationId, agentBaseName: agentConfig.baseName, agentName: agentConfig.name,
+            configuredPersonaAlias: agentConfig.configuredPersonaAlias,
         });
         if (link) identityOf(link.identity);
         activeDelegations.set(delegationId, {

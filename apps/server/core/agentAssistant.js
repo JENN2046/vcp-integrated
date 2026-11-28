@@ -10,8 +10,8 @@ const active = new Set(['accepted', 'waiting', 'running', 'cancelling']);
 const terminal = new Set(['completed', 'failed', 'cancelled', 'stopped']);
 
 class CoreAgentAssistant {
-    constructor({ store, chat, allowedAgents, resolveAcceptedTopic, publish, readNativeGrants }) {
-        Object.assign(this, { store, chat, allowedAgents, resolveAcceptedTopic, publish, readNativeGrants });
+    constructor({ store, chat, allowedAgents, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias }) {
+        Object.assign(this, { store, chat, allowedAgents, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias });
         this.attempts = new Map();
         this.closed = false;
         store.db.exec(`
@@ -51,12 +51,28 @@ class CoreAgentAssistant {
         return row?.work_id === work.id ? { workId: work.id, identity: JSON.parse(row.identity_json) } : null;
     }
 
-    accept(work, identity) {
+    async accept(work, identity, alias) {
         if (this.closed || identity.pluginName !== plugin || identity.requestId !== work.id ||
             typeof identity.nativeTaskId !== 'string' || typeof identity.agentBaseName !== 'string' ||
             typeof identity.agentName !== 'string') {
             throw failure('CORE_AA_TASK_IDENTITY_INVALID');
         }
+        // Resolve the configured native alias at acceptance, not from model/tool arguments.
+        // Keep its snapshot separate from the durable AA task identity and archive format.
+        const persona = { kind: 'aa', name: identity.agentName };
+        if (alias && this.resolveAgentAlias) {
+            try { Object.assign(persona, { alias, prompt: await this.resolveAgentAlias(alias) }); }
+            catch { /* Unresolved alias has no shared diary authority. */ }
+        }
+        native.currentSignal()?.throwIfAborted();
+        const topic = this.resolveAcceptedTopic(work);
+        if (this.closed || !topic || !this.allowedAgents.has(identity.agentName)) {
+            throw failure('CORE_AA_REQUEST_FENCED');
+        }
+        // Pin the binding selection for the entire accepted task, including later rounds.
+        // The returned reader still checks live operator revocation before resource use.
+        const grantReader = this.readNativeGrants?.forExecution?.(topic.workspace,
+            'aa:' + identity.agentBaseName, persona) || this.readNativeGrants;
         const invocation = this.store.db.prepare("SELECT 1 FROM work_invocations WHERE id=? AND work_id=? AND plugin_name=? AND status='dispatched'")
             .get(identity.invocationId, work.id, plugin);
         if (!invocation) throw failure('CORE_AA_INVOCATION_REQUIRED');
@@ -66,7 +82,7 @@ class CoreAgentAssistant {
         return {
             identity, core: true, observe: value => this.update(work, identity, value),
             requests: {
-                execute: body => this.runRound(work, identity, body),
+                execute: body => this.runRound(work, identity, body, persona, grantReader),
                 confirmFinal: requestId => {
                     const unresolved = this.store.db.prepare("SELECT 1 FROM core_aa_attempts WHERE task_id=? AND state='dispatched'").get(identity.nativeTaskId);
                     if (unresolved || requestId && !this.store.db.prepare('SELECT 1 FROM core_aa_attempts WHERE task_id=? AND id=?')
@@ -87,7 +103,7 @@ class CoreAgentAssistant {
         if (row.state !== state) this.publish(work.conversation_id, 'native_task', { workId: work.id, taskId: row.id, state });
     }
 
-    async runRound(work, identity, packet) {
+    async runRound(work, identity, packet, persona, grantReader) {
         const taskId = identity.nativeTaskId, id = packet.requestId;
         if (typeof id !== 'string' || !id.startsWith(taskId + '-round-')) throw failure('CORE_AA_REQUEST_IDENTITY_INVALID');
         const controller = new AbortController();
@@ -122,8 +138,9 @@ class CoreAgentAssistant {
         const body = structuredClone(packet);
         try {
             await native.runCoreTurn({
-                coreNativeAuthority: createWorkAuthority(this.readNativeGrants, topic.workspace,
-                    'aa:' + identity.agentBaseName, fence),
+                coreNativeAuthority: createWorkAuthority(grantReader, topic.workspace,
+                    'aa:' + identity.agentBaseName, fence, persona),
+                ...(persona?.prompt !== undefined && { agentAlias: persona.alias, agentPrompt: persona.prompt }),
                 workId: work.id, requestId: id, signal, fence, observe: () => {},
                 bridge: {
                     onToolDispatch: ({ invocationId }) => {

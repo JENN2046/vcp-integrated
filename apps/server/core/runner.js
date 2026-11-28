@@ -8,12 +8,13 @@ const { failure } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
 
 class CoreRunner {
-    constructor({ store, chat, resolveAcceptedTopic, buildPacket, allowedAgents, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants }) {
+    constructor({ store, chat, resolveAcceptedTopic, buildPacket, allowedAgents, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias }) {
         this.store = store;
         this.chat = chat;
         this.attachments = attachments;
         this.desktopContext = desktopContext;
         this.readNativeGrants = readNativeGrants;
+        this.resolveAgentAlias = resolveAgentAlias;
         this.memoryTool = memoryTool;
         this.resolveAcceptedTopic = resolveAcceptedTopic;
         this.buildPacket = buildPacket;
@@ -23,7 +24,7 @@ class CoreRunner {
         this.observers = new Map();
         const { CoreAgentAssistant } = require('./agentAssistant');
         const publish = (key, type, value) => this.publish(key, type, value);
-        this.agentAssistant = new CoreAgentAssistant({ store, chat, resolveAcceptedTopic, allowedAgents, publish, readNativeGrants });
+        this.agentAssistant = new CoreAgentAssistant({ store, chat, resolveAcceptedTopic, allowedAgents, publish, readNativeGrants, resolveAgentAlias });
         const { CoreFlowlock } = require('./flowlock');
         this.flowlock = new CoreFlowlock({ store, resolveTopic: resolveAcceptedTopic, send, publish, isCompacting });
     }
@@ -161,34 +162,44 @@ class CoreRunner {
             if (!topic) throw failure('WORK_AUTHORITY_REVOKED');
             if (config.game) this.desktopContext.gameNode(topic);
             if (!group) await this.automaticCompaction(topic, work, config, signal, fence);
-            const execute = (agent, turn) => native.runCoreTurn({
-                workId: id, signal, fence, observe,
-                coreNativeAuthority: createWorkAuthority(this.readNativeGrants, topic.workspace, group ? agent.id : topic.ownerId, fence),
-                ...(this.sponsor && !group && topic.actor?.kind === 'desktop' && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args) }),
-                coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
-                ...(config.game && { coreGame: args => this.desktopContext.gameTool(topic, config.game, agent.name, args) }),
-                coreAA: {
-                    assertAllowed: (args, baseName) => this.agentAssistant.assertAllowed(work, args, baseName),
-                    link: (plugin, taskId) => this.agentAssistant.link(work, plugin, taskId),
-                    accept: identity => this.agentAssistant.accept(work, identity)
-                },
-                agentAlias: agent.agentAlias, agentPrompt: agent.systemPrompt,
-                phase: () => this.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=? AND dispatched=0').run(id),
-                bridge: {
-                    onToolDispatch: ({ invocationId, pluginName, recordId }) => {
-                        fence();
-                        this.store.db.prepare("INSERT INTO work_invocations (id,work_id,plugin_name,record_id,status) VALUES(?,?,?,?,'dispatched')")
-                            .run(invocationId, id, pluginName, recordId);
-                        observe('tool', { invocationId, pluginName, status: 'dispatched' });
-                    },
-                    onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode }) => {
-                        const saved = this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'")
-                            .run(outcome, value === undefined ? null : JSON.stringify(value), errorCode, invocationId, id);
-                        if (saved.changes !== 1) throw failure('TOOL_SETTLEMENT_FENCED');
-                        observe('tool', { invocationId, pluginName, status: outcome });
-                    }
+            const execute = async (agent, turn) => {
+                const persona = { kind: 'owner' };
+                if (agent.promptPolicy === 'native-alias-snapshot' && agent.agentAlias && this.resolveAgentAlias) {
+                    try {
+                        const current = await this.resolveAgentAlias(agent.agentAlias);
+                        if (current === agent.systemPrompt) Object.assign(persona, { alias: agent.agentAlias, prompt: agent.systemPrompt });
+                    } catch { /* A stale or missing native persona cannot prove a binding. */ }
                 }
-            }, turn);
+                fence();
+                return native.runCoreTurn({
+                    workId: id, signal, fence, observe,
+                    coreNativeAuthority: createWorkAuthority(this.readNativeGrants, topic.workspace, group ? agent.id : topic.ownerId, fence, persona),
+                    ...(this.sponsor && !group && topic.actor?.kind === 'desktop' && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args) }),
+                    coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
+                    ...(config.game && { coreGame: args => this.desktopContext.gameTool(topic, config.game, agent.name, args) }),
+                    coreAA: {
+                        assertAllowed: (args, baseName) => this.agentAssistant.assertAllowed(work, args, baseName),
+                        link: (plugin, taskId) => this.agentAssistant.link(work, plugin, taskId),
+                        accept: (identity, alias) => this.agentAssistant.accept(work, identity, alias)
+                    },
+                    agentAlias: agent.agentAlias, agentPrompt: agent.systemPrompt,
+                    phase: () => this.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=? AND dispatched=0').run(id),
+                    bridge: {
+                        onToolDispatch: ({ invocationId, pluginName, recordId }) => {
+                            fence();
+                            this.store.db.prepare("INSERT INTO work_invocations (id,work_id,plugin_name,record_id,status) VALUES(?,?,?,?,'dispatched')")
+                                .run(invocationId, id, pluginName, recordId);
+                            observe('tool', { invocationId, pluginName, status: 'dispatched' });
+                        },
+                        onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode }) => {
+                            const saved = this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'")
+                                .run(outcome, value === undefined ? null : JSON.stringify(value), errorCode, invocationId, id);
+                            if (saved.changes !== 1) throw failure('TOOL_SETTLEMENT_FENCED');
+                            observe('tool', { invocationId, pluginName, status: outcome });
+                        }
+                    }
+                }, turn);
+            };
             if (group) {
                 let plan = step.group_plan_json && JSON.parse(step.group_plan_json);
                 if (!plan) {

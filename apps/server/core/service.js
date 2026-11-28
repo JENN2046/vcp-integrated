@@ -80,7 +80,7 @@ class CoreService {
         this.attachments = new AttachmentStore({ store: attachmentsStore, root: directory, topics: [] });
         this.readNativeGrants = createGrantReader(directory);
         this.runner = new CoreRunner({
-            store: this.store, chat, readNativeGrants: this.readNativeGrants, memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext, allowedAgents: this.local.delegationAgents,
+            store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext, allowedAgents: this.local.delegationAgents,
             resolveAcceptedTopic: work => this.resolveAcceptedTopic(work),
             buildPacket: (...args) => this.buildPacket(...args),
             sponsor: (...args) => this.deliverSponsoredMessage(...args),

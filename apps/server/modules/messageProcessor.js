@@ -310,7 +310,8 @@ async function resolveAllVariables(text, model, role, context, processingStack =
     if (isPrivilegedRole) {
         for (const alias of allAliases) {
             // 关键：使用 agentManager 来判断这是否是一个真正的Agent
-            if (agentManager.isAgent(alias)) {
+            const acceptedPersona = require('./requestExecutionContext').agentPrompt(alias);
+            if (acceptedPersona !== undefined || agentManager.isAgent(alias)) {
                 // 🔒 灵魂级安全：Agent 占位符在整个上下文中只允许展开一个
                 // 如果已有其他 Agent 被展开，当前 Agent 占位符静默移除（替换为空串）
                 if (context.expandedAgentName !== undefined && context.expandedAgentName !== null) {
@@ -334,7 +335,7 @@ async function resolveAllVariables(text, model, role, context, processingStack =
                     continue;
                 }
 
-                const agentContent = await agentManager.getAgentPrompt(alias);
+                const agentContent = acceptedPersona ?? await agentManager.getAgentPrompt(alias);
 
                 processingStack.add(alias);
                 const resolvedAgentContent = await resolveAllVariables(agentContent, model, role, context, processingStack);
