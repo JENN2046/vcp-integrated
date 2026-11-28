@@ -1,3 +1,4 @@
+
 """Single-checkout Linux update. Git owns code; native VCP owns private state."""
 import argparse
 import contextlib
@@ -13,6 +14,7 @@ import tempfile
 import time
 import urllib.request
 import base64
+import pwd
 from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -34,6 +36,7 @@ EXCLUDES = ("node_modules", "node_modules/", "target/",
             "/apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-*")
 MANIFEST = re.compile(r"apps/server/Plugin/([^/]+)/plugin-manifest\.json(?:\.block)?$")
 LOG = None
+LIFECYCLE = None
 
 def run(args, cwd=ROOT, *, capture=False, ok=True, env=ENV):
     # Never emit the private dotenv object or PM2 jlist payload.
@@ -217,43 +220,177 @@ def external_roots(cfg, extras):
     return roots
 
 def core_facts(cfg, idle=False):
-    p=pathlib.Path(cfg["VCP_CORE_DATA_DIR"])/"core.sqlite"
-    with contextlib.closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True,timeout=10)) as db:
-        if db.execute("pragma integrity_check").fetchone()[0]!="ok":
+    """Read a consistent Core fact snapshot, including remote identity and blobs."""
+    import contextlib
+    import hashlib
+    import pathlib
+    import re
+    import sqlite3
+    import stat
+
+    directory = pathlib.Path(cfg["VCP_CORE_DATA_DIR"])
+    p = directory / "core.sqlite"
+    quote = lambda name: '"' + name.replace('"', '""') + '"'
+    digest = lambda value: hashlib.sha256(repr(value).encode()).hexdigest()
+    with contextlib.closing(sqlite3.connect(p.as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+        db.execute("BEGIN")
+        if db.execute("pragma integrity_check").fetchone()[0] != "ok":
             raise RuntimeError("Core integrity failure")
         if idle and db.execute("select count(*) from works where status in ('queued','running','waiting_approval','cancelling','review_required')").fetchone()[0]:
             raise RuntimeError("Core has unsettled Work")
         if idle and (db.execute("select count(*) from core_aa_tasks where state in ('accepted','waiting','running','cancelling')").fetchone()[0]
                      or db.execute("select count(*) from core_aa_attempts where state in ('prepared','dispatched')").fetchone()[0]):
             raise RuntimeError("Core has unsettled native delegation")
-        identity=db.execute("select value from core_metadata where key='storage_id'").fetchone()[0]
-        # Same confirmed histories, including attachments and deletion facts.
-        tables={}
-        for table in ("conversations","messages","change_log","works","work_invocations","idempotency_receipts",
-                      "core_topics","core_owners","attachment_uploads","attachment_blobs","attachment_links",
-                      "attachment_frames","core_aa_tasks","core_aa_attempts","core_flowlock"):
-            rows=db.execute("select * from "+table+" order by rowid").fetchall()
-            cols=db.execute("pragma table_info("+table+")").fetchall()
-            tables[table]={"count":len(rows),"sha256":hashlib.sha256(repr((cols,rows)).encode()).hexdigest()}
-        return {"storage_id":identity,"tables":tables}
 
-def pm(*args,capture=False):
-    return run(["node",str(SERVER/"node_modules/pm2/bin/pm2"),*args],SERVER,capture=capture)
+        schema = db.execute("select type,name,tbl_name,sql from sqlite_master order by type,name,tbl_name").fetchall()
+        table_names = [row[1] for row in schema if row[0] == "table"
+                       and (not row[1].startswith("sqlite_") or row[1] == "sqlite_sequence")]
+        metadata = dict(db.execute("select key,value from core_metadata"))
+        identity = metadata.get("storage_id")
+        if not identity:
+            raise RuntimeError("Core storage identity missing")
+        if cfg.get("VCP_CORE_MODE") == "remote":
+            if not {"mobile_sessions", "mobile_pairings"}.issubset(table_names):
+                raise RuntimeError("remote Core device tables missing")
+            if (metadata.get("authority") != "local"
+                    or metadata.get("local_workspace") != cfg.get("VCP_CORE_WORKSPACE", "personal")
+                    or not cfg.get("VCP_CORE_REMOTE_ORIGIN")
+                    or metadata.get("remote_origin") != cfg["VCP_CORE_REMOTE_ORIGIN"]):
+                raise RuntimeError("remote Core authority binding mismatch")
+
+        tables = {}
+        for table in sorted(table_names):
+            # Canonical row values work for ordinary and WITHOUT ROWID tables.
+            # Preserve all fields, including deleted devices, pairing usage and scopes.
+            rows = sorted(db.execute("select * from " + quote(table)).fetchall(), key=repr)
+            cols = db.execute("pragma table_xinfo(" + quote(table) + ")").fetchall()
+            tables[table] = {"count": len(rows), "sha256": digest((cols, rows))}
+
+        # Blob rows alone cannot prove that the bytes survived an update or rollback.
+        blobs = db.execute("select hash,size from attachment_blobs where state='ready' order by hash").fetchall()
+        verified = []
+        for value, size in blobs:
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+                raise RuntimeError("Core attachment hash invalid")
+            folder = directory / "attachments" / value[:2]
+            for parent in (directory, directory / "attachments", folder):
+                s = parent.lstat()
+                if not stat.S_ISDIR(s.st_mode) or parent.resolve() != parent:
+                    raise RuntimeError("Core attachment directory alias")
+            blob = folder / value
+            s = blob.lstat()
+            if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or s.st_size != size:
+                raise RuntimeError("Core attachment file invalid")
+            h = hashlib.sha256()
+            with blob.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    h.update(chunk)
+            if h.hexdigest() != value:
+                raise RuntimeError("Core attachment bytes changed")
+            verified.append((value, size))
+        return {"storage_id": identity, "schema_sha256": digest(schema), "tables": tables,
+                "attachment_files": {"count": len(verified), "sha256": digest(verified)}}
+
+class SystemdLifecycle:
+    """systemd owns the PM2 foreground process for update and recovery alike."""
+    def __init__(self, unit, user=False, sudo=False):
+        self.unit = unit
+        self.command = (["sudo", "-n"] if sudo else []) + ["systemctl", "--no-ask-password", "--no-pager"]
+        if user:
+            self.command.append("--user")
+        self.user = user
+        self.events = []
+
+    def control(self, action):
+        run([*self.command, action, self.unit], capture=True)
+
+    def state(self):
+        fields = ("LoadState", "ActiveState", "SubState", "MainPID", "ControlGroup", "WorkingDirectory",
+                  "User", "Type", "KillMode", "Result", "ExecMainStatus")
+        raw = run([*self.command, "show", self.unit, "--property=" + ",".join(fields)], capture=True).stdout.decode()
+        state = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+        if (state.get("LoadState") != "loaded" or state.get("WorkingDirectory") != str(SERVER)
+                or state.get("Type") != "simple" or state.get("KillMode") != "mixed"):
+            raise RuntimeError("systemd unit does not match this native PM2 checkout")
+        expected_user = pwd.getpwuid(os.getuid()).pw_name
+        if not self.user and state.get("User") != expected_user:
+            raise RuntimeError("run the update as the configured service user")
+        return state
+
+    @staticmethod
+    def member(pid, group):
+        try:
+            return any(line.split(":", 2)[2] == group or line.split(":", 2)[2].startswith(group + "/")
+                       for line in pathlib.Path(f"/proc/{int(pid)}/cgroup").read_text().splitlines())
+        except (OSError, ValueError):
+            return False
+
+    def processes(self):
+        state = self.state()
+        main = int(state["MainPID"])
+        group = state.get("ControlGroup", "")
+        home = pathlib.Path(ENV["PM2_HOME"])
+        # The normal PM2 CLI/API can start a daemon even for jlist. Never use it here.
+        if (state["ActiveState"] != "active" or main <= 0 or not group
+                or not (home / "rpc.sock").exists() or not (home / "pm2.pid").is_file()
+                or int((home / "pm2.pid").read_text().strip()) != main or not self.member(main, group)):
+            raise RuntimeError("PM2 is not owned by the selected active systemd unit")
+        code = """
+const Client = require('pm2/lib/Client');
+const c = new Client();
+const timer = setTimeout(() => process.exit(2), 4000);
+c.launchRPC(err => {
+  if (err) process.exit(2);
+  c.client.call('getMonitorData', {}, (err, rows) => {
+    if (err) process.exit(2);
+    console.log(JSON.stringify(rows.map(x => ({name:x.name, pid:x.pid,
+      status:x.pm2_env.status, restarts:x.pm2_env.restart_time,
+      cwd:x.pm2_env.pm_cwd, script:x.pm2_env.pm_exec_path,
+      interpreter:x.pm2_env.exec_interpreter}))));
+    clearTimeout(timer);
+    c.disconnectRPC(() => process.exit(0));
+  });
+});
+"""
+        rows = json.loads(run([ENV["VCP_NODE_INTERPRETER"], "-e", code], SERVER, capture=True).stdout)
+        if sorted(x["name"] for x in rows) != ["vcp-admin", "vcp-main"]:
+            raise RuntimeError("incomplete or foreign PM2 process pair")
+        for row in rows:
+            script = "server.js" if row["name"] == "vcp-main" else "adminServer.js"
+            if (pathlib.Path(row["cwd"]).resolve() != SERVER
+                    or pathlib.Path(row["script"]).resolve() != SERVER / script
+                    or pathlib.Path(row["interpreter"]).resolve() != pathlib.Path(ENV["VCP_NODE_INTERPRETER"]).resolve()
+                    or not self.member(row["pid"], group)):
+                raise RuntimeError("native application escaped the configured lifecycle or interpreter")
+        return [{k: x[k] for k in ("name", "status", "pid", "restarts")} for x in rows]
+
+    def stop(self):
+        before = self.state()
+        group = before.get("ControlGroup", "")
+        self.control("stop")
+        after = self.state()
+        remaining = []
+        if group:
+            location = pathlib.Path("/sys/fs/cgroup") / group.lstrip("/")
+            for f in location.rglob("cgroup.procs") if location.is_dir() else []:
+                remaining.extend(f.read_text().split())
+        if after["ActiveState"] not in ("inactive", "failed") or int(after["MainPID"]) != 0 or remaining:
+            raise RuntimeError("systemd stop did not drain the native cgroup")
+        self.events.append({"action": "stop", "previous_main_pid": before["MainPID"],
+                            "control_group": group, "result": after.get("Result"), "remaining": len(remaining)})
+
+    def start(self):
+        state = self.state()
+        if state["ActiveState"] not in ("inactive", "failed"):
+            raise RuntimeError("systemd unit must be stopped before starting the candidate")
+        self.control("start")
+        self.events.append({"action": "start", "unit": self.unit})
 
 def processes():
-    a=json.loads(pm("jlist",capture=True).stdout)
-    if any(x["name"] not in ("vcp-main","vcp-admin") or pathlib.Path(x["pm2_env"]["pm_cwd"]).resolve()!=SERVER for x in a):
-        raise RuntimeError("PM2_HOME is not exclusive to this VCP instance")
-    if a and sorted(x["name"] for x in a)!=["vcp-admin","vcp-main"]:
-        raise RuntimeError("incomplete PM2 process pair")
-    return [{"name":x["name"],"status":x["pm2_env"]["status"],"pid":x["pid"],"restarts":x["pm2_env"]["restart_time"]} for x in a]
+    return LIFECYCLE.processes()
 
 def stop():
-    if processes():
-        pm("stop",ECO)
-        if any(x["status"]!="stopped" for x in processes()):
-            raise RuntimeError("PM2 stop not confirmed")
-    pm("kill")
+    LIFECYCLE.stop()
 
 def profile(cfg):
     port=int(cfg["PORT"])+1
@@ -264,7 +401,7 @@ def profile(cfg):
         return json.load(resp)["profile"]
 
 def start(cfg, expected):
-    pm("start",ECO)
+    LIFECYCLE.start()
     deadline=time.monotonic()+65
     while time.monotonic()<deadline:
         try:
@@ -288,7 +425,8 @@ def start(cfg, expected):
 def apply(p, cfg, roots, backup):
     global LOG
     old,target=p["old"],p["target"]
-    state={"status":"STARTED","from":old,"to":target,"jobs":[j["name"] for j in p["jobs"]],"backup":str(backup)}
+    state={"status":"STARTED","from":old,"to":target,"jobs":[j["name"] for j in p["jobs"]],"backup":str(backup),
+           "systemd_unit":LIFECYCLE.unit,"lifecycle":LIFECYCLE.events}
     def save():
         (backup/"receipt.json").write_text(json.dumps(state,indent=2)+"\n")
         print(state["status"],flush=True)
@@ -376,6 +514,7 @@ def apply(p, cfg, roots, backup):
         LOG.close();LOG=None
 
 def main():
+    global LIFECYCLE
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("target",help="exact approved 40-character commit")
     ap.add_argument("--apply",action="store_true",help="perform the planned update")
@@ -383,6 +522,10 @@ def main():
     ap.add_argument("--backup-dir",type=pathlib.Path,help="new private backup directory outside checkout")
     ap.add_argument("--local",action="store_true",help="use an already fetched exact object (offline rehearsal)")
     ap.add_argument("--extra-data-root",action="append",default=[])
+    ap.add_argument("--systemd-unit",help="existing systemd service owning this PM2 foreground instance")
+    control = ap.add_mutually_exclusive_group()
+    control.add_argument("--systemd-user",action="store_true",help="use the service user's systemd manager")
+    control.add_argument("--systemd-sudo",action="store_true",help="use already authorized sudo -n systemctl access")
     a=ap.parse_args()
     if not re.fullmatch("[0-9a-f]{40}",a.target):ap.error("exact commit required")
     if not a.local:
@@ -396,6 +539,8 @@ def main():
           "manifest_updates":sorted(p["variants"]),"build_jobs":[j["name"] for j in p["jobs"]]},indent=2),flush=True)
     if not a.apply or p["old"]==a.target:return
     if not a.maintenance or a.backup_dir is None:ap.error("--apply needs --maintenance and --backup-dir")
+    if not a.systemd_unit or not re.fullmatch(r"[A-Za-z0-9_.@-]+\.service",a.systemd_unit):
+        ap.error("--apply needs an exact --systemd-unit; direct PM2 lifecycle is not supported")
     if not ENV.get("PM2_HOME") or len(os.fsencode(ENV["PM2_HOME"]+"/interactor.sock"))>100:
         ap.error("set a dedicated short PM2_HOME")
     b=a.backup_dir.resolve()
@@ -408,6 +553,8 @@ def main():
     roots=external_roots(cfg,a.extra_data_root)
     if any(b.is_relative_to(r) or r.is_relative_to(b) for r in roots):ap.error("backup must be outside data roots")
     if cfg.get("VCP_PLUGIN_DIRS") and not a.extra_data_root:ap.error("review and include external plugin data roots first")
+    LIFECYCLE=SystemdLifecycle(a.systemd_unit,a.systemd_user,a.systemd_sudo)
+    LIFECYCLE.processes()
     apply(p,cfg,roots,b)
 
 if __name__=="__main__":

@@ -1,0 +1,17 @@
+[Unit]
+Description=VCP Integrated Core and native admin
+After=network.target
+
+[Service]
+Type=simple
+User=vcp-integrated-core
+WorkingDirectory=/srv/vcp-integrated-core/vcp-integrated/apps/server
+Environment=PM2_HOME=/var/lib/vcp-integrated-core/pm2
+ExecStart=/srv/vcp-integrated-core/runtime/node /srv/vcp-integrated-core/vcp-integrated/apps/server/node_modules/pm2/bin/pm2-runtime start ecosystem.integrated.config.cjs
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=120s
+
+[Install]
+WantedBy=multi-user.target
