@@ -40,7 +40,7 @@ fi
 (
     cd "$stage"
     printf 'commit=%s\nprofile=%s\n' "$commit" "$profile" > RELEASE
-    find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+    find . -type f ! -path ./SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
     tar --sort=name --numeric-owner --owner=0 --group=0 --mtime="@$epoch" -cf - .
 ) | gzip -n > "$archive"
 mv -- "$archive" "$output"
