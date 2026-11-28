@@ -106,6 +106,9 @@ def jobs_for(changed, target_tree):
     roots = sorted({n.rsplit("/",1)[0] for n in changed if n.endswith(("/package.json","/package-lock.json"))
                     and (n.startswith(PREFIX) or n.startswith("apps/mobile/"))})
     for root in roots:
+        # Vexus uses the repository's locked Cargo build, not npm installation.
+        if root == PREFIX+"rust-vexus-lite":
+            continue
         if root+"/package.json" not in target_tree or root+"/package-lock.json" not in target_tree:
             raise RuntimeError("dependency addition/removal without complete lock: "+root)
         add("npm:"+root, npm, root, [root+"/node_modules"])
@@ -220,12 +223,18 @@ def core_facts(cfg, idle=False):
             raise RuntimeError("Core integrity failure")
         if idle and db.execute("select count(*) from works where status in ('queued','running','waiting_approval','cancelling','review_required')").fetchone()[0]:
             raise RuntimeError("Core has unsettled Work")
+        if idle and (db.execute("select count(*) from core_aa_tasks where state in ('accepted','waiting','running','cancelling')").fetchone()[0]
+                     or db.execute("select count(*) from core_aa_attempts where state in ('prepared','dispatched')").fetchone()[0]):
+            raise RuntimeError("Core has unsettled native delegation")
         identity=db.execute("select value from core_metadata where key='storage_id'").fetchone()[0]
         # Same confirmed histories, including attachments and deletion facts.
         tables={}
-        for table in ("messages","works","work_invocations","idempotency_receipts","core_aa_tasks","core_aa_attempts"):
+        for table in ("conversations","messages","change_log","works","work_invocations","idempotency_receipts",
+                      "core_topics","core_owners","attachment_uploads","attachment_blobs","attachment_links",
+                      "attachment_frames","core_aa_tasks","core_aa_attempts","core_flowlock"):
             rows=db.execute("select * from "+table+" order by rowid").fetchall()
-            tables[table]={"count":len(rows),"sha256":hashlib.sha256(repr(rows).encode()).hexdigest()}
+            cols=db.execute("pragma table_info("+table+")").fetchall()
+            tables[table]={"count":len(rows),"sha256":hashlib.sha256(repr((cols,rows)).encode()).hexdigest()}
         return {"storage_id":identity,"tables":tables}
 
 def pm(*args,capture=False):
@@ -265,13 +274,15 @@ def start(cfg, expected):
             if hot["rootPath"]!=cfg["KNOWLEDGEBASE_ROOT_PATH"] or hot["storePath"]!=cfg["KNOWLEDGEBASE_STORE_PATH"] or cold["rootPath"]!=cfg["TDB_KNOWLEDGE_ROOT_PATH"] or cold["storePath"]!=cfg["TDB_KNOWLEDGE_STORE_PATH"]:
                 raise RuntimeError("native store path mismatch")
             a=processes();time.sleep(1);b=processes()
-            if len(a)!=2 or a!=b or any(p["status"]!="online" for p in b):
+            if len(a)!=2 or a!=b or any(p["status"]!="online" or p["restarts"]!=0 for p in b):
                 raise RuntimeError("unstable PM2 pair")
-            if core_facts(cfg)!=expected:
-                raise RuntimeError("Core facts changed in maintenance window")
-            return
         except (OSError,KeyError,ValueError,RuntimeError):
             time.sleep(.5)
+            continue
+        # Schema/fact drift is not a retryable readiness error.
+        if core_facts(cfg)!=expected:
+            raise RuntimeError("Core schema or confirmed facts changed; reviewed migration required")
+        return
     raise RuntimeError("candidate health/readback did not pass")
 
 def apply(p, cfg, roots, backup):
@@ -284,7 +295,7 @@ def apply(p, cfg, roots, backup):
     backup.mkdir(mode=0o700,parents=True,exist_ok=False)
     LOG=(backup/"update.log").open("ab")
     save()
-    stopped=False; backed=False; installed=False; moved={}
+    stopped=False; backed=False; candidate_started=False; moved={}
     try:
         core_facts(cfg,idle=True)
         stop();stopped=True
@@ -303,7 +314,6 @@ def apply(p, cfg, roots, backup):
         for n in sorted(p["restore"]):
             git("restore","--source",old,"--worktree","--",n)
         git("merge","--ff-only","--no-overwrite-ignore",target)
-        installed=True
         for n,value in p["patches"].items():
             (ROOT/n).write_bytes(value)
         for n,(actual,value) in p["variants"].items():
@@ -320,6 +330,7 @@ def apply(p, cfg, roots, backup):
         if any(not mutable(n) for n in local_paths()[0]):
             raise RuntimeError("build produced unexpected tracked source differences")
         state["status"]="BUILT";save()
+        candidate_started=True
         start(cfg,facts)
         state["status"]="PASS";save()
     except Exception as err:
@@ -330,7 +341,8 @@ def apply(p, cfg, roots, backup):
             raise
         try:
             # The caller must keep ingress closed for this whole transaction.
-            stop()
+            if candidate_started:
+                stop()
             dirty,other=local_paths()
             for n in sorted(dirty|other):
                 f=ROOT/n
@@ -388,7 +400,12 @@ def main():
         ap.error("set a dedicated short PM2_HOME")
     b=a.backup_dir.resolve()
     if b.is_relative_to(ROOT) or exists(b):ap.error("backup directory must be new and outside checkout")
-    cfg=parse_env();roots=external_roots(cfg,a.extra_data_root)
+    cfg=parse_env()
+    if any(k in os.environ and os.environ[k]!=v for k,v in cfg.items()):
+        ap.error("process environment overrides config.env; use the native configuration as authority")
+    if pathlib.Path(cfg.get("TVSTXT_DIR_PATH",str(SERVER/"TVStxt"))).resolve()!=SERVER/"TVStxt":
+        ap.error("TVStxt must retain its native location")
+    roots=external_roots(cfg,a.extra_data_root)
     if any(b.is_relative_to(r) or r.is_relative_to(b) for r in roots):ap.error("backup must be outside data roots")
     if cfg.get("VCP_PLUGIN_DIRS") and not a.extra_data_root:ap.error("review and include external plugin data roots first")
     apply(p,cfg,roots,b)
