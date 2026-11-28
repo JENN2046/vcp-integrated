@@ -1,0 +1,2088 @@
+{
+  "source_commit": "699ed4b3a0c0b08124cb8f8cf14f7e154f00af24",
+  "target_commit": "a6a8ca5fde8a86278cd9abfe55707c898a9ef496",
+  "state": "SOURCE_INHERITANCE_CANDIDATE",
+  "plugins": {
+    "AICodeWorker": [
+      {
+        "source": "Plugin/AICodeWorker/AICodeWorker.js",
+        "destination": "apps/server/Plugin/AICodeWorker/AICodeWorker.js",
+        "sha256": "a5a9522ba4185b08563623e638e22cc3ef1facd7b12829eeeb956cefb50cbcc5",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AICodeWorker/README.md",
+        "destination": "apps/server/Plugin/AICodeWorker/README.md",
+        "sha256": "d5abac66da06c6ffd8542163a02ed6703f20f2bf223c387adcc6072f7f443465",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AICodeWorker/config.env.example",
+        "destination": "apps/server/Plugin/AICodeWorker/config.env.example",
+        "sha256": "c8e5b2b033b9260834e0fea7b77c8ea894f1ad35f18501bdfd6503d0556b6912",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AICodeWorker/plugin-manifest.json",
+        "destination": "apps/server/Plugin/AICodeWorker/plugin-manifest.json.block",
+        "sha256": "26f9f3b2f4d691827748ac544f5683f0b906a7b1be48f2ad4f19eff7ae390e5e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AICodeWorker/runner.js",
+        "destination": "apps/server/Plugin/AICodeWorker/runner.js",
+        "sha256": "6307f3ba0e468105491e00918d6a71509db8e0762b10ac4975e361f3f2b14b8b",
+        "mode": "100644"
+      }
+    ],
+    "AgentMessage": [
+      {
+        "source": "Plugin/AgentMessage/AgentMessage.js",
+        "destination": "apps/server/Plugin/AgentMessage/AgentMessage.js",
+        "sha256": "7488367ae9f1dedabdbe313c3dc7966364f49b0bcce2a3d7b0721a81c6c7da94",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AgentMessage/plugin-manifest.json",
+        "destination": "apps/server/Plugin/AgentMessage/plugin-manifest.json.block",
+        "sha256": "6ad71397a07764ef88eda822299f885bbe2b9dbb09826d1b00b6c6c8b51d70c3",
+        "mode": "100644"
+      }
+    ],
+    "AgnesGen": [
+      {
+        "source": "Plugin/AgnesGen/AgnesGen.mjs",
+        "destination": "apps/server/Plugin/AgnesGen/AgnesGen.mjs",
+        "sha256": "a033dd3fdc49c20e555cde65a60a665e6bcff64191eb243f96bebe5623f318ce",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AgnesGen/README.md",
+        "destination": "apps/server/Plugin/AgnesGen/README.md",
+        "sha256": "3232affc3a4a9f82048b8d38c7713c9ce60314d3219bd3b7ba6d0db87d9d7305",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AgnesGen/config.env.example",
+        "destination": "apps/server/Plugin/AgnesGen/config.env.example",
+        "sha256": "c0a9eee068ef753b69ea1d8b7a8e093cee79e756ebd11983c268d0848ca19536",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AgnesGen/plugin-manifest.json",
+        "destination": "apps/server/Plugin/AgnesGen/plugin-manifest.json.block",
+        "sha256": "aff0d7517b7839db54936047939a0ccba08b0b75e3cdeed4034baa3201d701cc",
+        "mode": "100644"
+      }
+    ],
+    "AgnesVideoGen": [
+      {
+        "source": "Plugin/AgnesVideoGen/AgnesVideoGen.mjs",
+        "destination": "apps/server/Plugin/AgnesVideoGen/AgnesVideoGen.mjs",
+        "sha256": "79403173b4db8439474a08cd582238ca19857f9c5cc3703d360c218719a2618b",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AgnesVideoGen/README.md",
+        "destination": "apps/server/Plugin/AgnesVideoGen/README.md",
+        "sha256": "194006e2ef2a764d615c0b7a06f84fb1d5c46bcb37c16077f2237dd5d20c6173",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AgnesVideoGen/config.env.example",
+        "destination": "apps/server/Plugin/AgnesVideoGen/config.env.example",
+        "sha256": "da018e91d6c2055bb095f781cf0816e920e863fc63790bbb388c3b3ad8774679",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AgnesVideoGen/plugin-manifest.json",
+        "destination": "apps/server/Plugin/AgnesVideoGen/plugin-manifest.json.block",
+        "sha256": "ee5d90210162ed7b331dd6a1097cd995b4dd414bf898c0522628d383f1c9bb99",
+        "mode": "100644"
+      }
+    ],
+    "AnySearch": [
+      {
+        "source": "Plugin/AnySearch/AnySearch.js",
+        "destination": "apps/server/Plugin/AnySearch/AnySearch.js",
+        "sha256": "436fd9939255a695635b80d644437493b8669d62c35c20180849758e6a677e5b",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AnySearch/README.md",
+        "destination": "apps/server/Plugin/AnySearch/README.md",
+        "sha256": "9794726f6e9955c949a49eee411c4d2b46f5490b80fb6a9312a04a97b856d221",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AnySearch/config.env.example",
+        "destination": "apps/server/Plugin/AnySearch/config.env.example",
+        "sha256": "77374f42ba34fb54d8f0e6e0a26cd29d7d9a74de49f7622edcb7c513e16b6390",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AnySearch/plugin-manifest.json",
+        "destination": "apps/server/Plugin/AnySearch/plugin-manifest.json.block",
+        "sha256": "7166982d5f32768ab3959554087eb056fa4d9c5166a33d6afece70eb05024f0f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AnySearch/resultFormatter.js",
+        "destination": "apps/server/Plugin/AnySearch/resultFormatter.js",
+        "sha256": "9e3d774fe425728fa91d334e6b0b1334f9c1b51122fa48784833b115d6ea7ac0",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/AnySearch/sync.js",
+        "destination": "apps/server/Plugin/AnySearch/sync.js",
+        "sha256": "826640360b36f9028a8d06a8a8634d50bf91d8eb04cec5edbece79c87ef7dc2b",
+        "mode": "100644"
+      }
+    ],
+    "ArtistMatcher": [
+      {
+        "source": "Plugin/ArtistMatcher/artist_cache.json",
+        "destination": "apps/server/Plugin/ArtistMatcher/artist_cache.json",
+        "sha256": "f1e4e2ce50738d2f0e8464d138817f8d3df6a7db97504f91fe09cb5745c07dc4",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ArtistMatcher/artist_matcher.py",
+        "destination": "apps/server/Plugin/ArtistMatcher/artist_matcher.py",
+        "sha256": "7ecc0fa22b86256a382375534baf777e77e2a26b10560785151d2707b08c0824",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ArtistMatcher/plugin-manifest.json",
+        "destination": "apps/server/Plugin/ArtistMatcher/plugin-manifest.json.block",
+        "sha256": "8a8a1b188a1ce31a2ada3d184e88f5c54a0a41f5c225b0a3247dbc490afc5dfe",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ArtistMatcher/requirements.txt",
+        "destination": "apps/server/Plugin/ArtistMatcher/requirements.txt",
+        "sha256": "9ed5ce7a93c8e373fe7458c9cd68acf8778e202b1f0b6974719c21bf540dfd2d",
+        "mode": "100644"
+      }
+    ],
+    "BrowserSearch": [
+      {
+        "source": "Plugin/BrowserSearch/BrowserSearch.js",
+        "destination": "apps/server/Plugin/BrowserSearch/BrowserSearch.js",
+        "sha256": "3d4b60e0207ad41d98fb652176469525810541a67412c95e498eebe63c17d32a",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/BrowserSearch/README.md",
+        "destination": "apps/server/Plugin/BrowserSearch/README.md",
+        "sha256": "2124891f8a918c49060f48cd4c53bf8c5e1927f16bf97425a58c3dd1d512373f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/BrowserSearch/config.env.example",
+        "destination": "apps/server/Plugin/BrowserSearch/config.env.example",
+        "sha256": "18f38fe1fc8c4aabe9dc0662b616bcf9e8a5a8de348e983a7c6e928be0f49719",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/BrowserSearch/plugin-manifest.json",
+        "destination": "apps/server/Plugin/BrowserSearch/plugin-manifest.json.block",
+        "sha256": "c47faab668ce05113f4c11ceb27815332c29fca185ba87e23d00142546e9cb78",
+        "mode": "100644"
+      }
+    ],
+    "CapturePreprocessor": [
+      {
+        "source": "Plugin/CapturePreprocessor/CapturePreprocessor.js",
+        "destination": "apps/server/Plugin/CapturePreprocessor/CapturePreprocessor.js",
+        "sha256": "185fae0f61d4265395fb022a83e346119d86ad52731422e68f74694445ac8e11",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/CapturePreprocessor/README.md",
+        "destination": "apps/server/Plugin/CapturePreprocessor/README.md",
+        "sha256": "553d011b37b566a67574c766625185702fdc58ffb1563e3c7bee76f5ec54aea9",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/CapturePreprocessor/config.env.example",
+        "destination": "apps/server/Plugin/CapturePreprocessor/config.env.example",
+        "sha256": "13f87c1301f237db7f34c7b0a241cf26c825c8515d96292239f7cf541f8a5591",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/CapturePreprocessor/plugin-manifest.json",
+        "destination": "apps/server/Plugin/CapturePreprocessor/plugin-manifest.json.block",
+        "sha256": "04323dfd00b4f835f5afde86b4776416a68e4a558e5dc258d10d77b5df3f9b8c",
+        "mode": "100644"
+      }
+    ],
+    "ChromeBridge": [
+      {
+        "source": "Plugin/ChromeBridge/ChromeBridge.js",
+        "destination": "apps/server/Plugin/ChromeBridge/ChromeBridge.js",
+        "sha256": "dc2def91ffcbd60a8cc2e98460c3d5ad6b00a1e38607311a1ba79eb8e4a12687",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/ChromeScripts/test_alert.js",
+        "destination": "apps/server/Plugin/ChromeBridge/ChromeScripts/test_alert.js",
+        "sha256": "16a4a0287add454fbb8ad011e501693149510c775bf82d1cff2a225b423ca47f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/README.md",
+        "destination": "apps/server/Plugin/ChromeBridge/README.md",
+        "sha256": "33b7dca5f14f0399ee9c25b9459c13bda6e0e3e618d52a3b124a152e1167c8a1",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/background.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/background.js",
+        "sha256": "806a0c27bd4ce5d5049a4620aae5141b5401970563f7dea6deef1af02ea3b6ad",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/content_script.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/content_script.js",
+        "sha256": "6cd776f8dbd430697644d2b5e635fe47b082c11063535f373423ec19a73baa2c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/icons/icon128.png",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/icons/icon128.png",
+        "sha256": "cd2bc8dd0e40d023c0fab3c42e89cd55db508855f06b62f685b7fe1def5c77fe",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/icons/icon16.png",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/icons/icon16.png",
+        "sha256": "9566e197348dc56760d8283087042a2ba9fa67e7cdfeda6b2c7065cbf49b5471",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/icons/icon48.png",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/icons/icon48.png",
+        "sha256": "ee9f482dba80800da1d12a2e6d73071a53927ac3ac384c90601c2e5d09af695c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/icons/icon_disconnected.png",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/icons/icon_disconnected.png",
+        "sha256": "95802b72f061eb5c7adf8a0c20287f23592c0f37616d1a81bea2a0904b30faf8",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/jev-ws-proxy.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/jev-ws-proxy.js",
+        "sha256": "92b179a41f1954125e3b8c2e1017d94281b24a72bd7d9c7968b8ffb332dbfe97",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/manifest.json",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/manifest.json",
+        "sha256": "e366f389463889e525599da4936e994a3302013db099f4384b47da156b14ba84",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/popup.html",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/popup.html",
+        "sha256": "bf8c8b235cd2ad3bed3fe5a8b0587d33e4971d87de6a6af7acd32af04c67f416",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/popup.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/popup.js",
+        "sha256": "f706935e0b3806309e8c32ef6f3297726f71cfcbd42e1326411e88a2fd09f5dc",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/webcore/adapter-contract.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/webcore/adapter-contract.js",
+        "sha256": "13b845102d5b568cafbb51a6bc670b02a60d04c14a2e03c330e7eec12d7fe160",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/webcore/chrome-adapter.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/webcore/chrome-adapter.js",
+        "sha256": "c316ff968c79c004fa44b14c7e67d94214173bae0402c3e948001997b5e85dcd",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/webcore/comfyui-main-world-bridge.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/webcore/comfyui-main-world-bridge.js",
+        "sha256": "ea7a27cf5ebcc857bb8574352f655147d925868a2cdff6327fe70b30e66ade34",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/webcore/comfyui-page-adapter.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/webcore/comfyui-page-adapter.js",
+        "sha256": "38ff98cde7b2e35c667db6aee833a5ae3db8806926af406109a45db12ae0ca89",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/webcore/index.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/webcore/index.js",
+        "sha256": "09273168d5498f67204bfc9dd359efaccc161bca3c58a390cecc4e7801ceeccd",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/webcore/web-agent-entity-arbiter.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/webcore/web-agent-entity-arbiter.js",
+        "sha256": "19c56f55cd5c45338dd7bf8fc26bae3d3fa88e81e85a36ab14799ca15832c539",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/webcore/web-agent-page-core.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/webcore/web-agent-page-core.js",
+        "sha256": "ddc739504f03b8fadc81fbda6af4001c06d62f8ca48c7b03e3951f55bb6c05cd",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/webcore/web-agent-page-runtime-core.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/webcore/web-agent-page-runtime-core.js",
+        "sha256": "2cfdd9e4bec5dacb363c91df644ed648cea9a6cef30431a39ff40979e92d613e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/webcore/web-agent-protocol.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/webcore/web-agent-protocol.js",
+        "sha256": "c15a5eb3939ca6382627a96f8cafcd32ae2f7b6ffd98e6ed4ea5161c14346f04",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/VCPChrome/webcore/web-agent-runtime-core.js",
+        "destination": "apps/server/Plugin/ChromeBridge/VCPChrome/webcore/web-agent-runtime-core.js",
+        "sha256": "d2f8242fa8dbcd7569fa55a98ef9c0791302e37f35ea3258480c6873bc50b0cf",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/config.env.example",
+        "destination": "apps/server/Plugin/ChromeBridge/config.env.example",
+        "sha256": "f96ab766ceff17f33f85751bac62cd90166d52aa2d769dbf432bf86108a45d59",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/jevEntityService.js",
+        "destination": "apps/server/Plugin/ChromeBridge/jevEntityService.js",
+        "sha256": "83101c3234f8b406221db54b23d075d20e44e968b6244f9dcf846707081cc40f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/pageInfoPreprocessor.js",
+        "destination": "apps/server/Plugin/ChromeBridge/pageInfoPreprocessor.js",
+        "sha256": "f6029f6940c31629ef008cb0705c6388931346e01ad68279033957d3042bc416",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ChromeBridge/plugin-manifest.json",
+        "destination": "apps/server/Plugin/ChromeBridge/plugin-manifest.json.block",
+        "sha256": "880c42bc8dbdd27520c42218755148b1af538be05885052105378f9932c0011a",
+        "mode": "100644"
+      }
+    ],
+    "DailyNoteManager": [
+      {
+        "source": "Plugin/DailyNoteManager/Readme.md",
+        "destination": "apps/server/Plugin/DailyNoteManager/Readme.md",
+        "sha256": "54edfd356f3b249e04d5d6dd05c4ce234fc8d71591a124a028430397039d07b8",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DailyNoteManager/daily-note-manager.js",
+        "destination": "apps/server/Plugin/DailyNoteManager/daily-note-manager.js",
+        "sha256": "0eb8fee4a6b53664636ba9b8e411d765b165e9a05d4fb457bb1cd9bb400d92bf",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DailyNoteManager/plugin-manifest.json",
+        "destination": "apps/server/Plugin/DailyNoteManager/plugin-manifest.json.block",
+        "sha256": "710cd9174f4d48331e5b8e578b522bd4ba030e4eb093e3ae68ac2800b1f7cace",
+        "mode": "100644"
+      }
+    ],
+    "DeedPage": [
+      {
+        "source": "Plugin/DeedPage/DeedPage.js",
+        "destination": "apps/server/Plugin/DeedPage/DeedPage.js",
+        "sha256": "7582b4dbb6ed3ace384f171307fda81ea15654d88e7b7072f395eed24b1041bd",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DeedPage/DeedPage.test.js",
+        "destination": "apps/server/Plugin/DeedPage/DeedPage.test.js",
+        "sha256": "f650379fd47e6e78be3aedd8e2e378a3388436870af50bd1d723b8d7c33e71e9",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DeedPage/README.md",
+        "destination": "apps/server/Plugin/DeedPage/README.md",
+        "sha256": "e27124eccdb5237424d01c3ea28f241c9d110e63e38b7da616475c61ba1c2a26",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DeedPage/config.env.example",
+        "destination": "apps/server/Plugin/DeedPage/config.env.example",
+        "sha256": "764fe2959a4dea2b2135350b55a6319a216c10ff60d9b7fc780aaa3c9a243dba",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DeedPage/package-lock.json",
+        "destination": "apps/server/Plugin/DeedPage/package-lock.json",
+        "sha256": "c0e2ec5c4102953c7b63f81cbeff95b188e2e029ce3b97476945eb990a96bd99",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DeedPage/package.json",
+        "destination": "apps/server/Plugin/DeedPage/package.json",
+        "sha256": "095d3f7978bf074b6109417a93902e4e7d3878804f861f0c4d65a3b28b287e27",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DeedPage/plugin-manifest.json",
+        "destination": "apps/server/Plugin/DeedPage/plugin-manifest.json.block",
+        "sha256": "1197324f4e862603961f94d2d260644af2fbf67905bc1a2cf2d333ca824fe765",
+        "mode": "100644"
+      }
+    ],
+    "DeepWikiVCP": [
+      {
+        "source": "Plugin/DeepWikiVCP/DeepWikiVCP.js",
+        "destination": "apps/server/Plugin/DeepWikiVCP/DeepWikiVCP.js",
+        "sha256": "5806c0978573362f658f6be381505c9663476a4b4d618bb21c5fb1d8685a4092",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DeepWikiVCP/README.md",
+        "destination": "apps/server/Plugin/DeepWikiVCP/README.md",
+        "sha256": "3555edf92a27673c304d4243b7d2b272f9c83a5c4395d3e31578043bff8ec3f6",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DeepWikiVCP/config.env.example",
+        "destination": "apps/server/Plugin/DeepWikiVCP/config.env.example",
+        "sha256": "f0d745ab376b512aa4307f69f71f2f1db4432b2230000291842814302f9818b7",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DeepWikiVCP/package.json",
+        "destination": "apps/server/Plugin/DeepWikiVCP/package.json",
+        "sha256": "762df7b00677de79ff7649e0f5d5492fa8cbcc668f9fd7ce5a753ea3fd0ce255",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DeepWikiVCP/plugin-manifest.json",
+        "destination": "apps/server/Plugin/DeepWikiVCP/plugin-manifest.json.block",
+        "sha256": "46bc182c98ff89904966c5a3ca80c8a3e5b6fe985f47af645470b412de05d1a6",
+        "mode": "100644"
+      }
+    ],
+    "DigitalOracle": [
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/README.en.md",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/README.en.md",
+        "sha256": "2a8ce2ed3d582ac51dec6fdd06036ad169ffc20a81020ecc775166da09597250",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/README.md",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/README.md",
+        "sha256": "c5603b8562d55796f9b1d321ca6cbe6813314aa92d7c8304d4de447ccbe3727c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/SKILL.md",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/SKILL.md",
+        "sha256": "3394db6a4dd26953da763ab868cbfa238fc3f0746dd70dfac6e2aa252b593be6",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/__init__.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/__init__.py",
+        "sha256": "a59ebd3124311f321773fb92522a588ab032376b6bc967d53b08e446a43e0f14",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/concurrent.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/concurrent.py",
+        "sha256": "f7298e992f7020eb87e37f27e3e59e3915e55d3a45ad16a6befaa81c6ee71c2f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/http.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/http.py",
+        "sha256": "3d3d96562967923b173d2868e73bfb612ce4d95824762c4da80748a3b8daf0ee",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/__init__.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/__init__.py",
+        "sha256": "be66396b75b9bbe7e22b443eff8cfa69172df75770ad9caca8274eaadc1eddb9",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/_coerce.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/_coerce.py",
+        "sha256": "1b1d4df6267a5d1bf5fcbbe7e3af3c4fae70d25f5b3c75761d209bba25a95f06",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/base.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/base.py",
+        "sha256": "7e5bb8e54a462186931e7ff901e967c7bc0500d527aca7e33baf7df1a4234bff",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/bis.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/bis.py",
+        "sha256": "b210132718f92bbf2fbf03b170107d6920bc7907ddac92d185ff1ae23ba8ee8e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/cftc.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/cftc.py",
+        "sha256": "efc9f3835ab80ddf2a4c0b02517e45aefe382fc4b9bd5f3e47ce139a9d6b61d7",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/cme_fedwatch.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/cme_fedwatch.py",
+        "sha256": "e2af2ab3a0d866c906b5f3713519e92690ed56088250f954a9bede9ae78f1891",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/coingecko.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/coingecko.py",
+        "sha256": "96aa1b24f053b7d95f3189424f8cc45e4debb4d7b935125b0290711b58bfe78a",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/deribit.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/deribit.py",
+        "sha256": "2755ec81cf0370eeb9dcf8257a1d602f6b288002fc483f34fce4ec20064c6ef3",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/edgar.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/edgar.py",
+        "sha256": "464b5ed9fe6d957706705ae5f7620cd156221c08a47f3a59b8675786edf59cd4",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/fear_greed.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/fear_greed.py",
+        "sha256": "440adfd8a66de9da3f61f66d1db53ae22d7cd3050ff75c665cc74314c89c41c4",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/kalshi.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/kalshi.py",
+        "sha256": "dd2069aab326ecfd498cdaaeaa94a1ea73aa7df27462a95befc384ea2b6df28a",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/polymarket.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/polymarket.py",
+        "sha256": "56434fe46349383c7611151458bcadd2b1b5a56efa12e8d47dc988ed57c29c95",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/prices.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/prices.py",
+        "sha256": "1cb8fa4df283d04f573b25d9e66c1087d126212564ea8feb314782c1a4c1968c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/stooq.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/stooq.py",
+        "sha256": "e66532d829bbde6883f6be292d1cf3fd428f82aa3f3f525d4bd42c0eac81c6f2",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/treasury.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/treasury.py",
+        "sha256": "25f1e7339cf7e27e6ee1c77e227744903f248cbe8b1fbb6694e9f7089bc60a7a",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/web.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/web.py",
+        "sha256": "6203b357ae46a3cd3c0817dc63abb493da9ea9240aea5da2e7f7c1ac75a627aa",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/worldbank.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/worldbank.py",
+        "sha256": "ec58420b26a6450c6e812fa5f1c9acd727c8201bc4bd39d9464d1bbb288001a5",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/yahoo.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/yahoo.py",
+        "sha256": "30ed516b4791f3255f719ad5c59c5342767d329b126d6415dae2527e8b1fadca",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/yfinance_provider.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/providers/yfinance_provider.py",
+        "sha256": "118dfccfcedd92e6ddb4cb97af5b2b7465cca8bdf022778be8c8459bd736cad8",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/digital_oracle/snapshots.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/digital_oracle/snapshots.py",
+        "sha256": "9758206dc4a8978e44d73db147f03b571ba32f027403c94729a4536293292fb5",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/references/providers.md",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/references/providers.md",
+        "sha256": "4b476de29828e7b77137fd5412ec96019db7e3afd549a18956376fb475d651ae",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital-oracle-main/references/symbols.md",
+        "destination": "apps/server/Plugin/DigitalOracle/digital-oracle-main/references/symbols.md",
+        "sha256": "5faa3e732f3062d030111c84c5087da474c67a866399bb0d929ec57d4b58fd45",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/digital_oracle_vcp.py",
+        "destination": "apps/server/Plugin/DigitalOracle/digital_oracle_vcp.py",
+        "sha256": "519efd81407457c323c157d9a6f4be5670173b8d58285df1da355b05f0640eff",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/plugin-manifest.json",
+        "destination": "apps/server/Plugin/DigitalOracle/plugin-manifest.json.block",
+        "sha256": "fb6ba25b643cf9c3ac88ee6f3053bb7cf37f41a9d4b2b90cdbf2984f1fcca6dc",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DigitalOracle/requirements.txt",
+        "destination": "apps/server/Plugin/DigitalOracle/requirements.txt",
+        "sha256": "4d93dddb39519a936e8cf9291df67394f4f5daa9af4a59a681806adeb1ab5430",
+        "mode": "100644"
+      }
+    ],
+    "DynamicToolBridge": [
+      {
+        "source": "Plugin/DynamicToolBridge/README.md",
+        "destination": "apps/server/Plugin/DynamicToolBridge/README.md",
+        "sha256": "a71112ae7d2ab3a20f934c3242c69f21155118125b4a3bb532592be99b8a726c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DynamicToolBridge/config.env.example",
+        "destination": "apps/server/Plugin/DynamicToolBridge/config.env.example",
+        "sha256": "7201fb24fa101f051cd31caad7d825f96b82b5e545d8c0ffc8b24392cf9bf62e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/DynamicToolBridge/plugin-manifest.json",
+        "destination": "apps/server/Plugin/DynamicToolBridge/plugin-manifest.json.block",
+        "sha256": "30f6314b81c0cf09279613dea628178b090fca6e29fa79b153b3e2308bfcd2a5",
+        "mode": "100644"
+      }
+    ],
+    "FlashDeepSearch": [
+      {
+        "source": "Plugin/FlashDeepSearch/FlashDeepSearch.js",
+        "destination": "apps/server/Plugin/FlashDeepSearch/FlashDeepSearch.js",
+        "sha256": "6468c02ac6025a0d1fc56f5ceaa92fc4e3b6dd612424cf1f40963e8b4d426e74",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/FlashDeepSearch/config.env.example",
+        "destination": "apps/server/Plugin/FlashDeepSearch/config.env.example",
+        "sha256": "c7cf21fcc0682c095cb8fdf01425d64829f9496ac71f706115ce83042ac7e581",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/FlashDeepSearch/plugin-manifest.json",
+        "destination": "apps/server/Plugin/FlashDeepSearch/plugin-manifest.json.block",
+        "sha256": "e8a7529f6ff7c6bee7e030e68431360c1e85ca2d672a8574f445c945868acf0e",
+        "mode": "100644"
+      }
+    ],
+    "LightMemo": [
+      {
+        "source": "Plugin/LightMemo/LightMemo.js",
+        "destination": "apps/server/Plugin/LightMemo/LightMemo.js",
+        "sha256": "6fe26840941eebd84f26f21aaaea52530b22ef4dadde36a97722da1a7cef64ff",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LightMemo/abDiagnostics.js",
+        "destination": "apps/server/Plugin/LightMemo/abDiagnostics.js",
+        "sha256": "495062b134359a39350424279b9d55e807094da6ec7ff920f4a12f8668ab1ed7",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LightMemo/config.env.example",
+        "destination": "apps/server/Plugin/LightMemo/config.env.example",
+        "sha256": "1a44d7a1ec9494001bece92ab00582a7d01c975196b27761af8684d843b59f94",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LightMemo/nativeQuery.js",
+        "destination": "apps/server/Plugin/LightMemo/nativeQuery.js",
+        "sha256": "4105d34497f18629fa2520c52ffe1a8ab10f7a43e99b5292e7f5330987fa2d4a",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LightMemo/plugin-manifest.json",
+        "destination": "apps/server/Plugin/LightMemo/plugin-manifest.json.block",
+        "sha256": "122eb9d1fff63a92ce99d52f2848b4f80faa00008e4a8375d56ca49b60c32589",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LightMemo/queryTokens.js",
+        "destination": "apps/server/Plugin/LightMemo/queryTokens.js",
+        "sha256": "d5152eefcb50241bfdf79def1b4f66a4c3a5c1238c105320baf1d71fd6a515c3",
+        "mode": "100644"
+      }
+    ],
+    "LinuxShellExecutor": [
+      {
+        "source": "Plugin/LinuxShellExecutor/LinuxShellExecutor.js",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/LinuxShellExecutor.js",
+        "sha256": "8cde28cf73cf8f8a164407ee2b7643d7d0b61845ff274c4e9619def5b2efe753",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/README.md",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/README.md",
+        "sha256": "cf84ed789843640ea210f6d3bba8f7ae8fc6c1d12f0565833884ba51a9bce1da",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/core/OutputFormatter.js",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/core/OutputFormatter.js",
+        "sha256": "5499d5ca5362b36b499f4678a58b369c6e3879ed6552e53f17bd2cf694d2f5c8",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/core/TaskStore.js",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/core/TaskStore.js",
+        "sha256": "98e9c61854b53d5d36da046d6743e4e0bd943354b0566b78526c9c9fdc789d01",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/examples/agent-troubleshooting-guide.md",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/examples/agent-troubleshooting-guide.md",
+        "sha256": "15955526e0c3b089cf39db9f02debde14dee94973a470b2a0b29518c84dcee35",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/examples/best-practices.md",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/examples/best-practices.md",
+        "sha256": "d46ff055edeabe7170c770fda07d02e7bfb012f5368991b0ddea9bdc859f111c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/graylist.json",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/graylist.json",
+        "sha256": "220458d09ab8d9c7c95f93ab8f1c94791900b46b4a8e374089355d13f3b0aed4",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/hosts.json",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/hosts.json",
+        "sha256": "c98b42db389a425fe096f44675c26f97b0e23adad77220975cc6a54e172fac94",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/plugin-manifest.json",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/plugin-manifest.json.block",
+        "sha256": "c8fd12ae996bcbb3e43341837c29c0656f86dddbda99f2ba7dedf4122a8b823a",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/presets.json",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/presets.json",
+        "sha256": "5cddfede17cee73e688a1f64f1e1cc3d8a960fc23cd0bf286961a43365ac6e3d",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/securityLevels.json",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/securityLevels.json",
+        "sha256": "c8a86a40fe30217b3f4adfca5f9c3f7230dc733b616e20374a7408ce979bee7f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/ssh/SSHManager.js",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/ssh/SSHManager.js",
+        "sha256": "3b91f446fec9ff045e22c397bdc09e53e3bc25aa7055e5febb91648fe6654317",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/test/run_suite.js",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/test/run_suite.js",
+        "sha256": "4c48c19b37c90315a5d285293d6a54bdffcb109249cfab67b45ddd7d6735ad34",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/LinuxShellExecutor/whitelist.json",
+        "destination": "apps/server/Plugin/LinuxShellExecutor/whitelist.json",
+        "sha256": "07713ff9b29aedf18192b883479cba6ab30c6506c534454076849ae621cdd536",
+        "mode": "100644"
+      }
+    ],
+    "NanoBananaGen2": [
+      {
+        "source": "Plugin/NanoBananaGen2/NanoBananaGen.mjs",
+        "destination": "apps/server/Plugin/NanoBananaGen2/NanoBananaGen.mjs",
+        "sha256": "e4943d937a4c0ac588f33a06a2d5e9831f05d3a25997e41b9321752127728cc6",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/NanoBananaGen2/README.md",
+        "destination": "apps/server/Plugin/NanoBananaGen2/README.md",
+        "sha256": "b3a674586177d91a7e57362f5da198e14d4c55c472b066699aa42172800e2bfc",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/NanoBananaGen2/config.env.example",
+        "destination": "apps/server/Plugin/NanoBananaGen2/config.env.example",
+        "sha256": "a5d692b8a446318f963fb4d1f2f6cda810b10fe966683eb688be1fd7f0209dbe",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/NanoBananaGen2/package.json",
+        "destination": "apps/server/Plugin/NanoBananaGen2/package.json",
+        "sha256": "4917f79779e4904ef7da56afcafdfd62326c8118c34fe1881ef2e8c83f782897",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/NanoBananaGen2/plugin-manifest.json",
+        "destination": "apps/server/Plugin/NanoBananaGen2/plugin-manifest.json.block",
+        "sha256": "1be117f41331c341a8e6c91f7ecede925b780e33801a1d2175ee18fbb617f055",
+        "mode": "100644"
+      }
+    ],
+    "ParallelSearch": [
+      {
+        "source": "Plugin/ParallelSearch/ParallelSearch.js",
+        "destination": "apps/server/Plugin/ParallelSearch/ParallelSearch.js",
+        "sha256": "600a902c72f2583d91d06b998c23455b0f8c7b21077ea1b506d7b878b3572ceb",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ParallelSearch/ParallelSearch.test.js",
+        "destination": "apps/server/Plugin/ParallelSearch/ParallelSearch.test.js",
+        "sha256": "c5b4d9670193762fb1d5e16cce948e5261f15a9b7831bab1b19a90937149cf90",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ParallelSearch/README.md",
+        "destination": "apps/server/Plugin/ParallelSearch/README.md",
+        "sha256": "6c581a332168123aaddbe6c0648f56ed21c3a87800e520a5afae8e5a646df53d",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ParallelSearch/package-lock.json",
+        "destination": "apps/server/Plugin/ParallelSearch/package-lock.json",
+        "sha256": "8a7d11d88223301129bac0bfa94cd8fc5c7b173a404226d66fa8f794c038dae4",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ParallelSearch/package.json",
+        "destination": "apps/server/Plugin/ParallelSearch/package.json",
+        "sha256": "d7fd7f45816f568e713352359b86c1084f30dac27546a2e1d4ff2114a67c47ed",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ParallelSearch/plugin-manifest.json",
+        "destination": "apps/server/Plugin/ParallelSearch/plugin-manifest.json.block",
+        "sha256": "c70fcf7ab84bf17f6aaa1224676ef96627d549aa6c1d93048cc40fe6820037e8",
+        "mode": "100644"
+      }
+    ],
+    "PluginManager": [
+      {
+        "source": "Plugin/PluginManager/PluginManager.js",
+        "destination": "apps/server/Plugin/PluginManager/PluginManager.js",
+        "sha256": "66c3ec73545f31868213ddc13d01611968734b323caa57784445f3cae8107322",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/PluginManager/README.md",
+        "destination": "apps/server/Plugin/PluginManager/README.md",
+        "sha256": "9d19361c4ae1775814fbc2d7fcc86179978ef5c2094965dfaaf36c8ecf1edcff",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/PluginManager/plugin-manifest.json",
+        "destination": "apps/server/Plugin/PluginManager/plugin-manifest.json.block",
+        "sha256": "68728297a29090f395952beee769768506bbdb61d70ba26f013fddf6a5004ba6",
+        "mode": "100644"
+      }
+    ],
+    "SSHManagerService": [
+      {
+        "source": "Plugin/SSHManagerService/SSHManagerService.js",
+        "destination": "apps/server/Plugin/SSHManagerService/SSHManagerService.js",
+        "sha256": "99eac68bd1dc42e3731bff31223e7bc37f1de5d3f3776352327fea1cab66bea2",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/SSHManagerService/plugin-manifest.json.block",
+        "destination": "apps/server/Plugin/SSHManagerService/plugin-manifest.json.block",
+        "sha256": "c529b9e4ff2a93954397d9fdd14e6f082e12884a3d3cfb64ce74d963563f4a2a",
+        "mode": "100644"
+      }
+    ],
+    "ScheduleBriefing": [
+      {
+        "source": "Plugin/ScheduleBriefing/ScheduleBriefing.js",
+        "destination": "apps/server/Plugin/ScheduleBriefing/ScheduleBriefing.js",
+        "sha256": "c4d4c529d41c69da90f8311b98a2c9514cbae46a5e7847305fe13cca7ce7e9fa",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ScheduleBriefing/plugin-manifest.json",
+        "destination": "apps/server/Plugin/ScheduleBriefing/plugin-manifest.json.block",
+        "sha256": "57a2770a7433ee4ff2d1fb94c582d13ae4458b6099f06cf448fe56b23195e328",
+        "mode": "100644"
+      }
+    ],
+    "ScheduleManager": [
+      {
+        "source": "Plugin/ScheduleManager/ScheduleManager.js",
+        "destination": "apps/server/Plugin/ScheduleManager/ScheduleManager.js",
+        "sha256": "03d58a7e9521aa51a1f1b25efb3d056d555bada33d9e91c3e910801770649f12",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ScheduleManager/plugin-manifest.json",
+        "destination": "apps/server/Plugin/ScheduleManager/plugin-manifest.json.block",
+        "sha256": "e643c778591c024cadb223664f4b163885f9098500f5a5a3e20e177c4a423a46",
+        "mode": "100644"
+      }
+    ],
+    "SciCalculator": [
+      {
+        "source": "Plugin/SciCalculator/README.md",
+        "destination": "apps/server/Plugin/SciCalculator/README.md",
+        "sha256": "0765e57e2b862b83d8c9a0e2a5bfc5116f51dcbf75ca3ccf4914a22ddf55913e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/SciCalculator/calculator.py",
+        "destination": "apps/server/Plugin/SciCalculator/calculator.py",
+        "sha256": "0f6d8f712c4a87ed6bcee9b1ba17fbe41d8843978014bb7c8a1896e3521cb197",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/SciCalculator/plugin-manifest.json",
+        "destination": "apps/server/Plugin/SciCalculator/plugin-manifest.json.block",
+        "sha256": "13ef3f3dce2dcb4ea69001cb6a0ecc93d093126096aabae059bb71ad686b3fa3",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/SciCalculator/requirements.txt",
+        "destination": "apps/server/Plugin/SciCalculator/requirements.txt",
+        "sha256": "e0965d6b3dec1b32b487da3049b8b1c2e087af615a8b80733aa1901cd2662f07",
+        "mode": "100644"
+      }
+    ],
+    "SemanticGroupEditor": [
+      {
+        "source": "Plugin/SemanticGroupEditor/SemanticGroupEditor.js",
+        "destination": "apps/server/Plugin/SemanticGroupEditor/SemanticGroupEditor.js",
+        "sha256": "19a17086240c4454018feb8a8dd8835fda8761405583cb7d27c502d78fc0b84c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/SemanticGroupEditor/plugin-manifest.json",
+        "destination": "apps/server/Plugin/SemanticGroupEditor/plugin-manifest.json.block",
+        "sha256": "76ac6ff939dd4ac2ee50a27caa7745e43ae04dda3334f5cbaf611010da61a71b",
+        "mode": "100644"
+      }
+    ],
+    "ThoughtClusterManager": [
+      {
+        "source": "Plugin/ThoughtClusterManager/ThoughtClusterManager.js",
+        "destination": "apps/server/Plugin/ThoughtClusterManager/ThoughtClusterManager.js",
+        "sha256": "67db46ea978d51c8f9a8526fcdf640d26f68a7d3a64c4db5ee0699be529f269d",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ThoughtClusterManager/plugin-manifest.json",
+        "destination": "apps/server/Plugin/ThoughtClusterManager/plugin-manifest.json.block",
+        "sha256": "a604493a0342adc5bbbaea4f8fa16852bc20a56b4254e86f02efcb3a17e67319",
+        "mode": "100644"
+      }
+    ],
+    "TimedTaskQuery": [
+      {
+        "source": "Plugin/TimedTaskQuery/TimedTaskQuery.js",
+        "destination": "apps/server/Plugin/TimedTaskQuery/TimedTaskQuery.js",
+        "sha256": "e26f38266ea669a960dfabfd277b7c0a5578685d710e77119936f54a42b6f204",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/TimedTaskQuery/plugin-manifest.json",
+        "destination": "apps/server/Plugin/TimedTaskQuery/plugin-manifest.json.block",
+        "sha256": "bcf23196b9b5bdcb606f6eab9b2fa1d447682f22968bf4312bd469277f3fbffd",
+        "mode": "100644"
+      }
+    ],
+    "UserAuth": [
+      {
+        "source": "Plugin/UserAuth/auth.js",
+        "destination": "apps/server/Plugin/UserAuth/auth.js",
+        "sha256": "eb07be2497e0e52edf727ced0b15e4b0da6c67cac381c41055ef4350330325ba",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/UserAuth/auth_code.txt",
+        "destination": "apps/server/Plugin/UserAuth/auth_code.txt",
+        "sha256": "bf145a633be7b279aec861131a6d269add6e22306595db254f4149c4340a96fd",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/UserAuth/plugin-manifest.json",
+        "destination": "apps/server/Plugin/UserAuth/plugin-manifest.json.block",
+        "sha256": "303b90112d1ed9c208dad66276c432742d03ccc9a6ec4d15f31fe2b91d512dda",
+        "mode": "100644"
+      }
+    ],
+    "VCPClawMail": [
+      {
+        "source": "Plugin/VCPClawMail/README.md",
+        "destination": "apps/server/Plugin/VCPClawMail/README.md",
+        "sha256": "a206b14877fc9f5011e4d3838789912501ee2030bc3a94c8585e7f2649ea8278",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPClawMail/VCPClawMail.js",
+        "destination": "apps/server/Plugin/VCPClawMail/VCPClawMail.js",
+        "sha256": "f55b0a52f4fa19a39cc6ad7569ae38564462c6c0b5127dd4d3f5bb62c18e1fc5",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPClawMail/config.env.example",
+        "destination": "apps/server/Plugin/VCPClawMail/config.env.example",
+        "sha256": "fe544348ef86d9855cef80037790a412cd9b579c0a82d743ee875204a10e4cd7",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPClawMail/install.bat",
+        "destination": "apps/server/Plugin/VCPClawMail/install.bat",
+        "sha256": "1042f3d8824521500f39271bc177f41cab4ea739434d5661d641bd836033edcc",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPClawMail/install.sh",
+        "destination": "apps/server/Plugin/VCPClawMail/install.sh",
+        "sha256": "df1ef26a7db5320ea819ff86751715cc4cd089ec2b6560e6a08b9177512ba0c9",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPClawMail/package-lock.json",
+        "destination": "apps/server/Plugin/VCPClawMail/package-lock.json",
+        "sha256": "11b44e1a9898032d90e0e605485804c8c1153db64676f1559921a3415db80ba4",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPClawMail/package.json",
+        "destination": "apps/server/Plugin/VCPClawMail/package.json",
+        "sha256": "644c71a1f3f3b7d53c96d2c99f9b6684563ea7b9d04242003fcd9d3a5179b27e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPClawMail/plugin-manifest.json",
+        "destination": "apps/server/Plugin/VCPClawMail/plugin-manifest.json.block",
+        "sha256": "86f2ccc7131b28e1427ddb1fa6b75b0b6450da852badc13e7eadff08a1da0b29",
+        "mode": "100644"
+      }
+    ],
+    "VCPForumLister": [
+      {
+        "source": "Plugin/VCPForumLister/VCPForumLister.js",
+        "destination": "apps/server/Plugin/VCPForumLister/VCPForumLister.js",
+        "sha256": "81482fe41cad662de235230997b9537c5fda3ef20859169da6b7458d4a587bd1",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPForumLister/plugin-manifest.json",
+        "destination": "apps/server/Plugin/VCPForumLister/plugin-manifest.json.block",
+        "sha256": "451d054a0679291c9e558c365c03e8b988a7a373a3a4fd205cb99715b83653f4",
+        "mode": "100644"
+      }
+    ],
+    "VCPLog": [
+      {
+        "source": "Plugin/VCPLog/LogGet.html",
+        "destination": "apps/server/Plugin/VCPLog/LogGet.html",
+        "sha256": "51e1bcf52a8f8f7349db5fbc6ca77acdde8af3e250adfdb43637dd44a29e9891",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPLog/README.md",
+        "destination": "apps/server/Plugin/VCPLog/README.md",
+        "sha256": "af9a3d161f5a93945173d546a22b1106f54e79ffcee66a09725b204d1a08e2f2",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPLog/VCPLog.js",
+        "destination": "apps/server/Plugin/VCPLog/VCPLog.js",
+        "sha256": "8ab5a47dfa6eeec2b0e44eba4b32692e1a02f537cb9ac0c6e8c49ffb542b0e3a",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPLog/config.env.example",
+        "destination": "apps/server/Plugin/VCPLog/config.env.example",
+        "sha256": "a71403bc47c9df6282ed18bc476e45593fcb10d9a52338404dcd3db6d1ebd4b4",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPLog/plugin-manifest.json",
+        "destination": "apps/server/Plugin/VCPLog/plugin-manifest.json.block",
+        "sha256": "d362517058cb09157b5a7b8dd67746140105e787a32b23f46c51844bbad423a6",
+        "mode": "100644"
+      }
+    ],
+    "VCPTaskAssistant": [
+      {
+        "source": "Plugin/VCPTaskAssistant/lib/forum-engine.js",
+        "destination": "apps/server/Plugin/VCPTaskAssistant/lib/forum-engine.js",
+        "sha256": "4815204f5bf4861d3d581e92474929dff3a6ec3a0e7f97f4a3c2444e0d5f18cb",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPTaskAssistant/plugin-manifest.json",
+        "destination": "apps/server/Plugin/VCPTaskAssistant/plugin-manifest.json.block",
+        "sha256": "db2416a185baecfba0fe2570b999f3e6820f8d2e7190a8aee8f3c3f6e4c1cc0f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPTaskAssistant/vcp-task-assistant.js",
+        "destination": "apps/server/Plugin/VCPTaskAssistant/vcp-task-assistant.js",
+        "sha256": "f8b64b05ec45168df476ce0e2495474b9ca465ef30877b49d8128ec6f08b765d",
+        "mode": "100644"
+      }
+    ],
+    "VCPToolBridge": [
+      {
+        "source": "Plugin/VCPToolBridge/config.env.example",
+        "destination": "apps/server/Plugin/VCPToolBridge/config.env.example",
+        "sha256": "c087ff25619cf85ecab960c8a454610fe2c4d44c36625df3ce29cfb39c61b015",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPToolBridge/index.js",
+        "destination": "apps/server/Plugin/VCPToolBridge/index.js",
+        "sha256": "a28fe0ff35184da509fd0dc02736396230959df210352ada0b72c21ffb3e389c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VCPToolBridge/plugin-manifest.json",
+        "destination": "apps/server/Plugin/VCPToolBridge/plugin-manifest.json.block",
+        "sha256": "caaf6bbd56c60d17bb891a91c61d6cdb5dbb3ad960c9d2a093909dc0ae99a74f",
+        "mode": "100644"
+      }
+    ],
+    "VSearch": [
+      {
+        "source": "Plugin/VSearch/VSearch.js",
+        "destination": "apps/server/Plugin/VSearch/VSearch.js",
+        "sha256": "e184ecb893f51e90e20f3bb26c3f23584c5a9838d43e9bd9f696374dff5cb64e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VSearch/config.env.example",
+        "destination": "apps/server/Plugin/VSearch/config.env.example",
+        "sha256": "c315e748c74debd252b3b518cf07fad2fadb50f3e40d1855c026c7218cb33829",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VSearch/package.json",
+        "destination": "apps/server/Plugin/VSearch/package.json",
+        "sha256": "e556722148f9a837a9211959a01c34fbf6f3392ef6e67a714bcb032be00a58ac",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VSearch/plugin-manifest.json",
+        "destination": "apps/server/Plugin/VSearch/plugin-manifest.json.block",
+        "sha256": "c1d698c2047128690859c7b2e089866685cdc7303c7dc164c280dd61bb645f4b",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VSearch/testgrouding/test.env",
+        "destination": "apps/server/Plugin/VSearch/testgrouding/test.env",
+        "sha256": "cb547fb95bce1fbdf5d7977083838f9fa826ffaa26e464f31f54563265055d19",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VSearch/testgrouding/testgemini.js",
+        "destination": "apps/server/Plugin/VSearch/testgrouding/testgemini.js",
+        "sha256": "f52659bfe5c693fb3817a1992352a65ab728a6092182fc94ce5ea8cfa66c82c3",
+        "mode": "100644"
+      }
+    ],
+    "VTrade": [
+      {
+        "source": "Plugin/VTrade/.gitattributes",
+        "destination": "apps/server/Plugin/VTrade/.gitattributes",
+        "sha256": "3e18d803b4007b46487982899581ff3fe79435829c17d55d54d797492396b662",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/.gitignore",
+        "destination": "apps/server/Plugin/VTrade/.gitignore",
+        "sha256": "cebe4f09c70e166616ae40346ab0364c158e896fa55a5864e4699f9e771ee979",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/AI_GUIDE.md",
+        "destination": "apps/server/Plugin/VTrade/AI_GUIDE.md",
+        "sha256": "65930f8a0567595deedb9c802ae06f1d6ba82c415cbc2a03d018b87eefc2f9e2",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/KNOWLEDGE.md",
+        "destination": "apps/server/Plugin/VTrade/KNOWLEDGE.md",
+        "sha256": "b69367b4d6a3a358c5724e0570ca9a11a6718cbbcc2f51c9c8811bc0692a4838",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/README.md",
+        "destination": "apps/server/Plugin/VTrade/README.md",
+        "sha256": "c9e1d68e3ea49b9f835ba00125e5c2e0d346dc797f3d5ea6f3ea34dc99cdf973",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/SLOTS.md",
+        "destination": "apps/server/Plugin/VTrade/SLOTS.md",
+        "sha256": "8126793d2dfb38ed2ff727943219b823f39ff892ded650582b23ad0ec4e0efad",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/VTrade.js",
+        "destination": "apps/server/Plugin/VTrade/VTrade.js",
+        "sha256": "6e770ed3d7278cb6ff76b4f58d7c0f32bc832294bebcba8c02304c4af2e51a98",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/adapters/tencent-intraday.cjs",
+        "destination": "apps/server/Plugin/VTrade/adapters/tencent-intraday.cjs",
+        "sha256": "e94870ac053e7bf4b600dc609da4ff9bb72ae4abf1bf219ab38b5dd5c4ed860f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/config.env.example",
+        "destination": "apps/server/Plugin/VTrade/config.env.example",
+        "sha256": "f8792db753d4598516dbc214aaae1086599eafa37bbab323e0030966f664b23d",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/boards.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/boards.cjs",
+        "sha256": "3f19a3b7033ba6c235678fe7ca46b3abbb5b759c78d3e6eeaeb4a9167640985b",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/builtins.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/builtins.cjs",
+        "sha256": "8b0a64fecbab8e2ee9f7ae89a89d6876e4e4d707d419617d263cfbf69c418ea4",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/data.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/data.cjs",
+        "sha256": "dfd2b78ace1abbea45724b7ac2acd9d8e64513b6bbf1dcd91fb0db1544a41f67",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/duel-career.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/duel-career.cjs",
+        "sha256": "0e0b0112ee09825e8b571ea0e987c11759427f4f5ce9aeb846d6aa202fd5b1de",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/duel-rules.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/duel-rules.cjs",
+        "sha256": "2feee03bc53759ba6edb91e2b8416df9d00e20b027fb0d0f98562a1abbeb55d4",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/duel-score.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/duel-score.cjs",
+        "sha256": "f90e9b57d3f03d2b19d81bcdfa9d41bfc817b3bbdd9d34f4b2adef54d5e56e3c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/duel-text.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/duel-text.cjs",
+        "sha256": "9c50473a5d914bfb149cfa07c97d71b35e0241e67a7b444d5f5fcdc8e94e5cbe",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/duel.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/duel.cjs",
+        "sha256": "e87cd0006f92508ad1a907e2fad06eb5cce5b5de6fbad14452402fd56420acb8",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/engine.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/engine.cjs",
+        "sha256": "f48da978cfcbfe844b520fb97b7c76744dadd6ad43678dd671d5f8d25f0d1b14",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/local-sources.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/local-sources.cjs",
+        "sha256": "07adb15b10cff0a1d2f07a2faba612b69cceacee7bee5680e2737fbe0d1d91f6",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/market-directory.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/market-directory.cjs",
+        "sha256": "57407a5b7f362e34a6c581c2eaba9def69e0d25919f573ad1df2f6801983bff7",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/market-repository.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/market-repository.cjs",
+        "sha256": "252332b4ab59da56e6be0c640cfd2546fdd7e0e4694c50354a4a6fa8b0dd2ffb",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/minutes.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/minutes.cjs",
+        "sha256": "b9af3da79da5f407996b3843aa86c8e7b6d588de58390fbf6d011d45c7eb7532",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/service.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/service.cjs",
+        "sha256": "e4e044e49a4d34c156d1f1e438180bcc325cd349e1dce09f32a5681ed35a28d7",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/slots.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/slots.cjs",
+        "sha256": "50aebc1383087885db38a3b5bfda0b73329982847bb0145e82119f9592e635f3",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/store.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/store.cjs",
+        "sha256": "cdbd38023050e5927d9f9dbd4a1ae8956e921fce4ac255c54be777aeb3a38442",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/core/training.cjs",
+        "destination": "apps/server/Plugin/VTrade/core/training.cjs",
+        "sha256": "d697a535d288203218a10446c5b44f968567c553ad5552931690d143d123b5a5",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/examples/extensions.cjs",
+        "destination": "apps/server/Plugin/VTrade/examples/extensions.cjs",
+        "sha256": "877463e1be54f0a72fa922e856e45e4e6ea8ad0a9f7d5dacac25f5567377080b",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/candle-chart.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/candle-chart.mjs",
+        "sha256": "49e6fef85522c66375d980c535cfeac2ae5263d66fddd47c67a8a68a40ef636a",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/chart-engine.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/chart-engine.mjs",
+        "sha256": "c7c33eeb181e61caa6f5ceaee4a585b664165cc65439d0d83edc2a9036d532aa",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/chart-model.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/chart-model.mjs",
+        "sha256": "66769d7c3fc654afb684cf7f1b79abe81558aa35006be41a33a0539d47161d24",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/chart-scale.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/chart-scale.mjs",
+        "sha256": "37de92927ac5104cade7d54f6821d70a2ba5f1e4578e147e7a54fc0497155e2c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/app.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/app.mjs",
+        "sha256": "d8301bda78b3d348cf45454f79fd4fdefb02ab152776735b8ff7eb9eb6c40902",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/career.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/career.mjs",
+        "sha256": "28c67ba61210bed3ddf9131779c550a070d24c02ed2536bfc6f9c7f203c33a4e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/duel-chart.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/duel-chart.mjs",
+        "sha256": "e49f6144ddf82c4d5debe54ad7996e41026e99add5cb025ee7319f82dda5fb7c",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/duel.css",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/duel.css",
+        "sha256": "7668017f311244a611d3e0e92ec670f26d0827ee9d7d39cb1be38372ab8e3cf1",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/equity.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/equity.mjs",
+        "sha256": "e80d544b254b38abeef9dbb0fc46eee74857e06f89434c4e910fd85e6726ba23",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/game.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/game.mjs",
+        "sha256": "3ac4455520606b7e6d1727b166fe28ce263eee2b027a21386758c85402062d1b",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/home.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/home.mjs",
+        "sha256": "3832934691bc2af0666a069e04534b03530a5c5f4c6d17575ba5d07ad7121503",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/index.html",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/index.html",
+        "sha256": "c3b5b6d4483ded63c72df77ce9bf116ec4463bed4dfd52be24a0b314629586a0",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/result.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/result.mjs",
+        "sha256": "00a0b5ba69c12fd94e6ea210bb136ffd362bf44b697352d8c1a5c294bfd4ff65",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/setup.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/setup.mjs",
+        "sha256": "f8ceb6db8a5fb975492fad248a71d4fd4c82a39f2f2aa18f2794e5d44b1e57ad",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/duel/ui.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/duel/ui.mjs",
+        "sha256": "9e21c8a96acb7b2e61e9e2face304db45b86399001e01e7368b4d6378e9549ed",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/indicator-editor.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/indicator-editor.mjs",
+        "sha256": "8ea740322f0223c9d178fb2ed761f406cbafd1ebaccd2a4320411e3a652463ce",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/indicator-layer.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/indicator-layer.mjs",
+        "sha256": "de71f7a0fce56b3a03cdc2463bbb21a7f8250d7653878827dd518639649143c6",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/indicator-ui.css",
+        "destination": "apps/server/Plugin/VTrade/frontend/indicator-ui.css",
+        "sha256": "ddc4fb1f4039eda4d4dd0b9adb39eecef6744eee83d2678379e621f7ea7e84d6",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/indicators.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/indicators.mjs",
+        "sha256": "6aec19da7f50e8f669e2e968c633952cd5a39056b69b7f7dfb6befc8ecadbb9e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/theme.css",
+        "destination": "apps/server/Plugin/VTrade/frontend/theme.css",
+        "sha256": "e1feda505318d97ee55747dd2d77e0be925b7b337a02f7f2e90e8eaf89e29257",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/lucide/LICENSE",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/lucide/LICENSE",
+        "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/lucide/README.md",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/lucide/README.md",
+        "sha256": "9ded729b7793677ff25ac2e0ff08adc050dbbf83865ded9010fbb5c090f98392",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/lucide/build-subset.cjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/lucide/build-subset.cjs",
+        "sha256": "6ba9c54e8bd1a981399cefb9212e36966fe99036c2df9b4ffd9b60e2e48c9a9f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/lucide/lucide-subset.js",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/lucide/lucide-subset.js",
+        "sha256": "a9797b88a76451ba72b0e15f58c874170716082c9ea9e3de0f7f3d40d5518490",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/vcp-ui/LICENSE",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/vcp-ui/LICENSE",
+        "sha256": "0f91b7241ecf9f41468b50fba41f2bf48709644779ca543d1ec05865ac6489ff",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/vcp-ui/NOTICE.md",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/vcp-ui/NOTICE.md",
+        "sha256": "9e9b97592ee084d660ca3ea302c8bbdbf26229861f57fd927dfc1158b15d510f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/vcp-ui/appearance.css",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/vcp-ui/appearance.css",
+        "sha256": "e863f2f1438980744216c32af68bd480ac55dd30ef9270fe6f4fa142cceab6e8",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/vcp-ui/component-manifest.js",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/vcp-ui/component-manifest.js",
+        "sha256": "c9021f1909600cebbfab24b07de659f9d601917c90bd75a897117033075ac3f1",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/vcp-ui/components.css",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/vcp-ui/components.css",
+        "sha256": "95d6a8ba79b231e602133ee50099c484dce10d4788fe39f99409cbb2922fe361",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/vcp-ui/lucide-adapter.js",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/vcp-ui/lucide-adapter.js",
+        "sha256": "6f8aedeeb312ce9c4bb0db1f6132e841ae0369e8765a6b2a15951f68f6db3c59",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/vcp-ui/tokens.css",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/vcp-ui/tokens.css",
+        "sha256": "9d0a85daa8c9e11d1da9e922b0c9e6c8efb47066205c1572e32472adc372651d",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/vendor/vcp-ui/vcp-ui.js",
+        "destination": "apps/server/Plugin/VTrade/frontend/vendor/vcp-ui/vcp-ui.js",
+        "sha256": "222e117980b6ac79a7be1babfe5f192e6fb10057c39f32cb4b10797149cff742",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/workspace/app.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/workspace/app.mjs",
+        "sha256": "83d629c73d91df6b201e7b578b172c6d7c16412f83c2dd210a384b984f6a58a8",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/workspace/dock.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/workspace/dock.mjs",
+        "sha256": "abb5d07d5ae30837d14c5ec66d3c53f0532c2bedcda097f6dfbe9a15087f6c73",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/workspace/index.html",
+        "destination": "apps/server/Plugin/VTrade/frontend/workspace/index.html",
+        "sha256": "0eebc57aea62ea8db127b8fb1e88b5efd5d61f47fa4347c61f6bed5703d8864d",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/workspace/notice.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/workspace/notice.mjs",
+        "sha256": "f2d54889e5d854132aa9710ce489e1d8f330f58a389d72df8cf21c2a6e4750d1",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/workspace/panels.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/workspace/panels.mjs",
+        "sha256": "4333fd10ca202db7d5085e012bb86e6711be4239c245e62281000af5d630e639",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/workspace/presets.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/workspace/presets.mjs",
+        "sha256": "4de5c1957e343fb02190941583989939f128ce54e85ffca34e055719b6f88024",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/workspace/settings.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/workspace/settings.mjs",
+        "sha256": "230bcc39f604c07d19e0822f85ac1e53b4cbb9d4f26bf1db9a0c5fc67747e4e2",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/workspace/store.mjs",
+        "destination": "apps/server/Plugin/VTrade/frontend/workspace/store.mjs",
+        "sha256": "3bd231914ec08f97aa2bb3024955590b2b456cc4e59a0e31b1225ddbcebb5da6",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/frontend/workspace/workspace.css",
+        "destination": "apps/server/Plugin/VTrade/frontend/workspace/workspace.css",
+        "sha256": "67cfa14910124ba5bcbc014afcd55f2778d63a0f5f50abf0f03e597e0412f3d9",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/http.cjs",
+        "destination": "apps/server/Plugin/VTrade/http.cjs",
+        "sha256": "96b39645fedb3c0ebcc265b11e0269912e3cfc309418355027de5bdbf7d3417b",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/package.json",
+        "destination": "apps/server/Plugin/VTrade/package.json",
+        "sha256": "248b08fa4734059ef17ec45dd96fc5268b4be506200920dcb06cbca4f7e14225",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/plugin-manifest.json",
+        "destination": "apps/server/Plugin/VTrade/plugin-manifest.json.block",
+        "sha256": "126bf3dcb5aa58a19c61e1de5f5f66bf3ed09ac5fcf311c5ab983277895be0b6",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/preview.cjs",
+        "destination": "apps/server/Plugin/VTrade/preview.cjs",
+        "sha256": "762d1f7b9aa514ec2d7cf2db77b5cc570b2a6e898ad83a89717487efb324d908",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/scripts/vtrade_download.py",
+        "destination": "apps/server/Plugin/VTrade/scripts/vtrade_download.py",
+        "sha256": "424c4eb86e75fe34c2cc3e504098b815fc1f9cb56f3e3e6e37aa8aaa600ac2b0",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/sources.example.json",
+        "destination": "apps/server/Plugin/VTrade/sources.example.json",
+        "sha256": "7c4bcabff87d5a2ff4a381277b7fdcb7967cda2ef0446b6641882d914771c75a",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/chart.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/chart.test.cjs",
+        "sha256": "5759fe3829926d63e48f68dc4b9c691a0d2c0f3c12ed9bbb51f914b97d239a6f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/core.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/core.test.cjs",
+        "sha256": "96d2267d87b33c54490fc37a1a2d90f6920f5f3bff6d1599b9b9076f97a20fe8",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/duel-agent.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/duel-agent.test.cjs",
+        "sha256": "8c3277159907792909ff4b75a70ef4bcbbd8328e141a12e31062aaf50c05eb1a",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/duel-modes.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/duel-modes.test.cjs",
+        "sha256": "99aabfb8910f555fc649948c6cdadcbb0115595bcff5287115ef285ac2dfbd09",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/duel-score.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/duel-score.test.cjs",
+        "sha256": "c2d8de943c127d087488838b34269e8c0f70f8245c4a3269ab077130d2fe636e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/duel.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/duel.test.cjs",
+        "sha256": "dc5b7dea8d6e80a5fc25c7045498fe8cb4c8185e42b3bd2d2043082609c884a4",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/features.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/features.test.cjs",
+        "sha256": "1fa74bdc523ea944d0c9dfc9467281c66ef05d997f6ed5995eb6cceb7a050c1d",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/http.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/http.test.cjs",
+        "sha256": "e72f705fed6b04e39dae26045cb23acd25997b7b7f7dfaa2381a66cd806fbb88",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/invariants.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/invariants.test.cjs",
+        "sha256": "6561e7b20a1d9c0dda2ae7f1364a27c29d2b130693b99af35f2485639ce93ac9",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/market.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/market.test.cjs",
+        "sha256": "d186bed7cb1eefa0de005af86d2d06b0d0cfff1abcf182e2cc5ff8bb51b858d5",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/slots.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/slots.test.cjs",
+        "sha256": "bcf3189c523c094557ef1cf34e1c92de68f2653e41001e48264e6ade5ce983f7",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/sync.test.cjs",
+        "destination": "apps/server/Plugin/VTrade/tests/sync.test.cjs",
+        "sha256": "b03dd15498c8466261d33f60340f46ceb17505718431c21c751d5668e8890fa7",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VTrade/tests/test_vtrade_download.py",
+        "destination": "apps/server/Plugin/VTrade/tests/test_vtrade_download.py",
+        "sha256": "000bdeee795ac886a8949e64a10567b2bd90ba814c74260f18a0fd90d7cea4d4",
+        "mode": "100644"
+      }
+    ],
+    "VideoGenerator": [
+      {
+        "source": "Plugin/VideoGenerator/README.md",
+        "destination": "apps/server/Plugin/VideoGenerator/README.md",
+        "sha256": "0d65c027d59d68ea74661439a566f28b6cd9ae14b5d0cfda5b1d09480a1e84c2",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VideoGenerator/config.env.example",
+        "destination": "apps/server/Plugin/VideoGenerator/config.env.example",
+        "sha256": "0cbe9b037ebc297e0f465748114a3fa609790936eb1dfb3bf75755e54e6176f8",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VideoGenerator/plugin-manifest.json",
+        "destination": "apps/server/Plugin/VideoGenerator/plugin-manifest.json.block",
+        "sha256": "bad004f996450e2235b91cd190d7089fe6ab4f10c5c8b245ad3c1765cc48764e",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VideoGenerator/requirements.txt",
+        "destination": "apps/server/Plugin/VideoGenerator/requirements.txt",
+        "sha256": "5dff02054beeb5ef84a468619e60e87ad3e6f2a6eb90c9b2d78da24f3ed225f6",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/VideoGenerator/video_handler.py",
+        "destination": "apps/server/Plugin/VideoGenerator/video_handler.py",
+        "sha256": "d0e2db2b92a432b280d85fb2d9ec15f09290f5249af4ef9f516cbe2b617c63fa",
+        "mode": "100644"
+      }
+    ],
+    "WeatherInfoNow": [
+      {
+        "source": "Plugin/WeatherInfoNow/plugin-manifest.json",
+        "destination": "apps/server/Plugin/WeatherInfoNow/plugin-manifest.json.block",
+        "sha256": "8277949822df75d058f87931ff7cecc3b3fc96775b94413ab0f85150977b5440",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/WeatherInfoNow/weather-info-now.js",
+        "destination": "apps/server/Plugin/WeatherInfoNow/weather-info-now.js",
+        "sha256": "73cfd0716cb643434074a32b911b4ae46c9c0c1937be18597d332db74ec2db01",
+        "mode": "100644"
+      }
+    ],
+    "YouSearch": [
+      {
+        "source": "Plugin/YouSearch/README.md",
+        "destination": "apps/server/Plugin/YouSearch/README.md",
+        "sha256": "0cff3b45bbb9e64f25a9e14647981105dc4067e31aebd69d7b59212ba43bf5a0",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/YouSearch/YouSearch.js",
+        "destination": "apps/server/Plugin/YouSearch/YouSearch.js",
+        "sha256": "3060e300bd72ad1dbb6c3eab62092db585ea3ec0d2765f6e353499ac4eef8e9f",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/YouSearch/config.env.example",
+        "destination": "apps/server/Plugin/YouSearch/config.env.example",
+        "sha256": "767d85e3d392a561223a76cdff0d1b1bc9eafab847af83e25e524d6b016d6dd9",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/YouSearch/plugin-manifest.json",
+        "destination": "apps/server/Plugin/YouSearch/plugin-manifest.json.block",
+        "sha256": "b90d6ce9bd7e88a2a1f0780d72fc779f3d0ac3adb3d6d8b0785ef5f11809b686",
+        "mode": "100644"
+      }
+    ],
+    "ZImageTurboGen": [
+      {
+        "source": "Plugin/ZImageTurboGen/ZImageTurboGen.mjs",
+        "destination": "apps/server/Plugin/ZImageTurboGen/ZImageTurboGen.mjs",
+        "sha256": "f8bcdc405fd83a09f705517588b712a221baffb67275f722b2fdc8360fad6074",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ZImageTurboGen/config.env.example",
+        "destination": "apps/server/Plugin/ZImageTurboGen/config.env.example",
+        "sha256": "b265f749708b72017b0057f77550e372435791ee3ea3a7e1b3cc27c3024fb835",
+        "mode": "100644"
+      },
+      {
+        "source": "Plugin/ZImageTurboGen/plugin-manifest.json",
+        "destination": "apps/server/Plugin/ZImageTurboGen/plugin-manifest.json.block",
+        "sha256": "bb4e3e7c53fb041030bb672666a6778283cd1f4739c2681bf118eb46262c4f84",
+        "mode": "100644"
+      }
+    ]
+  },
+  "manifest_contracts": {
+    "AICodeWorker": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "AgentMessage": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "AgnesGen": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "AgnesVideoGen": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "asynchronous",
+      "protocol": "stdio"
+    },
+    "AnySearch": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "ArtistMatcher": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "BrowserSearch": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "hybridservice",
+      "protocol": "direct"
+    },
+    "CapturePreprocessor": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "messagePreprocessor",
+      "protocol": "direct"
+    },
+    "ChromeBridge": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "hybridservice",
+      "protocol": "direct"
+    },
+    "DailyNoteManager": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "hybridservice",
+      "protocol": "direct"
+    },
+    "DeedPage": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "DeepWikiVCP": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "DigitalOracle": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "DynamicToolBridge": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "FlashDeepSearch": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "LightMemo": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "hybridservice",
+      "protocol": "direct"
+    },
+    "LinuxShellExecutor": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "hybridservice",
+      "protocol": "direct"
+    },
+    "NanoBananaGen2": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "ParallelSearch": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "PluginManager": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "hybridservice",
+      "protocol": "direct"
+    },
+    "SSHManagerService": {
+      "original_name": "plugin-manifest.json.block",
+      "missing_contract_fields": [],
+      "type": "service",
+      "protocol": "direct"
+    },
+    "ScheduleBriefing": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "static",
+      "protocol": "stdio"
+    },
+    "ScheduleManager": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "SciCalculator": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "SemanticGroupEditor": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "ThoughtClusterManager": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "TimedTaskQuery": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "UserAuth": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [
+        "communication"
+      ],
+      "type": "static",
+      "protocol": null
+    },
+    "VCPClawMail": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "hybridservice",
+      "protocol": "direct"
+    },
+    "VCPForumLister": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "static",
+      "protocol": "stdio"
+    },
+    "VCPLog": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "service",
+      "protocol": "direct"
+    },
+    "VCPTaskAssistant": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "hybridservice",
+      "protocol": "direct"
+    },
+    "VCPToolBridge": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "hybridservice",
+      "protocol": "direct"
+    },
+    "VSearch": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "VTrade": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "hybridservice",
+      "protocol": "direct"
+    },
+    "VideoGenerator": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "asynchronous",
+      "protocol": "stdio"
+    },
+    "WeatherInfoNow": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "static",
+      "protocol": "stdio"
+    },
+    "YouSearch": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    },
+    "ZImageTurboGen": {
+      "original_name": "plugin-manifest.json",
+      "missing_contract_fields": [],
+      "type": "synchronous",
+      "protocol": "stdio"
+    }
+  },
+  "omitted_private_config_paths": [
+    "Plugin/LinuxShellExecutor/config.env"
+  ],
+  "deferred": {
+    "SkillBridge": "review tracked generated/build/binary artifacts separately"
+  },
+  "production_changes": false
+}

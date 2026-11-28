@@ -1,0 +1,214 @@
+{
+  "status": "REVIEW_REQUIRED",
+  "fixed_source_git_blob_match": 293,
+  "javascript_syntax_checked": 126,
+  "python_ast_checked": 29,
+  "manifest_count": 39,
+  "entrypoints": [
+    {
+      "plugin": "AICodeWorker",
+      "entry": "AICodeWorker.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "AgentMessage",
+      "entry": "AgentMessage.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "AgnesGen",
+      "entry": "AgnesGen.mjs",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "AgnesVideoGen",
+      "entry": "AgnesVideoGen.mjs",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "AnySearch",
+      "entry": "AnySearch.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "ArtistMatcher",
+      "entry": "artist_matcher.py",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "BrowserSearch",
+      "entry": "BrowserSearch.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "CapturePreprocessor",
+      "entry": "CapturePreprocessor.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "ChromeBridge",
+      "entry": "ChromeBridge.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "DailyNoteManager",
+      "entry": "daily-note-manager.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "DeedPage",
+      "entry": "DeedPage.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "DeepWikiVCP",
+      "entry": "DeepWikiVCP.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "DigitalOracle",
+      "entry": "digital_oracle_vcp.py",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "DynamicToolBridge",
+      "entry": "noop.js",
+      "local_entry_exists": false
+    },
+    {
+      "plugin": "FlashDeepSearch",
+      "entry": "FlashDeepSearch.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "LightMemo",
+      "entry": "LightMemo.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "LinuxShellExecutor",
+      "entry": "LinuxShellExecutor.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "NanoBananaGen2",
+      "entry": "NanoBananaGen.mjs",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "ParallelSearch",
+      "entry": "ParallelSearch.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "PluginManager",
+      "entry": "PluginManager.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "SSHManagerService",
+      "entry": "SSHManagerService.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "ScheduleBriefing",
+      "entry": "ScheduleBriefing.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "ScheduleManager",
+      "entry": "ScheduleManager.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "SciCalculator",
+      "entry": "calculator.py",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "SemanticGroupEditor",
+      "entry": "SemanticGroupEditor.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "ThoughtClusterManager",
+      "entry": "ThoughtClusterManager.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "TimedTaskQuery",
+      "entry": "TimedTaskQuery.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "UserAuth",
+      "entry": "auth.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "VCPClawMail",
+      "entry": "VCPClawMail.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "VCPForumLister",
+      "entry": "VCPForumLister.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "VCPLog",
+      "entry": "VCPLog.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "VCPTaskAssistant",
+      "entry": "vcp-task-assistant.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "VCPToolBridge",
+      "entry": "index.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "VSearch",
+      "entry": "VSearch.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "VTrade",
+      "entry": "VTrade.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "VideoGenerator",
+      "entry": "video_handler.py",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "WeatherInfoNow",
+      "entry": "weather-info-now.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "YouSearch",
+      "entry": "YouSearch.js",
+      "local_entry_exists": true
+    },
+    {
+      "plugin": "ZImageTurboGen",
+      "entry": "ZImageTurboGen.mjs",
+      "local_entry_exists": true
+    }
+  ],
+  "errors": [
+    {
+      "plugin": "DynamicToolBridge",
+      "type": "missing_local_entry",
+      "entry": "noop.js"
+    }
+  ],
+  "credential_pattern_markers": [],
+  "git_ignored_import_paths": [],
+  "active_manifests_added": 0
+}
