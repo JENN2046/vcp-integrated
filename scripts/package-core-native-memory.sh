@@ -21,6 +21,7 @@ git archive "$commit" | tar -xf - -C "$stage"
 # Only these generated build assets are included. Dependencies install from the committed locks.
 assets=(
   apps/server/rust-vexus-lite/vexus-lite.linux-x64-gnu.node
+  apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-x86_64-unknown-linux-gnu
   apps/server/Plugin/NativeSync/mobile-dist
   apps/desktop/modules/services/chatDataService/bin/linux-x64
 )
