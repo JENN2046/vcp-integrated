@@ -1,0 +1,178 @@
+{
+  "status": "NATIVE_RANKING_AND_DEPENDENCY_FIXES_VERIFIED",
+  "rank_grid": {
+    "sampleCount": 15,
+    "original": 3,
+    "holdout": 12,
+    "libraryCount": 3,
+    "topK": 8,
+    "scores": [
+      {
+        "alpha": 0.65,
+        "original": 2,
+        "holdout": 12,
+        "total": 14,
+        "mrr": 0.88889,
+        "missRank": null,
+        "regressedBaselineHits": 0
+      },
+      {
+        "alpha": 0.75,
+        "original": 3,
+        "holdout": 12,
+        "total": 15,
+        "mrr": 0.95556,
+        "missRank": 1,
+        "regressedBaselineHits": 0
+      },
+      {
+        "alpha": 0.85,
+        "original": 3,
+        "holdout": 12,
+        "total": 15,
+        "mrr": 0.90222,
+        "missRank": 3,
+        "regressedBaselineHits": 0
+      },
+      {
+        "alpha": 0.9,
+        "original": 3,
+        "holdout": 12,
+        "total": 15,
+        "mrr": 0.91333,
+        "missRank": 1,
+        "regressedBaselineHits": 0
+      },
+      {
+        "alpha": 0.95,
+        "original": 3,
+        "holdout": 12,
+        "total": 15,
+        "mrr": 0.91333,
+        "missRank": 1,
+        "regressedBaselineHits": 0
+      },
+      {
+        "alpha": 0.98,
+        "original": 3,
+        "holdout": 12,
+        "total": 15,
+        "mrr": 0.94667,
+        "missRank": 1,
+        "regressedBaselineHits": 0
+      },
+      {
+        "alpha": 1,
+        "original": 3,
+        "holdout": 12,
+        "total": 15,
+        "mrr": 0.94667,
+        "missRank": 1,
+        "regressedBaselineHits": 0
+      }
+    ],
+    "provider": {
+      "requests": 1,
+      "inputs": 15,
+      "success": 1,
+      "failed": 0,
+      "localModelCalls": 0,
+      "byChannel": {
+        "7": 1
+      }
+    },
+    "scope": "source-derived queries, fixed selection, same native retrieval graph; no algorithm changes"
+  },
+  "ranking_entrypoints": {
+    "status": "PASS",
+    "lightMemoTargetHit": true,
+    "ragTargetHit": true,
+    "lightMemo": {
+      "k": 8,
+      "alpha": 0.75,
+      "targetRank": 1
+    },
+    "rag": {
+      "k": 8,
+      "alpha": 0.75,
+      "targetRank": 1
+    },
+    "provider": {
+      "requests": 2,
+      "inputs": 2,
+      "success": 2,
+      "failed": 0,
+      "localModelCalls": 0,
+      "byChannel": {
+        "7": 1,
+        "41": 1
+      }
+    },
+    "scope": "actual plugin manager + patched native config + exact original missed private sample, no external chat model"
+  },
+  "node_import_checks": [
+    {
+      "plugin": "DeedPage",
+      "dependency": "@modelcontextprotocol/sdk/client/index.js",
+      "status": "PASS"
+    },
+    {
+      "plugin": "DeedPage",
+      "dependency": "@modelcontextprotocol/sdk/client/streamableHttp.js",
+      "status": "PASS"
+    },
+    {
+      "plugin": "ParallelSearch",
+      "dependency": "@modelcontextprotocol/sdk/client/index.js",
+      "status": "PASS"
+    },
+    {
+      "plugin": "ParallelSearch",
+      "dependency": "@modelcontextprotocol/sdk/client/streamableHttp.js",
+      "status": "PASS"
+    },
+    {
+      "plugin": "VCPClawMail",
+      "dependency": "@clawemail/node-sdk",
+      "status": "PASS"
+    },
+    {
+      "plugin": "VCPClawMail",
+      "dependency": "pdf-parse",
+      "status": "PASS"
+    },
+    {
+      "plugin": "FileOperator",
+      "dependency": "chardet",
+      "status": "PASS"
+    }
+  ],
+  "python": {
+    "platform": "Linux x86_64 Python 3.14.4",
+    "locked_packages": 28,
+    "wheelhouse_offline_restore": "PASS",
+    "direct_imports": 8,
+    "lock_sha256": "7ca88da85b0fbc01ac168d26c93c977e83d2ecf634de91a7bce8c3fe0ea5a74c"
+  },
+  "dynamic_registry": {
+    "author_suite": "79 PASS / 1 FAIL",
+    "failure": "test expected retired plugin-private env watcher; current JSON-only hot-reload contract targeted postcheck PASS",
+    "production_code_changed": false
+  },
+  "runtime_config_selection": {
+    "TDB_KNOWLEDGE_HYBRID_ALPHA": "0.75",
+    "old_defaults_preserved": true,
+    "deployment_applied": false
+  },
+  "security_boundaries": {
+    "no_core_code_change": true,
+    "no_new_agent_grants": true,
+    "no_private_extension_gate_change": true
+  },
+  "remaining": [
+    "target divergent config retained; semantic merge not certified",
+    "formal identity grants require approval",
+    "QQBot external hybrid denied",
+    "live external tool and chat acceptance pending"
+  ]
+}

@@ -309,7 +309,7 @@ class TDBPlaceholderProcessor {
             topK: fetchK,
             expandDepth: 1,
             minScore: 0.1,
-            hybridAlpha: 0.65,
+            hybridAlpha: this.tdbKnowledgeManager.config?.hybridAlpha ?? 0.65,
             expand: useExpand
         });
 

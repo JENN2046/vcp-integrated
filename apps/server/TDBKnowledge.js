@@ -47,6 +47,13 @@ class TDBKnowledgeManager {
         const configuredRootPath = config.rootPath || process.env.TDB_KNOWLEDGE_ROOT_PATH || path.join(__dirname, 'knowledge');
         const configuredStorePath = config.storePath || process.env.TDB_KNOWLEDGE_STORE_PATH || path.join(__dirname, 'VectorStoreTDB');
 
+        const hybridAlphaSetting = config.hybridAlpha ?? process.env.TDB_KNOWLEDGE_HYBRID_ALPHA;
+        const hybridAlpha = hybridAlphaSetting == null || String(hybridAlphaSetting).trim() === ''
+            ? undefined : Number(hybridAlphaSetting);
+        if (hybridAlpha !== undefined && (!Number.isFinite(hybridAlpha) || hybridAlpha < 0 || hybridAlpha > 1)) {
+            throw new RangeError('TDB_KNOWLEDGE_HYBRID_ALPHA must be between 0 and 1');
+        }
+
         this.config = {
             enabled: (process.env.TDB_KNOWLEDGE_ENABLED || 'false').toLowerCase() === 'true',
             rootPath: path.resolve(configuredRootPath),
@@ -80,7 +87,8 @@ class TDBKnowledgeManager {
             autoBuildQuiver: (process.env.TDB_KNOWLEDGE_AUTO_BUILD_QUIVER || 'true').toLowerCase() === 'true',
             idleUnloadHours: parseFloat(process.env.TDB_KNOWLEDGE_IDLE_UNLOAD_HOURS || '0') || 0,
             idleSweepIntervalMs: parseInt(process.env.TDB_KNOWLEDGE_IDLE_SWEEP_INTERVAL_MS, 10) || 15 * 60 * 1000,
-            ...config
+            ...config,
+            hybridAlpha
         };
 
         this.initialized = false;
@@ -995,7 +1003,7 @@ class TDBKnowledgeManager {
             const topK = options.topK || 10;
             const expandDepth = options.expandDepth ?? 1;
             const minScore = options.minScore ?? 0.1;
-            const hybridAlpha = options.hybridAlpha ?? 0.7;
+            const hybridAlpha = options.hybridAlpha ?? this.config.hybridAlpha ?? 0.7;
 
             const payloadFilter = options.payloadFilter || options.filter || null;
             const hits = handle.db.searchHybrid(
