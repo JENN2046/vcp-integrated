@@ -1,0 +1,150 @@
+{
+  "status": "PRIORITY_NATIVE_RUNTIME_PARTIAL_PASS",
+  "candidate_base": "1a005c749b75d609ae5c6836838ad5fc95a935c3",
+  "execution": "Actual PluginManager, native JS/Rust runtime, isolated synthetic data and local synthetic provider; actual Core Work and native child tool dispatch; no production changes",
+  "initial_receipt": "/home/jenn/AGENTS_OS_Workspace/ops/validation/native-production-convergence-r1/native-plugin-runtime-r1-20261129/receipts/runtime-plugin-execution.json",
+  "postcheck_receipt": "/home/jenn/AGENTS_OS_Workspace/ops/validation/native-production-convergence-r1/native-plugin-runtime-postcheck-r1-20261129/receipts/runtime-postcheck.json",
+  "original_steps": {
+    "native_manifest_discovery": {
+      "status": "PASS",
+      "count": 12,
+      "names": [
+        "AgentAssistant",
+        "AgentMessage",
+        "ContextFoldingV2",
+        "DailyNote",
+        "DailyNoteManager",
+        "LightMemo",
+        "MagiAgent",
+        "MemoryThinkingTray",
+        "OneRing",
+        "RAGDiaryPlugin",
+        "ThoughtClusterManager",
+        "VCPTimeLine"
+      ],
+      "initializationErrors": []
+    },
+    "native_memory_dependency_injection": {
+      "status": "PASS",
+      "sameNativeHotManager": true,
+      "sameNativeColdManager": true
+    },
+    "LightMemo_hot_rivermemo": {
+      "status": "PASS",
+      "nativeToolDispatch": true
+    },
+    "LightMemo_cold_tdb": {
+      "status": "PASS",
+      "nativeToolDispatch": true
+    },
+    "RAGDiaryPlugin_direct_diary": {
+      "status": "PASS",
+      "systemInjection": true
+    },
+    "DailyNoteManager_list": {
+      "status": "FAIL",
+      "error": "missing marker NATIVE_REBUILD_UPDATED_FIXTURE; result={\"status\":\"success\",\"result\":\"在「FixtureA」文件夹中，日期范围 2026-11-01 ~ 2026-11-30 内未找到任何日记文件。\",\"timestamp\":\"2026-11-29T01:26:52.236+08:00\"}"
+    },
+    "DailyNote_create": {
+      "status": "PASS",
+      "files": 1,
+      "isolatedOnly": true
+    },
+    "MemoryThinkingTray_move": {
+      "status": "PASS",
+      "movedToTail": true,
+      "cacheBreakpoint": true
+    },
+    "ThoughtClusterManager_create_list": {
+      "status": "PASS",
+      "stdioCreateAndRead": true
+    },
+    "AgentMessage_stdio": {
+      "status": "PASS",
+      "nativeStdio": true,
+      "websocketDeliveryNotClaimed": true
+    },
+    "native_context_services_loaded": {
+      "status": "PASS",
+      "contextFolding": true,
+      "oneRing": true,
+      "timeline": true,
+      "executionNotClaimed": true
+    },
+    "AgentAssistant_native_load": {
+      "status": "PASS",
+      "pinnedManifest": true,
+      "integratedLifecycleRetained": true
+    },
+    "MagiAgent_meeting": {
+      "status": "FAIL",
+      "error": "missing marker Synthetic native deliberation result.; result={\"status\":\"success\",\"result\":\"╔══════════════════════════════════════════════════╗\\r\\n║    ███╗   ███╗ █████╗  ██████╗ ██╗ █████╗ ██╗    ║\\r\\n║    ████╗ ████║██╔══██╗██╔════╝ ██║██╔══██╗██║    ║\\r\\n║    ██╔████╔██║███████║██║  ███╗██║███████║██║    ║\\r\\n║    ██║╚██╔╝██║██╔══██║██║   ██║██║██╔══██║██║    ║\\r\\n║    ██║ ╚═╝ ██║██║  ██║╚██████╔╝██║██║  ██║██║    ║\\r\\n║    ╚═╝     ╚═╝╚═╝  ╚═╝ ╚═════╝ ╚═╝╚═╝  ╚═╝╚═╝    ║\\r\\n║                "
+    }
+  },
+  "postcheck_steps": {
+    "DailyNoteManager_list_native_created_file": {
+      "status": "PASS",
+      "nativeWriterFilenameAccepted": true
+    },
+    "MagiAgent_native_meeting_and_callback": {
+      "status": "PASS",
+      "models": [
+        "magi-MELCHIOR",
+        "magi-BALTHASAR",
+        "magi-CASPER",
+        "magi-summary"
+      ],
+      "discussionRounds": 1,
+      "statements": 3,
+      "callback": "Succeed",
+      "archive": 1
+    },
+    "MetaThinkingV3_native_star_pool": {
+      "status": "FAIL",
+      "error": "native preprocessor did not produce recognized MetaThinking V3 output: [{\"role\":\"system\",\"content\":\"$$势陷[∂11-04 ∧ ∇11-02]_φ ↦ 思奇 σ_∞(11-05 ⊖ φ) ∥ ⊘(r_⊥) →_{τ,x} ?$$\"},{\"role\":\"user\",\"content\":\"Analyze photographic studio exposure and color.\"}]"
+    },
+    "Core_RAG_allowed_and_denied_same_display": {
+      "status": "PASS",
+      "allowedWork": "completed",
+      "deniedWork": "completed",
+      "allowedModelInputMarker": 1,
+      "deniedModelInputMarker": 0
+    },
+    "Core_AgentAssistant_native_child_ledger": {
+      "status": "PASS",
+      "parent": "completed",
+      "child": "completed",
+      "settledChildAttempts": 2,
+      "childToolResultsInParentLedger": 0,
+      "actualNativeTool": true
+    }
+  },
+  "meta_thinking_source_contract_review": {
+    "native_system_formula_generated": true,
+    "placeholder_replaced": true,
+    "user_message_preserved": true,
+    "original_assertion_result": "FAIL",
+    "reason": "isMetaThinkingV3Message recognizes unmarked user formula messages, not system placeholders replaced in place. Native system formula generation confirmed; model egress not yet independently verified."
+  },
+  "AgentAssistant_manifest": {
+    "source_commit": "699ed4b3a0c0b08124cb8f8cf14f7e154f00af24",
+    "sha256": "914cbc2f75c93f1b53d67bbff23be651933cfe83a46f6f049b3241fde45d952f",
+    "staged_as": "plugin-manifest.json.block",
+    "existing_integrated_implementation_preserved": true
+  },
+  "shutdown": {
+    "native_shutdown_completed": true,
+    "residual_handles": [
+      "FSWatcher",
+      "FSWatcher"
+    ],
+    "natural_process_exit_not_certified": true
+  },
+  "remaining": [
+    "MetaThinking full Core outbound model input and formal history isolation",
+    "OneRing, ContextFoldingV2 and VCPTimeLine dedicated behavior acceptance beyond loading",
+    "AgentMessage real frontend delivery",
+    "real inherited Agent configuration and real rebuilt KB acceptance",
+    "production plugin activation not authorized"
+  ]
+}
