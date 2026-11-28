@@ -1,23 +1,54 @@
-# Linux native single-checkout update (candidate R1)
+# Linux native single-checkout update
 
-Use one detached Git checkout of an accepted Integrated commit. VCP keeps its normal server layout and its real config.env. TVStxt remains native; Agent, hot/cold originals and stores, and Core use six explicit real external paths. Do not commit the local runtime changes. PM2 uses a dedicated short PM2_HOME and the native ecosystem wrapper.
+Use one detached Git checkout of an accepted Integrated commit. VCP keeps its normal server layout and its real `config.env`. TVStxt remains native; Agent, hot/cold originals and stores, and Core use six explicit real external paths. Do not commit local runtime changes. Unchanged dependencies, frontend assets, Rust binaries and knowledge indexes are reused.
 
-From the checkout root, using Node 24, Python 3, Git and the existing locked native dependencies:
+## One service lifecycle
 
-    ./update.sh <approved-40-character-commit>
+`systemd` owns the PM2 foreground process. PM2's native `pm2-runtime` owns the `vcp-main` and `vcp-admin` single-instance fork processes. The existing ecosystem wrapper disables watch and allows 75 seconds for the main application and 20 seconds for admin to stop.
 
-This fetches the exact origin commit and prints the update plan. It does not stop or update the instance. Resolve reported conflicts before applying. The installed revision must be an ancestor of the target.
+`scripts/systemd/vcp-integrated-core.service` is the production-layout template. Installing it or replacing an existing production service requires the corresponding deployment approval. Preserve the host's existing resource controls. Its fixed Node interpreter, native working directory and short `PM2_HOME` are runtime settings; business configuration stays in the one native `config.env`. Do not add a second business EnvironmentFile or a competing PM2 startup/resurrect service.
 
-After stopping external ingress and allowing all Work and AA activity to settle, apply with a new private backup location outside checkout and data roots:
+The unit uses `Type=simple`, `KillMode=mixed` and a 120-second stop timeout. systemd sends SIGTERM to the foreground PM2 process, which performs the native application shutdown. The updater controls that same unit for updates and rollback; it never starts or kills a PM2 daemon from the caller. There is no direct-PM2 fallback.
 
-    PM2_HOME=/var/lib/vcp-integrated-core/pm2 ./update.sh <approved-40-character-commit> --apply --maintenance --backup-dir /var/backups/vcp-integrated-core/<new-id>
+Status reads use PM2's existing RPC connection without its auto-starting CLI/API path. The unit, service user, working directory, PM2 PID, application scripts, fixed interpreter and cgroup membership must match. Stopped-state queries do not create a daemon. The current Linux membership and drain check expects cgroup v2.
 
-The maintenance flag is an operator assertion, not a network isolation implementation. Keep ingress closed until the receipt is reviewed. Use the same service user and PM2_HOME as the installed application. Include any additional external plugin data roots explicitly; review their ownership and shutdown semantics. Use --local only for an already-fetched exact object, e.g. offline acceptance.
+## Plan and apply
 
-The updater preserves private and changed tracked native configuration, uses Git's native three-way merge only for overlapping text defaults, rejects collisions and unresolved conflicts, preserves the logical manifest enabled/blocked state, and stops/starts the native PM2 process pair. Changed build inputs invoke existing locked npm, native Vexus, Rust searcher and frontend commands. Unchanged outputs are reused. Python plugin environment changes require separate review.
+From the checkout root, using the existing Node 24, Python 3, Git and locked native dependencies:
 
-Backups are private. receipt.json records the phase/result; backup.json records the previous runtime files, external roots and Core facts; build/ contains affected prior build assets; failed-data/ and failed-private/ retain failed candidate state. A successful update returns PASS. A successfully recovered failure returns ROLLED_BACK with exit 2. Any other failure or interrupted operation requires inspection and maintenance-mode recovery; do not blindly rerun. Never use git reset --hard or git clean -fdx to resolve local configuration conflicts.
+```sh
+./update.sh <approved-40-character-commit>
+```
 
-This is not a generic schema migration engine. The current Core checks reject schema or confirmed fact drift, including otherwise legitimate schema changes until a reviewed migration contract is provided. Automatic restoration is only within the same closed-ingress maintenance transaction. Do not restore old data after admitting new production work.
+This fetches the exact origin commit and prints a plan. It does not stop or update the instance. Resolve reported conflicts first; the installed revision must be an ancestor of the target.
 
-Acceptance R1 reused the same isolated instance and prior Git-rehearsal evidence. Actual locked FileOperator npm installation (chardet 2.2.0), forced native AdminPanel build and Vexus ABI-checked Cargo build passed. The actual updater preserved overlapping TVS edits and the 4 enabled / 75 blocked plugin state. An ignored-file collision and same-line conflict were refused. An intentional npm failure restored old code/dependencies. An intentional Core SQLite schema and data mutation was rejected and the prior confirmed message restored, with the failed database retained separately. No production changes or upstream push. Root npm, additional Rust searchers and mobile build routing were plan-tested only; external plugin environments, compatible migrations, abrupt process/power loss and production service migration still require qualification.
+Close external ingress and let all Work and AgentAssistant activity settle. Run as the configured service account, with the same Node and PM2_HOME, using a new private backup directory outside checkout and data roots:
+
+```sh
+PM2_HOME=/var/lib/vcp-integrated-core/pm2 ./update.sh <approved-40-character-commit> \
+  --apply --maintenance \
+  --systemd-unit vcp-integrated-core.service \
+  --backup-dir /var/backups/vcp-integrated-core/<new-id>
+```
+
+`--systemd-user` selects an existing user-manager unit for isolated validation. `--systemd-sudo` instead invokes `sudo -n systemctl` when the operator already has authorized control of the exact system unit. Neither option grants permissions or installs sudoers/polkit rules. Builds, Git and file operations still run as the service account. The two options are mutually exclusive.
+
+The maintenance flag is an operator assertion, not network isolation. Keep all ingress closed until the receipt is reviewed. Include additional external plugin data roots explicitly after checking ownership and shutdown semantics. `--local` uses an already-fetched exact object for offline acceptance.
+
+## Configuration, data and recovery
+
+The updater preserves private and changed tracked native configuration, uses Git's native three-way merge for overlapping text defaults, rejects ignored-path collisions and unresolved conflicts, and preserves the unique enabled/blocked manifest variant. Changed build inputs invoke existing locked npm, native Vexus, Rust searcher and frontend commands. Python plugin environment changes require separate review.
+
+Core checks cover all persistent user tables, `sqlite_sequence`, the complete SQLite schema, storage identity and every ready attachment file's size and content hash. Remote mode additionally requires the native session/pairing tables and matching authority, workspace and origin. Device scopes, recovery keys, consumed pairing records and native deletion-based revocations are protected through full row digests. Receipts contain counts and digests, not credentials or private message content.
+
+The whole external Core directory is backed up, including attachments. Backups are private. `receipt.json` records phase, result and service lifecycle; `backup.json` records previous runtime paths, external roots and Core facts. `build/` holds affected prior outputs; `failed-data/` and `failed-private/` retain the failed candidate state. Success returns PASS; successful failure recovery returns ROLLED_BACK with exit 2. Interrupted operations or any other failure require inspection; do not blindly rerun. Never use `git reset --hard` or `git clean -fdx` to resolve configuration conflicts.
+
+This is a maintenance-window coordinator, not a general migration engine. It rejects unreviewed schema or confirmed-fact changes, including otherwise compatible migrations. Automatic restoration is only within the same closed-ingress transaction. After admitting new production work, do not restore an old database without reconciling those new facts.
+
+## Validation boundaries
+
+Earlier R1 acceptance covered actual locked FileOperator npm installation, the native AdminPanel build, ABI-checked Vexus compilation, tracked configuration and manifest preservation, ignored-path and same-line conflict refusal, dependency failure recovery, and recovery from an intentionally changed Core schema and message. Those existing artifacts and receipts remain valid within their original scope.
+
+The lifecycle and remote-data increment requires real systemd start/stop/restart, precise cgroup ownership, stopped-state no-spawn, successful Git update and failed-candidate rollback on the same isolated native instance. Remote proofs must exercise actual device pairing, revocation, recovery, selection, attachment bytes, original completed Work and idempotent receipts. Synthetic local model traffic does not certify external providers, production permissions or end-to-end TLS.
+
+Production service migration, source-state delta, private ingress, remaining plugins, root npm/additional Rust/PWA changes, compatible storage migrations, abrupt power/process interruption and complete external-plugin data ownership remain separate qualification items. Publishing a candidate and switching production require their explicit approvals.
