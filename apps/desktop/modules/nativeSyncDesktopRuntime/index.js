@@ -61,8 +61,13 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
 }
 function register(host, dependencies) {
     const ipc = dependencies?.ipcMain || require('electron').ipcMain;
+    let lifecycle;
     const removeStatus = require('./profileStatus').registerDesktopStatus(host, ipc, {
         integrated: Boolean(dependencies), getWindow: dependencies?.getMainWindow,
+        getSessionStatus: async () => {
+            await lifecycle?.ready;
+            return lifecycle?.getRuntime()?.getSessionStatus?.();
+        },
     });
     if (!dependencies) {
         try {
@@ -75,7 +80,7 @@ function register(host, dependencies) {
         }
     }
     try {
-        const lifecycle = registerIntegrated(host, dependencies);
+        lifecycle = registerIntegrated(host, dependencies);
         let closed;
         return { ...lifecycle, close() {
             if (!closed) {

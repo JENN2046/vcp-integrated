@@ -128,6 +128,13 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     };
     const base = remote ? '/core/api' : '/api/core';
     const workspaceRoute = base + '/' + encodeURIComponent(workspace);
+    const readRemotePermissions = async () => {
+        const session = await (await request(base + '/session')).json();
+        if (session.workspace !== workspace || !Array.isArray(session.permissions) || !session.permissions.includes('read')) {
+            throw fail('CORE_REMOTE_DEVICE_INVALID');
+        }
+        return new Set(session.permissions);
+    };
     let permissions;
     if (remote) {
         const storage = require('electron').safeStorage;
@@ -144,9 +151,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             credential = storage.decryptString(Buffer.from(stored.encrypted, 'base64'));
         }
         if (!/^[A-Za-z0-9_-]{43}$/.test(credential || '')) throw fail('CORE_REMOTE_PAIR_REQUIRED');
-        const session = await (await request(base + '/session')).json();
-        if (session.workspace !== workspace || !session.permissions?.includes('read')) throw fail('CORE_REMOTE_DEVICE_INVALID');
-        permissions = new Set(session.permissions);
+        permissions = await readRemotePermissions();
     }
     const identity = await request(workspaceRoute + '/identity').then(response => response.json()).catch(error => {
         if (!remote && previous?.storageId && error.code === 'NETWORK_UNAVAILABLE') return null;
@@ -223,6 +228,13 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         } },
         close: null,
         assertSharedAccess() { if (runtime.closed) throw fail('HOST_DRAINING'); },
+        async getSessionStatus() {
+            if (!remote) return null;
+            runtime.assertSharedAccess();
+            const current = await readRemotePermissions();
+            runtime.assertSharedAccess();
+            return { remote: true, authenticated: true, read: current.has('read'), config: current.has('config') };
+        },
         assertCanConfigure() {
             runtime.assertSharedAccess();
             if (remote && !permissions.has('config')) throw fail('CORE_WORKSPACE_FORBIDDEN');

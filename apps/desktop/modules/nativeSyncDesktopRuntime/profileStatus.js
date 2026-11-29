@@ -57,17 +57,22 @@ async function readProfileStatus(host) {
     return { ...connection, serverOrigin };
 }
 
-function registerDesktopStatus(host, ipcMain, { integrated = false, getWindow = () => host.mainWindow } = {}) {
+function registerDesktopStatus(host, ipcMain, { integrated = false, getWindow = () => host.mainWindow, getSessionStatus } = {}) {
     const allowed = createApplicationSenderGuard({ projectRoot: host.projectRoot,
         getWebContents: () => resolveWindowWebContents(getWindow) });
     const mode = integrated ? 'integrated' : (host.agentSettingsSaveOwner ? 'agent-name' : 'profile-only');
     ipcMain.handle(channel, async event => {
         if (!allowed(event)) return { success: false, error: 'MAIN_WINDOW_REQUIRED' };
-        if (integrated) return { success: true, mode };
         try {
+            if (integrated) {
+                const core = await getSessionStatus?.();
+                return { success: true, mode, ...(core && { core }) };
+            }
             return { success: true, mode, profile: await readProfileStatus(host) };
-        } catch {
-            return { success: false, mode, error: 'PROFILE_STATUS_UNAVAILABLE' };
+        } catch (error) {
+            const code = error?.code;
+            return { success: false, mode, error: integrated && typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,95}$/.test(code)
+                ? code : 'PROFILE_STATUS_UNAVAILABLE' };
         }
     });
     let off;
