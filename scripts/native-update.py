@@ -41,6 +41,9 @@ LOG = None
 LIFECYCLE = None
 NPM_INSTALL_SCRIPTS = ("preinstall", "install", "postinstall", "prepublish",
                        "preprepare", "prepare", "postprepare", "dependencies")
+# Reviewed native common path: it preserves process.argv and its --mobile guard.
+# A new common path must build normally until its mode contract is reviewed.
+NATIVE_MOBILE_PREFIX_SHA256 = "3156bdbff4a9e2158375c083d1d52c2830e29a26198f47116d164594336b9923"
 
 def run(args, cwd=ROOT, *, capture=False, ok=True, env=ENV):
     # Never emit the private dotenv object or PM2 jlist payload.
@@ -146,7 +149,10 @@ class DependencyScope:
                 or (tracked_before and not present)):
             raise RuntimeError("ambiguous native plugin state: "+root)
         if not tracked_before and present and tracked_after:
-            raise RuntimeError("incoming plugin has unmanaged native state: "+root)
+            admitted = self.variants.get(pair[1])
+            if (tracked_after != [pair[1]] or present != [pair[0]] or
+                    admitted != (pair[0], (ROOT/pair[0]).read_bytes())):
+                raise RuntimeError("incoming plugin has unmanaged native state: "+root)
         if present:
             actual = present[0]
             raw = (ROOT/actual).read_bytes()
@@ -283,6 +289,114 @@ class DependencyScope:
                 (root+"/binding.gyp" if root!="." else "binding.gyp") in tree_)
 
 
+def mobile_script_projection(raw):
+    """Recognize the existing final full-build-only block; uncertainty builds."""
+    try:
+        source = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    guard = "if (!process.argv.includes('--mobile')) {"
+    tokens, stack, closing = [], [], {}
+    i = 0
+    breaks = "\r\n\u2028\u2029"
+    while i < len(source):
+        c, start = source[i], i
+        if c in " \t\v\f"+breaks:
+            i += 1
+            continue
+        if source.startswith("//", i):
+            i += 2
+            while i < len(source) and source[i] not in breaks:
+                i += 1
+            continue
+        if source.startswith("/*", i):
+            end = source.find("*/", i+2)
+            if end < 0:
+                return None
+            i = end+2
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            while i < len(source) and source[i] != quote:
+                if source[i] == "\\":
+                    i += 3 if source[i+1:i+3] == "\r\n" else 2
+                elif source[i] in breaks:
+                    return None
+                else:
+                    i += 1
+            if i >= len(source):
+                return None
+            i += 1
+            value = "string"
+        elif c.isascii() and (c.isalpha() or c in "_$"):
+            i += 1
+            while i < len(source) and source[i].isascii() and (source[i].isalnum() or source[i] in "_$"):
+                i += 1
+            value = source[start:i]
+        elif c.isascii() and (c.isdigit() or c in "{}[]();,.:!?=+-*%&|^~<>"):
+            i += 1
+            value = c
+        else:
+            # Templates, regex/division and escaped identifiers need real review.
+            return None
+        tokens.append((value, start, i, len(stack)))
+        if value in ("{", "[", "("):
+            stack.append((value, start))
+        elif value in ("}", "]", ")"):
+            if not stack or stack[-1][0] != {"}":"{", "]":"[", ")":"("}[value]:
+                return None
+            _, opened = stack.pop()
+            closing[opened] = i
+    if stack:
+        return None
+    matches = [(n, token) for n, token in enumerate(tokens)
+               if token[0] == "if" and token[3] == 0 and source.startswith(guard, token[1])]
+    if len(matches) != 1:
+        return None
+    n, token = matches[0]
+    if n and tokens[n-1][0] not in (";", "}"):
+        return None
+    start = token[1]
+    if hashlib.sha256(source[:start].encode("utf-8")).hexdigest() != NATIVE_MOBILE_PREFIX_SHA256:
+        return None
+    opened = start+len(guard)-1
+    end = closing.get(opened)
+    if end is None or any(t[1] >= end for t in tokens):
+        return None
+    if any(t[0] in ("var", "await") for t in tokens if opened < t[1] < end-1):
+        return None
+    # --check parses module syntax without evaluating imports or application code.
+    # Avoid inherited preload/coverage/cache settings causing planning side effects.
+    env = {k:v for k,v in ENV.items() if not k.startswith("NODE_")}
+    env["NODE_DISABLE_COMPILE_CACHE"] = "1"
+    try:
+        checked = subprocess.run([ENV["VCP_NODE_INTERPRETER"], "--check", "--input-type=module"],
+                                 input=raw, cwd=ROOT, env=env, timeout=5,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return (source[:start], source[end:]) if checked.returncode == 0 else None
+
+def mobile_script_changed(old, target, old_tree, target_tree):
+    name = "scripts/build.mjs"
+    if any(not t.get(n, b"").startswith((b"100644 ", b"100755 "))
+           for t in (old_tree, target_tree) for n in (name, "package.json")):
+        return True
+    before_package, after_package = blob(old, "package.json"), blob(target, "package.json")
+    if before_package != after_package:
+        return True
+    try:
+        package = json.loads(after_package)
+        command = package.get("scripts", {}).get("build:mobile")
+    except (ValueError, AttributeError):
+        return True
+    if command != "node scripts/build.mjs --mobile":
+        return True
+    before = mobile_script_projection(blob(old, name))
+    after = mobile_script_projection(blob(target, name))
+    return before is None or after is None or before != after
+
 def jobs_for(changed, old, target, old_tree, target_tree, variants):
     jobs = []
     decisions = []
@@ -334,7 +448,13 @@ def jobs_for(changed, old, target, old_tree, target_tree, variants):
         if touched(root+"/src", PREFIX+"scripts/build_rust_plugin.js"):
             add(binary,["node","scripts/build_rust_plugin.js",os.path.relpath(ROOT/root,SERVER),binary,"--locked"],
                 "apps/server",[root+"/"+binary+"-x86_64-unknown-linux-gnu"])
-    if touched("apps/mobile","packages","scripts/build.mjs"):
+    mobile_changed = touched("apps/mobile", "packages")
+    if "scripts/build.mjs" in changed and not mobile_changed:
+        mobile_changed = mobile_script_changed(old, target, old_tree, target_tree)
+        if not mobile_changed:
+            decisions.append({"path":"scripts/build.mjs", "kind":"build-script",
+                              "action":"skipped", "reason":"non-mobile-block-only"})
+    if mobile_changed:
         if "apps/mobile" not in installed and not (ROOT/"apps/mobile/node_modules/.bin/vite").exists():
             add("npm:apps/mobile",npm,"apps/mobile",["apps/mobile/node_modules"])
         add("mobile",["npm","run","build:mobile"],".",[PREFIX+"Plugin/NativeSync/mobile-dist","apps/mobile/dist"])
@@ -376,6 +496,18 @@ def plan(target):
             pair=[base,base+".block"]
             if name not in a:
                 if name==base+".block" and not any(n in a for n in pair):
+                    present=[n for n in pair if exists(ROOT/n)]
+                    if present:
+                        if (sum(n in b for n in pair)!=1 or present!=[base] or
+                                not (ROOT/base).is_file() or (ROOT/base).is_symlink() or
+                                not b[name].startswith((b"100644 ", b"100755 "))):
+                            raise RuntimeError("ambiguous incoming plugin state: "+base)
+                        incoming=blob(target,name)
+                        if (ROOT/base).read_bytes()!=incoming:
+                            raise RuntimeError("incoming plugin lacks an identical native default; review required: "+base)
+                        if not isinstance(json.loads(incoming), dict):
+                            raise RuntimeError("incoming plugin manifest must be an object: "+base)
+                        variants[name]=(base,incoming)
                     continue
                 raise RuntimeError("manifest add/rename requires review: "+name)
             if name not in b or sum(n in b for n in pair)!=1 or sum(n in a for n in pair)!=1:

@@ -53,6 +53,11 @@ For ordinary plugins, selection follows the checkout's actual native manifest
 variant after the planned merge, including `.disabled`. A tracked `.block`
 renamed locally to `.json` remains enabled; the target Git default does not
 override that choice. Ambiguous or symlinked manifests still require review.
+When a plugin's `.block` first becomes tracked, an existing unique regular
+`.json` is preserved only if its bytes exactly equal that incoming default.
+The Git step then removes the newly introduced `.block`, preserving the one
+existing enabled variant. A differing local manifest has no proven merge base
+and stops for review; matching semantics or an example file is insufficient.
 `deferred` means the optional plugin's environment is not installed or migrated
 by this update; it does not authorize enabling it later without its native setup.
 
@@ -62,6 +67,21 @@ treated as disabled. Literal imports from host JavaScript into a plugin director
 also retain that directory's package requirements even when its plugin is blocked;
 this is build ownership, not activation of the plugin pipeline. Dynamic or indirect
 cross-component dependency changes still need source review.
+
+A change confined to the build script's existing final non-mobile block does
+not rebuild the unchanged PWA. This exception requires an exact recognized
+mode guard, complete delimiter boundaries, the unchanged native `build:mobile`
+package entry, unchanged common code and trailing
+comments, and native Node module syntax checks without executing the script.
+Hoisted `var`, `await`, unsupported syntax or uncertain structure keep the
+conservative build decision. A change to mobile inputs, common code, the guard
+or executable trailing code still selects the mobile build. The plan records
+`non-mobile-block-only`; this adds no build-skip option or artifact registry.
+Existing matching assets are reused under the normal unchanged-output contract.
+This optimization is limited to the currently reviewed public common-prefix
+SHA-256 recorded in the updater; that prefix preserves the native mode argument.
+It is not a general JavaScript analyzer. Future common-prefix changes build
+normally until their mode contract is reviewed, even if they look harmless.
 
 A package with neither old nor new install requirements is metadata only. The
 check includes dependency fields, workspaces, npm install lifecycle scripts and
@@ -82,6 +102,8 @@ Regression entry:
 
 ```sh
 python3 tests/native/native-update-dependency-scope.test.py --updater scripts/native-update.py
+python3 tests/native/native-update-mobile-scope.test.py --updater scripts/native-update.py
+python3 tests/native/native-update-manifest-admission.test.py --updater scripts/native-update.py
 ```
 
 These disposable Git planning tests do not
