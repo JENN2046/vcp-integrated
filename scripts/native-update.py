@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 import pathlib
+import posixpath
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -37,6 +39,8 @@ EXCLUDES = ("node_modules", "node_modules/", "target/",
 MANIFEST = re.compile(r"apps/server/Plugin/([^/]+)/plugin-manifest\.json(?:\.block)?$")
 LOG = None
 LIFECYCLE = None
+NPM_INSTALL_SCRIPTS = ("preinstall", "install", "postinstall", "prepublish",
+                       "preprepare", "prepare", "postprepare", "dependencies")
 
 def run(args, cwd=ROOT, *, capture=False, ok=True, env=ENV):
     # Never emit the private dotenv object or PM2 jlist payload.
@@ -99,25 +103,225 @@ def merge_bytes(name, old, private, incoming):
         json.loads(merged)
     return merged
 
-def jobs_for(changed, target_tree):
+class DependencyScope:
+    """Select environments using native state, without loading plugin code."""
+    def __init__(self, old, target, old_tree, target_tree, variants):
+        self.old, self.target = old, target
+        self.before, self.after, self.variants = old_tree, target_tree, variants
+        self.states = {}
+        # The backend calls this binary outside PluginManager (dailyNotesRoutes).
+        self.shared = {PREFIX+"Plugin/DailyNoteSearcher"}
+        # A blocked plugin can still contain a module imported by the host.
+        # Use the target's literal host imports, not a plugin-name allowlist.
+        refs = git("grep", "-l", "-z", "-F", "Plugin/", target, "--", "apps/server", ok=False)
+        if refs.returncode not in (0, 1):
+            raise RuntimeError("cannot inspect native host dependency references")
+        pattern = r'''(?:\brequire\s*\(\s*|\bimport\s*\(\s*|\bfrom\s*)['"]([^'"]+)['"]'''
+        for entry in names(refs.stdout):
+            name = entry[len(target)+1:]
+            if (not name.endswith((".js", ".cjs", ".mjs")) or
+                    name.startswith(PREFIX+"Plugin/") or "/tests/" in name):
+                continue
+            for ref in re.findall(pattern, blob(target, name).decode("utf-8")):
+                if ref.startswith("."):
+                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), ref))
+                    owner = self.owner(resolved)
+                    if owner:
+                        self.shared.add(owner)
+
+    @staticmethod
+    def owner(name):
+        if name.startswith(PREFIX+"Plugin/"):
+            return "/".join(name.split("/")[:4])
+        return None
+
+    def state(self, root):
+        if root in self.states:
+            return self.states[root]
+        pair = [root+"/plugin-manifest.json", root+"/plugin-manifest.json.block"]
+        tracked_before = [n for n in pair if n in self.before]
+        tracked_after = [n for n in pair if n in self.after]
+        present = [n for n in pair if exists(ROOT/n)]
+        if (len(present)>1 or any(not (ROOT/n).is_file() or (ROOT/n).is_symlink() for n in present)
+                or (tracked_before and not present)):
+            raise RuntimeError("ambiguous native plugin state: "+root)
+        if not tracked_before and present and tracked_after:
+            raise RuntimeError("incoming plugin has unmanaged native state: "+root)
+        if present:
+            actual = present[0]
+            raw = (ROOT/actual).read_bytes()
+            for _, (path, merged) in self.variants.items():
+                if path == actual:
+                    raw = merged
+                    break
+        elif len(tracked_after)==1:
+            actual = tracked_after[0]
+            raw = blob(self.target, actual)
+        elif tracked_after:
+            raise RuntimeError("ambiguous target plugin state: "+root)
+        else:
+            # Embedded code such as NativeSync has no plugin manifest.
+            self.states[root] = (True, "embedded-component", {})
+            return self.states[root]
+        manifest = json.loads(raw)
+        if not isinstance(manifest, dict):
+            raise RuntimeError("invalid native plugin manifest: "+root)
+        sentinel = root+"/.disabled"
+        if sentinel in self.after:
+            if self.after[sentinel].startswith(b"120000"):
+                if self.before.get(sentinel)!=self.after[sentinel]:
+                    raise RuntimeError("changed .disabled symlink requires native state review: "+root)
+                disabled = (ROOT/sentinel).exists()
+            else:
+                disabled = True
+        else:
+            # Native fs.access follows links; a dangling marker is not disabled.
+            disabled = sentinel not in self.before and (ROOT/sentinel).exists()
+        reason = "native-disabled" if disabled else "native-blocked" if actual.endswith(".block") else "native-enabled"
+        self.states[root] = (not disabled and not actual.endswith(".block"), reason, manifest)
+        return self.states[root]
+
+    def selected(self, name):
+        owner = self.owner(name)
+        if owner is None:
+            return True, "required-component"
+        selected, reason, _ = self.state(owner)
+        if owner in self.shared:
+            return True, "host-shared-component"
+        return selected, reason
+
+    @staticmethod
+    def mentions_path(text, owner, directory):
+        tokens = [str(text)]
+        try:
+            tokens += shlex.split(str(text))
+        except ValueError:
+            # An unparsed command cannot establish an unrelated skill resource.
+            return True
+        for token in tokens:
+            value = token.split("=", 1)[-1] if token.startswith("-") else token
+            value = value.replace("\\", "/").rstrip(";,")
+            if value.startswith(str(ROOT)+"/"):
+                value = value[len(str(ROOT))+1:]
+                path = posixpath.normpath(value)
+            else:
+                path = posixpath.normpath(posixpath.join(owner, value))
+            if path==directory or path.startswith(directory+"/"):
+                return True
+        return False
+
+    def environment_references(self, owner, skill):
+        for rev, tree_ in ((self.old, self.before), (self.target, self.after)):
+            package = owner+"/package.json"
+            if package in tree_:
+                scripts = json.loads(blob(rev, package)).get("scripts", {})
+                if any(self.mentions_path(scripts.get(k, ""), owner, skill) for k in NPM_INSTALL_SCRIPTS):
+                    return True
+            pending = [path for path in tree_ if posixpath.dirname(path)==owner and
+                       re.fullmatch(r"requirements[^/]*\.txt", posixpath.basename(path))]
+            seen = set()
+            while pending:
+                path = pending.pop()
+                if path==skill or path.startswith(skill+"/"):
+                    return True
+                if path in seen or path not in tree_:
+                    continue
+                seen.add(path)
+                text = blob(rev, path).decode("utf-8").replace("\\\n", "")
+                for line in text.splitlines():
+                    try:
+                        args = shlex.split(line, comments=True)
+                    except ValueError:
+                        return True
+                    if not args:
+                        continue
+                    token = args[0]
+                    if token in ("-r", "-c", "--requirement", "--constraint"):
+                        if len(args)<2:
+                            return True
+                        include = args[1]
+                    elif token.startswith(("--requirement=", "--constraint=")):
+                        include = token.split("=",1)[1]
+                    elif token.startswith(("-r", "-c")):
+                        include = token[2:]
+                    else:
+                        continue
+                    pending.append(posixpath.normpath(posixpath.join(posixpath.dirname(path), include)))
+        return False
+
+    def skill_reference(self, name):
+        """Skill bundles own their reference environments, not the indexer."""
+        owner = self.owner(name)
+        if owner is None:
+            return False
+        parent = posixpath.dirname(name)
+        while parent.startswith(owner+"/"):
+            marker = parent+"/SKILL.md"
+            relative = name[len(parent)+1:]
+            if (marker in self.before or marker in self.after) and relative.startswith("references/"):
+                _, _, manifest = self.state(owner)
+                entry = manifest.get("entryPoint", {})
+                if any(self.mentions_path(entry.get(k, ""), owner, parent) for k in ("script", "command")):
+                    return False
+                # An explicit include from the plugin's root environment makes
+                # the referenced file part of that environment, even in a skill.
+                if self.environment_references(owner, parent):
+                    return False
+                return True
+            parent = posixpath.dirname(parent)
+        return False
+
+    def npm_needed(self, root, rev, tree_):
+        path = root+"/package.json" if root!="." else "package.json"
+        if path not in tree_:
+            return False
+        data = json.loads(blob(rev, path))
+        fields = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies",
+                  "bundledDependencies", "bundleDependencies", "workspaces")
+        return (any(data.get(k) for k in fields) or
+                any(data.get("scripts", {}).get(k) for k in NPM_INSTALL_SCRIPTS) or
+                (root+"/binding.gyp" if root!="." else "binding.gyp") in tree_)
+
+
+def jobs_for(changed, old, target, old_tree, target_tree, variants):
     jobs = []
+    decisions = []
+    scope = DependencyScope(old, target, old_tree, target_tree, variants)
     def add(name, args, cwd, outputs):
         jobs.append({"name":name, "args":args, "cwd":cwd, "outputs":outputs})
     def touched(*prefixes):
         return any(any(n==p or n.startswith(p+"/") for p in prefixes) for n in changed)
     npm = ["npm","ci","--install-links=false","--no-audit","--no-fund"]
-    roots = sorted({n.rsplit("/",1)[0] for n in changed if n.endswith(("/package.json","/package-lock.json"))
-                    and (n.startswith(PREFIX) or n.startswith("apps/mobile/"))})
+    npm_files = ("package.json", "package-lock.json", "npm-shrinkwrap.json")
+    roots = sorted({posixpath.dirname(n) or "." for n in changed if posixpath.basename(n) in (*npm_files,"binding.gyp")
+                    and ("/" not in n or n.startswith(PREFIX) or n.startswith("apps/mobile/"))})
+    installed = set()
     for root in roots:
         # Vexus uses the repository's locked Cargo build, not npm installation.
         if root == PREFIX+"rust-vexus-lite":
             continue
-        if root+"/package.json" not in target_tree or root+"/package-lock.json" not in target_tree:
+        selected, reason = scope.selected(root)
+        needed = scope.npm_needed(root, old, old_tree) or scope.npm_needed(root, target, target_tree)
+        item = {"path":root, "kind":"npm", "reason":reason, "install_required":bool(needed)}
+        if scope.skill_reference(root+"/package.json"):
+            item.update(action="skipped", reason="skill-reference-environment")
+        elif not selected:
+            item["action"] = "deferred"
+        elif not needed:
+            item.update(action="skipped", reason="no-install-requirements")
+        else:
+            item["action"] = "install"
+        decisions.append(item)
+        if item["action"]!="install":
+            continue
+        prefix = "" if root=="." else root+"/"
+        if prefix+"package.json" not in target_tree or not any(prefix+n in target_tree for n in npm_files[1:]):
             raise RuntimeError("dependency addition/removal without complete lock: "+root)
-        add("npm:"+root, npm, root, [root+"/node_modules"])
+        add("npm:"+root, npm, root, [prefix+"node_modules"])
+        installed.add(root)
     admin = PREFIX+"AdminPanel-Vue"
     if touched(admin, PREFIX+"scripts/ensure_admin_panel.js"):
-        if admin not in roots and not (ROOT/admin/"node_modules/.bin/vite").exists():
+        if admin not in installed and not (ROOT/admin/"node_modules/.bin/vite").exists():
             add("npm:"+admin,npm,admin,[admin+"/node_modules"])
         add("admin",["npm","run","build:admin"],"apps/server",[admin+"/dist"])
     vexus = PREFIX+"rust-vexus-lite"
@@ -131,12 +335,20 @@ def jobs_for(changed, target_tree):
             add(binary,["node","scripts/build_rust_plugin.js",os.path.relpath(ROOT/root,SERVER),binary,"--locked"],
                 "apps/server",[root+"/"+binary+"-x86_64-unknown-linux-gnu"])
     if touched("apps/mobile","packages","scripts/build.mjs"):
-        if "apps/mobile" not in roots and not (ROOT/"apps/mobile/node_modules/.bin/vite").exists():
+        if "apps/mobile" not in installed and not (ROOT/"apps/mobile/node_modules/.bin/vite").exists():
             add("npm:apps/mobile",npm,"apps/mobile",["apps/mobile/node_modules"])
         add("mobile",["npm","run","build:mobile"],".",[PREFIX+"Plugin/NativeSync/mobile-dist","apps/mobile/dist"])
-    if any(n.startswith(PREFIX+"Plugin/") and re.search(r"/(?:requirements[^/]*\.txt|pyproject\.toml|uv\.lock|poetry\.lock)$",n) for n in changed):
-        raise RuntimeError("Python plugin dependency change requires its native environment migration")
-    return jobs
+    for name in changed:
+        if name.startswith(PREFIX+"Plugin/") and re.search(r"/(?:requirements[^/]*\.txt|pyproject\.toml|uv\.lock|poetry\.lock)$",name):
+            selected, reason = scope.selected(name)
+            if scope.skill_reference(name):
+                action, reason = "skipped", "skill-reference-environment"
+            elif not selected:
+                action = "deferred"
+            else:
+                raise RuntimeError("Python plugin dependency change requires its native environment migration: "+name)
+            decisions.append({"path":name, "kind":"python", "action":action, "reason":reason})
+    return jobs, decisions
 
 def plan(target):
     old = head()
@@ -181,8 +393,10 @@ def plan(target):
                 raise RuntimeError("modified configuration deletion/type change: "+name)
             patches[name]=merge_bytes(name,blob(old,name),(ROOT/name).read_bytes(),blob(target,name))
             restore.add(name)
+    jobs, decisions = jobs_for(changed, old, target, a, b, variants)
     return {"old":old,"target":target,"changed":changed,"dirty":dirty,"other":other,
-            "patches":patches,"variants":variants,"restore":restore,"jobs":jobs_for(changed,b)}
+            "patches":patches,"variants":variants,"restore":restore,"jobs":jobs,
+            "dependency_decisions":decisions}
 
 def copy_file(source,destination):
     destination.parent.mkdir(parents=True,exist_ok=True)
@@ -426,7 +640,8 @@ def apply(p, cfg, roots, backup):
     global LOG
     old,target=p["old"],p["target"]
     state={"status":"STARTED","from":old,"to":target,"jobs":[j["name"] for j in p["jobs"]],"backup":str(backup),
-           "systemd_unit":LIFECYCLE.unit,"lifecycle":LIFECYCLE.events}
+           "systemd_unit":LIFECYCLE.unit,"lifecycle":LIFECYCLE.events,
+           "dependency_decisions":p["dependency_decisions"]}
     def save():
         (backup/"receipt.json").write_text(json.dumps(state,indent=2)+"\n")
         print(state["status"],flush=True)
@@ -439,6 +654,8 @@ def apply(p, cfg, roots, backup):
         stop();stopped=True
         facts=core_facts(cfg,idle=True)
         p=plan(target)
+        state["jobs"]=[j["name"] for j in p["jobs"]]
+        state["dependency_decisions"]=p["dependency_decisions"]
         before=set(p["dirty"])|set(p["other"])
         missing=sorted(n for n in before if not exists(ROOT/n))
         for name in sorted(before):
@@ -536,7 +753,8 @@ def main():
     p=plan(a.target)
     print(json.dumps({"from":p["old"],"to":p["target"],"changed":len(p["changed"]),
           "local_config_changes":len(p["dirty"]),"config_merges":sorted(p["patches"]),
-          "manifest_updates":sorted(p["variants"]),"build_jobs":[j["name"] for j in p["jobs"]]},indent=2),flush=True)
+          "manifest_updates":sorted(p["variants"]),"build_jobs":[j["name"] for j in p["jobs"]],
+          "dependency_decisions":p["dependency_decisions"]},indent=2),flush=True)
     if not a.apply or p["old"]==a.target:return
     if not a.maintenance or a.backup_dir is None:ap.error("--apply needs --maintenance and --backup-dir")
     if not a.systemd_unit or not re.fullmatch(r"[A-Za-z0-9_.@-]+\.service",a.systemd_unit):

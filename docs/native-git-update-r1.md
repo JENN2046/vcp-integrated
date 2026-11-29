@@ -45,6 +45,50 @@ The whole external Core directory is backed up, including attachments. Backups a
 
 This is a maintenance-window coordinator, not a general migration engine. It rejects unreviewed schema or confirmed-fact changes, including otherwise compatible migrations. Automatic restoration is only within the same closed-ingress transaction. After admitting new production work, do not restore an old database without reconciling those new facts.
 
+## Dependency scope
+
+The plan and update receipt include `dependency_decisions`. Source files can be
+updated without installing every optional plugin carried by the repository.
+For ordinary plugins, selection follows the checkout's actual native manifest
+variant after the planned merge, including `.disabled`. A tracked `.block`
+renamed locally to `.json` remains enabled; the target Git default does not
+override that choice. Ambiguous or symlinked manifests still require review.
+`deferred` means the optional plugin's environment is not installed or migrated
+by this update; it does not authorize enabling it later without its native setup.
+
+Host npm trees, AdminPanel/mobile, Vexus and the shared DailyNoteSearcher build
+retain their build contracts. Embedded directories without a manifest are not
+treated as disabled. Literal imports from host JavaScript into a plugin directory
+also retain that directory's package requirements even when its plugin is blocked;
+this is build ownership, not activation of the plugin pipeline. Dynamic or indirect
+cross-component dependency changes still need source review.
+
+A package with neither old nor new install requirements is metadata only. The
+check includes dependency fields, workspaces, npm install lifecycle scripts and
+`binding.gyp`. Removing the last dependency therefore still needs a locked clean
+install; removing the package/environment is not automatic retirement approval.
+Selected installs continue to use `npm ci`, require `package-lock.json` or
+`npm-shrinkwrap.json`, and preserve the previous output tree for rollback.
+
+Changes to selected Python environments still stop for native migration review.
+A nested `references/` environment inside a bundle with `SKILL.md` belongs to that
+skill's use, not its parent indexer's startup. It is source material unless the
+normalized plugin entrypoint, npm install scripts or root requirements (including
+recursive `-r`/`-c` references) explicitly refer to that skill. Other
+nested environment declarations of selected plugins remain review-required;
+there is no generic Python environment installer.
+
+Regression entry:
+
+```sh
+python3 tests/native/native-update-dependency-scope.test.py --updater scripts/native-update.py
+```
+
+These disposable Git planning tests do not
+run application services or installers. An exact production-baseline plan and
+related real installation/rollback receipts must name their own start/target
+commits; a documentation-only fast-forward never certifies the complete span.
+
 ## Validation boundaries
 
 Earlier R1 acceptance covered actual locked FileOperator npm installation, the native AdminPanel build, ABI-checked Vexus compilation, tracked configuration and manifest preservation, ignored-path and same-line conflict refusal, dependency failure recovery, and recovery from an intentionally changed Core schema and message. Those existing artifacts and receipts remain valid within their original scope.
