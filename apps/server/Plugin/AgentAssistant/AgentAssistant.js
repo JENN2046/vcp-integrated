@@ -5,6 +5,7 @@ const dotenv = require('dotenv');
 const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
 const nativeExecution = require('../../modules/requestExecutionContext');
+const agentManager = require('../../modules/agentManager');
 const { createDelegationContinuity, identityOf, sameIdentity } = require('./delegationContinuity');
 const continuity = createDelegationContinuity(path.resolve(__dirname, '../..'));
 let unregisterTaskProvider;
@@ -226,8 +227,11 @@ function loadAgentsFromLocalConfig() {
             }
 
             const systemPromptTemplate = systemPrompt || `You are a helpful AI assistant named {{MaidName}}.`;
-            const configuredPersonaAlias = /^\{\{(?:agent:)?([^{}]+)\}\}$/.exec(systemPromptTemplate.trim())?.[1];
             let finalSystemPrompt = systemPromptTemplate.replace(/\{\{MaidName\}\}/g, chineseName);
+            const personaReference = /^\{\{(agent:)?([^{}]+)\}\}$/.exec(finalSystemPrompt.trim());
+            const configuredPersonaAlias = personaReference &&
+                (personaReference[1] || agentManager.isAgent(personaReference[2]))
+                ? personaReference[2] : undefined;
             if (AGENT_ALL_SYSTEM_PROMPT) finalSystemPrompt += `\n\n${AGENT_ALL_SYSTEM_PROMPT}`;
 
             AGENTS[chineseName] = {

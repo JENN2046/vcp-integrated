@@ -1,8 +1,9 @@
 'use strict';
-const fs=require('node:fs'),p=require('node:path'),http=require('node:http'),assert=require('node:assert/strict'),crypto=require('node:crypto');
+const fs=require('node:fs'),p=require('node:path'),http=require('node:http'),assert=require('node:assert/strict');
 const b=process.argv[2],s=p.join(b,'core-probe-v2/apps/server'),aaDir=p.join(s,'Plugin/AgentAssistant');
-const txt=JSON.stringify,wait=ms=>new Promise(a=>setTimeout(a,ms)),hash=x=>crypto.createHash('sha256').update(x,'utf8').digest('hex');
+const txt=JSON.stringify,wait=ms=>new Promise(a=>setTimeout(a,ms));
 const prompt='KERR_SHARED_PERSONA_FIXTURE. Work on the isolated engineering test.';
+const editedPrompt='KERR_EDITED_NATIVE_PERSONA_FIXTURE. Use the newer isolated instruction.';
 const parentModel='parent-kerr-fixture',childModel='child-kerr-fixture',scope='Kerr fixture diary';
 let pm,core,provider,api,closed=false,peak=0,parentCalls=0,active=0,callbackCalls=0,errors=[];
 const seen=[],auths=[],holds=new Map(),steps={};
@@ -11,6 +12,7 @@ function hold(l){let release;const promise=new Promise(a=>release=a);holds.set(l
 function marker(l){return 'SELF_DELEGATE_'+l+'_END'}
 function command(l){return ['<<<[TOOL_REQUEST]>>>','tool_name:「始」AgentAssistant「末」,','agent_name:「始」Kerr「末」,','task_delegation:「始」true「末」,','prompt:「始」'+marker(l)+'「末」,','<<<[END_TOOL_REQUEST]>>>'].join('\n')}
 function sys(body){return (body.messages||[]).filter(m=>m.role==='system').map(m=>typeof m.content==='string'?m.content:txt(m.content)).join('\n')}
+function assertPersona(body,expected){const text=sys(body);assert(text.includes(expected));assert(!text.includes(expected===prompt?editedPrompt:prompt))}
 function answer(res,model,content){res.writeHead(200,{'content-type':'application/json'});res.end(txt({model,choices:[{message:{role:'assistant',content},finish_reason:'stop'}],usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}))}
 async function until(fn,ms=15000){const end=Date.now()+ms;while(Date.now()<end){const x=await fn();if(x)return x;await wait(35)}throw Error('WAIT_TIMEOUT')}
 async function check(name,fn){const x=await fn();steps[name]={status:'PASS',...x};console.log('CORE_SHADOW_CHECK '+txt({step:name,...steps[name]}))}
@@ -22,14 +24,15 @@ async function check(name,fn){const x=await fn();steps[name]={status:'PASS',...x
   assert.equal(req.url,'/v1/chat/completions');
   if(x.model===parentModel){
    parentCalls++;
-   assert(sys(x).includes(prompt));
+   assertPersona(x,parentCalls<=2?prompt:editedPrompt);
    return answer(res,x.model,parentCalls===1?['A','B','C'].map(command).join('\n'):parentCalls===3?['D','E'].map(command).join('\n'):'CORE_PARENT_COMPLETE');
   }
   assert.equal(x.model,childModel);
   const first=(x.messages||[]).find(m=>m.role==='user');const firstText=typeof first.content==='string'?first.content:txt(first.content);
   const label=['A','B','C','D','E'].find(l=>firstText.includes(marker(l)));assert(label);
-  assert(sys(x).includes(prompt));assert(['A','B','C','D','E'].every(l=>l===label||!txt(x.messages).includes(marker(l))));
-  const n=seen.filter(y=>y.label===label).length+1;seen.push({label,n});
+  const expected=['A','B','C'].includes(label)?prompt:editedPrompt;
+  assertPersona(x,expected);assert(['A','B','C','D','E'].every(l=>l===label||!txt(x.messages).includes(marker(l))));
+  const n=seen.filter(y=>y.label===label).length+1;seen.push({label,n,persona:expected===prompt?'original':'edited'});
   active++;peak=Math.max(peak,active);
   try{if(n===1&&holds.has(label))await holds.get(label).promise}finally{active--}
   return answer(res,x.model,n===1?'[[Flowlock::Start]]\n[[Flowlock::NextHeartbeat::1]]\nHISTORY_'+label:'[[Flowlock::Complete]]\nCORE_RESULT_'+label);
@@ -46,13 +49,15 @@ async function check(name,fn){const x=await fn();steps[name]={status:'PASS',...x
  const chat=new Chat({apiUrl:url,apiKey:'fixture-only',pluginManager:pm,webSocketServer:{broadcast(){},cancelVcpLogApprovalCache(){},formatDistributedServerListForPrompt(){return ''}},activeRequests:new Map(),writeDebugLog:async()=>{},apiRetries:1,apiRetryDelay:1,maxVCPLoopStream:5,maxVCPLoopNonStream:5,modelRedirectHandler:{redirectModelForBackend:m=>m},detectors:[],superDetectors:[],cachedEmojiLists:new Map(),enableRoleDivider:false,VCPToolCode:false});
  const execute=chat.executeTurn.bind(chat);chat.executeTurn=(packet,sink)=>{
   const a=native.currentCoreNativeAuthority();
-  assert(a&&['Kerr','aa:Kerr'].includes(a.agentId));assert.equal(native.agentPrompt('Kerr'),prompt);
+  assert(a&&['Kerr','aa:Kerr'].includes(a.agentId));
+  const newer=a.agentId==='Kerr'?parentCalls>=2:['D','E'].some(label=>txt(packet.body.messages).includes(marker(label)));
+  assert.equal(native.agentPrompt('Kerr'),newer?editedPrompt:prompt);
   auths.push({id:a.agentId,allowed:a.allows('diaries',scope),other:a.allows('diaries','outside',{track:false}),history:a.allows('TopicMemo','Kerr',{track:false})});
   return execute(packet,sink);
  };
  const app=express();app.use(express.json());const dir=p.join(b,'core-probe-v2/core'),key='fixture-core-key';
  core=startCoreHost({app,chat,listenHost:'127.0.0.1',serverKey:key,env:{VCP_CORE_DATA_DIR:dir}});core.local.delegationAgents.add('Kerr');
- put(p.join(dir,'native-capability-grants.json'),txt({version:1,workspace:'personal',agents:{Kerr:{diaries:[scope]}},diaryBindings:[{ownerId:'Kerr',aaBaseName:'Kerr',aaName:'Kerr',agentAlias:'Kerr',promptSha256:hash(prompt)}]}));
+ put(p.join(dir,'native-capability-grants.json'),txt({version:2,workspace:'personal',agents:{Kerr:{diaries:[scope]}},diaryBindings:[{ownerId:'Kerr',aaBaseName:'Kerr',aaName:'Kerr',agentAlias:'Kerr'}]}));
  const config={name:'Kerr',model:parentModel,systemPrompt:'{{Kerr}}',streamOutput:false};
  await core.local.defineAgent('Kerr',{config},()=>{});
  const topic=localTopicKey('agent','Kerr','default');await core.local.define(topic,{ownerType:'agent',ownerId:'Kerr',topicId:'default',name:'Self delegate fixture',config},v=>core.supportsGroup(v));
@@ -78,6 +83,9 @@ async function check(name,fn){const x=await fn();steps[name]={status:'PASS',...x
   await until(async()=>{const t=(await req(route+'/tasks')).tasks.find(x=>x.id===ids.C);return t?.state==='cancelled'});
   assert.equal(seen.filter(x=>x.label==='C').length,0);
   assert.equal(assistant.getDelegationDetail(ids.A).status,'running');assert.equal(assistant.getDelegationDetail(ids.B).status,'running');
+  // Edit only the synthetic persona while both accepted tasks are held.
+  fs.writeFileSync(p.join(s,'Agent/Kerr.txt'),editedPrompt);
+  await until(async()=>await mgr.getAgentPrompt('Kerr')===editedPrompt);
   A();B();
   const final=await until(async()=>{const t=(await req(route+'/tasks')).tasks;return t.filter(x=>x.state==='completed').length===2&&t});
   for(const l of ['A','B']){
@@ -91,8 +99,9 @@ async function check(name,fn){const x=await fn();steps[name]={status:'PASS',...x
   assert.equal(core.store.db.prepare("select count(*) n from work_invocations where work_id=? and plugin_name='AgentAssistant' and status='returned'").get(workId).n,3);
   assert.equal(callbackCalls,0);
   assert(auths.every(a=>a.allowed&&!a.other&&a.history===(a.id==='Kerr')));
+  assert(seen.filter(x=>['A','B'].includes(x.label)).every(x=>x.persona==='original'));
   assert.equal(errors.length,0);
-  return {cancelledQueuedNoChildAttempt:true,twoCompletedTwoRoundLedgers:true,oneCancelledVerifiedArchive:true,parentToolReceipts:3,coreUsesNativeArchiveNotCallbacks:true,sharedDiaryScopeRetained:true,implicitHistoryIsolationRetained:true};
+  return {cancelledQueuedNoChildAttempt:true,twoCompletedTwoRoundLedgers:true,oneCancelledVerifiedArchive:true,parentToolReceipts:3,coreUsesNativeArchiveNotCallbacks:true,sharedDiaryScopeRetained:true,implicitHistoryIsolationRetained:true,nativePersonaHotEditObserved:true,acceptedTasksRetainedOriginalPersona:true};
  });
  await check('inflight_stop_preserves_unknown_outcome_and_sibling',async()=>{
   const d=hold('D'),e=hold('E');
@@ -113,9 +122,11 @@ async function check(name,fn){const x=await fn();steps[name]={status:'PASS',...x
   await until(async()=>{const rows=(await req(nextRoute+'/tasks')).tasks;return rows.find(x=>x.id===eid)?.state==='completed'&&rows.find(x=>x.id===did)?.state==='unknown'});
   assert.equal(seen.filter(x=>x.label==='D').length,1);
   assert.equal(seen.filter(x=>x.label==='E').length,2);
+  assert(seen.filter(x=>['D','E'].includes(x.label)).every(x=>x.persona==='edited'));
+  assert(auths.every(a=>a.allowed&&!a.other&&a.history===(a.id==='Kerr')));
   assert.equal(core.store.db.prepare("select count(*) n from core_aa_attempts where task_id=? and state='settled'").get(eid).n,2);
   assert.equal(callbackCalls,0);assert.equal(errors.length,0);
-  return {inflightUnknownRetained:true,noFalseTerminalArchive:true,noReplay:true,siblingCompleted:true};
+  return {inflightUnknownRetained:true,noFalseTerminalArchive:true,noReplay:true,siblingCompleted:true,newWorkAndTasksUseEditedPersona:true,stableDiaryScopeRetained:true};
  });
  const out={status:'PASS',steps,peakSameKerrRequests:peak,childModelRounds:seen.length,parentModelCalls:parentCalls,privateDataUsed:false,externalRequests:0,callbackCalls};
  put(p.join(b,'receipts/core-self-delegation-v2.json'),txt(out)+'\n');console.log('CORE_SHADOW_RECEIPT '+txt(out));

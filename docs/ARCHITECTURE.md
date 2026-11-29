@@ -113,6 +113,8 @@ Core 使用 Node 24 的 `node:sqlite`，SQLite WAL 与正式消息表配合轻�
 
 TopicMemo 和 DeepMemo 沿用执行 Agent 的正式历史权限，DeepMemo 也可读取当前群会话的正式历史，并逐一校验目标话题。显式跨 Agent 读取和日记本访问只补充原生入口缺少的资源授权；同步检索共享同一份授权快照，在工具刷新或模型派发前复核。日记目录没有可信的 Agent 所有权绑定，显示名和占位符均不能授予日记访问。TopicSponsor 沿用现有来源、目标、工作区及设备校验，AgentAssistant 沿用已有委托许可、原生目标和审批。
 
+原生别名人格在每个新 Work 接纳前经 AgentManager 解析，正文写入已有执行快照；已接纳任务及续轮保留原版本。可选的 owner/AA 日记共享绑定依据受信稳定身份与原生 alias，不以人格正文或其校验值核权。旧共享绑定须显式转换，独立授权保持兼容。见 [原生人格与稳定身份接合](native-persona-lifecycle-r1.md)。
+
 [core/importHistory.js](../apps/server/core/importHistory.js) 负责离线历史导入。支持范围以实际格式验证为准，保留可定位附件、原有顺序及删除事实。跨话题重复 ID、非文本内联部件和缺失附件仍明确拒绝，不静默丢弃。新旧工作空间不能共同写入；完整真实日用历史尚需单独迁移验收。
 
 备份需正常停机后保护完整 Core 数据目录（含数据库、附件和设备会话），并单独保护必要 ToolBox 配置及 Agent 文件。保留旧安装包不是新数据的回退机制。

@@ -163,13 +163,10 @@ class CoreRunner {
             if (config.game) this.desktopContext.gameNode(topic);
             if (!group) await this.automaticCompaction(topic, work, config, signal, fence);
             const execute = async (agent, turn) => {
-                const persona = { kind: 'owner' };
-                if (agent.promptPolicy === 'native-alias-snapshot' && agent.agentAlias && this.resolveAgentAlias) {
-                    try {
-                        const current = await this.resolveAgentAlias(agent.agentAlias);
-                        if (current === agent.systemPrompt) Object.assign(persona, { alias: agent.agentAlias, prompt: agent.systemPrompt });
-                    } catch { /* A stale or missing native persona cannot prove a binding. */ }
-                }
+                // Admission fixed this Work's identity and prompt together. Native
+                // persona edits affect later Work, not this Work's stable authority.
+                const persona = { kind: 'owner', ...(agent.promptPolicy === 'native-alias-snapshot' &&
+                    agent.agentAlias && { alias: agent.agentAlias }) };
                 fence();
                 return native.runCoreTurn({
                     workId: id, signal, fence, observe,

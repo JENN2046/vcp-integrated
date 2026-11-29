@@ -58,6 +58,19 @@ class ExecutionConfiguration {
         }
         return value;
     }
+    async refreshNativePersonas(config) {
+        // Each newly admitted Work resolves its native aliases once. The caller
+        // persists this snapshot; accepted Work and continuations never refresh it.
+        const prompts = new Map();
+        const refresh = async agent => {
+            if (agent.unavailable || agent.promptPolicy !== 'native-alias-snapshot') return { ...agent };
+            if (!prompts.has(agent.agentAlias)) prompts.set(agent.agentAlias, this.resolveAgentAlias(agent.agentAlias));
+            return { ...agent, systemPrompt: await prompts.get(agent.agentAlias) };
+        };
+        return config.group
+            ? { ...config, agents: await Promise.all(config.agents.map(refresh)) }
+            : refresh(config);
+    }
     async resolveAgentAlias(alias) {
         if (typeof alias !== 'string' || !this.agentManager.isAgent(alias)) throw fail('CONFIG_PROMPT_SNAPSHOT_UNAVAILABLE');
         const prompt = await this.agentManager.getAgentPrompt(alias);

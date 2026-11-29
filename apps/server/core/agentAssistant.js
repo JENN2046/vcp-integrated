@@ -57,13 +57,14 @@ class CoreAgentAssistant {
             typeof identity.agentName !== 'string') {
             throw failure('CORE_AA_TASK_IDENTITY_INVALID');
         }
-        // Resolve the configured native alias at acceptance, not from model/tool arguments.
-        // Keep its snapshot separate from the durable AA task identity and archive format.
+        // Resolve the native configured alias once at acceptance. All rounds retain
+        // this persona; diary authority depends on stable identity, not its text.
         const persona = { kind: 'aa', name: identity.agentName };
-        if (alias && this.resolveAgentAlias) {
-            try { Object.assign(persona, { alias, prompt: await this.resolveAgentAlias(alias) }); }
-            catch { /* Unresolved alias has no shared diary authority. */ }
+        if (alias) {
+            if (typeof this.resolveAgentAlias !== 'function') throw failure('CONFIG_PROMPT_SNAPSHOT_UNAVAILABLE');
+            Object.assign(persona, { alias, prompt: await this.resolveAgentAlias(alias) });
         }
+        Object.freeze(persona);
         native.currentSignal()?.throwIfAborted();
         const topic = this.resolveAcceptedTopic(work);
         if (this.closed || !topic || !this.allowedAgents.has(identity.agentName)) {
