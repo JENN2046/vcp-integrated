@@ -314,16 +314,25 @@ const form = renderAllSections();
 
 // These opt-in fields did not exist in the historical collector. Keep its
 // oracle unchanged and compare every pre-existing field without them.
+function withoutExplicitConnections(payload) {
+    const result = {...payload};
+    // These fields now use the connection card's explicit save/apply lifecycle.
+    for (const key of ['vcpServerUrl', 'vcpApiKey', 'vcpLogUrl', 'vcpLogKey', 'fileKey', 'enableDistributedServer']) delete result[key];
+    return result;
+}
+
 function historicalPayload(payload) {
     const profile = {...payload.appearanceProfile};
     delete profile.toolPresentation;
     delete profile.toolExpansion;
     delete profile.toolBubbleMotion;
     const historical = {...payload, appearanceProfile: profile};
-    for (const key of ['enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']) {
+    for (const key of ['enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt',
+        'suveiHumanAuthorizationBaseUrl', 'suveiHumanAuthorizationOwnerEmail',
+        'suveiHumanAuthorizationExpectedOwnerUserId', 'suveiHumanAuthorizationExpectedOrganizationId']) {
         delete historical[key];
     }
-    return historical;
+    return withoutExplicitConnections(historical);
 }
 
 test('金测：随机灌值五轮，新收集器与旧收集器载荷逐键等价', () => {
@@ -347,7 +356,7 @@ test('金测：随机灌值五轮，新收集器与旧收集器载荷逐键等�
         const scope = makeScope(currentSettings);
         const legacy = legacyCollect({ ...scope });
         const collected = collectSettings(schemaSurfaceSections(), { form, ...scope });
-        assert.deepStrictEqual(historicalPayload(collected), legacy, `seed=${seed} 载荷不一致`);
+        assert.deepStrictEqual(historicalPayload(collected), withoutExplicitConnections(legacy), `seed=${seed} 载荷不一致`);
     }
 });
 
@@ -357,7 +366,7 @@ test('金测：未灌值的新渲染表单与旧收集器等价（schema 默认�
     const scope = makeScope(currentSettings);
     const legacy = legacyCollect({ ...scope });
     const collected = collectSettings(schemaSurfaceSections(), { form, ...scope });
-    assert.deepStrictEqual(historicalPayload(collected), legacy);
+    assert.deepStrictEqual(historicalPayload(collected), withoutExplicitConnections(legacy));
 });
 
 test('值语义特例：parseInt||fallback 的 0 兜底、钳位顺序、白名单', () => {
@@ -515,4 +524,13 @@ test('上下文压缩设置独立保存主备模型、引擎提示词与两类�
     assert.equal(payload.contextCompactionModel, 'compressor-model');
     assert.equal(payload.contextCompactionFallbackModel, 'long-context-model');
     for (const [key, value] of Object.entries(values)) assert.equal(payload[key], value);
+});
+
+
+test('existing SUVEI fields remain independently collected alongside explicit connection drafts',()=>{
+    const keys=['suveiHumanAuthorizationBaseUrl','suveiHumanAuthorizationOwnerEmail',
+        'suveiHumanAuthorizationExpectedOwnerUserId','suveiHumanAuthorizationExpectedOrganizationId'];
+    for(const key of keys)doc.getElementById(key).value='  synthetic-value  ';
+    const payload=collectSettings(schemaSurfaceSections(),{form,...makeScope(baseCurrentSettings())});
+    for(const key of keys)assert.equal(payload[key],'synthetic-value');
 });

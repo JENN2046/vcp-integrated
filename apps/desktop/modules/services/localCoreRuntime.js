@@ -77,7 +77,9 @@ class LocalCoreClient extends CoreSingleClient {
 
 async function openLocalCore({ queue, appDataRoot, workspace, readSettings, readAgent, readGroup, readRules,
     ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, storeAttachment, writeOwner, notifyDirectory,
-    remoteOrigin, remoteToken, remotePairCode, expectedStorageId = process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID }) {
+    remoteOrigin, remoteToken, remotePairCode, expectedStorageId = process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID,
+    assertActive = () => {} }) {
+    assertActive();
     const settings = await readSettings();
     const remote = Boolean(remoteOrigin);
     const endpoint = new URL(remoteOrigin || settings.vcpServerUrl);
@@ -101,7 +103,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     }
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     const binding = { workspace, origin: endpoint.origin, ...(remote && { remote: true }) };
-    if (!previous) await durableJson(marker, { ...binding, storageId: null });
+    if (!previous && !remote) await durableJson(marker, { ...binding, storageId: null });
     if (previous && !Object.hasOwn(previous, 'storageId') && !expectedStorageId) {
         throw fail('CORE_DATABASE_IDENTITY_REQUIRED');
     }
@@ -109,9 +111,10 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     if (storageId && !/^[0-9a-f-]{36}$/.test(storageId)) throw fail('CORE_DATABASE_IDENTITY_REQUIRED');
     const request = async (route, options = {}) => {
         try {
+            const requestCredential = Object.hasOwn(options, 'credential') ? options.credential : credential;
             const response = await fetch(endpoint.origin + route, {
                 method: options.method || (options.body ? 'POST' : 'GET'),
-                headers: { ...(storageId && { 'X-VCP-Core-Storage-Id': storageId }), ...(credential && { Authorization: 'Bearer ' + credential }),
+                headers: { ...(storageId && { 'X-VCP-Core-Storage-Id': storageId }), ...(requestCredential && { Authorization: 'Bearer ' + requestCredential }),
                     ...(options.body && { 'Content-Type': 'application/json' }) },
                 ...(options.body && { body: JSON.stringify(options.body) }),
                 redirect: 'error', cache: 'no-store', signal: options.signal || AbortSignal.timeout(15000)
@@ -128,41 +131,85 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     };
     const base = remote ? '/core/api' : '/api/core';
     const workspaceRoute = base + '/' + encodeURIComponent(workspace);
-    const readRemotePermissions = async () => {
-        const session = await (await request(base + '/session')).json();
+    const readRemotePermissions = async (candidate = credential) => {
+        const session = await (await request(base + '/session', { credential: candidate })).json();
         if (session.workspace !== workspace || !Array.isArray(session.permissions) || !session.permissions.includes('read')) {
             throw fail('CORE_REMOTE_DEVICE_INVALID');
         }
         return new Set(session.permissions);
     };
-    let permissions;
+    let permissions, storage, stored, pendingDevice;
+    let currentMarker = previous;
+    const secretFile = path.join(dir, 'device.json');
+    const safeStorageAvailable = () => storage?.isEncryptionAvailable() && storage.getSelectedStorageBackend?.() !== 'basic_text';
+    const validateIdentity = identity => {
+        if (identity.workspace !== workspace || !/^[0-9a-f-]{36}$/.test(identity.storageId || '') ||
+            storageId && identity.storageId !== storageId) throw fail('CORE_DATABASE_IDENTITY_MISMATCH');
+        return identity.storageId;
+    };
+    const enroll = async code => {
+        if (!safeStorageAvailable()) throw fail('CORE_REMOTE_KEYRING_REQUIRED');
+        const enrollment = await (await request(base + '/pair', { body: { code }, credential: null })).json();
+        if (enrollment.workspace !== workspace || !/^[A-Za-z0-9_-]{43}$/.test(enrollment.token)) throw fail('CORE_REMOTE_DEVICE_INVALID');
+        return enrollment.token;
+    };
+    const inspectCredential = async candidate => {
+        const current = await readRemotePermissions(candidate);
+        const identity = await (await request(workspaceRoute + '/identity', { credential: candidate })).json();
+        return { permissions: current, storageId: validateIdentity(identity) };
+    };
+    async function persistConnection(device) {
+        assertActive();
+        const nextMarker = { ...binding, storageId };
+        let changedDevice = false, changedMarker = false;
+        try {
+            if (device) {
+                changedDevice = true;
+                await durableJson(secretFile, device);
+            }
+            if (currentMarker?.storageId !== storageId) {
+                changedMarker = true;
+                await durableJson(marker, nextMarker);
+            }
+        } catch (error) {
+            // Preserve the previous binding if either native atomic replace fails.
+            if (changedMarker) {
+                if (currentMarker) await durableJson(marker, currentMarker);
+                else await fs.rm(marker, { force: true });
+            }
+            if (changedDevice) {
+                if (stored) await durableJson(secretFile, stored);
+                else await fs.rm(secretFile, { force: true });
+            }
+            throw error;
+        }
+        currentMarker = nextMarker;
+        if (device) stored = device;
+    }
     if (remote) {
-        const storage = require('electron').safeStorage;
-        const secretFile = path.join(dir, 'device.json');
-        const stored = await ownedJson(root, secretFile, { optional: true });
-        const safe = storage?.isEncryptionAvailable() && storage.getSelectedStorageBackend?.() !== 'basic_text';
+        storage = require('electron').safeStorage;
+        stored = await ownedJson(root, secretFile, { optional: true });
         if (!credential && remotePairCode) {
-            if (!safe) throw fail('CORE_REMOTE_KEYRING_REQUIRED');
-            const enrollment = await (await request(base + '/pair', { body: { code: remotePairCode } })).json();
-            if (enrollment.workspace !== workspace || !/^[A-Za-z0-9_-]{43}$/.test(enrollment.token)) throw fail('CORE_REMOTE_DEVICE_INVALID');
-            credential = enrollment.token;
-            await durableJson(secretFile, { encrypted: storage.encryptString(credential).toString('base64') });
-        } else if (!credential && stored && safe) {
+            credential = await enroll(remotePairCode);
+            pendingDevice = { encrypted: storage.encryptString(credential).toString('base64') };
+        } else if (!credential && stored && safeStorageAvailable()) {
             credential = storage.decryptString(Buffer.from(stored.encrypted, 'base64'));
         }
         if (!/^[A-Za-z0-9_-]{43}$/.test(credential || '')) throw fail('CORE_REMOTE_PAIR_REQUIRED');
-        permissions = await readRemotePermissions();
+        const inspection = await inspectCredential(credential);
+        permissions = inspection.permissions;
+        storageId = inspection.storageId;
+    } else {
+        const identity = await request(workspaceRoute + '/identity').then(response => response.json()).catch(error => {
+            if (previous?.storageId && error.code === 'NETWORK_UNAVAILABLE') return null;
+            throw error;
+        });
+        if (identity) {
+            storageId = validateIdentity(identity);
+            if (previous?.storageId !== storageId) await durableJson(marker, { ...binding, storageId });
+        }
     }
-    const identity = await request(workspaceRoute + '/identity').then(response => response.json()).catch(error => {
-        if (!remote && previous?.storageId && error.code === 'NETWORK_UNAVAILABLE') return null;
-        throw error;
-    });
-    if (identity) {
-        if (identity.workspace !== workspace || !/^[0-9a-f-]{36}$/.test(identity.storageId || '') ||
-            storageId && identity.storageId !== storageId) throw fail('CORE_DATABASE_IDENTITY_MISMATCH');
-        storageId = identity.storageId;
-        if (previous?.storageId !== storageId) await durableJson(marker, { ...binding, storageId });
-    }
+    assertActive();
     const pending = new Map(), written = new Map(), commands = new Map();
     const versions = new Map(), ownerVersions = new Map();
     const nativeFile = (kind, id) => path.join(root, kind === 'agent' ? 'Agents' : 'AgentGroups', id, 'config.json');
@@ -227,13 +274,35 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             finally { if (commands.get(key) === op) commands.delete(key); }
         } },
         close: null,
-        assertSharedAccess() { if (runtime.closed) throw fail('HOST_DRAINING'); },
+        assertSharedAccess() { if (runtime.closed) throw fail('HOST_DRAINING'); assertActive(); },
         async getSessionStatus() {
             if (!remote) return null;
             runtime.assertSharedAccess();
             const current = await readRemotePermissions();
             runtime.assertSharedAccess();
+            permissions = current;
             return { remote: true, authenticated: true, read: current.has('read'), config: current.has('config') };
+        },
+        async configureConnection({ origin, pairCode }) {
+            runtime.assertSharedAccess();
+            if (!remote || origin !== endpoint.origin) throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
+            const candidate = pairCode ? await enroll(pairCode) : credential;
+            const inspection = await inspectCredential(candidate);
+            runtime.assertSharedAccess();
+            const device = pairCode ? { encrypted: storage.encryptString(candidate).toString('base64') } : null;
+            await persistConnection(device);
+            runtime.assertSharedAccess();
+            credential = candidate;
+            permissions = inspection.permissions;
+            // Reopen only the native observation stream; never replay a Work or command.
+            const observer = runtime.coreSingle.observer;
+            const mapping = observer && runtime.localTopics.get(observer.key);
+            if (observer) {
+                await runtime.coreSingle.close();
+                runtime.assertSharedAccess();
+                if (mapping) runtime.coreSingle.observe(mapping);
+            }
+            return { remote: true, authenticated: true, read: permissions.has('read'), config: permissions.has('config') };
         },
         assertCanConfigure() {
             runtime.assertSharedAccess();
@@ -353,6 +422,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     };
     runtime.coreSingle = new LocalCoreClient(runtime);
     if (remote) await loadRemoteDirectory();
+    assertActive();
     const previousPolicy = queue.syncPolicy;
     const reject = () => { throw fail('CORE_ROUTE_REQUIRED'); };
     const beforeHistoryWrite = async d => {
@@ -376,7 +446,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     let queries;
     try {
         queries = ipcMain && registerNativeSyncQueries({ ipcMain, getRuntime: () => runtime, getMainWindow });
+        if (remote) await persistConnection(pendingDevice);
+        assertActive();
     } catch (error) {
+        await queries?.close();
+        await runtime.coreSingle.close();
         delete queue.coreClient;
         queue.configureSync(previousPolicy);
         throw error;

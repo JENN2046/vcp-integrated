@@ -1,6 +1,29 @@
 'use strict';
 
 const { createDesktopRuntimeLifecycle } = require('./lifecycle');
+const { ownedJson } = require('../services/nativeSync/sharedLocal');
+const { fail } = require('../services/nativeSync/protocol');
+const path = require('node:path');
+
+async function readCoreBinding(appDataRoot) {
+    return ownedJson(appDataRoot, path.join(appDataRoot, '.vcp-core/profile.json'), { optional: true });
+}
+async function readConnectionMetadata(appDataRoot) {
+    const marker = await readCoreBinding(appDataRoot);
+    if (marker && !marker.remote) return undefined; // Preserve the local Core status contract.
+    const origin = (marker?.remote && marker.origin) || process.env.VCPCHAT_CORE_REMOTE_ORIGIN || null;
+    if (!origin && process.env.VCPCHAT_LOCAL_CORE_WORKSPACE) return undefined;
+    if (origin) {
+        let url;
+        try { url = new URL(origin); } catch { throw fail('CORE_REMOTE_HTTPS_ORIGIN_REQUIRED'); }
+        if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password) throw fail('CORE_REMOTE_HTTPS_ORIGIN_REQUIRED');
+    }
+    return {
+        configured: Boolean(marker?.remote && marker.storageId), origin,
+        workspace: marker?.workspace || (origin && (process.env.VCPCHAT_LOCAL_CORE_WORKSPACE || 'personal')) || null,
+        authenticated: false, read: false, config: false, error: null
+    };
+}
 
 function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindow }, dependencies) {
     const {
@@ -23,13 +46,16 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
             if (['CORE_DATABASE_IDENTITY_REQUIRED','CORE_DATABASE_IDENTITY_MISMATCH'].includes(error.code)) {
                 historyQueue().coreIdentityError = error.code;
             }
-            console.error('[NativeSync] Desktop runtime startup failed:', error.code || 'SYNC_STARTUP_FAILED');
+            const code = typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{0,95}$/.test(error.code) ? error.code : 'SYNC_STARTUP_FAILED';
+            console.error('[NativeSync] Desktop runtime startup failed:', code);
         },
-        onRuntimeRecovered: () => broadcast('native-sync:executions-changed', { sharedRuntimeRecovered: true }),
+        onRuntimeRecovered: () => {
+            delete historyQueue().coreIdentityError;
+            broadcast('native-sync:executions-changed', { sharedRuntimeRecovered: true });
+        },
         start: async startup => {
-            const { ownedJson } = require('../services/nativeSync/sharedLocal');
-            const marker = await ownedJson(appDataRoot, require('node:path').join(appDataRoot, '.vcp-core/profile.json'), { optional: true });
-            const remoteOrigin = process.env.VCPCHAT_CORE_REMOTE_ORIGIN || (marker?.remote && marker.origin) || undefined;
+            const marker = await readCoreBinding(appDataRoot);
+            const remoteOrigin = startup.connection?.origin || process.env.VCPCHAT_CORE_REMOTE_ORIGIN || (marker?.remote && marker.origin) || undefined;
             const localWorkspace = process.env.VCPCHAT_LOCAL_CORE_WORKSPACE || marker?.workspace || (remoteOrigin && 'personal');
             if (localWorkspace) {
                 if (!isolated) throw Object.assign(new Error('CORE_LOCAL_REQUIRES_SEPARATE_PROFILE'), { code: 'CORE_LOCAL_REQUIRES_SEPARATE_PROFILE' });
@@ -37,7 +63,9 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                 await startup.waitForHistoryAuthority();
                 return require('../services/localCoreRuntime').openLocalCore({
                     queue: historyQueue(), appDataRoot, workspace: localWorkspace, readSettings, ipcMain, getMainWindow,
-                    remoteOrigin, remoteToken: process.env.VCPCHAT_CORE_DEVICE_TOKEN, remotePairCode: process.env.VCPCHAT_CORE_PAIR_CODE,
+                    remoteOrigin, remoteToken: startup.connection ? undefined : process.env.VCPCHAT_CORE_DEVICE_TOKEN,
+                    remotePairCode: startup.connection ? startup.connection.pairCode : process.env.VCPCHAT_CORE_PAIR_CODE,
+                    assertActive: startup.assertActive,
                     writeOwner: (kind, id, value, exists) => kind === 'agent'
                         ? exists ? agentConfigManager.updateAgentConfig(id, () => value) : agentConfigManager.writeAgentConfig(id, value)
                         : exists ? groupChat.mutateGroupConfig(id, () => value) : groupChat.initializeAgentGroupConfig(id, value),
@@ -68,6 +96,17 @@ function register(host, dependencies) {
             await lifecycle?.ready;
             return lifecycle?.getRuntime()?.getSessionStatus?.();
         },
+        getConnectionMetadata: dependencies ? () => readConnectionMetadata(host.appDataRoot) : undefined,
+        configureCoreConnection: dependencies ? async connection => {
+            const marker = await readCoreBinding(host.appDataRoot);
+            const configuredOrigin = process.env.VCPCHAT_CORE_REMOTE_ORIGIN;
+            if (marker && (!marker.remote || marker.origin !== connection.origin) ||
+                configuredOrigin && configuredOrigin !== connection.origin) {
+                throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
+            }
+            if (!dependencies.isolated) throw fail('CORE_LOCAL_REQUIRES_SEPARATE_PROFILE');
+            return lifecycle.configureConnection(connection);
+        } : undefined,
     });
     if (!dependencies) {
         try {
@@ -82,7 +121,7 @@ function register(host, dependencies) {
     try {
         lifecycle = registerIntegrated(host, dependencies);
         let closed;
-        return { ...lifecycle, close() {
+        return { ...lifecycle, get ready() { return lifecycle.ready; }, close() {
             if (!closed) {
                 removeStatus();
                 closed = lifecycle.close();

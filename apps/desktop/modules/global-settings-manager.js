@@ -334,7 +334,7 @@ async function saveGlobalSettings(deps, settingsForm) {
         delete settingsForm.dataset.vcpSettingsConflict;
         settingsForm?.removeAttribute?.('data-vcp-settings-conflict');
         if (!autosaveSubmission && settingsForm?.dataset.vcpAutosaveMounted !== 'true') {
-            uiHelperFunctions.showToastNotification('全局设置已保存！部分设置（如通知URL/Key）可能需要重新连接生效。');
+            uiHelperFunctions.showToastNotification('全局设置已保存。');
         }
         // Keep-open contract: avatar saves and autosave-initiated submissions
         // stay in the dialog — an autosave that slams the modal shut (and
@@ -349,12 +349,8 @@ async function saveGlobalSettings(deps, settingsForm) {
         } else {
             uiHelperFunctions.closeModal('globalSettingsModal');
         }
-        if (refs.globalSettings.get().vcpLogUrl && refs.globalSettings.get().vcpLogKey) {
-             chatAPI.connectVCPLog(refs.globalSettings.get().vcpLogUrl, refs.globalSettings.get().vcpLogKey);
-        } else {
-             chatAPI.disconnectVCPLog();
-             if (window.notificationRenderer) window.notificationRenderer.updateVCPLogStatus({ status: 'error', message: 'VCPLog未配置' }, document.getElementById('vcpLogConnectionStatus'));
-        }
+        // The connection card owns explicit save-and-apply. Saving unrelated
+        // appearance or identity settings must not reconnect native transports.
    } else {
        const error = result?.error || '保存接口未返回成功结果';
        const isConflict = result?.status === 'conflict' || result?.code === 'SETTINGS_CONFLICT' || String(error).includes('Settings changed since it was read');

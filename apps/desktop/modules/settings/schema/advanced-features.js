@@ -74,10 +74,6 @@ export const advancedFeaturesSection = section('advanced-features', '高级功�
             }),
         ],
     }),
-    switchField('enableDistributedServer', {
-        label: '启用VCP分布式服务器',
-        rowStyle: 33,
-    }),
     switchField('enableVcpToolInjection', {
         label: '开启VCP工具信息注入上下文',
         rowStyle: 33,

@@ -58,10 +58,13 @@ test('desktop status uses current native remote scopes, rejects revocation and n
         VCPCHAT_CORE_EXPECTED_STORAGE_ID: undefined
     });
     const client = desktop(t, path.join(f.root, 'status-client'));
-    assert.deepEqual(await client.call(), {
-        success: true, mode: 'integrated',
-        core: { remote: true, authenticated: true, read: true, config: true }
+    const expected = (config, error) => ({
+        success: !error, mode: 'integrated',
+        ...(error ? { error } : { core: { remote: true, authenticated: true, read: true, config } }),
+        connection: { configured: true, origin: f.endpoint, workspace: 'personal',
+            authenticated: !error, read: !error, config: !error && config, error: error || null }
     });
+    assert.deepEqual(await client.call(), expected(true));
     const runtime = client.lifecycle.getRuntime();
     let defines = 0;
     runtime.define = async () => { defines++; throw Error('Status must not define a topic'); };
@@ -79,10 +82,7 @@ test('desktop status uses current native remote scopes, rejects revocation and n
     const scopes = values => JSON.stringify(['desktop', ...values.map(value => 'shared:personal:' + value)]);
     f.core.store.db.prepare('UPDATE mobile_sessions SET scopes=? WHERE id=?')
         .run(scopes(['read', 'execute']), enrollment.deviceId);
-    assert.deepEqual(await client.call(), {
-        success: true, mode: 'integrated',
-        core: { remote: true, authenticated: true, read: true, config: false }
-    });
+    assert.deepEqual(await client.call(), expected(false));
     f.core.store.db.prepare('UPDATE mobile_sessions SET scopes=? WHERE id=?')
         .run(scopes(['read', 'execute', 'config']), enrollment.deviceId);
     assert.equal((await client.call()).core.config, true);
@@ -95,10 +95,10 @@ test('desktop status uses current native remote scopes, rejects revocation and n
     assert.equal(requests.length, beforeUnauthorized);
 
     unavailable = true;
-    assert.deepEqual(await client.call(), { success: false, mode: 'integrated', error: 'NETWORK_UNAVAILABLE' });
+    assert.deepEqual(await client.call(), expected(false, 'NETWORK_UNAVAILABLE'));
     unavailable = false;
     f.core.store.db.prepare('DELETE FROM mobile_sessions WHERE id=?').run(enrollment.deviceId);
-    assert.deepEqual(await client.call(), { success: false, mode: 'integrated', error: 'PAIR_REQUIRED' });
+    assert.deepEqual(await client.call(), expected(false, 'PAIR_REQUIRED'));
     assert.equal(defines, 0);
     assert.ok(requests.length >= 4);
     assert.ok(requests.every(request => request.method === 'GET' && request.path === '/core/api/session'));
@@ -111,7 +111,7 @@ test('desktop status uses current native remote scopes, rejects revocation and n
     assert.equal(typeof releaseResponse, 'function');
     await client.lifecycle.close();
     releaseResponse(new Response(JSON.stringify({ workspace: 'personal', permissions: ['read', 'config'] })));
-    assert.deepEqual(await inFlight, { success: false, mode: 'integrated', error: 'HOST_DRAINING' });
+    assert.deepEqual(await inFlight, expected(false, 'HOST_DRAINING'));
     assert.equal(client.handlers.has('native-sync:desktop-status'), false);
 });
 

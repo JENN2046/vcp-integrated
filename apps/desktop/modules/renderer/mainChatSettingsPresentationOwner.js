@@ -90,18 +90,22 @@ export function createMainChatSettingsPresentationOwner({
             elements.rightNotificationsSidebar.style.width = `${globalSettings.notificationsSidebarWidth}px`;
         }
 
-        if (globalSettings.vcpLogUrl && globalSettings.vcpLogKey) {
-            notificationRenderer?.updateVCPLogStatus?.(
-                { status: 'connecting', message: '连接中...' },
-                elements.vcpLogConnectionStatus
-            );
-            chatAPI.connectVCPLog(globalSettings.vcpLogUrl, globalSettings.vcpLogKey);
-        } else {
-            notificationRenderer?.updateVCPLogStatus?.(
-                { status: 'error', message: 'VCPLog未配置' },
-                elements.vcpLogConnectionStatus
-            );
-        }
+        // Main owns native transport startup. This renderer projects status only.
+        let notification;
+        try { notification = (await chatAPI?.getNativeConnectionStatus?.())?.notification; } catch {}
+        if (!isCurrent(token)) return false;
+        const state = notification?.connected ? 'open' : notification?.state;
+        notificationRenderer?.updateVCPLogStatus?.(
+            {
+                source: '通知',
+                status: state === 'open' ? 'open' : ['connecting', 'reconnecting'].includes(state) ? 'connecting'
+                    : state === 'error' ? 'error' : 'closed',
+                message: ({ open: '已连接', disabled: '已关闭', unconfigured: '尚未配置',
+                    stopped: '未连接', connecting: '连接中...', reconnecting: '正在重连',
+                    pending_apply: '设置尚未应用', error: '连接失败' })[state] || '状态待确认',
+            },
+            elements.vcpLogConnectionStatus
+        );
 
         elements.toggleAssistant?.classList.toggle('active', Boolean(globalSettings.assistantEnabled));
         if (elements.toggleSidebarMode) {

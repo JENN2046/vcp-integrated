@@ -1,7 +1,8 @@
 // schema/server-connection — "服务器连接" 分区（M1）。
-// 两张可折叠卡片（VCP 连接 / 网络笔记）；网络笔记的路径容器是运行时
-// 动态追加子行的复合键，由分区 collect 钩子收集（M5-a）。
+// Core 与原生连接在卡片内显式应用；其他设置继续使用现有自动保存。
+// 网络笔记路径由分区 collect 钩子收集（M5-a）。
 import { section, card, text, button, custom } from './kernel.js';
+import { buildCoreConnectionPanel, buildNativeConnectionPanel } from '../connection-settings.js';
 
 // 网络笔记路径容器：子行由 typed-field-owners 动态追加，渲染器只出壳。
 function buildNetworkNotesContainer(doc) {
@@ -15,35 +16,17 @@ function buildNetworkNotesContainer(doc) {
 }
 
 export const serverConnectionSection = section('server-connection', '服务器连接', [
+    card('coreConnection', {
+        cardKey: 'core-connection',
+        title: 'VCP Core',
+        description: '连接同一台持续运行的服务器，继续桌面与手机的正式会话。',
+        fields: [custom('coreConnectionControls', buildCoreConnectionPanel)],
+    }),
     card('vcpConnection', {
         cardKey: 'vcp-connection',
-        title: 'VCP 连接',
-        description: '连接 VCP 主服务与 WebSocket 的地址和鉴权。',
-        fields: [
-            text('vcpServerUrl', {
-                inputType: 'url',
-                label: 'VCP 服务器根地址',
-                placeholder: '例如 http://localhost:5890（不填 /v1）',
-                required: true,
-                stacked: true,
-                hintStyle: null,
-                save: {
-                    trim: true,
-                    transform: (value, scope) => scope.settingsManager.completeVcpUrl(value),
-                },
-            }),
-            text('vcpApiKey', { inputType: 'password', label: 'VCP API Key', stacked: true }),
-            text('vcpLogUrl', { inputType: 'url', label: 'VCP WebSocket服务器 URL', stacked: true, save: { trim: true } }),
-            text('fileKey', {
-                inputType: 'password',
-                label: 'VCP文件/图床密码',
-                placeholder: '用于拼接表情包图片地址',
-                stacked: true,
-                hint: '用于访问VCP返回的文件/图片地址，将拼接为 [`/pw=密码/images或files/分类/文件名`]。',
-                save: { falsy: '' },
-            }),
-            text('vcpLogKey', { inputType: 'password', label: 'VCP WebSocket鉴权 Key', stacked: true, save: { trim: true } }),
-        ],
+        title: '通知与本机工具',
+        description: '使用原生 WebSocket 连接；首次配置 Key 后，日常无需重复填写。',
+        fields: [custom('nativeConnectionControls', buildNativeConnectionPanel)],
     }),
     card('suveiHumanAuthorization', {
         cardKey: 'suvei-human-authorization',

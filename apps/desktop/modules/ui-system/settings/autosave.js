@@ -133,6 +133,8 @@ export function mountSettingsAutosave(root, form, scope = null, options = {}) {
     state.setStatus = setStatus;
     const onInput = event => {
         if (!event.target?.matches?.('input, select, textarea')) return;
+        // Connection edits are applied as one explicit action, never per keystroke.
+        if (event.target.closest('[data-vcp-connection-editor]')) return;
         // The native file-input change fires before the avatar cropper has
         // produced the File consumed by handleSaveGlobalSettings. Ignore that
         // early event; the cropper callback emits a follow-up input event once

@@ -296,7 +296,7 @@ let audioEngineProcess = null; // To hold the python audio engine process
 let mainWindow;
 let tray = null;
 let vcpLogWebSocket;
-let vcpLogReconnectInterval;
+let nativeConnections = null;
 let openChildWindows = [];
 let distributedServer = null; // To hold the distributed server instance
 let distributedServerStartPromise = null;
@@ -479,82 +479,58 @@ function scheduleMainRendererRecovery(details = {}) {
 }
 
 function startDistributedServerAfterRenderer() {
-    if (distributedServerStartPromise || distributedServer || isFinalizingQuit || app.isQuitting) {
-        return distributedServerStartPromise;
-    }
-
-    distributedServerStartPromise = (async () => {
-        let server = null;
-        try {
-            const settings = await appSettingsManager?.readSettings();
-            if (!settings?.enableDistributedServer) {
-                console.log('[Main] Distributed server is disabled in settings.');
-                return null;
-            }
-            if (isFinalizingQuit || app.isQuitting || !mainWindow || mainWindow.isDestroyed()) {
-                return null;
-            }
-
-            console.log('[Main] Renderer is ready. Initializing distributed server in the background...');
-            const DistributedServer = require('./VCPDistributedServer/VCPDistributedServer.js');
-            let nativeConversationWebSocket = false;
-            try {
-                const binding = require('./modules/ipc/nativeConversationHandlers').bindingFromEnvironment();
-                nativeConversationWebSocket = !!binding && require('./modules/services/trustedConversation/transport.cjs').validateNativeBinding({binding}).websocket;
-            } catch {
-                // Optional native configuration must not block ordinary distributed tools.
-                console.warn('[Main] Native conversation configuration unavailable; native WS disabled.');
-            }
-            server = new DistributedServer({
-                configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
-                mainServerUrl: settings.vcpLogUrl,
-                nativeConversationWebSocket,
-                nativeSyncRouteId: require('./modules/services/topicSponsorDelivery').nativeSyncRouteId,
-                vcpKey: settings.vcpLogKey,
-                serverName: 'VCPChat-Desktop-Client-Distributed-Server',
-                debugMode: true,
-                rendererProcess: mainWindow.webContents,
-                handleMusicControl: musicHandlers.handleMusicControl,
-                handleDiceControl: diceHandlers.handleDiceControl,
-                handleCanvasControl: desktopRemoteHandlers.handleCanvasControl,
-                handleFlowlockControl: desktopRemoteHandlers.handleFlowlockControl,
-                handleDesktopRemoteControl: desktopRemoteHandlers.handleDesktopRemoteControl,
-                chatDataService,
-                loomManager,
-                scriptoriumAgentControl,
-                pluginAgentOperationService,
-                chartService,
-                gameService,
-                // 工作区只读门面：direct 插件据此动态获取写入白名单
-                workspaceService: workspaceHandlers.workspaceService,
-                coreMemory: require('./modules/services/nativeSync/coreMemory').createCoreMemory(APP_DATA_ROOT_IN_PROJECT, () => historyMutationQueue?.coreClient),
-                readCoreContext: input => require('./modules/services/nativeSync/coreContextNode').readCoreContext(input, {
-                    workspace: workspaceHandlers.workspaceService,
-                    selection: () => mainWindow?.webContents.executeJavaScript(
-                        'window.VCPStateChannels?.get("conversation.current")?.get()'
-                    ),
-                    canvas: () => require('./modules/ipc/canvasHandlers').handleGetLatestCanvasContent({ activeOnly: true })
-                }),
-                // 工具调用成功后通知挂钩的功能（例如播报闹钟、新话题）
-                onToolResult: (...args) => hostHooks.emit('tools:result', ...args)
-            });
-            distributedServer = server;
-            await server.initialize();
-            return isFinalizingQuit || app.isQuitting ? null : server;
-        } catch (error) {
-            // 启动失败也需清理已加载的插件和可能创建的监听器。
-            if (server) {
-                await server.stop().catch(cleanupError => {
-                    console.warn('[Main] Failed to clean up distributed server startup:', cleanupError);
-                });
-            }
-            if (distributedServer === server) distributedServer = null;
-            console.error('[Main] Failed to initialize distributed server after renderer readiness:', error);
-            return null;
-        }
-    })();
-
+    if (distributedServerStartPromise || isFinalizingQuit || app.isQuitting) return distributedServerStartPromise;
+    if (!nativeConnections) return null;
+    distributedServerStartPromise = nativeConnections.apply().then(result => {
+        if (!result.success) console.warn('[Main] Native connections:', result.code);
+        return distributedServer;
+    });
     return distributedServerStartPromise;
+}
+
+function createNativeDistributedServer(settings) {
+    const DistributedServer = require('./VCPDistributedServer/VCPDistributedServer.js');
+    let nativeConversationWebSocket = false;
+    try {
+        const binding = require('./modules/ipc/nativeConversationHandlers').bindingFromEnvironment();
+        nativeConversationWebSocket = !!binding && require('./modules/services/trustedConversation/transport.cjs').validateNativeBinding({binding}).websocket;
+    } catch {
+        // Optional native configuration must not block ordinary distributed tools.
+        console.warn('[Main] Native conversation configuration unavailable; native WS disabled.');
+    }
+    return new DistributedServer({
+        configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
+        mainServerUrl: settings.vcpLogUrl,
+        nativeConversationWebSocket,
+        nativeSyncRouteId: require('./modules/services/topicSponsorDelivery').nativeSyncRouteId,
+        vcpKey: settings.vcpLogKey,
+        serverName: 'VCPChat-Desktop-Client-Distributed-Server',
+        debugMode: true,
+        rendererProcess: mainWindow.webContents,
+        handleMusicControl: musicHandlers.handleMusicControl,
+        handleDiceControl: diceHandlers.handleDiceControl,
+        handleCanvasControl: desktopRemoteHandlers.handleCanvasControl,
+        handleFlowlockControl: desktopRemoteHandlers.handleFlowlockControl,
+        handleDesktopRemoteControl: desktopRemoteHandlers.handleDesktopRemoteControl,
+        chatDataService,
+        loomManager,
+        scriptoriumAgentControl,
+        pluginAgentOperationService,
+        chartService,
+        gameService,
+        // 工作区只读门面：direct 插件据此动态获取写入白名单
+        workspaceService: workspaceHandlers.workspaceService,
+        coreMemory: require('./modules/services/nativeSync/coreMemory').createCoreMemory(APP_DATA_ROOT_IN_PROJECT, () => historyMutationQueue?.coreClient),
+        readCoreContext: input => require('./modules/services/nativeSync/coreContextNode').readCoreContext(input, {
+            workspace: workspaceHandlers.workspaceService,
+            selection: () => mainWindow?.webContents.executeJavaScript(
+                'window.VCPStateChannels?.get("conversation.current")?.get()'
+            ),
+            canvas: () => require('./modules/ipc/canvasHandlers').handleGetLatestCanvasContent({ activeOnly: true })
+        }),
+        // 工具调用成功后通知挂钩的功能（例如播报闹钟、新话题）
+        onToolResult: (...args) => hostHooks.emit('tools:result', ...args)
+    });
 }
 
 function toggleDevToolsForWindow(focusedWindow) {
@@ -1333,7 +1309,29 @@ if (!gotTheLock) {
         appSettingsManager.startAutoBackup(USER_DATA_DIR); // Start auto backup
         agentConfigManager.startCleanupTimer(); // Start agent config cleanup
 
-        settingsHandlers.initialize({ SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager: appSettingsManager, agentConfigManager, mainWindow }); // Initialize settings handlers
+        nativeConnections = require('./modules/services/nativeConnections.cjs').createNativeConnections({
+            readSettings: () => appSettingsManager.readSettings(),
+            WebSocket: require('ws'),
+            createDistributedServer: createNativeDistributedServer,
+            onDistributedServer: server => { distributedServer = server; },
+            onNotificationSocket: socket => { vcpLogWebSocket = socket; },
+            isStopping: () => isFinalizingQuit || app.isQuitting,
+            onNotificationStatus: ({ state }) => {
+                if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+                const status = state === 'open' ? 'open' : state === 'error' ? 'error'
+                    : ['connecting', 'reconnecting'].includes(state) ? 'connecting' : 'closed';
+                const message = status === 'open' ? '已连接' : status === 'connecting' ? '连接中...'
+                    : status === 'error' ? '连接错误' : '已断开';
+                mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status, message });
+            },
+            onNotificationMessage: data => {
+                groupChat.noteToolApprovalMessage?.(data);
+                if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+                    mainWindow.webContents.send('vcp-log-message', data);
+                }
+            }
+        });
+        settingsHandlers.initialize({ SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager: appSettingsManager, agentConfigManager, mainWindow, getMainWindow: () => mainWindow, projectRoot: PROJECT_ROOT, nativeConnections }); // Initialize settings handlers
         for (const channel of ['jev:get-status', 'jev:decide']) {
             ipcMain.removeHandler(channel);
         }
@@ -2257,12 +2255,7 @@ if (!gotTheLock) {
         speechRecognizer.shutdown(); // Use the new shutdown function to close the browser
 
         // 4. 关闭WebSocket连接
-        if (vcpLogWebSocket) {
-            vcpLogWebSocket.close();
-        }
-        if (vcpLogReconnectInterval) {
-            clearTimeout(vcpLogReconnectInterval);
-        }
+        nativeConnections?.disconnectNotifications();
 
         // 5. Distributed server cleanup is handled in before-quit.
 
@@ -2300,98 +2293,14 @@ if (!gotTheLock) {
 
     // VCP Server Communication is now handled in modules/ipc/chatHandlers.js
 
-    // VCPLog WebSocket Connection
-    function connectVcpLog(wsUrl, wsKey) {
-        const WebSocket = require('ws'); // Lazy load
-        if (!wsUrl || !wsKey) {
-            if (mainWindow) mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'error', message: 'URL或KEY未配置。' });
-            return;
-        }
-
-        const vcpLogDeviceName = 'VCPChat-Desktop';
-        const fullWsUrl = `${wsUrl}/VCPlog/VCP_Key=${wsKey}?deviceName=${encodeURIComponent(vcpLogDeviceName)}`;
-
-        if (vcpLogWebSocket && (vcpLogWebSocket.readyState === WebSocket.OPEN || vcpLogWebSocket.readyState === WebSocket.CONNECTING)) {
-            console.log('VCPLog WebSocket 已连接或正在连接。');
-            return;
-        }
-
-        console.log(`尝试连接 VCPLog WebSocket: ${fullWsUrl}`);
-        if (mainWindow) mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'connecting', message: '连接中...' });
-
-        vcpLogWebSocket = new WebSocket(fullWsUrl);
-
-        vcpLogWebSocket.onopen = () => {
-            console.log('[MAIN_VCP_LOG] WebSocket onopen event triggered.');
-            if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-                console.log('[MAIN_VCP_LOG] Attempting to send vcp-log-status "open" to renderer.');
-                mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'open', message: '已连接' });
-                console.log('[MAIN_VCP_LOG] vcp-log-status "open" sent.');
-                mainWindow.webContents.send('vcp-log-message', { type: 'connection_ack', message: 'VCPLog 连接成功！' });
-            } else {
-                console.error('[MAIN_VCP_LOG] mainWindow or webContents not available in onopen. Cannot send status.');
-            }
-            if (vcpLogReconnectInterval) {
-                clearTimeout(vcpLogReconnectInterval); // Corrected: Use clearTimeout for setTimeout
-                vcpLogReconnectInterval = null;
-            }
-        };
-
-        vcpLogWebSocket.onmessage = (event) => {
-            console.log('VCPLog 收到消息:', event.data);
-            try {
-                const data = JSON.parse(event.data.toString());
-                groupChat.noteToolApprovalMessage?.(data); // 群聊看门狗在审批挂着时不熔断
-                if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('vcp-log-message', data);
-            } catch (e) {
-                console.error('VCPLog 解析消息失败:', e);
-                if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('vcp-log-message', { type: 'error', data: `收到无法解析的消息: ${event.data.toString().substring(0, 100)}...` });
-            }
-        };
-
-        vcpLogWebSocket.onclose = (event) => {
-            console.log('VCPLog WebSocket 连接已关闭:', event.code, event.reason);
-            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'closed', message: `连接已断开 (${event.code})` });
-            if (!vcpLogReconnectInterval && wsUrl && wsKey) {
-                console.log('将在5秒后尝试重连 VCPLog...');
-                vcpLogReconnectInterval = setTimeout(() => {
-                    vcpLogReconnectInterval = null;
-                    connectVcpLog(wsUrl, wsKey);
-                }, 5000);
-            }
-        };
-
-        vcpLogWebSocket.onerror = (error) => {
-            console.error('[MAIN_VCP_LOG] WebSocket onerror event:', error.message);
-            if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-                mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'error', message: '连接错误' });
-            } else {
-                console.error('[MAIN_VCP_LOG] mainWindow or webContents not available in onerror.');
-            }
-        };
-    }
-
-    ipcMain.on('connect-vcplog', (event, { url, key }) => {
-        if (vcpLogWebSocket) {
-            vcpLogWebSocket.close();
-        }
-        if (vcpLogReconnectInterval) {
-            clearTimeout(vcpLogReconnectInterval);
-            vcpLogReconnectInterval = null;
-        }
-        connectVcpLog(url, key);
+    // Compatibility entry points share the same saved-settings lifecycle.
+    ipcMain.on('connect-vcplog', event => {
+        if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
+        nativeConnections?.apply().catch(() => console.warn('[Main] NATIVE_CONNECTION_APPLY_FAILED'));
     });
-
-    ipcMain.on('disconnect-vcplog', () => {
-        if (vcpLogWebSocket) {
-            vcpLogWebSocket.close();
-        }
-        if (vcpLogReconnectInterval) {
-            clearTimeout(vcpLogReconnectInterval);
-            vcpLogReconnectInterval = null;
-        }
-        if (mainWindow) mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'closed', message: '已手动断开' });
-        console.log('VCPLog 已手动断开');
+    ipcMain.on('disconnect-vcplog', event => {
+        if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
+        nativeConnections?.disconnectNotifications();
     });
 
     ipcMain.on('send-vcplog-message', (event, data) => {

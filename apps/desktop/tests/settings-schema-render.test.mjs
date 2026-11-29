@@ -133,15 +133,15 @@ test('user-identity：专属组件与业务锚点齐备', () => {
 
 test('server-connection：卡片结构与动态容器锚点', () => {
     const { form } = renderIntoForm(serverConnectionSection);
-    for (const id of ['vcpConnectionCardBody', 'networkNotesCardBody', 'networkNotesPathsContainer', 'addNetworkPathBtn']) {
+    for (const id of ['coreConnectionCardBody', 'vcpConnectionCardBody', 'networkNotesCardBody', 'networkNotesPathsContainer', 'addNetworkPathBtn']) {
         assert.ok(form.querySelector(`#${id}`), `missing #${id}`);
     }
     const toggle = form.querySelector('.vcp-settings-card-toggle');
-    assert.equal(toggle.getAttribute('aria-controls'), 'vcpConnectionCardBody');
+    assert.equal(toggle.getAttribute('aria-controls'), 'coreConnectionCardBody');
     assert.equal(toggle.getAttribute('aria-expanded'), 'true');
     assert.ok(toggle.querySelector('svg.vcp-settings-card-chevron'));
     assert.equal(form.querySelector('#vcpServerUrl').getAttribute('type'), 'url');
-    assert.ok(form.querySelector('#vcpServerUrl').required);
+    assert.equal(form.querySelector('#vcpServerUrl').required, false, 'Core connections do not require a legacy VCP URL');
     assert.equal(form.querySelector('#vcpApiKey').getAttribute('type'), 'password');
     assert.equal(form.querySelector('#addNetworkPathBtn').getAttribute('data-vcp-style'), '6');
     assert.ok(form.querySelector('#addNetworkPathBtn').classList.contains('vcp-settings-card-add-row'));
@@ -295,7 +295,7 @@ test('voice-settings：单选组结构与胶囊 select 行', () => {
 
 test('advanced-features：依赖行、分隔线与模型复合控件', () => {
     const { form, host } = renderIntoForm(advancedFeaturesSection);
-    for (const id of ['enableDistributedServer', 'enableVcpToolInjection', 'enableThoughtChainInjection',
+    for (const id of ['enableVcpToolInjection', 'enableThoughtChainInjection',
         'enableAiMessageButtons', 'enableContextSanitizer', 'contextSanitizerDepthContainer',
         'contextSanitizerDepth', 'agentMusicControl', 'topicSummaryModelContainer', 'topicSummaryModel',
         'openTopicSummaryModelSelectBtn']) {

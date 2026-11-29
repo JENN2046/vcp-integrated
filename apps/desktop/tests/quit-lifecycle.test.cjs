@@ -7,6 +7,7 @@ function manager(gate){
  const source=fs.readFileSync(path.join(root,'VCPDistributedServer/Plugin.js'),'utf8');
  const ctx={__dirname:'/isolated',process:{env:{}},console:{log(){},error(){},warn(){}},module:{exports:{}},require:id=>{
   if(id==='../modules/services/quitAdmission.cjs')return gate;
+  if(id==='../modules/diagnostics/bootProfile')return require('../modules/diagnostics/bootProfile');
   if(id==='fs')return {promises:{}};if(id==='path')return path;
   if(id==='child_process')return {};if(id==='dotenv'||id==='node-schedule')return {};
   throw Error('Unexpected dependency '+id);

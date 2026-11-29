@@ -5,7 +5,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 
-test('global settings saves the server URL once with canonical presentation', async () => {
+test('global settings saves unrelated fields once and preserves explicit connection drafts', async () => {
     const root = process.cwd();
     const mainHtml = fs.readFileSync(path.join(root, 'main.html'), 'utf8');
     const source = new JSDOM(mainHtml, { url: 'https://vcpchat.local/' });
@@ -27,6 +27,7 @@ test('global settings saves the server URL once with canonical presentation', as
 
     let resolveSave;
     let saveCalls = 0;
+    let transportCalls = 0;
     let savedPayload;
     let normalizeMode;
     const savePromise = new Promise(resolve => { resolveSave = resolve; });
@@ -37,8 +38,8 @@ test('global settings saves the server URL once with canonical presentation', as
             return savePromise;
         },
         async saveRustAssistantConfig() { return { success: true }; },
-        connectVCPLog() {},
-        disconnectVCPLog() {},
+        connectVCPLog() { transportCalls++; },
+        disconnectVCPLog() { transportCalls++; },
     };
     dom.window.VCPAppearance = {
         normalize(profile, mode) {
@@ -67,6 +68,9 @@ test('global settings saves the server URL once with canonical presentation', as
     );
     applySchemaSurface(form, dom.window.document);
     dom.window.document.getElementById('vcpServerUrl').value = 'http://localhost:6005';
+    dom.window.document.getElementById('corePairCode').value = 'synthetic-pending-code';
+    dom.window.document.getElementById('vcpLogKey').value = 'synthetic-pending-key';
+    dom.window.document.getElementById('userName').value = 'Synthetic user';
 
     try {
         const moduleUrl = `${pathToFileURL(path.join(root, 'modules/global-settings-manager.js')).href}?save-regression=${Date.now()}`;
@@ -77,12 +81,17 @@ test('global settings saves the server URL once with canonical presentation', as
 
         assert.equal(saveCalls, 1, 'an in-flight form cannot submit twice');
         assert.equal(normalizeMode, 'next', 'appearance normalization uses the canonical mode');
-        assert.equal(savedPayload.vcpServerUrl, 'http://localhost:6005');
+        assert.equal(savedPayload.userName, 'Synthetic user');
+        for (const key of ['vcpServerUrl', 'vcpLogKey', 'corePairCode']) assert(!Object.hasOwn(savedPayload, key));
         assert.equal(form.dataset.globalSettingsSaving, 'true');
 
         resolveSave({ success: true });
         await firstSave;
         assert.equal(form.dataset.globalSettingsSaving, undefined, 'the submit lock is released after completion');
+        assert.equal(transportCalls, 0, 'ordinary save does not reconnect transports');
+        assert.equal(dom.window.document.getElementById('vcpServerUrl').value, 'http://localhost:6005');
+        assert.equal(dom.window.document.getElementById('corePairCode').value, 'synthetic-pending-code');
+        assert.equal(dom.window.document.getElementById('vcpLogKey').value, 'synthetic-pending-key');
 
         dom.window.chatAPI.saveSettings = () => new Promise(() => {});
         deps.saveTimeoutMs = 5;

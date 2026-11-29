@@ -7,6 +7,25 @@ const { createApplicationSenderGuard, resolveWindowWebContents } = require('../i
 
 const channel = 'native-sync:desktop-status';
 const openStatus = 'native-sync:show-profile-status';
+const configureChannel = 'native-sync:configure-core-connection';
+const safeErrorCode = error => typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,95}$/.test(error.code)
+    ? error.code : 'PROFILE_STATUS_UNAVAILABLE';
+
+function normalizeCoreConnection(input) {
+    const invalid = code => Object.assign(Error(code), { code });
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['origin', 'pairCode'].includes(key)) ||
+        typeof input.origin !== 'string' || input.pairCode !== undefined && typeof input.pairCode !== 'string') {
+        throw invalid('INVALID_CORE_CONNECTION');
+    }
+    let url;
+    try { url = new URL(input.origin.trim()); } catch { throw invalid('CORE_REMOTE_HTTPS_ORIGIN_REQUIRED'); }
+    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+        throw invalid('CORE_REMOTE_HTTPS_ORIGIN_REQUIRED');
+    }
+    const pairCode = (input.pairCode || '').trim();
+    if (pairCode.length > 256) throw invalid('INVALID_CORE_CONNECTION');
+    return { origin: url.origin, pairCode };
+}
 
 async function readConnection(appDataRoot) {
     const dir = path.join(appDataRoot, '.native-sync');
@@ -57,26 +76,47 @@ async function readProfileStatus(host) {
     return { ...connection, serverOrigin };
 }
 
-function registerDesktopStatus(host, ipcMain, { integrated = false, getWindow = () => host.mainWindow, getSessionStatus } = {}) {
+function registerDesktopStatus(host, ipcMain, { integrated = false, getWindow = () => host.mainWindow,
+    getSessionStatus, getConnectionMetadata, configureCoreConnection } = {}) {
     const allowed = createApplicationSenderGuard({ projectRoot: host.projectRoot,
         getWebContents: () => resolveWindowWebContents(getWindow) });
     const mode = integrated ? 'integrated' : (host.agentSettingsSaveOwner ? 'agent-name' : 'profile-only');
+    async function connectionStatus(core, error = null) {
+        const metadata = await getConnectionMetadata?.();
+        if (!metadata) return undefined;
+        return { ...metadata, authenticated: core?.authenticated === true,
+            read: core?.authenticated === true && core?.read === true,
+            config: core?.authenticated === true && core?.config === true, error };
+    }
+    async function failed(error) {
+        const code = integrated ? safeErrorCode(error) : 'PROFILE_STATUS_UNAVAILABLE';
+        const connection = await connectionStatus(null, code).catch(() => undefined);
+        return { success: false, mode, error: code, ...(connection && { connection }) };
+    }
     ipcMain.handle(channel, async event => {
         if (!allowed(event)) return { success: false, error: 'MAIN_WINDOW_REQUIRED' };
         try {
             if (integrated) {
                 const core = await getSessionStatus?.();
-                return { success: true, mode, ...(core && { core }) };
+                const connection = await connectionStatus(core);
+                return { success: true, mode, ...(core && { core }), ...(connection && { connection }) };
             }
             return { success: true, mode, profile: await readProfileStatus(host) };
-        } catch (error) {
-            const code = error?.code;
-            return { success: false, mode, error: integrated && typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,95}$/.test(code)
-                ? code : 'PROFILE_STATUS_UNAVAILABLE' };
-        }
+        } catch (error) { return failed(error); }
     });
-    let off;
+    let off, configured = false;
     try {
+        if (integrated && configureCoreConnection) {
+            ipcMain.handle(configureChannel, async (event, input) => {
+                if (!allowed(event)) return { success: false, error: 'MAIN_WINDOW_REQUIRED' };
+                try {
+                    const core = await configureCoreConnection(normalizeCoreConnection(input));
+                    const connection = await connectionStatus(core);
+                    return { success: true, connection, restartRequired: false };
+                } catch (error) { return failed(error); }
+            });
+            configured = true;
+        }
         if (!integrated) {
             off = host.hooks.on('tray:menu-items', () => [{
                 label: 'NativeSync 本机连接信息',
@@ -92,6 +132,7 @@ function registerDesktopStatus(host, ipcMain, { integrated = false, getWindow = 
     } catch (error) {
         off?.();
         ipcMain.removeHandler(channel);
+        if (configured) ipcMain.removeHandler(configureChannel);
         throw error;
     }
     let disposed = false;
@@ -99,6 +140,7 @@ function registerDesktopStatus(host, ipcMain, { integrated = false, getWindow = 
         if (disposed) return;
         disposed = true;
         ipcMain.removeHandler(channel);
+        if (configured) ipcMain.removeHandler(configureChannel);
         off?.();
         if (off) host.hooks.emit('tray:refresh', true);
     };
