@@ -340,14 +340,29 @@ module.exports = function(options) {
                 });
             }
 
-            // 优先使用请求的 Host (反向代理后的对外域名/IP)；fallback 到 localhost
-            const rawHost = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${port}`;
-            const hostname = String(rawHost).split(':')[0] || 'localhost';
-            const forwardedProto = (req.headers['x-forwarded-proto'] || '').toString().split(',')[0].trim();
-            const proto = forwardedProto || (req.protocol === 'https' ? 'https' : 'http');
-            const wsProto = proto === 'https' ? 'wss' : 'ws';
+            // 边缘代理须重写为单一对外 Host；直连仍使用原生主服务 PORT。
+            const forwardedHost = req.headers['x-forwarded-host'];
+            const rawHost = forwardedHost === undefined ? (req.headers.host || 'localhost') : forwardedHost;
+            const rawProto = req.headers['x-forwarded-proto'] ?? req.protocol ?? 'http';
+            let endpoint;
+            try {
+                if (typeof rawHost !== 'string' || typeof rawProto !== 'string') throw new Error();
+                const host = rawHost.trim();
+                const proto = rawProto.trim().toLowerCase();
+                if (!host || /[\s,\/\\?#@]/.test(host) || !['http', 'https'].includes(proto)) throw new Error();
+                endpoint = new URL(proto + '://' + host);
+                if (forwardedHost === undefined) {
+                    endpoint = new URL(proto + '://' + endpoint.hostname + ':' + port);
+                }
+            } catch {
+                return res.status(400).json({ success: false, error: '通知连接的地址标头无效。' });
+            }
+            const hostname = endpoint.hostname;
+            endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
 
             const deviceName = 'AdminPanel-Vue-Notifications';
+            endpoint.pathname = '/VCPlog/VCP_Key=' + encodeURIComponent(vcpKey);
+            endpoint.searchParams.set('deviceName', deviceName);
             res.json({
                 success: true,
                 connection: {
@@ -355,7 +370,7 @@ module.exports = function(options) {
                     port,
                     hostname,
                     deviceName,
-                    wsUrl: `${wsProto}://${hostname}:${port}/VCPlog/VCP_Key=${encodeURIComponent(vcpKey)}?deviceName=${encodeURIComponent(deviceName)}`
+                    wsUrl: endpoint.href
                 }
             });
         } catch (error) {
