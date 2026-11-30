@@ -5,6 +5,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { filterChatModels } = require('./nativeSync/contracts.generated.cjs');
 const { CoreSingleClient } = require('./nativeSync/coreSingleClient');
+const { createCoreConnectionStatus } = require('../nativeSyncDesktopRuntime/coreConnectionStatus');
 const { registerNativeSyncQueries } = require('./nativeSync/queries');
 const { durableJson } = require('./nativeSync/durableJson');
 const { ownedJson } = require('./nativeSync/sharedLocal');
@@ -78,7 +79,7 @@ class LocalCoreClient extends CoreSingleClient {
 async function openLocalCore({ queue, appDataRoot, workspace, readSettings, readAgent, readGroup, readRules,
     ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, storeAttachment, writeOwner, notifyDirectory,
     remoteOrigin, remoteToken, remotePairCode, expectedStorageId = process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID,
-    assertActive = () => {} }) {
+    assertActive = () => {}, connectionStatus }) {
     assertActive();
     const settings = await readSettings();
     const remote = Boolean(remoteOrigin);
@@ -109,7 +110,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     }
     let storageId = previous?.storageId || expectedStorageId;
     if (storageId && !/^[0-9a-f-]{36}$/.test(storageId)) throw fail('CORE_DATABASE_IDENTITY_REQUIRED');
+    const status = remote ? connectionStatus || createCoreConnectionStatus() : null;
+    status?.begin({ origin: endpoint.origin, workspace, configured: Boolean(previous?.storageId) });
     const request = async (route, options = {}) => {
+        // Explicit candidate credentials are inspected without changing the active binding's status.
+        const ticket = options.connectionTicket || (!Object.hasOwn(options, 'credential') ? status?.startRequest() : null);
         try {
             const requestCredential = Object.hasOwn(options, 'credential') ? options.credential : credential;
             const response = await fetch(endpoint.origin + route, {
@@ -123,16 +128,20 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 const data = await response.json().catch(() => null);
                 throw Object.assign(fail(data?.error?.code || 'CORE_REQUEST_FAILED'), { status: response.status });
             }
+            if (!options.connectionTicket && !options.observation) status?.requestSucceeded(ticket);
             return response;
         } catch (error) {
-            if (error.status) throw error;
-            throw fail('NETWORK_UNAVAILABLE');
+            const problem = error.status ? error : fail('NETWORK_UNAVAILABLE');
+            if (!options.signal?.aborted && !(options.observation && problem.code === 'NETWORK_UNAVAILABLE')) {
+                status?.requestFailed(ticket, problem);
+            }
+            throw problem;
         }
     };
     const base = remote ? '/core/api' : '/api/core';
     const workspaceRoute = base + '/' + encodeURIComponent(workspace);
-    const readRemotePermissions = async (candidate = credential) => {
-        const session = await (await request(base + '/session', { credential: candidate })).json();
+    const readRemotePermissions = async (candidate = credential, connectionTicket = null) => {
+        const session = await (await request(base + '/session', { credential: candidate, connectionTicket })).json();
         if (session.workspace !== workspace || !Array.isArray(session.permissions) || !session.permissions.includes('read')) {
             throw fail('CORE_REMOTE_DEVICE_INVALID');
         }
@@ -153,9 +162,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         if (enrollment.workspace !== workspace || !/^[A-Za-z0-9_-]{43}$/.test(enrollment.token)) throw fail('CORE_REMOTE_DEVICE_INVALID');
         return enrollment.token;
     };
-    const inspectCredential = async candidate => {
-        const current = await readRemotePermissions(candidate);
-        const identity = await (await request(workspaceRoute + '/identity', { credential: candidate })).json();
+    const inspectCredential = async (candidate, connectionTicket = null) => {
+        const current = await readRemotePermissions(candidate, connectionTicket);
+        const identity = await (await request(workspaceRoute + '/identity', { credential: candidate, connectionTicket })).json();
         return { permissions: current, storageId: validateIdentity(identity) };
     };
     async function persistConnection(device) {
@@ -265,6 +274,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     }
     const runtime = {
         enabled: true, root, dir, workspace, base, queue, notify, notifyExecutionStatus, notifyGroupEvent, storeAttachment, readOnly: false,
+        connectionStatus: status,
         groupModes: new Map(), localTopics: new Map(),
         attachments: { localFile: DesktopAttachments.prototype.localFile.bind({ root }) },
         execution: { async run(key, fn) {
@@ -278,22 +288,36 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         async getSessionStatus() {
             if (!remote) return null;
             runtime.assertSharedAccess();
-            const current = await readRemotePermissions();
-            runtime.assertSharedAccess();
-            permissions = current;
-            return { remote: true, authenticated: true, read: current.has('read'), config: current.has('config') };
+            const ticket = status.startRequest();
+            try {
+                const current = await readRemotePermissions(credential, ticket);
+                runtime.assertSharedAccess();
+                if (!status.verifySession(ticket, current)) throw fail('CORE_CONNECTION_CHANGED');
+                permissions = current;
+                return { remote: true, authenticated: true, read: current.has('read'), config: current.has('config') };
+            } catch (error) {
+                if (error.code !== 'CORE_CONNECTION_CHANGED') status.sessionFailed(ticket, error);
+                throw error;
+            }
         },
         async configureConnection({ origin, pairCode }) {
             runtime.assertSharedAccess();
             if (!remote || origin !== endpoint.origin) throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
             const candidate = pairCode ? await enroll(pairCode) : credential;
-            const inspection = await inspectCredential(candidate);
+            const ticket = pairCode ? null : status.startRequest();
+            let inspection;
+            try { inspection = await inspectCredential(candidate, ticket); }
+            catch (error) { if (ticket) status.sessionFailed(ticket, error); throw error; }
             runtime.assertSharedAccess();
             const device = pairCode ? { encrypted: storage.encryptString(candidate).toString('base64') } : null;
             await persistConnection(device);
             runtime.assertSharedAccess();
+            if (ticket && !status.verifySession(ticket, inspection.permissions, { identityVerified: true })) {
+                throw fail('CORE_CONNECTION_CHANGED');
+            }
             credential = candidate;
             permissions = inspection.permissions;
+            status.activate(permissions);
             // Reopen only the native observation stream; never replay a Work or command.
             const observer = runtime.coreSingle.observer;
             const mapping = observer && runtime.localTopics.get(observer.key);
@@ -310,7 +334,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         },
         send: async (route, options) => (await request(route, options)).json(),
         download: async route => Buffer.from(await (await request(route)).arrayBuffer()),
-        observeRequest: (route, signal) => request(route, { signal }),
+        observeRequest: (route, signal) => request(route, { signal, observation: true }),
         nativeObject: (_kind, id) => ({ id }),
         localFor: id => ({ localId: id }),
         async define(descriptor) {
@@ -448,6 +472,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         queries = ipcMain && registerNativeSyncQueries({ ipcMain, getRuntime: () => runtime, getMainWindow });
         if (remote) await persistConnection(pendingDevice);
         assertActive();
+        status?.activate(permissions);
     } catch (error) {
         await queries?.close();
         await runtime.coreSingle.close();
@@ -455,7 +480,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         queue.configureSync(previousPolicy);
         throw error;
     }
-    runtime.beginShutdown = () => { runtime.closed = true; };
+    runtime.beginShutdown = () => { runtime.closed = true; status?.close(); };
     runtime.close = async () => {
         runtime.beginShutdown();
         await runtime.coreSingle.close();

@@ -289,7 +289,13 @@ function initialize(httpServer, config) {
             return;
         }
 
-        if (serverConfig.vcpKey && connectionKey === serverConfig.vcpKey) {
+        // Legacy clients send a raw path key. Prefer exact matching so a
+        // literal percent escape remains valid; decode at most once otherwise.
+        let keyMatches = connectionKey === serverConfig.vcpKey;
+        if (!keyMatches && connectionKey) {
+            try { keyMatches = decodeURIComponent(connectionKey) === serverConfig.vcpKey; } catch {}
+        }
+        if (serverConfig.vcpKey && keyMatches) {
             isAuthenticated = true;
         } else {
             writeLog(`${clientType} connection denied. Invalid or missing VCP_Key.`);

@@ -2,6 +2,7 @@ import { text, switchField } from './schema/kernel.js';
 import { renderSchemaField } from './render/field-renderer.js';
 import { getSaveCoordinator } from '../ui-system/settings/save-coordinator.js';
 import { requestSettingsSection } from './extensions.js';
+import { getDesktopConnectionProjection, coreConnectionPresentation } from '../renderer/desktopConnectionStatus.js';
 
 const owners = new WeakMap();
 const opened = new WeakSet();
@@ -55,7 +56,7 @@ function inputField(doc, id, label, { type = 'text', placeholder = '', hint, che
     const input = row.querySelector('input');
     input.dataset.vcpConnectionDraft = 'true';
     if (type === 'checkbox') input.checked = checked === true;
-    if (type === 'password') input.autocomplete = 'new-password';
+    if (type === 'password') { input.autocomplete = 'new-password'; input.dataset.vcpConnectionSecret = 'true'; }
     return { row, input };
 }
 function statusLine(doc, id, initial) {
@@ -98,10 +99,24 @@ function dispatch(doc, name, detail) {
     view?.dispatchEvent(new view.CustomEvent(name, { detail }));
 }
 
+export function parseCoreConnectionInput(value) {
+    const raw = String(value ?? '').trim();
+    let url;
+    try { url = new URL(raw); } catch { throw Error('INVALID_CORE_CONNECTION_INPUT'); }
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || /\s/.test(raw)) {
+        throw Error('INVALID_CORE_CONNECTION_INPUT');
+    }
+    if (!url.hash && url.pathname === '/') return { origin: url.origin, pairCode: '' };
+    const pairing = /^#pair=([A-Za-z0-9_-]{32})$/.exec(url.hash);
+    if (url.pathname !== '/mobile/' || !pairing) throw Error('INVALID_CORE_CONNECTION_INPUT');
+    return { origin: url.origin, pairCode: pairing[1] };
+}
+
 export function buildCoreConnectionPanel(doc) {
     const panel = panelFor(doc, 'coreConnectionControls');
-    const address = inputField(doc, 'coreServerUrl', '服务器地址', {
-        type: 'url', placeholder: 'https://vcp.example.com', hint: '正式会话由这台服务器保存。',
+    const projection = getDesktopConnectionProjection(doc.defaultView);
+    const address = inputField(doc, 'coreServerUrl', '服务器地址或配对链接', {
+        type: 'url', placeholder: 'https://vcp.example.com', hint: '可粘贴服务器根地址，或 /mobile/#pair= 开头的配对链接。填写后点击连接。',
     });
     const pairing = inputField(doc, 'corePairCode', '一次性配对码', {
         type: 'password', placeholder: '首次连接或重新配对时填写',
@@ -115,19 +130,28 @@ export function buildCoreConnectionPanel(doc) {
     panel.append(address.row, pairing.row, actionRow(doc, connect, refresh), status, permissions);
     let connection = null, dirtyAddress = false, busy = false;
     address.input.addEventListener('input', () => { dirtyAddress = true; });
+    address.input.addEventListener('paste', event => {
+        const text = event.clipboardData?.getData('text/plain');
+        if (text == null) return;
+        event.preventDefault();
+        pairing.input.value = '';
+        try {
+            const parsed = parseCoreConnectionInput(text);
+            address.input.value = parsed.origin;
+            pairing.input.value = parsed.pairCode;
+            dirtyAddress = true;
+            status.textContent = parsed.pairCode ? '已填入配对信息，点击“连接”后生效。' : '地址已填入，点击连接后生效。';
+        } catch { status.textContent = '请粘贴 HTTPS 根地址或完整的 /mobile/#pair= 配对链接。'; }
+    });
     function show(value, fill = false) {
-        if (!value) {
-            panel.dataset.connectionState = 'unavailable';
-            status.textContent = '连接状态暂不可用。';
-            return;
-        }
+        if (!value) { status.textContent = '连接状态暂不可用。'; return; }
         connection = value;
         if (fill && !dirtyAddress) address.input.value = value.origin || '';
         connect.textContent = value.configured ? '重新连接 / 配对' : '连接';
-        panel.dataset.connectionState = value.authenticated ? 'connected' : value.configured ? 'disconnected' : 'unconfigured';
-        status.textContent = value.authenticated ? '已连接 · ' + value.origin
-            : value.configured ? '尚未连接 · ' + value.origin : '尚未连接服务器。';
-        if (value.error) status.textContent += ' ' + failureText(value);
+        const view = coreConnectionPresentation(value);
+        panel.dataset.connectionState = view.state;
+        status.textContent = view.text + (value.origin ? ' · ' + value.origin : '');
+        if (value.error && view.state !== 'pair_required') status.textContent += ' ' + failureText(value);
         permissions.textContent = value.authenticated
             ? value.config ? '可以查看会话，并修改会话配置。'
                 : value.read ? '可以查看会话；当前设备没有配置修改权限。' : '当前设备权限未确认。'
@@ -135,27 +159,27 @@ export function buildCoreConnectionPanel(doc) {
     }
     async function refreshStatus() {
         if (busy) return;
-        const api = apiFor(doc);
-        if (!api?.getNativeSyncDesktopStatus) { show(null); return; }
         busy = true; busyPanel(panel, true);
-        try { show((await api.getNativeSyncDesktopStatus())?.connection, true); }
-        catch { show(null); }
+        try { show((await projection.refresh({ native: false })).core, true); }
         finally { busy = false; busyPanel(panel, false); }
     }
     connect.addEventListener('click', async () => {
         if (busy) return;
         const api = apiFor(doc);
         if (!api?.configureCoreConnection) { status.textContent = '连接功能尚未就绪。'; return; }
-        const origin = address.input.value.trim();
-        if (!origin) { status.textContent = '请填写服务器地址。'; address.input.focus(); return; }
-        const pairCode = pairing.input.value.trim();
-        pairing.input.value = '';
+        let parsed;
+        try { parsed = parseCoreConnectionInput(address.input.value); }
+        catch { pairing.input.value = ''; status.textContent = '请填写 HTTPS 服务器根地址或有效配对链接。'; address.input.focus(); return; }
+        const origin = parsed.origin;
+        const pairCode = parsed.pairCode || pairing.input.value.trim();
+        address.input.value = origin; pairing.input.value = '';
         busy = true; busyPanel(panel, true);
         panel.dataset.connectionState = 'connecting';
         status.textContent = '正在连接并确认设备权限…';
         try {
             const result = await api.configureCoreConnection({ origin, pairCode });
-            show(result?.connection);
+            if (result?.connection) projection.acceptCore(result.connection);
+            show(projection.get().core || result?.connection);
             if (!result?.success) {
                 panel.dataset.connectionState = 'error';
                 status.textContent = failureText(result);
@@ -163,20 +187,17 @@ export function buildCoreConnectionPanel(doc) {
             } else {
                 dirtyAddress = false;
                 if (connection?.origin) address.input.value = connection.origin;
-                if (result.restartRequired) {
-                    panel.dataset.connectionState = 'restart-required';
-                    status.textContent = '连接信息已保存，请重启客户端生效。';
-                }
+                if (result.restartRequired) status.textContent = '连接信息已保存，请重启客户端生效。';
                 doc.getElementById('nativeConnectionControls')?.dispatchEvent(
                     new doc.defaultView.CustomEvent('core-connection-applied', { detail: connection }));
+                // Pairing does not enable, save or apply either native channel.
+                await projection.refresh({ core: false });
             }
-        } catch (error) {
-            panel.dataset.connectionState = 'error';
-            status.textContent = failureText(error);
-        } finally { busy = false; busyPanel(panel, false); }
+        } catch (error) { panel.dataset.connectionState = 'error'; status.textContent = failureText(error); }
+        finally { busy = false; busyPanel(panel, false); }
     });
     refresh.addEventListener('click', refreshStatus);
-    void refreshStatus();
+    projection.subscribe(value => { if (!busy && value.core) show(value.core, true); }, { target: panel });
     return panel;
 }
 
@@ -216,6 +237,7 @@ function connectionText(label, value) {
 
 export function buildNativeConnectionPanel(doc) {
     const panel = panelFor(doc, 'nativeConnectionControls');
+    const projection = getDesktopConnectionProjection(doc.defaultView);
     const notifications = inputField(doc, 'enableVcpNotifications', '接收服务器通知', { type: 'checkbox' });
     const tools = inputField(doc, 'enableDistributedServer', '允许这台电脑提供本机工具', { type: 'checkbox' });
     const key = inputField(doc, 'vcpLogKey', '原生 WebSocket Key', {
@@ -225,95 +247,102 @@ export function buildNativeConnectionPanel(doc) {
     const address = inputField(doc, 'vcpLogUrl', 'WebSocket 地址覆盖', { type: 'url', placeholder: 'wss://vcp.example.com' });
     const nativeUrl = inputField(doc, 'vcpServerUrl', '原生 VCP 服务器根地址', {
         type: 'url', placeholder: '例如 http://localhost:5890（不填 /v1）',
-        hint: '仅直接使用原生 VCP 服务时需要；Core 会话无需重复填写。',
+        hint: '直接使用原生 HTTP 功能时填写；Core 会话无需重复填写。',
     });
     const nativeKey = inputField(doc, 'vcpApiKey', 'VCP API Key', { type: 'password', placeholder: '留空保留已保存的值' });
     const fileKey = inputField(doc, 'fileKey', 'VCP 文件 / 图床密码', { type: 'password', placeholder: '留空保留已保存的值' });
-    const details = doc.createElement('details');
-    details.id = 'nativeConnectionAdvanced'; details.className = 'vcp-settings-disclosure';
-    const summary = doc.createElement('summary');
-    summary.className = 'vcp-settings-disclosure-summary';
-    summary.textContent = '高级：地址覆盖与原生服务配置';
-    details.append(summary, sameServer.row, address.row, nativeUrl.row, nativeKey.row, fileKey.row);
+    function advanced(id, title, ...children) {
+        const node = doc.createElement('details'); node.id = id; node.className = 'vcp-settings-disclosure';
+        const summary = doc.createElement('summary'); summary.className = 'vcp-settings-disclosure-summary'; summary.textContent = title;
+        node.append(summary, ...children); return node;
+    }
+    const details = advanced('nativeConnectionAdvanced', '高级：WebSocket 地址覆盖', sameServer.row, address.row);
+    const httpDetails = advanced('nativeHttpAdvanced', '原生 HTTP 与文件服务（按需）', nativeUrl.row, nativeKey.row, fileKey.row);
     const preview = statusLine(doc, 'nativeConnectionAddress', '连接地址待确认。');
+    const configuration = doc.createElement('div'); configuration.id = 'nativeConnectionConfiguration';
+    configuration.append(key.row, preview, details);
+    const disabledNote = doc.createElement('p'); disabledNote.id = 'nativeConnectionDisabledNote'; disabledNote.className = 'native-connection-disabled-note';
+    disabledNote.textContent = '通知和本机工具可按需启用。修改开关后，请保存并应用。';
     const apply = actionButton(doc, 'nativeConnectionApply', '保存并应用');
     const refresh = actionButton(doc, 'nativeConnectionRefresh', '刷新状态', 'outline');
     const status = statusLine(doc, 'nativeConnectionStatus', '正在读取原生连接状态…');
     const notificationStatus = statusLine(doc, 'nativeNotificationStatus', '');
     const toolStatus = statusLine(doc, 'nativeToolsStatus', '');
-    panel.append(notifications.row, tools.row, key.row, preview, details,
+    panel.append(notifications.row, tools.row, disabledNote, configuration, httpDetails,
         actionRow(doc, apply, refresh), status, notificationStatus, toolStatus);
-    let currentCore = null, nativeStatus = null, dirty = false, busy = false;
+    let currentCore = null, nativeStatus = null, dirty = false, busy = false, refreshQueued = false;
     function updateAddress() {
+        const enabled = notifications.input.checked || tools.input.checked;
+        configuration.hidden = !enabled; disabledNote.hidden = enabled;
         address.input.disabled = sameServer.input.checked || busy;
         address.row.hidden = sameServer.input.checked;
         let derived = '';
         try { derived = deriveWebSocketAddress(currentCore?.origin || normalizeNativeServerAddress(doc, nativeUrl.input.value)); } catch {}
-        preview.textContent = '连接地址：' + (sameServer.input.checked ? derived || '连接 Core 或填写原生服务器地址后自动使用'
+        preview.textContent = '拟使用地址：' + (sameServer.input.checked ? derived || '连接 Core 或填写原生服务器地址后自动使用'
             : address.input.value.trim() || '请填写高级地址覆盖');
     }
     function show(value) {
         nativeStatus = value;
         notificationStatus.textContent = connectionText('通知', value?.notification);
-        toolStatus.textContent = connectionText('本机工具', value?.distributed);
+        toolStatus.textContent = connectionText('本机工具远程通道', value?.distributed);
         key.input.placeholder = value?.keyConfigured ? '已配置，留空保留；填写新 Key 可更新' : '首次启用时填写';
         panel.dataset.connectionState = value?.needsApply ? 'pending_apply'
             : value?.success === false ? 'error' : 'ready';
     }
-    async function refreshStatus() {
-        if (busy) return;
+    function finish() {
+        busy = false; busyPanel(panel, false); updateAddress();
+        if (refreshQueued) { refreshQueued = false; void refreshStatus(); }
+    }
+    async function refreshStatus({ initial = false } = {}) {
+        if (busy) { refreshQueued = true; return; }
         const api = apiFor(doc);
-        if (!api?.getNativeConnectionStatus || !api?.loadSettings) {
-            status.textContent = '原生连接功能尚未就绪。'; return;
-        }
+        if (!api?.getNativeConnectionStatus || !api?.loadSettings) { status.textContent = '原生连接功能尚未就绪。'; return; }
         busy = true; busyPanel(panel, true);
         try {
-            const [value, settings, core] = await Promise.all([
-                api.getNativeConnectionStatus(), api.loadSettings(), api.getNativeSyncDesktopStatus?.(),
+            const [settings, snapshot] = await Promise.all([
+                api.loadSettings(), initial ? projection.ready : projection.refresh({ core: false }),
             ]);
-            currentCore = core?.connection || currentCore;
-            show(value);
+            currentCore = snapshot.core || currentCore; show(snapshot.native);
             if (!dirty) {
-                const configured = value?.keyConfigured === true;
-                notifications.input.checked = settings.enableVcpNotifications === true
-                    || (configured && settings.enableVcpNotifications !== false);
+                const configured = snapshot.native?.keyConfigured === true;
+                notifications.input.checked = settings.enableVcpNotifications === true || (configured && settings.enableVcpNotifications !== false);
                 tools.input.checked = settings.enableDistributedServer === true;
-                nativeUrl.input.value = settings.vcpServerUrl || '';
-                address.input.value = settings.vcpLogUrl || '';
+                nativeUrl.input.value = settings.vcpServerUrl || ''; address.input.value = settings.vcpLogUrl || '';
                 let derived = '';
                 try { derived = deriveWebSocketAddress(currentCore?.origin || normalizeNativeServerAddress(doc, settings.vcpServerUrl)); } catch {}
-                sameServer.input.checked = !settings.vcpLogUrl || Boolean(derived && explicitWebSocketAddress(settings.vcpLogUrl) === derived);
+                try { sameServer.input.checked = !settings.vcpLogUrl || Boolean(derived && explicitWebSocketAddress(settings.vcpLogUrl) === derived); }
+                catch { sameServer.input.checked = false; }
             }
-            status.textContent = value?.needsApply ? '设置已保存，等待应用。' : '连接状态已更新。修改后请点击“保存并应用”。';
+            status.textContent = dirty ? '连接修改尚未保存并应用。'
+                : snapshot.native?.needsApply ? '设置已保存，等待应用。' : '连接状态已更新。';
         } catch { status.textContent = '无法读取原生连接状态，请重试。'; }
-        finally { busy = false; busyPanel(panel, false); updateAddress(); }
+        finally { finish(); }
     }
-    panel.addEventListener('input', () => { dirty = true; status.textContent = '连接修改尚未应用。'; updateAddress(); });
-    panel.addEventListener('change', () => { dirty = true; status.textContent = '连接修改尚未应用。'; updateAddress(); });
-    panel.addEventListener('core-connection-applied', event => { currentCore = event.detail; updateAddress(); });
+    panel.addEventListener('input', () => { dirty = true; status.textContent = '连接修改尚未保存并应用。'; updateAddress(); });
+    panel.addEventListener('change', () => { dirty = true; status.textContent = '连接修改尚未保存并应用。'; updateAddress(); });
+    panel.addEventListener('core-connection-applied', event => { currentCore = event.detail; updateAddress(); if (busy) refreshQueued = true; });
     apply.addEventListener('click', async () => {
         if (busy) return;
         const api = apiFor(doc);
         if (!api?.saveSettings || !api?.applyNativeConnections) { status.textContent = '原生连接功能尚未就绪。'; return; }
-        busy = true; busyPanel(panel, true);
-        status.textContent = '正在保存连接设置…';
+        busy = true; busyPanel(panel, true); status.textContent = '正在保存连接设置…';
         let settingsSaved = false;
         try {
-            const [settings, core] = await Promise.all([api.loadSettings(), api.getNativeSyncDesktopStatus?.()]);
+            const [settings, snapshot] = await Promise.all([api.loadSettings(), projection.refresh({ core: false })]);
             if (settings?.error) throw Error('SETTINGS_UNAVAILABLE');
-            currentCore = core?.connection || currentCore;
+            currentCore = snapshot.core || currentCore; nativeStatus = snapshot.native || nativeStatus;
             const origin = normalizeNativeServerAddress(doc, nativeUrl.input.value);
-            const wsUrl = sameServer.input.checked ? deriveWebSocketAddress(currentCore?.origin || origin)
-                : explicitWebSocketAddress(address.input.value);
             const enabled = notifications.input.checked || tools.input.checked;
+            let wsUrl;
+            try { wsUrl = sameServer.input.checked ? deriveWebSocketAddress(currentCore?.origin || origin) : explicitWebSocketAddress(address.input.value); }
+            catch (error) {
+                if (enabled) throw error;
+                wsUrl = sameServer.input.checked ? settings.vcpLogUrl || '' : address.input.value.trim();
+            }
             if (enabled && !wsUrl) { status.textContent = '请先连接 Core，或在高级选项中填写服务器地址。'; return; }
-            if (enabled && !key.input.value.trim() && !settings.vcpLogKey) { status.textContent = '首次启用通知或本机工具，请填写原生 WebSocket Key。'; return; }
-            const patch = {
-                enableVcpNotifications: notifications.input.checked,
-                enableDistributedServer: tools.input.checked,
-                vcpLogUrl: wsUrl,
-                vcpServerUrl: origin,
-            };
+            if (enabled && !key.input.value.trim() && !nativeStatus?.keyConfigured) { status.textContent = '首次启用通知或本机工具，请填写原生 WebSocket Key。'; return; }
+            const patch = { enableVcpNotifications: notifications.input.checked, enableDistributedServer: tools.input.checked,
+                vcpLogUrl: wsUrl, vcpServerUrl: origin };
             for (const [name, input] of [['vcpLogKey', key.input], ['vcpApiKey', nativeKey.input], ['fileKey', fileKey.input]]) {
                 if (input.value.trim()) patch[name] = input.value.trim();
             }
@@ -321,35 +350,32 @@ export function buildNativeConnectionPanel(doc) {
             const saved = coordinator
                 ? await coordinator.savePatch(patch, { owner: 'native-connections', expectedRevision: settings.__vcpSettingsRevision })
                 : await api.saveSettings({ __vcpSettingsPatch: patch, expectedRevision: settings.__vcpSettingsRevision });
-            if (!saved?.success) {
-                status.textContent = failureText(saved, '连接设置未保存，请重试。');
-                panel.dataset.connectionState = 'error';
-                return;
-            }
+            if (!saved?.success) { status.textContent = failureText(saved, '连接设置未保存，请重试。'); panel.dataset.connectionState = 'error'; return; }
             settingsSaved = true;
             const owner = owners.get(doc.defaultView);
-            owner?.replace?.({ ...patch, ...(saved.currentRevision !== undefined && { __vcpSettingsRevision: saved.currentRevision }) });
-            dispatch(doc, 'global-settings-updated', {
-                settings: owner?.get?.() || { ...settings, ...patch }, source: 'connection-settings-save',
-            });
-            key.input.value = ''; nativeKey.input.value = ''; fileKey.input.value = '';
-            dirty = false;
+            const publicPatch = { ...patch }; delete publicPatch.vcpLogKey;
+            owner?.replace?.({ ...publicPatch, ...(saved.currentRevision !== undefined && { __vcpSettingsRevision: saved.currentRevision }) });
+            const publicSettings = { ...(owner?.get?.() || settings), ...publicPatch }; delete publicSettings.vcpLogKey;
+            dispatch(doc, 'global-settings-updated', { settings: publicSettings, source: 'connection-settings-save' });
+            key.input.value = ''; nativeKey.input.value = ''; fileKey.input.value = ''; dirty = false;
             status.textContent = '连接设置已保存，正在应用…';
             const result = await api.applyNativeConnections();
-            show(result);
+            projection.acceptNative(result); show(projection.get().native);
             status.textContent = result?.restartRequired ? '连接设置已保存，请重启客户端生效。'
                 : !result?.success ? failureText(result, '连接设置已保存，但应用失败。请刷新状态后重试。')
-                    : [result.notification, result.distributed].some(value => value?.enabled && !value.connected)
-                        ? '连接设置已保存；请查看下方各连接的实际状态。'
-                        : '连接设置已保存并应用。';
+                    : [nativeStatus?.notification, nativeStatus?.distributed].some(value => value?.enabled && !value.connected)
+                        ? '连接设置已保存；请查看下方各连接的实际状态。' : '连接设置已保存并应用。';
         } catch (error) {
             status.textContent = error.message === 'INVALID_CONNECTION_URL' ? '服务器地址格式不正确，请检查地址。'
-                : failureText(error, settingsSaved ? '连接设置已保存，但连接应用失败。请刷新状态后重试。'
-                    : '连接设置未完成，请刷新状态后重试。');
+                : failureText(error, settingsSaved ? '连接设置已保存，但连接应用失败。请刷新状态后重试。' : '连接设置未完成，请刷新状态后重试。');
             panel.dataset.connectionState = 'error';
-        } finally { busy = false; busyPanel(panel, false); updateAddress(); }
+        } finally { finish(); }
     });
     refresh.addEventListener('click', refreshStatus);
-    void refreshStatus();
+    projection.subscribe(snapshot => {
+        currentCore = snapshot.core || currentCore; nativeStatus = snapshot.native || nativeStatus;
+        if (!busy && nativeStatus) { show(nativeStatus); updateAddress(); }
+    }, { target: panel });
+    void refreshStatus({ initial: true });
     return panel;
 }

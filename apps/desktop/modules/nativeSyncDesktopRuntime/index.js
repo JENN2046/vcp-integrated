@@ -1,6 +1,7 @@
 'use strict';
 
 const { createDesktopRuntimeLifecycle } = require('./lifecycle');
+const { createCoreConnectionStatus } = require('./coreConnectionStatus');
 const { ownedJson } = require('../services/nativeSync/sharedLocal');
 const { fail } = require('../services/nativeSync/protocol');
 const path = require('node:path');
@@ -29,7 +30,7 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
     const {
         ipcMain, getMainWindow = () => mainWindow, BrowserWindow, agentConfigManager,
         groupChat, fileManager, waitForHistory,
-        isolated, invalidateAgentCaches,
+        isolated, invalidateAgentCaches, connectionStatus,
     } = dependencies;
     function broadcast(channel, change) {
         let sent = false;
@@ -42,7 +43,9 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
     }
     return createDesktopRuntimeLifecycle({
         waitForHistory,
+        onShutdown: () => connectionStatus?.close(),
         onStartupError: error => {
+            connectionStatus?.startupFailed(error);
             if (['CORE_DATABASE_IDENTITY_REQUIRED','CORE_DATABASE_IDENTITY_MISMATCH'].includes(error.code)) {
                 historyQueue().coreIdentityError = error.code;
             }
@@ -65,7 +68,7 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                     queue: historyQueue(), appDataRoot, workspace: localWorkspace, readSettings, ipcMain, getMainWindow,
                     remoteOrigin, remoteToken: startup.connection ? undefined : process.env.VCPCHAT_CORE_DEVICE_TOKEN,
                     remotePairCode: startup.connection ? startup.connection.pairCode : process.env.VCPCHAT_CORE_PAIR_CODE,
-                    assertActive: startup.assertActive,
+                    assertActive: startup.assertActive, connectionStatus,
                     writeOwner: (kind, id, value, exists) => kind === 'agent'
                         ? exists ? agentConfigManager.updateAgentConfig(id, () => value) : agentConfigManager.writeAgentConfig(id, value)
                         : exists ? groupChat.mutateGroupConfig(id, () => value) : groupChat.initializeAgentGroupConfig(id, value),
@@ -90,6 +93,11 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
 function register(host, dependencies) {
     const ipc = dependencies?.ipcMain || require('electron').ipcMain;
     let lifecycle;
+    const connectionStatus = dependencies && createCoreConnectionStatus({ notify: connection => {
+        const window = dependencies.getMainWindow?.() || host.mainWindow;
+        if (!window || window.isDestroyed() || window.webContents?.isDestroyed()) return;
+        window.webContents.send?.('native-sync:core-connection-status', connection);
+    } });
     const removeStatus = require('./profileStatus').registerDesktopStatus(host, ipc, {
         integrated: Boolean(dependencies), getWindow: dependencies?.getMainWindow,
         getSessionStatus: async () => {
@@ -97,6 +105,7 @@ function register(host, dependencies) {
             return lifecycle?.getRuntime()?.getSessionStatus?.();
         },
         getConnectionMetadata: dependencies ? () => readConnectionMetadata(host.appDataRoot) : undefined,
+        getConnectionSnapshot: connectionStatus ? () => connectionStatus.snapshot() : undefined,
         configureCoreConnection: dependencies ? async connection => {
             const marker = await readCoreBinding(host.appDataRoot);
             const configuredOrigin = process.env.VCPCHAT_CORE_REMOTE_ORIGIN;
@@ -119,7 +128,7 @@ function register(host, dependencies) {
         }
     }
     try {
-        lifecycle = registerIntegrated(host, dependencies);
+        lifecycle = registerIntegrated(host, { ...dependencies, connectionStatus });
         let closed;
         return { ...lifecycle, get ready() { return lifecycle.ready; }, close() {
             if (!closed) {

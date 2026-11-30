@@ -46,9 +46,11 @@ function keyring(t) {
 }
 
 function desktop(t, root) {
+    const events = [];
     const url = pathToFileURL(path.join(CHAT, 'main.html')).href;
     const frame = { url };
-    const contents = { mainFrame: frame, isDestroyed: () => false, getType: () => 'window', getURL: () => url };
+    const contents = { mainFrame: frame, isDestroyed: () => false, getType: () => 'window', getURL: () => url,
+        send: (channel, value) => events.push({ channel, value }) };
     const window = { webContents: contents, isDestroyed: () => false };
     const event = { sender: contents, senderFrame: frame }, handlers = new Map();
     const ipcMain = {
@@ -76,7 +78,7 @@ function desktop(t, root) {
     t.after(async()=>{await lifecycle.close();await queue.dispose();});
     const status = handlers.get('native-sync:desktop-status');
     const configure = handlers.get('native-sync:configure-core-connection');
-    return {root,event,handlers,lifecycle,queue,status:(sender=event)=>status(sender),
+    return {root,event,events,handlers,lifecycle,queue,status:(sender=event)=>status(sender),
         configure:(input,sender=event)=>configure(sender,input)};
 }
 async function fixture(t) {
@@ -99,9 +101,12 @@ test('GUI pairs an empty profile and a second independent device through real na
     const {f,ring,code,files,counts}=await fixture(t);
     const before=counts(), client=desktop(t,path.join(f.root,'gui-A'));
     assert.deepEqual((await client.status()).connection,{
-        configured:false,origin:null,workspace:null,authenticated:false,read:false,config:false,error:null
+        configured:false,origin:null,workspace:null,authenticated:false,read:false,config:false,error:null,
+        state:'unconfigured',observation:'idle',revision:0,observedAt:null
     });
     assert.equal((await client.configure({origin:f.endpoint,pairCode:''})).error,'CORE_REMOTE_PAIR_REQUIRED');
+    assert.equal((await client.status()).connection.state,'unconfigured');
+    assert(!client.events.some(event=>event.value?.state==='pair_required'),'first connection is not a revoked binding');
     await assert.rejects(fs.stat(path.join(client.root,'.vcp-core/profile.json')),{code:'ENOENT'});
     const pairCode=code();
     ring.setAvailable(false);
@@ -110,8 +115,11 @@ test('GUI pairs an empty profile and a second independent device through real na
     ring.setAvailable(true);
     const result=await client.configure({origin:f.endpoint+'/',pairCode});
     assert.deepEqual(result,{success:true,restartRequired:false,connection:{
-        configured:true,origin:f.endpoint,workspace:'personal',authenticated:true,read:true,config:true,error:null
+        configured:true,origin:f.endpoint,workspace:'personal',authenticated:true,read:true,config:true,error:null,
+        state:'connected',observation:'idle',revision:result.connection.revision,observedAt:result.connection.observedAt
     }});
+    assert(result.connection.revision > 0);
+    assert(Number.isFinite(Date.parse(result.connection.observedAt)));
     assert.equal(JSON.stringify(result).includes(pairCode),false);
     const saved=await files(client);
     assert.deepEqual(Object.keys(JSON.parse(saved.device)),['encrypted']);
@@ -144,6 +152,7 @@ test('same-origin pairing recovers revoked credentials and reopens only the nati
     await runtime.coreSingle.status(topic.descriptor);
     const oldObserver=runtime.coreSingle.observer;
     assert(oldObserver);
+    await wait(()=>runtime.connectionStatus.snapshot().observation==='open','initial observation state');
     const old=await files(client);
     const id=f.core.store.db.prepare('SELECT id FROM mobile_sessions').get().id;
     f.core.store.db.prepare('DELETE FROM mobile_sessions WHERE id=?').run(id);
@@ -159,6 +168,7 @@ test('same-origin pairing recovers revoked credentials and reopens only the nati
     assert.equal(oldObserver.controller.signal.aborted,true);
     await wait(()=>runtime.coreSingle.observer && runtime.coreSingle.observer!==oldObserver,'new native observation');
     assert.equal(runtime.coreSingle.observer.key,oldObserver.key);
+    await wait(()=>runtime.connectionStatus.snapshot().observation==='open','repaired observation state');
     assert.equal((await client.status()).connection.authenticated,true);
     const repaired=await files(client);
     assert.equal(repaired.profile,old.profile);
@@ -173,6 +183,69 @@ test('same-origin pairing recovers revoked credentials and reopens only the nati
     assert.equal((await reopened.status()).connection.authenticated,true);
     assert.equal((await files(reopened)).profile,repaired.profile);
     assert.deepEqual(counts(),before,'recovery must not replay Work or redefine the topic');
+});
+
+test('Core pushes current request/auth edges while candidate failures and retired requests preserve the binding', async t => {
+    const {f,code,counts}=await fixture(t), before=counts();
+    const client=desktop(t,path.join(f.root,'status-edges'));
+    await client.configure({origin:f.endpoint,pairCode:code()});
+    const runtime=client.lifecycle.getRuntime(), nativeFetch=globalThis.fetch;
+    const pushes=()=>client.events.filter(event=>event.channel==='native-sync:core-connection-status').map(event=>event.value);
+    assert.equal(pushes().at(-1).state,'connected');
+    assert.equal(runtime.coreSingle.observer,undefined,'opening Core does not add an observation/probe');
+    let releaseOld;
+    t.mock.method(globalThis,'fetch',(url,options)=>{
+        const pathname=new URL(url).pathname;
+        if(pathname==='/synthetic-offline')throw Error('Synthetic unavailable transport');
+        if(pathname==='/synthetic-old-401')return new Promise(resolve=>{releaseOld=resolve;});
+        const status=pathname==='/synthetic-forbidden'?403:pathname==='/synthetic-missing'?404:null;
+        if(status)return Promise.resolve(new Response(JSON.stringify({error:{code:'SYNTHETIC_BUSINESS_ERROR'}}),{status}));
+        return nativeFetch(url,options);
+    });
+    const connectedRevision=runtime.connectionStatus.snapshot().revision;
+    for(const route of ['/synthetic-forbidden','/synthetic-missing']) {
+        await assert.rejects(runtime.send(route),{code:'SYNTHETIC_BUSINESS_ERROR'});
+    }
+    await assert.rejects(runtime.observeRequest('/synthetic-offline',new AbortController().signal),{code:'NETWORK_UNAVAILABLE'});
+    assert.equal(runtime.connectionStatus.snapshot().revision,connectedRevision,'business/SSE failure does not mark Core offline');
+    await assert.rejects(runtime.send('/synthetic-offline'),{code:'NETWORK_UNAVAILABLE'});
+    assert.equal(pushes().at(-1).state,'offline');
+    await runtime.send('/core/api/session');
+    assert.equal(pushes().at(-1).state,'connected');
+
+    const id=f.core.store.db.prepare('SELECT id FROM mobile_sessions').get().id;
+    f.core.store.db.prepare('UPDATE mobile_sessions SET scopes=? WHERE id=?').run(JSON.stringify(['desktop']),id);
+    assert.equal((await client.status()).error,'CORE_WORKSPACE_FORBIDDEN');
+    assert.equal(pushes().at(-1).state,'forbidden');
+    f.core.store.db.prepare('UPDATE mobile_sessions SET scopes=? WHERE id=?')
+        .run(JSON.stringify(['desktop','shared:personal:read','shared:personal:config']),id);
+    assert.equal((await client.status()).connection.state,'connected');
+    f.core.store.db.prepare('DELETE FROM mobile_sessions WHERE id=?').run(id);
+    assert.equal((await client.configure({origin:f.endpoint,pairCode:''})).error,'PAIR_REQUIRED');
+    assert.equal(pushes().at(-1).state,'pair_required','empty-code reconnect checks the current binding');
+    assert.equal((await client.configure({origin:f.endpoint,pairCode:code()})).connection.state,'connected');
+    f.core.store.db.prepare('DELETE FROM mobile_sessions').run();
+    await assert.rejects(runtime.send('/core/api/session'),{code:'PAIR_REQUIRED'});
+    assert.equal(pushes().at(-1).state,'pair_required','request detects revocation without reopening settings');
+    const revision=runtime.connectionStatus.snapshot().revision;
+    assert.equal((await client.configure({origin:f.endpoint,pairCode:'synthetic-invalid-code'})).success,false);
+    assert.equal(runtime.connectionStatus.snapshot().revision,revision,'candidate validation cannot change current status');
+    const retired=runtime.send('/synthetic-old-401');
+    await wait(()=>releaseOld,'old request in flight');
+    const repaired=await client.configure({origin:f.endpoint,pairCode:code(['read'])});
+    assert.equal(repaired.connection.state,'connected');
+    assert.equal(repaired.connection.config,false);
+    releaseOld(new Response(JSON.stringify({error:{code:'PAIR_REQUIRED'}}),{status:401}));
+    await assert.rejects(retired,{code:'PAIR_REQUIRED'});
+    assert.equal(runtime.connectionStatus.snapshot().state,'connected');
+    const latest=await client.status();
+    assert.equal(latest.connection.revision,pushes().at(-1).revision);
+    assert.equal(latest.connection.read,true);
+    const afterClose=pushes().length;
+    await client.lifecycle.close();
+    assert.equal(pushes().length,afterClose);
+    assert.deepEqual(counts(),before,'health projection creates no Work or formal data');
+    assert(pushes().every((value,index)=>!index||value.revision>pushes()[index-1].revision));
 });
 
 test('bad code, wrong origin, storage replacement and save failure retain the usable prior binding',async t=>{

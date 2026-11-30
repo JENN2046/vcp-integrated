@@ -169,6 +169,7 @@ class DistributedServer {
         this.configPath = config.configPath || path.join(__dirname, 'config.env');
         this.port = config.port || 0; // 0 表示随机选择一个可用端口
         this.debugMode = config.debugMode || false;
+        this.onConnectionStatus = typeof config.onConnectionStatus === 'function' ? config.onConnectionStatus : null;
         this.rendererProcess = config.rendererProcess; // To communicate with the renderer
         this.handleMusicControl = config.handleMusicControl; // Inject the music control handler
         this.handleDiceControl = config.handleDiceControl; // Inject the dice control handler
@@ -426,15 +427,18 @@ class DistributedServer {
             return;
         }
         if (!this.mainServerUrl || !this.vcpKey) {
+            this.publishConnectionStatus('unconfigured');
             console.error(`[${this.serverName}] Error: mainServerUrl or vcpKey is not configured. Cannot connect.`);
             return;
         }
 
         if (this.nativeConversationWebSocket && !require('../modules/services/trustedConversation/webSocket.cjs').isSecureNativeWebSocketUrl(this.mainServerUrl.replace(/^http/, 'ws'))) {
+            this.publishConnectionStatus('error');
             console.error('[DistributedServer] NATIVE_SECURE_CHANNEL_REQUIRED');
             return;
         }
-        const connectionUrl = `${this.mainServerUrl.replace(/^http/, 'ws')}/vcp-distributed-server/VCP_Key=${this.vcpKey}`;
+        const key = require('../modules/services/nativeWebSocketKey.cjs').encodeNativeWebSocketKey(this.vcpKey);
+        const connectionUrl = `${this.mainServerUrl.replace(/^http/, 'ws')}/vcp-distributed-server/VCP_Key=${key}`;
         console.log('[DistributedServer] Connecting to configured main server.');
 
         // this.ws 现在是一个纯粹的客户端实例（对齐主服务端 256MB maxPayload 上限）
@@ -446,9 +450,11 @@ class DistributedServer {
         this.nativeConversationClient ??= require('../modules/services/trustedConversation/webSocket.cjs').createNativeWebSocketClient();
         const nativeSocket = this.ws;
         this.nativeConversationClient.bind(nativeSocket);
+        this.publishConnectionStatus('connecting');
 
         this.ws.on('open', async () => {
             if (this.stopped || this.ws !== nativeSocket) return;
+            this.publishConnectionStatus('open');
             console.log(`[${this.serverName}] Successfully connected to main server.`);
             this.reconnectInterval = 5000;
             this.registerTools();
@@ -475,6 +481,8 @@ class DistributedServer {
         });
 
         this.ws.on('error', (error) => {
+            if (this.stopped || this.ws !== nativeSocket) return;
+            this.publishConnectionStatus('error');
             console.error('[DistributedServer] WEBSOCKET_CLIENT_ERROR');
             // 'close' 事件会自动被触发，所以这里不需要额外的处理
         });
@@ -492,9 +500,18 @@ class DistributedServer {
         if (this.reconnectTimeoutId) {
             clearTimeout(this.reconnectTimeoutId);
         }
-        this.reconnectTimeoutId = setTimeout(() => this.connect(), this.reconnectInterval);
+        this.reconnectTimeoutId = setTimeout(() => {
+            this.reconnectTimeoutId = null;
+            this.connect();
+        }, this.reconnectInterval);
+        this.publishConnectionStatus('reconnecting');
         // Exponential backoff
         this.reconnectInterval = Math.min(this.reconnectInterval * 2, this.maxReconnectInterval);
+    }
+
+    publishConnectionStatus(state) {
+        // Status observation never owns tools, reconnects or shutdown.
+        try { this.onConnectionStatus?.({ state, connected: state === 'open' }); } catch {}
     }
 
     registerTools() {
@@ -1142,6 +1159,7 @@ class DistributedServer {
                 this.server.close(() => resolve());
             });
         }
+        this.publishConnectionStatus('stopped');
         console.log(`[${this.serverName}] Server stopped.`);
         });
         try {

@@ -56,6 +56,7 @@
     <link rel="stylesheet" href="styles/ui-system/side-pane-appearance.css">
     <link rel="stylesheet" href="styles/ui-system/side-pane-git-extras.css">
     <link rel="stylesheet" href="styles/ui-system/status-panel.css">
+    <link rel="stylesheet" href="styles/ui-system/desktop-connections.css">
     <link rel="stylesheet" href="styles/ui-system/message-file-changes.css">
     <link rel="stylesheet" href="styles/ui-system/side-pane-side-chat-extras.css">
     <link rel="stylesheet" href="styles/ui-system/side-pane-branch-rail.css">
@@ -125,6 +126,11 @@
             </button>
         </nav>
         <div class="next-ui-topbar-actions">
+            <button id="desktopConnectionButton" class="next-ui-icon-button desktop-connection-button" type="button"
+                aria-label="连接状态" aria-haspopup="dialog" aria-expanded="false" aria-controls="desktopConnectionPopover" hidden>
+                <span id="desktopConnectionDot" class="desktop-connection-dot" data-health="unknown" aria-hidden="true"></span>
+                <span id="desktopConnectionLabel" hidden></span>
+            </button>
             <div class="next-ui-presentation-switcher">
                 <button id="nextUiPresentationBtn" class="next-ui-icon-button" type="button"
                     aria-label="聊天显示模式；悬停可快速切换，点击打开主题样式编辑器"
@@ -167,6 +173,11 @@
             </button>
         </div>
     </header>
+    <div id="desktopPairingNotice" class="desktop-pairing-notice" role="status" aria-live="polite" hidden>
+        <span>此设备需要重新配对，正式会话暂不可用。</span>
+        <button id="desktopPairingRepair" type="button">重新配对</button>
+        <button id="desktopPairingDismiss" type="button">稍后处理</button>
+    </div>
     <section id="nextUiLaunchpad" class="next-ui-launchpad vcp-ui-scope" data-density="comfortable" role="region" aria-label="应用启动台" aria-hidden="true">
         <div class="next-ui-launchpad-inner">
             <div class="next-ui-empty-brand next-ui-launchpad-brand" role="img" aria-label="VCPChat">

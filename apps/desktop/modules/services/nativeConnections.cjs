@@ -1,4 +1,5 @@
 'use strict';
+const { encodeNativeWebSocketKey } = require('./nativeWebSocketKey.cjs');
 
 function connectionConfig(settings = {}) {
     const raw = String(settings.vcpLogUrl || '').trim();
@@ -20,6 +21,8 @@ function connectionConfig(settings = {}) {
         url, origin, key, invalid,
         configured: !!url && !!key && !invalid,
         notification: settings.enableVcpNotifications !== false,
+        notificationRequested: settings.enableVcpNotifications === true
+            || (!!key && settings.enableVcpNotifications !== false),
         distributed: settings.enableDistributedServer === true
     };
 }
@@ -55,15 +58,43 @@ function createNativeConnections({
     readSettings, WebSocket, createDistributedServer,
     onDistributedServer = () => {}, onNotificationSocket = () => {},
     onNotificationStatus = () => {}, onNotificationMessage = () => {},
+    onStatusChanged = () => {},
     isStopping = () => false, handshakeTimeoutMs = 8000, reconnectDelayMs = 5000
 }) {
     let notificationSocket = null, notificationTimer = null, notificationConfig = null;
     let notificationGeneration = 0, notificationError = null;
     let distributedServer = null, distributedConfig = null, distributedError = null;
     let restartRequired = false, tail = Promise.resolve();
+    let savedConfig = null, settingsError = false, readSequence = 0, acceptedRead = 0;
+    let statusRevision = 0, statusSignature = '', lastStatus = null;
+
+    function publishStatus(value = settingsError
+        ? { success: false, code: 'NATIVE_SETTINGS_READ_FAILED', restartRequired, needsApply: true }
+        : savedConfig && snapshot(savedConfig)) {
+        if (!value) return null;
+        const signature = JSON.stringify(value);
+        if (signature !== statusSignature) {
+            statusSignature = signature;
+            lastStatus = { ...value, revision: ++statusRevision };
+            // A read-only UI projection cannot interrupt native lifecycle work.
+            try { onStatusChanged(structuredClone(lastStatus)); } catch {}
+        }
+        return structuredClone(lastStatus);
+    }
+
+    function acceptConfig(settings, sequence) {
+        const config = connectionConfig(settings);
+        if (sequence >= acceptedRead) {
+            acceptedRead = sequence;
+            savedConfig = config;
+            settingsError = false;
+        }
+        return config;
+    }
 
     function notificationStatus(state) {
         onNotificationStatus({ state, connected: state === 'open', error: notificationError });
+        publishStatus();
     }
 
     function disconnectNotifications() {
@@ -82,11 +113,11 @@ function createNativeConnections({
         if (isStopping() || !notificationConfig?.notification || !notificationConfig.configured) return;
         const generation = notificationGeneration;
         notificationError = null;
-        notificationStatus('connecting');
         const socket = new WebSocket(notificationConfig.url + '/VCPlog/VCP_Key='
-            + notificationConfig.key + '?deviceName=VCPChat-Desktop');
+            + encodeNativeWebSocketKey(notificationConfig.key) + '?deviceName=VCPChat-Desktop');
         notificationSocket = socket;
         onNotificationSocket(socket);
+        notificationStatus('connecting');
         const current = () => generation === notificationGeneration && socket === notificationSocket;
         socket.on('open', () => {
             if (!current()) return;
@@ -112,12 +143,12 @@ function createNativeConnections({
                 notificationStatus('stopped');
                 return;
             }
-            notificationStatus('reconnecting');
             notificationTimer = setTimeout(() => {
                 notificationTimer = null;
                 if (generation === notificationGeneration && !isStopping()) connectNotifications();
             }, reconnectDelayMs);
             notificationTimer.unref?.();
+            notificationStatus('reconnecting');
         });
     }
 
@@ -128,9 +159,10 @@ function createNativeConnections({
             const matches = sameConnection(activeConfig, config, kind)
                 || (!shouldRun && !resource);
             const activeConnected = socket?.readyState === 1;
-            const needsApply = !matches || config.invalid;
+            const invalid = config.invalid && (config.notification || config.distributed);
+            const needsApply = !matches || invalid;
             let state = 'stopped';
-            if (needsApply) state = config.invalid ? 'error' : 'pending_apply';
+            if (needsApply) state = invalid ? 'error' : 'pending_apply';
             else if (!enabled) state = 'disabled';
             else if (!config.configured) state = 'unconfigured';
             else if (activeConnected) state = 'open';
@@ -138,19 +170,20 @@ function createNativeConnections({
             else if (socket?.readyState === 0) state = 'connecting';
             else if (kind === 'notification' ? notificationTimer : distributedServer?.reconnectTimeoutId) state = 'reconnecting';
             return {
-                enabled, configured: config.configured,
+                enabled, requested: kind === 'notification' ? config.notificationRequested : enabled,
+                configured: config.configured,
                 connected: !!(matches && shouldRun && activeConnected),
                 state, needsApply, activeConnected,
                 activeWsOrigin: activeConfig?.origin || '',
-                error: config.invalid ? 'NATIVE_WS_URL_INVALID' : (activeConnected ? null : error)
+                error: invalid ? 'NATIVE_WS_URL_INVALID' : (activeConnected ? null : error)
             };
         }
         const notification = channel('notification', notificationConfig, notificationSocket,
             notificationSocket || notificationTimer, notificationError);
         const distributed = channel('distributed', distributedConfig, distributedServer?.ws,
-            distributedServer && !distributedServer.stopped, distributedError);
+            distributedServer && (!distributedServer.stopped || distributedServer.ws?.readyState < 2), distributedError);
         return {
-            success: !config.invalid, restartRequired,
+            success: !config.invalid || (!config.notification && !config.distributed), restartRequired,
             needsApply: notification.needsApply || distributed.needsApply,
             wsOrigin: config.origin, keyConfigured: !!config.key,
             notification, distributed
@@ -158,17 +191,30 @@ function createNativeConnections({
     }
 
     async function getStatus() {
-        try { return snapshot(connectionConfig(await readSettings())); }
-        catch { return { success: false, code: 'NATIVE_SETTINGS_READ_FAILED', restartRequired, needsApply: true }; }
+        const sequence = ++readSequence;
+        try {
+            acceptConfig(await readSettings(), sequence);
+            return publishStatus();
+        } catch {
+            if (sequence < acceptedRead) return publishStatus();
+            acceptedRead = sequence;
+            settingsError = true;
+            return publishStatus();
+        }
     }
 
     async function applySaved() {
         if (isStopping()) return { ...(await getStatus()), success: false, applied: false, code: 'APPLICATION_SHUTTING_DOWN' };
         let settings;
+        const sequence = ++readSequence;
         try { settings = await readSettings(); }
-        catch { return { success: false, applied: false, code: 'NATIVE_SETTINGS_READ_FAILED', restartRequired, needsApply: true }; }
-        const config = connectionConfig(settings);
-        if (config.invalid) return { ...snapshot(config), success: false, applied: false, code: 'NATIVE_WS_URL_INVALID' };
+        catch {
+            if (sequence >= acceptedRead) { acceptedRead = sequence; settingsError = true; }
+            return { ...publishStatus(), success: false, applied: false, code: 'NATIVE_SETTINGS_READ_FAILED' };
+        }
+        const config = acceptConfig(settings, sequence);
+        publishStatus();
+        if (config.invalid && (config.notification || config.distributed)) return { ...publishStatus(), success: false, applied: false, code: 'NATIVE_WS_URL_INVALID' };
         const replaceDistributed = !sameConnection(distributedConfig, config, 'distributed')
             || distributedServer?.stopped;
         // Native stop refuses busy tools before teardown. Do it before touching
@@ -178,14 +224,14 @@ function createNativeConnections({
             catch (error) {
                 restartRequired = !error.shutdownUnchanged;
                 return {
-                    ...snapshot(config), success: false, applied: false,
+                    ...publishStatus(), success: false, applied: false,
                     code: error.shutdownUnchanged ? 'NATIVE_CONNECTIONS_BUSY' : 'NATIVE_CONNECTION_STOP_FAILED'
                 };
             }
             distributedServer = null;
             onDistributedServer(null);
         }
-        if (isStopping()) return { ...snapshot(config), success: false, applied: false, code: 'APPLICATION_SHUTTING_DOWN' };
+        if (isStopping()) return { ...publishStatus(), success: false, applied: false, code: 'APPLICATION_SHUTTING_DOWN' };
 
         if (!sameConnection(notificationConfig, config, 'notification')
             || (!notificationSocket && !notificationTimer)) {
@@ -207,10 +253,16 @@ function createNativeConnections({
             try {
                 // Explicit saved values replace constructor inputs only. Native
                 // plugin manifests, permissions and lifecycle remain unchanged.
-                distributedServer = createDistributedServer({
+                const server = createDistributedServer({
                     ...settings, vcpLogUrl: config.url, vcpLogKey: config.key
+                }, status => {
+                    if (distributedServer !== server || isStopping()) return;
+                    if (status.state === 'error') distributedError = 'NATIVE_CONNECTION_FAILED';
+                    else if (['open', 'connecting', 'stopped'].includes(status.state)) distributedError = null;
+                    publishStatus();
                 });
-                onDistributedServer(distributedServer);
+                distributedServer = server;
+                onDistributedServer(server);
                 await distributedServer.initialize();
             } catch {
                 distributedError = 'NATIVE_DISTRIBUTED_START_FAILED';
@@ -245,8 +297,12 @@ function createNativeConnections({
 
     return {
         getStatus,
+        refreshStatus: getStatus,
         apply() {
-            const operation = tail.catch(() => {}).then(applySaved);
+            const operation = tail.catch(() => {}).then(async () => {
+                try { return await applySaved(); }
+                finally { await getStatus(); }
+            });
             tail = operation;
             return operation;
         },

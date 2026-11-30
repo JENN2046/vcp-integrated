@@ -1,0 +1,155 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { setImmediate: tick } = require('node:timers/promises');
+const { createCoreConnectionStatus } = require('../modules/nativeSyncDesktopRuntime/coreConnectionStatus');
+const { CoreSingleClient } = require('../modules/services/nativeSync/coreSingleClient');
+
+function fixture() {
+    const events = [];
+    let time = 0;
+    const status = createCoreConnectionStatus({ notify: value => events.push(value), clock: () => String(++time) });
+    status.begin({ origin: 'https://synthetic.invalid', workspace: 'personal', configured: true });
+    status.activate(['read', 'config']);
+    return { status, events };
+}
+const error = (code, status) => ({ code, status });
+
+test('a first connection without a binding stays neutral; only a bound missing session requires repair', () => {
+    const status = createCoreConnectionStatus();
+    status.begin({ origin: 'https://synthetic.invalid', workspace: 'personal', configured: false });
+    status.startupFailed(error('CORE_REMOTE_PAIR_REQUIRED'));
+    assert.equal(status.snapshot().state, 'unconfigured');
+    assert.equal(status.snapshot().error, null);
+    status.startupFailed(error('PAIR_REQUIRED', 401));
+    assert.equal(status.snapshot().state, 'unconfigured');
+    status.begin({ origin: 'https://synthetic.invalid', workspace: 'personal', configured: true });
+    status.startupFailed(error('CORE_REMOTE_PAIR_REQUIRED'));
+    assert.equal(status.snapshot().state, 'pair_required');
+});
+
+test('Core status publishes edges, keeps safe snapshots and accepts read-only sessions', () => {
+    const { status, events } = fixture();
+    const before = events.length;
+    status.requestSucceeded(status.startRequest());
+    status.requestSucceeded(status.startRequest());
+    assert.equal(events.length, before, 'ordinary successes do not flood the renderer');
+    const ticket = status.startRequest();
+    assert.equal(status.verifySession(ticket, ['read']), true);
+    assert.equal(status.snapshot().state, 'connected');
+    assert.equal(status.snapshot().config, false);
+    assert.equal(status.snapshot().read, true);
+    assert.equal(events.length, before + 1);
+    const copy = status.snapshot(); copy.state = 'offline';
+    assert.equal(status.snapshot().state, 'connected');
+    assert(events.every((value, index) => !index || value.revision > events[index - 1].revision));
+    assert.deepEqual(Object.keys(copy).sort(), ['authenticated','config','configured','error','observation',
+        'observedAt','origin','read','revision','state','workspace'].sort());
+});
+
+test('401 stays paired-required through unrelated successes and in-flight session results', () => {
+    const { status } = fixture();
+    const olderSession = status.startRequest(), rejected = status.startRequest();
+    status.requestFailed(rejected, error('PAIR_REQUIRED', 401));
+    status.requestSucceeded(status.startRequest());
+    assert.equal(status.verifySession(olderSession, ['read','config']), false);
+    assert.equal(status.snapshot().state, 'pair_required');
+    const retry = fixture().status;
+    retry.requestFailed(retry.startRequest(), error('PAIR_REQUIRED', 401));
+    retry.begin({ origin: 'https://synthetic.invalid', workspace: 'personal', configured: true });
+    assert.equal(retry.snapshot().state, 'pair_required', 'startup recovery must retain the prompt until authentication succeeds');
+    retry.activate(['read']);
+    assert.equal(retry.snapshot().state, 'connected');
+    const fresh = status.startRequest();
+    assert.equal(status.verifySession(fresh, ['read']), true);
+    status.requestFailed(rejected, error('PAIR_REQUIRED', 401));
+    assert.equal(status.snapshot().state, 'connected', 'retired auth response cannot replace a newer verified session');
+    const failedLater = fixture().status;
+    const oldFailure = failedLater.startRequest(), newFailure = failedLater.startRequest();
+    failedLater.sessionFailed(newFailure, error('NETWORK_UNAVAILABLE'));
+    failedLater.requestFailed(oldFailure, error('PAIR_REQUIRED', 401));
+    assert.equal(failedLater.snapshot().state, 'pair_required', 'a newer failed check does not prove an older 401 obsolete');
+});
+
+test('business 403/404, session permission loss and network failure remain distinct', () => {
+    const { status } = fixture();
+    for (const code of [403,404]) status.requestFailed(status.startRequest(), error('BUSINESS_FAILED', code));
+    assert.equal(status.snapshot().state, 'connected');
+    status.requestFailed(status.startRequest(), error('NETWORK_UNAVAILABLE'));
+    assert.equal(status.snapshot().state, 'offline');
+    status.requestSucceeded(status.startRequest());
+    assert.equal(status.snapshot().state, 'connected');
+    status.sessionFailed(status.startRequest(), error('CORE_WORKSPACE_FORBIDDEN', 403));
+    status.requestSucceeded(status.startRequest());
+    assert.equal(status.snapshot().state, 'forbidden');
+    assert.equal(status.verifySession(status.startRequest(), ['read']), true);
+    assert.equal(status.snapshot().state, 'connected');
+});
+
+test('re-pairing and shutdown fence old requests and observation callbacks', () => {
+    const { status, events } = fixture();
+    const old = status.startRequest(), oldStream = status.beginObservation();
+    status.activate(['read']);
+    const currentStream = status.beginObservation();
+    status.observationChanged(currentStream, 'open');
+    status.requestFailed(old, error('PAIR_REQUIRED', 401));
+    status.observationChanged(oldStream, 'reconnecting');
+    assert.equal(status.snapshot().state, 'connected');
+    assert.equal(status.snapshot().observation, 'open');
+    const current = status.startRequest(), count = events.length;
+    status.close();
+    status.requestFailed(current, error('NETWORK_UNAVAILABLE'));
+    status.observationChanged(currentStream, 'idle');
+    status.startupFailed(error('PAIR_REQUIRED', 401));
+    assert.equal(events.length, count);
+});
+
+test('a stream reconnect does not invalidate the session or clear a credential failure', () => {
+    const { status } = fixture();
+    const stream = status.beginObservation();
+    status.observationChanged(stream, 'reconnecting');
+    assert.equal(status.snapshot().state, 'connected');
+    status.requestFailed(status.startRequest(), error('PAIR_REQUIRED', 401));
+    status.observationChanged(stream, 'open');
+    assert.equal(status.snapshot().state, 'pair_required');
+});
+
+test('real Core observer keeps one stream, ignores retired frames and aborts without an offline edge', async t => {
+    const { status, events } = fixture();
+    const pending = [], notifications = [];
+    const runtime = { connectionStatus: status, closed: false, notify: event => notifications.push(event),
+        observeRequest: async (_route, signal) => new Promise(resolve => pending.push({ resolve, signal })) };
+    const client = new CoreSingleClient(runtime);
+    client.route = mapping => mapping.sharedId;
+    const mapping = key => ({ sharedId: key, local: { itemType: 'agent', itemId: 'synthetic', topicId: key } });
+    const respond = (entry, seq) => {
+        let body;
+        const stream = new ReadableStream({ start(controller) {
+            body = controller;
+            controller.enqueue(new TextEncoder().encode('event: change_seq\ndata: ' + JSON.stringify({seq}) + '\n\n'));
+            if (!entry.signal.aborted) entry.signal.addEventListener('abort', () => controller.error(Error('aborted')), { once: true });
+        } });
+        entry.resolve(new Response(stream, {headers:{'Content-Type':'text/event-stream'}}));
+        return body;
+    };
+    t.after(async () => { runtime.closed = true; status.close(); await client.close(); });
+    client.observe(mapping('first'));
+    for (let i = 0; pending.length < 1 && i < 100; i++) await tick();
+    assert.equal(pending.length, 1);
+    const oldTask = client.observer.task;
+    client.observe(mapping('first'));
+    assert.equal(pending.length, 1);
+    client.observe(mapping('second'));
+    for (let i = 0; pending.length < 2 && i < 100; i++) await tick();
+    assert.equal(pending.length, 2);
+    respond(pending[1], 2);
+    for (let i = 0; !notifications.length && i < 100; i++) await tick();
+    respond(pending[0], 1);
+    await oldTask;
+    assert.deepEqual(notifications.map(event => event.topicId), ['second']);
+    assert.equal(status.snapshot().observation, 'open');
+    assert.equal(client.observer.key, 'second');
+    await client.close();
+    assert.equal(status.snapshot().observation, 'idle');
+    assert(!events.some(value => value.state === 'offline'));
+});

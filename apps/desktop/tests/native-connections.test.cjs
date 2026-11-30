@@ -41,7 +41,7 @@ async function endpoint(t, behavior = 'accept') {
         await new Promise(resolve => wss.close(resolve));
         await new Promise(resolve => server.close(resolve));
     });
-    return { url: 'ws://127.0.0.1:' + server.address().port, requests };
+    return { url: 'ws://127.0.0.1:' + server.address().port, requests, disconnect() { for (const client of wss.clients) client.terminate(); } };
 }
 
 // Exercise the native connect/reconnect/stop methods, replacing only tools and
@@ -56,14 +56,16 @@ function nativeFactory(gate) {
         process: { env: {} }, setTimeout, clearTimeout,
         console: { log() {}, warn() {}, error() {} },
         require(id) {
+            if (id === '../modules/services/nativeWebSocketKey.cjs') return require(id);
             assert.equal(id, '../modules/services/trustedConversation/webSocket.cjs');
             return nativeClient;
         }
     });
     const instances = [];
-    const create = settings => {
+    const create = (settings, onConnectionStatus) => {
         const instance = {
             connect: implementations.connect, scheduleReconnect: implementations.scheduleReconnect, stop: implementations.stop,
+            publishConnectionStatus: implementations.publishConnectionStatus, onConnectionStatus,
             mainServerUrl: settings.vcpLogUrl, vcpKey: settings.vcpLogKey,
             serverName: 'Synthetic-native-node', nativeConversationWebSocket: false,
             ws: null, stopped: false, stopPromise: null, initializePromise: null,
@@ -85,12 +87,13 @@ function nativeFactory(gate) {
 function client(t, initial, options = {}) {
     let settings = initial, notificationSocket = null;
     const gate = createQuitAdmission(), native = nativeFactory(gate);
-    const notices = [], messages = [];
+    const notices = [], messages = [], states = [];
     const owner = createNativeConnections({
         readSettings: async () => settings,
         WebSocket, createDistributedServer: native.create,
         onNotificationSocket: socket => { notificationSocket = socket; },
         onNotificationStatus: status => notices.push(status),
+        onStatusChanged: status => states.push(status),
         onNotificationMessage: message => messages.push(message),
         handshakeTimeoutMs: 300, reconnectDelayMs: 25, ...options
     });
@@ -99,7 +102,7 @@ function client(t, initial, options = {}) {
         for (const instance of native.instances) await instance.stop();
     });
     return {
-        owner, gate, native, notices, messages,
+        owner, gate, native, notices, messages, states,
         save: next => { settings = next; },
         notification: () => notificationSocket
     };
@@ -165,6 +168,7 @@ test('busy native work refuses apply before either connection changes; retry use
     c.save(settingsFor(b.url));
     const refused = await c.owner.apply();
     assert.equal(refused.code, 'NATIVE_CONNECTIONS_BUSY');
+    assert.ok(Number.isInteger(refused.revision));
     assert.equal(refused.applied, false);
     assert.equal(refused.restartRequired, false);
     assert.equal(refused.needsApply, true);
@@ -227,6 +231,7 @@ test('invalid saved URL does not disconnect the current working sockets', async 
     c.save(settingsFor('ws://example.invalid/VCP_Key=synthetic-sensitive'));
     const result = await c.owner.apply();
     assert.equal(result.code, 'NATIVE_WS_URL_INVALID');
+    assert.ok(Number.isInteger(result.revision));
     assert.equal(result.applied, false);
     assert.equal(c.notification(), socket);
     assert.equal(socket.readyState, WebSocket.OPEN);
@@ -258,7 +263,7 @@ test('connection IPC follows the main window created after handler initializatio
     vm.runInContext(initialization, mainContext);
     assert.equal(initializedPaths.mainWindow, undefined);
     vm.runInNewContext(part, {
-        paths: initializedPaths, mainWindow: initializedPaths.mainWindow,
+        paths: initializedPaths, mainWindow: initializedPaths.mainWindow, settingsManager: initializedPaths.settingsManager,
         createApplicationSenderGuard, resolveWindowWebContents,
         ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }
     });
@@ -299,4 +304,113 @@ test('enabled native local services still initialize without a remote WS key; st
     assert.equal(result.distributed.connected, false);
     assert.equal(c.native.instances.length, 1);
     assert.equal(c.native.instances[0].stopped, false);
+});
+
+async function until(predicate) {
+    const end = Date.now() + 2000;
+    while (!predicate()) {
+        if (Date.now() > end) throw Error('native status transition not observed');
+        await delay(5);
+    }
+}
+
+test('native connection snapshots push actual disconnect/reconnect edges without polling settings', async t => {
+    const a = await endpoint(t);
+    let reads = 0;
+    const settings = settingsFor(a.url);
+    const c = client(t, settings, { readSettings: async () => { reads++; return settings; } });
+    assert.equal((await c.owner.apply()).success, true);
+    assert.ok(c.states.some(s => s.notification.state === 'connecting'));
+    assert.ok(c.states.some(s => s.distributed.state === 'connecting'));
+    assert.ok(c.states.at(-1).notification.connected && c.states.at(-1).distributed.connected);
+    const readsBefore = reads, index = c.states.length;
+    c.native.instances[0].reconnectInterval = 20;
+    a.disconnect();
+    await until(() => c.states.slice(index).some(s => !s.notification.connected && !s.distributed.connected));
+    await until(() => c.states.slice(index).some(s => s.notification.connected && s.distributed.connected));
+    assert.equal(reads, readsBefore, 'socket lifecycle does not add settings polls');
+    assert.ok(c.states.slice(index).some(s => s.distributed.state === 'reconnecting'));
+    assert.equal(c.states.at(-1).notification.requested, true);
+    assert.equal(c.states.at(-1).distributed.requested, true);
+    assert.ok(c.states.every((s, i) => i === 0 || s.revision > c.states[i - 1].revision));
+    assert.doesNotMatch(JSON.stringify(c.states), /synthetic-key|VCP_Key=/);
+    const count = c.states.length, latest = await c.owner.getStatus();
+    await c.owner.refreshStatus();
+    assert.equal(c.states.length, count, 'same state is not rebroadcast');
+    latest.notification.state = 'tampered';
+    assert.notEqual((await c.owner.getStatus()).notification.state, 'tampered');
+});
+
+test('optional unconfigured default is neutral; explicit request remains actionable', async t => {
+    const c = client(t, {});
+    const fresh = await c.owner.getStatus();
+    assert.equal(fresh.notification.enabled, true);
+    assert.equal(fresh.notification.requested, false);
+    assert.equal(fresh.notification.state, 'unconfigured');
+    c.save({ enableVcpNotifications: true });
+    const requested = await c.owner.refreshStatus();
+    assert.equal(requested.notification.requested, true);
+    assert.equal(requested.notification.state, 'unconfigured');
+    assert.ok(requested.revision > fresh.revision);
+    c.save({ vcpLogKey: 'synthetic-key-only' });
+    const missingAddress = await c.owner.refreshStatus();
+    assert.equal(missingAddress.notification.requested, true);
+    assert.equal(missingAddress.notification.state, 'unconfigured');
+});
+
+test('saving disabled switches with invalid address can stop existing connections', async t => {
+    const a = await endpoint(t), c = client(t, settingsFor(a.url));
+    assert.equal((await c.owner.apply()).success, true);
+    c.save(settingsFor('not a URL', { enableVcpNotifications: false, enableDistributedServer: false }));
+    const pending = await c.owner.refreshStatus();
+    assert.equal(pending.needsApply, true);
+    assert.equal(pending.notification.activeConnected, true);
+    const applied = await c.owner.apply();
+    assert.equal(applied.success, true);
+    assert.equal(applied.applied, true);
+    assert.equal(applied.notification.state, 'disabled');
+    assert.equal(applied.distributed.state, 'disabled');
+    assert.equal(c.native.instances[0].stopped, true);
+    assert.equal(c.notification(), null);
+});
+
+test('retired distributed status callbacks cannot overwrite the replacement connection', async t => {
+    const a = await endpoint(t), b = await endpoint(t), c = client(t, settingsFor(a.url));
+    await c.owner.apply();
+    const old = c.native.instances[0];
+    c.save(settingsFor(b.url));
+    await c.owner.apply();
+    const revision = c.states.at(-1).revision;
+    old.onConnectionStatus({ state: 'error' });
+    old.onConnectionStatus({ state: 'open' });
+    assert.equal(c.states.at(-1).revision, revision);
+    assert.equal(c.states.at(-1).distributed.connected, true);
+    assert.equal(c.states.at(-1).distributed.activeWsOrigin, b.url);
+});
+
+test('late initial settings reads cannot replace a newer snapshot', async t => {
+    let completeFirst, count = 0;
+    const c = client(t, {}, { readSettings: () => ++count === 1
+        ? new Promise(resolve => { completeFirst = resolve; })
+        : Promise.resolve({ enableVcpNotifications: false, enableDistributedServer: false }) });
+    const first = c.owner.getStatus();
+    const latest = await c.owner.refreshStatus();
+    completeFirst({ enableVcpNotifications: true });
+    assert.equal((await first).revision, latest.revision);
+    assert.equal(c.states.at(-1).notification.requested, false);
+});
+
+test('notification and native distributed clients preserve mixed special key text in the request path', async t => {
+    const a = await endpoint(t);
+    const key = 'synthetic?# %2F+/=中文';
+    const c = client(t, settingsFor(a.url, { vcpLogKey: key }));
+    assert.equal((await c.owner.apply()).success, true);
+    assert.equal(a.requests.length, 2);
+    for (const target of a.requests) {
+        const parsed = new URL(a.url + target);
+        const wireKey = parsed.pathname.slice(parsed.pathname.indexOf('VCP_Key=') + 'VCP_Key='.length);
+        assert.equal(decodeURIComponent(wireKey), key);
+        assert.equal(parsed.hash, '');
+    }
+    assert.doesNotMatch(JSON.stringify(c.states), /synthetic|%3F|VCP_Key=/);
 });

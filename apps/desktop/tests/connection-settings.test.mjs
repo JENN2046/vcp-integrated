@@ -4,8 +4,9 @@ import { JSDOM } from 'jsdom';
 import nativeRoutes from '../modules/utils/vcpServerRoutes.js';
 import { applySchemaSurface, schemaSurfaceSections } from '../modules/settings/schema-surface.js';
 import { collectSettings } from '../modules/settings/value-semantics.js';
-import { configureConnectionSettings, deriveWebSocketAddress, openConnectionSettingsIfUnconfigured } from '../modules/settings/connection-settings.js';
+import { configureConnectionSettings, deriveWebSocketAddress, openConnectionSettingsIfUnconfigured, parseCoreConnectionInput } from '../modules/settings/connection-settings.js';
 import { claimSaveCoordinator } from '../modules/ui-system/settings/save-coordinator.js';
+import { getDesktopConnectionProjection } from '../modules/renderer/desktopConnectionStatus.js';
 import { mountSettingsAutosave, teardownLegacyAutosave } from '../modules/ui-system/settings/autosave.js';
 
 const settle = async () => { for (let i=0;i<8;i++) await new Promise(resolve=>setImmediate(resolve)); };
@@ -21,7 +22,8 @@ async function fixture(t, options = {}) {
     let native = options.native || {success:true,needsApply:false,keyConfigured:Boolean(settings.vcpLogKey),
         notification:{enabled:settings.enableVcpNotifications!==false,configured:false,connected:false,state:'unconfigured'},
         distributed:{enabled:settings.enableDistributedServer!==false,configured:false,connected:false,state:'unconfigured'}};
-    const owner = {get:()=>({...settings}),replace:value=>{settings={...settings,...value};}};
+    const publicSettings=()=>{const result={...settings};delete result.vcpLogKey;return result;};
+    const owner = {get:publicSettings,replace:value=>{settings={...settings,...value};}};
     const api = {
         async getNativeSyncDesktopStatus(){return {success:true,mode:'integrated',connection:{...core}};},
         async configureCoreConnection(payload){
@@ -31,7 +33,7 @@ async function fixture(t, options = {}) {
             return {success:true,connection:{...core},restartRequired:false};
         },
         async getNativeConnectionStatus(){return structuredClone(native);},
-        async loadSettings(){return {...settings};},
+        async loadSettings(){return publicSettings();},
         async saveSettings(payload){
             calls.save.push(structuredClone(payload));calls.order.push('save');
             if(options.save) return options.save(payload);
@@ -57,12 +59,13 @@ async function fixture(t, options = {}) {
     t.after(async()=>{
         teardownLegacyAutosave();
         await coordinator.dispose();
+        await getDesktopConnectionProjection(dom.window).dispose();
         dom.window.close();
         for(const [key,value] of Object.entries(previous)) {
             if(value===undefined)delete globalThis[key];else globalThis[key]=value;
         }
     });
-    return {dom,doc:dom.window.document,form,calls,api,owner,get:id=>dom.window.document.getElementById(id),
+    return {dom,doc:dom.window.document,form,calls,api,owner,nativeKeyIs:value=>settings.vcpLogKey===value,get:id=>dom.window.document.getElementById(id),
         input(id,value){const n=this.get(id);if(n.type==='checkbox')n.checked=value;else n.value=value;n.dispatchEvent(new dom.window.Event(n.type==='checkbox'?'change':'input',{bubbles:true}));},
         async click(id){this.get(id).click();await settle();}};
 }
@@ -146,7 +149,8 @@ test('existing WS Key is never filled into the input and empty input preserves i
     await f.click('nativeConnectionApply');
     const patch=Object.fromEntries(f.calls.save[0].__vcpSettingsOps.map(op=>[op.path[0],op.value]));
     assert(!Object.hasOwn(patch,'vcpLogKey'));
-    assert.equal(f.owner.get().vcpLogKey,'synthetic-existing-key');
+    assert.equal(f.owner.get().vcpLogKey,undefined);
+    assert(f.nativeKeyIs('synthetic-existing-key'));
     assert.equal(f.get('nativeWsUseSameServer').checked,false);
 });
 
@@ -240,4 +244,61 @@ test('native explicit save keeps legacy root, API-path and bare-host address com
         assert.equal(nativeRoutes.vcpChatUrl(patch.vcpServerUrl,true),origin+'/v1/chatvcp/completions');
     }
     assert.equal(f.calls.save.length,6);
+});
+
+
+test('pairing link paste fills only origin and transient code until explicit connect',async t=>{
+    const f=await fixture(t);
+    const event=new f.dom.window.Event('paste',{bubbles:true,cancelable:true});
+    Object.defineProperty(event,'clipboardData',{value:{getData:()=> 'https://core.example.invalid/mobile/#pair=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef'}});
+    f.get('coreServerUrl').dispatchEvent(event);
+    assert(event.defaultPrevented);
+    assert.equal(f.get('coreServerUrl').value,'https://core.example.invalid');
+    assert.equal(f.get('corePairCode').value,'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef');
+    assert.equal(f.calls.configure.length,0);
+    await f.click('coreConnectionConnect');
+    assert.deepEqual(f.calls.configure[0],{origin:'https://core.example.invalid',pairCode:'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef'});
+    assert.equal(f.get('corePairCode').value,'');
+    assert.equal(f.calls.apply,0);
+});
+
+test('pairing parser rejects credentials, non-HTTPS, extra paths and extra fragment parameters',()=>{
+    assert.deepEqual(parseCoreConnectionInput('https://core.example.invalid/'),{origin:'https://core.example.invalid',pairCode:''});
+    for(const input of ['http://core.example.invalid/mobile/#pair=x','https://user:pass@core.example.invalid/mobile/#pair=x',
+        'https://core.example.invalid/path','https://core.example.invalid/mobile/?x=1#pair=x',
+        'https://core.example.invalid/mobile/#pair=x&other=y','https://core.example.invalid/mobile/#pair=',
+        'https://core.example.invalid/mobile/#pair=x%20y',
+        'https://core.example.invalid/mobile/#pair='+'a'.repeat(31),
+        'https://core.example.invalid/mobile/#pair='+'a'.repeat(33),
+        'https://core.example.invalid/mobile/#pair=%41'+'a'.repeat(31)])assert.throws(()=>parseCoreConnectionInput(input),/INVALID_CORE_CONNECTION_INPUT/);
+    assert.deepEqual(parseCoreConnectionInput('https://core.example.invalid/mobile/#pair='+'A_-9'.repeat(8)),
+        {origin:'https://core.example.invalid',pairCode:'A_-9'.repeat(8)});
+});
+
+test('all native switches off hides credentials but keeps apply available despite invalid address',async t=>{
+    const f=await fixture(t,{settings:{vcpLogUrl:'wss://native.example.invalid',vcpLogKey:'synthetic-existing-key',enableDistributedServer:true}});
+    f.input('nativeWsUseSameServer',false);f.input('vcpLogUrl','not a valid address');
+    f.input('enableDistributedServer',false);f.input('enableVcpNotifications',false);
+    assert.equal(f.get('nativeConnectionConfiguration').hidden,true);
+    assert.equal(f.get('nativeConnectionApply').closest('#nativeConnectionConfiguration'),null);
+    assert.equal(f.get('nativeConnectionApply').disabled,false);
+    await f.click('nativeConnectionApply');
+    assert.equal(f.calls.apply,1);
+    const patch=Object.fromEntries(f.calls.save[0].__vcpSettingsOps.map(op=>[op.path[0],op.value]));
+    assert.equal(patch.enableDistributedServer,false);assert.equal(patch.enableVcpNotifications,false);
+});
+
+test('status refresh and Core pairing preserve native drafts and never read back a saved Key',async t=>{
+    const f=await fixture(t,{settings:{vcpLogUrl:'wss://old.example.invalid',vcpLogKey:'synthetic-existing-key'}});
+    f.input('enableDistributedServer',true);f.input('nativeWsUseSameServer',false);
+    f.input('vcpLogUrl','wss://draft.example.invalid');f.input('vcpLogKey','synthetic-draft-key');
+    f.input('coreServerUrl','https://core.example.invalid');f.input('corePairCode','synthetic-code');
+    await f.click('coreConnectionConnect');await f.click('nativeConnectionRefresh');
+    assert.equal(f.get('vcpLogUrl').value,'wss://draft.example.invalid');
+    assert.equal(f.get('vcpLogKey').value,'synthetic-draft-key');
+    assert.equal(f.get('enableDistributedServer').checked,true);
+    assert.equal(f.calls.save.length,0);assert.equal(f.calls.apply,0);
+    f.doc.dispatchEvent(new f.dom.window.CustomEvent('modal-visibility-changed',{detail:{modalId:'globalSettingsModal',active:false}}));
+    assert.equal(f.get('vcpLogKey').value,'');
+    assert.equal(f.get('vcpLogUrl').value,'wss://draft.example.invalid');
 });
