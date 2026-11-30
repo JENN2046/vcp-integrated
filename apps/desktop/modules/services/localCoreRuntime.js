@@ -204,8 +204,15 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         if (!credential && remotePairCode) {
             credential = await enroll(remotePairCode);
             pendingDevice = { encrypted: storage.encryptString(credential).toString('base64') };
-        } else if (!credential && stored && safeStorageAvailable()) {
-            credential = storage.decryptString(Buffer.from(stored.encrypted, 'base64'));
+        } else if (!credential && stored) {
+            // A saved device is not revoked simply because the OS keyring is
+            // inaccessible. Preserve its ciphertext and report the keyring fault.
+            if (!safeStorageAvailable()) throw fail('CORE_REMOTE_KEYRING_REQUIRED');
+            try {
+                credential = storage.decryptString(Buffer.from(stored.encrypted, 'base64'));
+            } catch {
+                throw fail('CORE_REMOTE_KEYRING_REQUIRED');
+            }
         }
         if (!/^[A-Za-z0-9_-]{43}$/.test(credential || '')) throw fail('CORE_REMOTE_PAIR_REQUIRED');
         const inspection = await inspectCredential(credential);
