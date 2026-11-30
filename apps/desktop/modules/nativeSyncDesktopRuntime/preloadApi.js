@@ -5,6 +5,7 @@ module.exports = {
     roles: ['chat'],
     api: {
         getNativeSyncDesktopStatus: invoke('native-sync:desktop-status'),
+        configureCoreConnection: invoke('native-sync:configure-core-connection', 'options'),
         onNativeSyncShowProfileStatus: on('native-sync:show-profile-status'),
         cancelSharedSession: invoke('native-sync:session-cancel', 'payload'),
         getNativeDeletionContext: invoke('native-sync:directory-context', 'scope'),

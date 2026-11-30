@@ -448,21 +448,26 @@ class DistributedServer {
         this.nativeConversationClient.bind(nativeSocket);
 
         this.ws.on('open', async () => {
+            if (this.stopped || this.ws !== nativeSocket) return;
             console.log(`[${this.serverName}] Successfully connected to main server.`);
             this.reconnectInterval = 5000;
             this.registerTools();
             await this.reportIPAddress();
+            if (this.stopped || this.ws !== nativeSocket) return;
             await this.pushMusicPlaylistUpdate('websocket_open');
-            
+            if (this.stopped || this.ws !== nativeSocket) return;
+
             // 新增：设置静态占位符定期推送
             this.setupStaticPlaceholderUpdates();
         });
 
         this.ws.on('message', (message) => {
+            if (this.stopped || this.ws !== nativeSocket) return;
             this.handleMainServerMessage(message, nativeSocket);
         });
         
         this.ws.on('close', () => {
+            if (this.stopped || this.ws !== nativeSocket) return;
             console.log(`[${this.serverName}] Disconnected from main server.`);
             // 新增：清理静态占位符更新定时器
             this.clearStaticPlaceholderUpdates();
@@ -1119,9 +1124,14 @@ class DistributedServer {
         }
         
         if (this.ws) {
-            // Remove listeners to prevent reconnection logic from firing on manual close
+            // Retire this socket before a replacement native server is created.
+            this.nativeConversationClient?.close(this.ws);
+            this.ws.removeAllListeners('open');
+            this.ws.removeAllListeners('message');
             this.ws.removeAllListeners('close');
             this.ws.removeAllListeners('error');
+            // ws.close() while CONNECTING emits an error asynchronously.
+            this.ws.on('error', () => {});
             if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
                 this.ws.close(1000, 'Client initiated disconnect'); // 1000 is a normal closure
             }

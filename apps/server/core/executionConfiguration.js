@@ -41,8 +41,8 @@ class ExecutionConfiguration {
             if(!agentAlias||!this.agentManager.isAgent(agentAlias))throw fail('CONFIG_PROMPT_SNAPSHOT_UNAVAILABLE');
             if(refs.some(reference=>reference[1]!==agentAlias))throw fail('CONFIG_PROMPT_AUTHORITY_CONFLICT');
             promptTemplate=prompt;
-            prompt=await this.agentManager.getAgentPrompt(agentAlias);
-            if(typeof prompt!=='string'||!prompt||references(prompt).length||prompt.startsWith('[AgentManager:')||prompt===input.systemPrompt)throw fail('CONFIG_PROMPT_SNAPSHOT_UNAVAILABLE');
+            prompt=await this.resolveAgentAlias(agentAlias);
+            if(prompt===input.systemPrompt)throw fail('CONFIG_PROMPT_SNAPSHOT_UNAVAILABLE');
             promptPolicy='native-alias-snapshot';
         }
         const value = {name:input.name,systemPrompt:prompt,...(promptTemplate?{promptTemplate}:{}),model:input.model.trim(),executionPolicy:this.policy(input.executionPolicy),streamOutput:input.streamOutput===true||input.streamOutput==='true',promptPolicy,...(agentAlias && {agentAlias}),imageSupported:Array.isArray(imageModels)&&imageModels.includes(input.model),tavernRules:this.rules(input.tavernRules)};
@@ -57,6 +57,26 @@ class ExecutionConfiguration {
             }
         }
         return value;
+    }
+    async refreshNativePersonas(config) {
+        // Each newly admitted Work resolves its native aliases once. The caller
+        // persists this snapshot; accepted Work and continuations never refresh it.
+        const prompts = new Map();
+        const refresh = async agent => {
+            if (agent.unavailable || agent.promptPolicy !== 'native-alias-snapshot') return { ...agent };
+            if (!prompts.has(agent.agentAlias)) prompts.set(agent.agentAlias, this.resolveAgentAlias(agent.agentAlias));
+            return { ...agent, systemPrompt: await prompts.get(agent.agentAlias) };
+        };
+        return config.group
+            ? { ...config, agents: await Promise.all(config.agents.map(refresh)) }
+            : refresh(config);
+    }
+    async resolveAgentAlias(alias) {
+        if (typeof alias !== 'string' || !this.agentManager.isAgent(alias)) throw fail('CONFIG_PROMPT_SNAPSHOT_UNAVAILABLE');
+        const prompt = await this.agentManager.getAgentPrompt(alias);
+        if (typeof prompt !== 'string' || !prompt || this.hasAgentReference(prompt).length ||
+            prompt.startsWith('[AgentManager:')) throw fail('CONFIG_PROMPT_SNAPSHOT_UNAVAILABLE');
+        return prompt;
     }
     policy(value={}) {
         const compactionModels=['contextCompactionModel','contextCompactionFallbackModel'];

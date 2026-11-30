@@ -80,7 +80,7 @@ class CoreService {
         this.attachments = new AttachmentStore({ store: attachmentsStore, root: directory, topics: [] });
         this.readNativeGrants = createGrantReader(directory);
         this.runner = new CoreRunner({
-            store: this.store, chat, readNativeGrants: this.readNativeGrants, memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext, allowedAgents: this.local.delegationAgents,
+            store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext, allowedAgents: this.local.delegationAgents,
             resolveAcceptedTopic: work => this.resolveAcceptedTopic(work),
             buildPacket: (...args) => this.buildPacket(...args),
             sponsor: (...args) => this.deliverSponsoredMessage(...args),
@@ -102,6 +102,18 @@ class CoreService {
 
     configuration(topic) {
         return this.local.configuration(topic);
+    }
+
+    async prepareAdmissionConfiguration(topic) {
+        const source = this.configuration(topic);
+        if (!source) throw failure('CORE_CONFIG_PENDING', 503);
+        const definition = JSON.stringify(source);
+        const config = await this.local.configValidator.refreshNativePersonas(source);
+        return { config, assertCurrent: () => {
+            // Native reads yield. Recheck the effective owner/topic/member inputs
+            // inside the new-admission transaction, after its idempotency lookup.
+            if (JSON.stringify(this.configuration(topic)) !== definition) throw failure('CORE_DEFINITION_CHANGED');
+        } };
     }
 
     groupMode(row) {
@@ -197,14 +209,14 @@ class CoreService {
         const input = { text, attachments, ...override, ...(options.flowlock && { flowlock: true }), ...(refs.length && { desktopReferences: refs }) };
         const prior = this.store.replay(principal, requestId, { key: topic.key, op: 'send', input });
         if (prior) return prior;
-        let config = await this.configuration(topic);
-        if (!config) throw failure('CORE_CONFIG_PENDING', 503);
         if (hasModel) {
             const ids = await this.availableChatModelIds();
             reauthorize();
             if (!ids.includes(model)) throw failure('CORE_MODEL_NOT_ALLOWED', 409);
-            config = { ...config, model, imageSupported: this.local.imageModels.includes(model) };
         }
+        const prepared = await this.prepareAdmissionConfiguration(topic);
+        let config = prepared.config;
+        if (hasModel) config = { ...config, model, imageSupported: this.local.imageModels.includes(model) };
         if (topic.ownerType === 'group') {
             if (!this.supportsGroup(config.group) || topic.game) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
             Object.assign(config, { groupId: topic.ownerId, topicId: topic.topicId });
@@ -212,6 +224,7 @@ class CoreService {
         reauthorize();
         let admitted = false;
         const result = this.store.admit(topic, principal, requestId, input, () => {
+            prepared.assertCurrent();
             admitted = true;
             const admittedAt = actor.kind === 'mobile' && attachments.length ? Date.now() : undefined;
             const files = this.attachments.claim(principal, topic.key, attachments, admittedAt);
@@ -252,21 +265,25 @@ class CoreService {
         const input = { inviteAgentId: body.agentId, ...(redo && { redo }), ...(game && { game }) };
         const prior = this.store.replay(actor.principal, body.requestId, { key: topic.key, op: 'send', input });
         if (prior) return prior;
-        const config = await this.configuration(topic);
-        if (!this.supportsGroup(config?.group) || topic.game && !game) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
+        const prepared = await this.prepareAdmissionConfiguration(topic);
+        const config = prepared.config;
+        if (!this.supportsGroup(config.group) || topic.game && !game) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
         if (config.group.mode === 'jev' && !internal) throw failure('CORE_JEV_USE_SESSION_COMMAND');
         if (!config.group.members.includes(body.agentId) || !config.agents.some(agent => agent.id === body.agentId && !agent.unavailable)) {
             throw failure('GROUP_MEMBER_UNAVAILABLE', 403);
         }
         reauthorize();
-        const result = this.store.admit(topic, actor.principal, body.requestId, input, () => ({
-            config: { ...config, inviteAgentId: body.agentId, groupId: topic.ownerId, topicId: topic.topicId,
-                ...(game && { game }) },
-            ...(actor.kind === 'mobile' && !internal && { recovery: {
-                version: 1, kind: 'invitation', sessionMarker: sessionMarker(actor.principal.slice(7)),
-                payloadHash: payloadHash({ topicKey: topic.key, kind: 'invitation', payload: body })
-            } })
-        }));
+        const result = this.store.admit(topic, actor.principal, body.requestId, input, () => {
+            prepared.assertCurrent();
+            return {
+                config: { ...config, inviteAgentId: body.agentId, groupId: topic.ownerId, topicId: topic.topicId,
+                    ...(game && { game }) },
+                ...(actor.kind === 'mobile' && !internal && { recovery: {
+                    version: 1, kind: 'invitation', sessionMarker: sessionMarker(actor.principal.slice(7)),
+                    payloadHash: payloadHash({ topicKey: topic.key, kind: 'invitation', payload: body })
+                } })
+            };
+        });
         if (redo) this.runner.publish(topic.key, 'change_seq', { seq: result.seq });
         this.runner.wake();
         return result;
@@ -319,18 +336,23 @@ class CoreService {
         const resolve = topic => this.local.resolveSponsor(topic, senderName, args);
         const initial = resolve(source);
         const target = this.topic(source.actor, this.workspace, initial.target.id, 'execute');
-        const config = await this.configuration(target);
-        const verified = resolve(liveSource());
-        if (!config || target.key !== verified.target.id) throw failure('TOPIC_SPONSOR_TARGET_CHANGED');
         const quote = formatTopicRiverQuote(args.river_context);
         const prefix = '[' + senderName + '的发言]';
         const message = quote ? args.message.trimEnd() : args.message;
         const text = [message.startsWith(prefix) ? message : prefix + ':\n' + message, quote,
             args.source_topic_id && '[该发言发送自' + args.source_topic_id + '话题]'].filter(Boolean).join('\n\n');
         const operationId = 'sponsor_' + invocation.invocationId.replaceAll('-', '');
-        const result = this.store.admit(target, work.principal, operationId, { text, source: work.id }, () => ({
-            config: { ...config, sponsoredByWorkId: work.id }, attachments: [], senderName, senderRole: 'assistant'
-        }));
+        const input = { text, source: work.id };
+        let result = this.store.replay(work.principal, operationId, { key: target.key, op: 'send', input });
+        if (!result) {
+            const prepared = await this.prepareAdmissionConfiguration(target);
+            const verified = resolve(liveSource());
+            if (target.key !== verified.target.id) throw failure('TOPIC_SPONSOR_TARGET_CHANGED');
+            result = this.store.admit(target, work.principal, operationId, input, () => {
+                prepared.assertCurrent();
+                return { config: { ...prepared.config, sponsoredByWorkId: work.id }, attachments: [], senderName, senderRole: 'assistant' };
+            });
+        }
         this.runner.publish(target.key, 'change_seq', { seq: result.seq });
         this.runner.wake();
         return { status: 'success', result: { ...result, operationId, targetSharedId: target.key, sourceSharedId: source.key } };

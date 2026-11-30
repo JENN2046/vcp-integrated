@@ -7,30 +7,100 @@ const { failure } = require('./store');
 const rejectedBeforeEffect = new WeakSet();
 const diaryId = /^[\p{L}\p{N}_ -]{1,96}$/u;
 const identity = /^(?:aa:)?[a-zA-Z0-9_-]{1,200}$/;
+const stableId = /^[a-zA-Z0-9_-]{1,200}$/;
+
+// Optional operator-owned bindings share ONLY explicit diary grants. Formal history
+// ownership, AA task/attempt identity, and every other capability remain route-local.
+function diaryBinding(document, id) {
+    if (!document) return { state: 'invalid' };
+    if (!Object.hasOwn(document, 'diaryBindings')) return { state: 'none' };
+    const bindings = document.diaryBindings;
+    if (!Array.isArray(bindings) || bindings.length > 64) return { state: 'invalid' };
+    // Version 1 bindings pinned prompt hashes. Do not silently reinterpret their
+    // authority when upgrading; unrelated exact route grants remain usable.
+    if (document.version === 1) {
+        return bindings.some(row => row && (id === row.ownerId ||
+            typeof row.aaBaseName === 'string' && id === 'aa:' + row.aaBaseName))
+            ? { state: 'legacy' } : { state: 'none' };
+    }
+    const owners = new Set(), bases = new Set(), names = new Set(), aliases = new Set();
+    let found;
+    for (const row of bindings) {
+        if (!row || typeof row !== 'object' || Array.isArray(row) ||
+            Object.keys(row).sort().join(',') !== 'aaBaseName,aaName,agentAlias,ownerId' ||
+            typeof row.ownerId !== 'string' || !stableId.test(row.ownerId) ||
+            typeof row.aaBaseName !== 'string' || !stableId.test(row.aaBaseName) ||
+            typeof row.aaName !== 'string' || row.aaName !== row.aaName.trim() || !row.aaName ||
+            row.aaName.length > 200 || /[\u0000-\u001f\u007f]/u.test(row.aaName) ||
+            typeof row.agentAlias !== 'string' || !diaryId.test(row.agentAlias) ||
+            owners.has(row.ownerId) || bases.has(row.aaBaseName) || names.has(row.aaName) ||
+            aliases.has(row.agentAlias)) return { state: 'invalid' };
+        // Never allow a bound AA route to retain a second independent diary grant.
+        if (Object.hasOwn(document.agents['aa:' + row.aaBaseName] || {}, 'diaries')) return { state: 'invalid' };
+        owners.add(row.ownerId); bases.add(row.aaBaseName); names.add(row.aaName); aliases.add(row.agentAlias);
+        if (id === row.ownerId || id === 'aa:' + row.aaBaseName) {
+            found = { ownerId: row.ownerId, aaBaseName: row.aaBaseName, aaName: row.aaName,
+                agentAlias: row.agentAlias };
+        }
+    }
+    return found ? { state: 'bound', binding: found, signature: JSON.stringify(found) } : { state: 'none' };
+}
+
+function matchesIdentity(binding, id, subject) {
+    const route = id === binding.ownerId ? 'owner' : 'aa';
+    return subject?.kind === route && subject.alias === binding.agentAlias &&
+        (route === 'owner' || subject.name === binding.aaName);
+}
 
 function createGrantReader(directory) {
     const file = path.join(directory, 'native-capability-grants.json');
+    let legacyReported = false;
     // This file is governed by the Core operator, outside all Agent and device configuration APIs.
-    return (workspace, id) => {
-        if (typeof id !== 'string' || !identity.test(id)) return {};
+    const document = workspace => {
         let fd;
         try {
             fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
             const stat = fs.fstatSync(fd);
-            if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o022) !== 0 || stat.size > 65536) return {};
+            if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o022) !== 0 || stat.size > 65536) return null;
             const bytes = Buffer.alloc(65537);
             const size = fs.readSync(fd, bytes, 0, bytes.length, 0);
-            if (size > 65536) return {};
+            if (size > 65536) return null;
             const grant = JSON.parse(bytes.subarray(0, size).toString('utf8'));
-            if (grant?.version !== 1 || grant.workspace !== workspace || !grant.agents ||
-                !Object.hasOwn(grant.agents, id)) return {};
-            return grant.agents[id] ?? {};
-        } catch {
-            return {};
+            if (![1, 2].includes(grant?.version) || grant.workspace !== workspace ||
+                !grant.agents || typeof grant.agents !== 'object' || Array.isArray(grant.agents)) return null;
+            return grant;
+        } catch (error) {
+            // An absent file is the historical empty-grant configuration.
+            return error?.code === 'ENOENT' ? { agents: {} } : null;
         } finally {
             if (fd !== undefined) fs.closeSync(fd);
         }
     };
+    const own = (doc, id) => typeof id === 'string' && identity.test(id) &&
+        doc && Object.hasOwn(doc.agents, id) && doc.agents[id] &&
+        typeof doc.agents[id] === 'object' && !Array.isArray(doc.agents[id]) ? doc.agents[id] : {};
+    const read = (workspace, id) => own(document(workspace), id);
+    // Identity comes from host admission, never prompt text or model/tool arguments.
+    // Pin the operator's stable binding for this execution; removal or replacement
+    // cannot fall back to an older route-local grant during the same execution.
+    read.forExecution = (workspace, id, subject) => {
+        const initial = diaryBinding(document(workspace), id);
+        const verified = initial.state === 'bound' && matchesIdentity(initial.binding, id, subject);
+        return () => {
+            const doc = document(workspace), routeGrant = own(doc, id);
+            const current = diaryBinding(doc, id);
+            if ((initial.state === 'legacy' || current.state === 'legacy') && !legacyReported) {
+                legacyReported = true;
+                console.warn('[Core] CORE_NATIVE_BINDING_MIGRATION_REQUIRED: review diaryBindings and explicitly convert to version 2 stable identities.');
+            }
+            if (initial.state === 'none' && current.state === 'none') return routeGrant;
+            if (verified && current.state === 'bound' && current.signature === initial.signature) {
+                return { ...routeGrant, diaries: targets(own(doc, initial.binding.ownerId), 'diaries') };
+            }
+            return { ...routeGrant, diaries: [] };
+        };
+    };
+    return read;
 }
 
 function targets(grants, capability) {
@@ -40,9 +110,10 @@ function targets(grants, capability) {
         typeof name === 'string' && name === name.trim() && valid.test(name)) ? list : [];
 }
 
-function createWorkAuthority(readGrants, workspace, agentId, fence) {
+function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
     let snapshot;
-    const read = () => readGrants?.(workspace, agentId) ?? {};
+    const read = readGrants?.forExecution?.(workspace, agentId, persona)
+        || (() => readGrants?.(workspace, agentId) ?? {});
     const ownsHistory = capability => capability === 'TopicMemo' || capability === 'DeepMemo';
     const used = new Map();
     return {

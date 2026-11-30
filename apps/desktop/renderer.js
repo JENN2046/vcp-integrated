@@ -16,6 +16,7 @@ import { createMainChatAuxiliaryEventOwner } from './modules/renderer/mainChatAu
 import { createMainChatFlowlockOwner } from './modules/renderer/mainChatFlowlockOwner.js';
 import { createForwardMessageOwner } from './modules/renderer/forwardMessageOwner.js';
 import { createMainChatSettingsOwner } from './modules/renderer/mainChatSettingsOwner.js';
+import { configureConnectionSettings, openConnectionSettingsIfUnconfigured } from './modules/settings/connection-settings.js';
 import { createDomListenerOwner } from './modules/renderer/domListenerOwner.js';
 import { createMainChatThemeOwner } from './modules/renderer/mainChatThemeOwner.js';
 import { createMainChatSettingsPresentationOwner } from './modules/renderer/mainChatSettingsPresentationOwner.js';
@@ -283,6 +284,7 @@ window.notificationRenderer?.configureCapabilities?.({
     listenerOwner: mainChatDomListenerOwner,
 });
 window.settingsManager?.configureCapabilities?.({ settings: mainChatSettingsOwner });
+configureConnectionSettings({ windowRef: window, settings: mainChatSettingsOwner });
 window.weatherService?.configureCapabilities?.({ settings: mainChatSettingsOwner });
 window.dispatchEvent(new CustomEvent('vcp-appearance-studio-configure', { detail: {
     settings: mainChatSettingsOwner,
@@ -1207,6 +1209,9 @@ mainChatSettingsPresentationOwner.configureStartup({
 
        // Emoticon URL fixer is now initialized within messageRenderer
         topicSelectionReadiness.setReady(true);
+        void openConnectionSettingsIfUnconfigured({
+            windowRef: window, open: () => globalSettingsBtn?.click(),
+        }).catch(() => console.warn('[Connections] Initial connection hint unavailable'));
 
         const pendingTopicSelection = topicSelectionReadiness.takePending();
         if (pendingTopicSelection && chatManager) {

@@ -21,6 +21,7 @@ git archive "$commit" | tar -xf - -C "$stage"
 # Only these generated build assets are included. Dependencies install from the committed locks.
 assets=(
   apps/server/rust-vexus-lite/vexus-lite.linux-x64-gnu.node
+  apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-x86_64-unknown-linux-gnu
   apps/server/Plugin/NativeSync/mobile-dist
   apps/desktop/modules/services/chatDataService/bin/linux-x64
 )
@@ -39,7 +40,7 @@ fi
 (
     cd "$stage"
     printf 'commit=%s\nprofile=%s\n' "$commit" "$profile" > RELEASE
-    find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+    find . -type f ! -path ./SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
     tar --sort=name --numeric-owner --owner=0 --group=0 --mtime="@$epoch" -cf - .
 ) | gzip -n > "$archive"
 mv -- "$archive" "$output"

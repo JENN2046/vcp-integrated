@@ -5,6 +5,7 @@ const dotenv = require('dotenv');
 const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
 const nativeExecution = require('../../modules/requestExecutionContext');
+const agentManager = require('../../modules/agentManager');
 const { createDelegationContinuity, identityOf, sameIdentity } = require('./delegationContinuity');
 const continuity = createDelegationContinuity(path.resolve(__dirname, '../..'));
 let unregisterTaskProvider;
@@ -34,6 +35,10 @@ let DELEGATION_MAX_ROUNDS;
 let DELEGATION_TIMEOUT;
 let DELEGATION_SYSTEM_PROMPT;
 let DELEGATION_HEARTBEAT_PROMPT;
+// Host-only opt-in. Default 1 retains the existing serial limit.
+let DELEGATION_MAX_CONCURRENT_PER_AGENT = 1;
+const delegationSessionOwners = new Map(); // native task ID -> stable agent base
+
 
 const DEFAULT_PLUGIN_COMMUNICATION_TIMEOUT_MS = 900000; // 15分钟，需与 chat 总线上游长超时默认值保持一致
 const AGENTS = {};
@@ -56,6 +61,9 @@ let cleanupInterval;
  * @param {object} dependencies - An object containing dependencies, like vcpLogFunctions.
  */
 function initialize(config, dependencies) {
+    const requestedConcurrency = Number(process.env.VCP_AA_DELEGATION_CONCURRENCY || 1);
+    DELEGATION_MAX_CONCURRENT_PER_AGENT = Number.isSafeInteger(requestedConcurrency) && requestedConcurrency >= 1 && requestedConcurrency <= 2
+        ? requestedConcurrency : 1;
     VCP_SERVER_PORT = config.PORT;
     VCP_SERVER_ACCESS_KEY = config.Key;
     DEBUG_MODE = String(config.DebugMode || 'false').toLowerCase() === 'true';
@@ -220,6 +228,10 @@ function loadAgentsFromLocalConfig() {
 
             const systemPromptTemplate = systemPrompt || `You are a helpful AI assistant named {{MaidName}}.`;
             let finalSystemPrompt = systemPromptTemplate.replace(/\{\{MaidName\}\}/g, chineseName);
+            const personaReference = /^\{\{(agent:)?([^{}]+)\}\}$/.exec(finalSystemPrompt.trim());
+            const configuredPersonaAlias = personaReference &&
+                (personaReference[1] || agentManager.isAgent(personaReference[2]))
+                ? personaReference[2] : undefined;
             if (AGENT_ALL_SYSTEM_PROMPT) finalSystemPrompt += `\n\n${AGENT_ALL_SYSTEM_PROMPT}`;
 
             AGENTS[chineseName] = {
@@ -227,6 +239,7 @@ function loadAgentsFromLocalConfig() {
                 name: chineseName,
                 baseName: baseName || chineseName.toUpperCase(), // 兜底
                 systemPrompt: finalSystemPrompt,
+                configuredPersonaAlias,
                 maxOutputTokens: parseInt(maxOutputTokens || '40000', 10),
                 temperature: parseFloat(temperature || '0.7'),
                 description: description || `Assistant ${chineseName}.`,
@@ -836,6 +849,7 @@ async function processToolCall(args) {
 
         const link = await nativeExecution.acceptNativeTask({
             pluginName: 'AgentAssistant', nativeTaskId: delegationId, agentBaseName: agentConfig.baseName, agentName: agentConfig.name,
+            configuredPersonaAlias: agentConfig.configuredPersonaAlias,
         });
         if (link) identityOf(link.identity);
         activeDelegations.set(delegationId, {
@@ -1031,7 +1045,7 @@ async function processToolCall(args) {
  * Executes a delegated task asynchronously by running a bounded conversation loop
  */
 async function executeDelegation(delegationId, agentConfig, taskPromptContent, taskPromptText, senderName, temporaryToolsSystemPrompt = '') {
-    const userSessionId = `agent_${agentConfig.baseName}_delegation_session`;
+    const userSessionId = `agent_${agentConfig.baseName}_delegation_session${DELEGATION_MAX_CONCURRENT_PER_AGENT > 1 ? '_' + delegationId : ''}`;
     const lockKey = `${agentConfig.baseName}::${userSessionId}`;
 
     const state = activeDelegations.get(delegationId);
@@ -1042,7 +1056,8 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
     let taskPromptForSystem = String(taskPromptText ?? '');
 
     try {
-        while (activeSessionLocks.has(lockKey)) {
+        while (activeSessionLocks.has(lockKey) ||
+            [...delegationSessionOwners.values()].filter(base => base === agentConfig.baseName).length >= DELEGATION_MAX_CONCURRENT_PER_AGENT) {
             state.status = 'waiting';
             observeDelegation(state, { state: 'waiting', revision: 0 });
             await sleepWithDelegationCancel(delegationId, 2000);
@@ -1050,6 +1065,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         }
         assertDelegationNotCancelled(delegationId);
         activeSessionLocks.add(lockKey);
+        delegationSessionOwners.set(delegationId, agentConfig.baseName);
         lockHeld = true;
         taskPromptForSystem = String(taskPromptText ?? (
             typeof taskPromptContent === 'string'
@@ -1240,7 +1256,10 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             finalReport = `任务执行过程中发生异常: ${err.message}`;
         }
     } finally {
-        if (lockHeld) activeSessionLocks.delete(lockKey);
+        if (lockHeld) {
+            delegationSessionOwners.delete(delegationId);
+            activeSessionLocks.delete(lockKey);
+        }
     }
 
     state.finalizing = true;

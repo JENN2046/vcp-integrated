@@ -1,0 +1,44 @@
+{
+  "status": "AA_NATIVE_TASK_SESSIONS_SIDE_CANDIDATE_PASS",
+  "identity_base_commit": "187361ecb1724280af218b6203d31cc5dcbcebb3",
+  "native_runtime_files_changed": [
+    "apps/server/Plugin/AgentAssistant/AgentAssistant.js"
+  ],
+  "configuration": "VCP_AA_DELEGATION_CONCURRENCY",
+  "default": 1,
+  "accepted_values": [
+    1,
+    2
+  ],
+  "invalid_fallback": 1,
+  "scope": "per stable native AA base name; host startup option only",
+  "related_regression_tests": 47,
+  "task_session_combined_test": 1,
+  "isolated_standalone_cases": 3,
+  "standalone_terminal_callbacks": 40,
+  "core_self_delegation": {
+    "parent_works": 2,
+    "native_tasks": 5,
+    "provider_child_rounds": 7,
+    "concurrent_peak": 2,
+    "queued_cancelled": 1,
+    "inflight_unknown": 1,
+    "sibling_completed": true,
+    "no_false_terminal_archive": true,
+    "no_child_replay": true,
+    "single_diary_authority_and_separate_history": "PASS"
+  },
+  "queued_timeout_before_dispatch": "PASS",
+  "capacity_recovery": "PASS",
+  "flowlock_protocol_tests_in_related_suite": 16,
+  "external_requests": 0,
+  "production_enabled": false,
+  "limitations": [
+    "per-agent slots only; no global host-wide capacity/fair queue guarantee",
+    "actual engineering tool/write isolation and external quota untested",
+    "cooperative native cancellation and Core unknown-state semantics preserved; not proof of immediate upstream cancellation",
+    "queue deadline verified; strict in-flight wall-clock termination not claimed",
+    "natural shutdown residual handles not certified",
+    "new grants and side launch require separately authorized exact scope"
+  ]
+}

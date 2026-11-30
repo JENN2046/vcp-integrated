@@ -2069,7 +2069,7 @@ export const chatManager = (() => {
         }
         if (!isSendContextCurrent()) return;
 
-        if (currentSelectedItem.type === 'group' && !globalSettings.vcpServerUrl) {
+        if (currentSelectedItem.type === 'group' && sendAuthority.core !== true && !globalSettings.vcpServerUrl) {
             const error = new Error('请先在全局设置中配置 VCP 服务器 URL。');
             if (!request?.conversation) {
                 uiHelper.showToastNotification(error.message, 'error');
@@ -2248,7 +2248,8 @@ export const chatManager = (() => {
             uiHelper.showToastNotification(nativeResult.message || `尚未发送：${nativeResult.code || '预检失败'}。草稿已保留，请检查连接后手动重试。`, 'warning');
             return { handled: true, ok: false, code: nativeResult.code };
         }
-        if (!nativeResult?.handled && !globalSettings.vcpServerUrl) {
+        // Core resolves its endpoint and credential from its own authenticated profile.
+        if (!nativeResult?.handled && sendAuthority.core !== true && !globalSettings.vcpServerUrl) {
             const error = new Error('请先在全局设置中配置 VCP 服务器 URL。');
             if (!request?.conversation) {
                 uiHelper.showToastNotification(error.message, 'error');

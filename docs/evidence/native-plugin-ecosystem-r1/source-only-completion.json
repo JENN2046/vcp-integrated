@@ -1,0 +1,146 @@
+{
+  "status": "PASS",
+  "source_commit": "699ed4b3a0c0b08124cb8f8cf14f7e154f00af24",
+  "shared_source_blobs_verified": 16,
+  "new_files": 17,
+  "plugins": {
+    "EmojiListGenerator": {
+      "shared_source_matches": 2,
+      "new_files": [
+        {
+          "source": "Plugin/EmojiListGenerator/plugin-manifest.json",
+          "destination": "apps/server/Plugin/EmojiListGenerator/plugin-manifest.json.block",
+          "git_blob": "648767721fb30bf1661ed5fcdb6eb97ee6206911",
+          "sha256": "9477a0110996ba81152532435c28b74db00579569753ad8e6f2c6f0d6d1cd005"
+        }
+      ],
+      "existing_target_only_paths": []
+    },
+    "ImageProcessor": {
+      "shared_source_matches": 1,
+      "new_files": [
+        {
+          "source": "Plugin/ImageProcessor/.gitignore",
+          "destination": "apps/server/Plugin/ImageProcessor/.gitignore",
+          "git_blob": "7d3e2adc7f0f79ebe167c26677fd6c39b6b5f3d5",
+          "sha256": "668bae17bc186b8ede06d8a97176382a50a349e4116566bbc7e13945aa1ab5a7"
+        },
+        {
+          "source": "Plugin/ImageProcessor/README.md",
+          "destination": "apps/server/Plugin/ImageProcessor/README.md",
+          "git_blob": "4fd5c675a940b1953858087fdaf66e9c8e0387dc",
+          "sha256": "76e0462108883111f48292450c2b04bc7018b824dd08fa7f189c02c6127668b9"
+        },
+        {
+          "source": "Plugin/ImageProcessor/image-processor.js",
+          "destination": "apps/server/Plugin/ImageProcessor/image-processor.js",
+          "git_blob": "8443500c7b3142d7d76a2fc36da3cd29e675f38f",
+          "sha256": "bd25952d7ccdd7e9c68467235645f144f277835e9ad148db83f1cff8850c20fd"
+        },
+        {
+          "source": "Plugin/ImageProcessor/plugin-manifest.json",
+          "destination": "apps/server/Plugin/ImageProcessor/plugin-manifest.json.block",
+          "git_blob": "985910de487900c5e45081363eab335ef7df3c82",
+          "sha256": "1e80bb1cca85089392b2049e08267983d4cb59b1db7ba3941f980738040523ac"
+        },
+        {
+          "source": "Plugin/ImageProcessor/purge_old_cache.js",
+          "destination": "apps/server/Plugin/ImageProcessor/purge_old_cache.js",
+          "git_blob": "29beeffe2502640129e8ad102cc51d59ef3384f9",
+          "sha256": "e75f3d4ed4d5b453bab28247a68264515c0d59c447b4c93c466effc635377c71"
+        }
+      ],
+      "existing_target_only_paths": []
+    },
+    "PlaceholderExplorer": {
+      "shared_source_matches": 11,
+      "new_files": [
+        {
+          "source": "Plugin/PlaceholderExplorer/PlaceholderExplorer.js",
+          "destination": "apps/server/Plugin/PlaceholderExplorer/PlaceholderExplorer.js",
+          "git_blob": "4f81470bdf9b559f1cac8502a4679c8042ca9bb0",
+          "sha256": "a62345bbb267756344e8e5d87ecc955f9e8c209c41cbb3f7301b879521bdc3e5"
+        },
+        {
+          "source": "Plugin/PlaceholderExplorer/README.md",
+          "destination": "apps/server/Plugin/PlaceholderExplorer/README.md",
+          "git_blob": "928df677218404067c266dde4c0b1a6f0d1d461d",
+          "sha256": "dd942200a332eb53643315fa6fd8025b3062a7fd3ca84181db40790a550f7ad7"
+        },
+        {
+          "source": "Plugin/PlaceholderExplorer/plugin-manifest.json",
+          "destination": "apps/server/Plugin/PlaceholderExplorer/plugin-manifest.json.block",
+          "git_blob": "529aa886964623b575295d9c61dafca411f9f450",
+          "sha256": "5825ead8f94feae757791315a9eb803d456444b502bfab6c28d0022c257dae34"
+        }
+      ],
+      "existing_target_only_paths": []
+    },
+    "PlaceholderExplorerCommand": {
+      "shared_source_matches": 1,
+      "new_files": [
+        {
+          "source": "Plugin/PlaceholderExplorerCommand/PlaceholderExplorerCommand.js",
+          "destination": "apps/server/Plugin/PlaceholderExplorerCommand/PlaceholderExplorerCommand.js",
+          "git_blob": "b93de126b30c3cf35f41db7cb1fadec2991b656c",
+          "sha256": "cfd2ce0a34b8bd4d261a4750586d7c922d750ec00f23d9c5d1768206eb80d5a7"
+        },
+        {
+          "source": "Plugin/PlaceholderExplorerCommand/plugin-manifest.json",
+          "destination": "apps/server/Plugin/PlaceholderExplorerCommand/plugin-manifest.json.block",
+          "git_blob": "fb577012a2428f27433460baace93b744058e283",
+          "sha256": "8cecd0b842453b04e04d9007515de4f4f1fe80752913ea1e46832d999deacb18"
+        }
+      ],
+      "existing_target_only_paths": []
+    },
+    "WeatherReporter": {
+      "shared_source_matches": 1,
+      "new_files": [
+        {
+          "source": "Plugin/WeatherReporter/README.md",
+          "destination": "apps/server/Plugin/WeatherReporter/README.md",
+          "git_blob": "2ff8fd233183d69dfa51f5b4436b662c3d84ab4d",
+          "sha256": "462afecb19bc683cdefb6107624bab7c6e61ba474fccfb1d1a3dd3ba6e757407"
+        },
+        {
+          "source": "Plugin/WeatherReporter/config.env.example",
+          "destination": "apps/server/Plugin/WeatherReporter/config.env.example",
+          "git_blob": "666c6759e62f5c45d140717fcfbb747e38f00701",
+          "sha256": "cd26f8e3823261afc0b21fddfec954a192a829a643270b02dbb3e010c6fc1c3f"
+        },
+        {
+          "source": "Plugin/WeatherReporter/plugin-manifest.json",
+          "destination": "apps/server/Plugin/WeatherReporter/plugin-manifest.json.block",
+          "git_blob": "c0ac57de8c7eb04e0e8808f14db3daf4b1dc4413",
+          "sha256": "776678c0def011807d0623fe106187c4d6696d464e84b9493cf8ce07a69d3e92"
+        },
+        {
+          "source": "Plugin/WeatherReporter/uapi-weather.js",
+          "destination": "apps/server/Plugin/WeatherReporter/uapi-weather.js",
+          "git_blob": "5a90ed628219c118ec8cd7901ae764f1d16246d7",
+          "sha256": "7164e0cf60a1a5b41b6622904c714c3a0dc2927a1093a73dca18194b5137e053"
+        },
+        {
+          "source": "Plugin/WeatherReporter/weather-reporter.js",
+          "destination": "apps/server/Plugin/WeatherReporter/weather-reporter.js",
+          "git_blob": "38dfe17b8553d948e188aa0a383a54b53c90e76a",
+          "sha256": "5b498fa6b5df3ffdf1c8b6ef0d1d0a2d9e63329e067fba25b01d6744e46259c7"
+        },
+        {
+          "source": "Plugin/WeatherReporter/weather-reporter.test.js",
+          "destination": "apps/server/Plugin/WeatherReporter/weather-reporter.test.js",
+          "git_blob": "f2285072235595dddaa5ff7ff289cc0a7dcbb162",
+          "sha256": "d4fb525f771dd77e069ffc1ea7ebd856d229053c7cab57f356a6bc768a876545"
+        }
+      ],
+      "existing_target_only_paths": []
+    }
+  },
+  "deferred": {
+    "AgentAssistant": "existing integrated code differs; preserve native ownership and existing AA lifecycle",
+    "DailyNoteSearcher": "existing integrated code differs; do not add Windows binaries to server",
+    "NativeSync": "retired shared architecture; do not restore"
+  },
+  "active_manifests_added": 0
+}

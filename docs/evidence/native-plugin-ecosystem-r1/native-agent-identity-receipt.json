@@ -1,0 +1,18 @@
+{
+  "status": "KERR_NATIVE_IDENTITY_BINDING_VERIFIED",
+  "scope": "isolated native Core and AA runtime with approved persona snapshot comparison and existing knowledge clone; synthetic local model provider only",
+  "same_persona_shared_diary_scope": "PASS",
+  "same_name_wrong_owner": "DENIED",
+  "shared_scope_revocation": "PASS",
+  "persona_revision_drift": "DENIED",
+  "formal_history_auto_expansion": "DENIED",
+  "native_grouped_RAG_both_paths": "PASS",
+  "related_regression": 31,
+  "runtime_grants_installed": false,
+  "production_write": false,
+  "limitations": [
+    "no production authorization inferred from identity",
+    "natural test shutdown residual handles",
+    "grouped diary fixture does not certify all memory permissions or external model quality"
+  ]
+}

@@ -1516,19 +1516,17 @@ window.GroupRenderer = (() => {
             return;
         }
         const currentGlobalSettings = globalSettings.get(); // 获取实际的设置对象
-        if (!currentGlobalSettings.vcpServerUrl) {
-            // alert('请先在全局设置中配置VCP服务器URL！'); // 使用 uiHelper
-            if (uiHelper && uiHelper.showToastNotification) uiHelper.showToastNotification('请先在全局设置中配置VCP服务器URL！', 'error'); else console.warn('请先在全局设置中配置VCP服务器URL！');
-            if (uiHelper && uiHelper.openModal) uiHelper.openModal('globalSettingsModal');
-            return;
-        }
-
         let authority;
         try {
             if(typeof electronAPI.getTopicExecutionAuthority !== 'function') throw new Error('TOPIC_AUTHORITY_UNAVAILABLE');
             authority=await electronAPI.getTopicExecutionAuthority({itemType:'group',itemId:currentSelected.id,topicId:currentTopic});
             if(!authority?.success || !['local','shared'].includes(authority.kind)) throw new Error(authority?.code||'TOPIC_AUTHORITY_UNAVAILABLE');
         } catch(error) {uiHelper?.showToastNotification?.(`尚未发送，草稿已保留：${error.message}`,'warning');return {success:false,error:error.message};}
+        if (authority.core !== true && !currentGlobalSettings.vcpServerUrl) {
+            uiHelper?.showToastNotification?.('请先在全局设置中配置VCP服务器URL！', 'error');
+            uiHelper?.openModal?.('globalSettingsModal');
+            return;
+        }
         const sendKey = JSON.stringify([currentSelected.id, currentTopic]);
         if (pendingGroupSendContexts.has(sendKey)) {
             uiHelper.showToastNotification('该话题已有消息正在启动，请稍候。', 'warning');

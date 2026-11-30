@@ -78,6 +78,7 @@ if (!process.argv.includes('--mobile')) {
     if (process.platform !== 'linux' || process.arch !== 'x64') {
         throw Error('The integrated server build currently targets Linux x64 GNU. Build the desktop separately on its target OS.');
     }
+    run(path.join(server,'scripts/build_rust_plugin.js'), ['Plugin/DailyNoteSearcher', 'DailyNoteSearcher', '--locked'], server);
     const native = spawnSync('bash', [path.join(server,'scripts/build-vexus.sh')], {cwd:server,stdio:'inherit'});
     if (native.error) throw native.error;
     if (native.status !== 0) throw Error('Vexus build failed');

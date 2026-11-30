@@ -4,6 +4,7 @@ const fs = require('fs-extra');
 const path = require('path');
 const AgentConfigManager = require('../utils/agentConfigManager');
 const themeHandlers = require('./themeHandlers');
+const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
 
 /**
  * Initializes settings and theme related IPC handlers.
@@ -15,6 +16,22 @@ const themeHandlers = require('./themeHandlers');
  */
 function initialize(paths) {
     const { SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager, agentConfigManager, mainWindow } = paths;
+    const nativeConnections = paths.nativeConnections;
+    const getMainWindow = typeof paths.getMainWindow === 'function' ? paths.getMainWindow : () => mainWindow;
+    const nativeClientAllowed = createApplicationSenderGuard({
+        projectRoot: paths.projectRoot,
+        getWebContents: () => resolveWindowWebContents(getMainWindow)
+    });
+    ipcMain.handle('native-connections:get-status', async event => {
+        if (!nativeClientAllowed(event)) return { success: false, code: 'NATIVE_CONNECTION_TRUSTED_CLIENT_REQUIRED' };
+        return nativeConnections ? nativeConnections.getStatus()
+            : { success: false, code: 'NATIVE_CONNECTIONS_UNAVAILABLE' };
+    });
+    ipcMain.handle('native-connections:apply', async event => {
+        if (!nativeClientAllowed(event)) return { success: false, applied: false, code: 'NATIVE_CONNECTION_TRUSTED_CLIENT_REQUIRED' };
+        return nativeConnections ? nativeConnections.apply()
+            : { success: false, applied: false, code: 'NATIVE_CONNECTIONS_UNAVAILABLE' };
+    });
     settingsManager?.startExternalWatcher?.();
     settingsManager?.on?.('settings-external-updated', payload => {
         if (!mainWindow?.isDestroyed?.() && !mainWindow?.webContents?.isDestroyed?.()) {
