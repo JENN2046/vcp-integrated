@@ -2,6 +2,7 @@ import { createTopicManagement } from '../services/nativeSync/topicManagement.mj
 import { createAttachmentInteraction } from '../services/nativeSync/attachmentPresentation.mjs';
 import { ruleSaveApi } from '../services/nativeSync/tavernRuleSave.mjs';
 import './mergeFence.js';
+import { mountDesktopConnectionStatus } from '../renderer/desktopConnectionStatus.js';
 
 function notifyAgentRulesChanged(change) {
     if (change.deleted || change.kind !== 'agent') return;
@@ -30,6 +31,7 @@ let installed = false;
 export function install() {
     if (installed) return;
     installed = true;
+    mountDesktopConnectionStatus(window);
     if (window.TavernManager) window.TavernManager.ruleSaveApi = ruleSaveApi;
     if (window.chatAPI?.getNativeDeletionContext) {
         window.topicListManager?.setManagementExtension?.(createTopicManagement(window.chatAPI));

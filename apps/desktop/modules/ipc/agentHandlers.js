@@ -1,3 +1,4 @@
+const { settingsResultForRenderer } = require('./settingsProjection.cjs');
 // modules/ipc/agentHandlers.js
 const { ipcMain } = require('electron');
 const AgentConfigManager = require('../utils/agentConfigManager');
@@ -337,7 +338,7 @@ function initialize(context) {
                 ...settings,
                 combinedItemOrder: orderedItemsWithTypes
             }));
-            return result;
+            return settingsResultForRenderer(result);
         } catch (error) {
             console.error('Error saving combined item order:', error);
             return { success: false, error: error.message || '保存项目顺序时发生未知错误' };
@@ -351,7 +352,7 @@ function initialize(context) {
                 agentOrder: orderedAgentIds
             }));
             invalidateCaches();
-            return result;
+            return settingsResultForRenderer(result);
         } catch (error) {
             console.error('Error saving agent order:', error);
             return { success: false, error: error.message || '保存Agent顺序时发生未知错误' };

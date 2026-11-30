@@ -381,21 +381,34 @@ class CoreSingleClient {
         this.observer = observer;
         this.previews.clear();
         const r = this.runtime;
+        const observation = r.connectionStatus?.beginObservation();
+        const signal = r.accessController ? AbortSignal.any([controller.signal, r.accessController.signal]) : controller.signal;
+        const current = () => this.observer === observer && !signal.aborted && !r.closed;
         const run = async () => {
             const { consumeSharedEvents } = await import('./sharedEventClient.mjs');
             const route = this.route(mapping, 'observe');
-            const signal = r.accessController ? AbortSignal.any([controller.signal, r.accessController.signal]) : controller.signal;
             while (!signal.aborted && !r.closed) {
                 try {
                     const response = await r.observeRequest(route, signal);
-                    await consumeSharedEvents(response, (data, type) => this.onEvent(mapping, data, type), { signal, envelope: true });
+                    await consumeSharedEvents(response, (data, type) => {
+                        if (!current()) return;
+                        r.connectionStatus?.observationChanged(observation, 'open');
+                        this.onEvent(mapping, data, type);
+                    }, { signal, envelope: true });
                 } catch (error) {
-                    if (error.code === 'SHARED_EVENT_PERMISSION_REQUIRED' || signal.aborted) break;
+                    if (signal.aborted || r.closed || !current()) break;
+                    r.connectionStatus?.observationChanged(observation, 'reconnecting');
+                    if (error.code === 'SHARED_EVENT_PERMISSION_REQUIRED') break;
                     await require('node:timers/promises').setTimeout(1000, null, { signal }).catch(() => {});
                 }
             }
         };
-        observer.task = run().catch(() => {}).finally(() => { if (this.observer === observer) this.observer = null; });
+        observer.task = run().catch(() => {}).finally(() => {
+            if (this.observer === observer) {
+                this.observer = null;
+                r.connectionStatus?.observationChanged(observation, 'idle');
+            }
+        });
     }
 
     onEvent(mapping, data, type) {

@@ -24,9 +24,11 @@ function environment(t, values) {
 }
 
 function desktop(t, root, readSettings = async () => ({})) {
+    const events = [];
     const url = pathToFileURL(path.join(CHAT, 'main.html')).href;
     const frame = { url };
-    const contents = { mainFrame: frame, isDestroyed: () => false, getType: () => 'window', getURL: () => url };
+    const contents = { mainFrame: frame, isDestroyed: () => false, getType: () => 'window', getURL: () => url,
+        send: (channel, value) => events.push({ channel, value }) };
     const window = { webContents: contents, isDestroyed: () => false };
     const event = { sender: contents, senderFrame: frame };
     const handlers = new Map();
@@ -43,7 +45,15 @@ function desktop(t, root, readSettings = async () => ({})) {
     });
     t.after(() => lifecycle.close());
     const handler = handlers.get('native-sync:desktop-status');
-    return { lifecycle, event, handlers, call: (sender = event) => handler(sender) };
+    return { lifecycle, event, events, handlers, call: (sender = event) => handler(sender) };
+}
+
+function legacyFields(result) {
+    if (!result.connection) return result;
+    const { state, observation, revision, observedAt, ...connection } = result.connection;
+    assert.equal(typeof revision, 'number');
+    assert(Number.isFinite(Date.parse(observedAt)));
+    return { ...result, connection };
 }
 
 test('desktop status uses current native remote scopes, rejects revocation and never defines a topic', async t => {
@@ -64,7 +74,7 @@ test('desktop status uses current native remote scopes, rejects revocation and n
         connection: { configured: true, origin: f.endpoint, workspace: 'personal',
             authenticated: !error, read: !error, config: !error && config, error: error || null }
     });
-    assert.deepEqual(await client.call(), expected(true));
+    assert.deepEqual(legacyFields(await client.call()), expected(true));
     const runtime = client.lifecycle.getRuntime();
     let defines = 0;
     runtime.define = async () => { defines++; throw Error('Status must not define a topic'); };
@@ -82,7 +92,7 @@ test('desktop status uses current native remote scopes, rejects revocation and n
     const scopes = values => JSON.stringify(['desktop', ...values.map(value => 'shared:personal:' + value)]);
     f.core.store.db.prepare('UPDATE mobile_sessions SET scopes=? WHERE id=?')
         .run(scopes(['read', 'execute']), enrollment.deviceId);
-    assert.deepEqual(await client.call(), expected(false));
+    assert.deepEqual(legacyFields(await client.call()), expected(false));
     f.core.store.db.prepare('UPDATE mobile_sessions SET scopes=? WHERE id=?')
         .run(scopes(['read', 'execute', 'config']), enrollment.deviceId);
     assert.equal((await client.call()).core.config, true);
@@ -95,10 +105,10 @@ test('desktop status uses current native remote scopes, rejects revocation and n
     assert.equal(requests.length, beforeUnauthorized);
 
     unavailable = true;
-    assert.deepEqual(await client.call(), expected(false, 'NETWORK_UNAVAILABLE'));
+    assert.deepEqual(legacyFields(await client.call()), expected(false, 'NETWORK_UNAVAILABLE'));
     unavailable = false;
     f.core.store.db.prepare('DELETE FROM mobile_sessions WHERE id=?').run(enrollment.deviceId);
-    assert.deepEqual(await client.call(), expected(false, 'PAIR_REQUIRED'));
+    assert.deepEqual(legacyFields(await client.call()), expected(false, 'PAIR_REQUIRED'));
     assert.equal(defines, 0);
     assert.ok(requests.length >= 4);
     assert.ok(requests.every(request => request.method === 'GET' && request.path === '/core/api/session'));
@@ -109,9 +119,14 @@ test('desktop status uses current native remote scopes, rejects revocation and n
     const inFlight = client.call();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(typeof releaseResponse, 'function');
+    const eventsBeforeClose = client.events.length;
     await client.lifecycle.close();
     releaseResponse(new Response(JSON.stringify({ workspace: 'personal', permissions: ['read', 'config'] })));
-    assert.deepEqual(await inFlight, expected(false, 'HOST_DRAINING'));
+    const stopped = await inFlight;
+    assert.equal(stopped.success, false);
+    assert.equal(stopped.error, 'HOST_DRAINING');
+    assert.equal(stopped.connection.state, 'pair_required', 'late session result cannot revive stopped runtime');
+    assert.equal(client.events.length, eventsBeforeClose);
     assert.equal(client.handlers.has('native-sync:desktop-status'), false);
 });
 

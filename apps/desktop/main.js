@@ -488,7 +488,7 @@ function startDistributedServerAfterRenderer() {
     return distributedServerStartPromise;
 }
 
-function createNativeDistributedServer(settings) {
+function createNativeDistributedServer(settings, onConnectionStatus) {
     const DistributedServer = require('./VCPDistributedServer/VCPDistributedServer.js');
     let nativeConversationWebSocket = false;
     try {
@@ -501,6 +501,7 @@ function createNativeDistributedServer(settings) {
     return new DistributedServer({
         configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
         mainServerUrl: settings.vcpLogUrl,
+        onConnectionStatus,
         nativeConversationWebSocket,
         nativeSyncRouteId: require('./modules/services/topicSponsorDelivery').nativeSyncRouteId,
         vcpKey: settings.vcpLogKey,
@@ -1314,6 +1315,10 @@ if (!gotTheLock) {
             WebSocket: require('ws'),
             createDistributedServer: createNativeDistributedServer,
             onDistributedServer: server => { distributedServer = server; },
+            onStatusChanged: status => {
+                if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+                mainWindow.webContents.send('native-connections:status', status);
+            },
             onNotificationSocket: socket => { vcpLogWebSocket = socket; },
             isStopping: () => isFinalizingQuit || app.isQuitting,
             onNotificationStatus: ({ state }) => {

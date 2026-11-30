@@ -4,6 +4,7 @@ const fs = require('fs-extra');
 const path = require('path');
 const AgentConfigManager = require('../utils/agentConfigManager');
 const themeHandlers = require('./themeHandlers');
+const { settingsForRenderer, settingsResultForRenderer } = require('./settingsProjection.cjs');
 const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
 
 /**
@@ -32,10 +33,16 @@ function initialize(paths) {
         return nativeConnections ? nativeConnections.apply()
             : { success: false, applied: false, code: 'NATIVE_CONNECTIONS_UNAVAILABLE' };
     });
+    const refreshNativeStatus = () => Promise.resolve()
+        .then(() => nativeConnections?.refreshStatus?.()).catch(() => {});
+    settingsManager?.on?.('settings-updated', () => { void refreshNativeStatus(); });
     settingsManager?.startExternalWatcher?.();
     settingsManager?.on?.('settings-external-updated', payload => {
-        if (!mainWindow?.isDestroyed?.() && !mainWindow?.webContents?.isDestroyed?.()) {
-            mainWindow.webContents.send('settings-external-updated', payload);
+        void refreshNativeStatus();
+        const targetWindow = getMainWindow();
+        const contents = targetWindow?.webContents;
+        if (contents && !targetWindow.isDestroyed?.() && !contents.isDestroyed?.()) {
+            contents.send('settings-external-updated', settingsResultForRenderer(payload));
         }
     });
     const APP_DATA_DIR = path.dirname(SETTINGS_FILE);
@@ -138,7 +145,7 @@ function initialize(paths) {
             }
             
             settings.__vcpSettingsRevision = durableRevision;
-            return settings;
+            return settingsForRenderer(settings);
         } catch (error) {
             console.error('加载设置失败:', error);
             return {
@@ -162,7 +169,7 @@ function initialize(paths) {
                 if (expectedRevision !== undefined || Object.keys(payload).some(key => !['__vcpSessionOnly', '__vcpSettingsOps'].includes(key))) {
                     throw new Error('Session-only save cannot include global settings');
                 }
-                return await settingsManager.updateSettings({ __vcpSettingsOps: ops }, { sessionOnly: true });
+                return settingsResultForRenderer(await settingsManager.updateSettings({ __vcpSettingsOps: ops }, { sessionOnly: true }));
             }
             const owned = new Set(['userAvatarUrl', 'combinedItemOrder', 'agentOrder', 'workspaces', 'activeWorkspaceId', 'workspacePromptSettings']);
             if (Array.isArray(ops) && ops.some(op => owned.has(op?.path?.[0]))) {
@@ -185,7 +192,7 @@ function initialize(paths) {
                 ? ops.filter(op => !(op && Array.isArray(op.path) && op.path.length > 0 && PROTECTED_SETTINGS_ROOT_KEYS.has(op.path[0])))
                 : null;
             const result = await settingsManager.updateSettings(safeOps ? { __vcpSettingsOps: safeOps } : settingsToSave, { expectedRevision, operationId });
-            return result;
+            return settingsResultForRenderer(result);
         } catch (error) {
             console.error('保存设置失败:', error);
             return { success: false, status: error?.code === 'SETTINGS_CONFLICT' ? 'conflict' : 'failed', code: error?.code, expectedRevision: error?.expectedRevision, currentRevision: error?.currentRevision, operationId: settings?.operationId || settings?.__vcpSettingsOperationId, error: error.message };
@@ -208,7 +215,7 @@ function initialize(paths) {
                     userAvatarCalculatedColor: color
                 }));
                 console.log(`[Main] User avatar color saved: ${color}`);
-                return result;
+                return settingsResultForRenderer(result);
             } else if (type === 'agent' && id) {
                 if (agentConfigManager) {
                     const result = await agentConfigManager.updateAgentConfig(id, config => ({

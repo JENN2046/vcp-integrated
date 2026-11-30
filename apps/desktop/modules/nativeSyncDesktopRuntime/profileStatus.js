@@ -77,13 +77,17 @@ async function readProfileStatus(host) {
 }
 
 function registerDesktopStatus(host, ipcMain, { integrated = false, getWindow = () => host.mainWindow,
-    getSessionStatus, getConnectionMetadata, configureCoreConnection } = {}) {
+    getSessionStatus, getConnectionMetadata, getConnectionSnapshot, configureCoreConnection } = {}) {
     const allowed = createApplicationSenderGuard({ projectRoot: host.projectRoot,
         getWebContents: () => resolveWindowWebContents(getWindow) });
     const mode = integrated ? 'integrated' : (host.agentSettingsSaveOwner ? 'agent-name' : 'profile-only');
     async function connectionStatus(core, error = null) {
         const metadata = await getConnectionMetadata?.();
         if (!metadata) return undefined;
+        const snapshot = getConnectionSnapshot?.();
+        if (snapshot) return { ...metadata, ...snapshot,
+            origin: snapshot.origin || metadata.origin, workspace: snapshot.workspace || metadata.workspace,
+            configured: snapshot.configured || metadata.configured };
         return { ...metadata, authenticated: core?.authenticated === true,
             read: core?.authenticated === true && core?.read === true,
             config: core?.authenticated === true && core?.config === true, error };

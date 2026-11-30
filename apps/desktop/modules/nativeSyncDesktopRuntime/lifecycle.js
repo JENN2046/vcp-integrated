@@ -2,7 +2,7 @@
 
 const shutdownError = () => Object.assign(Error('APPLICATION_SHUTTING_DOWN'), { code: 'APPLICATION_SHUTTING_DOWN' });
 
-function createDesktopRuntimeLifecycle({ start, waitForHistory, onStartupError, onRuntimeRecovered }) {
+function createDesktopRuntimeLifecycle({ start, waitForHistory, onStartupError, onRuntimeRecovered, onShutdown }) {
     let runtime = null;
     let stopping = false;
     let closePromise, configurePromise, started, ready;
@@ -45,6 +45,7 @@ function createDesktopRuntimeLifecycle({ start, waitForHistory, onStartupError, 
     function beginShutdown() {
         if (stopping) return;
         stopping = true;
+        onShutdown?.();
         runtime?.beginShutdown?.();
         stopWaiting();
         runtime = null;
