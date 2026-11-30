@@ -16,10 +16,15 @@ const { CoreStore, failure } = require('../core/store');
 const { RemoteAccess } = require('../core/remoteAccess');
 const { administer } = require('../core/pairDevice');
 const nativeExecution = require('../modules/requestExecutionContext');
+const musicRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'core-ws-music-'));
+process.env.TDB_KNOWLEDGE_ROOT_PATH = musicRoot;
 const nativePluginManager = require('../Plugin');
 const webSocketServer = require('../WebSocketServer');
 
-test.after(() => nativePluginManager.toolApprovalManager.shutdown());
+test.after(() => {
+    nativePluginManager.toolApprovalManager.shutdown();
+    fs.rmSync(musicRoot, { recursive: true, force: true });
+});
 
 async function waitUntil(predicate, ms = 3000) {
     const end = Date.now() + ms;
@@ -77,7 +82,7 @@ async function fixture(t) {
         _scheduleJevRegistryRebuild() {}, emit() {}
     });
     webSocketServer.setPluginManager(pm);
-    webSocketServer.initialize(server, { coreWsAccess: remote, heartbeatEnabled: false, vcpKey: 'fixture-legacy-key', debugMode: true });
+    webSocketServer.initialize(server, { coreWsAccess: remote, heartbeatEnabled: false, vcpKey: 'fixture-legacy-key', debugMode: true, distributedMusicPlaylistSyncEnabled: true });
     const sockets = new Set(), secrets = [];
     t.after(async () => {
         for (const socket of sockets) socket.terminate();
@@ -161,7 +166,7 @@ async function fixture(t) {
         });
     }
 
-    return { store, core, remote, pm, admin, call, pair, issue, connect, secrets };
+    return { root, origin, store, core, remote, pm, admin, call, pair, issue, connect, secrets };
 }
 
 test('Core device ticket: live HTTPS, native WS lifecycle and approval boundaries', { timeout: 60000 }, async t => {
@@ -347,6 +352,19 @@ test('Core device ticket: live HTTPS, native WS lifecycle and approval boundarie
             toolName: 'FixtureNative', body: { action: 'status', payload: {} } }));
         assert.equal((await nativeReply).result.code, 'APPLICATION_SESSION_REQUIRED');
 
+        const abort = new AbortController();
+        const cancellationFrame = waitMessage(newer.socket, m => m.type === 'cancel_tool');
+        const executionFrame = waitMessage(newer.socket, m => m.type === 'execute_tool');
+        newer.socket.send(JSON.stringify({ type: 'register_tools', data: { serverName: 'fixture',
+            tools: [tool], capabilities: { cancelTool: true } } }));
+        await waitUntil(() => distributedServers.get(id3).capabilities.cancelTool === true);
+        const cancellation = webSocketServer.executeDistributedTool(id3, tool.name, {}, 5000, undefined, abort.signal);
+        const cancellationRejected = assert.rejects(cancellation, { name: 'AbortError' });
+        const executionForCancel = await executionFrame;
+        abort.abort();
+        await cancellationRejected;
+        assert.equal((await cancellationFrame).data.requestId, executionForCancel.data.requestId);
+
         const serverSocket = distributedServers.get(id3).ws;
         const serverClosed = once(serverSocket, 'close');
         const pendingMessage = waitMessage(newer.socket, m => m.type === 'execute_tool');
@@ -365,6 +383,121 @@ test('Core device ticket: live HTTPS, native WS lifecycle and approval boundarie
         await serverClosed;
         newer.socket._socket.resume();
         await assert.rejects(webSocketServer.executeDistributedTool(id3, tool.name, {}, 100), /not connected/);
+    });
+
+    await t.test('callback publication is atomic, bounded to the registered node, and keeps native notifications', async () => {
+        const n = await connect((await issue(b, 'distributed')).body.ticket, 'distributed');
+        const other = await pair('--distributed');
+        const foreign = await connect((await issue(other, 'distributed')).body.ticket, 'distributed');
+        const listener = await connect((await issue(b, 'vcplog')).body.ticket, 'vcplog');
+        const toolName = 'FixtureAsyncCallback';
+        const taskId = randomUUID();
+        const resultRoot = path.join(__dirname, '..', 'VCPAsyncResults');
+        const resultFile = path.join(resultRoot, toolName + '-' + taskId + '.json');
+        const otherFile = path.join(resultRoot, toolName + '-' + taskId + '-foreign.json');
+        const existed = fs.existsSync(resultRoot);
+        assert.equal(fs.existsSync(resultFile), false);
+        assert.equal(fs.existsSync(otherFile), false);
+        const send = (socket, type, data) => socket.send(JSON.stringify({ type, data }));
+        try {
+            send(n.socket, 'register_tools', { serverName: 'callback-fixture', tools: [{
+                name: toolName, pluginType: 'asynchronous', entryPoint: { command: 'fixture' },
+                communication: { protocol: 'stdio' }, webSocketPush: { enabled: true, targetClientType: 'VCPLog' }
+            }] });
+            await waitUntil(() => pm.plugins.get(toolName)?.serverId === n.ack.data.serverId);
+            send(n.socket, 'report_ip', { serverName: 'callback-fixture', localIPs: ['192.0.2.7'], publicIP: '198.51.100.9' });
+            await waitUntil(() => webSocketServer.getDistributedServerSnapshot().some(row =>
+                row.serverId === n.ack.data.serverId && (row.localIPs || row.ips?.localIPs || []).includes('192.0.2.7')));
+            send(n.socket, 'music_playlist_update', { exists: true, tracks: [
+                { title: 'Fixture Song', artist: 'Fixture Artist', album: 'Fixture Album' }
+            ] });
+            await waitUntil(() => fs.existsSync(path.join(musicRoot, 'MusicDiary', 'Fixture Song-Fixture Artist-Fixture Album.txt')));
+            assert.equal(fs.readFileSync(path.join(musicRoot, 'MusicDiary', 'Fixture Song-Fixture Artist-Fixture Album.txt'), 'utf8'), 'Fixture Song');
+            const msg = waitMessage(listener.socket, frame => frame.type === 'plugin_callback_notification' && frame.data?.taskId === taskId);
+            send(n.socket, 'plugin_callback_forward', { callbackData: { pluginName: toolName, taskId, result: 'fixture-callback' } });
+            assert.equal((await msg).data.result, 'fixture-callback');
+            assert.equal(JSON.parse(fs.readFileSync(resultFile, 'utf8')).result, 'fixture-callback');
+            send(foreign.socket, 'plugin_callback_forward', { callbackData: { pluginName: toolName, taskId: taskId + '-foreign', result: 'wrong-node' } });
+            send(n.socket, 'plugin_callback_forward', { callbackData: { pluginName: toolName, taskId: 'invalid/segment', result: 'invalid' } });
+            await delay(120);
+            assert.equal(fs.existsSync(otherFile), false);
+            assert.equal(JSON.parse(fs.readFileSync(resultFile, 'utf8')).result, 'fixture-callback');
+            assert.ok(logs.some(line => line.includes('WS_CALLBACK_OWNER_REJECTED')));
+            assert.ok(logs.some(line => line.includes('WS_CALLBACK_REJECTED')));
+        } finally {
+            for (const file of [resultFile, otherFile]) fs.rmSync(file, { force: true });
+            if (!existed && fs.existsSync(resultRoot) && fs.readdirSync(resultRoot).length === 0) fs.rmdirSync(resultRoot);
+        }
+    });
+
+    await t.test('independent application credential and native stdio execution through real loopback broker', async () => {
+        const device = await pair('--distributed');
+        const n = await connect((await issue(device, 'distributed')).body.ticket, 'distributed');
+        const appSecret = require('node:crypto').randomBytes(32).toString('base64url');
+        const assistantSecret = require('node:crypto').randomBytes(32).toString('base64url');
+        f.secrets.push(appSecret, assistantSecret);
+        let applicationCalls = 0;
+        const application = require('node:http').createServer((req, res) => {
+            applicationCalls++;
+            const valid = req.method === 'GET' && req.url === '/api/v2/agent/owner-session' &&
+                req.headers.authorization === 'Bearer ' + appSecret;
+            res.writeHead(valid ? 200 : 403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(valid ? { ok: true, kind: 'fixture-owner' } :
+                { ok: false, code: 'APPLICATION_SESSION_REQUIRED' }));
+        });
+        application.listen(0, '127.0.0.1');
+        await once(application, 'listening');
+        const name = 'FixtureLocalNativeBroker';
+        const script = path.join(f.root, 'native-owner-fixture.cjs');
+        fs.writeFileSync(script, [
+            "const c = JSON.parse(process.env.VCP_EXECUTION_CONTEXT);",
+            "(async () => {",
+            "const r = await fetch(c.endpoint, { method: 'POST', headers: { authorization: 'Bearer ' + c.capability, 'content-type': 'application/json' }, body: JSON.stringify({kind:'owner-session'}) });",
+            "console.log(JSON.stringify({status:'success',result:await r.json()}));",
+            "})().catch(() => process.exit(1));"
+        ].join('\n'));
+        const manifest = { name, pluginType: 'synchronous', basePath: f.root,
+            entryPoint: { command: process.execPath + ' ' + script },
+            communication: { protocol: 'stdio', timeout: 5000 },
+            nativeConversation: { protocol: 'trusted-conversation-v1' } };
+        pm.plugins.set(name, manifest);
+        const original = pm._getPluginConfig;
+        pm._getPluginConfig = function(plugin) {
+            return plugin === manifest ? {
+                JSO_LOCAL_AGENT_ENDPOINT: 'http://127.0.0.1:' + application.address().port + '/api/v2/agent/tools',
+                JSO_LOCAL_AGENT_TOKEN: assistantSecret, JSO_CALL_POLICY: 'read-only'
+            } : original.call(this, plugin);
+        };
+        const native = async (toolName, authorization) => {
+            const requestId = randomUUID();
+            const response = waitMessage(n.socket, frame => frame.type === 'native_conversation_response' && frame.requestId === requestId);
+            n.socket.send(JSON.stringify({ type: 'native_conversation_request', requestId, sessionId: randomUUID(),
+                toolName, authorization, body: { action: 'status', payload: {} } }));
+            return (await response).result;
+        };
+        try {
+            assert.equal((await native(name)).code, 'APPLICATION_SESSION_REQUIRED');
+            assert.equal(applicationCalls, 0);
+            assert.equal((await native(name, 'Bearer ' + 'z'.repeat(43))).code, 'APPLICATION_SESSION_REQUIRED');
+            assert.equal(applicationCalls, 1);
+            // The native session namespace is per socket; reconnect before changing identity.
+            n.socket.close();
+            await once(n.socket, 'close');
+            const replacement = await connect((await issue(device, 'distributed')).body.ticket, 'distributed');
+            n.socket = replacement.socket;
+            assert.deepEqual(await native(name, 'Bearer ' + appSecret), { ok: true, kind: 'fixture-owner' });
+            assert.equal(applicationCalls, 2);
+            const foreign = { ...manifest, name: 'FixtureRemoteNativeManifest', isDistributed: true, serverId: replacement.ack.data.serverId };
+            pm.plugins.set(foreign.name, foreign);
+            assert.equal((await native(foreign.name, 'Bearer ' + appSecret)).code, 'NATIVE_TOOL_UNAVAILABLE');
+            assert.equal(applicationCalls, 2);
+            pm.plugins.delete(foreign.name);
+        } finally {
+            pm.plugins.delete(name);
+            pm._getPluginConfig = original;
+            application.closeAllConnections();
+            await new Promise(resolve => application.close(resolve));
+        }
     });
 
     await t.test('test secrets excluded from debug output', () => {

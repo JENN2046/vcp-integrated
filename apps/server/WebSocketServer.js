@@ -1,7 +1,6 @@
 ﻿// WebSocketServer.js
 const WebSocket = require('ws');
 const url = require('url');
-const fs = require('fs').promises;
 const path = require('path');
 const { resultPath, writeJson } = require('./modules/asyncResultStore');
 const { syncDistributedMusicDiary } = require('./modules/distributedMusicDiarySync');
@@ -135,66 +134,33 @@ async function writeLog(message) {
     }
 }
 
-async function ensureAsyncResultsDir(sensitive = false) {
-    try {
-        await fs.mkdir(VCP_ASYNC_RESULTS_DIR, { recursive: true });
-    } catch (error) {
-        if (sensitive) console.error('[WebSocketServer]', { code: 'WS_MESSAGE_HANDLER_FAILED' });
-        else console.error(`[WebSocketServer] Failed to create VCPAsyncResults directory: ${VCP_ASYNC_RESULTS_DIR}`, error);
-    }
-}
-
 async function handleDistributedPluginCallback(serverId, message) {
-    const sensitive = isSensitiveNativeMessage(message);
     const callbackData = message?.data?.callbackData;
-    if (!callbackData || typeof callbackData !== 'object') {
-        writeLog(sensitive ? 'WS_SENSITIVE_MESSAGE' : `Invalid plugin_callback_forward payload from server ${serverId}.`);
-        return;
-    }
-
+    if (!callbackData || typeof callbackData !== 'object' || Array.isArray(callbackData)) return;
     const pluginName = callbackData.pluginName || callbackData.PLUGIN_NAME_FOR_CALLBACK;
     const taskId = callbackData.taskId || callbackData.task_id || callbackData.TaskId;
-
-    if (!pluginName || !taskId) {
-        writeLog(sensitive ? 'WS_SENSITIVE_MESSAGE' : `Distributed plugin callback missing pluginName or taskId from server ${serverId}.`);
-        return;
-    }
-
-    if (serverConfig.debugMode && !sensitive) {
-        console.log(`[WebSocketServer] Received distributed callback for plugin: ${pluginName}, taskId: ${taskId}, serverId: ${serverId}`);
-    }
-
-    await ensureAsyncResultsDir(sensitive);
-    const resultFilePath = path.join(VCP_ASYNC_RESULTS_DIR, `${pluginName}-${taskId}.json`);
+    const sender = distributedServers.get(serverId);
+    if (!sender || !checkCoreSocket(sender.ws)) return;
     try {
-        await fs.writeFile(resultFilePath, JSON.stringify(callbackData, null, 2), 'utf-8');
-        if (serverConfig.debugMode && !sensitive) {
-            console.log(`[WebSocketServer] Saved distributed async result for ${pluginName}-${taskId} to ${resultFilePath}`);
+        const destination = resultPath(VCP_ASYNC_RESULTS_DIR, pluginName, taskId);
+        const manifest = pluginManager.getPlugin(pluginName);
+        if (!manifest || (sender.ws.coreWsBinding &&
+            (manifest.isDistributed !== true || manifest.serverId !== serverId))) {
+            writeLog('WS_CALLBACK_OWNER_REJECTED');
+            return;
         }
-    } catch (fileError) {
-        if (sensitive) console.error('[WebSocketServer]', { code: 'WS_MESSAGE_HANDLER_FAILED' });
-        else console.error(`[WebSocketServer] Error saving distributed async result file for ${pluginName}-${taskId}:`, fileError);
-    }
-
-    const pluginManifest = pluginManager.getPlugin(pluginName);
-    if (!pluginManifest) {
-        if (sensitive) console.error('[WebSocketServer]', { code: 'WS_MESSAGE_HANDLER_FAILED' });
-        else console.error(`[WebSocketServer] Plugin manifest not found for distributed callback: ${pluginName}`);
-        return;
-    }
-
-    if (pluginManifest.webSocketPush && pluginManifest.webSocketPush.enabled) {
-        const targetClientType = pluginManifest.webSocketPush.targetClientType || null;
-        const wsMessage = {
-            type: pluginManifest.webSocketPush.messageType || 'plugin_callback_notification',
-            data: callbackData
-        };
-        broadcast(wsMessage, targetClientType, null, sensitive);
-        if (serverConfig.debugMode && !sensitive) {
-            console.log(`[WebSocketServer] Distributed callback WebSocket push for ${pluginName} (taskId: ${taskId}) processed.`);
+        // Atomic publication is shared with the HTTP callback path. Do not
+        // broadcast a failed write or a result from a subsequently retired node.
+        await writeJson(VCP_ASYNC_RESULTS_DIR, destination, callbackData);
+        if (distributedServers.get(serverId) !== sender || !checkCoreSocket(sender.ws) ||
+            (sender.ws.coreWsBinding && pluginManager.getPlugin(pluginName) !== manifest)) return;
+        if (manifest.webSocketPush?.enabled) {
+            broadcast({ type: manifest.webSocketPush.messageType || 'plugin_callback_notification',
+                data: callbackData }, manifest.webSocketPush.targetClientType || null, null,
+                isSensitiveNativeMessage(message));
         }
-    } else if (serverConfig.debugMode && !sensitive) {
-        console.log(`[WebSocketServer] WebSocket push not configured or disabled for distributed callback plugin: ${pluginName}`);
+    } catch {
+        writeLog('WS_CALLBACK_REJECTED');
     }
 }
 
@@ -299,7 +265,7 @@ function checkCoreSocket(ws) {
 
 function approvalVisible(ws, payload) {
     return !ws.coreWsBinding || payload?.type !== 'tool_approval_request' ||
-        payload.data?.workspace === ws.coreWsBinding.workspace;
+        (ws.coreWsBinding.channel === 'vcplog' && payload.data?.workspace === ws.coreWsBinding.workspace);
 }
 
 function initialize(httpServer, config) {
@@ -719,19 +685,26 @@ function initialize(httpServer, config) {
                     if (pluginManager) {
                         let success;
                         if (ws.coreWsBinding) {
+                            const responseId = parsedMessage.data?.responseId;
+                            if (responseId !== undefined && (typeof responseId !== 'string' ||
+                                !/^[0-9a-f-]{36}$/.test(responseId))) return;
+                            const correlation = {
+                                ...(typeof requestId === 'string' && requestId.length <= 128 && { requestId }),
+                                ...(responseId !== undefined && { responseId })
+                            };
                             try {
                                 serverConfig.coreWsAccess.nativeWsAuthority(ws.coreWsBinding, 'approve-tools');
                             } catch (error) {
                                 // Missing approval scope must not disconnect the receive-only channel.
                                 if (error?.status === 403 && checkCoreSocket(ws)) {
-                                    ws.send(JSON.stringify({ type: 'tool_approval_response_result', data: { ...(typeof requestId === 'string' && requestId.length <= 128 && { requestId }), accepted: false, code: 'WS_APPROVAL_FORBIDDEN' } }));
+                                    ws.send(JSON.stringify({ type: 'tool_approval_response_result', data: { ...correlation, accepted: false, code: 'WS_APPROVAL_FORBIDDEN' } }));
                                 } else if (!ws.coreWsRetired) retireCoreAuthorityFailure(ws, error);
                                 return;
                             }
                             success = pluginManager.handleCoreDeviceApprovalResponse?.(
                                 ws.coreWsBinding.workspace, requestId, approved, reason) === true;
                             ws.send(JSON.stringify({ type: 'tool_approval_response_result', data: {
-                                ...(typeof requestId === 'string' && requestId.length <= 128 && { requestId }),
+                                ...correlation,
                                 accepted: success, ...(success ? {} : { code: 'WS_APPROVAL_NOT_ACCEPTED' })
                             } }));
                         } else {

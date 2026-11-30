@@ -236,7 +236,8 @@ function connectionText(label, value) {
     const state = value.connected ? 'open' : value.state;
     const errorsByCode = { PAIR_REQUIRED: '需要重新配对', CORE_REMOTE_PAIR_REQUIRED: '需要配对',
         CORE_WS_FORBIDDEN: '未授权', WS_TICKET_UNSUPPORTED: '服务器版本不支持',
-        CORE_DATABASE_IDENTITY_MISMATCH: '数据身份冲突', CORE_WS_CONNECTION_REPLACED: '连接已被接替' };
+        CORE_DATABASE_IDENTITY_MISMATCH: '数据身份冲突', CORE_WS_CONNECTION_REPLACED: '连接已被接替', NETWORK_UNAVAILABLE: '暂时无法连接',
+        CORE_REMOTE_KEYRING_REQUIRED: '系统密钥环不可用' };
     let result = label + '：' + (errorsByCode[value.error] || stateLabels[state] || '状态待确认');
     if (value.needsApply && value.activeConnected) result += '（旧连接仍在运行）';
     return result;

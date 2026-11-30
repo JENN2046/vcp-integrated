@@ -43,7 +43,7 @@ function connectionConfig(settings = {}, core = null) {
 function channelBlock(config, kind) {
     if (config.mode !== 'core' || !config[kind]) return null;
     if (['PAIR_REQUIRED', 'CORE_REMOTE_PAIR_REQUIRED', 'CORE_DATABASE_IDENTITY_MISMATCH'].includes(config.core?.error)) return config.core.error;
-    if (!config.core?.openSocket) return 'CORE_REMOTE_PAIR_REQUIRED';
+    if (!config.core?.openSocket) return config.core?.error || 'CORE_REMOTE_PAIR_REQUIRED';
     if (config.core.version !== 1) return 'WS_TICKET_UNSUPPORTED';
     if (!config.core[kind === 'notification' ? 'notifications' : 'distributed']) return 'CORE_WS_FORBIDDEN';
     return null;

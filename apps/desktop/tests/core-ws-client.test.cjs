@@ -74,8 +74,11 @@ test('approval requires a matching server acknowledgement and never resends on d
     assert.equal(s.sent.length, 1);
     assert.equal(Object.hasOwn(s.sent[0], 'coreDeviceApproval'), false);
     assert.equal((await sendCoreApproval(s, data)).code, 'WS_APPROVAL_BUSY');
-    s.emit('message', JSON.stringify({ type: 'tool_approval_response_result', data: { requestId: 'wrong', accepted: true } }));
-    s.emit('message', JSON.stringify({ type: 'tool_approval_response_result', data: { requestId: 'req-1', accepted: false, code: 'WS_APPROVAL_FORBIDDEN' } }));
+    const responseId = s.sent[0].data.responseId;
+    assert.match(responseId, /^[0-9a-f-]{36}$/);
+    s.emit('message', JSON.stringify({ type: 'tool_approval_response_result', data: { requestId: 'wrong', responseId, accepted: true } }));
+    s.emit('message', JSON.stringify({ type: 'tool_approval_response_result', data: { requestId: 'req-1', responseId: 'old-attempt', accepted: true } }));
+    s.emit('message', JSON.stringify({ type: 'tool_approval_response_result', data: { requestId: 'req-1', responseId, accepted: false, code: 'WS_APPROVAL_FORBIDDEN' } }));
     assert.equal((await outcome).code, 'WS_APPROVAL_FORBIDDEN');
     const next = sendCoreApproval(s, { ...data, data: { requestId: 'req-2', approved: true } });
     s.terminate();

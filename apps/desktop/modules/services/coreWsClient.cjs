@@ -1,5 +1,6 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
 const PATHS = Object.freeze({ vcplog: '/core/ws/vcplog', distributed: '/core/ws/distributed' });
 const SCOPES = Object.freeze({ vcplog: 'notifications', distributed: 'distributed-node' });
 const fail = code => Object.assign(Error(code), { code });
@@ -77,6 +78,7 @@ function sendCoreApproval(socket, data, timeoutMs = 5000) {
     if (!pending) approvalInFlight.set(socket, pending = new Set());
     if (pending.has(requestId)) return Promise.resolve(denied('WS_APPROVAL_BUSY'));
     pending.add(requestId);
+    const responseId = randomUUID();
     return new Promise(resolve => {
         let settled = false;
         const finish = result => {
@@ -92,7 +94,7 @@ function sendCoreApproval(socket, data, timeoutMs = 5000) {
         const receive = raw => {
             let frame;
             try { frame = JSON.parse(raw.toString()); } catch { return; }
-            if (frame?.type !== 'tool_approval_response_result' || frame.data?.requestId !== requestId) return;
+            if (frame?.type !== 'tool_approval_response_result' || frame.data?.requestId !== requestId || frame.data?.responseId !== responseId) return;
             finish(frame.data.accepted === true ? { success: true, accepted: true }
                 : denied(frame.data.code === 'WS_APPROVAL_FORBIDDEN' ? 'WS_APPROVAL_FORBIDDEN' : 'WS_APPROVAL_NOT_ACCEPTED'));
         };
@@ -102,7 +104,7 @@ function sendCoreApproval(socket, data, timeoutMs = 5000) {
         socket.once('close', lost);
         try {
             socket.send(JSON.stringify({ type: 'tool_approval_response', data: {
-                requestId, approved, ...(reason && { reason })
+                requestId, responseId, approved, ...(reason && { reason })
             } }), error => { if (error) lost(); });
         } catch { lost(); }
     });

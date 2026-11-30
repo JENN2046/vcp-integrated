@@ -6,7 +6,7 @@ function loopback(ip){return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(ip)
 const actions=new Set(['status','prepare','execute','propose','presented','invalidate','recover']);
 function validateNativeRequest(pluginManager,toolName,credential,body){
  const plugin=pluginManager.plugins.get(toolName);
- if(!plugin||plugin.nativeConversation?.protocol!=='trusted-conversation-v1'||plugin.communication?.protocol!=='stdio')return {status:404,result:{ok:false,code:'NATIVE_TOOL_UNAVAILABLE'}};
+ if(!plugin||plugin.isDistributed===true||plugin.nativeConversation?.protocol!=='trusted-conversation-v1'||plugin.communication?.protocol!=='stdio')return {status:404,result:{ok:false,code:'NATIVE_TOOL_UNAVAILABLE'}};
  if(typeof credential!=='string'||!/^Bearer [\x21-\x7e]{32,4096}$/.test(credential))return {status:403,result:{ok:false,code:'APPLICATION_SESSION_REQUIRED'}};
  if(!body||Object.keys(body).sort().join(',')!=='action,payload'||!actions.has(body.action)||!body.payload||typeof body.payload!=='object'||Array.isArray(body.payload)||JSON.stringify(body).length>32768)return {status:400,result:{ok:false,code:'INVALID_NATIVE_REQUEST'}};
  return {plugin};

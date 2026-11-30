@@ -108,7 +108,8 @@ export function nativeConnectionPresentation(channel) {
     };
     const errors = { PAIR_REQUIRED: '需要重新配对', CORE_REMOTE_PAIR_REQUIRED: '需要配对',
         CORE_WS_FORBIDDEN: '未授权', WS_TICKET_UNSUPPORTED: '服务器版本不支持',
-        CORE_DATABASE_IDENTITY_MISMATCH: '数据身份冲突', CORE_WS_CONNECTION_REPLACED: '连接已被接替' };
+        CORE_DATABASE_IDENTITY_MISMATCH: '数据身份冲突', CORE_WS_CONNECTION_REPLACED: '连接已被接替', NETWORK_UNAVAILABLE: '暂时无法连接',
+        CORE_REMOTE_KEYRING_REQUIRED: '系统密钥环不可用' };
     return { health: 'attention', text: errors[channel.error] || labels[channel.state] || '状态待确认' };
 }
 
