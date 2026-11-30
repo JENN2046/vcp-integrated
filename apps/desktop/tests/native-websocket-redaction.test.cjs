@@ -21,7 +21,7 @@ test('valid native response bypasses generic logs and evidence; ordinary tool di
 });
 
 test('native-enabled remote plaintext refuses before constructing socket; connection diagnostics omit keys',()=>{
- const begin=source.indexOf('    connect() {'),end=source.indexOf('    scheduleReconnect()',begin),logs=[],sockets=[];
+ const begin=source.indexOf('    connect() {'),end=source.indexOf('    scheduleReconnect(',begin),logs=[],sockets=[];
  const connect=new Function('console','WebSocket','require',`return ({${source.slice(begin,end).trim()}}).connect;`)({log:(...a)=>logs.push(a),error:(...a)=>logs.push(a)},function(url){sockets.push(url);return {on(){},once(){}};},require);
  const context={publishConnectionStatus(){},mainServerUrl:'http://example.invalid',vcpKey:'SYNTHETIC_PRIVATE_KEY',nativeConversationWebSocket:true,serverName:'test'};
  connect.call(context);assert.equal(sockets.length,0);assert.deepEqual(logs,[['[DistributedServer] NATIVE_SECURE_CHANNEL_REQUIRED']]);

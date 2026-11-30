@@ -488,7 +488,7 @@ function startDistributedServerAfterRenderer() {
     return distributedServerStartPromise;
 }
 
-function createNativeDistributedServer(settings, onConnectionStatus) {
+function createNativeDistributedServer(settings, onConnectionStatus, coreWsAccess = null) {
     const DistributedServer = require('./VCPDistributedServer/VCPDistributedServer.js');
     let nativeConversationWebSocket = false;
     try {
@@ -502,6 +502,7 @@ function createNativeDistributedServer(settings, onConnectionStatus) {
         configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
         mainServerUrl: settings.vcpLogUrl,
         onConnectionStatus,
+        coreWsAccess,
         nativeConversationWebSocket,
         nativeSyncRouteId: require('./modules/services/topicSponsorDelivery').nativeSyncRouteId,
         vcpKey: settings.vcpLogKey,
@@ -1314,6 +1315,12 @@ if (!gotTheLock) {
             readSettings: () => appSettingsManager.readSettings(),
             WebSocket: require('ws'),
             createDistributedServer: createNativeDistributedServer,
+            getCoreAccess: async () => {
+                if (nativeSyncLifecycle?.getNativeWsAccess) return nativeSyncLifecycle.getNativeWsAccess();
+                const metadata = await require('./modules/nativeSyncDesktopRuntime').readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
+                return metadata?.origin ? { origin: metadata.origin, version: 0, authenticated: false,
+                    error: 'CORE_REMOTE_PAIR_REQUIRED' } : null;
+            },
             onDistributedServer: server => { distributedServer = server; },
             onStatusChanged: status => {
                 if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
@@ -2042,6 +2049,7 @@ if (!gotTheLock) {
             agentConfigManager, groupChat, tavernHandlers, fileManager, settingsManager: appSettingsManager,
             historyAuthority, waitForHistory: () => chatDataServiceStartPromise,
             isolated: Boolean(isolatedAppDataRoot),
+            withCorePairing: configure => nativeConnections.withCorePairing(configure),
             invalidateAgentCaches: () => require('./modules/ipc/agentHandlers').invalidateCaches(),
         };
         appFeatures.registerAll({
@@ -2309,6 +2317,15 @@ if (!gotTheLock) {
     });
 
     ipcMain.on('send-vcplog-message', (event, data) => {
+        // Core approvals require an actual server acknowledgement. The
+        // fire-and-forget compatibility IPC must not bypass that contract.
+        if (vcpLogWebSocket?.coreWs) {
+            if (!mainWindow || mainWindow.isDestroyed() || event?.sender !== mainWindow.webContents) return;
+            void require('./modules/services/coreWsClient.cjs').sendCoreApproval(vcpLogWebSocket, data).then(result => {
+                if (result.accepted) groupChat.noteToolApprovalMessage?.(data);
+            });
+            return;
+        }
         if (vcpLogWebSocket && vcpLogWebSocket.readyState === 1) { // 1 is WebSocket.OPEN
             console.log('VCPLog 发送消息:', data);
             vcpLogWebSocket.send(JSON.stringify(data));
@@ -2325,6 +2342,14 @@ if (!gotTheLock) {
         }
         if (!vcpLogWebSocket || vcpLogWebSocket.readyState !== 1) {
             return { success: false, code: 'VCPLOG_NOT_CONNECTED' };
+        }
+        if (data?.coreDeviceApproval === true && !vcpLogWebSocket.coreWs) {
+            return { success: false, accepted: false, code: 'CORE_WS_CONNECTION_CHANGED' };
+        }
+        if (vcpLogWebSocket.coreWs) {
+            const result = await require('./modules/services/coreWsClient.cjs').sendCoreApproval(vcpLogWebSocket, data);
+            if (result.accepted) groupChat.noteToolApprovalMessage?.(data);
+            return result;
         }
         let payload;
         try {

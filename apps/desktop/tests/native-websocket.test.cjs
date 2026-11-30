@@ -51,7 +51,7 @@ async function lifecycle(t,options={}){
  const binding={transport:'vcp-websocket',toolName:'Fixture',clientInstanceId,applicationAuthorizationEnv:'SYNTHETIC'};
  await m.exports.initialize({mainWindow:{webContents:wc,isDestroyed:()=>disposed,isFocused:()=>true},binding,nativeEpoch:()=>distributed?.nativeConversationClient?.epoch()??0,nativeRequest:r=>{if(!distributed?.nativeConversationClient)throw Error('NATIVE_TRANSPORT_UNAVAILABLE');return distributed.nativeConversationClient.request(r);}});
  const code=fs.readFileSync(path.join(root,'VCPDistributedServer/VCPDistributedServer.js'),'utf8');
- const connectSource=code.slice(code.indexOf('    connect() {'),code.indexOf('    scheduleReconnect()',code.indexOf('    connect() {')));
+ const connectSource=code.slice(code.indexOf('    connect() {'),code.indexOf('    scheduleReconnect(',code.indexOf('    connect() {')));
  class Wire extends EventEmitter{
   constructor(url){super();this.url=url;this.readyState=0;sockets.push(this);}
   send(text,callback){const frame=JSON.parse(text);frames.push(frame);const reply=result=>distributed.nativeConversationClient.receive(this,{type:'native_conversation_response',requestId:frame.requestId,result});
@@ -140,7 +140,7 @@ async function startup(config, env={}, mainServerUrl='http://example.invalid') {
  const main=fs.readFileSync(path.join(root,'main.js'),'utf8');
  const chunk=main.slice(main.indexOf('function startDistributedServerAfterRenderer()'),main.indexOf('function toggleDevToolsForWindow',main.indexOf('function startDistributedServerAfterRenderer()')));
  const distributed=fs.readFileSync(path.join(root,'VCPDistributedServer/VCPDistributedServer.js'),'utf8');
- const connectSource=distributed.slice(distributed.indexOf('    connect() {'),distributed.indexOf('    scheduleReconnect()',distributed.indexOf('    connect() {')));
+ const connectSource=distributed.slice(distributed.indexOf('    connect() {'),distributed.indexOf('    scheduleReconnect(',distributed.indexOf('    connect() {')));
  let reads=0,constructed=0,initialized=0,errors=0,wsEnabled=null,sockets=0;
  const logs=[],diagnostics={log(){},error:(...a)=>logs.push(a),warn:(...a)=>logs.push(a)};
  const connect=new Function('console','WebSocket','require',`return ({${connectSource.trim()}}).connect;`)(diagnostics,function(){sockets++;return new EventEmitter();},require);

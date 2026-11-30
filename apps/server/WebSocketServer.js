@@ -724,7 +724,7 @@ function initialize(httpServer, config) {
                             } catch (error) {
                                 // Missing approval scope must not disconnect the receive-only channel.
                                 if (error?.status === 403 && checkCoreSocket(ws)) {
-                                    ws.send(JSON.stringify({ type: 'tool_approval_response_result', data: { accepted: false, code: 'WS_APPROVAL_FORBIDDEN' } }));
+                                    ws.send(JSON.stringify({ type: 'tool_approval_response_result', data: { ...(typeof requestId === 'string' && requestId.length <= 128 && { requestId }), accepted: false, code: 'WS_APPROVAL_FORBIDDEN' } }));
                                 } else if (!ws.coreWsRetired) retireCoreAuthorityFailure(ws, error);
                                 return;
                             }
