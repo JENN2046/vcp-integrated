@@ -6,6 +6,7 @@ const { createHash } = require('node:crypto');
 const { filterChatModels } = require('./nativeSync/contracts.generated.cjs');
 const { CoreSingleClient } = require('./nativeSync/coreSingleClient');
 const { createCoreConnectionStatus } = require('../nativeSyncDesktopRuntime/coreConnectionStatus');
+const { openCoreWs, SCOPES } = require('./coreWsClient.cjs');
 const { registerNativeSyncQueries } = require('./nativeSync/queries');
 const { durableJson } = require('./nativeSync/durableJson');
 const { ownedJson } = require('./nativeSync/sharedLocal');
@@ -145,9 +146,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         if (session.workspace !== workspace || !Array.isArray(session.permissions) || !session.permissions.includes('read')) {
             throw fail('CORE_REMOTE_DEVICE_INVALID');
         }
-        return new Set(session.permissions);
+        if (session.wsTicketVersion === 1 && !/^[0-9a-f-]{36}$/.test(session.deviceId || '')) throw fail('CORE_REMOTE_DEVICE_INVALID');
+        return { permissions: new Set(session.permissions), wsTicketVersion: session.wsTicketVersion === 1 ? 1 : 0,
+            deviceId: typeof session.deviceId === 'string' ? session.deviceId : null };
     };
-    let permissions, storage, stored, pendingDevice;
+    let permissions, remoteSession, storage, stored, pendingDevice;
     let currentMarker = previous;
     const secretFile = path.join(dir, 'device.json');
     const safeStorageAvailable = () => storage?.isEncryptionAvailable() && storage.getSelectedStorageBackend?.() !== 'basic_text';
@@ -165,7 +168,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     const inspectCredential = async (candidate, connectionTicket = null) => {
         const current = await readRemotePermissions(candidate, connectionTicket);
         const identity = await (await request(workspaceRoute + '/identity', { credential: candidate, connectionTicket })).json();
-        return { permissions: current, storageId: validateIdentity(identity) };
+        return { ...current, storageId: validateIdentity(identity) };
     };
     async function persistConnection(device) {
         assertActive();
@@ -201,12 +204,20 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         if (!credential && remotePairCode) {
             credential = await enroll(remotePairCode);
             pendingDevice = { encrypted: storage.encryptString(credential).toString('base64') };
-        } else if (!credential && stored && safeStorageAvailable()) {
-            credential = storage.decryptString(Buffer.from(stored.encrypted, 'base64'));
+        } else if (!credential && stored) {
+            // A saved device is not revoked simply because the OS keyring is
+            // inaccessible. Preserve its ciphertext and report the keyring fault.
+            if (!safeStorageAvailable()) throw fail('CORE_REMOTE_KEYRING_REQUIRED');
+            try {
+                credential = storage.decryptString(Buffer.from(stored.encrypted, 'base64'));
+            } catch {
+                throw fail('CORE_REMOTE_KEYRING_REQUIRED');
+            }
         }
         if (!/^[A-Za-z0-9_-]{43}$/.test(credential || '')) throw fail('CORE_REMOTE_PAIR_REQUIRED');
         const inspection = await inspectCredential(credential);
         permissions = inspection.permissions;
+        remoteSession = inspection;
         storageId = inspection.storageId;
     } else {
         const identity = await request(workspaceRoute + '/identity').then(response => response.json()).catch(error => {
@@ -292,9 +303,10 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             try {
                 const current = await readRemotePermissions(credential, ticket);
                 runtime.assertSharedAccess();
-                if (!status.verifySession(ticket, current)) throw fail('CORE_CONNECTION_CHANGED');
-                permissions = current;
-                return { remote: true, authenticated: true, read: current.has('read'), config: current.has('config') };
+                if (!status.verifySession(ticket, current.permissions)) throw fail('CORE_CONNECTION_CHANGED');
+                permissions = current.permissions;
+                remoteSession = current;
+                return { remote: true, authenticated: true, read: permissions.has('read'), config: permissions.has('config') };
             } catch (error) {
                 if (error.code !== 'CORE_CONNECTION_CHANGED') status.sessionFailed(ticket, error);
                 throw error;
@@ -317,6 +329,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             }
             credential = candidate;
             permissions = inspection.permissions;
+            remoteSession = inspection;
             status.activate(permissions);
             // Reopen only the native observation stream; never replay a Work or command.
             const observer = runtime.coreSingle.observer;
@@ -327,6 +340,40 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 if (mapping) runtime.coreSingle.observe(mapping);
             }
             return { remote: true, authenticated: true, read: permissions.has('read'), config: permissions.has('config') };
+        },
+        getNativeWsAccess() {
+            if (!remote) return null;
+            const deviceId = remoteSession?.deviceId;
+            const isCurrent = () => !runtime.closed && remoteSession?.deviceId === deviceId;
+            const snapshot = status.snapshot();
+            return {
+                origin: endpoint.origin, deviceId, version: remoteSession?.wsTicketVersion || 0,
+                error: snapshot.error, authenticated: snapshot.authenticated,
+                notifications: permissions.has('notifications'), distributed: permissions.has('distributed-node'),
+                approveTools: permissions.has('approve-tools'),
+                refresh: () => runtime.getSessionStatus(),
+                async openSocket(channel, options = {}) {
+                    runtime.assertSharedAccess();
+                    if (!isCurrent()) throw fail('CORE_WS_CONNECTION_CHANGED');
+                    if (remoteSession.wsTicketVersion !== 1) throw fail('WS_TICKET_UNSUPPORTED');
+                    if (!Object.hasOwn(SCOPES, channel)) throw fail('WS_TICKET_RESPONSE_INVALID');
+                    const ticket = status.startRequest();
+                    const current = () => isCurrent() && status.current(ticket) && (options.isCurrent?.() ?? true);
+                    return openCoreWs({
+                        origin: endpoint.origin, channel, isCurrent: current, WebSocket: require('ws'),
+                        maxPayload: options.maxPayload,
+                        request: async selected => (await request(workspaceRoute + '/ws-ticket', {
+                            body: { channel: selected, deviceName: 'VCPChat-Desktop' },
+                            connectionTicket: ticket
+                        })).json(),
+                        reportFailure(code) {
+                            if (code === 'PAIR_REQUIRED' || code === 'CORE_DATABASE_IDENTITY_MISMATCH') {
+                                status.requestFailed(ticket, Object.assign(fail(code), { status: code === 'PAIR_REQUIRED' ? 401 : 409 }));
+                            }
+                        }
+                    });
+                }
+            };
         },
         assertCanConfigure() {
             runtime.assertSharedAccess();

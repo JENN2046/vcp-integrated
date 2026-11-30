@@ -128,7 +128,7 @@ test('typing connection fields does not enter ordinary autosave or apply transpo
 
 test('native explicit apply derives same-origin WS and saves before applying without clearing unrelated settings',async t=>{
     const f=await fixture(t,{core:{configured:true,origin:'https://core.example.invalid',authenticated:true,read:true,config:true},
-        settings:{userName:'Synthetic user'}});
+        settings:{userName:'Synthetic user',nativeWsAuthMode:'legacy'}});
     f.input('enableVcpNotifications',true);f.input('enableDistributedServer',true);f.input('vcpLogKey','synthetic-ws-key');
     await f.click('nativeConnectionApply');
     assert.deepEqual(f.calls.order,['save','apply']);

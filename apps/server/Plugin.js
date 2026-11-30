@@ -2006,6 +2006,7 @@ class PluginManager extends EventEmitter {
                     data: {
                         requestId,
                         ...(owner && { workId: owner.workId }),
+                        ...(owner?.workspace && { workspace: owner.workspace }),
                         toolName,
                         maid: maidNameFromArgs,
                         args: pluginSpecificArgs,
@@ -2698,14 +2699,25 @@ class PluginManager extends EventEmitter {
         return Boolean(approval && Date.now() < approval.expiresAt && (!approval.owner || approval.owner.isCurrent()));
     }
 
-    pendingWorkApprovals() {
+    pendingWorkApprovals(workspace) {
         const requests = [];
         for (const approval of this.pendingApprovals.values()) {
-            if (!approval.request || !this._canAnswerApproval(approval)) continue;
+            if (!approval.request || !this._canAnswerApproval(approval) ||
+                (workspace !== undefined && approval.owner?.workspace !== workspace)) continue;
             const remaining = approval.expiresAt - Date.now();
             if (remaining > 0) requests.push({ ...approval.request, data: { ...approval.request.data, approvalTtlMs: remaining } });
         }
         return requests;
+    }
+
+    // Core device scopes authorize only ordinary approvals bound to a current
+    // Work in this workspace. Trusted-human authorization remains independent.
+    handleCoreDeviceApprovalResponse(workspace, requestId, approved, reason) {
+        const approval = this.pendingApprovals.get(requestId);
+        if (typeof workspace !== 'string' || typeof approved !== 'boolean' ||
+            !this._canAnswerApproval(approval) || approval.owner?.workspace !== workspace ||
+            approval.request?.data?.requestId !== requestId || approval.trustedAuthorization) return false;
+        return this._settleApprovalResponse(requestId, approved, reason, approval);
     }
 
     handleApprovalResponse(requestId, approved, reason) {

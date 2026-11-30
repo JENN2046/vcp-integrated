@@ -36,7 +36,11 @@ const errors = {
     CORE_WORKSPACE_FORBIDDEN: '当前设备没有这项权限，请在服务器确认设备授权。',
     NETWORK_UNAVAILABLE: '无法连接服务器，请检查地址和网络后重试。',
     SETTINGS_CONFLICT: '设置已被其他操作更新，请刷新后重新应用。',
-    NATIVE_CONNECTIONS_BUSY: '设置已保存；本机工具正在运行，暂未切换。请稍后再次应用。',
+    NATIVE_CONNECTIONS_BUSY: '本机工具正在运行，暂未切换。请稍后再次应用。',
+    CORE_WS_FORBIDDEN: '当前设备未获得此通道权限，请在服务器授权后重新应用。',
+    WS_TICKET_UNSUPPORTED: '服务器版本尚不支持设备票据。不会自动使用共享 Key。',
+    WS_TICKET_LIMIT: '连接票据暂时达到限额，连接将按退避规则恢复。',
+    CORE_WS_CONNECTION_REPLACED: '该设备通道已被另一连接接替，请重新应用。',
 };
 function failureText(result, fallback = '操作未完成，请检查连接后重试。') {
     return errors[result?.code || result?.error] || fallback;
@@ -230,7 +234,11 @@ const stateLabels = {
 function connectionText(label, value) {
     if (!value) return label + '：状态暂不可用';
     const state = value.connected ? 'open' : value.state;
-    let result = label + '：' + (stateLabels[state] || '状态待确认');
+    const errorsByCode = { PAIR_REQUIRED: '需要重新配对', CORE_REMOTE_PAIR_REQUIRED: '需要配对',
+        CORE_WS_FORBIDDEN: '未授权', WS_TICKET_UNSUPPORTED: '服务器版本不支持',
+        CORE_DATABASE_IDENTITY_MISMATCH: '数据身份冲突', CORE_WS_CONNECTION_REPLACED: '连接已被接替', NETWORK_UNAVAILABLE: '暂时无法连接',
+        CORE_REMOTE_KEYRING_REQUIRED: '系统密钥环不可用' };
+    let result = label + '：' + (errorsByCode[value.error] || stateLabels[state] || '状态待确认');
     if (value.needsApply && value.activeConnected) result += '（旧连接仍在运行）';
     return result;
 }
@@ -243,6 +251,7 @@ export function buildNativeConnectionPanel(doc) {
     const key = inputField(doc, 'vcpLogKey', '原生 WebSocket Key', {
         type: 'password', placeholder: '首次启用时填写', hint: '通知和本机工具共用此 Key；留空保留已保存的值。',
     });
+    const legacyMode = inputField(doc, 'nativeWsLegacyMode', '使用独立原生直连（共享 Key）', { type: 'checkbox' });
     const sameServer = inputField(doc, 'nativeWsUseSameServer', '与 Core 使用同一服务器地址', { type: 'checkbox', checked: true });
     const address = inputField(doc, 'vcpLogUrl', 'WebSocket 地址覆盖', { type: 'url', placeholder: 'wss://vcp.example.com' });
     const nativeUrl = inputField(doc, 'vcpServerUrl', '原生 VCP 服务器根地址', {
@@ -256,11 +265,12 @@ export function buildNativeConnectionPanel(doc) {
         const summary = doc.createElement('summary'); summary.className = 'vcp-settings-disclosure-summary'; summary.textContent = title;
         node.append(summary, ...children); return node;
     }
-    const details = advanced('nativeConnectionAdvanced', '高级：WebSocket 地址覆盖', sameServer.row, address.row);
+    const details = advanced('nativeConnectionAdvanced', '高级：独立原生直连与地址覆盖', legacyMode.row, sameServer.row, address.row);
     const httpDetails = advanced('nativeHttpAdvanced', '原生 HTTP 与文件服务（按需）', nativeUrl.row, nativeKey.row, fileKey.row);
     const preview = statusLine(doc, 'nativeConnectionAddress', '连接地址待确认。');
     const configuration = doc.createElement('div'); configuration.id = 'nativeConnectionConfiguration';
-    configuration.append(key.row, preview, details);
+    const modeNote = statusLine(doc, 'nativeWsAuthModeStatus', '');
+    configuration.append(modeNote, key.row, preview, details);
     const disabledNote = doc.createElement('p'); disabledNote.id = 'nativeConnectionDisabledNote'; disabledNote.className = 'native-connection-disabled-note';
     disabledNote.textContent = '通知和本机工具可按需启用。修改开关后，请保存并应用。';
     const apply = actionButton(doc, 'nativeConnectionApply', '保存并应用');
@@ -271,14 +281,29 @@ export function buildNativeConnectionPanel(doc) {
     panel.append(notifications.row, tools.row, disabledNote, configuration, httpDetails,
         actionRow(doc, apply, refresh), status, notificationStatus, toolStatus);
     let currentCore = null, nativeStatus = null, dirty = false, busy = false, refreshQueued = false;
+    const remoteCore = () => Boolean(currentCore?.origin || nativeStatus?.authMode === 'core');
+    const usingCore = () => remoteCore() && !legacyMode.input.checked;
     function updateAddress() {
         const enabled = notifications.input.checked || tools.input.checked;
-        configuration.hidden = !enabled; disabledNote.hidden = enabled;
-        address.input.disabled = sameServer.input.checked || busy;
-        address.row.hidden = sameServer.input.checked;
+        const useCore = usingCore();
+        configuration.hidden = !enabled && !remoteCore(); disabledNote.hidden = enabled;
+        legacyMode.row.hidden = !remoteCore();
+        key.row.hidden = useCore;
+        sameServer.row.hidden = useCore;
+        address.input.disabled = useCore || sameServer.input.checked || busy;
+        address.row.hidden = useCore || sameServer.input.checked;
+        const permissions = nativeStatus?.permissions;
+        const available = nativeStatus?.coreTicketSupported === true && nativeStatus?.coreAuthenticated === true;
+        // Existing enabled channels can always be turned off, even after revocation.
+        notifications.input.disabled = busy || (useCore && !notifications.input.checked && (!available || !permissions?.notifications));
+        tools.input.disabled = busy || (useCore && !tools.input.checked && (!available || !permissions?.distributed));
+        modeNote.textContent = useCore ? !nativeStatus?.coreAuthenticated ? '先完成 Core 设备配对。'
+            : !nativeStatus?.coreTicketSupported ? '服务器尚不支持设备票据。'
+            : '使用 Core 设备身份，无需共享 Key。' + (permissions?.approveTools ? ' 已获普通审批权限。' : ' 普通审批未授权。')
+            : '使用独立原生地址和共享 Key。';
         let derived = '';
         try { derived = deriveWebSocketAddress(currentCore?.origin || normalizeNativeServerAddress(doc, nativeUrl.input.value)); } catch {}
-        preview.textContent = '拟使用地址：' + (sameServer.input.checked ? derived || '连接 Core 或填写原生服务器地址后自动使用'
+        preview.textContent = '拟使用地址：' + (useCore || sameServer.input.checked ? derived || '连接 Core 或填写原生服务器地址后自动使用'
             : address.input.value.trim() || '请填写高级地址覆盖');
     }
     function show(value) {
@@ -300,13 +325,17 @@ export function buildNativeConnectionPanel(doc) {
         busy = true; busyPanel(panel, true);
         try {
             const [settings, snapshot] = await Promise.all([
-                api.loadSettings(), initial ? projection.ready : projection.refresh({ core: false }),
+                api.loadSettings(), initial ? projection.ready : projection.refresh({ native: false }).then(() => projection.refresh({ core: false })),
             ]);
             currentCore = snapshot.core || currentCore; show(snapshot.native);
             if (!dirty) {
+                legacyMode.input.checked = settings.nativeWsAuthMode === 'legacy';
                 const configured = snapshot.native?.keyConfigured === true;
-                notifications.input.checked = settings.enableVcpNotifications === true || (configured && settings.enableVcpNotifications !== false);
-                tools.input.checked = settings.enableDistributedServer === true;
+                const coreSelected = usingCore();
+                notifications.input.checked = coreSelected
+                    ? settings.nativeWsAuthMode === 'core' && settings.enableVcpNotifications === true
+                    : settings.enableVcpNotifications === true || (configured && settings.enableVcpNotifications !== false);
+                tools.input.checked = (!coreSelected || settings.nativeWsAuthMode === 'core') && settings.enableDistributedServer === true;
                 nativeUrl.input.value = settings.vcpServerUrl || ''; address.input.value = settings.vcpLogUrl || '';
                 let derived = '';
                 try { derived = deriveWebSocketAddress(currentCore?.origin || normalizeNativeServerAddress(doc, settings.vcpServerUrl)); } catch {}
@@ -320,7 +349,13 @@ export function buildNativeConnectionPanel(doc) {
     }
     panel.addEventListener('input', () => { dirty = true; status.textContent = '连接修改尚未保存并应用。'; updateAddress(); });
     panel.addEventListener('change', () => { dirty = true; status.textContent = '连接修改尚未保存并应用。'; updateAddress(); });
-    panel.addEventListener('core-connection-applied', event => { currentCore = event.detail; updateAddress(); if (busy) refreshQueued = true; });
+    panel.addEventListener('core-connection-applied', event => {
+        currentCore = event.detail;
+        if (!dirty && remoteCore()) { notifications.input.checked = false; tools.input.checked = false; }
+        updateAddress();
+        if (busy) refreshQueued = true;
+        else void refreshStatus();
+    });
     apply.addEventListener('click', async () => {
         if (busy) return;
         const api = apiFor(doc);
@@ -333,17 +368,31 @@ export function buildNativeConnectionPanel(doc) {
             currentCore = snapshot.core || currentCore; nativeStatus = snapshot.native || nativeStatus;
             const origin = normalizeNativeServerAddress(doc, nativeUrl.input.value);
             const enabled = notifications.input.checked || tools.input.checked;
-            let wsUrl;
-            try { wsUrl = sameServer.input.checked ? deriveWebSocketAddress(currentCore?.origin || origin) : explicitWebSocketAddress(address.input.value); }
-            catch (error) {
-                if (enabled) throw error;
-                wsUrl = sameServer.input.checked ? settings.vcpLogUrl || '' : address.input.value.trim();
-            }
-            if (enabled && !wsUrl) { status.textContent = '请先连接 Core，或在高级选项中填写服务器地址。'; return; }
-            if (enabled && !key.input.value.trim() && !nativeStatus?.keyConfigured) { status.textContent = '首次启用通知或本机工具，请填写原生 WebSocket Key。'; return; }
+            const useCore = usingCore();
             const patch = { enableVcpNotifications: notifications.input.checked, enableDistributedServer: tools.input.checked,
-                vcpLogUrl: wsUrl, vcpServerUrl: origin };
-            for (const [name, input] of [['vcpLogKey', key.input], ['vcpApiKey', nativeKey.input], ['fileKey', fileKey.input]]) {
+                nativeWsAuthMode: useCore ? 'core' : remoteCore() ? 'legacy' : '', vcpServerUrl: origin };
+            if (useCore) {
+                if (enabled && nativeStatus?.coreAuthenticated !== true) { status.textContent = '请先完成 Core 配对。'; return; }
+                if (enabled && nativeStatus?.coreTicketSupported !== true) { status.textContent = failureText({ code: 'WS_TICKET_UNSUPPORTED' }); return; }
+                if ((notifications.input.checked && !nativeStatus?.permissions?.notifications) ||
+                    (tools.input.checked && !nativeStatus?.permissions?.distributed)) {
+                    status.textContent = failureText({ code: 'CORE_WS_FORBIDDEN' }); return;
+                }
+                // Leave other independent Key consumers untouched. Neither legacy
+                // endpoint nor secret belongs to the device-ticket connection.
+            } else {
+                let wsUrl;
+                try { wsUrl = sameServer.input.checked ? deriveWebSocketAddress(currentCore?.origin || origin) : explicitWebSocketAddress(address.input.value); }
+                catch (error) {
+                    if (enabled) throw error;
+                    wsUrl = sameServer.input.checked ? settings.vcpLogUrl || '' : address.input.value.trim();
+                }
+                if (enabled && !wsUrl) { status.textContent = '请先连接 Core，或在高级选项中填写服务器地址。'; return; }
+                if (enabled && !key.input.value.trim() && !nativeStatus?.keyConfigured) { status.textContent = '首次启用通知或本机工具，请填写原生 WebSocket Key。'; return; }
+                patch.vcpLogUrl = wsUrl;
+                if (key.input.value.trim()) patch.vcpLogKey = key.input.value.trim();
+            }
+            for (const [name, input] of [['vcpApiKey', nativeKey.input], ['fileKey', fileKey.input]]) {
                 if (input.value.trim()) patch[name] = input.value.trim();
             }
             const coordinator = getSaveCoordinator(panel.closest('form'));

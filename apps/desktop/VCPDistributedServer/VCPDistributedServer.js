@@ -160,6 +160,8 @@ class DistributedServer {
         this.nativeSyncRouteId = config.nativeSyncRouteId || null;
         this.nativeConversationWebSocket = config.nativeConversationWebSocket === true;
         this.vcpKey = config.vcpKey;
+        this.coreWsAccess = config.coreWsAccess || null;
+        this.coreConnectPending = null;
         this.serverName = config.serverName || 'Unnamed-Distributed-Server';
         this.nodeId = validateNodeId(config.nodeId !== undefined ? config.nodeId : process.env.DIST_NODE_ID);
         // A fresh install must not expose plugin HTTP routes on every network.
@@ -340,7 +342,7 @@ class DistributedServer {
             this.setupMusicPlaylistWatcher();
 
             // 在 HTTP 服务器启动后，再连接到主服务器
-            this.connect();
+            await this.connect();
     }
 
     registerDiagnosticRoutes() {
@@ -426,69 +428,104 @@ class DistributedServer {
             console.log(`[${this.serverName}] Server is stopped, not connecting.`);
             return;
         }
-        if (!this.mainServerUrl || !this.vcpKey) {
+        if (!this.coreWsAccess && (!this.mainServerUrl || !this.vcpKey)) {
             this.publishConnectionStatus('unconfigured');
             console.error(`[${this.serverName}] Error: mainServerUrl or vcpKey is not configured. Cannot connect.`);
             return;
         }
 
-        if (this.nativeConversationWebSocket && !require('../modules/services/trustedConversation/webSocket.cjs').isSecureNativeWebSocketUrl(this.mainServerUrl.replace(/^http/, 'ws'))) {
+        if (!this.coreWsAccess && this.nativeConversationWebSocket && !require('../modules/services/trustedConversation/webSocket.cjs').isSecureNativeWebSocketUrl(this.mainServerUrl.replace(/^http/, 'ws'))) {
             this.publishConnectionStatus('error');
             console.error('[DistributedServer] NATIVE_SECURE_CHANNEL_REQUIRED');
             return;
         }
-        const key = require('../modules/services/nativeWebSocketKey.cjs').encodeNativeWebSocketKey(this.vcpKey);
-        const connectionUrl = `${this.mainServerUrl.replace(/^http/, 'ws')}/vcp-distributed-server/VCP_Key=${key}`;
-        console.log('[DistributedServer] Connecting to configured main server.');
-
-        // this.ws 现在是一个纯粹的客户端实例（对齐主服务端 256MB maxPayload 上限）
         const configuredMaxPayloadMB = Number(process.env.WEBSOCKET_MAX_PAYLOAD_MB);
         const maxPayloadBytes = (Number.isFinite(configuredMaxPayloadMB) && configuredMaxPayloadMB > 0
             ? configuredMaxPayloadMB
             : 256) * 1024 * 1024;
-        this.ws = new WebSocket(connectionUrl, { maxPayload: maxPayloadBytes });
-        this.nativeConversationClient ??= require('../modules/services/trustedConversation/webSocket.cjs').createNativeWebSocketClient();
-        const nativeSocket = this.ws;
-        this.nativeConversationClient.bind(nativeSocket);
-        this.publishConnectionStatus('connecting');
+        const bindSocket = socket => {
+            this.ws = socket;
+            this.nativeConversationClient ??= require('../modules/services/trustedConversation/webSocket.cjs').createNativeWebSocketClient();
+            const nativeSocket = this.ws;
+            this.nativeConversationClient.bind(nativeSocket);
+            this.publishConnectionStatus('connecting');
 
-        this.ws.on('open', async () => {
-            if (this.stopped || this.ws !== nativeSocket) return;
-            this.publishConnectionStatus('open');
-            console.log(`[${this.serverName}] Successfully connected to main server.`);
-            this.reconnectInterval = 5000;
-            this.registerTools();
-            await this.reportIPAddress();
-            if (this.stopped || this.ws !== nativeSocket) return;
-            await this.pushMusicPlaylistUpdate('websocket_open');
-            if (this.stopped || this.ws !== nativeSocket) return;
+            this.ws.on('open', async () => {
+                if (this.stopped || this.ws !== nativeSocket) return;
+                this.publishConnectionStatus('open');
+                console.log(`[${this.serverName}] Successfully connected to main server.`);
+                this.reconnectInterval = 5000;
+                this.registerTools();
+                await this.reportIPAddress(nativeSocket);
+                if (this.stopped || this.ws !== nativeSocket) return;
+                await this.pushMusicPlaylistUpdate('websocket_open', nativeSocket);
+                if (this.stopped || this.ws !== nativeSocket) return;
 
-            // 新增：设置静态占位符定期推送
-            this.setupStaticPlaceholderUpdates();
-        });
+                // 新增：设置静态占位符定期推送
+                this.setupStaticPlaceholderUpdates(nativeSocket);
+            });
 
-        this.ws.on('message', (message) => {
-            if (this.stopped || this.ws !== nativeSocket) return;
-            this.handleMainServerMessage(message, nativeSocket);
-        });
-        
-        this.ws.on('close', () => {
-            if (this.stopped || this.ws !== nativeSocket) return;
-            console.log(`[${this.serverName}] Disconnected from main server.`);
-            // 新增：清理静态占位符更新定时器
-            this.clearStaticPlaceholderUpdates();
-            this.scheduleReconnect();
-        });
+            this.ws.on('message', (message) => {
+                if (this.stopped || this.ws !== nativeSocket) return;
+                this.handleMainServerMessage(message, nativeSocket);
+            });
 
-        this.ws.on('error', (error) => {
-            if (this.stopped || this.ws !== nativeSocket) return;
-            this.publishConnectionStatus('error');
-            console.error('[DistributedServer] WEBSOCKET_CLIENT_ERROR');
-            // 'close' 事件会自动被触发，所以这里不需要额外的处理
-        });
+            this.ws.on('close', () => {
+                if (this.stopped || this.ws !== nativeSocket) return;
+                console.log(`[${this.serverName}] Disconnected from main server.`);
+                // 新增：清理静态占位符更新定时器
+                this.clearStaticPlaceholderUpdates();
+                const code = nativeSocket.coreWsError;
+                if (this.coreWsAccess && require('../modules/services/coreWsClient.cjs').paused(code)) {
+                    this.publishConnectionStatus('error', code);
+                    return;
+                }
+                this.scheduleReconnect(code);
+            });
+
+            this.ws.on('error', (error) => {
+                if (this.stopped || this.ws !== nativeSocket) return;
+                this.publishConnectionStatus('error', nativeSocket.coreWsError);
+                console.error('[DistributedServer] WEBSOCKET_CLIENT_ERROR');
+                // 'close' 事件会自动被触发，所以这里不需要额外的处理
+            });
+        };
+
+        if (this.coreWsAccess) {
+            if (this.coreConnectPending) return this.coreConnectPending;
+            if (this.ws && this.ws.readyState < 2) return;
+            const { paused, normalizeError } = require('../modules/services/coreWsClient.cjs');
+            this.publishConnectionStatus('connecting');
+            let boundSocket = null;
+            const alive = () => !this.stopped && (boundSocket ? this.ws === boundSocket : this.coreConnectPending === pending);
+            const pending = Promise.resolve().then(() => this.coreWsAccess.openSocket('distributed', {
+                maxPayload: maxPayloadBytes, isCurrent: alive
+            })).then(socket => {
+                if (!alive()) {
+                    socket.on('error', () => {});
+                    socket.close();
+                    return;
+                }
+                boundSocket = socket;
+                bindSocket(socket);
+            }).catch(error => {
+                if (!alive()) return;
+                const code = normalizeError(error);
+                if (paused(code)) this.publishConnectionStatus('error', code);
+                else this.scheduleReconnect(code);
+            }).finally(() => {
+                if (this.coreConnectPending === pending) this.coreConnectPending = null;
+            });
+            this.coreConnectPending = pending;
+            return pending;
+        }
+        const key = require('../modules/services/nativeWebSocketKey.cjs').encodeNativeWebSocketKey(this.vcpKey);
+        const connectionUrl = this.mainServerUrl.replace(/^http/, 'ws') + '/vcp-distributed-server/VCP_Key=' + key;
+        console.log('[DistributedServer] Connecting to configured main server.');
+        bindSocket(new WebSocket(connectionUrl, { maxPayload: maxPayloadBytes }));
     }
 
-    scheduleReconnect() {
+    scheduleReconnect(error = null) {
         if (this.stopped) {
             console.log(`[${this.serverName}] Stop called, cancelling reconnection.`);
             return;
@@ -504,14 +541,14 @@ class DistributedServer {
             this.reconnectTimeoutId = null;
             this.connect();
         }, this.reconnectInterval);
-        this.publishConnectionStatus('reconnecting');
+        this.publishConnectionStatus('reconnecting', error);
         // Exponential backoff
         this.reconnectInterval = Math.min(this.reconnectInterval * 2, this.maxReconnectInterval);
     }
 
-    publishConnectionStatus(state) {
+    publishConnectionStatus(state, error = null) {
         // Status observation never owns tools, reconnects or shutdown.
-        try { this.onConnectionStatus?.({ state, connected: state === 'open' }); } catch {}
+        try { this.onConnectionStatus?.({ state, connected: state === 'open', ...(error && { error }) }); } catch {}
     }
 
     registerTools() {
@@ -555,7 +592,7 @@ class DistributedServer {
         }
     }
 
-    async reportIPAddress() {
+    async reportIPAddress(nativeSocket = this.ws) {
         const { default: fetch } = await import('node-fetch');
         const networkInterfaces = os.networkInterfaces();
         const ipv4Addresses = [];
@@ -590,20 +627,21 @@ class DistributedServer {
                 publicIP: publicIp
             }
         };
-        this.sendMessage(payload);
+        if (nativeSocket !== this.ws) return;
+        this.sendMessage(payload, nativeSocket);
         console.log(`[${this.serverName}] Reported IP addresses to main server: Local: ${ipv4Addresses.join(', ')}, Public: ${publicIp || 'N/A'}`);
     }
 
     // 新增：设置静态占位符定期更新
-    setupStaticPlaceholderUpdates() {
+    setupStaticPlaceholderUpdates(nativeSocket = this.ws) {
         // 每30秒推送一次静态占位符值
         this.staticPlaceholderUpdateInterval = setInterval(() => {
-            this.pushStaticPlaceholderValues();
+            this.pushStaticPlaceholderValues(nativeSocket);
         }, 30000); // 30秒
         
         // 立即推送一次
         setTimeout(() => {
-            this.pushStaticPlaceholderValues();
+            this.pushStaticPlaceholderValues(nativeSocket);
         }, 2000); // 2秒后第一次推送
         
         if (this.debugMode) console.log(`[${this.serverName}] Static placeholder updates scheduled every 30 seconds.`);
@@ -619,7 +657,8 @@ class DistributedServer {
     }
 
     // 新增：推送静态占位符值到主服务器
-    async pushStaticPlaceholderValues() {
+    async pushStaticPlaceholderValues(nativeSocket = this.ws) {
+        if (nativeSocket !== this.ws) return;
         const placeholderValues = pluginManager.getAllPlaceholderValues();
         if (placeholderValues.size === 0) {
             return;
@@ -636,7 +675,8 @@ class DistributedServer {
             }
         };
         
-        this.sendMessage(payload);
+        if (nativeSocket !== this.ws) return;
+        this.sendMessage(payload, nativeSocket);
         if (this.debugMode && logStaticPlugins) {
             console.log(`[${this.serverName}] Pushed ${placeholderValues.size} static placeholder values to main server.`);
             for (const [key, value] of placeholderValues) {
@@ -719,7 +759,8 @@ class DistributedServer {
         };
     }
 
-    async pushMusicPlaylistUpdate(reason = 'manual') {
+    async pushMusicPlaylistUpdate(reason = 'manual', nativeSocket = this.ws) {
+        if (nativeSocket !== this.ws) return;
         let snapshot;
         try {
             snapshot = await this.readMusicPlaylistSnapshot();
@@ -745,6 +786,7 @@ class DistributedServer {
             if (this.debugMode) console.log(`[${this.serverName}] Music playlist unchanged, skip update.`);
             return;
         }
+        if (nativeSocket !== this.ws) return;
         this.lastMusicPlaylistSignature = signature;
 
         const payload = {
@@ -757,7 +799,8 @@ class DistributedServer {
             }
         };
 
-        this.sendMessage(payload);
+        if (nativeSocket !== this.ws) return;
+        this.sendMessage(payload, nativeSocket);
         console.log(`[${this.serverName}] Reported local music playlist to main server. Count: ${snapshot.count}, Reason: ${reason}`);
     }
 
@@ -802,24 +845,24 @@ class DistributedServer {
             if (this.debugMode) console.log(`[${this.serverName}] Received message from main server:`, parsedMessage.type);
 
             if (parsedMessage.type === 'execute_tool') {
-                await this.handleToolExecutionRequest(parsedMessage.data, frameSha);
+                await this.handleToolExecutionRequest(parsedMessage.data, frameSha, nativeSocket);
             }
         } catch (e) {
             console.error('[DistributedServer] MAIN_SERVER_MESSAGE_INVALID');
         }
     }
 
-    async handleToolExecutionRequest(data, frameSha = null) {
+    async handleToolExecutionRequest(data, frameSha = null, nativeSocket = this.ws) {
         try {
-            return await quitAdmission.run(() => this.handleAdmittedToolExecutionRequest(data, frameSha));
+            return await quitAdmission.run(() => this.handleAdmittedToolExecutionRequest(data, frameSha, nativeSocket));
         } catch (error) {
             if (error.code !== 'APPLICATION_SHUTTING_DOWN') throw error;
             this.sendMessage({ type: 'tool_result', data: { requestId: data?.requestId,
-                status: 'error', error: error.code } });
+                status: 'error', error: error.code } }, nativeSocket);
         }
     }
 
-    async handleAdmittedToolExecutionRequest(data, frameSha = null) {
+    async handleAdmittedToolExecutionRequest(data, frameSha = null, nativeSocket = this.ws) {
         const { requestId, toolName, toolArgs, _vcpContext } = data;
         if (!requestId || !toolName) {
             console.error(`[${this.serverName}] Invalid tool execution request received.`);
@@ -834,9 +877,9 @@ class DistributedServer {
             if (toolName === 'internal_core_context') {
                 try {
                     const result = await this.readCoreContext(toolArgs);
-                    this.sendMessage({ type: 'tool_result', data: { requestId, status: 'success', result } });
+                    this.sendMessage({ type: 'tool_result', data: { requestId, status: 'success', result } }, nativeSocket);
                 } catch {
-                    this.sendMessage({ type: 'tool_result', data: { requestId, status: 'error', error: 'CORE_RESOURCE_UNAVAILABLE' } });
+                    this.sendMessage({ type: 'tool_result', data: { requestId, status: 'error', error: 'CORE_RESOURCE_UNAVAILABLE' } }, nativeSocket);
                 }
                 return;
             }
@@ -877,7 +920,7 @@ class DistributedServer {
                         throw new Error(`Error reading file on distributed server (${fileUrl}): ${e.message}`);
                     }
                 }
-                this.sendMessage(responsePayload);
+                this.sendMessage(responsePayload, nativeSocket);
                 if (this.debugMode) console.log(`[${this.serverName}] Sent file content for request ID: ${requestId}`);
                 return; // 处理完毕，直接返回
             }
@@ -1096,13 +1139,14 @@ class DistributedServer {
         }
 
         this.crownEvidenceService.result(requestId);
-        this.sendMessage(responsePayload);
+        this.sendMessage(responsePayload, nativeSocket);
         if (this.debugMode) console.log(`[${this.serverName}] Sent result for request ID: ${requestId}`);
     }
 
-    sendMessage(payload) {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.ws.send(JSON.stringify(payload));
+    sendMessage(payload, nativeSocket = this.ws) {
+        if (nativeSocket !== this.ws) return;
+        if (nativeSocket && nativeSocket.readyState === WebSocket.OPEN) {
+            nativeSocket.send(JSON.stringify(payload));
         } else {
             console.error(`[${this.serverName}] Cannot send message, WebSocket is not open.`);
         }

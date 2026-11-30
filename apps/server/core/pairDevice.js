@@ -6,8 +6,10 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { PairedSessions } = require('../Plugin/NativeSync/mobile/pairedSessions');
 const { remoteOrigin } = require('./remoteAccess');
+const { WS_SCOPES } = require('./wsTickets');
 
-function administer(env, [command, value, setting]) {
+function administer(env, [command, value, ...options]) {
+    const [setting] = options;
     const directory = env.VCP_CORE_DATA_DIR;
     const origin = remoteOrigin(env.VCP_CORE_REMOTE_ORIGIN).origin;
     if (!directory || !path.isAbsolute(directory)) throw Error('CORE_DATA_DIRECTORY_REQUIRED');
@@ -21,11 +23,11 @@ function administer(env, [command, value, setting]) {
         if (entries.authority !== 'local' || !entries.local_workspace || entries.remote_origin !== origin) {
             throw Error('CORE_REMOTE_AUTHORITY_NOT_INITIALIZED');
         }
-        if (command === 'list' && value === undefined) return db.prepare('SELECT id,expires,scopes FROM mobile_sessions WHERE expires>? OR recovery_public_key IS NOT NULL ORDER BY expires').all(Date.now());
-        if (command === 'revoke' && /^[0-9a-f-]{36}$/.test(value || '')) {
+        if (command === 'list' && value === undefined && !options.length) return db.prepare('SELECT id,expires,scopes FROM mobile_sessions WHERE expires>? OR recovery_public_key IS NOT NULL ORDER BY expires').all(Date.now());
+        if (command === 'revoke' && !options.length && /^[0-9a-f-]{36}$/.test(value || '')) {
             return { revoked: Boolean(db.prepare('DELETE FROM mobile_sessions WHERE id=?').run(value).changes) };
         }
-        if (command === 'agent-create' && /^[0-9a-f-]{36}$/.test(value || '') && ['on', 'off'].includes(setting)) {
+        if (command === 'agent-create' && options.length === 1 && /^[0-9a-f-]{36}$/.test(value || '') && ['on', 'off'].includes(setting)) {
             const prefix = 'shared:' + entries.local_workspace + ':';
             const grant = prefix + 'create-agent';
             const row = db.prepare('SELECT scopes FROM mobile_sessions WHERE id=?').get(value);
@@ -40,12 +42,36 @@ function administer(env, [command, value, setting]) {
                 .run(JSON.stringify(next), value, row.scopes).changes) throw Error('CORE_DEVICE_GRANTS_CHANGED');
             return { deviceId: value, createAgent: setting === 'on' };
         }
+        if (command === 'ws-grant') {
+            const [scope, decision] = options;
+            if (options.length !== 2 || !/^[0-9a-f-]{36}$/.test(value || '') ||
+                !WS_SCOPES.includes(scope) || !['on', 'off'].includes(decision)) throw Error('CORE_WS_GRANT_INVALID');
+            const prefix = 'shared:' + entries.local_workspace + ':';
+            const row = db.prepare('SELECT expires,scopes FROM mobile_sessions WHERE id=?').get(value);
+            const now = Date.now();
+            if (!row || row.expires <= now) throw Error('PAIR_REQUIRED');
+            const scopes = JSON.parse(row.scopes);
+            if (!scopes.includes('desktop') || !scopes.includes(prefix + 'read')) throw Error('CORE_DESKTOP_DEVICE_REQUIRED');
+            const grant = prefix + scope;
+            const next = scopes.filter(item => item !== grant);
+            if (decision === 'on') next.push(grant);
+            // Compare both fields and the live deadline. A revoke or concurrent
+            // grant change cannot be undone by this update.
+            if (!db.prepare('UPDATE mobile_sessions SET scopes=? WHERE id=? AND scopes=? AND expires=? AND expires>?')
+                .run(JSON.stringify(next), value, row.scopes, row.expires, Date.now()).changes) throw Error('CORE_DEVICE_GRANTS_CHANGED');
+            return { deviceId: value, scope, enabled: decision === 'on' };
+        }
         const grants = {
             desktop: ['read', 'execute', 'config'], 'desktop-reader': ['read', 'execute'],
             mobile: ['read', 'execute'], 'mobile-reader': ['read']
         };
-        if (command !== 'pair' || !Object.hasOwn(grants, value) || setting !== undefined) throw Error('Use pair desktop|desktop-reader|mobile|mobile-reader, list, revoke DEVICE_ID, or agent-create DEVICE_ID on|off');
-        const scopes = grants[value].map(permission => 'shared:' + entries.local_workspace + ':' + permission);
+        const flags = { '--notifications': 'notifications', '--distributed': 'distributed-node', '--approve-tools': 'approve-tools' };
+        if (command !== 'pair' || !Object.hasOwn(grants, value) ||
+            options.some(flag => !Object.hasOwn(flags, flag)) ||
+            new Set(options).size !== options.length || (options.length && !value.startsWith('desktop'))) {
+            throw Error('Use pair desktop|desktop-reader [--notifications] [--distributed] [--approve-tools], pair mobile|mobile-reader, list, revoke DEVICE_ID, agent-create DEVICE_ID on|off, or ws-grant DEVICE_ID SCOPE on|off');
+        }
+        const scopes = [...grants[value], ...options.map(flag => flags[flag])].map(permission => 'shared:' + entries.local_workspace + ':' + permission);
         if (value.startsWith('desktop')) scopes.push('desktop');
         return new PairedSessions(db, origin).createCode(scopes);
     } finally {

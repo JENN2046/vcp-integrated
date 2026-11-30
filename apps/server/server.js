@@ -1543,6 +1543,7 @@ async function startServer() {
             distributedMusicPlaylistSyncEnabled,
             heartbeatEnabled: webSocketHeartbeatEnabled,
             handleMobileVoiceUpgrade: (request, socket, head) => coreHost?.remote?.upgradeSpeech(request, socket, head),
+            coreWsAccess: coreHost?.remote || null,
         });
 
         // --- 注入依赖 ---

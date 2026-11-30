@@ -114,6 +114,9 @@ function register(host, dependencies) {
                 throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
             }
             if (!dependencies.isolated) throw fail('CORE_LOCAL_REQUIRES_SEPARATE_PROFILE');
+            if (connection.pairCode && dependencies.withCorePairing) {
+                return dependencies.withCorePairing(() => lifecycle.configureConnection(connection));
+            }
             return lifecycle.configureConnection(connection);
         } : undefined,
     });
@@ -130,7 +133,18 @@ function register(host, dependencies) {
     try {
         lifecycle = registerIntegrated(host, { ...dependencies, connectionStatus });
         let closed;
-        return { ...lifecycle, get ready() { return lifecycle.ready; }, close() {
+        return { ...lifecycle, get ready() { return lifecycle.ready; },
+            async getNativeWsAccess() {
+                await lifecycle.ready.catch(() => {});
+                const instance = lifecycle.getRuntime();
+                const access = instance?.getNativeWsAccess?.();
+                if (access) return access;
+                const metadata = await readConnectionMetadata(host.appDataRoot);
+                if (!metadata?.origin) return null;
+                return { origin: metadata.origin, version: 0, authenticated: false,
+                    error: connectionStatus.snapshot().error || 'CORE_REMOTE_PAIR_REQUIRED' };
+            },
+            close() {
             if (!closed) {
                 removeStatus();
                 closed = lifecycle.close();
@@ -142,4 +156,4 @@ function register(host, dependencies) {
         throw error;
     }
 }
-module.exports = { register };
+module.exports = { register, readConnectionMetadata };

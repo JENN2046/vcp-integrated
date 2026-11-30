@@ -142,7 +142,7 @@ class CoreAgentAssistant {
                 coreNativeAuthority: createWorkAuthority(grantReader, topic.workspace,
                     'aa:' + identity.agentBaseName, fence, persona),
                 ...(persona?.prompt !== undefined && { agentAlias: persona.alias, agentPrompt: persona.prompt }),
-                workId: work.id, requestId: id, signal, fence, observe: () => {},
+                workId: work.id, workspace: topic.workspace, requestId: id, signal, fence, observe: () => {},
                 bridge: {
                     onToolDispatch: ({ invocationId }) => {
                         fence();

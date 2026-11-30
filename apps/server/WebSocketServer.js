@@ -1,7 +1,6 @@
 ﻿// WebSocketServer.js
 const WebSocket = require('ws');
 const url = require('url');
-const fs = require('fs').promises;
 const path = require('path');
 const { resultPath, writeJson } = require('./modules/asyncResultStore');
 const { syncDistributedMusicDiary } = require('./modules/distributedMusicDiarySync');
@@ -14,11 +13,14 @@ let attachedHttpServer = null;
 let upgradeHandler = null;
 let heartbeatInterval = null;
 let ordinaryHeartbeatInterval = null;
+let coreAuthorityInterval = null;
 let isDraining = false;
 let shutdownPromise = null;
 
 const WEBSOCKET_HEARTBEAT_INTERVAL_MS = 20 * 1000;
 const NATIVE_WEBSOCKET_HEARTBEAT_INTERVAL_MS = 60 * 1000;
+const CORE_AUTHORITY_INTERVAL_MS = 10 * 1000;
+const cleanedClients = new WeakSet();
 
 let serverConfig = {
     debugMode: false,
@@ -132,67 +134,138 @@ async function writeLog(message) {
     }
 }
 
-async function ensureAsyncResultsDir(sensitive = false) {
+async function handleDistributedPluginCallback(serverId, message) {
+    const callbackData = message?.data?.callbackData;
+    if (!callbackData || typeof callbackData !== 'object' || Array.isArray(callbackData)) return;
+    const pluginName = callbackData.pluginName || callbackData.PLUGIN_NAME_FOR_CALLBACK;
+    const taskId = callbackData.taskId || callbackData.task_id || callbackData.TaskId;
+    const sender = distributedServers.get(serverId);
+    if (!sender || !checkCoreSocket(sender.ws)) return;
     try {
-        await fs.mkdir(VCP_ASYNC_RESULTS_DIR, { recursive: true });
-    } catch (error) {
-        if (sensitive) console.error('[WebSocketServer]', { code: 'WS_MESSAGE_HANDLER_FAILED' });
-        else console.error(`[WebSocketServer] Failed to create VCPAsyncResults directory: ${VCP_ASYNC_RESULTS_DIR}`, error);
+        const destination = resultPath(VCP_ASYNC_RESULTS_DIR, pluginName, taskId);
+        const manifest = pluginManager.getPlugin(pluginName);
+        if (!manifest || (sender.ws.coreWsBinding &&
+            (manifest.isDistributed !== true || manifest.serverId !== serverId))) {
+            writeLog('WS_CALLBACK_OWNER_REJECTED');
+            return;
+        }
+        // Atomic publication is shared with the HTTP callback path. Do not
+        // broadcast a failed write or a result from a subsequently retired node.
+        await writeJson(VCP_ASYNC_RESULTS_DIR, destination, callbackData);
+        if (distributedServers.get(serverId) !== sender || !checkCoreSocket(sender.ws) ||
+            (sender.ws.coreWsBinding && pluginManager.getPlugin(pluginName) !== manifest)) return;
+        if (manifest.webSocketPush?.enabled) {
+            broadcast({ type: manifest.webSocketPush.messageType || 'plugin_callback_notification',
+                data: callbackData }, manifest.webSocketPush.targetClientType || null, null,
+                isSensitiveNativeMessage(message));
+        }
+    } catch {
+        writeLog('WS_CALLBACK_REJECTED');
     }
 }
 
-async function handleDistributedPluginCallback(serverId, message) {
-    const sensitive = isSensitiveNativeMessage(message);
-    const callbackData = message?.data?.callbackData;
-    if (!callbackData || typeof callbackData !== 'object') {
-        writeLog(sensitive ? 'WS_SENSITIVE_MESSAGE' : `Invalid plugin_callback_forward payload from server ${serverId}.`);
-        return;
+function cleanupClient(ws) {
+    if (cleanedClients.has(ws)) return;
+    cleanedClients.add(ws);
+    if (ws.clientType === 'DistributedServer') {
+        distributedServers.delete(ws.serverId);
+        distributedServerIPs.delete(ws.serverId);
+        try {
+            pluginManager?.unregisterAllDistributedTools(ws.serverId);
+        } catch (error) {
+            if (ws.coreWsBinding) console.error('[WebSocketServer]', { code: 'CORE_WS_UNREGISTER_FAILED' });
+            else console.error(`[WebSocketServer] Failed to unregister distributed tools for ${ws.serverId}:`, error);
+        }
+        rejectPendingToolRequestsForServer(ws.serverId);
+        writeLog(`Distributed Server ${ws.serverId} disconnected. Its tools and IP info have been unregistered.`);
+    } else if (ws.clientType === 'ChromeObserver') {
+      chromeObserverClients.delete(ws.clientId);
+      writeLog(`ChromeObserver client ${ws.clientId} disconnected and removed.`);
+   } else if (ws.clientType === 'ChromeControl') {
+      chromeControlClients.delete(ws.clientId);
+      waitingControlClients.delete(ws.clientId); // 新增：确保客户端断开连接时被清理
+      writeLog(`ChromeControl client ${ws.clientId} disconnected and removed.`);
+   } else if (ws.clientType === 'AdminPanel') {
+      adminPanelClients.delete(ws.clientId);
+      writeLog(`Admin Panel client ${ws.clientId} disconnected and removed.`);
+   } else {
+       clients.delete(ws.clientId);
+       // VCPLog 设备离线通知给 replay 管理器
+       if (ws.clientType === 'VCPLog' && ws.vcpLogDeviceKey) {
+           try {
+               vcpLogReplayManager.handleOffline({
+                   deviceKey: ws.vcpLogDeviceKey,
+                   clientId: ws.clientId
+               });
+           } catch (e) {
+               console.error(`[WebSocketServer] VcpLogReplayManager.handleOffline failed for ${ws.clientId}:`, e.message);
+           }
+       }
+   }
+    if (serverConfig.debugMode) {
+        console.log(`[WebSocketServer] Client ${ws.clientId} (${ws.clientType}) disconnected.`);
     }
+}
 
-    const pluginName = callbackData.pluginName || callbackData.PLUGIN_NAME_FOR_CALLBACK;
-    const taskId = callbackData.taskId || callbackData.task_id || callbackData.TaskId;
+function coreWsError(error) {
+    const known = {
+        PAIR_REQUIRED: 401, CORE_WORKSPACE_FORBIDDEN: 403,
+        CORE_DATABASE_IDENTITY_MISMATCH: 409, WS_ORIGIN_REJECTED: 403,
+        WS_PATH_INVALID: 404, WS_TICKET_UNSUPPORTED: 404,
+        WS_TICKET_INVALID: 410, WS_TICKET_EXPIRED: 410, HOST_DRAINING: 503
+    };
+    return Object.hasOwn(known, error?.code)
+        ? { code: error.code, status: known[error.code] }
+        : { code: 'CORE_WS_UNAVAILABLE', status: 503 };
+}
 
-    if (!pluginName || !taskId) {
-        writeLog(sensitive ? 'WS_SENSITIVE_MESSAGE' : `Distributed plugin callback missing pluginName or taskId from server ${serverId}.`);
-        return;
-    }
+function rejectCoreUpgrade(socket, error) {
+    const { code, status } = coreWsError(error);
+    const body = JSON.stringify({ error: { code } });
+    const response = 'HTTP/1.1 ' + status + ' ' + require('node:http').STATUS_CODES[status] +
+        '\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nContent-Length: ' +
+        Buffer.byteLength(body) + '\r\n\r\n' + body;
+    try { socket.end(response); } catch { socket.destroy(); }
+}
 
-    if (serverConfig.debugMode && !sensitive) {
-        console.log(`[WebSocketServer] Received distributed callback for plugin: ${pluginName}, taskId: ${taskId}, serverId: ${serverId}`);
-    }
+function coreBindingKey(binding) {
+    return JSON.stringify([binding.storageId, binding.workspace, binding.deviceId, binding.channel]);
+}
 
-    await ensureAsyncResultsDir(sensitive);
-    const resultFilePath = path.join(VCP_ASYNC_RESULTS_DIR, `${pluginName}-${taskId}.json`);
+function retireCoreSocket(ws, code, reason) {
+    if (ws.coreWsRetired) return;
+    ws.coreWsRetired = true;
+    // Remove dispatch and replay eligibility before asking the peer to close.
+    cleanupClient(ws);
+    const timer = setTimeout(() => {
+        if (ws.readyState !== WebSocket.CLOSED) ws.terminate();
+    }, 1000);
+    timer.unref();
+    ws.once('close', () => clearTimeout(timer));
+    try { ws.close(code, reason); } catch { ws.terminate(); }
+}
+
+function retireCoreAuthorityFailure(ws, error) {
+    const { code, status } = coreWsError(error);
+    retireCoreSocket(ws, status === 401 ? 4401 : status === 403 ? 4403 : status === 409 ? 4409 : 1013, code);
+}
+
+function checkCoreSocket(ws) {
+    if (!ws.coreWsBinding) return true;
+    if (ws.coreWsRetired) return false;
     try {
-        await fs.writeFile(resultFilePath, JSON.stringify(callbackData, null, 2), 'utf-8');
-        if (serverConfig.debugMode && !sensitive) {
-            console.log(`[WebSocketServer] Saved distributed async result for ${pluginName}-${taskId} to ${resultFilePath}`);
-        }
-    } catch (fileError) {
-        if (sensitive) console.error('[WebSocketServer]', { code: 'WS_MESSAGE_HANDLER_FAILED' });
-        else console.error(`[WebSocketServer] Error saving distributed async result file for ${pluginName}-${taskId}:`, fileError);
+        if (!serverConfig.coreWsAccess) throw Error('CORE_WS_UNAVAILABLE');
+        serverConfig.coreWsAccess.nativeWsAuthority(ws.coreWsBinding);
+        return true;
+    } catch (error) {
+        retireCoreAuthorityFailure(ws, error);
+        return false;
     }
+}
 
-    const pluginManifest = pluginManager.getPlugin(pluginName);
-    if (!pluginManifest) {
-        if (sensitive) console.error('[WebSocketServer]', { code: 'WS_MESSAGE_HANDLER_FAILED' });
-        else console.error(`[WebSocketServer] Plugin manifest not found for distributed callback: ${pluginName}`);
-        return;
-    }
-
-    if (pluginManifest.webSocketPush && pluginManifest.webSocketPush.enabled) {
-        const targetClientType = pluginManifest.webSocketPush.targetClientType || null;
-        const wsMessage = {
-            type: pluginManifest.webSocketPush.messageType || 'plugin_callback_notification',
-            data: callbackData
-        };
-        broadcast(wsMessage, targetClientType, null, sensitive);
-        if (serverConfig.debugMode && !sensitive) {
-            console.log(`[WebSocketServer] Distributed callback WebSocket push for ${pluginName} (taskId: ${taskId}) processed.`);
-        }
-    } else if (serverConfig.debugMode && !sensitive) {
-        console.log(`[WebSocketServer] WebSocket push not configured or disabled for distributed callback plugin: ${pluginName}`);
-    }
+function approvalVisible(ws, payload) {
+    return !ws.coreWsBinding || payload?.type !== 'tool_approval_request' ||
+        (ws.coreWsBinding.channel === 'vcplog' && payload.data?.workspace === ws.coreWsBinding.workspace);
 }
 
 function initialize(httpServer, config) {
@@ -210,7 +283,11 @@ function initialize(httpServer, config) {
         ordinaryHeartbeatInterval = null;
     }
 
-    serverConfig = { ...serverConfig, ...config };
+    if (coreAuthorityInterval) {
+        clearInterval(coreAuthorityInterval);
+        coreAuthorityInterval = null;
+    }
+    serverConfig = { ...serverConfig, ...config, coreWsAccess: config?.coreWsAccess || null };
     attachedHttpServer = httpServer;
     isDraining = false;
     shutdownPromise = null;
@@ -227,6 +304,10 @@ function initialize(httpServer, config) {
 
     upgradeHandler = (request, socket, head) => {
         if (isDraining) {
+            if (request.url?.startsWith('/core/ws/')) {
+                rejectCoreUpgrade(socket, { code: 'HOST_DRAINING' });
+                return;
+            }
             writeLog('WS_UPGRADE_DRAINING');
             try {
                 socket.destroy();
@@ -258,8 +339,23 @@ function initialize(httpServer, config) {
         let isAuthenticated = false;
         let clientType = null;
         let connectionKey = null;
+        let coreBinding = null;
 
-        if (vcpMatch && vcpMatch[1]) {
+        if (pathname === '/core/ws/vcplog' || pathname === '/core/ws/distributed') {
+            const channel = pathname.endsWith('/vcplog') ? 'vcplog' : 'distributed';
+            try {
+                if (!serverConfig.coreWsAccess) throw Object.assign(Error('WS_TICKET_UNSUPPORTED'), { code: 'WS_TICKET_UNSUPPORTED' });
+                coreBinding = serverConfig.coreWsAccess.consumeNativeWsTicket(request, channel);
+            } catch (error) {
+                rejectCoreUpgrade(socket, error);
+                return;
+            }
+            clientType = channel === 'vcplog' ? 'VCPLog' : 'DistributedServer';
+            isAuthenticated = true;
+        } else if (pathname?.startsWith('/core/ws/')) {
+            rejectCoreUpgrade(socket, { code: 'WS_PATH_INVALID' });
+            return;
+        } else if (vcpMatch && vcpMatch[1]) {
             clientType = 'VCPLog';
             connectionKey = vcpMatch[1];
             writeLog(`VCPLog client attempting to connect.`);
@@ -291,16 +387,18 @@ function initialize(httpServer, config) {
 
         // Legacy clients send a raw path key. Prefer exact matching so a
         // literal percent escape remains valid; decode at most once otherwise.
-        let keyMatches = connectionKey === serverConfig.vcpKey;
-        if (!keyMatches && connectionKey) {
-            try { keyMatches = decodeURIComponent(connectionKey) === serverConfig.vcpKey; } catch {}
-        }
-        if (serverConfig.vcpKey && keyMatches) {
-            isAuthenticated = true;
-        } else {
-            writeLog(`${clientType} connection denied. Invalid or missing VCP_Key.`);
-            socket.destroy();
-            return;
+        if (!coreBinding) {
+            let keyMatches = connectionKey === serverConfig.vcpKey;
+            if (!keyMatches && connectionKey) {
+                try { keyMatches = decodeURIComponent(connectionKey) === serverConfig.vcpKey; } catch {}
+            }
+            if (serverConfig.vcpKey && keyMatches) {
+                isAuthenticated = true;
+            } else {
+                writeLog(`${clientType} connection denied. Invalid or missing VCP_Key.`);
+                socket.destroy();
+                return;
+            }
         }
 
         // 提前提取一次 clientIp,供 VCPLog 类型在 handleUpgrade 内部使用(此处仍能拿到 socket)
@@ -314,7 +412,7 @@ function initialize(httpServer, config) {
 
         // 通用设备名识别:前端可通过 ?deviceName=xxx 上报稳定设备名,用于 VCPLog 离线补发区分设备。
         // 兼容 device_name / devicename,便于不同前端渐进接入。
-        const deviceName = normalizeDeviceName(
+        const deviceName = normalizeDeviceName(coreBinding ? coreBinding.deviceName :
             parsedUrl.query.deviceName ||
             parsedUrl.query.device_name ||
             parsedUrl.query.devicename
@@ -328,6 +426,16 @@ function initialize(httpServer, config) {
                 ws.clientType = clientType;
                 ws.clientIp = clientIp || null;
                 ws.deviceName = deviceName;
+                if (coreBinding) {
+                    ws.coreWsBinding = coreBinding;
+                    const key = coreBindingKey(coreBinding);
+                    for (const previous of wssInstance.clients) {
+                        if (previous !== ws && previous.coreWsBinding && !previous.coreWsRetired &&
+                            coreBindingKey(previous.coreWsBinding) === key) {
+                            retireCoreSocket(previous, 4408, 'CORE_WS_CONNECTION_REPLACED');
+                        }
+                    }
+                }
 
                 if (clientType === 'DistributedServer') {
                     const serverId = `dist-${clientId}`;
@@ -372,7 +480,7 @@ function initialize(httpServer, config) {
 
                     // VCPLog 类型客户端接入设备识别 + 离线补发管理器
                     if (clientType === 'VCPLog') {
-                        const deviceKey = ws.deviceName
+                        const deviceKey = coreBinding ? 'core:' + coreBindingKey(coreBinding) : ws.deviceName
                             ? `deviceName:${ws.deviceName}`
                             : (ws.clientIp || `noip-${clientId}`);
                         ws.vcpLogDeviceKey = deviceKey;
@@ -384,7 +492,8 @@ function initialize(httpServer, config) {
                                 clientIp: ws.clientIp,
                                 clientId,
                                 sendFn: (payload) => {
-                                    if (ws.readyState === WebSocket.OPEN) {
+                                    if (!approvalVisible(ws, payload)) return;
+                                    if (ws.readyState === WebSocket.OPEN && checkCoreSocket(ws)) {
                                         ws.send(JSON.stringify(payload));
                                     } else {
                                         throw new Error('VCPLog ws not open during replay.');
@@ -417,8 +526,8 @@ function initialize(httpServer, config) {
         // 发送连接确认消息给特定类型的客户端
         if (ws.clientType === 'VCPLog') {
             ws.send(JSON.stringify({ type: 'connection_ack', message: 'WebSocket connection successful for VCPLog.' }));
-            for (const request of pluginManager?.pendingWorkApprovals?.() || []) {
-                ws.send(JSON.stringify(request));
+            for (const request of pluginManager?.pendingWorkApprovals?.(ws.coreWsBinding?.workspace) || []) {
+                if (approvalVisible(ws, request)) ws.send(JSON.stringify(request));
             }
         } else if (ws.clientType === 'VCPInfo') { // 新增 VCPInfo 确认消息
             ws.send(JSON.stringify({ type: 'connection_ack', message: 'WebSocket connection successful for VCPInfo.' }));
@@ -436,15 +545,18 @@ function initialize(httpServer, config) {
         // 可以根据 ws.clientType 或其他标识符发送不同的欢迎消息
 
         ws.on('message', async (message) => {
+            if (!checkCoreSocket(ws)) return;
             ws.isAlive = true;
             const messageString = message.toString();
             let failureCode = 'WS_JSON_PARSE_FAILED';
             
             try {
                 const parsedMessage = JSON.parse(message);
+                if (ws.coreWsBinding?.channel === 'vcplog' && parsedMessage?.type !== 'tool_approval_response') return;
                 failureCode = 'WS_NATIVE_HANDLER_FAILED';
                 // Exact native execution routing is separate from broader log sensitivity.
                 if (await require('./modules/nativeConversationWebSocket').handleNativeConversationMessage(ws, parsedMessage, pluginManager, Buffer.byteLength(message))) return;
+                if (ws.coreWsRetired) return;
                 failureCode = 'WS_MESSAGE_HANDLER_FAILED';
                 const sensitive = isSensitiveNativeMessage(parsedMessage);
                 
@@ -571,7 +683,33 @@ function initialize(httpServer, config) {
                     (ws.clientType === 'VCPLog' || ws.clientType === 'AdminPanel')) {
                     const { requestId, approved, reason } = parsedMessage.data || {};
                     if (pluginManager) {
-                        const success = await pluginManager.handleApprovalResponse(requestId, approved, reason);
+                        let success;
+                        if (ws.coreWsBinding) {
+                            const responseId = parsedMessage.data?.responseId;
+                            if (responseId !== undefined && (typeof responseId !== 'string' ||
+                                !/^[0-9a-f-]{36}$/.test(responseId))) return;
+                            const correlation = {
+                                ...(typeof requestId === 'string' && requestId.length <= 128 && { requestId }),
+                                ...(responseId !== undefined && { responseId })
+                            };
+                            try {
+                                serverConfig.coreWsAccess.nativeWsAuthority(ws.coreWsBinding, 'approve-tools');
+                            } catch (error) {
+                                // Missing approval scope must not disconnect the receive-only channel.
+                                if (error?.status === 403 && checkCoreSocket(ws)) {
+                                    ws.send(JSON.stringify({ type: 'tool_approval_response_result', data: { ...correlation, accepted: false, code: 'WS_APPROVAL_FORBIDDEN' } }));
+                                } else if (!ws.coreWsRetired) retireCoreAuthorityFailure(ws, error);
+                                return;
+                            }
+                            success = pluginManager.handleCoreDeviceApprovalResponse?.(
+                                ws.coreWsBinding.workspace, requestId, approved, reason) === true;
+                            ws.send(JSON.stringify({ type: 'tool_approval_response_result', data: {
+                                ...correlation,
+                                accepted: success, ...(success ? {} : { code: 'WS_APPROVAL_NOT_ACCEPTED' })
+                            } }));
+                        } else {
+                            success = await pluginManager.handleApprovalResponse(requestId, approved, reason);
+                        }
                         if (serverConfig.debugMode && !sensitive) {
                             // Rejection reasons may be private even in DebugMode.
                             console.log(`[WebSocketServer] Approval response for ${requestId}: ${approved ? 'APPROVED' : 'REJECTED'}. Handled: ${success}.`);
@@ -587,52 +725,27 @@ function initialize(httpServer, config) {
             }
         });
 
-        ws.on('close', () => {
-            if (ws.clientType === 'DistributedServer') {
-                try {
-                    pluginManager?.unregisterAllDistributedTools(ws.serverId);
-                } catch (error) {
-                    console.error(`[WebSocketServer] Failed to unregister distributed tools for ${ws.serverId}:`, error);
-                }
-                rejectPendingToolRequestsForServer(ws.serverId);
-                distributedServers.delete(ws.serverId);
-                distributedServerIPs.delete(ws.serverId); // 新增：移除IP信息
-                writeLog(`Distributed Server ${ws.serverId} disconnected. Its tools and IP info have been unregistered.`);
-            } else if (ws.clientType === 'ChromeObserver') {
-              chromeObserverClients.delete(ws.clientId);
-              writeLog(`ChromeObserver client ${ws.clientId} disconnected and removed.`);
-           } else if (ws.clientType === 'ChromeControl') {
-              chromeControlClients.delete(ws.clientId);
-              waitingControlClients.delete(ws.clientId); // 新增：确保客户端断开连接时被清理
-              writeLog(`ChromeControl client ${ws.clientId} disconnected and removed.`);
-           } else if (ws.clientType === 'AdminPanel') {
-              adminPanelClients.delete(ws.clientId);
-              writeLog(`Admin Panel client ${ws.clientId} disconnected and removed.`);
-           } else {
-               clients.delete(ws.clientId);
-               // VCPLog 设备离线通知给 replay 管理器
-               if (ws.clientType === 'VCPLog' && ws.vcpLogDeviceKey) {
-                   try {
-                       vcpLogReplayManager.handleOffline({
-                           deviceKey: ws.vcpLogDeviceKey,
-                           clientId: ws.clientId
-                       });
-                   } catch (e) {
-                       console.error(`[WebSocketServer] VcpLogReplayManager.handleOffline failed for ${ws.clientId}:`, e.message);
-                   }
-               }
-           }
-            if (serverConfig.debugMode) {
-                console.log(`[WebSocketServer] Client ${ws.clientId} (${ws.clientType}) disconnected.`);
-            }
-        });
+        ws.on('close', () => cleanupClient(ws));
 
         ws.on('error', (error) => {
             console.error('[WebSocketServer]', { code: 'WS_SOCKET_ERROR' });
             // 确保在出错时也从 clients Map 中移除
-            if(ws.clientId) clients.delete(ws.clientId);
+            if (ws.coreWsBinding) retireCoreSocket(ws, 1011, 'CORE_WS_SOCKET_ERROR');
+            else if(ws.clientId) clients.delete(ws.clientId);
         });
     });
+
+    // Authorization liveness is independent of both native and optional
+    // ordinary protocol heartbeat. It also reclaims idle unspent tickets.
+    if (serverConfig.coreWsAccess) {
+        coreAuthorityInterval = setInterval(() => {
+            serverConfig.coreWsAccess.wsTickets.sweep();
+            if (wssInstance) for (const client of wssInstance.clients) {
+                if (client.coreWsBinding && !client.coreWsRetired && client.readyState === WebSocket.OPEN) checkCoreSocket(client);
+            }
+        }, CORE_AUTHORITY_INTERVAL_MS);
+        coreAuthorityInterval.unref();
+    }
 
     // Native session liveness retains its existing single 60s timer.
     heartbeatInterval = setInterval(() => {
@@ -747,7 +860,7 @@ function broadcast(data, targetClientType = null, abortController = null, sensit
    ]);
 
     clientsToBroadcast.forEach(clientWs => {
-        if (clientWs.readyState === WebSocket.OPEN) {
+        if (clientWs.readyState === WebSocket.OPEN && !clientWs.coreWsRetired && approvalVisible(clientWs, data)) {
             if (targetClientType === null || clientWs.clientType === targetClientType) {
                 try {
                     clientWs.send(messageString);
@@ -784,7 +897,7 @@ function sendMessageToClient(clientId, data) {
                     chromeObserverClients.get(clientId) ||
                     chromeControlClients.get(clientId);
 
-    if (clientWs && clientWs.readyState === WebSocket.OPEN) {
+    if (clientWs && clientWs.readyState === WebSocket.OPEN && !clientWs.coreWsRetired && approvalVisible(clientWs, data)) {
         const serializedFrame = serializeOutboundFrame(data);
         clientWs.send(serializedFrame.frame);
         writeSerializedFrameLog(
@@ -832,6 +945,11 @@ function shutdown() {
         }
 
         await beginDrain();
+        if (coreAuthorityInterval) {
+            clearInterval(coreAuthorityInterval);
+            coreAuthorityInterval = null;
+        }
+        serverConfig.coreWsAccess?.wsTickets.clear();
 
         if (wssInstance) {
             await new Promise((resolve) => {
@@ -975,7 +1093,7 @@ async function handleDistributedServerMessage(serverId, message) {
                     log: () => writeLog('WS_SENSITIVE_MESSAGE'),
                     warn: () => console.warn('[WebSocketServer]', { code: 'WS_SENSITIVE_MESSAGE' })
                 } : console });
-                if (serverInfo) {
+                if (serverInfo && distributedServers.get(serverId) === serverInfo) {
                     serverInfo.serverName = data.serverName;
                     serverInfo.lastSeenAt = formatDateTimeForConfiguredTimezone();
                     serverInfo.musicPlaylist = {
@@ -1110,7 +1228,7 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
         }
     }
 
-    if (!server || server.ws.readyState !== WebSocket.OPEN) {
+    if (!server || server.ws.readyState !== WebSocket.OPEN || !checkCoreSocket(server.ws)) {
         throw new Error(`Distributed server ${serverIdOrName} is not connected or ready.`);
     }
 

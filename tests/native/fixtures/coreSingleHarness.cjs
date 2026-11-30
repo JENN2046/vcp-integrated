@@ -180,7 +180,7 @@ async function coreFixture(t, chat, { root, origin, proxyCertificate, ...extensi
         clients.add(client);
         return client;
     }
-    return { root, directory, workspace, endpoint, certificate, certFile, keyFile, request, options,
+    return { server, root, directory, workspace, endpoint, certificate, certFile, keyFile, request, options,
         get core() { return core; }, pair, mobile, define, desktop, async restart() {
             await core.close();
             core = new CoreService(options);

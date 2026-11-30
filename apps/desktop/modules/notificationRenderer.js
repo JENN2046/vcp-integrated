@@ -260,6 +260,8 @@ const handledToolApprovalRequestIds = new Set();
 const toolApprovalTimers = new Map();
 // 待批请求 → 应答函数（和卡片上点允许/拒绝走同一条路）；别的界面点的允许/拒绝从这里进来
 const toolApprovalAnswerers = new Map();
+const coreApprovalPending = new Set();
+const coreAutoAttempted = new Set();
 const TOOL_CHANGE_DIFF_MATRIX_LIMIT = 120000;
 const SUVEI_HUMAN_AUTHORIZATION_COMMANDS = new Set([
     'ExecuteAuthorizedGeneration',
@@ -421,7 +423,9 @@ function openToolChangeAuditModal(approvalData, options = {}) {
             return;
         }
         const accepted = options.onDecision?.(approved, reasonInput.value);
-        if (accepted !== false) close();
+        if (accepted && typeof accepted.then === 'function') {
+            void accepted.then(value => { if (value !== false) close(); }).catch(() => {});
+        } else if (accepted !== false) close();
     };
 
     document.getElementById('closeToolChangeAuditModal').onclick = close;
@@ -481,6 +485,18 @@ function sendToolApprovalResponse(requestId, approved, reason = '') {
         data: responseData
     });
     return true;
+}
+
+async function sendCoreToolApprovalResponse(requestId, approved, reason = '') {
+    if (!requestId || typeof notificationRendererApi?.sendVCPLogMessageConfirmed !== 'function') {
+        return { accepted: false, code: 'VCPLOG_NOT_CONNECTED' };
+    }
+    try {
+        return await notificationRendererApi.sendVCPLogMessageConfirmed({
+            type: 'tool_approval_response', coreDeviceApproval: true, data: { requestId, approved: approved === true,
+                ...(reason.trim() && { reason: reason.trim() }) }
+        });
+    } catch { return { accepted: false, code: 'WS_APPROVAL_OUTCOME_UNKNOWN' }; }
 }
 
 async function sendSuveiToolApprovalResponseConfirmed(requestId, approved, reason = '') {
@@ -884,9 +900,30 @@ async function openSuveiHumanAuthorizationReview(approvalData, initialReason, on
 function renderVCPLogNotification(logData, originalRawMessage = null, notificationsListUl, themeColors = {}) {
     if (logData && typeof logData === 'object' && logData.type === 'tool_approval_request' && logData.data && typeof logData.data === 'object') {
         const isSuveiAuthorityRequest = isSuveiHumanAuthorizationRequest(logData.data);
-        const autoApprovalResult = isSuveiAuthorityRequest
+        const coreDevice = logData.data.coreDeviceApproval === true;
+        const autoApprovalResult = isSuveiAuthorityRequest || (coreDevice && (
+            !logData.data.coreApprovalAllowed || coreAutoAttempted.has(logData.data.requestId)))
             ? null
             : (filterManagerCapability || window.filterManager)?.checkToolAutoApproval?.(logData.data);
+        if (autoApprovalResult && autoApprovalResult.action === 'approve' && coreDevice) {
+            // Respect the existing auto-approval rule, but never claim success
+            // before the server settles the actual pending request.
+            const requestId = logData.data.requestId;
+            coreAutoAttempted.add(requestId);
+            void sendCoreToolApprovalResponse(requestId, true).then(result => {
+                if (result?.accepted === true) {
+                    handledToolApprovalRequestIds.add(requestId);
+                    renderVCPLogNotification({ type: 'tool_auto_approval', data: {
+                        toolName: logData.data.toolName, maid: logData.data.maid, requestId,
+                        ruleName: autoApprovalResult.rule?.name || '未命名规则', sent: true,
+                        timestamp: new Date().toISOString()
+                    } }, null, notificationsListUl, themeColors);
+                } else {
+                    renderVCPLogNotification(logData, originalRawMessage, notificationsListUl, themeColors);
+                }
+            });
+            return;
+        }
         if (autoApprovalResult && autoApprovalResult.action === 'approve') {
             const sent = sendToolApprovalResponse(logData.data.requestId, true);
             const autoApprovalLog = {
@@ -1533,9 +1570,35 @@ function renderVCPLogNotification(logData, originalRawMessage = null, notificati
             const approvalActions = document.createElement('div');
             approvalActions.classList.add('notification-actions');
 
+            const coreDevice = logData.data.coreDeviceApproval === true;
+            if (coreDevice) {
+                reasonHint.textContent = logData.data.requiresTrustedHumanAuthorization
+                    ? '此请求必须通过独立可信人类授权。'
+                    : logData.data.coreApprovalAllowed
+                        ? '以服务器确认的审批结果为准。'
+                        : '接收此卡片时普通审批未授权；请先取得设备权限。';
+            }
             const finishApproval = (approved, suppliedReason = reasonInput.value) => {
                 const requestId = logData.data.requestId;
                 if (handledToolApprovalRequestIds.has(requestId)) return false;
+                if (coreDevice) {
+                    if (logData.data.requiresTrustedHumanAuthorization || isSuveiAuthorityRequest ||
+                        coreApprovalPending.has(requestId)) return false;
+                    coreApprovalPending.add(requestId);
+                    reasonHint.textContent = '正在等待服务器确认…';
+                    return sendCoreToolApprovalResponse(requestId, approved, suppliedReason).then(result => {
+                        if (handledToolApprovalRequestIds.has(requestId)) return false;
+                        if (result?.accepted !== true) {
+                            reasonHint.textContent = result?.code === 'WS_APPROVAL_FORBIDDEN' ? '此设备未获普通审批权限。'
+                                : result?.code === 'WS_APPROVAL_NOT_ACCEPTED' ? '服务器未接受：请求可能已过期或已被处理。'
+                                    : '审批结果未确认，未自动重试。';
+                            return false;
+                        }
+                        handledToolApprovalRequestIds.add(requestId);
+                        dismissToolApprovalNotifications(requestId, { approved, reason: suppliedReason });
+                        return true;
+                    }).finally(() => coreApprovalPending.delete(requestId));
+                }
 
                 const sent = sendToolApprovalResponse(requestId, approved, suppliedReason);
                 if (!sent) return false;
@@ -1560,7 +1623,9 @@ function renderVCPLogNotification(logData, originalRawMessage = null, notificati
             };
             toolApprovalAnswerers.set(String(logData.data.requestId), approved => finishApproval(approved));
 
-            if (isSuveiAuthorityRequest) {
+            if (coreDevice && (isSuveiAuthorityRequest || logData.data.requiresTrustedHumanAuthorization)) {
+                reasonInput.disabled = true;
+            } else if (isSuveiAuthorityRequest) {
                 const authorityStatus = document.createElement('div');
                 authorityStatus.classList.add('notification-approval-reason-hint');
                 authorityStatus.textContent = '等待 Human Owner 审视 canonical authority target。';
@@ -1917,7 +1982,8 @@ function renderVCPLogNotification(logData, originalRawMessage = null, notificati
             }
         }
         // 还在等人点头：广播出去，别的界面可以也问一声，再经 answerToolApproval 应答
-        if (!handledToolApprovalRequestIds.has(reqId)) {
+        if (!handledToolApprovalRequestIds.has(reqId) &&
+            (!logData.data.coreDeviceApproval || (logData.data.coreApprovalAllowed && !logData.data.requiresTrustedHumanAuthorization))) {
             const args = logData.data.args;
             window.dispatchEvent(new CustomEvent('vcp:tool-approval-pending', { detail: {
                 requestId: reqId,

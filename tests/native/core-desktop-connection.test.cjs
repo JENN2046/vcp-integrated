@@ -143,6 +143,33 @@ test('GUI pairs an empty profile and a second independent device through real na
     assert.deepEqual(counts(),before,'pairing must not create messages, Works or definitions');
 });
 
+test('a bound profile with unavailable keyring retains its identity and reports the real failure',async t=>{
+    const {f,ring,code,files,counts}=await fixture(t);
+    const client=desktop(t,path.join(f.root,'bound-keyring'));
+    assert.equal((await client.configure({origin:f.endpoint,pairCode:code(['read','execute','notifications','distributed-node'])})).success,true);
+    const saved=await files(client), before=counts();
+    const sessions=f.core.store.db.prepare('SELECT count(*) n FROM mobile_sessions').get().n;
+    await client.lifecycle.close();
+    ring.setAvailable(false);
+    const locked=desktop(t,client.root);
+    const status=await locked.status();
+    assert.equal(status.connection.configured,true);
+    assert.equal(status.connection.authenticated,false);
+    assert.equal(status.connection.error,'CORE_REMOTE_KEYRING_REQUIRED');
+    assert.equal(status.connection.state,'error');
+    const access=await locked.lifecycle.getNativeWsAccess();
+    assert.equal(access.error,'CORE_REMOTE_KEYRING_REQUIRED');
+    assert.deepEqual(await files(locked),saved);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM mobile_sessions').get().n,sessions);
+    await locked.lifecycle.close();
+    ring.setAvailable(true);
+    const recovered=desktop(t,client.root);
+    assert.equal((await recovered.status()).connection.authenticated,true);
+    assert.deepEqual(await files(recovered),saved);
+    assert.deepEqual(counts(),before);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM mobile_sessions').get().n,sessions);
+});
+
 test('same-origin pairing recovers revoked credentials and reopens only the native observation stream',async t=>{
     const {f,code,files,counts}=await fixture(t);
     const topic=await f.define({});
