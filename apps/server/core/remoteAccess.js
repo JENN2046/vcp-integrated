@@ -5,6 +5,7 @@ const path = require('node:path');
 const { PairedSessions, protectedHttps } = require('../Plugin/NativeSync/mobile/pairedSessions');
 const { entryId, sessionMarker } = require('../Plugin/NativeSync/mobile/submissionRecovery');
 const { failure } = require('./store');
+const { WsTickets, CHANNEL_SCOPES, WS_PATHS } = require('./wsTickets');
 const { createLocalSpeech, denySpeechUpgrade } = require('../modules/speech/localSpeech');
 
 function remoteOrigin(value) {
@@ -19,6 +20,7 @@ class RemoteAccess {
         this.url = remoteOrigin(origin);
         this.db = core.store.db;
         this.sessions = new PairedSessions(this.db, origin, hours, { recoverExpired: true });
+        this.wsTickets = new WsTickets(this);
         this.speech = speech && createLocalSpeech(speech, actor => {
             try { return Boolean(this.live(actor.principal, 'read')); }
             catch { return false; }
@@ -59,6 +61,30 @@ class RemoteAccess {
         if (!['desktop', 'mobile'].includes(kind) || !id) throw failure('WORK_AUTHORITY_REVOKED', 403);
         const row = this.db.prepare('SELECT id,expires,scopes FROM mobile_sessions WHERE id=?').get(id);
         return this.actor(row, kind, this.core.workspace, permission);
+    }
+
+    nativeWsAuthority(binding, additionalPermission) {
+        if (binding.storageId !== this.core.store.storageId) throw failure('CORE_DATABASE_IDENTITY_MISMATCH');
+        if (binding.workspace !== this.core.workspace || !Object.hasOwn(CHANNEL_SCOPES, binding.channel)) {
+            throw failure('CORE_WORKSPACE_FORBIDDEN', 403);
+        }
+        const row = this.db.prepare('SELECT id,expires,scopes FROM mobile_sessions WHERE id=?').get(binding.deviceId);
+        this.actor(row, 'desktop', binding.workspace, 'read');
+        const actor = this.actor(row, 'desktop', binding.workspace, CHANNEL_SCOPES[binding.channel]);
+        if (additionalPermission) this.actor(row, 'desktop', binding.workspace, additionalPermission);
+        return actor;
+    }
+
+    consumeNativeWsTicket(req, channel) {
+        // An Origin header alone is not authority; only the bound TLS origin
+        // or its actual colocated proxy transport may reach the ticket seam.
+        const secure = req.socket?.encrypted || (['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress) &&
+            req.headers['x-forwarded-proto'] === 'https');
+        if (!secure || req.headers.host !== this.url.host || req.headers.origin !== this.url.origin) {
+            throw failure('WS_ORIGIN_REJECTED', 403);
+        }
+        if (req.url !== WS_PATHS[channel]) throw failure('WS_PATH_INVALID', 404);
+        return this.wsTickets.consume(req.headers['x-vcp-ws-ticket'], channel);
     }
 
     recovery(session) {
@@ -115,7 +141,15 @@ class RemoteAccess {
             router.get('/session', (req, res) => {
                 const actor = authorize(req, workspace, 'read');
                 const scopes = JSON.parse(find(req).scopes);
-                res.json({ deviceId: actor.deviceId, workspace, permissions: scopes.filter(scope => scope.startsWith('shared:' + workspace + ':')).map(scope => scope.split(':').at(-1)) });
+                res.json({ deviceId: actor.deviceId, workspace, wsTicketVersion: 1, permissions: scopes.filter(scope => scope.startsWith('shared:' + workspace + ':')).map(scope => scope.split(':').at(-1)) });
+            });
+            router.post('/:workspace/ws-ticket', exchange, (req, res) => {
+                // Unlike existing Core APIs, the derived-credential endpoint
+                // requires an already-bound storage identity.
+                if (req.get('x-vcp-core-storage-id') !== this.core.store.storageId) {
+                    throw failure('CORE_DATABASE_IDENTITY_MISMATCH');
+                }
+                res.json(this.wsTickets.issue(find(req), req.params.workspace, req.get('x-vcp-core-storage-id'), req.body));
             });
             router.use(service, core);
         } else {

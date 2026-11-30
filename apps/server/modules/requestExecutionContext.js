@@ -40,7 +40,7 @@ function approvalOwner() {
     const scope = local.getStore();
     if (!scope?.workId) return null;
     const { workId, signal, fence } = scope;
-    return { workId, isCurrent() {
+    return { workId, ...(scope.core && typeof scope.workspace === 'string' && { workspace: scope.workspace }), isCurrent() {
         if (signal.aborted) return false;
         try { fence(); return true; }
         catch { return false; }

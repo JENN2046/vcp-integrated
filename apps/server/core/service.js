@@ -873,6 +873,7 @@ class CoreService {
         this.compaction.beginDrain();
         this.runner.beginDrain();
         this.remote?.speech?.close();
+        this.remote?.wsTickets.clear();
         for (const observer of this.observers) observer.end();
         this.observers.clear();
     }

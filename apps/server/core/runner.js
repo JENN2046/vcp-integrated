@@ -169,7 +169,7 @@ class CoreRunner {
                     agent.agentAlias && { alias: agent.agentAlias }) };
                 fence();
                 return native.runCoreTurn({
-                    workId: id, signal, fence, observe,
+                    workId: id, workspace: topic.workspace, signal, fence, observe,
                     coreNativeAuthority: createWorkAuthority(this.readNativeGrants, topic.workspace, group ? agent.id : topic.ownerId, fence, persona),
                     ...(this.sponsor && !group && topic.actor?.kind === 'desktop' && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args) }),
                     coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
