@@ -549,6 +549,13 @@ async function openWorkReply(job){
  reply?.scrollIntoView({block:'nearest'});
  trackHistoryEnd();
 }
+function topicCreationLabel(createdAt){
+ if(!Number.isSafeInteger(createdAt)||createdAt<1_000_000_000_000)return '话题创建时间未知';
+ const date=new Date(createdAt);
+ if(!Number.isFinite(date.getTime()))return '话题创建时间未知';
+ const pad=value=>String(value).padStart(2,'0');
+ return '话题创建于 '+date.getFullYear()+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate())+' '+pad(date.getHours())+':'+pad(date.getMinutes());
+}
 function workTime(createdAt){
  return Number.isFinite(createdAt)?new Date(createdAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
 }
@@ -1902,7 +1909,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
     <ul v-if="searchedTopics.length" class="topic-list">
      <li v-for="t in searchedTopics.slice(0,topicLimit)" :key="t.key">
       <button type="button" :data-topic-key="t.key" :aria-current="t.key===selected?'true':undefined" :disabled="busy" @click="openTopic(t.key)">
-       <span><strong>{{t.topicName}}</strong><small>{{t.messageCount??0}} 条消息<template v-if="t.originLabel"> · {{t.originLabel}}</template></small></span><MobileIcon v-if="t.key!==selected" name="chevron"/>
+       <span><strong>{{t.topicName}}</strong><small>{{t.messageCount??0}} 条消息<template v-if="t.originLabel"> · {{t.originLabel}}</template><span v-if="t.coreSingle" class="topic-created-at"> · {{topicCreationLabel(t.createdAt)}}</span></small></span><MobileIcon v-if="t.key!==selected" name="chevron"/>
       </button>
      </li>
     </ul>
@@ -1913,7 +1920,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
     <details class="topic-options">
      <summary>话题详情与快速跳转</summary>
      <label for="topic-select">跳转到历史话题</label><select id="topic-select" v-model="selected" @change="changeTopic();closePanel()" :disabled="busy"><option v-if="!searchedTopics.some(t=>t.key===selected)" :value="selected" disabled>{{currentTopic?.topicName||'请选择话题'}} · 不在当前筛选结果</option><option v-for="t in searchedTopics" :key="t.key" :value="t.key">{{t.topicName}}<template v-if="t.originLabel"> · 原来源 {{t.originLabel}}</template> · {{t.messageCount}} 条</option></select>
-     <small v-if="currentTopic" class="topic-detail"><template v-if="currentTopic.configVersion">配置 v{{currentTopic.configVersion}} · </template>{{currentTopic.topicId}} · {{currentTopic.model||'未配置模型'}} · {{currentTopic.historyReady===false?'等待电脑首次同步':currentTopic.executable===false?(errors[currentTopic.unavailableReason]||'仅可阅读'):'可继续对话'}}<template v-if="currentTopic.updatedAt"> · {{new Date(currentTopic.updatedAt).toLocaleString()}}</template></small>
+     <small v-if="currentTopic" class="topic-detail"><template v-if="currentTopic.configVersion">配置 v{{currentTopic.configVersion}} · </template>{{currentTopic.topicId}} · {{currentTopic.model||'未配置模型'}} · {{currentTopic.historyReady===false?'等待电脑首次同步':currentTopic.executable===false?(errors[currentTopic.unavailableReason]||'仅可阅读'):'可继续对话'}}<span v-if="currentTopic.coreSingle" class="topic-created-at"> · {{topicCreationLabel(currentTopic.createdAt)}}</span><template v-if="currentTopic.updatedAt"> · {{new Date(currentTopic.updatedAt).toLocaleString()}}</template></small>
      <small v-if="sources.length===1" class="source-label">来源：{{sources[0].label}}</small>
      <small v-for="progress in sourceProgress" :key="progress.sourceId" class="source-progress">{{progress.sourceLabel||'来源'}} · 最近已知：目录待核对 {{progress.directoryErrors??'未知'}} · 历史待接入 {{progress.pendingImports??'未知'}} · 本地操作待确认 {{progress.pendingOperations??'未知'}} · 冲突 {{progress.conflicts??'未知'}} · 附件待就绪 {{progress.attachmentsPending??'未知'}}<template v-if="progress.configurationPending!==undefined"> · 续聊配置待就绪 {{progress.configurationPending??'核对中'}} · 配置异常 {{progress.configurationErrors}}</template></small>
     </details>

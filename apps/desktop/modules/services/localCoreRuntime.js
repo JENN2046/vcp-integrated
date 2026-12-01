@@ -253,7 +253,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             const identity = row.ownerType + ':' + row.ownerId;
             let owner = owners.get(identity);
             if (!owner) owners.set(identity, owner = { kind: row.ownerType, id: row.ownerId, topics: [], config: row.config.group || row.config });
-            owner.topics.push({ id: row.topicId, name: row.name, createdAt: 1 });
+            owner.topics.push({ id: row.topicId, name: row.name, createdAt: row.createdAt ?? null });
             versions.set(sharedId, row.version);
             runtime.localTopics.set(sharedId, { local, sharedId });
             if (row.config.group) runtime.groupModes.set(sharedId, row.config.group.mode);
@@ -420,7 +420,8 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                     config = { group, agents, tavernRules, executionPolicy };
                     runtime.groupModes.set(sharedId, group.mode);
                 }
-                const body = { ownerType: itemType, ownerId: itemId, topicId, name: topic.name || topicId, config };
+                const body = { ownerType: itemType, ownerId: itemId, topicId, name: topic.name || topicId,
+                    createdAt: topic.createdAt ?? null, config };
                 const signature = JSON.stringify(body);
                 if (written.get(sharedId) !== signature) {
                     const result = await runtime.send(runtime.coreSingle.route(mapping, 'definition'), { method: 'PUT',

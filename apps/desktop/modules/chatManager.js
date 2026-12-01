@@ -1766,13 +1766,17 @@ export const chatManager = (() => {
 
             if (itemConfigFull && !itemConfigFull.error && itemConfigFull.topics) {
                 const currentTopicObj = itemConfigFull.topics.find(t => t.id === topicId);
-                if (currentTopicObj && currentTopicObj.createdAt) {
-                    const date = new Date(currentTopicObj.createdAt);
-                    const formattedDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-                    timestampBubble.textContent = `话题创建于 ${formattedDate}`;
+                if (currentTopicObj) {
+                    const date = new Date(currentTopicObj.createdAt ?? NaN);
+                    if (Number.isFinite(date.getTime()) && date.getTime() >= 1_000_000_000_000) {
+                        const formattedDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+                        timestampBubble.textContent = `话题创建于 ${formattedDate}`;
+                    } else {
+                        timestampBubble.textContent = '话题创建时间未知';
+                    }
                     timestampBubble.style.display = 'block';
                 } else {
-                    console.warn(`[displayTopicTimestampBubble] Topic ${topicId} not found or has no createdAt for ${itemType} ${itemId}.`);
+                    console.warn(`[displayTopicTimestampBubble] Topic ${topicId} not found for ${itemType} ${itemId}.`);
                     timestampBubble.style.display = 'none';
                 }
             } else {

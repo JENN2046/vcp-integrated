@@ -10,6 +10,17 @@ const localTopicKey = (ownerType, ownerId, topicId) => 'local_' +
     createHash('sha256').update(JSON.stringify([ownerType, ownerId, topicId])).digest('hex');
 const signature = value => createHash('sha256').update(stable(value)).digest('hex');
 
+// Native topic creation uses Unix milliseconds. Do not mistake legacy
+// placeholders, seconds, invalid/future values, or an import time for creation.
+const knownCreatedAt = (value, now) =>
+    Number.isSafeInteger(value) && value >= 1_000_000_000_000 && value <= now ? value : null;
+function nativeTopicCreatedAt(topicId, now) {
+    // Matches the actual native Date.now() + randomUUID() writer. Default,
+    // request-derived and UUID-only group topics carry no recoverable time.
+    const match = /^topic_(\d{13})_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.exec(topicId);
+    return match ? knownCreatedAt(Number(match[1]), now) : null;
+}
+
 class LocalWorkspace {
     constructor(store, workspace, agentManager) {
         const { db } = store;
@@ -25,12 +36,25 @@ class LocalWorkspace {
         this.configValidator = new ExecutionConfiguration(agentManager || require('../modules/agentManager'));
         db.exec(`CREATE TABLE IF NOT EXISTS core_topics (
             id TEXT PRIMARY KEY, owner_type TEXT NOT NULL, owner_id TEXT NOT NULL, native_topic TEXT NOT NULL,
-            configuration TEXT NOT NULL, hash TEXT NOT NULL, version INTEGER NOT NULL,
+            configuration TEXT NOT NULL, hash TEXT NOT NULL, version INTEGER NOT NULL, created_at INTEGER,
             UNIQUE(owner_type, owner_id, native_topic)
         )`);
         const columns = db.prepare('PRAGMA table_info(core_topics)').all();
         if (!columns.some(column => column.name === 'deleted')) db.exec('ALTER TABLE core_topics ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
         if (!columns.some(column => column.name === 'origin_source')) db.exec("ALTER TABLE core_topics ADD COLUMN origin_source TEXT NOT NULL DEFAULT 'personal'");
+        if (!columns.some(column => column.name === 'created_at')) {
+            // Schema and backfill are one transaction. Never change hashes,
+            // versions, tombstones or use the time of migration as creation.
+            store.transaction(() => {
+                db.exec('ALTER TABLE core_topics ADD COLUMN created_at INTEGER');
+                const now = Date.now();
+                const update = db.prepare('UPDATE core_topics SET created_at=? WHERE id=?');
+                for (const row of db.prepare('SELECT id,native_topic FROM core_topics').all()) {
+                    const createdAt = nativeTopicCreatedAt(row.native_topic, now);
+                    if (createdAt !== null) update.run(createdAt, row.id);
+                }
+            });
+        }
         db.exec(`CREATE TABLE IF NOT EXISTS core_owners (
             owner_type TEXT NOT NULL, id TEXT NOT NULL, configuration TEXT, version INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(owner_type,id)
@@ -62,9 +86,13 @@ class LocalWorkspace {
         if (subject !== actor && previous?.hash !== hash && (body.version ?? 0) !== (previous?.version ?? 0)) {
             throw failure('CORE_DEFINITION_CHANGED');
         }
-        this.db.prepare(`INSERT INTO core_topics (id,owner_type,owner_id,native_topic,configuration,hash,version,origin_source) VALUES(?,?,?,?,?,?,1,?)
+        const now = Date.now();
+        const createdAt = knownCreatedAt(body.createdAt, now) ?? nativeTopicCreatedAt(topicId, now);
+        // Creation metadata is immutable even when the definition is edited.
+        // An unknown historical creation time is not a license to invent one.
+        this.db.prepare(`INSERT INTO core_topics (id,owner_type,owner_id,native_topic,configuration,hash,version,origin_source,created_at) VALUES(?,?,?,?,?,?,1,?,?)
             ON CONFLICT(id) DO UPDATE SET configuration=excluded.configuration, hash=excluded.hash, version=version+1
-            WHERE core_topics.hash<>excluded.hash`).run(key, ownerType, ownerId, topicId, JSON.stringify(def), hash, subject.sourceId);
+            WHERE core_topics.hash<>excluded.hash`).run(key, ownerType, ownerId, topicId, JSON.stringify(def), hash, subject.sourceId, createdAt);
         return { id: key, version: this.row(this.workspace, key).version };
     }
 
@@ -111,9 +139,9 @@ class LocalWorkspace {
             const definition = { name: '主要对话', config };
             this.db.prepare("INSERT INTO core_owners (owner_type,id,configuration,version) VALUES('agent',?,?,1)")
                 .run(agentId, JSON.stringify(agent));
-            this.db.prepare(`INSERT INTO core_topics (id,owner_type,owner_id,native_topic,configuration,hash,version,origin_source)
-                VALUES(?,'agent',?,?,?,?,1,?)`)
-                .run(key, agentId, topicId, JSON.stringify(definition), signature(definition), subject.sourceId);
+            this.db.prepare(`INSERT INTO core_topics (id,owner_type,owner_id,native_topic,configuration,hash,version,origin_source,created_at)
+                VALUES(?,'agent',?,?,?,?,1,?,?)`)
+                .run(key, agentId, topicId, JSON.stringify(definition), signature(definition), subject.sourceId, Date.now());
             this.store.ensureConversation({ workspace: this.workspace, key, ownerId: agentId });
             return { agentId, topicId, key };
         });
@@ -161,7 +189,8 @@ class LocalWorkspace {
         };
         const topics = this.allTopicRows().filter(row => !historyDeleted?.get(row.id)).map(row => ({
             key: row.id, ownerType: row.owner_type, ownerId: row.owner_id, topicId: row.native_topic,
-            name: this.definition(row).name, config: displayConfig(this.configuration({ workspace: this.workspace, key: row.id })), version: row.version
+            name: this.definition(row).name, createdAt: row.created_at,
+            config: displayConfig(this.configuration({ workspace: this.workspace, key: row.id })), version: row.version
         }));
         const agents = this.db.prepare("SELECT id,configuration,version FROM core_owners WHERE owner_type='agent' AND deleted=0 ORDER BY id")
             .all().map(row => ({ id: row.id, config: displayConfig(JSON.parse(row.configuration)), version: row.version }));
@@ -174,7 +203,7 @@ class LocalWorkspace {
             const available = execute && config.group?.mode !== 'game';
             return {
                 key: row.id, ownerType: row.owner_type, ownerId: row.owner_id, topicId: row.native_topic,
-                topicName: def.name, agentName: config.name, model: config.model, groupMode: config.group?.mode,
+                topicName: def.name, createdAt: row.created_at, agentName: config.name, model: config.model, groupMode: config.group?.mode,
                 sharedSpaceId: this.workspace, coreSingle: true, configVersion: row.version, historyReady: true, attachmentsEnabled: true,
                 executable: available, unavailableReason: available ? null : 'SHARED_EXECUTION_PERMISSION_REQUIRED',
                 messageCount: this.db.prepare('SELECT count(*) n FROM messages WHERE conversation_id=? AND deleted=0').get(row.id).n
