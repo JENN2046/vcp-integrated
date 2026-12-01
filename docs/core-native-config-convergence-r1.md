@@ -1,0 +1,28 @@
+# R2 native configuration convergence
+
+Status: public configuration and effective-rule projection candidate; not a production-ready complete daily-use configuration.
+
+## Authority and evidence
+
+- Base: e85cc14f6f54134582079c1de7d8b2d54e51779c.
+- Official desktop rule asset: VCPChat upstream 6f77337c42d1b7fdee00fc4ac6c75b3600177c1d, AppData/VCPChatTarven.official.json, blob 9b0e6de869b70f9202e751ed9d9379bc6b5dbf62. The release asset is independent of mutable AppData and the historical test fixture.
+- Read-only production inventory on 2026-12-01: 3 owners, 7 topics, 28 messages, 14 Work records, 0 tool invocations, 3 device sessions. All seven effective rule sets empty. The existing R2 Windows official/user stores are empty. The native Windows daily profile has 14 official rules, 8 enabled, zero user rules; it is not the new profile's configuration authority.
+- Server plugin manifests: 79 intentionally staged as .block in the integrated source and production; do not infer that these tools are available. The temporary P3 distributed admission remains restricted to SuperDice.
+- TVStxt: 22 production files; 18 match the integrated release after newline normalization. Four differ: JevToolCall.txt, SearchToolBox.txt, supertool.txt, toollite.txt. Do not replace mutable state with release defaults. The legacy host has two additional files. toolbox_map.json matches; dynamic catalogs, preprocessor ordering, tool approval configuration and JEV catalog are separate policy/derived-state domains.
+
+## Implemented candidate
+
+1. Restore the exact public official rule catalog as a packaged desktop module asset. Native fresh profiles retain the upstream default. Core fresh profiles initialize all 14 definitions disabled, including the native workspace-tree default, because the origin resource node has not been admitted. Existing empty or customized stores are not silently overwritten.
+2. Keep effective rules in the existing Core topic definition, not a second database. Add a config-authorized explicit batch publication with exact observed topic versions, validation, atomic commit, immutable historical Work snapshots, and no history or device mutation. Ordinary owner definition writes preserve the previously accepted rule snapshot. Read-only callers cannot publish. Unchanged rule sets do not increment versions.
+3. Add an explicit desktop runtime publisher. The native advanced-rule editor's authoring provider is not yet wired to this publisher. In managed mode, local-only global/owner rule edits fail with CORE_RULE_PUBLICATION_REQUIRED rather than reporting false success. Do not release this intermediate UI contract as completed editing support.
+4. Stage a managed public guidance example with the original native text protocol and VCPAllTools expansion from the actual registered manifest descriptions. CoreAvailableTools.txt is an intentional restricted profile, not a replacement parser or a SuperDice-specific adapter. CoreJevStatus.txt records the current unverified JEV state. Preserve original TVStxt files. JEV nonsecret operational defaults follow config.env.example. No JEV key, provider credential, private prompt, unrestricted third-party enablement, or VCP_FC_DEBUG enablement is included.
+5. Verify actual isolated native provider request bodies, including removal of tool descriptions when a manifest is unregistered. No live model or tool invocation is represented by that test.
+
+## Remaining acceptance and recovery boundary
+
+- Connect the existing native rule editor/provider to the explicit publication operation. Use a versioned authoring base, deterministic native effective-rule derivation and explicit conflict/recovery reporting; preserve the canonical Core snapshot on any failed or stale local edit. Read-only profiles must not claim to author effective rules. Do not infer a global rule store by flattening differing per-topic effective rules.
+- Prepare a narrow, reviewed initialization transaction for the seven known empty existing Core rule sets and corresponding existing Windows empty rule catalog. Seed definitions without capability activation. Do not overwrite nonempty or deliberately cleared stores. Do not raise config permissions for the P3 reader.
+- Restore public prompt mappings from the reviewed managed guidance candidate through native configuration loading. Classify private Tar/Var values, TVStxt deltas and resource-dependent instructions; import only approved values from the rightful operator source. VarRyanThink is absent even from the compared native configuration; no invented value. Preserve current toolbox map and security policy. Review other template mappings only with their actual capability dependencies.
+- JEV credential provisioning, provider test, allowed semantic categories and third-party admission remain independent from direct native tool discovery. Keep third-party JEV and experimental Function Calling off until separately reviewed.
+- No bulk manifest unblocking, private config copying, credential extraction, or production policy changes. No re-pairing, data restore or credential changes. Actual SuperDice roundtrip still requires the real provider to issue the native request and the host to record the actual physical execution/result.
+- Production deployment requires a complete candidate, reviewed profile, service-account-level verification, verified backup/rollback, existing-device acceptance and enough space for an independent release. At the inventory checkpoint the running Windows R2 profile was not stopped and the production release filesystem had about 1.31 GB free; do not overwrite the live release or delete retained rollback material to make room without separate review.

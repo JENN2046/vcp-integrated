@@ -5,6 +5,8 @@ const { ipcMain } = require('electron');
 const fs = require('fs-extra');
 const path = require('path');
 const tavernEngine = require('../tavernRulesEngine');
+const officialDefaults = require('../defaults/VCPChatTarven.official.json');
+let coreManaged = false;
 
 let TAVERN_USER_CONFIG_FILE = null;
 let TAVERN_OFFICIAL_CONFIG_FILE = null;
@@ -34,6 +36,10 @@ function setRuleProvider(root, provider) {
 
 function saveEditedStore(store, options) {
     const provider = ruleProvider;
+    // Managed Core has a separate effective-rule authority. Until an explicit
+    // authoring provider is installed, never report a local-only edit as a
+    // successful shared configuration change.
+    if (coreManaged && !provider) return { success: false, error: 'CORE_RULE_PUBLICATION_REQUIRED' };
     return provider ? () => provider.saveRules(store, options) : writeStore(store);
 }
 
@@ -47,7 +53,13 @@ function ensureFiles() {
         fs.writeJsonSync(TAVERN_USER_CONFIG_FILE, { version: 3, rules: [] }, { spaces: 2 });
     }
     if (!fs.existsSync(TAVERN_OFFICIAL_CONFIG_FILE)) {
-        fs.writeJsonSync(TAVERN_OFFICIAL_CONFIG_FILE, { version: 3, rules: [] }, { spaces: 2 });
+        // This is a release asset, not a copy of an operator's mutable profile.
+        // Core must not automatically activate a desktop resource rule whose
+        // origin device, permissions and availability have not been verified.
+        const seed = structuredClone(officialDefaults);
+        if (coreManaged) seed.rules = seed.rules.map(rule => ({ ...rule, enabled: false }));
+        try { fs.writeJsonSync(TAVERN_OFFICIAL_CONFIG_FILE, seed, { spaces: 2, flag: 'wx' }); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
     }
 }
 
@@ -148,6 +160,7 @@ function initialize(context) {
         console.error('[TavernHandlers] APP_DATA_ROOT_IN_PROJECT is required.');
         return;
     }
+    coreManaged = context.coreManaged === true;
     const userFile = path.resolve(context.APP_DATA_ROOT_IN_PROJECT, 'VCPChatTarven.json');
     if (TAVERN_USER_CONFIG_FILE !== userFile) ruleProvider = null;
     TAVERN_USER_CONFIG_FILE = userFile;
@@ -191,6 +204,9 @@ function initialize(context) {
         catch (error) { return { success: false, error: error.message }; }
     });
     ipcMain.handle('conversation:update-override', async (_event, owner, patch) => {
+        if (coreManaged && !ruleProvider && patch?.kind === 'rule') {
+            return { success: false, error: 'CORE_RULE_PUBLICATION_REQUIRED' };
+        }
         try { return await (ruleProvider || conversationContext).update(owner, patch); }
         catch (error) { return { success: false, error: error.message }; }
     });

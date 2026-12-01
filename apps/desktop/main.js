@@ -2038,7 +2038,10 @@ if (!gotTheLock) {
             }),
             rules: () => tavernHandlers.readStore(),
         });
-        tavernHandlers.initialize({ APP_DATA_ROOT_IN_PROJECT });
+        tavernHandlers.initialize({ APP_DATA_ROOT_IN_PROJECT, coreManaged: Boolean(
+            process.env.VCPCHAT_LOCAL_CORE_WORKSPACE || process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
+            fs.existsSync(path.join(APP_DATA_ROOT_IN_PROJECT, '.vcp-core', 'profile.json'))
+        ) });
         if (startupTeardownStarted) return;
         voiceHandlers.initialize({ mainWindow, openChildWindows, settingsManager: appSettingsManager, projectRoot: PROJECT_ROOT });
         localSttHandlers.initialize({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });

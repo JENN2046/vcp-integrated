@@ -96,6 +96,57 @@ class LocalWorkspace {
         return { id: key, version: this.row(this.workspace, key).version };
     }
 
+    // A rule edit is a configuration operation, not a history read or a
+    // replacement of the owner's prompt, model, policy or creation metadata.
+    // Every topic is checked before the single transaction is committed.
+    replaceTopicRules(body, reauthorize, historyDeleted) {
+        if (!body || Object.keys(body).some(key => key !== 'updates') ||
+            !Array.isArray(body.updates) || !body.updates.length ||
+            body.updates.length > 128 || Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) {
+            throw failure('INVALID_CORE_RULE_PROJECTION', 400);
+        }
+        const seen = new Set();
+        const updates = body.updates.map(update => {
+            if (!update || Object.keys(update).sort().join(',') !== 'key,tavernRules,version' ||
+                typeof update.key !== 'string' || !/^local_[a-f0-9]{64}$/.test(update.key) ||
+                seen.has(update.key) || !Number.isSafeInteger(update.version) || update.version < 1 ||
+                !Array.isArray(update.tavernRules)) throw failure('INVALID_CORE_RULE_PROJECTION', 400);
+            seen.add(update.key);
+            const rules = this.configValidator.rules(update.tavernRules);
+            const identities = new Set();
+            for (const rule of rules) {
+                const identity = JSON.stringify([rule.source, rule.id]);
+                if (typeof rule.id !== 'string' || !rule.id || rule.id.length > 200 ||
+                    !['official', 'user'].includes(rule.source) ||
+                    !['global', 'agent', 'group'].includes(rule.scope) ||
+                    typeof rule.enabled !== 'boolean' || identities.has(identity)) {
+                    throw failure('INVALID_CORE_RULE_PROJECTION', 400);
+                }
+                identities.add(identity);
+            }
+            return { ...update, tavernRules: rules };
+        });
+        return this.store.transaction(() => {
+            reauthorize();
+            const plan = updates.map(update => {
+                const row = this.row(this.workspace, update.key);
+                if (historyDeleted?.get(row.id)) throw failure('CORE_CONVERSATION_DELETED', 404);
+                if (row.version !== update.version) throw failure('CORE_DEFINITION_CHANGED');
+                const definition = this.definition(row);
+                const next = { ...definition, config: { ...definition.config, tavernRules: update.tavernRules } };
+                return { row, next, hash: signature(next) };
+            });
+            const publish = this.db.prepare('UPDATE core_topics SET configuration=?,hash=?,version=version+1 WHERE id=? AND version=?');
+            return { topics: plan.map(({ row, next, hash }) => {
+                if (row.hash === hash) return { key: row.id, version: row.version };
+                if (publish.run(JSON.stringify(next), hash, row.id, row.version).changes !== 1) {
+                    throw failure('CORE_DEFINITION_CHANGED');
+                }
+                return { key: row.id, version: row.version + 1 };
+            }) };
+        });
+    }
+
     row(workspace, key) {
         if (workspace !== this.workspace) throw failure('CORE_WORKSPACE_FORBIDDEN', 403);
         const result = this.db.prepare('SELECT * FROM core_topics WHERE id=?').get(key);

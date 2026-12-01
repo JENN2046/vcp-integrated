@@ -6,7 +6,7 @@ const engine = require('../modules/tavernRulesEngine');
 const handlerFile = require.resolve('../modules/ipc/tavernHandlers');
 const handlerRequire = require('node:module').createRequire(handlerFile);
 const source = require('node:fs').readFileSync(handlerFile, 'utf8');
-async function fixture(t, extraFs = {}) {
+async function fixture(t, extraFs = {}, options = {}) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tavern-shared-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const handlers = new Map(), context = { module: { exports: {} }, structuredClone, console: { log() {}, error() {} }, require(id) {
@@ -17,7 +17,8 @@ async function fixture(t, extraFs = {}) {
         return handlerRequire(id);
     } };
     vm.runInNewContext(source, context, { filename: handlerFile }); const api = context.module.exports;
-    api.initialize({ APP_DATA_ROOT_IN_PROJECT: root });
+    if (options.existingOfficial) await fs.writeFile(path.join(root, "VCPChatTarven.official.json"), JSON.stringify(options.existingOfficial));
+    api.initialize({ APP_DATA_ROOT_IN_PROJECT: root, coreManaged: options.coreManaged === true });
     return { root, api, handlers };
 }
 const rule = (id, source = 'user') => ({ id, source, name: id, type: 'system_suffix', enabled: true, content: 'synthetic ' + id, scope: 'global' });
@@ -116,4 +117,41 @@ test('a provider write-back waits for an older local write and never publishes i
     await assert.rejects(apply({version:3, rules:[]}), /disconnected/);
     assert.equal((await x.api.writeStore({version:3, rules:[rule('local-again')]})).success, true);
     assert.equal((await x.api.readStore()).rules[0].id, 'local-again');
+});
+
+
+test('fresh native profile seeds the pinned official rule catalog; Core profile restores definitions without implicit activation', async t => {
+    const upstream = require('../modules/defaults/VCPChatTarven.official.json');
+    assert.equal(upstream.rules.length, 14);
+    const native = await fixture(t), core = await fixture(t, {}, { coreManaged: true });
+    const nativeRules = (await native.api.readStore()).rules;
+    const coreRules = (await core.api.readStore()).rules;
+    assert.equal(nativeRules.length, 14);
+    assert.equal(nativeRules.filter(rule => rule.enabled).length, 1);
+    assert.equal(coreRules.length, 14);
+    assert.equal(coreRules.filter(rule => rule.enabled).length, 0);
+    assert.deepEqual(nativeRules.map(rule => rule.id), coreRules.map(rule => rule.id));
+    assert.deepEqual(nativeRules.map(rule => rule.content), coreRules.map(rule => rule.content));
+    assert.equal(JSON.parse(await fs.readFile(path.join(core.root,'VCPChatTarven.json'),'utf8')).rules.length,0);
+});
+test('an existing empty or customized official store is not overwritten at startup', async t => {
+    for (const rules of [[], [rule('operator-retained','official')]]) {
+        const original = {version:3,rules};
+        const x = await fixture(t, {}, {coreManaged:true,existingOfficial:original});
+        assert.deepEqual(JSON.parse(await fs.readFile(path.join(x.root,'VCPChatTarven.official.json'),'utf8')), original);
+    }
+});
+
+test('managed Core without an authoring adapter never acknowledges a local-only rule edit', async t => {
+    const x = await fixture(t, {}, {coreManaged:true});
+    const prior = JSON.stringify(await x.api.readStore());
+    const candidate = {version:3,rules:[rule('not-yet-published')]};
+    const reject = result => {
+        assert.equal(result.success,false);
+        assert.equal(result.error,'CORE_RULE_PUBLICATION_REQUIRED');
+    };
+    reject(await x.handlers.get('tavern:save-rules')(null,candidate));
+    reject(await x.handlers.get('tavern:toggle-rule-enabled')(null,'official:builtin_workspace_tree'));
+    reject(await x.handlers.get('conversation:update-override')(null,{type:'agent',id:'fixture'},{kind:'rule',key:'official:builtin_workspace_tree',value:true}));
+    assert.equal(JSON.stringify(await x.api.readStore()),prior);
 });

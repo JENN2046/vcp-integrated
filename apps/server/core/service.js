@@ -546,6 +546,10 @@ class CoreService {
             const actor = mutationActor(req);
             res.json(await this.local.define(req.params.key, req.body, config => this.supportsGroup(config), actor, () => mutationActor(req)));
         }));
+        router.post('/:workspace/execution-rules', route((req, res) => {
+            mutationActor(req);
+            res.json(this.local.replaceTopicRules(req.body, () => mutationActor(req), this.historyDeleted));
+        }));
         router.put('/:workspace/agents/:id', route(async (req, res) => {
             mutationActor(req);
             res.json(await this.local.defineAgent(req.params.id, req.body, () => mutationActor(req)));
