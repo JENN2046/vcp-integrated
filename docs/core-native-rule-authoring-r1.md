@@ -1,5 +1,7 @@
 # NCC-04: Core-authoritative native advanced rule editing
 
+> Historical candidate evidence. The architecture direction confirmed on 2026-12-01 is defined in [Core Sovereignty Contract](../AGENTS.md#3-core-主权契约core-sovereignty-contract). This receipt records its tested implementation, not approval to retain all of its mechanisms or a production activation claim.
+
 Status: source and isolated acceptance passed; not deployed.
 
 ## Authority decision

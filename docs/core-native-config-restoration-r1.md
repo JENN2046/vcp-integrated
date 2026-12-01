@@ -1,5 +1,7 @@
 # NCC-05 configuration domain restoration
 
+> Historical candidate evidence. The architecture direction confirmed on 2026-12-01 is defined in [Core Sovereignty Contract](../AGENTS.md#3-core-主权契约core-sovereignty-contract). This receipt records its tested implementation, not approval to retain all of its mechanisms or a production activation claim.
+
 Status: real noncredential private guidance restored into an operator-only staged configuration on Tencent Cloud; production installation remains NCC-06.
 
 ## Actual restoration

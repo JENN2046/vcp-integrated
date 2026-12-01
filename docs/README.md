@@ -10,7 +10,7 @@
 | --- | --- |
 | [项目首页](../README.md) | 产品定位、功能范围、构建入口和版本 |
 | [VISION](VISION.md) | 长期产品愿景、终局架构、领域权威及完成标准 |
-| [AGENTS](../AGENTS.md) | 长期施工纪律与不可破坏的工程边界 |
+| [AGENTS](../AGENTS.md) | 长期施工纪律、Core 主权契约（四项主权、四道逻辑接缝）与不可破坏的工程边界 |
 | [ARCHITECTURE](ARCHITECTURE.md) | 运行架构、数据权威、Work 生命周期、身份与原生能力边界 |
 | [Pilot 01-R 部署与配对](core-pilot-01-r.md) | Linux 服务端、远程 HTTPS、桌面/PWA 配对、数据库身份、备份恢复 |
 | [独立本机 Core 启动记录](evidence/core-closeout/README.md#pilot-启动与产物) | 本机模式的构建与启动；数据库身份规则以 Pilot 01-R 部署文档为准 |
