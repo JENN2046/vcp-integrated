@@ -45,7 +45,7 @@ function keyring(t) {
     return { setAvailable: value => { available = value; } };
 }
 
-function desktop(t, root, { agentManager } = {}) {
+function desktop(t, root, { agentManager, tavernHandlers } = {}) {
     const events = [];
     const url = pathToFileURL(path.join(CHAT, 'main.html')).href;
     const frame = { url };
@@ -73,7 +73,7 @@ function desktop(t, root, { agentManager } = {}) {
             readAgentConfig:id=>read('agent',id),writeAgentConfig:(id,value)=>write('agent',id,value),
             updateAgentConfig:async(id,change)=>write('agent',id,change(await read('agent',id)))
         },
-        groupChat:{getAgentGroupConfig:id=>read('group',id)},fileManager:{}
+        groupChat:{getAgentGroupConfig:id=>read('group',id)},fileManager:{},tavernHandlers
     });
     t.after(async()=>{await lifecycle.close();await queue.dispose();});
     const status = handlers.get('native-sync:desktop-status');
@@ -386,4 +386,28 @@ test('read-only Core desktop preserves mixed-case owner identity through the act
     const reopened=desktop(t,root,{agentManager:manager});
     assert.equal((await reopened.status()).connection.authenticated,true);
     await check(reopened,manager);
+});
+
+
+test('NCC04 real runtime installs the managed rule provider after pairing and detaches it on shutdown',async t=>{
+    const {f,code,counts}=await fixture(t);
+    await f.define({ownerId:'ManagedRuleOwner',topicId:'rule'});
+    const before=counts(),root=path.join(f.root,'rule-provider-runtime');
+    let provider=null,installs=0,clears=0;
+    const tavernHandlers={
+        setRuleProvider(actualRoot,value){assert.equal(actualRoot,root);assert.equal(provider,null);assert.equal(value.managedCore,true);provider=value;installs++;},
+        clearRuleProvider(actualRoot,value){assert.equal(actualRoot,root);assert.equal(value,provider);provider=null;clears++;}
+    };
+    const client=desktop(t,root,{tavernHandlers});
+    assert.equal((await client.configure({origin:f.endpoint,pairCode:code(['read','execute'])})).success,true);
+    assert.equal(installs,1);
+    const attached=provider;
+    const store=await provider.readRules();
+    assert.equal(store.__coreRuleState.editable,false);
+    assert.equal(store.__coreRuleState.reason,'CORE_WORKSPACE_FORBIDDEN');
+    assert.equal((await provider.saveRules({version:3,rules:[]})).error,'CORE_WORKSPACE_FORBIDDEN');
+    assert.deepEqual(counts(),before);
+    await client.lifecycle.close();
+    assert.equal(provider,null);assert.equal(clears,1);
+    await assert.rejects(attached.readRules(),{code:'HOST_DRAINING'});
 });

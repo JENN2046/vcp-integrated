@@ -29,7 +29,7 @@ async function readConnectionMetadata(appDataRoot) {
 function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindow }, dependencies) {
     const {
         ipcMain, getMainWindow = () => mainWindow, BrowserWindow, agentConfigManager,
-        groupChat, fileManager, waitForHistory,
+        groupChat, fileManager, waitForHistory, tavernHandlers,
         isolated, invalidateAgentCaches, connectionStatus,
     } = dependencies;
     function broadcast(channel, change) {
@@ -64,7 +64,7 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                 if (!isolated) throw Object.assign(new Error('CORE_LOCAL_REQUIRES_SEPARATE_PROFILE'), { code: 'CORE_LOCAL_REQUIRES_SEPARATE_PROFILE' });
                 // Remote directory projection writes through native History authority.
                 await startup.waitForHistoryAuthority();
-                return require('../services/localCoreRuntime').openLocalCore({
+                const instance = await require('../services/localCoreRuntime').openLocalCore({
                     queue: historyQueue(), appDataRoot, workspace: localWorkspace, readSettings, ipcMain, getMainWindow,
                     remoteOrigin, remoteToken: startup.connection ? undefined : process.env.VCPCHAT_CORE_DEVICE_TOKEN,
                     remotePairCode: startup.connection ? startup.connection.pairCode : process.env.VCPCHAT_CORE_PAIR_CODE,
@@ -85,6 +85,23 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                     notifyExecutionStatus: change => broadcast('native-sync:executions-changed', change),
                     notifyGroupEvent: event => broadcast('vcp-stream-event', event)
                 });
+                if (tavernHandlers) {
+                    const provider = require('../services/nativeSync/coreRuleAuthoringProvider')
+                        .createCoreRuleAuthoringProvider(instance, require('../services/conversationContext'));
+                    try {
+                        startup.assertActive();
+                        tavernHandlers.setRuleProvider(appDataRoot, provider);
+                    } catch (error) {
+                        await instance.close();
+                        throw error;
+                    }
+                    const close = instance.close;
+                    instance.close = async () => {
+                        tavernHandlers.clearRuleProvider(appDataRoot, provider);
+                        await close();
+                    };
+                }
+                return instance;
             }
             return null;
         },

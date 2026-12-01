@@ -1,0 +1,241 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const syncFs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { createRequire } = require('node:module');
+const test = require('node:test');
+const { CHAT, BOX, coreFixture, localProvider, host, wait } = require('./fixtures/coreSingleHarness.cjs');
+
+const config = { name:'Rule authoring fixture', model:'synthetic', systemPrompt:'SYNTHETIC_BASE' };
+const rule = (id, enabled = false, source = 'user') => ({
+    id, source, name:id, type:'system_suffix', scope:'global', enabled, content:'SYNTHETIC_'+id
+});
+const seed = (...rules) => ({version:3,rules});
+const owner = {type:'agent',id:'RuleOwnerA'};
+const route = '/core/api/personal/rule-authoring';
+const auth = grant => ({Authorization:'Bearer '+grant.token});
+const facts = f => f.core.store.db.prepare('SELECT * FROM core_topics ORDER BY id').all();
+const topicRules = (f, topic) => JSON.parse(f.core.store.db.prepare('SELECT configuration FROM core_topics WHERE id=?').get(topic.key).configuration).config.tavernRules;
+const enabled = (f,topic,id) => topicRules(f,topic).find(r=>r.id===id)?.enabled;
+const clean = value => JSON.parse(JSON.stringify(value));
+const empty = () => { throw Error('This fixture must not run a model'); };
+
+function nativeModule(filename, overrides = {}) {
+    const real = createRequire(filename);
+    const context = {
+        module:{exports:{}}, structuredClone, console:{log(){},error(){}},
+        require(id) { return Object.hasOwn(overrides,id) ? overrides[id] : real(id); }
+    };
+    vm.runInNewContext(syncFs.readFileSync(filename,'utf8'),context,{filename});
+    return context.module.exports;
+}
+
+// Exercise the real native IPC handlers and native context resolver against
+// the actual HTTPS Core client. Only Electron IPC registration is a fixture.
+function editor(desktop) {
+    const ctx = nativeModule(path.join(CHAT,'modules/services/conversationContext.js'));
+    const handlers = new Map();
+    const native = nativeModule(path.join(CHAT,'modules/ipc/tavernHandlers.js'),{
+        electron:{ipcMain:{handle:(name,cb)=>handlers.set(name,cb)}},
+        '../services/conversationContext':ctx
+    });
+    native.initialize({APP_DATA_ROOT_IN_PROJECT:desktop.data,coreManaged:true});
+    const ownerFile = value => path.join(desktop.data,value.type==='agent'?'Agents':'AgentGroups',value.id,'config.json');
+    ctx.initialize({
+        load:async value=>JSON.parse(await fs.readFile(ownerFile(value),'utf8')),
+        async update(value,mutate){await fs.writeFile(ownerFile(value),JSON.stringify(mutate(JSON.parse(await fs.readFile(ownerFile(value),'utf8')))));return {success:true};},
+        workspace:()=>({workspaces:[],activeWorkspaceId:null,promptSettings:{}}),
+        rules:()=>native.readStore()
+    });
+    const {createCoreRuleAuthoringProvider}=require(CHAT+'/modules/services/nativeSync/coreRuleAuthoringProvider');
+    const provider=createCoreRuleAuthoringProvider(desktop.runtime,ctx);
+    native.setRuleProvider(desktop.data,provider);
+    return {
+        native,provider,ctx,
+        call:async (name,...args)=>clean(await handlers.get(name)(null,...args)),
+        async store(){return (await this.call('tavern:get-rules')).store;},
+        resolve(value=owner){return this.call('conversation:resolve-context',value);},
+        async localBytes(){return Promise.all(['VCPChatTarven.json','VCPChatTarven.official.json'].map(name=>fs.readFile(path.join(desktop.data,name),'utf8')));}
+    };
+}
+const baseOpts=(view,owner)=>({__coreRuleBase:view.__coreRuleBase,...(owner&&{owner})});
+const patch=(view,key,value)=>({kind:'rule',key,value,__coreRuleBase:view.__coreRuleBase});
+
+test('NCC04: native IPC publishes global and three-state owner edits atomically; stale editors cannot overwrite',async t=>{
+    const f=await coreFixture(t,{config:{},executeTurn:empty},{jevService:null});
+    const a=await f.define({ownerId:owner.id,topicId:'alpha',config});
+    const a2=await f.define({ownerId:owner.id,topicId:'beta',config});
+    const b=await f.define({ownerId:'RuleOwnerB',topicId:'gamma',config});
+    const group=await f.define({ownerType:'group',ownerId:'RuleGroup',topicId:'group',config:{
+        group:{name:'Group',mode:'sequential',members:[owner.id,'RuleOwnerB']},
+        agents:[owner.id,'RuleOwnerB'].map(id=>({id,...config}))
+    }});
+    const writerGrant=await f.pair('desktop',['read','execute','config']);
+    const secondGrant=await f.pair('desktop',['read','execute','config']);
+    const readerGrant=await f.pair('desktop',['read','execute']);
+    const writer=await f.desktop('author-one',writerGrant);
+    const second=await f.desktop('author-two',secondGrant);
+    const reader=await f.desktop('reader',readerGrant);
+    const x=editor(writer),y=editor(second),z=editor(reader);
+    const original=await x.localBytes(),before=facts(f);
+    assert.equal((await x.store()).__coreRuleState.reason,'CORE_RULE_AUTHORING_UNINITIALIZED');
+    assert.deepEqual(facts(f),before,'opening the editor must not initialize or modify rules');
+    const initial=await writer.runtime.readRuleAuthoring();
+    assert.equal(initial.base.revision,0);
+    const all=JSON.parse(await fs.readFile(path.join(CHAT,'modules/defaults/VCPChatTarven.official.json'),'utf8'));
+    const engine=require(CHAT+'/modules/tavernRulesEngine');
+    const disabled=engine.combineRuleStores({version:3,rules:all.rules.map(r=>({...r,enabled:false}))},seed(rule('safe')));
+    assert.equal(disabled.rules.length,15);
+    const rejected=await f.request(route,{headers:auth(readerGrant),body:{action:'initialize',base:initial.base,store:disabled}});
+    assert.equal(rejected.status,403);
+    assert.deepEqual(facts(f),before);
+    const init=await writer.runtime.editRuleAuthoring({action:'initialize',base:initial.base,store:disabled});
+    assert.equal(init.base.revision,1);
+    assert.equal(init.store.rules.length,15);
+    assert(init.store.rules.every(r=>r.enabled===false));
+    assert.equal((await z.store()).__coreRuleState.editable,false);
+    assert.equal((await z.store()).rules.length,0);
+    assert.deepEqual(await reader.runtime.readRuleAuthoring(),{initialized:true,canConfigure:false});
+    assert.equal((await z.call('tavern:save-rules',{version:3,rules:[],__coreRuleBase:init.base})).error,'CORE_WORKSPACE_FORBIDDEN');
+    let global=await x.store(),stale=await y.store();
+    const draft=clean(global);
+    draft.rules.find(r=>r.id==='safe').enabled=true;
+    draft.rules.push(rule('extra'));
+    let ack=await x.call('tavern:save-rules',draft);
+    assert.equal(ack.success,true);
+    assert.equal(ack.store.__coreRuleBase.revision,2);
+    for(const topic of [a,a2,b,group])assert.equal(enabled(f,topic,'safe'),true);
+    const afterGlobal=facts(f);
+    stale.rules.find(r=>r.id==='safe').content='STALE_DRAFT';
+    assert.equal((await y.call('tavern:save-rules',stale)).error,'CORE_RULE_AUTHORING_CONFLICT');
+    assert.deepEqual(facts(f),afterGlobal);
+    let view=await x.resolve();
+    ack=await x.call('conversation:update-override',owner,patch(view,'user:safe',false));
+    assert.equal(ack.success,true);
+    assert.equal(ack.rules.find(r=>r.id==='safe').overrideEnabled,false);
+    assert.equal(enabled(f,a,'safe'),false);assert.equal(enabled(f,a2,'safe'),false);
+    assert.equal(enabled(f,b,'safe'),true);assert.equal(enabled(f,group,'safe'),true);
+    view=ack;
+    ack=await x.call('tavern:toggle-rule-enabled','user:safe',baseOpts(view,owner));
+    assert.equal(ack.success,true);
+    assert.equal(ack.context.rules.find(r=>r.id==='safe').globalEnabled,false);
+    assert.equal(ack.context.rules.find(r=>r.id==='safe').overrideEnabled,false);
+    ack=await x.call('conversation:update-override',owner,patch(ack.context,'user:safe',null));
+    assert.equal(ack.success,true);assert.equal(ack.rules.find(r=>r.id==='safe').overrideEnabled,null);
+    global=await x.store();
+    ack=await x.call('tavern:set-rule-enabled','safe',true,baseOpts(global));
+    assert.equal(ack.success,true);
+    assert([a,a2,b,group].every(topic=>enabled(f,topic,'safe')===true));
+    view=await x.resolve({type:'group',id:'RuleGroup'});
+    ack=await x.call('conversation:update-override',{type:'group',id:'RuleGroup'},patch(view,'user:safe',false));
+    assert.equal(ack.success,true);assert.equal(enabled(f,group,'safe'),false);assert.equal(enabled(f,a,'safe'),true);
+    const readBefore=await x.store();
+    const newTopic=await f.define({ownerId:owner.id,topicId:'delta',config:{...config,tavernRules:[rule('rogue',true)]}});
+    assert.equal(enabled(f,newTopic,'safe'),true);
+    assert.equal(enabled(f,newTopic,'rogue'),undefined);
+    assert.equal((await x.call('tavern:toggle-rule-enabled','user:safe',baseOpts(readBefore))).error,'CORE_RULE_AUTHORING_CONFLICT');
+    // An older per-topic writer cannot become a parallel authoring authority.
+    const row=f.core.store.db.prepare('SELECT version FROM core_topics WHERE id=?').get(a.key);
+    const legacy=await f.request('/core/api/personal/execution-rules',{headers:auth(writerGrant),body:{updates:[{key:a.key,version:row.version,tavernRules:[]}]}});
+    assert.equal(legacy.status,409);assert.equal((await legacy.json()).error.code,'CORE_RULE_AUTHORING_REQUIRED');
+    // A current rule edit cannot bless a stale local owner definition.
+    global=await y.store();
+    ack=await y.call('tavern:toggle-rule-enabled','user:extra',baseOpts(global));
+    assert.equal(ack.success,true);
+    const filename=path.join(second.data,'Agents',owner.id,'config.json');
+    const native=JSON.parse(await fs.readFile(filename,'utf8'));
+    native.topics.find(r=>r.id==='alpha').name='stale local title';
+    await fs.writeFile(filename,JSON.stringify(native));
+    await assert.rejects(second.runtime.coreSingle.defineTopic(a.descriptor),{code:'CORE_DEFINITION_CHANGED'});
+    assert.deepEqual(await x.localBytes(),original,'managed editing must not write the native rule JSON files');
+    const durable=await x.store(),rows=facts(f);
+    await writer.close();await second.close();await reader.close();await f.restart();
+    const reopened=await f.desktop('author-one',writerGrant);
+    const after=editor(reopened);
+    assert.deepEqual(await after.store(),durable);
+    assert.deepEqual(facts(f),rows);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM works').get().n,0);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM messages').get().n,0);
+    const beforeDelete=await after.store();
+    const removeDraft=clean(beforeDelete);removeDraft.rules=removeDraft.rules.filter(r=>r.id!=='safe');
+    ack=await after.call('tavern:save-rules',removeDraft);
+    assert.equal(ack.success,true);
+    assert.equal((await after.resolve({type:'group',id:'RuleGroup'})).overrides.rules['user:safe'],undefined);
+});
+
+test('NCC04: uninitialized nonempty historical rules require explicit migration, not guessed defaults',async t=>{
+    const f=await coreFixture(t,{config:{},executeTurn:empty},{jevService:null});
+    await f.define({ownerId:'Historical',topicId:'one',config:{...config,tavernRules:[rule('historical',true)]}});
+    const writer=await f.desktop('migration-author');
+    const initial=await writer.runtime.readRuleAuthoring();
+    const before=facts(f);
+    await assert.rejects(writer.runtime.editRuleAuthoring({action:'initialize',base:initial.base,store:seed(rule('replacement'))}),{code:'CORE_RULE_AUTHORING_MIGRATION_REQUIRED'});
+    assert.deepEqual(facts(f),before);
+    assert.equal((await writer.runtime.readRuleAuthoring()).initialized,false);
+});
+
+test('NCC04: unknown publication outcome requires readback; stale replay does not repeat the mutation',async t=>{
+    const f=await coreFixture(t,{config:{},executeTurn:empty},{jevService:null});
+    const a=await f.define({ownerId:owner.id,topicId:'alpha',config});
+    const writer=await f.desktop('lost-ack');
+    const initial=await writer.runtime.readRuleAuthoring();
+    await writer.runtime.editRuleAuthoring({action:'initialize',base:initial.base,store:seed(rule('safe'))});
+    const x=editor(writer),native=await x.localBytes(),base=await x.store();
+    const originalSend=writer.runtime.send;
+    let actualWrites=0;
+    writer.runtime.send=async (route,options)=>{
+        const result=await originalSend(route,options);
+        if(route.endsWith('/rule-authoring')&&options?.body){
+            actualWrites++;
+            throw Object.assign(Error('fixture lost reply after commit'),{code:'NETWORK_UNAVAILABLE'});
+        }
+        return result;
+    };
+    const failed=await x.call('tavern:toggle-rule-enabled','user:safe',baseOpts(base));
+    assert.equal(failed.error,'CORE_RULE_SAVE_UNCONFIRMED');
+    assert.equal(actualWrites,1);
+    assert.equal(enabled(f,a,'safe'),true);
+    writer.runtime.send=originalSend;
+    assert.equal((await x.call('tavern:toggle-rule-enabled','user:safe',baseOpts(base))).error,'CORE_RULE_AUTHORING_CONFLICT');
+    const current=await x.store();
+    assert.equal(current.__coreRuleBase.revision,base.__coreRuleBase.revision+1);
+    assert.equal(current.rules[0].enabled,true);
+    assert.deepEqual(await x.localBytes(),native);
+});
+
+test('NCC04: canonical rules reach the real native provider, mobile-created topics inherit, accepted Work stays frozen',async t=>{
+    const provider=await localProvider(t);
+    const {chat}=host(provider);
+    const f=await coreFixture(t,chat,{jevService:null,modelCatalog:async()=>({status:200,data:{purpose:'chat',data:[{id:'synthetic'}]}})});
+    const a=await f.define({ownerId:owner.id,topicId:'alpha',config});
+    const writer=await f.desktop('execution-author');
+    await writer.runtime.editRuleAuthoring({action:'initialize',base:(await writer.runtime.readRuleAuthoring()).base,store:seed(rule('before'),rule('after'))});
+    const x=editor(writer);
+    let ack=await x.call('tavern:set-rule-enabled','before',true,baseOpts(await x.store()));
+    assert.equal(ack.success,true);
+    const phone=await f.mobile();
+    const result=await phone.call(a.route+'/send',{requestId:'ncc04-fixture-001',text:'Synthetic input'},202);
+    await wait(()=>f.core.store.work(result.id)?.status==='completed','canonical rule provider packet');
+    assert.match(JSON.stringify(provider.calls[0].messages),/SYNTHETIC_before/);
+    assert.doesNotMatch(JSON.stringify(provider.calls[0].messages),/SYNTHETIC_after/);
+    const work=f.core.store.db.prepare('SELECT frozen_config_json FROM works WHERE id=?').get(result.id).frozen_config_json;
+    const draft=ack.store;draft.rules.find(r=>r.id==='before').enabled=false;draft.rules.find(r=>r.id==='after').enabled=true;
+    ack=await x.call('tavern:save-rules',draft);assert.equal(ack.success,true);
+    assert.equal(f.core.store.db.prepare('SELECT frozen_config_json FROM works WHERE id=?').get(result.id).frozen_config_json,work);
+    const mobile=await f.pair('mobile',['read','execute','create-agent']);
+    const response=await f.request('/mobile/api/core/personal/agent-creation',{headers:{
+        cookie:mobile.cookie,'x-nativesync-entry-id':mobile.identity.entryId,'x-nativesync-session-marker':mobile.identity.sessionMarker
+    },body:{requestId:'ncc04-phone-create-001',name:'Synthetic phone',model:'synthetic'}});
+    assert.equal(response.status,200);
+    const created=await response.json();
+    assert.equal(enabled(f,created,'after'),true);
+    assert.equal(enabled(f,created,'before'),false);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations').get().n,0);
+    const corrupted=JSON.parse(f.core.store.db.prepare('SELECT configuration FROM core_topics WHERE id=?').get(a.key).configuration);
+    corrupted.config.tavernRules=[];
+    f.core.store.db.prepare('UPDATE core_topics SET configuration=? WHERE id=?').run(JSON.stringify(corrupted),a.key);
+    await assert.rejects(writer.runtime.readRuleAuthoring(),{code:'CORE_RULE_PROJECTION_DIVERGED'});
+    assert.throws(()=>f.core.local.configuration({workspace:'personal',key:a.key}),{code:'CORE_RULE_PROJECTION_DIVERGED'});
+});

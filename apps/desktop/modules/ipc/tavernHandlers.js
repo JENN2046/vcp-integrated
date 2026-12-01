@@ -28,10 +28,23 @@ function setRuleProvider(root, provider) {
     }
     ruleProvider = provider;
     if (!provider) return;
+    if (provider.managedCore === true) coreManaged = true;
     return store => mutateRules(() => {
         if (ruleProvider !== provider) throw Error('Rule provider disconnected');
         return writeStore(store, provider.writeJson);
     });
+}
+
+function clearRuleProvider(root, provider) {
+    if (path.resolve(root, 'VCPChatTarven.json') === TAVERN_USER_CONFIG_FILE && ruleProvider === provider) {
+        ruleProvider = null;
+    }
+}
+
+function unavailableStore() {
+    return { version: 3, rules: [], __coreRuleState: {
+        initialized: false, editable: false, reason: 'CORE_RULE_AUTHORITY_UNAVAILABLE'
+    } };
 }
 
 function saveEditedStore(store, options) {
@@ -173,7 +186,12 @@ function initialize(context) {
 
     ipcMain.handle('tavern:get-rules', async () => {
         const read = () => mutateRules(readStore);
-        return { success: true, store: await (ruleProvider ? ruleProvider.readRules(read) : read()) };
+        try {
+            return { success: true, store: await (ruleProvider ? ruleProvider.readRules(read) :
+                coreManaged ? unavailableStore() : read()) };
+        } catch (error) {
+            return { success: false, error: error.code || error.message, ...(coreManaged && { store: unavailableStore() }) };
+        }
     });
 
     ipcMain.handle('tavern:save-rules', async (_event, store) => {
@@ -181,6 +199,8 @@ function initialize(context) {
     });
 
     ipcMain.handle('tavern:toggle-rule-enabled', async (_event, key, options) => mutateRules(async () => {
+        const provider = ruleProvider;
+        if (provider?.toggleRule) return () => provider.toggleRule(key, options);
         const store = structuredClone(await readStore());
         const target = store.rules.find(rule => `${rule.source}:${rule.id}` === key);
         if (!target) return { success: false, error: 'Rule not found.' };
@@ -189,6 +209,8 @@ function initialize(context) {
     }));
 
     ipcMain.handle('tavern:set-rule-enabled', async (_event, ruleId, enabled, options) => mutateRules(async () => {
+        const provider = ruleProvider;
+        if (provider?.setRuleEnabled) return () => provider.setRuleEnabled(ruleId, enabled, options);
         const store = structuredClone(await readStore());
         const target = (store.rules || []).find(r => r.id === ruleId);
         if (!target) {
@@ -200,6 +222,7 @@ function initialize(context) {
 
     const conversationContext = require('../services/conversationContext');
     ipcMain.handle('conversation:resolve-context', async (_event, owner) => {
+        if (coreManaged && !ruleProvider) return { success: false, error: 'CORE_RULE_AUTHORITY_UNAVAILABLE' };
         try { return await (ruleProvider || conversationContext).resolve(owner); }
         catch (error) { return { success: false, error: error.message }; }
     });
@@ -234,6 +257,7 @@ module.exports = {
     readSharedRules: getActiveRules,
     writeStore: store => mutateRules(() => saveEditedStore(store)),
     setRuleProvider,
+    clearRuleProvider,
     // 重新导出引擎方法，方便其他主进程模块直接用
     engine: tavernEngine
 };

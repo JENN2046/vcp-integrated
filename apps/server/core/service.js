@@ -546,6 +546,22 @@ class CoreService {
             const actor = mutationActor(req);
             res.json(await this.local.define(req.params.key, req.body, config => this.supportsGroup(config), actor, () => mutationActor(req)));
         }));
+        router.get('/:workspace/rule-authoring', route((req, res) => {
+            const actor = resolveActor(req, req.params.workspace, 'read');
+            this.local.authorize(actor, req.params.workspace, 'read');
+            if (actor.kind !== 'desktop') throw failure('CORE_DESKTOP_REQUIRED', 403);
+            let canConfigure = true;
+            try { this.local.authorize(actor, req.params.workspace, 'config'); }
+            catch (error) {
+                if (error.status !== 403) throw error;
+                canConfigure = false;
+            }
+            res.set('Cache-Control', 'no-store').json(this.local.ruleAuthoring.snapshot(this.historyDeleted, canConfigure));
+        }));
+        router.post('/:workspace/rule-authoring', route((req, res) => {
+            if (mutationActor(req).kind !== 'desktop') throw failure('CORE_DESKTOP_REQUIRED', 403);
+            res.json(this.local.ruleAuthoring.apply(req.body, () => mutationActor(req), this.historyDeleted));
+        }));
         router.post('/:workspace/execution-rules', route((req, res) => {
             mutationActor(req);
             res.json(this.local.replaceTopicRules(req.body, () => mutationActor(req), this.historyDeleted));

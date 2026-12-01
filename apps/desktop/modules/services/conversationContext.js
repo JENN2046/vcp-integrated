@@ -14,15 +14,16 @@ function normalizeOwner(owner) {
 
 function initialize(context) { runtime = context; }
 
-async function resolve(owner) {
+async function resolve(owner, ruleSnapshot) {
     owner = normalizeOwner(owner);
     if (!runtime) throw new Error('Conversation context 未初始化');
     const config = owner ? await runtime.load(owner) : {};
     if (!config || config.error) throw new Error(config?.error || '会话配置不存在');
     const workspace = runtime.workspace();
-    const store = await runtime.rules();
+    const store = ruleSnapshot ? { rules: ruleSnapshot.rules } : await runtime.rules();
+    const nativeOverrides = owner ? config.conversationOverrides : { workspaceId: workspace.activeWorkspaceId };
     const effective = resolveOverrides({
-        overrides: owner ? config.conversationOverrides : { workspaceId: workspace.activeWorkspaceId },
+        overrides: ruleSnapshot ? { ...normalizeOverrides(nativeOverrides), rules: ruleSnapshot.overrides } : nativeOverrides,
         rules: store.rules,
         workspaces: workspace.workspaces,
         activeWorkspaceId: workspace.activeWorkspaceId,

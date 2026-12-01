@@ -3,6 +3,20 @@ import { offerNativeConfigurationRebase } from '../../chat/nativeConfigurationAc
 // Each native edit keeps the revision the user saw, even if the panel changes
 // while a receipt or a conflict dialog is outstanding.
 export function ruleSaveApi(api, store, context) {
+    // The base belongs to the exact displayed Core snapshot, not a later read.
+    if (context?.__coreRuleState || store?.__coreRuleState) {
+        const displayed = context?.__coreRuleState ? context : store;
+        const base = displayed.__coreRuleBase;
+        const options = { __coreRuleBase: base, ...(context?.owner && { owner: context.owner }) };
+        return {
+            tavernSaveRules: draft => api.tavernSaveRules(draft),
+            tavernToggleRuleEnabled: key => api.tavernToggleRuleEnabled(key, options),
+            tavernSetRuleEnabled: (id, enabled) => api.tavernSetRuleEnabled(id, enabled, options),
+            updateConversationOverride: (owner, patch) => api.updateConversationOverride(owner, {
+                ...patch, __coreRuleBase: base
+            }),
+        };
+    }
     const globalBase = store?.__nativeSyncSharedBase;
     const ownerBase = context?.__nativeSyncSharedBase;
     if (!globalBase && !ownerBase) return api;

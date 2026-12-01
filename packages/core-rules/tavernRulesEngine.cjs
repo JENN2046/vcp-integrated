@@ -258,6 +258,26 @@
         };
     }
 
+    // Shared native three-state rule semantics. The desktop and Core
+    // authoring authority must derive the identical effective rule set.
+    function ruleKey(rule) {
+        return (rule.source === 'official' ? 'official' : 'user') + ':' + rule.id;
+    }
+
+    function resolveRuleOverrides(rules, overrides = {}) {
+        return rules.map(rule => {
+            const key = ruleKey(rule);
+            const overridden = Object.prototype.hasOwnProperty.call(overrides, key);
+            return {
+                ...rule,
+                globalEnabled: rule.enabled !== false,
+                enabled: overridden ? overrides[key] : rule.enabled !== false,
+                overrideEnabled: overridden ? overrides[key] : null,
+                overrideKey: key,
+            };
+        });
+    }
+
     // 兼容旧调用方：单文件不再自动补入任何官方定义。
     function mergeBuiltinRules(store) {
         return normalizeRuleStore(store);
@@ -280,6 +300,8 @@
         normalizeRuleStore: normalizeRuleStore,
         combineRuleStores: combineRuleStores,
         splitRuleStore: splitRuleStore,
+        ruleKey: ruleKey,
+        resolveRuleOverrides: resolveRuleOverrides,
         mergeBuiltinRules: mergeBuiltinRules,
         compactRuleStore: compactRuleStore
     };

@@ -1,4 +1,5 @@
 'use strict';
+const { ruleKey, resolveRuleOverrides } = require('@vcp/core-rules/tavern');
 
 // An absent/null workspaceId selects all workspaces for search and no default tree.
 // Rule keys are qualified by source to avoid official/user ID collisions.
@@ -20,10 +21,6 @@ function normalizeOverrides(value) {
     return result;
 }
 
-function ruleKey(rule) {
-    return `${rule.source === 'official' ? 'official' : 'user'}:${rule.id}`;
-}
-
 function resolveOverrides({ overrides, rules = [], workspaces = [], activeWorkspaceId = null } = {}) {
     const normalized = normalizeOverrides(overrides);
     const selected = normalized.workspaceId || null;
@@ -33,17 +30,7 @@ function resolveOverrides({ overrides, rules = [], workspaces = [], activeWorksp
 
         workspaceInvalid: Boolean(selected && !valid),
         activeWorkspaceId: valid ? selected : null,
-        rules: rules.map(rule => {
-            const key = ruleKey(rule);
-            const overridden = Object.prototype.hasOwnProperty.call(normalized.rules, key);
-            return {
-                ...rule,
-                globalEnabled: rule.enabled !== false,
-                enabled: overridden ? normalized.rules[key] : rule.enabled !== false,
-                overrideEnabled: overridden ? normalized.rules[key] : null,
-                overrideKey: key,
-            };
-        }),
+        rules: resolveRuleOverrides(rules, normalized.rules),
     };
 }
 

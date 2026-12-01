@@ -4,6 +4,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { failure } = require('./store');
 const { stable } = require('../Plugin/NativeSync/sync/protocol');
 const { ExecutionConfiguration } = require('./executionConfiguration');
+const { TavernAuthoring } = require('./tavernAuthoring');
 const actor = Object.freeze({ kind: 'desktop', principal: 'desktop:personal', sourceId: 'personal', deviceId: 'personal' });
 const localId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
 const localTopicKey = (ownerType, ownerId, topicId) => 'local_' +
@@ -61,6 +62,7 @@ class LocalWorkspace {
         )`);
         db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('authority','local')").run();
         db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('local_workspace',?)").run(workspace);
+        this.ruleAuthoring = new TavernAuthoring(this);
     }
 
     authorize(subject, workspace, permission = 'read') {
@@ -81,6 +83,10 @@ class LocalWorkspace {
         if (this.ownerRecord(ownerType, ownerId)?.deleted) throw failure('CORE_OWNER_DELETED', 404);
         const previous = this.db.prepare('SELECT * FROM core_topics WHERE id=?').get(key);
         if (previous?.deleted) throw failure('CORE_CONVERSATION_DELETED', 404);
+        const ruleState = this.ruleAuthoring.state();
+        if (previous) this.ruleAuthoring.assertProjection(ruleState, previous);
+        const acceptedRules = this.ruleAuthoring.effective(ownerType, ownerId);
+        if (acceptedRules !== null) value.tavernRules = acceptedRules;
         const def = { name, config: value };
         const hash = signature(def);
         if (subject !== actor && previous?.hash !== hash && (body.version ?? 0) !== (previous?.version ?? 0)) {
@@ -112,39 +118,50 @@ class LocalWorkspace {
                 seen.has(update.key) || !Number.isSafeInteger(update.version) || update.version < 1 ||
                 !Array.isArray(update.tavernRules)) throw failure('INVALID_CORE_RULE_PROJECTION', 400);
             seen.add(update.key);
-            const rules = this.configValidator.rules(update.tavernRules);
-            const identities = new Set();
-            for (const rule of rules) {
-                const identity = JSON.stringify([rule.source, rule.id]);
-                if (typeof rule.id !== 'string' || !rule.id || rule.id.length > 200 ||
-                    !['official', 'user'].includes(rule.source) ||
-                    !['global', 'agent', 'group'].includes(rule.scope) ||
-                    typeof rule.enabled !== 'boolean' || identities.has(identity)) {
-                    throw failure('INVALID_CORE_RULE_PROJECTION', 400);
-                }
-                identities.add(identity);
-            }
+            const rules = this.validateProjectedRules(update.tavernRules);
             return { ...update, tavernRules: rules };
         });
         return this.store.transaction(() => {
             reauthorize();
-            const plan = updates.map(update => {
-                const row = this.row(this.workspace, update.key);
-                if (historyDeleted?.get(row.id)) throw failure('CORE_CONVERSATION_DELETED', 404);
-                if (row.version !== update.version) throw failure('CORE_DEFINITION_CHANGED');
-                const definition = this.definition(row);
-                const next = { ...definition, config: { ...definition.config, tavernRules: update.tavernRules } };
-                return { row, next, hash: signature(next) };
-            });
-            const publish = this.db.prepare('UPDATE core_topics SET configuration=?,hash=?,version=version+1 WHERE id=? AND version=?');
-            return { topics: plan.map(({ row, next, hash }) => {
-                if (row.hash === hash) return { key: row.id, version: row.version };
-                if (publish.run(JSON.stringify(next), hash, row.id, row.version).changes !== 1) {
-                    throw failure('CORE_DEFINITION_CHANGED');
-                }
-                return { key: row.id, version: row.version + 1 };
-            }) };
+            if (this.ruleAuthoring.state()) throw failure('CORE_RULE_AUTHORING_REQUIRED');
+            return this.writeProjectedRules(updates, historyDeleted);
         });
+    }
+
+    validateProjectedRules(value) {
+        const rules = this.configValidator.rules(value);
+        const identities = new Set();
+        for (const rule of rules) {
+            const identity = JSON.stringify([rule.source, rule.id]);
+            if (typeof rule.id !== 'string' || !rule.id || rule.id.length > 200 ||
+                !['official', 'user'].includes(rule.source) ||
+                !['global', 'agent', 'group'].includes(rule.scope) ||
+                typeof rule.enabled !== 'boolean' || identities.has(identity)) {
+                throw failure('INVALID_CORE_RULE_PROJECTION', 400);
+            }
+            identities.add(identity);
+        }
+        return rules;
+    }
+
+    writeProjectedRules(updates, historyDeleted) {
+        if (!this.db.isTransaction) throw failure('CORE_RULE_TRANSACTION_REQUIRED');
+        const plan = updates.map(update => {
+            const row = this.row(this.workspace, update.key);
+            if (historyDeleted?.get(row.id)) throw failure('CORE_CONVERSATION_DELETED', 404);
+            if (row.version !== update.version) throw failure('CORE_DEFINITION_CHANGED');
+            const definition = this.definition(row);
+            const next = { ...definition, config: { ...definition.config, tavernRules: update.tavernRules } };
+            return { row, next, hash: signature(next) };
+        });
+        const publish = this.db.prepare('UPDATE core_topics SET configuration=?,hash=?,version=version+1 WHERE id=? AND version=?');
+        return { topics: plan.map(({ row, next, hash }) => {
+            if (row.hash === hash) return { key: row.id, version: row.version };
+            if (publish.run(JSON.stringify(next), hash, row.id, row.version).changes !== 1) {
+                throw failure('CORE_DEFINITION_CHANGED');
+            }
+            return { key: row.id, version: row.version + 1 };
+        }) };
     }
 
     row(workspace, key) {
@@ -163,6 +180,7 @@ class LocalWorkspace {
     configuration(topic) {
         const row = this.row(topic.workspace, topic.key);
         const config = this.definition(row).config;
+        this.ruleAuthoring.assertProjection(this.ruleAuthoring.state(), row);
         if (row.owner_type === 'agent') return this.agentConfiguration(row.owner_id, config);
         return { ...config, agents: config.agents.map(member => {
             const stored = this.ownerRecord('agent', member.id);
@@ -187,7 +205,8 @@ class LocalWorkspace {
             const topicId = 'default';
             const key = localTopicKey('agent', agentId, topicId);
             const { tavernRules, executionPolicy, ...agent } = config;
-            const definition = { name: '主要对话', config };
+            const inherited = this.ruleAuthoring.effective('agent', agentId);
+            const definition = { name: '主要对话', config: inherited === null ? config : { ...config, tavernRules: inherited } };
             this.db.prepare("INSERT INTO core_owners (owner_type,id,configuration,version) VALUES('agent',?,?,1)")
                 .run(agentId, JSON.stringify(agent));
             this.db.prepare(`INSERT INTO core_topics (id,owner_type,owner_id,native_topic,configuration,hash,version,origin_source,created_at)

@@ -15,6 +15,7 @@ const { DesktopAttachments } = require('./nativeSync/attachments');
 const { extractAgentDTO } = require('../../VCPDistributedServer/Plugin/VCPMobileSync/dto/agent.dto');
 const { extractGroupDTO } = require('../../VCPDistributedServer/Plugin/VCPMobileSync/dto/group.dto');
 const { projectRules } = require('./nativeSync/executionConfigs');
+const { resolveRuleOverrides } = require('@vcp/core-rules/tavern');
 
 function mapTopic(descriptor) {
     const { itemType = 'agent', itemId, topicId } = descriptor;
@@ -317,6 +318,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         },
         async configureConnection({ origin, pairCode }) {
             runtime.assertSharedAccess();
+            if (rulePublication) throw fail('CORE_CONFIGURATION_BUSY');
             if (!remote || origin !== endpoint.origin) throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
             const candidate = pairCode ? await enroll(pairCode) : credential;
             const ticket = pairCode ? null : status.startRequest();
@@ -387,6 +389,44 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         observeRequest: (route, signal) => request(route, { signal, observation: true }),
         nativeObject: (_kind, id) => ({ id }),
         localFor: id => ({ localId: id }),
+        async readRuleAuthoring() {
+            runtime.assertSharedAccess();
+            const snapshot = await runtime.send(workspaceRoute + '/rule-authoring');
+            runtime.assertSharedAccess();
+            return validateRuleAuthoringSnapshot(snapshot);
+        },
+        async editRuleAuthoring(body) {
+            runtime.assertCanConfigure();
+            if (rulePublication || pending.size) throw fail('CORE_CONFIGURATION_BUSY');
+            const operation = Promise.resolve().then(async () => {
+                runtime.assertCanConfigure();
+                const snapshot = validateRuleAuthoringSnapshot(await runtime.send(workspaceRoute + '/rule-authoring', { body }));
+                runtime.assertSharedAccess();
+                if (!snapshot.initialized || !snapshot.canConfigure ||
+                    ![body.base.revision, body.base.revision + 1].includes(snapshot.base.revision) ||
+                    snapshot.base.topics.length !== body.base.topics.length ||
+                    snapshot.base.topics.some((row,index) => row.key !== body.base.topics[index].key ||
+                        ![body.base.topics[index].version, body.base.topics[index].version + 1].includes(row.version))) {
+                    throw fail('CORE_RULE_AUTHORING_RECEIPT_INVALID');
+                }
+                for (const [index,row] of snapshot.base.topics.entries()) {
+                    // A rule read must not bless a stale owner/config snapshot.
+                    // Advance only a topic whose local version was exactly the
+                    // same as the version the operator observed before editing.
+                    const mapping = runtime.localTopics.get(row.key);
+                    if (!mapping || versions.get(row.key) !== body.base.topics[index].version) continue;
+                    const { itemType, itemId } = mapping.local;
+                    const overrides = snapshot.overrides.find(value => value.type === itemType && value.id === itemId)?.rules || {};
+                    acceptedRules.set(row.key, projectRules(resolveRuleOverrides(snapshot.store.rules, overrides)));
+                    versions.set(row.key, row.version);
+                    written.delete(row.key);
+                }
+                return snapshot;
+            });
+            rulePublication = operation;
+            try { return await operation; }
+            finally { if (rulePublication === operation) rulePublication = null; }
+        },
         // Explicit publisher for the native rule authoring adapter. A
         // normal history read or owner save must never publish local defaults
         // over an accepted Core rules snapshot.
@@ -580,10 +620,29 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     runtime.beginShutdown = () => { runtime.closed = true; status?.close(); };
     runtime.close = async () => {
         runtime.beginShutdown();
+        await rulePublication?.catch(() => {});
         await runtime.coreSingle.close();
         await queries?.close();
     };
     return runtime;
+}
+
+function validateRuleAuthoringSnapshot(snapshot) {
+    const invalid = () => { throw fail('CORE_RULE_AUTHORING_RECEIPT_INVALID'); };
+    if (!snapshot || typeof snapshot.initialized !== 'boolean' || typeof snapshot.canConfigure !== 'boolean') invalid();
+    if (!snapshot.canConfigure) {
+        if (Object.hasOwn(snapshot,'store') || Object.hasOwn(snapshot,'overrides') || Object.hasOwn(snapshot,'base')) invalid();
+        return snapshot;
+    }
+    const base = snapshot.base;
+    if (!base || !Number.isSafeInteger(base.revision) || base.revision < 0 ||
+        snapshot.initialized !== (base.revision > 0) || !Array.isArray(base.topics) ||
+        base.topics.some((row,index) => !row || typeof row.key !== 'string' ||
+            !/^local_[a-f0-9]{64}$/.test(row.key) || !Number.isSafeInteger(row.version) || row.version < 1 ||
+            index > 0 && base.topics[index-1].key >= row.key)) invalid();
+    if (snapshot.initialized && (snapshot.store?.version !== 3 || !Array.isArray(snapshot.store.rules) ||
+        !Array.isArray(snapshot.overrides))) invalid();
+    return snapshot;
 }
 
 module.exports = { openLocalCore, mapTopic };
