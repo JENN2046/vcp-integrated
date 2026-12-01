@@ -32,9 +32,8 @@ class AgentConfigManager extends EventEmitter {
 
     normalizeId(agentId) {
         AgentConfigManager.validateId(agentId);
-        // 在 Linux 等大小写敏感的系统上，必须保持原始大小写以匹配目录名。
-        // 在 Windows 上，原本强制转小写是为了避免同一目录因大小写差异产生多个锁/缓存。
-        // 为了兼容多系统，我们仅在 Windows 系统上保持强制转换。
+        // Fold only synchronization/cache keys. A Core owner ID and the
+        // directory spelling published for that owner are case-sensitive identities.
         if (process.platform === 'win32') {
             return agentId.toLowerCase();
         }
@@ -42,7 +41,7 @@ class AgentConfigManager extends EventEmitter {
     }
 
     getAgentPaths(agentId) {
-        const id = this.normalizeId(agentId);
+        const id = AgentConfigManager.validateId(agentId);
         const agentPath = path.join(this.agentDir, id);
         const configPath = path.join(agentPath, 'config.json');
         const lockFile = configPath + '.lock';
@@ -51,7 +50,7 @@ class AgentConfigManager extends EventEmitter {
 
     async acquireLock(agentId, timeout = 5000) {
         const id = this.normalizeId(agentId);
-        const { lockFile } = this.getAgentPaths(id);
+        const { lockFile } = this.getAgentPaths(agentId);
         if (!Number.isFinite(timeout) || timeout < 0) throw new TypeError('Invalid Agent lock timeout');
         const startTime = Date.now();
         const token = `${process.pid}-${Date.now()}-${randomUUID()}`;
@@ -79,7 +78,7 @@ class AgentConfigManager extends EventEmitter {
         // Consume ownership before the first await. Two concurrent releases
         // must never both pass the read check and unlink a later owner's lock.
         this.locks.delete(id);
-        const { lockFile } = this.getAgentPaths(id);
+        const { lockFile } = this.getAgentPaths(agentId);
         let current;
         try { current = await fs.readFile(lockFile, 'utf8'); }
         catch (error) {
@@ -94,7 +93,7 @@ class AgentConfigManager extends EventEmitter {
 
     async readAgentConfig(agentId, { allowDefault = false, retryCount = 0 } = {}) {
         const id = this.normalizeId(agentId);
-        const { configPath } = this.getAgentPaths(id);
+        const { configPath } = this.getAgentPaths(agentId);
 
         try {
             // 使用缓存机制减少文件读取
@@ -127,7 +126,7 @@ class AgentConfigManager extends EventEmitter {
                 
                 await new Promise(resolve => setTimeout(resolve, delay));
                 console.warn(`Agent ${id} config read failed (${error.message || error.code}), retrying (${retryCount + 1}/3)...`);
-                return await this.readAgentConfig(id, { allowDefault, retryCount: retryCount + 1 });
+                return await this.readAgentConfig(agentId, { allowDefault, retryCount: retryCount + 1 });
             }
 
             // 如果读取失败，按优先级尝试恢复：缓存 > 备份 > 默认配置（如果允许）
@@ -187,13 +186,13 @@ class AgentConfigManager extends EventEmitter {
         // Direct writes use the same owner as read-modify-write updates. The
         // queued snapshot cannot be changed by the caller while it is waiting.
         const snapshot = JSON.parse(JSON.stringify(config));
-        return this.enqueue(agentId, { config: snapshot, direct: true, admission: () => require('../services/historyAuthority').assertConfigurationAdmission(this.getAgentPaths(this.normalizeId(agentId)).configPath, snapshot) });
+        return this.enqueue(agentId, { config: snapshot, direct: true, admission: () => require('../services/historyAuthority').assertConfigurationAdmission(this.getAgentPaths(agentId).configPath, snapshot) });
     }
 
     async writeAgentConfigLocked(agentId, config, token) {
         const id = this.normalizeId(agentId);
         if (!token || this.locks.get(id) !== token) throw new Error('AGENT_CONFIG_LOCK_OWNER_REQUIRED');
-        const { configPath } = this.getAgentPaths(id);
+        const { configPath } = this.getAgentPaths(agentId);
         config = await protectHistoryConfiguration(configPath, config);
         const serialized = JSON.stringify(config, null, 2);
         const persisted = JSON.parse(serialized);
@@ -207,30 +206,32 @@ class AgentConfigManager extends EventEmitter {
         const stats = await fs.stat(configPath).catch(() => null);
         this.caches.set(id, { ...persisted });
         this.cacheTimestamps.set(id, stats ? stats.mtimeMs : Date.now());
-        this.emit('agent-config-updated', id, persisted);
+        this.emit('agent-config-updated', agentId, persisted);
         return persisted;
     }
 
     async updateAgentConfig(agentId, updater) {
-        const authority = require('../services/historyAuthority').authorityForConfig(this.getAgentPaths(this.normalizeId(agentId)).configPath);
+        const authority = require('../services/historyAuthority').authorityForConfig(this.getAgentPaths(agentId).configPath);
         if (authority && !authority.inChange) return authority.withChange(() => this.updateAgentConfig(agentId, updater));
         return this.enqueue(agentId, { updater });
     }
 
     enqueue(agentId, operation) {
-        const id = this.normalizeId(agentId);
+        const key = this.normalizeId(agentId);
         return new Promise((resolve, reject) => {
-            if (!this.queues.has(id)) this.queues.set(id, []);
-            this.queues.get(id).push({ ...operation, resolve, reject });
-            this.processQueue(id);
+            if (!this.queues.has(key)) this.queues.set(key, []);
+            // Keep the original ID through the serialized operation. The
+            // folded key must never become a path or a logical owner ID.
+            this.queues.get(key).push({ ...operation, agentId, resolve, reject });
+            this.processQueue(key);
         });
     }
 
-    async processQueue(agentId) {
-        const queue = this.queues.get(agentId);
-        if (!queue || this.processing.get(agentId) || queue.length === 0) return;
-        this.processing.set(agentId, true);
-        const { updater, config, direct, admission, resolve, reject } = queue.shift();
+    async processQueue(key) {
+        const queue = this.queues.get(key);
+        if (!queue || this.processing.get(key) || queue.length === 0) return;
+        this.processing.set(key, true);
+        const { agentId, updater, config, direct, admission, resolve, reject } = queue.shift();
         let token;
         try {
             await admission?.();
@@ -248,8 +249,8 @@ class AgentConfigManager extends EventEmitter {
             reject(error);
         } finally {
             await this.releaseLock(agentId, token);
-            this.processing.set(agentId, false);
-            if (queue.length > 0) setImmediate(() => this.processQueue(agentId));
+            this.processing.set(key, false);
+            if (queue.length > 0) setImmediate(() => this.processQueue(key));
         }
     }
 

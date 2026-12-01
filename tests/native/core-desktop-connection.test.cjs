@@ -45,7 +45,7 @@ function keyring(t) {
     return { setAvailable: value => { available = value; } };
 }
 
-function desktop(t, root) {
+function desktop(t, root, { agentManager } = {}) {
     const events = [];
     const url = pathToFileURL(path.join(CHAT, 'main.html')).href;
     const frame = { url };
@@ -69,7 +69,7 @@ function desktop(t, root) {
         historyQueue:()=>queue,mainWindow:window},{
         ipcMain,getMainWindow:()=>window,isolated:true,waitForHistory:async()=>{},
         BrowserWindow:{getAllWindows:()=>[]},invalidateAgentCaches(){},
-        agentConfigManager:{
+        agentConfigManager:agentManager || {
             readAgentConfig:id=>read('agent',id),writeAgentConfig:(id,value)=>write('agent',id,value),
             updateAgentConfig:async(id,change)=>write('agent',id,change(await read('agent',id)))
         },
@@ -341,4 +341,49 @@ test('configure rejects foreign senders and stops an in-flight re-pair before sa
     assert.equal(client.lifecycle.getRuntime(),null);
     assert.equal(client.handlers.has('native-sync:configure-core-connection'),false);
     assert.deepEqual(await files(client),before);
+});
+
+
+test('read-only Core desktop preserves mixed-case owner identity through the actual Windows writer and agent list', async t => {
+    const {f,code,counts}=await fixture(t);
+    const {windowsAgentConfigManager}=require(CHAT+'/tests/helpers/windows-agent-config-fixture.cjs');
+    const {actualIpcCallback}=require(CHAT+'/tests/helpers/ipc-source-fixture.cjs');
+    const Manager=windowsAgentConfigManager();
+    const ownerId='Core_MixedCaseAgent', topicId='MixedCase_Topic';
+    const topic=await f.define({ownerId,topicId}), before=counts();
+    const root=path.join(f.root,'mixed-case-reader');
+    const agentDir=path.join(root,'Agents');
+    const list=async manager=>{
+        const getAgents=actualIpcCallback(CHAT+'/modules/ipc/agentHandlers.js','get-agents',{
+            AGENT_DIR:agentDir,agentConfigManager:manager,cachedAgents:null,path,
+            fs:require(CHAT+'/node_modules/fs-extra'),findAvatarUrl:async()=>null,
+            settingsManager:{readSettings:async()=>({})}
+        });
+        const agents=await getAgents({});
+        assert.equal(agents.length,1);
+        assert.equal(agents[0].id,ownerId);
+        assert.equal(agents[0].config.id,ownerId);
+        assert.equal(agents[0].topics[0].id,topicId);
+        return {itemType:'agent',itemId:agents[0].id,topicId:agents[0].topics[0].id};
+    };
+    let manager=new Manager(agentDir);
+    const client=desktop(t,root,{agentManager:manager});
+    const result=await client.configure({origin:f.endpoint,pairCode:code(['read','execute'])});
+    assert.equal(result.success,true);
+    assert.equal(result.connection.config,false);
+    const check=async (client,manager)=>{
+        const runtime=client.lifecycle.getRuntime();
+        const descriptor=await list(manager);
+        assert.deepEqual(await fs.readdir(agentDir),[ownerId]);
+        assert.equal(runtime.coreSingle.mapping(descriptor).sharedId,topic.key);
+        assert.throws(()=>runtime.assertCanConfigure(),{code:'CORE_WORKSPACE_FORBIDDEN'});
+        assert.deepEqual((await runtime.coreSingle.history(descriptor)).history,[]);
+        assert.deepEqual(counts(),before,'reading must not create or redefine Core data');
+    };
+    await check(client,manager);
+    await client.lifecycle.close();
+    manager=new Manager(agentDir);
+    const reopened=desktop(t,root,{agentManager:manager});
+    assert.equal((await reopened.status()).connection.authenticated,true);
+    await check(reopened,manager);
 });
