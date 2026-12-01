@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "purpose": "NCC-05 operator-reviewed configuration plan; not a second runtime loader",
+  "source": {
+    "nativeConfig": "/opt/AGENTS_OS_Workspace/runtime/VCPToolBox/config.env",
+    "destinationConfig": "/etc/vcp-integrated-core/core.env",
+    "productionBaseline": "e85cc14f6f54134582079c1de7d8b2d54e51779c"
+  },
+  "referencedVariables": [
+    {"key":"VarToolList","disposition":"public-managed-template","template":"CoreAvailableTools.txt"},
+    {"key":"VarJEVTool","disposition":"explicit-unavailable-status","template":"CoreJevStatus.txt"},
+    {"key":"TarSysPrompt","disposition":"rebind","dependencies":["Date","Time","Today"],"withheldDependencies":["VarCity","VCPWeatherInfoNow","VarTimeNow"]},
+    {"key":"TarEmojiPrompt","disposition":"defer-resource","withheldDependencies":["VarHttpUrl","Image_Key"],"reason":"Resource origin, authentication and cross-client retrieval need separate verification"},
+    {"key":"VarDailyNoteGuide","disposition":"defer-plugin","nativeTemplate":"Dailynote.txt","reason":"Diary execution and grants not admitted by this stage"},
+    {"key":"VarForum","disposition":"defer-plugin","nativeTemplate":"ToolForum.txt","reason":"Forum execution not admitted"},
+    {"key":"VarHome","disposition":"operator-review-private-inline","reason":"Private environment description"},
+    {"key":"VarUser","disposition":"operator-review-private-inline","reason":"Private user description"},
+    {"key":"VarRendering","disposition":"operator-review-private-inline","reason":"Renderer and client capability compatibility"},
+    {"key":"VarSystemInfo","disposition":"operator-review-rebind","reason":"Legacy environment description is not authoritative for the new deployment"},
+    {"key":"VarRyanThink","disposition":"source-absent","reason":"No native configured value; do not invent one"}
+  ],
+  "otherPublicMappings": [
+    {"key":"VarToolLite","disposition":"public-managed-template","template":"CoreAvailableTools.txt"},
+    {"key":"VarDesktop","disposition":"defer-desktop-capability"},
+    {"key":"VarDivRender","disposition":"defer-client-rule"},
+    {"key":"VarVCPGuide","disposition":"defer-multiline-review"},
+    {"key":"VarVCPToolBoxPath","disposition":"rebind-only-when-required"},
+    {"key":"VarVchatPath","disposition":"rebind-only-when-required"}
+  ],
+  "toolbox": {
+    "preserveExistingMap": true,
+    "preserveExistingPreprocessorAndApprovalPolicies": true,
+    "doNotImportDerivedCatalogs": true,
+    "doNotUnblockManifests": true,
+    "directPilot": ["SuperDice"],
+    "semanticPilot": []
+  },
+  "jev": {
+    "provider": "typesafe",
+    "groupCredentialSlot": "VCP_CORE_JEV_API_KEY",
+    "toolCredentialSlot": "JEV_API_KEY",
+    "credentialsProvisionedByOperatorOnly": true,
+    "groupLiveAdmitted": false,
+    "toolLiveAdmitted": false,
+    "thirdPartyMode": "selected",
+    "thirdPartyAllowlist": [],
+    "coreSemanticAllowlist": [],
+    "nativeThirdPartyExperiment": false,
+    "functionCallingExperiment": false
+  }
+}

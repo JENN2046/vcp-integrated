@@ -8,6 +8,7 @@ const { findLastRealUserMessage } = require('../messageProcessor');
 const toolCallRecordStore = require('../toolCallRecordStore');
 const jevRiverReranker = require('../jevRiverReranker'); // river semantic:N 的级联第二阶段
 const jevToolCallExp = require('../jevToolCallExp');
+const { coreJevToolAdmission } = require('../../core/jevToolAdmission');
 const nativeExecution = require('../requestExecutionContext');
 
 const VCP_TIMED_CONTACTS_DIR = path.join(__dirname, '..', '..', 'VCPTimedContacts');
@@ -250,7 +251,21 @@ class ToolExecutor {
     const groups = await Promise.all(toolCalls.map(async call => {
       if (!jevToolCallExp.isVirtualToolName(call.name)) return [call];
       try {
-        const planned = await jevToolCallExp.plan(call.args?.expression, call);
+        // The virtual request can itself send context to a semantic provider,
+        // before any real plugin dispatch or approval. Fence it first.
+        nativeExecution.assertToolsAllowed(call.name, call.args, {
+          indirect: true, allowToolPassword: Boolean(this.vcpToolCode)
+        });
+        const admitTargets = nativeExecution.isCoreTurn() ? coreJevToolAdmission({
+          planner: jevToolCallExp, pluginManager: this.pluginManager,
+          assertCurrent: () => {
+            nativeExecution.assertToolsAllowed(call.name, call.args, {
+              indirect: true, allowToolPassword: Boolean(this.vcpToolCode)
+            });
+            nativeExecution.assertDispatch();
+          }
+        }) : undefined;
+        const planned = await jevToolCallExp.plan(call.args?.expression, call, admitTargets);
         if (planned.length > 0 && call[NATIVE_CALL_ID]) {
           return planned.map(child => ({ ...child, [NATIVE_CALL_ID]: call[NATIVE_CALL_ID] }));
         }

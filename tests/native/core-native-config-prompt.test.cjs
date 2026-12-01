@@ -6,8 +6,14 @@ const path=require('node:path');
 const { CHAT, BOX, coreFixture, localProvider, host, wait }=require('./fixtures/coreSingleHarness.cjs');
 
 test('managed public guidance reaches the provider using actual native variable expansion and registered manifests only',async t=>{
-    const env=Object.fromEntries(fs.readFileSync(path.join(BOX,'core/configDefaults/native-guidance.env.example'),'utf8')
-        .split(/\r?\n/).filter(line=>line&&!line.startsWith('#')).map(line=>line.split('=',2)));
+    require(BOX+'/modules/dotenvPatch');
+    const env=require(BOX+'/node_modules/dotenv').parse(fs.readFileSync(path.join(BOX,'core/configDefaults/native-guidance.env.example')));
+    const profile=JSON.parse(fs.readFileSync(path.join(BOX,'core/configDefaults/native-private-admission.json')));
+    assert.equal(profile.referencedVariables.length,11);
+    assert(profile.referencedVariables.every(row=>Object.hasOwn(env,row.key)));
+    assert.equal(env.VCP_CORE_JEV_TOOL_ALLOWLIST,'');
+    const policy=JSON.parse(fs.readFileSync(path.join(BOX,'core/configDefaults/jev_third_party_policy.json.example')));
+    assert.deepEqual(policy,{mode:'selected',allowlist:[]});
     assert.equal(env.JEV_THIRD_PARTY_EXP,'false');
     assert.equal(env.VCP_FC_DEBUG,'false');
     assert(!Object.keys(env).some(k=>/(API_KEY|PASSWORD|TOKEN|SECRET)/.test(k)));
@@ -30,7 +36,7 @@ test('managed public guidance reaches the provider using actual native variable 
     });
     const f=await coreFixture(t,chat,{jevService:null});
     const topic=await f.define({ownerId:'ConfigFixture',topicId:'tool-discovery',config:{
-        name:'Configuration fixture',model:'synthetic',systemPrompt:'{{VarToolList}}\n{{VarJEVTool}}'
+        name:'Configuration fixture',model:'synthetic',systemPrompt:profile.referencedVariables.map(row=>'{{'+row.key+'}}').join('\n')
     }});
     const phone=await f.mobile();
     async function send(requestId){
@@ -46,6 +52,11 @@ test('managed public guidance reaches the provider using actual native variable 
     assert.match(content,/第三方 JEV 实验保持关闭/);
     assert.doesNotMatch(content,/\{\{(?:VarToolList|VarJEVTool|VCPAllTools)\}\}/);
     assert(!Object.hasOwn(request,'tools'));
+    assert.doesNotMatch(content,/\{\{(?:Var|Tar|Date|Time|Today)[A-Za-z0-9_]*\}\}/);
+    assert.match(content,/私人用户描述尚未迁移/);
+    assert.match(content,/表情包资源尚未准入/);
+    assert.match(content,/独立日记插件尚未准入/);
+    assert.match(content,/原生配置没有该变量的有效定义/);
     pluginManager.plugins.delete(manifest.name);
     pluginManager.buildVCPDescription();
     request=await send('native-config-guide-002');

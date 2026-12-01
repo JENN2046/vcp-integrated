@@ -509,10 +509,10 @@ class JevToolCallExp {
         return selected;
     }
 
-    async plan(expression, inheritedCall = {}) {
+    async plan(expression, inheritedCall = {}, admitTargets) {
         const parsed = this.parse(expression);
         if (parsed.thirdParty) {
-            return this._planThirdParty(parsed, inheritedCall || {});
+            return this._planThirdParty(parsed, inheritedCall || {}, admitTargets);
         }
         const category = this.config.categories[parsed.categoryKey];
         let toolKeys = this._resolveRequestedTools(parsed, category);
@@ -535,11 +535,15 @@ class JevToolCallExp {
             toolKeys = this._normalizeDailyToolSelection(toolKeys, parsed);
         }
 
+        // Resolve the complete target set before any semantic-provider I/O.
+        // Legacy/native standalone callers omit this optional Core fence.
+        admitTargets?.(toolKeys.map(key => category.tools[key]?.plugin), { thirdParty: false });
         const calls = [];
         for (const toolKey of toolKeys) {
             const tool = category.tools[toolKey];
             if (!tool) throw new Error(`JEV 配置缺少工具 "${toolKey}"。`);
 
+            admitTargets?.([tool.plugin], { thirdParty: false });
             let args;
             const hasArgumentMode = Object.hasOwn(tool, 'argumentMode');
             if (hasArgumentMode && tool.argumentMode === 'semantic_passthrough') {
@@ -589,6 +593,7 @@ class JevToolCallExp {
                 }
             }
 
+            admitTargets?.([plannedCall.name], { thirdParty: false });
             calls.push(plannedCall);
         }
         return calls;
@@ -1162,7 +1167,7 @@ class JevToolCallExp {
     // 3. 裁决只发生在该插件声明的命令与参数内部，JEV 只选择 enum/boolean；
     // 4. text 参数只能从【】/[]/URL 原样搬运，长度超限直接报错，不截断不改写。
 
-    async _planThirdParty(parsed, inheritedCall) {
+    async _planThirdParty(parsed, inheritedCall, admitTargets) {
         if (Buffer.byteLength(parsed.raw, 'utf8') > SEMANTIC_ENVELOPE_MAX_BYTES) {
             throw new Error(`JEV third-party expression 超过最大字节数 ${SEMANTIC_ENVELOPE_MAX_BYTES}。`);
         }
@@ -1202,14 +1207,17 @@ class JevToolCallExp {
             throw new Error(`工具 "${toolName}" 注册在 {${entry.categoryLabel}}，不能通过 {${label}} 调用。`);
         }
 
+        admitTargets?.([toolName], { thirdParty: true });
         const matchLayers = this._thirdPartyMatchLayers(parsed);
         const { command, consumedConstraints } = await this._selectThirdPartyCommand(entry, parsed, matchLayers);
+        admitTargets?.([toolName], { thirdParty: true });
         const consumed = new Set(consumedConstraints);
         const parameterParsed = {
             ...parsed,
             constraints: parsed.constraints.filter((_, index) => !consumed.has(index))
         };
         const args = await this._buildThirdPartyArgs(entry, command, parsed, parameterParsed, consumed);
+        admitTargets?.([toolName], { thirdParty: true });
 
         return [this._buildExpandedCall(entry.toolName, args, inheritedCall, {
             category: parsed.categoryKey,
