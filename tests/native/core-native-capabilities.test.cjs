@@ -118,3 +118,33 @@ test('native resource checks share a snapshot and refresh at the next dispatch',
     assert.throws(() => authority.assertCurrent(), { code: 'CORE_NATIVE_CAPABILITY_REVOKED' });
     assert.equal(reads, 2);
 });
+
+test('native DailyNoteSearcher pre-effect scope rejection settles as a known tool error, not an unknown side effect',async t=>{
+    const directory=await fs.mkdtemp(path.join(os.tmpdir(),'core-diary-denial-receipt-'));
+    t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+    await fs.mkdir(path.join(directory,'Other'));
+    await fs.writeFile(path.join(directory,'Other','note.txt'),'private fixture');
+    await grants(directory,'workspace',{reader:{diaries:[]}});
+    const read=createGrantReader(directory),settlements=[],dispatches=[];
+    const old=process.env.KNOWLEDGEBASE_ROOT_PATH;
+    process.env.KNOWLEDGEBASE_ROOT_PATH=directory;
+    t.after(()=>{if(old===undefined)delete process.env.KNOWLEDGEBASE_ROOT_PATH;else process.env.KNOWLEDGEBASE_ROOT_PATH=old;});
+    const searcher=require(BOX+'/Plugin/DailyNoteSearcher/DailyNoteSearcher');
+    await native.runCoreTurn({workId:'denial-fixture',signal:new AbortController().signal,fence(){},
+        coreNativeAuthority:createWorkAuthority(read,'workspace','reader',()=>{}),
+        bridge:{onToolDispatch:x=>dispatches.push(x),onToolSettled:x=>settlements.push(x)}},async()=>{
+        await assert.rejects(native.trackToolInvocation({pluginName:'DailyNoteSearcher'},async dispatch=>{
+            try { return await dispatch(()=>searcher.processToolCall({folder:'Other',query:'private fixture'})); }
+            catch (error) {
+                assert.equal(error.code,'CORE_NATIVE_CAPABILITY_DENIED');
+                // Native result formatting wraps this original error.
+                throw Error('wrapped native denial: '+error.message);
+            }
+        }),/CORE_NATIVE_CAPABILITY_DENIED/);
+        assert.doesNotThrow(native.assertDispatch);
+    });
+    assert.equal(dispatches.length,1);
+    assert.equal(settlements.length,1);
+    assert.equal(settlements[0].outcome,'error');
+    assert.equal(settlements[0].errorCode,'CORE_NATIVE_CAPABILITY_DENIED');
+});

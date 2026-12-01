@@ -25,6 +25,13 @@ function allowsPath(root, file, diary) {
     }
 }
 
+// A denial here is authoritative and precedes every resource effect.
+// Reuse the Core receipt marker; arbitrary plugin error codes must never
+// be treated as proof that an already dispatched action did not happen.
+function assertPath(root, file, diary) {
+    if (!allowsPath(root, file, diary)) throw require('../core/nativeCapabilityGrants').denied();
+}
+
 const RAG_BLOCK = /<!--\s*VCP_RAG_BLOCK_START\b[\s\S]*?(?:<!--\s*VCP_RAG_BLOCK_END\s*-->|$)/g;
 
 function stripOldBlocks(messages, { keepCurrent = false } = {}) {
@@ -61,4 +68,4 @@ function canRefresh(block) {
     return !execution.isCoreTurn() || execution.currentCoreNativeAuthority()?.blocks.has(block) === true;
 }
 
-module.exports = { allows, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, stripOldBlocks, isCoreTurn: execution.isCoreTurn };
+module.exports = { allows, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, assertPath, stripOldBlocks, isCoreTurn: execution.isCoreTurn };

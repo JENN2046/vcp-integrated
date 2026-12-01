@@ -1,18 +1,20 @@
 'use strict';
 
-// Core's operator-owned semantic planning admission. This does not authorize
-// tool execution, grant capabilities, or replace the native JEV registry.
-// Exact selection is required before any semantic decision can leave Core.
-const namePattern = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
+// The native registry's explicit selected policy is the sole semantic target
+// selection for Core. It applies to builtin and third-party planning alike.
+// This fence never grants execution or replaces native approval.
 const deny = code => { throw Object.assign(Error(code), { code }); };
 
 function coreJevToolAdmission({ planner, pluginManager, env = process.env, assertCurrent }) {
+    const registry = planner.thirdPartyRegistry;
     const allowed = () => {
-        const raw = env.VCP_CORE_JEV_TOOL_ALLOWLIST;
-        if (typeof raw !== 'string' || !raw.trim()) deny('CORE_JEV_TOOL_NOT_ADMITTED');
-        const names = raw.split(',').map(name => name.trim());
-        if (names.length > 64 || names.some(name => !namePattern.test(name)) ||
-            new Set(names).size !== names.length) deny('CORE_JEV_TOOL_POLICY_INVALID');
+        // Do not silently reinterpret a prior, nonempty Core selection as
+        // consent to a different native policy. Review and remove it first.
+        if (String(env.VCP_CORE_JEV_TOOL_ALLOWLIST || '').trim()) {
+            deny('CORE_JEV_TOOL_POLICY_MIGRATION_REQUIRED');
+        }
+        const names = registry?.getAllowlist(planner.env, { requireSelected: true });
+        if (!Array.isArray(names) || !names.length) deny('CORE_JEV_TOOL_NOT_ADMITTED');
         return new Set(names);
     };
     allowed();
@@ -29,12 +31,7 @@ function coreJevToolAdmission({ planner, pluginManager, env = process.env, asser
             const plugin = pluginManager.plugins?.get(name);
             if (!plugin || plugin.name !== name) deny('CORE_JEV_TOOL_UNAVAILABLE');
             if (thirdParty) {
-                const registry = planner.thirdPartyRegistry;
-                // Native null means unrestricted. Core must never interpret
-                // that state as an explicitly selected third-party policy.
-                const selected = registry.getAllowlist(planner.env);
-                if (!registry.isExperimentEnabled(planner.env) || !Array.isArray(selected) ||
-                    !selected.includes(name)) deny('CORE_JEV_THIRD_PARTY_NOT_ADMITTED');
+                if (!registry.isExperimentEnabled(planner.env)) deny('CORE_JEV_THIRD_PARTY_NOT_ADMITTED');
                 const entry = registry.getRunnableEntry(name);
                 if (!entry || entry.jevEnabled !== true ||
                     (entry.serverId || null) !== (plugin.serverId || null)) {

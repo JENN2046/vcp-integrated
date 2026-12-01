@@ -189,7 +189,7 @@ class JevThirdPartyRegistry {
     }
 
     /** 返回 null 表示不限制；否则为精确插件名集合。 */
-    getAllowlist(env = process.env) {
+    getAllowlist(env = process.env, { requireSelected = false } = {}) {
         // 管理策略优先；不改变第三方实验总开关。坏文件拒绝全部。
         const policyPath = this.policyPath || path.join(__dirname, '..', 'ToolConfigs', 'jev_third_party_policy.json');
         try {
@@ -198,10 +198,10 @@ class JevThirdPartyRegistry {
                 policy.allowlist.every(isValidToolName)) {
                 return [...new Set(policy.allowlist)];
             }
-            if (policy.mode === 'unrestricted') return null;
+            if (policy.mode === 'unrestricted') return requireSelected ? [] : null;
             return [];
         } catch (error) {
-            if (error.code !== 'ENOENT') return [];
+            if (requireSelected || error.code !== 'ENOENT') return [];
         }
         const names = String(env.JEV_THIRD_PARTY_ALLOWLIST || '')
             .split(/[,，|]/)

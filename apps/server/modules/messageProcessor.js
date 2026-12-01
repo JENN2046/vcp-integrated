@@ -1,4 +1,5 @@
 const { projectContextEmbeddingInput } = require('./contextEmbeddingInput');
+const nativeExecution = require('./requestExecutionContext');
 // modules/messageProcessor.js
 const fsSync = require('fs');
 const fs = fsSync.promises;
@@ -1053,11 +1054,23 @@ async function replaceOtherVariables(text, model, role, context) {
     }
 
     if (role === 'system') {
-        for (const envKey in process.env) {
+        // Presentation only: use the authenticated Work's client kind, not
+        // model arguments or client-supplied authority. The native desktop
+        // and independent HTTP configuration stays exactly as configured.
+        const mobileRendering = nativeExecution.currentCoreClientKind() === 'mobile';
+        const envKeys = new Set(Object.keys(process.env));
+        if (mobileRendering) for (const key of ['VarRendering', 'VarDivRender', 'VarAdaptiveBubbleTip']) envKeys.add(key);
+        for (const envKey of envKeys) {
             if (envKey.startsWith('Tar') || envKey.startsWith('Var')) {
                 const placeholder = `{{${envKey}}}`;
                 if (processedText.includes(placeholder)) {
-                    const value = process.env[envKey];
+                    if (mobileRendering && ['VarDivRender', 'VarAdaptiveBubbleTip'].includes(envKey)) {
+                        processedText = processedText.replaceAll(placeholder, '');
+                        continue;
+                    }
+                    const value = mobileRendering && envKey === 'VarRendering'
+                        ? (process.env.VarRenderingMobile || '当前移动端以普通文本呈现内容，不执行 HTML、脚本或桌面专属交互组件。')
+                        : process.env[envKey];
                     if (value && typeof value === 'string' && value.toLowerCase().endsWith('.txt')) {
                         const fileContent = await tvsManager.getContent(value);
                         // 检查内容是否表示错误

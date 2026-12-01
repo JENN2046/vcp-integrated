@@ -264,7 +264,7 @@ function assertToolOutcomeKnown() {
 async function trackToolInvocation({ pluginName, recordId = null }, process, isUnconfirmed = () => true) {
     const context = local.getStore();
     if (!context?.bridge) return process(fn => fn());
-    let invocation, began = false, unconfirmed = false;
+    let invocation, began = false, unconfirmed = false, deniedCode = null;
     const dispatch = async fn => {
         assertToolOutcomeKnown();
         throwIfCancelled();
@@ -290,8 +290,12 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
             catch (error) {
                 // A direct plugin can throw or time out after its action took
                 // effect. A specialised transport can identify a lost receipt.
-                unconfirmed = !(context.core && require('../core/nativeCapabilityGrants').isDeniedBeforeEffect(error))
-                    && isUnconfirmed(error);
+                const preEffectDenied = context.core && require('../core/nativeCapabilityGrants').isDeniedBeforeEffect(error);
+                // The outer native formatter may wrap the error. Preserve
+                // the verified pre-effect denial's receipt, not arbitrary
+                // plugin error codes that imitate an authority rejection.
+                if (preEffectDenied) deniedCode = error.code;
+                unconfirmed = !preEffectDenied && isUnconfirmed(error);
                 if (unconfirmed) {
                     const code = 'NATIVE_TOOL_RESULT_UNCONFIRMED';
                     context.toolRun.unconfirmed = Object.assign(Error(code), { code });
@@ -306,7 +310,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
         return value;
     } catch (error) {
         outcome = 'error';
-        errorCode = began ? error?.code || 'NATIVE_TOOL_ERROR' : 'NATIVE_CANCELLED_BEFORE_EXECUTION';
+        errorCode = began ? deniedCode || error?.code || 'NATIVE_TOOL_ERROR' : 'NATIVE_CANCELLED_BEFORE_EXECUTION';
         throw error;
     } finally {
         if (invocation && !unconfirmed) {
@@ -464,6 +468,10 @@ module.exports = {
         if (!scope?.core) return;
         if (!scope.coreAA) throw toolError('CORE_NATIVE_CAPABILITY_DENIED');
         scope.coreAA.assertAllowed(args, baseName);
+    },
+    currentCoreClientKind() {
+        const scope = local.getStore();
+        return scope?.core && ['desktop', 'mobile'].includes(scope.clientKind) ? scope.clientKind : undefined;
     },
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
     currentCoreMemory: () => local.getStore()?.coreMemory,

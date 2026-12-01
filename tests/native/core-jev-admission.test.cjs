@@ -76,14 +76,22 @@ test('Core native planner denies missing, wildcard, unselected, offline and unre
     };
     await reject('CORE_JEV_TOOL_NOT_ADMITTED');
     process.env.VCP_CORE_JEV_TOOL_ALLOWLIST='*';
-    await reject('CORE_JEV_TOOL_POLICY_INVALID');
-    process.env.VCP_CORE_JEV_TOOL_ALLOWLIST='OtherTool';
-    await reject('CORE_JEV_TOOL_NOT_ADMITTED');
+    await reject('CORE_JEV_TOOL_POLICY_MIGRATION_REQUIRED');
     process.env.VCP_CORE_JEV_TOOL_ALLOWLIST=name;
+    await reject('CORE_JEV_TOOL_POLICY_MIGRATION_REQUIRED');
+    delete process.env.VCP_CORE_JEV_TOOL_ALLOWLIST;
+    process.env.JEV_THIRD_PARTY_ALLOWLIST=name;
+    assert.deepEqual(registry.getAllowlist(process.env),[name]);
+    // A legacy environment fallback is not the explicit selected document.
+    await reject('CORE_JEV_TOOL_NOT_ADMITTED');
+    await fs.writeFile(policyPath,JSON.stringify({mode:'unrestricted'}));
     assert.equal(registry.getAllowlist(process.env),null);
-    await reject('CORE_JEV_THIRD_PARTY_NOT_ADMITTED');
+    await reject('CORE_JEV_TOOL_NOT_ADMITTED');
+    await fs.writeFile(policyPath,'{invalid');
+    await reject('CORE_JEV_TOOL_NOT_ADMITTED');
     await fs.writeFile(policyPath,JSON.stringify({mode:'selected',allowlist:[]}));
-    // The native registry is entitled to reject first, before the Core target gate.
+    await reject('CORE_JEV_TOOL_NOT_ADMITTED');
+    await fs.writeFile(policyPath,JSON.stringify({mode:'selected',allowlist:['OtherTool']}));
     await reject('JEV_THIRD_PARTY_ALLOWLIST');
     await fs.writeFile(policyPath,JSON.stringify({mode:'selected',allowlist:[name]}));
     pluginManager.plugins.delete(name);
@@ -112,16 +120,26 @@ test('admission requires the complete builtin target set before any argument dec
     const {JevToolCallExp}=require(BOX+'/modules/jevToolCallExp');
     const nativePlanner=new JevToolCallExp({jevClient:client});
     const plugins=new Map(['VSearch','UrlFetch'].map(n=>[n,{name:n}]));
-    const env={VCP_CORE_JEV_TOOL_ALLOWLIST:'VSearch'};
+    const d=await fs.mkdtemp(path.join(os.tmpdir(),'ncc-native-jev-builtin-'));
+    t.after(()=>fs.rm(d,{recursive:true,force:true}));
+    const policyPath=path.join(d,'policy.json');
+    const registry=new JevThirdPartyRegistry({policyPath});
+    nativePlanner.thirdPartyRegistry=registry;
+    const env={};
+    const policy=names=>fs.writeFile(policyPath,JSON.stringify({mode:'selected',allowlist:names}));
+    await policy(['VSearch']);
     const admit=coreJevToolAdmission({planner:nativePlanner,pluginManager:{plugins},env,assertCurrent(){}});
     const expression='请使用 {联网搜索} 中的 '+String.fromCharCode(96)+'VSearch'+String.fromCharCode(96)+' 与 '+String.fromCharCode(96)+'UrlFetch'+String.fromCharCode(96)+'，检索【NCC05-SYNTHETIC】并读取[https://example.invalid/]。';
     await assert.rejects(nativePlanner.plan(expression,{},admit),{code:'CORE_JEV_TOOL_NOT_ADMITTED'});
     assert.equal(calls.length,0);
-    env.VCP_CORE_JEV_TOOL_ALLOWLIST='VSearch,UrlFetch';
+    await policy(['VSearch','UrlFetch']);
     assert.doesNotThrow(()=>admit(['VSearch','UrlFetch']));
+    await policy(['VSearch']);
+    assert.throws(()=>admit(['VSearch','UrlFetch']),{code:'CORE_JEV_TOOL_NOT_ADMITTED'});
+    await policy(['VSearch','UrlFetch']);
     plugins.delete('UrlFetch');
     assert.throws(()=>admit(['VSearch','UrlFetch']),{code:'CORE_JEV_TOOL_UNAVAILABLE'});
-    const unconfigured={jevClient:{isConfigured:()=>false}};
+    const unconfigured={jevClient:{isConfigured:()=>false},thirdPartyRegistry:registry};
     assert.throws(()=>coreJevToolAdmission({planner:unconfigured,pluginManager:{plugins},env,assertCurrent(){}}),{code:'CORE_JEV_PROVIDER_NOT_CONFIGURED'});
 });
 

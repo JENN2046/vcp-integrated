@@ -308,9 +308,7 @@ async function initialize(config = {}) {
 async function processToolCall(args) {
     if (diaryAuthority.isCoreTurn()) {
         const root = path.resolve(process.env.KNOWLEDGEBASE_ROOT_PATH || path.join(__dirname, '../../dailynote'));
-        if (!diaryAuthority.allowsPath(root, args?.folder, args?.folder)) {
-            throw Object.assign(Error('CORE_NATIVE_CAPABILITY_DENIED'), { code: 'CORE_NATIVE_CAPABILITY_DENIED' });
-        }
+        diaryAuthority.assertPath(root, args?.folder, args?.folder);
         args = { ...args, root_path: root };
     }
     await ensureServiceStarted();
