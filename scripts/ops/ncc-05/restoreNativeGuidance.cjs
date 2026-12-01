@@ -81,7 +81,7 @@ function stage({ nativeFile, currentFile, publicRoot, tvsRoot, toolConfigRoot, o
     const original = fs.readFileSync(nativeFile), current = fs.readFileSync(currentFile);
     const plan = buildFragment({
         native:parse(original), current:parse(current),
-        defaults:parse(fs.readFileSync(path.join(publicRoot,'core/configDefaults/native-guidance.env.example'))),parse
+        defaults:parse(fs.readFileSync(path.join(__dirname,'native-guidance.env.example'))),parse
     });
     const assets = [];
     for (const name of ['CoreAvailableTools.txt','CoreJevStatus.txt']) {
@@ -94,7 +94,7 @@ function stage({ nativeFile, currentFile, publicRoot, tvsRoot, toolConfigRoot, o
         } else assets.push({name,bytes,install:true});
     }
     const policyName='jev_third_party_policy.json';
-    const policyBytes=fs.readFileSync(path.join(publicRoot,'core/configDefaults',policyName+'.example'));
+    const policyBytes=fs.readFileSync(path.join(__dirname,policyName+'.example'));
     const selected={mode:'selected',allowlist:[]};
     if (!isDeepStrictEqual(JSON.parse(policyBytes),selected)) deny('RESTORE_POLICY_TEMPLATE_DRIFT');
     const targetPolicy=path.join(toolConfigRoot,policyName);

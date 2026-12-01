@@ -1,6 +1,6 @@
 # VCP Core 文档导航
 
-> **版本口径（2026-12-01 核对）**：历史固定候选 Pilot 01-R（0a1f358）；本地 main 核对点 6e8ff16；当前审查源码基线 24b1916f（原生恢复实现 10e0263，遵循 AGENTS.md §3）；生产观测版本 e85cc14。审查分支与本地 main 不是同一提交，生产亦不是当前完整候选。后续实现以实际检出的提交为准；生产状态必须重新核验，不由本文推定。
+> **版本口径（2026-12-01 核对）**：历史固定候选 Pilot 01-R（0a1f358）；本地 main 核对点 6e8ff16；原审查源码基线 24b1916f（原生恢复实现 10e0263）；当前审查分支已落实 AGENTS.md §3 的两项源码减法；生产观测版本 e85cc14。审查分支与本地 main 不是同一提交，生产亦不是当前完整候选。后续实现以实际检出的提交为准；生产状态必须重新核验，不由本文推定。
 >
 > R2 票据实现已进入审查候选及现网版本；P2 生产入口切换有通过回执，后续维护已验证 Windows 通道恢复。实体 PWA、实际原生工具执行、完整生产权限/日志验收及旧入口退场仍按各自证据确认。NCC 恢复包与主权契约不是生产能力已全面恢复的证明。
 
@@ -30,9 +30,9 @@
 | [桌面连接体验 R1](desktop-connection-experience-r1.md) | 连接、状态、配对与恢复的阶段记录 |
 | [原生人格与稳定身份](native-persona-lifecycle-r1.md) · [原生记忆](core-native-memory-r1.md) | 人格权威、资源授权、原生召回与执行接合 |
 | [R2 设备身份与 WS Ticket](rfcs/v2-device-identity-ws-ticket-r2.md) | 实现已入审查候选与生产版本；[传输专项测试](../tests/native/core-ws-transport-final.test.cjs)，生产实际范围见版本口径 |
-| [NCC 配置收敛](core-native-config-convergence-r1.md) · [规则编辑](core-native-rule-authoring-r1.md) | 历史候选实现与验收；全量规则投影待按主权契约删除 |
+| [NCC 配置收敛](core-native-config-convergence-r1.md) · [规则编辑](core-native-rule-authoring-r1.md) | 历史候选实现与验收；记录旧实现；本候选已按主权契约去全量投影 |
 | [NCC 配置准入](core-native-config-admission-r1.md) · [配置恢复](core-native-config-restoration-r1.md) | 历史候选与隔离恢复证据，不是生产完整激活 |
-| [现行架构](ARCHITECTURE.md#已确认的目标契约与当前差异) | 已确定的部署前减法及当前实现差异 |
+| [现行架构](ARCHITECTURE.md#已确认的目标契约与当前差异) | 部署前两刀源码减法与尚待完成的生产验收 |
 
 ## 按任务查阅
 

@@ -6,7 +6,7 @@ const test=require('node:test');
 const {JSDOM}=require('jsdom');
 
 const rule=(id='safe',enabled=false)=>({id,source:'user',name:id,type:'system_suffix',scope:'global',enabled,content:'Synthetic rule'});
-const base=revision=>({revision,topics:[{key:'local_'+'1'.repeat(64),version:revision}]});
+const base=revision=>({revision});
 const view=(revision,rules=[rule()])=>({version:3,rules,__coreRuleState:{initialized:true,editable:true,reason:null},__coreRuleBase:base(revision)});
 const owner={type:'agent',id:'Owner'};
 const context=(revision,enabled,overridden=null)=>({...view(revision,[{...rule('safe',enabled),globalEnabled:overridden===null?enabled:false,overrideEnabled:overridden,overrideKey:'user:safe'}]),success:true,owner,overrides:{rules:{}}});

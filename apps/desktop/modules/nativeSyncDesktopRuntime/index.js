@@ -78,8 +78,6 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                     },
                     readAgent: id => agentConfigManager.readAgentConfig(id),
                     readGroup: id => groupChat.getAgentGroupConfig(id),
-                    readRules: async ({ itemType, itemId }) => (await require('../services/conversationContext')
-                        .resolve({ type: itemType, id: itemId })).rules,
                     storeAttachment: (...args) => fileManager.storeFile(...args),
                     notify: change => broadcast('history-file-updated', change),
                     notifyExecutionStatus: change => broadcast('native-sync:executions-changed', change),

@@ -13,17 +13,17 @@
 
 ## 已确认的目标契约与当前差异
 
-2026-12-01 经 NEON 独立源码审查与 Jenn 决策，长期主权及接缝约束以 [Core 主权契约](../AGENTS.md#3-core-主权契约core-sovereignty-contract) 为准。以下为**已批准的设计方向，不是已经实现的运行时状态**。审查基线为本地候选 10e0263；生产观测基线为 e85cc14。此前原生数据恢复及隔离验收证据保持原结论。
+2026-12-01 经 NEON 独立源码审查与 Jenn 决策，长期主权及接缝约束以 [Core 主权契约](../AGENTS.md#3-core-主权契约core-sovereignty-contract) 为准。以下区分已落实的源码减法与尚待实施的原生演进，均不等于生产已上线。原审查基线为本地候选 10e0263；生产观测基线为 e85cc14。此前原生数据恢复及隔离验收证据保持原结论。
 
 | 领域 | 审查基线与已定收敛方向 |
 | --- | --- |
 | Core 主权 | 账本、门牌、围栏、桥接；四道逻辑薄接缝，不引入治理总线。 |
-| 高级规则 | 当前候选已提供共享编辑权威，但仍全量持久化话题规则并使用全话题版本锁。正式部署前移除急切投影，保留单一规则文档和接纳期按需派生、原子冻结；旧写入入口必须封闭。 |
-| 原生配置与迁移 | 原生配置、Agent 人格、工具箱、记忆仍是原生领域权威。部署前把一次性配置恢复工具与示例从 Core 运行时源码目录归入运维交付；保留实际恢复包及回执，不重新摄取资料。 |
+| 高级规则 | 本轮源码已删除全量话题规则投影、全话题版本锁和桌面投影发布缓存。共享规则只按自身 revision 编辑；Work 接纳时按需派生并复核、原子冻结。旧 execution-rules 写入入口明确拒绝；未初始化时保留历史非空规则并拒绝新建携带非空规则的定义。初始化后旧投影字节不再参与权威，不扫描重写旧话题。 |
+| 原生配置与迁移 | 原生配置、Agent 人格、工具箱、记忆仍是原生领域权威。一次性配置恢复工具与三份示例已移至 [scripts/ops/ncc-05](../scripts/ops/ncc-05)，不再属于 Core 运行时。保留实际恢复包及回执，不重新摄取资料。 |
 | JEV | 当前候选的 Core 专属语义名单是过渡围栏。正式启用 JEV 前收敛成单一原生准入策略及通用执行期检查，覆盖内置与第三方，并验证外部发送前的拒绝、撤权和真实回执。群聊与工具渠道配置保持可独立。共享实现解耦作为后续减法，不阻塞直接原生工具验收。 |
 | 桌面与 PWA | 复用请求期能力声明和原生上下文；保留完整桌面渲染，PWA 按实际能力显示；不另造资源适配层。 |
 
-部署前最小施工范围为高级规则减法与一次性迁移工具归位，不推翻原生执行、设备鉴权、资源授权或已验证知识资产。当前审查源码仍依赖旧 TriviumDB 冷库；作者上游 Vexus 冷库迁移属于独立原生宿主升级，未在本候选实现或通过迁移验收。生产真实插件准入、外部渠道及物理客户端验收仍需实际证据；本契约不能用来宣称它们已通过。旧 NCC 文档保留为实现与验收历史，目标冲突处以施工总纲第 3 节为准。
+部署前两项最小源码减法已落地，不推翻原生执行、设备鉴权、资源授权或已验证知识资产。生产尚未安装；共享规则需显式初始化，旧程序不可在新权威初始化后直接恢复可写服务。当前审查源码仍依赖旧 TriviumDB 冷库；作者上游 Vexus 冷库迁移属于独立原生宿主升级，未在本候选实现或通过迁移验收。生产真实插件准入、外部渠道及物理客户端验收仍需实际证据；本契约不能用来宣称它们已通过。旧 NCC 文档保留为实现与验收历史，目标冲突处以施工总纲第 3 节为准。
 
 ## 总体结构
 
@@ -61,7 +61,7 @@ flowchart TB
 | 持久化 | [core/store.js](../apps/server/core/store.js)：SQLite 事实、消息变更、Work、工具调用及请求回执。 |
 | 工作空间与设备 | [core/localWorkspace.js](../apps/server/core/localWorkspace.js)、[core/remoteAccess.js](../apps/server/core/remoteAccess.js)：个人目录、配置、删除墓碑、远程设备权限。 |
 | R2 设备与原生 WS 接入 | [wsTickets.js](../apps/server/core/wsTickets.js)、[remoteAccess.js](../apps/server/core/remoteAccess.js)、[WebSocketServer.js](../apps/server/WebSocketServer.js)：同一设备权威派生短时通道票据，复用原生 WS 接纳。 |
-| 共享高级规则 | [tavernAuthoring.js](../apps/server/core/tavernAuthoring.js)、[coreRuleAuthoringProvider.js](../apps/desktop/modules/services/nativeSync/coreRuleAuthoringProvider.js)：当前候选的共享编辑与有效规则投影，待按契约去急切投影。 |
+| 共享高级规则 | [tavernAuthoring.js](../apps/server/core/tavernAuthoring.js)、[coreRuleAuthoringProvider.js](../apps/desktop/modules/services/nativeSync/coreRuleAuthoringProvider.js)：共享编辑单文档与按需有效规则；规则编辑不改话题版本。 |
 | 原生资源门禁与桥接 | [nativeCapabilityGrants.js](../apps/server/core/nativeCapabilityGrants.js)、[desktopContext.js](../apps/server/core/desktopContext.js)：按稳定身份授权及在线原生节点按需读取。 |
 | 桌面与手机 | [localCoreRuntime.js](../apps/desktop/modules/services/localCoreRuntime.js)、[coreWsClient.cjs](../apps/desktop/modules/services/coreWsClient.cjs)、[coreConnectionStatus.js](../apps/desktop/modules/nativeSyncDesktopRuntime/coreConnectionStatus.js)、[App.vue](../apps/mobile/src/App.vue)：客户端接入、通道与状态投影、视图交互。 |
 
@@ -93,7 +93,7 @@ flowchart TB
 | CDS/Tantivy 搜索索引 | 原生 CDS，从 Core 正式事实派生，可重建 |
 | AgentAssistant 子任务、Canvas、Workspace、私有牌局 | 各原生领域服务或注册能力节点 |
 | 原生配置、TVStxt、AgentManager 人格、工具箱、长期记忆、OneRing、VCPTavern 独立领域状态 | 原生领域所有者；不视为 Core SQLite 内的同一事务 |
-| 高级规则（Tavern Rules） | 独立模式归原生桌面；Core 托管模式在显式初始化后由服务端共享编辑文档 tavern_rule_authoring_v1 持有；2026-12-01 生产观测尚未初始化。目标为 Work 接纳按需派生并冻结；当前急切话题投影待删除。 |
+| 高级规则（Tavern Rules） | 独立模式归原生桌面；Core 托管模式在显式初始化后由服务端共享编辑文档 tavern_rule_authoring_v1 持有；2026-12-01 生产观测尚未初始化。本候选在 Work 接纳时按需派生并冻结；历史投影不再作为事实源。 |
 
 Core 正式消息不再依赖桌面 History 共同写入。SideChat 的合法原生旁路子话题仍有自己的本地写入归属，不能据此推定全部桌面领域数据已集中到 Core。
 

@@ -38,7 +38,7 @@ function createCoreRuleAuthoringProvider(runtime, conversationContext) {
         error.code === 'APPLICATION_SHUTTING_DOWN' || error.status >= 500
         ? 'CORE_RULE_SAVE_UNCONFIRMED' : error.code || error.message });
     const baseRequired = base => {
-        if (!base || !Number.isSafeInteger(base.revision) || base.revision < 1 || !Array.isArray(base.topics)) {
+        if (!base || !Number.isSafeInteger(base.revision) || base.revision < 1 || Object.keys(base).some(key => key !== 'revision')) {
             throw Object.assign(Error('CORE_RULE_REOPEN_REQUIRED'), { code: 'CORE_RULE_REOPEN_REQUIRED' });
         }
         return base;

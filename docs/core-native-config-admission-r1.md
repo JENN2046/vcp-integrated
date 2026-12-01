@@ -1,5 +1,7 @@
 # NCC-05: private configuration and JEV admission
 
+> Operational tooling now lives in [scripts/ops/ncc-05](../scripts/ops/ncc-05); old paths below identify the recorded historical candidate. No production recovery payload was relocated or modified.
+>
 > Historical candidate evidence. The architecture direction confirmed on 2026-12-01 is defined in [Core Sovereignty Contract](../AGENTS.md#3-core-主权契约core-sovereignty-contract). This receipt records its tested implementation, not approval to retain all of its mechanisms or a production activation claim.
 
 Status: reviewed configuration candidate and isolated admission acceptance passed. Production private-value restoration and external provider admission are not yet complete.

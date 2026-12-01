@@ -14,8 +14,6 @@ const { fail } = require('./nativeSync/protocol');
 const { DesktopAttachments } = require('./nativeSync/attachments');
 const { extractAgentDTO } = require('../../VCPDistributedServer/Plugin/VCPMobileSync/dto/agent.dto');
 const { extractGroupDTO } = require('../../VCPDistributedServer/Plugin/VCPMobileSync/dto/group.dto');
-const { projectRules } = require('./nativeSync/executionConfigs');
-const { resolveRuleOverrides } = require('@vcp/core-rules/tavern');
 
 function mapTopic(descriptor) {
     const { itemType = 'agent', itemId, topicId } = descriptor;
@@ -78,7 +76,7 @@ class LocalCoreClient extends CoreSingleClient {
     async gameTurn(descriptor, payload) { await this.runtime.define(descriptor); return super.gameTurn(descriptor, payload); }
 }
 
-async function openLocalCore({ queue, appDataRoot, workspace, readSettings, readAgent, readGroup, readRules,
+async function openLocalCore({ queue, appDataRoot, workspace, readSettings, readAgent, readGroup,
     ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, storeAttachment, writeOwner, notifyDirectory,
     remoteOrigin, remoteToken, remotePairCode, expectedStorageId = process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID,
     assertActive = () => {}, connectionStatus }) {
@@ -233,7 +231,6 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     assertActive();
     const pending = new Map(), written = new Map(), commands = new Map();
     const versions = new Map(), ownerVersions = new Map();
-    const acceptedRules = new Map();
     let rulePublication = null;
     const nativeFile = (kind, id) => path.join(root, kind === 'agent' ? 'Agents' : 'AgentGroups', id, 'config.json');
     const coreProjection = (kind, config) => kind === 'agent'
@@ -258,7 +255,6 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             if (!owner) owners.set(identity, owner = { kind: row.ownerType, id: row.ownerId, topics: [], config: row.config.group || row.config });
             owner.topics.push({ id: row.topicId, name: row.name, createdAt: row.createdAt ?? null });
             versions.set(sharedId, row.version);
-            if (Array.isArray(row.config.tavernRules)) acceptedRules.set(sharedId, projectRules(row.config.tavernRules));
             runtime.localTopics.set(sharedId, { local, sharedId });
             if (row.config.group) runtime.groupModes.set(sharedId, row.config.group.mode);
         }
@@ -397,67 +393,18 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         },
         async editRuleAuthoring(body) {
             runtime.assertCanConfigure();
-            if (rulePublication || pending.size) throw fail('CORE_CONFIGURATION_BUSY');
+            if (rulePublication) throw fail('CORE_CONFIGURATION_BUSY');
             const operation = Promise.resolve().then(async () => {
                 runtime.assertCanConfigure();
                 const snapshot = validateRuleAuthoringSnapshot(await runtime.send(workspaceRoute + '/rule-authoring', { body }));
                 runtime.assertSharedAccess();
                 if (!snapshot.initialized || !snapshot.canConfigure ||
-                    ![body.base.revision, body.base.revision + 1].includes(snapshot.base.revision) ||
-                    snapshot.base.topics.length !== body.base.topics.length ||
-                    snapshot.base.topics.some((row,index) => row.key !== body.base.topics[index].key ||
-                        ![body.base.topics[index].version, body.base.topics[index].version + 1].includes(row.version))) {
+                    ![body.base.revision, body.base.revision + 1].includes(snapshot.base.revision)) {
                     throw fail('CORE_RULE_AUTHORING_RECEIPT_INVALID');
                 }
-                for (const [index,row] of snapshot.base.topics.entries()) {
-                    // A rule read must not bless a stale owner/config snapshot.
-                    // Advance only a topic whose local version was exactly the
-                    // same as the version the operator observed before editing.
-                    const mapping = runtime.localTopics.get(row.key);
-                    if (!mapping || versions.get(row.key) !== body.base.topics[index].version) continue;
-                    const { itemType, itemId } = mapping.local;
-                    const overrides = snapshot.overrides.find(value => value.type === itemType && value.id === itemId)?.rules || {};
-                    acceptedRules.set(row.key, projectRules(resolveRuleOverrides(snapshot.store.rules, overrides)));
-                    versions.set(row.key, row.version);
-                    written.delete(row.key);
-                }
+                // Rule publication has no effect on topic versions or cached
+                // owner definitions. Never rebase a stale topic edit here.
                 return snapshot;
-            });
-            rulePublication = operation;
-            try { return await operation; }
-            finally { if (rulePublication === operation) rulePublication = null; }
-        },
-        // Explicit publisher for the native rule authoring adapter. A
-        // normal history read or owner save must never publish local defaults
-        // over an accepted Core rules snapshot.
-        async publishEffectiveRules(updates) {
-            runtime.assertCanConfigure();
-            if (!remote) throw fail('CORE_REMOTE_RULE_PUBLICATION_REQUIRED');
-            if (rulePublication || pending.size) throw fail('CORE_CONFIGURATION_BUSY');
-            if (!Array.isArray(updates) || !updates.length) throw fail('INVALID_CORE_RULE_PROJECTION');
-            const seen = new Set();
-            const payload = updates.map(update => {
-                const { sharedId } = mapTopic(update.descriptor);
-                if (seen.has(sharedId) || !versions.has(sharedId) || !runtime.localTopics.has(sharedId) ||
-                    !acceptedRules.has(sharedId)) throw fail('CORE_RULE_SNAPSHOT_REQUIRED');
-                seen.add(sharedId);
-                return { key: sharedId, version: versions.get(sharedId), tavernRules: projectRules(update.tavernRules) };
-            });
-            const operation = Promise.resolve().then(async () => {
-                runtime.assertCanConfigure();
-                const receipt = await runtime.send(workspaceRoute + '/execution-rules', { body: { updates: payload } });
-                runtime.assertSharedAccess();
-                if (!Array.isArray(receipt?.topics) || receipt.topics.length !== payload.length ||
-                    receipt.topics.some((row, index) => row.key !== payload[index].key ||
-                        ![payload[index].version, payload[index].version + 1].includes(row.version))) {
-                    throw fail('CORE_RULE_PUBLICATION_RECEIPT_INVALID');
-                }
-                for (const [index, row] of receipt.topics.entries()) {
-                    versions.set(row.key, row.version);
-                    acceptedRules.set(row.key, payload[index].tavernRules);
-                    written.delete(row.key);
-                }
-                return receipt;
             });
             rulePublication = operation;
             try { return await operation; }
@@ -465,10 +412,6 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         },
         async define(descriptor) {
             runtime.assertSharedAccess();
-            while (rulePublication) {
-                await rulePublication;
-                runtime.assertSharedAccess();
-            }
             const mapping = mapTopic(descriptor);
             const { local: { itemType, itemId, topicId }, sharedId } = mapping;
             const prior = pending.get(sharedId) || Promise.resolve();
@@ -481,13 +424,6 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 if (remote && !permissions.has('config')) throw fail('CORE_WORKSPACE_FORBIDDEN');
                 const native = await queue.inspect(mapping.local);
                 if (native.history?.length) throw fail('CORE_OFFLINE_HISTORY_IMPORT_REQUIRED');
-                let tavernRules;
-                if (remote && versions.has(sharedId)) {
-                    if (!acceptedRules.has(sharedId)) throw fail('CORE_RULE_SNAPSHOT_REQUIRED');
-                    tavernRules = acceptedRules.get(sharedId);
-                } else {
-                    tavernRules = projectRules(await readRules(mapping.local));
-                }
                 const s = await readSettings();
                 const executionPolicy = {
                     userName: s.userName || '用户', enableThoughtChainInjection: s.enableThoughtChainInjection === true,
@@ -497,7 +433,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                     ...(typeof s.contextCompactionModel === 'string' && { contextCompactionModel: s.contextCompactionModel }),
                     ...(typeof s.contextCompactionFallbackModel === 'string' && { contextCompactionFallbackModel: s.contextCompactionFallbackModel })
                 };
-                let config = { ...agentConfiguration(owner), tavernRules, executionPolicy };
+                let config = { ...agentConfiguration(owner), executionPolicy };
                 if (itemType === 'group') {
                     const group = { ...extractGroupDTO(owner), ...(owner.modeSettings && { modeSettings: owner.modeSettings }),
                         ...(owner.sequentialSpeakerOrder && { sequentialSpeakerOrder: owner.sequentialSpeakerOrder }) };
@@ -505,7 +441,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                         const member = await readAgent(id);
                         return member && !member.error && member.model ? { id, ...agentConfiguration(member) } : { id, unavailable: true };
                     }));
-                    config = { group, agents, tavernRules, executionPolicy };
+                    config = { group, agents, executionPolicy };
                     runtime.groupModes.set(sharedId, group.mode);
                 }
                 const body = { ownerType: itemType, ownerId: itemId, topicId, name: topic.name || topicId,
@@ -515,7 +451,6 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                     const result = await runtime.send(runtime.coreSingle.route(mapping, 'definition'), { method: 'PUT',
                         body: { ...body, ...(remote && { version: versions.get(sharedId) ?? 0 }) } });
                     versions.set(sharedId, result.version);
-                    if (remote) acceptedRules.set(sharedId, tavernRules);
                     baseline.set(sharedId, ownerFingerprint(itemType, owner, topic));
                     written.set(sharedId, signature);
                     runtime.localTopics.set(sharedId, mapping);
@@ -636,10 +571,7 @@ function validateRuleAuthoringSnapshot(snapshot) {
     }
     const base = snapshot.base;
     if (!base || !Number.isSafeInteger(base.revision) || base.revision < 0 ||
-        snapshot.initialized !== (base.revision > 0) || !Array.isArray(base.topics) ||
-        base.topics.some((row,index) => !row || typeof row.key !== 'string' ||
-            !/^local_[a-f0-9]{64}$/.test(row.key) || !Number.isSafeInteger(row.version) || row.version < 1 ||
-            index > 0 && base.topics[index-1].key >= row.key)) invalid();
+        snapshot.initialized !== (base.revision > 0) || Object.keys(base).some(key => key !== 'revision')) invalid();
     if (snapshot.initialized && (snapshot.store?.version !== 3 || !Array.isArray(snapshot.store.rules) ||
         !Array.isArray(snapshot.overrides))) invalid();
     return snapshot;

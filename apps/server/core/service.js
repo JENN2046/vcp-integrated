@@ -110,7 +110,7 @@ class CoreService {
         const definition = JSON.stringify(source);
         const config = await this.local.configValidator.refreshNativePersonas(source);
         return { config, assertCurrent: () => {
-            // Native reads yield. Recheck the effective owner/topic/member inputs
+            // Native reads yield. Recheck the effective owner/topic/member/rule inputs
             // inside the new-admission transaction, after its idempotency lookup.
             if (JSON.stringify(this.configuration(topic)) !== definition) throw failure('CORE_DEFINITION_CHANGED');
         } };
@@ -556,7 +556,7 @@ class CoreService {
                 if (error.status !== 403) throw error;
                 canConfigure = false;
             }
-            res.set('Cache-Control', 'no-store').json(this.local.ruleAuthoring.snapshot(this.historyDeleted, canConfigure));
+            res.set('Cache-Control', 'no-store').json(this.local.ruleAuthoring.snapshot(canConfigure));
         }));
         router.post('/:workspace/rule-authoring', route((req, res) => {
             if (mutationActor(req).kind !== 'desktop') throw failure('CORE_DESKTOP_REQUIRED', 403);
@@ -564,7 +564,7 @@ class CoreService {
         }));
         router.post('/:workspace/execution-rules', route((req, res) => {
             mutationActor(req);
-            res.json(this.local.replaceTopicRules(req.body, () => mutationActor(req), this.historyDeleted));
+            throw failure('CORE_RULE_AUTHORING_REQUIRED');
         }));
         router.put('/:workspace/agents/:id', route(async (req, res) => {
             mutationActor(req);

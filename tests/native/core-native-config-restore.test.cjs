@@ -2,13 +2,14 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
+const OPS=path.resolve(__dirname,'../../scripts/ops/ncc-05');
 const os=require('node:os');
 const test=require('node:test');
 const { BOX }=require('./fixtures/coreSingleHarness.cjs');
 require(BOX+'/modules/dotenvPatch');
 const parse=require(BOX+'/node_modules/dotenv').parse;
-const {buildFragment,stage}=require(BOX+'/core/configDefaults/restoreNativeGuidance.cjs');
-const defaults=parse(fs.readFileSync(path.join(BOX,'core/configDefaults/native-guidance.env.example')));
+const {buildFragment,stage}=require(path.join(OPS,'restoreNativeGuidance.cjs'));
+const defaults=parse(fs.readFileSync(path.join(OPS,'native-guidance.env.example')));
 const native={VarHome:'合成+环境',VarUser:'Fixture User',DEFAULT_TIMEZONE:'Asia/Shanghai',
     REPORT_TIMEZONE:'Asia/Singapore',VarRendering:'原生桌面交互渲染',
     JEV_API_KEY:'SYNTHETIC_DO_NOT_COPY',VCP_Key:'SYNTHETIC_DO_NOT_COPY'};

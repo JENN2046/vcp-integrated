@@ -3,16 +3,17 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
+const OPS=path.resolve(__dirname,'../../scripts/ops/ncc-05');
 const { CHAT, BOX, coreFixture, localProvider, host, wait }=require('./fixtures/coreSingleHarness.cjs');
 
 test('managed public guidance reaches the provider using actual native variable expansion and registered manifests only',async t=>{
     require(BOX+'/modules/dotenvPatch');
-    const env=require(BOX+'/node_modules/dotenv').parse(fs.readFileSync(path.join(BOX,'core/configDefaults/native-guidance.env.example')));
-    const profile=JSON.parse(fs.readFileSync(path.join(BOX,'core/configDefaults/native-private-admission.json')));
+    const env=require(BOX+'/node_modules/dotenv').parse(fs.readFileSync(path.join(OPS,'native-guidance.env.example')));
+    const profile=JSON.parse(fs.readFileSync(path.join(OPS,'native-private-admission.json')));
     assert.equal(profile.referencedVariables.length,11);
     assert(profile.referencedVariables.every(row=>Object.hasOwn(env,row.key)));
     assert.equal(env.VCP_CORE_JEV_TOOL_ALLOWLIST,'');
-    const policy=JSON.parse(fs.readFileSync(path.join(BOX,'core/configDefaults/jev_third_party_policy.json.example')));
+    const policy=JSON.parse(fs.readFileSync(path.join(OPS,'jev_third_party_policy.json.example')));
     assert.deepEqual(policy,{mode:'selected',allowlist:[]});
     assert.equal(env.JEV_THIRD_PARTY_EXP,'false');
     assert.equal(env.VCP_FC_DEBUG,'false');
