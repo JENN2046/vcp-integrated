@@ -3,6 +3,7 @@
 const fs = require('node:fs').promises;
 const path = require('node:path');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const coldStore = require('./coldKnowledgeStore');
 
 const TRACE_CONTEXT = new AsyncLocalStorage();
 const APPLIED = Symbol.for('vcp.p6.lightmemo.compatibility.v1');
@@ -81,13 +82,13 @@ async function readColdSource(lightMemo, root, configuredRoot, doc, budget) {
   }
   const candidate = path.resolve(root, doc.sourceFile);
   if (!inside(path.relative(root, candidate))) fail('源路径超出知识库范围');
-  const canonical = await fs.realpath(candidate);
+  const manager = lightMemo.tdbKnowledgeManager;
+  manager.checkRoot();
+  const canonical = coldStore.resolveSource(configuredRoot, doc.sourceFile);
   const relative = path.relative(root, canonical);
   if (!inside(relative)) fail('源路径超出知识库范围');
 
-  const manager = lightMemo.tdbKnowledgeManager;
-  if (typeof manager?._resolveLibrary !== 'function') fail('知识库来源校验不可用');
-  const scope = manager._resolveLibrary(path.join(configuredRoot, relative));
+  const scope = coldStore.identify(manager.config, relative);
   if (scope?.library !== doc.dbName) fail('源路径与命中知识库不一致');
 
   const before = await fs.stat(canonical);
@@ -131,7 +132,7 @@ async function readColdSource(lightMemo, root, configuredRoot, doc, budget) {
 async function expandColdKnowledgeDocs(lightMemo, docs) {
   const limit = Math.min(12000, Math.floor(48000 / Math.max(1, docs.length)));
   const budget = { remaining: 1024 * 1024 };
-  const configuredRoot = lightMemo.tdbKnowledgeManager?.config?.rootPath;
+  const configuredRoot = lightMemo.tdbKnowledgeManager?.config?.root;
   let root;
   try {
     if (configuredRoot) root = await fs.realpath(configuredRoot);
@@ -250,7 +251,10 @@ async function searchColdCompatibility(lightMemo, {
   coldTextMode = 'legacy_full_body'
 }) {
   if (!lightMemo.tdbKnowledgeManager) {
-    return '冷知识库（TDBKnowledge）未启用或未注入，无法检索。';
+    return '冷知识库未启用或未注入，无法检索。';
+  }
+  if (lightMemo.tdbKnowledgeManager.initialized === false) {
+    return '冷知识库尚未就绪，请查看服务启动日志中的迁移状态。';
   }
   if (!query || !String(query).trim()) throw new Error("冷知识库检索的 'query' 不能为空。");
 
@@ -276,6 +280,8 @@ async function searchColdCompatibility(lightMemo, {
       ...aiText,
       cold_result: {
         schema_version: 1,
+        // Legacy response vocabulary retained; both score fields now carry
+        // the native Vexus distance-derived score, not BM25/graph fusion.
         stage: 'post_tdb_topk',
         rerank_applied: false,
         query,

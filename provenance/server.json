@@ -218,7 +218,39 @@
       ],
       "resolution": "Compare the fork merge base, initial integrated import, integrated baseline and fixed main separately. Retain Core execution identity, controlled batch and diary scopes. Inherit the native parser, marker matching, abort propagation, LightMemo admission, async file store and callback authentication. Keep ChannelHub event ingress reserved to its own authenticator."
     },
-    "fixtureNotes": "Optional plugin sources use blocked or example manifests. The native host tests opt in using a separate test directory with fresh synthetic data."
+    "fixtureNotes": "Optional plugin sources use blocked or example manifests. The native host tests opt in using a separate test directory with fresh synthetic data.",
+    "nativeColdInheritance": {
+      "upstreamCommit": "991077a16be412ac63a5497354c03d74173d0a8b",
+      "baseUpstreamCommit": "699ed4b3a0c0b08124cb8f8cf14f7e154f00af24",
+      "scope": "native Vexus cold domain plus required shared Rust/text and host lifecycle; unrelated upstream trust-vault and tool governance changes not merged",
+      "exactUpstreamFiles": [
+        "EmbeddingUtils.js",
+        "TextChunker.js",
+        "modules/coldLegacyArchive.js",
+        "modules/coldLegacyReader.js",
+        "modules/embeddingTokenBudget.js",
+        "modules/nativeColdKnowledge.js",
+        "rust-vexus-lite/index.d.ts",
+        "rust-vexus-lite/index.js",
+        "rust-vexus-lite/src/chunk_metric.rs",
+        "rust-vexus-lite/src/cold_knowledge.rs",
+        "rust-vexus-lite/src/text.rs",
+        "rust-vexus-lite/src/warped_chunks.rs",
+        "scripts/migrate-vexus-cold.js",
+        "tests/vexusColdKnowledge.test.js"
+      ],
+      "preservedLocalSeams": [
+        "native host provider configuration (no separate trust vault)",
+        "Rust watcher fallback and recursive option",
+        "existing LightMemo response/body boundary",
+        "existing Core authority, RAG resource access and host lifecycle"
+      ],
+      "retiredRuntimeFiles": [
+        "TDBKnowledge.js",
+        "tests/tdbHybridAlpha.test.js",
+        "tests/tdbKnowledge085.test.js"
+      ]
+    }
   },
   "initialImportPluginDiscovery": {
     "activeManifests": [

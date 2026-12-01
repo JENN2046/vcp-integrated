@@ -112,7 +112,7 @@ const toolboxManager = require('./modules/toolboxManager.js');
 const dynamicToolRegistry = require('./modules/dynamicToolRegistry.js');
 const messageProcessor = require('./modules/messageProcessor.js');
 const knowledgeBaseManager = require('./KnowledgeBaseManager.js'); // 新增：引入统一知识库管理器
-const tdbKnowledgeManager = require('./TDBKnowledge.js'); // 新增：引入 TriviumDB 冷知识库管理器
+const tdbKnowledgeManager = require('./modules/nativeColdKnowledge');
 const pluginManager = require('./Plugin.js');
 const sarPromptManager = require('./modules/sarPromptManager.js');
 const taskScheduler = require('./routes/taskScheduler.js');
@@ -1336,13 +1336,17 @@ async function initialize() {
     await knowledgeBaseManager.initialize(); // 在加载插件之前启动，确保服务就绪
     console.log('向量数据库初始化完成。');
 
-    console.log('开始初始化 TDB 冷知识库...');
-    await tdbKnowledgeManager.initialize();
-    console.log('TDB 冷知识库初始化完成。');
+    try {
+        await tdbKnowledgeManager.initialize();
+    } catch (error) {
+        console.warn('[VexusCold] Cold knowledge unavailable:', error.message);
+    }
 
     pluginManager.setProjectBasePath(__dirname);
     pluginManager.setVectorDBManager(knowledgeBaseManager); // 注入 knowledgeBaseManager
-    pluginManager.setTdbKnowledgeManager(tdbKnowledgeManager); // 注入冷知识库管理器
+    if (tdbKnowledgeManager.initialized || tdbKnowledgeManager.migrationTask) {
+        pluginManager.setTdbKnowledgeManager(tdbKnowledgeManager);
+    }
     await dynamicToolRegistry.initialize({
         pluginManager,
         projectBasePath: __dirname,
