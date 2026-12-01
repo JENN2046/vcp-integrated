@@ -1,11 +1,11 @@
 # RFC R2：统一设备身份与短时 WebSocket Ticket
 
 - 日期：2026-11-30（UTC+8）
-- 状态：`PROPOSED_R2_NOT_IMPLEMENTED`
+- 状态：`IMPLEMENTED_IN_CANDIDATE_AND_PRODUCTION_P2_PASS_PENDING_REMAINING_ACCEPTANCE`
 - 审查基线：`3c5c657f9956ed445f1442165304bfba64ab0949`
-- 文档定位：日用生产稳定后的架构演进提案；本文件不表示功能已经实施或通过验收。
+- 文档定位：保留原 RFC 的设计、边界与验收要求。2026-12-01 核对：01a899b 实施提交已进入审查基线 24b1916f 和生产观测版本 e85cc14；未据此宣称本地 main 或公开 main 已合并。
 - 首个切片：remote 模式的桌面端通知与本机分布式工具两个通道。
-- 发布边界：不阻塞当前 Pilot、连接状态候选或日用上线；生产变更另行批准。
+- 发布边界：P2 生产入口切换已通过（520d5b3），e85cc14 维护回执记录 Core 与 Windows 通道恢复；实体 PWA、实际工具调用、完整生产撤权/日志验收及旧 remote 入口退场仍需对应证据，高敏生产准入未放开。见 [版本口径](../README.md) 与 [R2 传输专项](../../tests/native/core-ws-transport-final.test.cjs)。本文件其余章节保留原设计时态与目标，不代表所有验收矩阵已通过；后续生产变更仍需明确批准。
 
 ## 1. 目标与范围
 
@@ -19,7 +19,7 @@ Ticket 是现有 Core 身份的派生凭证，不是第二套账号、权限数�
 local 模式和未来浏览器 PWA 的 WS 凭据承载另行设计，不强行套用 remote 桌面协议。
 既有 PWA Core 会话及语音通道继续使用各自已有契约。
 
-## 2. 现有事实与需要纠正的前提
+## 2. 设计时事实与需要纠正的前提
 
 - `pairDevice.js` 是设备配对与管理 CLI；运行时验证由 `remoteAccess.js` 和既有配对会话模块承担。
 - 设备会话沿用 `core.sqlite` 中的 `mobile_sessions`；名称不代表它只能承载手机。
@@ -28,7 +28,7 @@ local 模式和未来浏览器 PWA 的 WS 凭据承载另行设计，不强行�
 - 当前 `deviceId` 来自配对会话；重新配对会产生新 ID，不承诺它是硬件终身身份。
 - 新配对不得自动继承旧设备的附加权限、通知补发身份或工具节点资格。
 - local 模式现有边界是本机回环地址与服务端 Key；没有可直接套用的 remote 设备会话模型。
-- 原生 WS 仍使用共享 `VCP_Key`；本提案首先替换 remote 桌面的两条旧入口。
+- 提案提出时原生 WS 使用共享 VCP_Key；R2 首个切片已为 remote 桌面提供两条设备票据入口，原生独立模式与其他 Key 消费者不因该切片自动退役。
 - 其他原生 Key 消费者必须按实际使用清点，不随本 RFC 一次性关闭。
 - 原生普通协议心跳可能未开启，部分原生连接有不同处理路径，不能把它等同于授权复核。
 
@@ -45,7 +45,7 @@ local 模式和未来浏览器 PWA 的 WS 凭据承载另行设计，不强行�
 | `approve-tools` | 对当前工作空间内符合既有审批规则的普通待审批工具请求作出响应 | 不代替高敏可信人类准入、不越过既有审批目标与时效约束 |
 | `distributed-node` | 作为原生本机工具宿主登记插件并响应服务端派发 | 不取得 Core 配置权、不取得高敏审批权 |
 
-`approve-tools` 是本 RFC 提议的新权限，实际代码、现有设备和配对码均未因此获得授权。
+approve-tools 已实现为独立附加作用域；默认配对、已有设备与本 RFC 本身均不因此获得授权。
 使用通知通道提交普通审批响应时，同时要求 `notifications` 与 `approve-tools` 当前有效。
 展示审批卡片与批准操作分开：没有批准权限的设备不能因收到卡片而获得执行放行能力。
 高敏操作始终经过既有 ToolApprovalManager、ApprovalReceiptAuthority、HumanClientAdmission。
@@ -55,7 +55,7 @@ local 模式和未来浏览器 PWA 的 WS 凭据承载另行设计，不强行�
 
 桌面配对码签发可显式附加 `--notifications`、`--distributed`、`--approve-tools`。
 默认角色及其现有作用域保持不变；设备可用能力必须来自明确的配对或后续管理员操作。
-拟增加 `ws-grant <deviceId> <scope> on|off`，只接受本 RFC 列出的附加作用域。
+现有 CLI 提供 `ws-grant <deviceId> <scope> on|off`，只接受本 RFC 列出的附加作用域。
 `list` 显示设备元数据、有效期和作用域；`revoke` 继续撤销既有会话。
 
 附加权限变更必须使用事务或比较后交换，基于已读取的当前行更新：

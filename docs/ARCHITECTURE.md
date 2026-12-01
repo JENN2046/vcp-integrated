@@ -1,6 +1,6 @@
 # VCP Core · 现行架构
 
-**基线：Pilot 01-R（`0a1f358`）**。本文描述该固定候选在 `main` 所继承的运行架构；后续实现变化应同步修订本文。详细接口以对应源码为准。
+**源码口径：** 以 2026-12-01 审查提交 24b1916f 为核对点；历史固定候选、当前候选、本地 main 和生产观测版本分别见 [文档导航的版本口径](README.md)。本文区分已实现行为、历史验证与已确定但待实施的主权收敛；详细接口以实际检出源码为准。
 
 ## 设计目标与边界
 
@@ -23,7 +23,7 @@
 | JEV | 当前候选的 Core 专属语义名单是过渡围栏。正式启用 JEV 前收敛成单一原生准入策略及通用执行期检查，覆盖内置与第三方，并验证外部发送前的拒绝、撤权和真实回执。群聊与工具渠道配置保持可独立。共享实现解耦作为后续减法，不阻塞直接原生工具验收。 |
 | 桌面与 PWA | 复用请求期能力声明和原生上下文；保留完整桌面渲染，PWA 按实际能力显示；不另造资源适配层。 |
 
-部署前最小施工范围为高级规则减法与一次性迁移工具归位，不推翻原生执行、设备鉴权、资源授权或已验证知识资产。生产真实插件准入、外部渠道及物理客户端验收仍需实际证据；本契约不能用来宣称它们已通过。旧 NCC 文档保留为实现与验收历史，目标冲突处以施工总纲第 3 节为准。
+部署前最小施工范围为高级规则减法与一次性迁移工具归位，不推翻原生执行、设备鉴权、资源授权或已验证知识资产。当前审查源码仍依赖旧 TriviumDB 冷库；作者上游 Vexus 冷库迁移属于独立原生宿主升级，未在本候选实现或通过迁移验收。生产真实插件准入、外部渠道及物理客户端验收仍需实际证据；本契约不能用来宣称它们已通过。旧 NCC 文档保留为实现与验收历史，目标冲突处以施工总纲第 3 节为准。
 
 ## 总体结构
 
@@ -39,6 +39,7 @@ flowchart TB
         Store[("Core SQLite")]
         Attach["附件对象存储"]
         Native["ToolBox 原生执行管线"]
+        Access <-->|远程桌面通知与分布式工具 · R2 WS Ticket| Native
         Service --> Runner
         Service --> Store
         Service --> Attach
@@ -59,7 +60,10 @@ flowchart TB
 | 执行与恢复 | [core/runner.js](../apps/server/core/runner.js)、[core/turnSink.js](../apps/server/core/turnSink.js)：独立取消信号、正式终稿提交及观察事件。 |
 | 持久化 | [core/store.js](../apps/server/core/store.js)：SQLite 事实、消息变更、Work、工具调用及请求回执。 |
 | 工作空间与设备 | [core/localWorkspace.js](../apps/server/core/localWorkspace.js)、[core/remoteAccess.js](../apps/server/core/remoteAccess.js)：个人目录、配置、删除墓碑、远程设备权限。 |
-| 桌面与手机 | [localCoreRuntime.js](../apps/desktop/modules/services/localCoreRuntime.js)、[App.vue](../apps/mobile/src/App.vue)：客户端接入、视图与用户交互。 |
+| R2 设备与原生 WS 接入 | [wsTickets.js](../apps/server/core/wsTickets.js)、[remoteAccess.js](../apps/server/core/remoteAccess.js)、[WebSocketServer.js](../apps/server/WebSocketServer.js)：同一设备权威派生短时通道票据，复用原生 WS 接纳。 |
+| 共享高级规则 | [tavernAuthoring.js](../apps/server/core/tavernAuthoring.js)、[coreRuleAuthoringProvider.js](../apps/desktop/modules/services/nativeSync/coreRuleAuthoringProvider.js)：当前候选的共享编辑与有效规则投影，待按契约去急切投影。 |
+| 原生资源门禁与桥接 | [nativeCapabilityGrants.js](../apps/server/core/nativeCapabilityGrants.js)、[desktopContext.js](../apps/server/core/desktopContext.js)：按稳定身份授权及在线原生节点按需读取。 |
+| 桌面与手机 | [localCoreRuntime.js](../apps/desktop/modules/services/localCoreRuntime.js)、[coreWsClient.cjs](../apps/desktop/modules/services/coreWsClient.cjs)、[coreConnectionStatus.js](../apps/desktop/modules/nativeSyncDesktopRuntime/coreConnectionStatus.js)、[App.vue](../apps/mobile/src/App.vue)：客户端接入、通道与状态投影、视图交互。 |
 
 ## 运行形态与接入
 
@@ -70,9 +74,9 @@ flowchart TB
 
 主线接受 `local` 和 `remote`，二者使用同一个工作空间实现、SQLite 格式和执行生命周期。旧 Shared 配置须使用归档版本。启动先检查持久化权威及工作空间绑定；旧 Shared 库和来源不明的已有库在执行 schema 和 WAL 写入之前被拒绝。
 
-远程模式面向一个个人工作空间。代理仅转发 `/core/api/` 和 `/mobile/`，覆盖 Host 与转发协议信息，关闭 SSE 缓冲。ToolBox Key 不能冒充远程设备凭据。
+远程模式面向一个个人工作空间。正式命令、查询与观察使用 `/core/api/` 和 `/mobile/`（HTTP + SSE）。远程桌面的原生通知与本机工具通道另有两个固定 WS 升级入口 `/core/ws/vcplog`、`/core/ws/distributed`；启用本机语音识别时另允许 `/mobile/api/voice` 的精确升级。专用 Core 入口应仅暴露这些必要路径，不宽泛开放原生管理、旧 WS 或任意 `/core/ws/` 路由；覆盖 Host 与转发协议信息，保留必要升级头，关闭 SSE 缓冲。ToolBox Key 不能冒充远程设备凭据。
 
-配对由 [pairDevice.js](../apps/server/core/pairDevice.js) 生成短时一次性码，区分管理桌面、配置只读桌面、可交互手机及只读手机。设备权限可撤销；设备配对不授予原生可信人类审批资格。
+配对由 [pairDevice.js](../apps/server/core/pairDevice.js) 生成短时一次性码，区分管理桌面、配置只读桌面、可交互手机及只读手机。远程桌面可由操作方显式附加 notifications、distributed-node、approve-tools 作用域（配对选项 --notifications、--distributed、--approve-tools），已有有效桌面的附加授权可通过 ws-grant 单独管理；agent-create 独立控制可交互手机的 Agent 创建权限。默认角色不自动获得新增权限。WS Ticket 通过已绑定的 Core 设备身份换取，Header 携带、限定通道、短时一次性消费；接纳和活动连接复核当前授权。设备配对和普通工具审批均不授予原生可信人类高敏审批资格。详见 [R2](rfcs/v2-device-identity-ws-ticket-r2.md)。
 
 客户端绑定 origin、workspace 与数据库 `storageId`。同地址换库时拒绝静默接管；旧 Profile 的首次升级需要显式核对原库身份。恢复旧快照可能保留相同身份，所以身份绑定不能代替备份和数据核对。
 
@@ -82,13 +86,14 @@ flowchart TB
 
 | 事实或状态 | 所有者 |
 | --- | --- |
-| Core 已登记话题、Agent 配置、正式消息及编辑删除事实 | Core SQLite |
+| Core 已登记话题、正式 Owner/Agent 会话级参数、正式消息及编辑删除事实 | Core SQLite；原生人格与宿主配置不归该表 |
 | 已受理 Work、配置快照、请求回执及必要工具结果 | Core SQLite |
 | 附件原件及消息引用 | Core 数据目录内的对象存储及正式消息绑定 |
 | 会话展示、流式增量与连接状态 | 客户端视图；不是正式提交权威 |
 | CDS/Tantivy 搜索索引 | 原生 CDS，从 Core 正式事实派生，可重建 |
 | AgentAssistant 子任务、Canvas、Workspace、私有牌局 | 各原生领域服务或注册能力节点 |
-| 长期记忆、OneRing、Tavern 等原生能力 | 各自原有归属；不视为 Core SQLite 内的同一事务 |
+| 原生配置、TVStxt、AgentManager 人格、工具箱、长期记忆、OneRing、VCPTavern 独立领域状态 | 原生领域所有者；不视为 Core SQLite 内的同一事务 |
+| 高级规则（Tavern Rules） | 独立模式归原生桌面；Core 托管模式在显式初始化后由服务端共享编辑文档 tavern_rule_authoring_v1 持有；2026-12-01 生产观测尚未初始化。目标为 Work 接纳按需派生并冻结；当前急切话题投影待删除。 |
 
 Core 正式消息不再依赖桌面 History 共同写入。SideChat 的合法原生旁路子话题仍有自己的本地写入归属，不能据此推定全部桌面领域数据已集中到 Core。
 
@@ -138,7 +143,7 @@ TopicMemo 和 DeepMemo 沿用执行 Agent 的正式历史权限，DeepMemo 也�
 - 单聊、常规群聊、JEV 动态仲裁、斗地主公开会话、AA 受准委派、TopicSponsor、单聊 Flowlock 与压缩已在相应范围内接入；保留原生资源所有者与授权。
 - JEV 仲裁继续复用原生编排器。后台进程重启时原仲裁会话暂停，不承诺恢复任意仲裁进程状态。游戏私有牌局仍归原生 GameService；VTrade 等独立领域仍使用其入口。
 - 群聊 Flowlock、压缩、Steering 没有被扩大为新的通用功能。AA 临时联系、额外工具注入与间接委派仍有限制。语音、桌宠等保留原生模块，实际设备兼容不能由单聊测试推定。
-- Resident 正向 Provider Seal、生产可信人类审批和 WebTransport 为独立工作项；当前通信为 HTTP + SSE。高敏权限不可通过普通配对绕过。
+- Resident 正向 Provider Seal、生产可信人类审批和 WebTransport 为独立工作项。正式会话命令与观察为 HTTP + SSE；远程桌面原生通知和本机工具接入使用 R2 WS Ticket。高敏权限不可通过普通配对绕过。
 - Linux 后端及桌面、Windows 客户端安装启动、Android Firefox 隔离多端等已有分范围证据。Windows 后端、macOS、完整日用迁移及长期真实负载不在已确认的完整验收范围内。
 
 详细阶段证据见 [历史档案索引](archive/README.md)。日用候选风险回执见 [pilot-risk.json](evidence/core-pilot-01-r/pilot-risk.json)。

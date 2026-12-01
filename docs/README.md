@@ -1,6 +1,8 @@
 # VCP Core 文档导航
 
-> 现行工程基线：Pilot 01-R，`0a1f35899294bceec3131e39bd92e71b45b984d7`。本文档按当前主线组织，不代表所有平台与功能已经通过正式发行验收。
+> **版本口径（2026-12-01 核对）**：历史固定候选 Pilot 01-R（0a1f358）；本地 main 核对点 6e8ff16；当前审查源码基线 24b1916f（原生恢复实现 10e0263，遵循 AGENTS.md §3）；生产观测版本 e85cc14。审查分支与本地 main 不是同一提交，生产亦不是当前完整候选。后续实现以实际检出的提交为准；生产状态必须重新核验，不由本文推定。
+>
+> R2 票据实现已进入审查候选及现网版本；P2 生产入口切换有通过回执，后续维护已验证 Windows 通道恢复。实体 PWA、实际原生工具执行、完整生产权限/日志验收及旧入口退场仍按各自证据确认。NCC 恢复包与主权契约不是生产能力已全面恢复的证明。
 
 本项目已从 NativeSync 跨端同步体系演进为由 ToolBox 直接管理的 VCP Core。新开发、部署与故障排查请优先从现行文档进入，避免沿用早期施工方案。
 
@@ -12,18 +14,25 @@
 | [VISION](VISION.md) | 长期产品愿景、终局架构、领域权威及完成标准 |
 | [AGENTS](../AGENTS.md) | 长期施工纪律、Core 主权契约（四项主权、四道逻辑接缝）与不可破坏的工程边界 |
 | [ARCHITECTURE](ARCHITECTURE.md) | 运行架构、数据权威、Work 生命周期、身份与原生能力边界 |
-| [Pilot 01-R 部署与配对](core-pilot-01-r.md) | Linux 服务端、远程 HTTPS、桌面/PWA 配对、数据库身份、备份恢复 |
-| [独立本机 Core 启动记录](evidence/core-closeout/README.md#pilot-启动与产物) | 本机模式的构建与启动；数据库身份规则以 Pilot 01-R 部署文档为准 |
+| [部署与配对（含 R2 接入）](core-pilot-01-r.md) | Linux 服务端、远程 HTTPS、桌面/PWA 配对、WS 通道授权、数据库身份、备份恢复 |
+| [独立本机 Core 启动记录](evidence/core-closeout/README.md#pilot-启动与产物) | 本机模式的构建与启动；数据库身份规则以当前部署文档及对应版本源码为准 |
 | [构建与测试](../README.md#快速开始) | Node 24、锁定依赖、原生组件及回归入口 |
 | [开发方向](../README.md#开发方向) | 日用迭代、上游继承及独立兼容工作流 |
 
-## 后续架构提案
+## 里程碑与当前演进
 
-以下文档描述待实施设计，不代表现行能力或生产验收通过，也不阻塞当前 Pilot。
+各文档的测试及部署结果只适用于各自记录的版本；实施过的 RFC 仍保留原设计与验收要求，不等于全部场景已验收。
 
 | 文档 | 状态与范围 |
 | --- | --- |
-| [v2 统一设备身份与短时 WS Ticket · RFC R2](rfcs/v2-device-identity-ws-ticket-r2.md) | 修订提案，尚未实施；首个切片为 remote 桌面的通知与本机工具通道 |
+| [STABILITY-R1](stability-r1.md) | 日用前原生稳定性修复及隔离验收 |
+| [上游继承 R1](upstream-convergence-r1.md) | ToolBox 699ed4b、VCPChat 6f77337 的继承基线与验证边界 |
+| [桌面连接体验 R1](desktop-connection-experience-r1.md) | 连接、状态、配对与恢复的阶段记录 |
+| [原生人格与稳定身份](native-persona-lifecycle-r1.md) · [原生记忆](core-native-memory-r1.md) | 人格权威、资源授权、原生召回与执行接合 |
+| [R2 设备身份与 WS Ticket](rfcs/v2-device-identity-ws-ticket-r2.md) | 实现已入审查候选与生产版本；[传输专项测试](../tests/native/core-ws-transport-final.test.cjs)，生产实际范围见版本口径 |
+| [NCC 配置收敛](core-native-config-convergence-r1.md) · [规则编辑](core-native-rule-authoring-r1.md) | 历史候选实现与验收；全量规则投影待按主权契约删除 |
+| [NCC 配置准入](core-native-config-admission-r1.md) · [配置恢复](core-native-config-restoration-r1.md) | 历史候选与隔离恢复证据，不是生产完整激活 |
+| [现行架构](ARCHITECTURE.md#已确认的目标契约与当前差异) | 已确定的部署前减法及当前实现差异 |
 
 ## 按任务查阅
 
@@ -34,7 +43,7 @@
 | 新建本机或远程个人工作空间 | [运行模式](ARCHITECTURE.md#运行形态与接入) · [部署说明](core-pilot-01-r.md) |
 | 接入已有 Agent、迁移历史与附件 | [数据归属与迁移](ARCHITECTURE.md#存储检索与历史迁移) |
 | 排查数据库身份变化或进行冷备 | [数据库身份、备份与恢复](core-pilot-01-r.md#数据库身份备份与恢复) |
-| 核对日用候选的实际验证范围 | [远程联验](evidence/core-pilot-01-r/remote.json) · [日用风险回执](evidence/core-pilot-01-r/pilot-risk.json) |
+| 核对日用候选的实际验证范围 | 本页版本口径及里程碑；[Pilot 历史远程联验](evidence/core-pilot-01-r/remote.json) · [历史风险回执](evidence/core-pilot-01-r/pilot-risk.json) |
 | 追溯早期实现、决策或工程证据 | [历史档案索引](archive/README.md) |
 
 ## 阅读规则

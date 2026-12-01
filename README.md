@@ -6,9 +6,9 @@ VCP Integrated 基于 [VCPToolBox](https://github.com/lioensky/VCPToolBox) 与 [
 
 当前 `main` 已转向 **VCP Core** 架构。Core 由 ToolBox 宿主直接管理，统一负责正式会话、上下文装配、Work（执行工作项）及历史提交。本机与远程部署复用同一内核；用户可以关闭桌面、在手机上观察或追问，再从另一台设备接回原有会话，而不是在客户端之间复制执行状态。
 
-> 当前阶段：**Pilot 01-R，个人日用试运行**。已完成本机及远程独立运行验证，尚非 VCP Core 1.0 稳定发行版。
+> 当前阶段：**R2 个人日用试运行与原生能力收敛**。已具备正式会话权威与远程桌面 R2 通道，仍待配置、原生能力及真实日用验收收口，尚非 VCP Core 1.0 稳定发行版。
 >
-> 固定候选：[vcp-core-v1-pilot-01-r](https://github.com/JENN2046/vcp-integrated/tree/vcp-core-v1-pilot-01-r) · [部署与设备配对](docs/core-pilot-01-r.md)
+> 历史固定候选：[vcp-core-v1-pilot-01-r](https://github.com/JENN2046/vcp-integrated/tree/vcp-core-v1-pilot-01-r)；开发审查版本、本地 main、生产观测版本与验收范围以 [版本口径及里程碑](docs/README.md) 为准，不将它们混称为同一已上线版本。
 
 ## 文档
 
@@ -25,6 +25,7 @@ flowchart TB
         Core --> Data[("SQLite · 正式消息、Work、删除事实")]
         Core --> Files["附件对象"]
         Core --> Engine["原生模型与工具执行管线"]
+        Access <-->|远程桌面 R2 WS Ticket| Engine
         Data --> CDS["CDS / Tantivy · 可重建检索索引"]
     end
     Engine --> Provider["模型 Provider"]
@@ -33,8 +34,8 @@ flowchart TB
 
 | 组件 | 职责 |
 | --- | --- |
-| [VCP Core](apps/server/core) | 正式话题、配置快照、消息、Work、工具结果、设备接入与恢复决策。 |
-| [VCPToolBox](apps/server) | 复用原生预处理、模型请求、工具循环及插件生态；管理 Core 生命周期。 |
+| [VCP Core](apps/server/core) | 账本、门牌、围栏、桥接；正式会话与 Work 权威，遵循 [Core 主权契约](AGENTS.md)。 |
+| [VCPToolBox](apps/server) | 原生配置、人格、知识与工具领域权威；执行预处理、模型请求、工具循环、插件与审批，管理 Core 生命周期。 |
 | [VCPChat](apps/desktop) | 原生桌面交互、Agent 配置、会话视图及桌面能力节点。 |
 | [移动端 PWA](apps/mobile) | 设备配对、话题浏览、附件展示、任务观察与继续交互。 |
 | [共用模块](packages) | 复用原生聊天规则、消息处理及执行契约。 |
@@ -47,7 +48,7 @@ flowchart TB
 - **统一会话与生命周期**：单聊、常规群聊、JEV 动态仲裁及斗地主公开会话已接入 Core。Agent 配置和话题删除保留删除墓碑，防止旧 ID 被静默复用。
 - **原生能力继承**：复用 ToolBox 工具管线、AgentAssistant、TopicSponsor、单聊 Flowlock、上下文压缩、服务端 Agent 提示词别名，以及 Canvas、Workspace、活引用等资源接入。
 - **记忆与检索**：ToolBox 运行原生日记检索及工具刷新。Core 按话题变更序号更新 CDS/Tantivy 的可重建投影，支持 DeepMemo 带权查询、相邻消息窗口及 TopicMemo 授权历史读取。
-- **身份与数据连续性**：远程设备独立配对、权限检查及撤销；客户端绑定数据库 `storageId`，拒绝同址误接其他数据库。备份恢复保留原有消息、Work、附件和删除事实。
+- **身份与数据连续性**：远程设备独立配对、权限检查及撤销；客户端绑定数据库 storageId，拒绝同址误接其他数据库。R2 支持由设备身份派生短时 WS Ticket，接入已授权的桌面通知与本机工具。备份恢复保留原有消息、Work、附件和删除事实。
 - **执行恢复边界**：请求重试核对原 Work；已确认事实可读回，副作用未知的执行保留待核对，不承诺所有工具均可自动重放。
 
 上述能力以已验证的场景及原生权限为边界，并不意味着所有旧版功能均已迁移。[原生能力与边界](docs/evidence/core-closeout/README.md) · [高级群聊与记忆](docs/evidence/core-m4/README.md) · [RC-01 验收](docs/evidence/core-rc01/README.md)
@@ -83,18 +84,11 @@ npm run build
 
 部署远程模式时，后端保持回环监听，HTTPS 代理仅暴露必要的 Core 与 PWA 路径。请勿关闭证书校验，也不要直接覆盖既有日用数据目录或安装环境。
 
-## 验证记录
+## 验证与里程碑
 
-下表记录 Pilot 01-R 的历史验收。本轮瘦身候选的验证范围见[现行架构](docs/ARCHITECTURE.md#当前纠偏路线与已知缺口)。
+从 [文档导航：版本口径与里程碑](docs/README.md) 查看 Pilot 固定候选、稳定性修复、上游继承、桌面连接闭环、R2 通道接入及 NCC 配置恢复的各自证据。[现行架构](docs/ARCHITECTURE.md) 区分已实施接线与尚待落实的主权契约减法；[历史档案](docs/archive/README.md) 保留原有验收，不将旧测试计数当作本提交的新回归结果。
 
-| 场景 | 已有证据 |
-| --- | --- |
-| 独立本机运行 | 移除 NativeSync 插件后，真实 Electron 发送、退出、Core 继续执行及后端重启读回通过。[回执](docs/evidence/core-closeout/local-core.json) |
-| 远程多端 | Linux Electron 与实体 Android Firefox 经隔离 HTTPS 入口连续交互；两轮真实视觉模型请求、四条正式消息及原附件读回一致。[回执](docs/evidence/core-pilot-01-r/remote.json) |
-| 日用数据风险 | 删除墓碑、原生提示词绑定、同地址换库拒绝、完整备份恢复通过隔离联验。[回执](docs/evidence/core-pilot-01-r/pilot-risk.json) |
-| 原生与协作回归 | 原生 356 项通过、6 项历史夹具默认跳过；协作 61 项通过。六项历史夹具曾在 Pilot 01 单独恢复复验通过。 |
-
-已构建 Linux ToolBox、Linux AppImage、Windows x64 客户端和 PWA 候选。Windows 安装器仍未签名，Windows 的验收范围主要为客户端安装与启动，服务端联验以 Linux 为主。当前没有 macOS 实机验收结论。
+当前服务端主要面向 Linux；各平台真实验收范围见对应阶段回执。实体移动端、完整日用历史与原生能力仍需生产使用验证，Windows 安装器签名及 macOS 实机验收不能由旧候选结果推定。
 
 ### 本地测试
 
@@ -121,26 +115,18 @@ NativeSync 是本项目早期跨端集成与执行连续性研究的基础。VCP
 
 - 以真实日用驱动稳定性、性能与原生功能完善，持续提升桌面和移动端体验。
 - 保持与 VCPChat、VCPToolBox 上游能力的继承，减少不必要的私有分叉。
-- Resident 正向 Provider Seal、生产可信客户端审批及 WebTransport 保持独立验证。现阶段客户端通信使用 HTTP + SSE，设备配对不等于可信人类审批资格。
+- Resident 正向 Provider Seal、生产可信客户端审批及 WebTransport 保持独立验证。正式会话命令与观察流使用 HTTP + SSE；远程桌面通知与本机工具通道支持 R2 短时 WS Ticket。设备配对不等于可信人类审批资格。
 - 持续完善跨平台交付和完整日用历史迁移。稳定后再进入 VCP Core 1.0。
 
 ## 版本与历史
 
 | 引用 | 定位 |
 | --- | --- |
-| [main](https://github.com/JENN2046/vcp-integrated/tree/main) | 当前 VCP Core 开发主线 |
+| [main](https://github.com/JENN2046/vcp-integrated/tree/main) | 公开开发主线；不等同于未合并的本地审查候选或生产发行 |
 | [codex/vcp-core-v1](https://github.com/JENN2046/vcp-integrated/tree/codex/vcp-core-v1) | Core 开发分支 |
 | [vcp-core-v1-pilot-01-r](https://github.com/JENN2046/vcp-integrated/tree/vcp-core-v1-pilot-01-r) | 固定的本机与远程日用候选 |
 | [vcp-core-v1-pilot-01](https://github.com/JENN2046/vcp-integrated/tree/vcp-core-v1-pilot-01) | 固定的独立本机候选 |
 | [codex/integration-main](https://github.com/JENN2046/vcp-integrated/tree/codex/integration-main) | 原 NativeSync 整合版历史基线 |
-
-## 日用前稳定性候选
-
-[STABILITY-R1](docs/stability-r1.md) 记录主窗群聊排序、原生删除恢复、TopicSponsor 重放及 Core 群聊预览的修复与隔离验收。上游版本和此前验收范围见下节。
-
-## 上游继承候选
-
-本轮从集成基线 `5f40589` 接入 VCPToolBox `699ed4b` 和 VCPChat `6f77337`。原生 HTTP 接口保留客户端提供的工具及调用 ID；启用宿主原生 FC 时，ToolBox 在自己的工具循环内执行。正式会话仍由 Core 接纳 Work 和提交终稿。版本、PR 取舍和验收范围见[本轮记录](docs/upstream-convergence-r1.md)。
 
 ## 上游与许可
 
