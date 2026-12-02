@@ -495,6 +495,23 @@ class CoreService {
         return this.local.createMobileAgent(actor, requestId, input, config);
     }
 
+    createMobileTopic(actor, workspace, body) {
+        const { requestId, name, sourceKey } = body || {};
+        if (!body || Object.keys(body).some(key => !['requestId', 'name', 'sourceKey'].includes(key)) ||
+            typeof name !== 'string' || !name.trim() || name.length > 100 ||
+            typeof sourceKey !== 'string' || !/^local_[a-f0-9]{64}$/.test(sourceKey)) {
+            throw failure('INVALID_CORE_TOPIC_CREATION', 400);
+        }
+        return this.local.createMobileTopic(actor, requestId, { name: name.trim(), sourceKey }, () => {
+            this.topic(actor, workspace, sourceKey, 'execute');
+            const source = this.local.row(workspace, sourceKey);
+            if (source.owner_type === 'group' && !this.supportsGroup(this.local.definition(source).config.group)) {
+                throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
+            }
+            return source;
+        });
+    }
+
     async agentCreationModels() {
         const models = (await this.availableChatModelIds()).filter(model => model.length <= 200);
         return { models, defaultModel: models.includes(this.defaultAgentModel) ? this.defaultAgentModel : null };

@@ -152,17 +152,35 @@ class LocalWorkspace {
         return this.store.command(subject.principal, requestId, { op: 'createAgent', ...input }, () => {
             const agentId = 'mobile_' + randomUUID();
             const topicId = 'default';
-            const key = localTopicKey('agent', agentId, topicId);
             const { tavernRules, executionPolicy, ...agent } = config;
-            const definition = { name: '主要对话', config: { ...config } };
-            if (this.ruleAuthoring.state()) delete definition.config.tavernRules;
             this.db.prepare("INSERT INTO core_owners (owner_type,id,configuration,version) VALUES('agent',?,?,1)")
                 .run(agentId, JSON.stringify(agent));
-            this.db.prepare(`INSERT INTO core_topics (id,owner_type,owner_id,native_topic,configuration,hash,version,origin_source,created_at)
-                VALUES(?,'agent',?,?,?,?,1,?,?)`)
-                .run(key, agentId, topicId, JSON.stringify(definition), signature(definition), subject.sourceId, Date.now());
-            this.store.ensureConversation({ workspace: this.workspace, key, ownerId: agentId });
+            const key = this.insertTopic(subject, 'agent', agentId, topicId, '主要对话', config, Date.now());
             return { agentId, topicId, key };
+        });
+    }
+
+    insertTopic(subject, ownerType, ownerId, topicId, name, config, createdAt) {
+        const key = localTopicKey(ownerType, ownerId, topicId);
+        const definition = { name, config: { ...config } };
+        if (this.ruleAuthoring.state()) delete definition.config.tavernRules;
+        this.db.prepare(`INSERT INTO core_topics (id,owner_type,owner_id,native_topic,configuration,hash,version,origin_source,created_at)
+            VALUES(?,?,?,?,?,?,1,?,?)`)
+            .run(key, ownerType, ownerId, topicId, JSON.stringify(definition), signature(definition), subject.sourceId, createdAt);
+        this.store.ensureConversation({ workspace: this.workspace, key, ownerId });
+        return key;
+    }
+
+    createMobileTopic(subject, requestId, input, resolveSource) {
+        return this.store.command(subject.principal, requestId, { op: 'createTopic', ...input }, () => {
+            const source = resolveSource();
+            const { owner_type: ownerType, owner_id: ownerId } = source;
+            // Inherit the server-owned execution configuration, without copying history or historical rules.
+            const config = { ...this.definition(source).config, tavernRules: [] };
+            const createdAt = Date.now();
+            const topicId = `topic_${createdAt}_${randomUUID()}`;
+            const key = this.insertTopic(subject, ownerType, ownerId, topicId, input.name, config, createdAt);
+            return { key, topicId, ownerType, ownerId };
         });
     }
 

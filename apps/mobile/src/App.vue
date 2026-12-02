@@ -692,7 +692,7 @@ async function api(route,body,requestHeaders={},signal,suppressPairRequired=fals
  }
  return result;
 }
-const coreAgentWorkspace=ref(''), canCreateAgent=ref(false);
+const coreAgentWorkspace=ref(''), canCreateAgent=ref(false), canCreateTopic=ref(false);
 const agentCreationDialog=ref(null), creatingAgent=ref(false), agentCreationError=ref(''), agentCreationModels=ref([]);
 const agentCreationStorageBlocked=ref(false), agentCreationDefaultModel=ref(null), agentCreationModelsLoading=ref(false);
 const agentCreationDraft=ref({name:'', model:'', instructions:''}), pendingAgentCreation=ref(null);
@@ -700,9 +700,10 @@ const agentCreationKey=computed(()=>canCreateAgent.value&&paired.value&&coreAgen
  ? 'vcp.mobile.agent-creation.v1:'+recoveryContext.value.entryId+':'+recoveryContext.value.sessionMarker : '');
 const agentCreationPath=()=> 'core/'+encodeURIComponent(coreAgentWorkspace.value)+'/agent-creation';
 
-function readAgentCreationPermission(snapshot){
+function readCreationPermissions(snapshot){
  coreAgentWorkspace.value=snapshot.server?.mode==='core'&&typeof snapshot.workspace==='string'?snapshot.workspace:'';
  canCreateAgent.value=Boolean(coreAgentWorkspace.value&&snapshot.canCreateAgent===true);
+ canCreateTopic.value=Boolean(coreAgentWorkspace.value&&snapshot.canCreateTopic===true);
 }
 watch(agentCreationKey,key=>{
  agentCreationDialog.value?.close();
@@ -817,6 +818,97 @@ async function createCoreAgent(){
  }finally{creatingAgent.value=false;}
 }
 
+const topicCreationDialog=ref(null), topicCreationName=ref(''), topicCreationError=ref('');
+const creatingTopic=ref(false), pendingTopicCreation=ref(null), topicCreationSource=ref(null), topicCreationStorageBlocked=ref(false);
+const topicCreationSourceOption=computed(()=>{
+ const eligible=t=>t.coreSingle&&t.executable;
+ return visibleTopics.value.find(t=>t.key===selected.value&&eligible(t))||visibleTopics.value.find(eligible);
+});
+const topicCreationKey=computed(()=>canCreateTopic.value&&paired.value&&validSessionRecovery(recoveryContext.value)
+ ? 'vcp.mobile.topic-creation.v1:'+recoveryContext.value.entryId+':'+recoveryContext.value.sessionMarker : '');
+
+watch(topicCreationKey,key=>{
+ topicCreationDialog.value?.close();
+ pendingTopicCreation.value=null;
+ topicCreationSource.value=null;
+ topicCreationName.value='';
+ topicCreationError.value='';
+ topicCreationStorageBlocked.value=false;
+ if(!key)return;
+ try{
+  const saved=sessionStorage.getItem(key);
+  if(!saved)return;
+  const record=JSON.parse(saved);
+  if(!/^[0-9a-f-]{36}$/.test(record.requestId)||!/^local_[a-f0-9]{64}$/.test(record.sourceKey)||
+    typeof record.name!=='string'||!record.name.trim()||record.name.length>100)throw Error();
+  pendingTopicCreation.value=record;
+  topicCreationName.value=record.name;
+ }catch{
+  topicCreationStorageBlocked.value=true;
+  topicCreationError.value='无法读回待确认的话题请求，请先核对话题列表。';
+ }
+});
+
+function openTopicCreation(){
+ if(!topicCreationKey.value||creatingTopic.value)return;
+ topicCreationSource.value=topicCreationSourceOption.value;
+ topicCreationDialog.value.showModal();
+}
+
+async function createCoreTopic(){
+ const key=topicCreationKey.value;
+ if(!key||creatingTopic.value||busy.value||topicCreationStorageBlocked.value)return;
+ const name=topicCreationName.value.trim();
+ const sourceKey=topicCreationSource.value?.key;
+ const body=pendingTopicCreation.value||{name,sourceKey,requestId:crypto.randomUUID()};
+ if(!body.name||!body.sourceKey)return;
+ const {entryId,sessionMarker}=recoveryContext.value;
+ const headers={'X-NativeSync-Entry-Id':entryId,'X-NativeSync-Session-Marker':sessionMarker};
+ const timeout=()=>AbortSignal.timeout(20000);
+ creatingTopic.value=true;
+ topicCreationError.value='';
+ let received=false;
+ try{
+  // Retry the same command if the response or directory refresh is lost.
+  sessionStorage.setItem(key,JSON.stringify(body));
+  pendingTopicCreation.value=body;
+  const receipt=await api('core/'+encodeURIComponent(coreAgentWorkspace.value)+'/topic-creation',body,headers,timeout(),true);
+  received=true;
+  if(key!==topicCreationKey.value)return;
+  const snapshot=await api('session',undefined,{},timeout(),true);
+  if(key!==topicCreationKey.value||snapshot.recovery?.sessionMarker!==sessionMarker)return;
+  const topic=snapshot.topics?.find(t=>t.key===receipt.key&&t.topicId===receipt.topicId&&
+   t.ownerType===receipt.ownerType&&t.ownerId===receipt.ownerId);
+  if(!topic)throw Error();
+  await api('selection',{key:topic.key},headers,timeout(),true);
+  if(key!==topicCreationKey.value)return;
+  directoryRequest++;
+  await setDirectory(snapshot,{adjustSelection:false});
+  if(!sourceMatches(topic))sourceFilter.value='*';
+  agentId.value=ownerKey(topic);
+  selected.value=topic.key;
+  topicSearch.value='';
+  sessionStorage.removeItem(key);
+  pendingTopicCreation.value=null;
+  topicCreationName.value='';
+  topicCreationDialog.value.close();
+  closePanel();
+  resetHistory();
+  await refresh();
+ }catch(error){
+  if(key!==topicCreationKey.value)return;
+  if(!pendingTopicCreation.value){
+   topicCreationError.value='无法保存待确认请求，创建尚未提交。';
+  }else if(!received&&['INVALID_CORE_TOPIC_CREATION','CORE_TOPIC_NOT_FOUND','CORE_CONVERSATION_DELETED','CORE_GROUP_MODE_NOT_MIGRATED','CORE_GAME_ORIGIN_REQUIRED'].includes(error.code)){
+   sessionStorage.removeItem(key);
+   pendingTopicCreation.value=null;
+   topicCreationError.value='无法使用这个话题的配置，请关闭后重新选择。';
+  }else{
+   topicCreationError.value=error.status===401||error.status===403?'当前设备没有新建话题的权限。':'创建结果待确认。请重试原请求。';
+  }
+ }finally{creatingTopic.value=false;}
+}
+
 function resetHistory(){closeMessageEditor(true);stopCoreObservation();terminalCoreWorks.clear();refreshing?.abort();refreshing=null;historyStart.value=0;historyProgress.value=null;expandedAttachmentText.value=new Set();historyContextReady.value=false;expandedLongText.value=new Set();jobsError.value='';baselineReady=false;switchDraft();closeNativeResult();closeAttachment();invitedAgent.value='';reviewChecks.value={};attachmentStates.value={};generation++;submissionNoticeHeld=false;historyKey='';cursor=0;messages.value=[];jobs.value=[];recoveryDetail.value='';acceptedReceipt.value=null;loadRecovery();}
 async function setDirectory(result,{initial=false,selectedTopic=null,adjustSelection=true}={}){
  const previous=selected.value,previousAgent=agentId.value;
@@ -847,7 +939,7 @@ async function refreshDirectory(force=false,{adjustSelection=true}={}){
  try{
   const snapshot=await readPairedSession();if(!current())return;
   if(snapshot.recovery?.sessionMarker!==recoveryContext.value?.sessionMarker){await session();return;}
-  readAgentCreationPermission(snapshot);
+  readCreationPermissions(snapshot);
   await setDirectory({topics:snapshot.topics,agents:snapshot.agents},{adjustSelection});
  }catch(e){if(current()){
   if(pairRequired(e))markPairRequired();
@@ -864,7 +956,7 @@ async function session({startupSignal,alreadyLocked=false}={}){const epoch=authE
  const nextRecovery=validSessionRecovery(r.recovery)?{version:1,entryId:r.recovery.entryId,sessionMarker:r.recovery.sessionMarker}:null;
  if(nextRecovery?.entryId!==recoveryContext.value?.entryId||nextRecovery?.sessionMarker!==recoveryContext.value?.sessionMarker){authEpoch++;switchDraft('');stopCoreObservation();closeNativeResult();closeAttachment();submissionNoticeHeld=false;acceptedReceipt.value=null;recoveryDetail.value='';}
  recoveryContext.value=nextRecovery;paired.value=true;online.value=true;server.value=r.server||server.value;serverUrl.value=r.server?.serverUrl||serverUrl.value;
- readAgentCreationPermission(r);
+ readCreationPermissions(r);
  await setDirectory({topics:r.topics,agents:r.agents},{initial:true,selectedTopic:r.selectedTopic});loadRecovery();await refresh();
  }catch(e){if(!startupSignal?.aborted&&epoch===authEpoch){
   if(pairRequired(e))markPairRequired();
@@ -1867,6 +1959,19 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
     </div>
    </form>
  </dialog>
+ <dialog ref="topicCreationDialog" class="agent-creation-dialog" aria-labelledby="topic-creation-title" @keydown.esc.stop @cancel="creatingTopic && $event.preventDefault()">
+  <form @submit.prevent="createCoreTopic">
+   <h2 id="topic-creation-title">新建话题</h2>
+   <p v-if="topicCreationSource&&!pendingTopicCreation">沿用「{{topicCreationSource.topicName}}」的配置。</p>
+   <label for="topic-creation-name">话题名称</label>
+   <input id="topic-creation-name" v-model="topicCreationName" maxlength="100" required autofocus :readonly="Boolean(pendingTopicCreation)||creatingTopic">
+   <p v-if="topicCreationError" role="alert">{{topicCreationError}}</p>
+   <div class="agent-creation-actions">
+    <button class="quiet-button" type="button" :disabled="creatingTopic" @click="topicCreationDialog.close()">关闭</button>
+    <button type="submit" :disabled="creatingTopic||busy||topicCreationStorageBlocked||!topicCreationName.trim()">{{creatingTopic?'正在确认…':pendingTopicCreation?'重试创建':'创建'}}</button>
+   </div>
+  </form>
+ </dialog>
  <dialog v-if="messageEditor" ref="messageEditDialog" class="agent-creation-dialog" aria-labelledby="message-edit-title" @cancel.prevent="closeMessageEditor()">
   <form @submit.prevent="saveMessageEditor">
    <h2 id="message-edit-title">{{messageEditor.confirmation?'删除消息':'编辑消息'}}</h2>
@@ -1995,6 +2100,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <div class="agent-heading"><AgentAvatar :src="activeAgent?.avatar" :name="activeAgent?.name"/><div>
       <label for="agent-select">Agent / 群聊</label><select id="agent-select" v-model="agentId" @change="selectAgent" :disabled="busy"><option v-for="a in visibleAgents" :key="a.id" :value="a.id">{{a.name}}<template v-if="sourceFilter==='*'&&sources.length>1"> · {{sourceName(a)}}</template></option></select>
      </div><button v-if="agentCreationKey" class="quiet-button" type="button" :disabled="busy" @click="openAgentCreation">{{pendingAgentCreation?'重试创建':'新建助手'}}</button></div>
+     <button v-if="topicCreationKey&&(topicCreationSourceOption||pendingTopicCreation)" id="new-topic" class="quiet-button" type="button" :disabled="busy" @click="openTopicCreation">{{pendingTopicCreation?'核对新建话题':'新建话题'}}</button>
      <label class="topic-search"><MobileIcon name="search"/><span class="sr-only">搜索当前 Agent 的话题</span><input id="topic-search" v-model="topicSearch" type="search" placeholder="搜索话题名称或 ID" maxlength="160"></label>
     </div>
     <ul v-if="searchedTopics.length" class="topic-list">

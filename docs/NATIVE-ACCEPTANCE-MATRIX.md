@@ -57,6 +57,8 @@
 
 | E36 | PHONE-FORMAL-NATIVE-CODE-COPY.json | 已配对的实体 Android PWA 使用实际触摸触发原生代码复制，应用报告剪贴板写入成功。正式话题 Work 数仍为 12。 | 证据覆盖实体手机复制交互，剪贴板未另行读取。 |
 
+| E37 | [新建话题与权限回归](../tests/collaboration/core-agent-creation.test.cjs) | PWA 通过普通已配对执行会话创建空话题，配置来自所选已有话题。回执丢失后重开并重试只创建一次，原话题草稿保留，桌面目录可见，创建过程零 Work。只读配对、错误会话绑定和客户端配置注入均被拒绝。 | 已通过隔离 HTTPS 和浏览器构建回归，尚未部署到正式环境。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单

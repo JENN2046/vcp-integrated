@@ -181,14 +181,22 @@ class RemoteAccess {
                 };
                 res.json(await this.core.createMobileAgent(admit(), req.body, admit));
             });
+            router.post('/api/core/:workspace/topic-creation', exchange, (req, res) => {
+                if (this.core.runner.draining) throw failure('HOST_DRAINING', 503);
+                authorize(req, req.params.workspace, 'read');
+                const actor = authorize(req, req.params.workspace, 'execute');
+                this.requireSubmissionContext(req);
+                res.json(this.core.createMobileTopic(actor, req.params.workspace, req.body));
+            });
             router.use(service, core);
             router.get('/api/session', (req, res) => {
                 const actor = authorize(req, workspace, 'read');
                 const session = find(req);
                 const permissions = JSON.parse(session.scopes);
-                const directory = this.core.local.mobileDirectory(actor, permissions.includes('shared:' + workspace + ':execute'), this.core.historyDeleted);
+                const execute = permissions.includes('shared:' + workspace + ':execute');
+                const directory = this.core.local.mobileDirectory(actor, execute, this.core.historyDeleted);
                 res.json({ authenticated: true, storageId: this.core.store.storageId, server, recovery: this.recovery(session), selectedTopic: session.last_topic_key,
-                    workspace, canCreateAgent: ['execute', 'create-agent'].every(permission => permissions.includes('shared:' + workspace + ':' + permission)),
+                    workspace, canCreateTopic: execute, canCreateAgent: execute && permissions.includes('shared:' + workspace + ':create-agent'),
                     ...directory, directory: { paged: false }, sharedFeatures: [], sharedPermissions: [] });
             });
             router.post('/api/selection', exchange, (req, res) => {

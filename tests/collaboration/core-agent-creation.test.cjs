@@ -42,8 +42,8 @@ test('Core Agent creation from mobile PWA preserves device scopes and a single c
         VCP_CORE_REMOTE_SESSION_HOURS: '1', VCP_CORE_DEFAULT_AGENT_MODEL: 'second-chat'
     } });
     const repository = core.store.db;
-    let loseReceipt = false, browser;
-    const creations = [];
+    let loseReceipt = false, loseTopicReceipt = false, browser;
+    const creations = [], topicCreations = [];
     app.use((req, res, next) => {
         if (req.method === 'POST' && req.path.endsWith('/agent-creation')) {
             const original = res.json.bind(res);
@@ -53,6 +53,17 @@ test('Core Agent creation from mobile PWA preserves device scopes and a single c
                 loseReceipt = false;
                 // Truncate the receipt after headers to expose the lost body
                 // instead of allowing Chromium's connection recovery to hide it.
+                res.set('Content-Type', 'application/json').set('Content-Length', '100');
+                res.write('{');
+                setTimeout(() => res.destroy(), 30);
+            };
+        }
+        if (req.method === 'POST' && req.path.endsWith('/topic-creation')) {
+            const original = res.json.bind(res);
+            res.json = result => {
+                if (result.key) topicCreations.push(result.key);
+                if (!result.key || !loseTopicReceipt) return original(result);
+                loseTopicReceipt = false;
                 res.set('Content-Type', 'application/json').set('Content-Length', '100');
                 res.write('{');
                 setTimeout(() => res.destroy(), 30);
@@ -175,6 +186,58 @@ test('Core Agent creation from mobile PWA preserves device scopes and a single c
         assert.equal(operator('agent-create', mobile.id, 'off').createAgent, false);
         assert.equal((await attempt(endpoint, 'POST', rejected)).status, 403);
         assert.equal(JSON.parse(operator('list').find(device => device.id === mobile.id).scopes).includes('shared:personal:execute'), true);
+        // A regular paired phone can create an empty topic under an existing owner.
+        const topicEndpoint = '/mobile/api/core/personal/topic-creation';
+        assert.equal((await attempt(topicEndpoint, 'POST', { requestId: randomUUID(), sourceKey: createdKey,
+            name: 'Injected', config: { model: 'other' } })).status, 400);
+        assert.equal((await attempt(topicEndpoint, 'POST', { requestId: randomUUID(), sourceKey: createdKey,
+            name: 'Stale session' }, true)).body.error.code, 'SUBMISSION_CONTEXT_CHANGED');
+        await page.type('#message-text', 'Draft for the original topic');
+        await openList();
+        await page.click('#new-topic');
+        await page.type('#topic-creation-name', 'Follow-up topic');
+        loseTopicReceipt = true;
+        const topicDialog = '[aria-labelledby="topic-creation-title"]';
+        await page.click(topicDialog + ' button[type=submit]');
+        await page.waitForFunction(selector => document.querySelector(selector + ' [role=alert]')?.textContent.includes('待确认'), {}, topicDialog);
+        await page.reload();
+        await page.waitForSelector('#conversation-navigation');
+        await openList();
+        await page.waitForFunction(() => document.querySelector('#new-topic')?.textContent.includes('核对'));
+        assert.equal(topicCreations.length, 1);
+        await page.click('#new-topic');
+        await page.click(topicDialog + ' button[type=submit]');
+        await page.waitForFunction(() => document.querySelector('.conversation-title strong')?.textContent === 'Follow-up topic');
+        assert.deepEqual(topicCreations, [topicCreations[0], topicCreations[0]]);
+        const [newKey] = topicCreations;
+        const createdTopic = core.local.desktopDirectory(core.historyDeleted, false).topics.find(topic => topic.key === newKey);
+        assert.equal(createdTopic.name, 'Follow-up topic');
+        assert.equal(createdTopic.ownerId, row.owner_id);
+        assert.equal(createdTopic.config.model, 'first-chat');
+        assert.equal(repository.prepare('SELECT count(*) n FROM messages WHERE conversation_id=?').get(newKey).n, 0);
+        assert.equal(repository.prepare('SELECT count(*) n FROM works').get().n, 1);
+        assert.equal(provider.calls.length, 1);
+        await page.reload();
+        await page.waitForFunction(() => document.querySelector('.conversation-title strong')?.textContent === 'Follow-up topic');
+        await openList();
+        await page.click('[data-topic-key="' + createdKey + '"]');
+        await page.waitForFunction(() => document.querySelector('#message-text')?.value === 'Draft for the original topic');
+
+        const reader = await browser.createBrowserContext();
+        const readerPage = await reader.newPage();
+        await readerPage.goto(origin + '/mobile/#pair=' + operator('pair', 'mobile-reader').pairingCode);
+        await readerPage.waitForSelector('#pair-submit:not([disabled])');
+        await readerPage.$eval('#pair-submit', button => button.click());
+        await readerPage.waitForSelector('#conversation-navigation');
+        assert.equal(await readerPage.$('#new-topic'), null);
+        const denied = await readerPage.evaluate(async (endpoint, sourceKey) => {
+            const { recovery } = await fetch('/mobile/api/session').then(response => response.json());
+            return (await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json',
+                'X-NativeSync-Entry-Id': recovery.entryId, 'X-NativeSync-Session-Marker': recovery.sessionMarker },
+                body: JSON.stringify({ sourceKey, name: 'Read-only attempt', requestId: crypto.randomUUID() }) })).status;
+        }, topicEndpoint, createdKey);
+        assert.equal(denied, 403);
+        await reader.close();
         assert.deepEqual(pageErrors, []);
 
         t.diagnostic('Mobile PWA creation checks ungranted and granted device scopes, same-request receipt replay, and one isolated model turn.');
