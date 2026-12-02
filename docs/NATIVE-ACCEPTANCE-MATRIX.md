@@ -36,8 +36,8 @@
 
 | E24 | ANYSEARCH-REVIEW-BEFORE.json、ANYSEARCH-REVIEW-RELEASE.json | 归属设备通过现有桌面人工核对入口释放正式 Work 8ef5e86a…9723。调用状态仍为 unknown，复核前后调用证据哈希一致，话题 Work 数均为 12。 | 保留原执行错误及未知调用记录。 |
 | E25 | KERR-DAILY-PROMPT-ACTIVATION.json、SKILL-WEATHER-FORMAL-WORK.json | 正式 Work fc0eda63…2c67 通过 Kerr 原生人格载入两个已有占位符。真实模型给出的 PDF 重排分支、首个脚本与下一阶段匹配已部署技能，天气描述与温度匹配生产缓存。该 Work 未调用工具。 | SkillBridge 行为验收到只读指导。实际文件处理及浏览器操作分别依赖相应原生工具和访问范围。 |
-| E26 | MEMORY-MAINTENANCE-LIVE-INVENTORY.json、LEGACY-INGRESS-CALLER-CORRELATION.json、MEMORY-AUTHORITY-READBACK.json | 重新确认旧写入者、四组 OneRing SQLite 与 memo，以及来自旧端的时间线摘要。两端日记有六个同路径异内容文件和一个仅旧端存在的文件。近 48 小时有 309 项模型 API 形状的成功访问，现有日志无法归属到旧 upstream 或具体设备。 | 维护窗口需协调旧入口停写。日记分歧独立保留，当前正式根继续是正式日记与索引来源。 |
-| E27 | memory-maintenance-candidate/staging-receipt-r2.json、MEMORY-MAINTENANCE-TARGETED-REGRESSION.log、DAILY-TOOLS-RUNTIME-INVENTORY.json | 正式主机暂存并核验 15 项记忆链增量资产，包括六份候选清单。20 项定向回归通过。服务账户已能解析 axios、puppeteer 和 puppeteer-core。 | 记忆链未启用。浏览器二进制和隔离、搜索 Provider 配置、工具箱作用域待接。 |
+| E26 | MEMORY-MAINTENANCE-LIVE-INVENTORY.json、LEGACY-INGRESS-CALLER-CORRELATION.json、MEMORY-AUTHORITY-READBACK.json、KERR-LEGACY-MEMORY-COVERAGE.json | 重新确认旧写入者、四组 OneRing SQLite 与 memo，以及来自旧端的时间线摘要。旧库含 Kerr 的 SQLite、memo 和时间线摘要。两端日记有六个同路径异内容文件和一个仅旧端存在的文件。近 48 小时有 309 项模型 API 形状的成功访问，现有日志无法归属到旧 upstream 或具体设备。 | 维护窗口需协调旧入口停写。日记分歧独立保留，当前正式根继续是正式日记与索引来源。 |
+| E27 | memory-maintenance-candidate/staging-receipt-r3.json、MEMORY-MAINTENANCE-TARGETED-REGRESSION.log、DAILY-TOOLS-RUNTIME-INVENTORY.json | 正式主机暂存并核验 16 项记忆链增量资产，包括六份候选清单。20 项定向回归通过，含托盘搬运后的合法时间线声明和文本仿冒拒绝。服务账户已能解析 axios、puppeteer 和 puppeteer-core。 | 记忆链未启用。浏览器二进制和隔离、搜索 Provider 配置、工具箱作用域待接。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
