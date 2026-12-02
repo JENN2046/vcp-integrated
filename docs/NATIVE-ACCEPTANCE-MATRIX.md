@@ -73,7 +73,9 @@
 
 | E44 | pwa-redo-desktop-branch-r7 的 PRODUCTION-RELEASE.json、FORMAL-R7-ACCEPTANCE.json、TEST-NATIVE-TARGETED.log | r7 合并发布且 43 项 HTTPS 资产哈希通过。正式实体 Android 单聊最新回复重生成，受理时保留旧回复，Work 完成后用新回复替换并保持同一条用户消息。jenn-home 正式桌面发起分支，回读截至目标消息的原文和两个附件，SHA-256 一致。分支零 Work。手机和桌面运行时分别发起一次重生成，均只替换助手回复。桌面读回正式终稿。23 项定向原生回归含生成失败保留原回复。 | PWA 最新正式单聊回复及 jenn-home 桌面发起分支已验收。桌面运行时调用及界面回读通过。桌面右键菜单点击、较早回复未在此轮正式验收；手机群聊见 E45。 |
 
-| E45 | pwa-group-redo-r8 的 FORMAL-R8-AND-TOOL-ACCEPTANCE.json | 正式 r8，43 项 HTTPS 资产通过。原配对 Android 对测试群中的最新 Kerr 回复发起重生成，原回复保留至提交，替换后仍为 Kerr，零占位用户消息。既有邀请 API 建立原始验收回复。独立正式 AnySearch Work 7d3e30a9…a22a 一次批量调用 returned，结果含 SQLite 和 MDN 官方来源。 | 群聊范围为已提交的最新回复，不含 JEV 或游戏。现有手机邀请器在 Core 群聊缺少成员投影，未作为本次合格项。 |
+| E45 | pwa-group-redo-r8 的 FORMAL-R8-AND-TOOL-ACCEPTANCE.json | 正式 r8，43 项 HTTPS 资产通过。原配对 Android 对测试群中的最新 Kerr 回复发起重生成，原回复保留至提交，替换后仍为 Kerr，零占位用户消息。既有邀请 API 建立原始验收回复。独立正式 AnySearch Work 7d3e30a9…a22a 一次批量调用 returned，结果含 SQLite 和 MDN 官方来源。 | 群聊范围为已提交的最新回复，不含 JEV 或游戏。手机邀请成员和连续邀请后重生成见 E46。 |
+
+| E46 | r8-group-member-projection 的 FORMAL-ACCEPTANCE.json | 正式 r8 手机邀请器可选 Kerr，真机提交邀请并读回回复。随后重生成最新回复，保留上一条助手上下文和原发言者，成功保存后才替换，群聊仍无占位用户消息。目录仅投影成员 ID、显示名、可用状态。独立 AnySearch 正式 Work 8d34d413…8ad4 动态查询 code 子域目录，工具一次 returned，确认代码文档和 library 参数。 | 两项群聊修复均为服务端增量，沿用 r8 前端与已配对手机。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
