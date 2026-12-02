@@ -53,6 +53,8 @@ flowchart TB
 
 上述能力以已验证的场景及原生权限为边界，并不意味着所有旧版功能均已迁移。[原生能力与边界](docs/evidence/core-closeout/README.md) · [高级群聊与记忆](docs/evidence/core-m4/README.md) · [RC-01 验收](docs/evidence/core-rc01/README.md)
 
+[统一原生能力恢复矩阵](docs/NATIVE-CAPABILITY-MATRIX.md)记录旧生产、正式 Core、桌面和 PWA 的运行差异。[真实验收矩阵](docs/NATIVE-ACCEPTANCE-MATRIX.md)记录已实测场景和待补证据。
+
 ## 快速开始
 
 ### 1. 构建

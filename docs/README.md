@@ -8,6 +8,9 @@
 
 ## 现行文档
 
+- [原生能力恢复矩阵](NATIVE-CAPABILITY-MATRIX.md)
+- [真实验收矩阵及剩余能力清单](NATIVE-ACCEPTANCE-MATRIX.md)
+
 | 文档 | 适用场景 |
 | --- | --- |
 | [项目首页](../README.md) | 产品定位、功能范围、构建入口和版本 |

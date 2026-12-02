@@ -1,0 +1,29 @@
+# NATIVE-PARITY 真实验收与剩余能力
+
+[统一恢复矩阵](NATIVE-CAPABILITY-MATRIX.md)描述各端源码和部署状态。验收证据按实际场景签发。正式生产或实体设备的回执，与隔离模型、浏览器回归和源码观察分别记录。
+
+| 证据 | 已核实对象 | 类型与结论 | 待验范围 |
+| --- | --- | --- | --- |
+| E01 | daily-ui-emoji-release 的 CUTOVER.json、LIVE-PRODUCTION.json、QLL6-EA1403D-COLD-OPEN.json | 正式 ea1403d、五服务正常、冷备和旧入口留存，42 项 PWA 资产及 r2 Worker 发布。模型 Work f8bd13ad…d6ae 选择「完工撒花」。QLL-6 冷开显示图片，读取 AA 归档前后话题 Work 数均为 9。 | 生产数据已进入新版本；任何恢复按当前事实和回执处理。 |
+| E02 | native-parity-20261202 的 QLL6-FINAL-SCREENSHOT-RECEIPT.json、PRODUCTION-PHONE-RENDER.jpg | 实体 Android 正式话题截图。本人复核图像实际可见，窄屏卡片的连续英文在屏内换行。截图 SHA-256 为 8fec83153e69eda96f937b8ea008a807eebe78b5e08d08ae361978750476127d。 | 这份截图尚未证明强制冷开或手机端打开正式 AA 归档。 |
+| E03 | PROD-CEF3057-FINAL 的 D-STAGE-ACCEPTANCE.json、C-KERR-V2-EFFECTIVE.json | 正式模型与真实 Work。Kerr 的知识召回、AA 重启后归档哈希、冷库前置拒绝、实体手机同题接续以及撤销隔离会话均有证据。 | 独立 Kerr 语料缺失；AA 和记忆的扩展资源范围按授权另验。 |
+| E04 | 隔离 Android 归档截图及 [PWA 富渲染回归](../tests/collaboration/core-mobile-native-rich-pwa.test.cjs) | 实体机隔离数据确认历史回复能打开 AA 报告且 Work 数不增长。浏览器通过完整静态格式、Worker 注册、错误任务关联和脚本阻断回归。 | 正式手机冷开启用新版及正式 AA 回读尚待实测。 |
+| E05 | qll6-client-review 的 PROFILE-PAIRED.json、DAY-USE-QLL6-CONFIG-VERIFIED.json | 正式独立日用 Profile，权限 read、execute、config，原三会话保留，Kerr 授权哈希一致。 | 依赖长期日用的稳定性与 p3 退役决策留到观察后。 |
+| E06 | [跨设备压缩](evidence/cross-device-compaction)、[移动提交与恢复](../tests/collaboration/core-mobile-submission-recovery.test.cjs)、日用门禁记录 | 原生或候选联验记录。正式手机在阶段 D 追问、QLL-6 回读已有证据。 | 20–30 轮真实日用与 TTFT、隔夜休眠、手机冷开、长会话压缩、跨端接续分开采证。 |
+| E07 | [原生记忆](core-native-memory-r1.md)、qll6-client-review 的 KERR-CORPUS.md | 隔离资产迁移与向量复核，正式 Kerr 的知识召回。独立 Kerr 目录无权威语料，保留现有迁移证据。 | OneRing 等前处理、日记管理与状态注入逐项验收。 |
+| E08 | [架构](ARCHITECTURE.md)、[常规工具回执](evidence/ordinary-tools/desktop/receipt.json)、[协作套件](../tests/collaboration/README.md) | 已有实现及候选覆盖可按源码路径复验。正式启用与真实结果独立记录。 | 群聊规则、桌面交互资源、消息操作与受控工具代表链需要生产或专门候选证据。 |
+| E09 | native-parity-20261202 的 PRODUCTION-INVENTORY.json、QLL6-INVENTORY.json | 安装目录、活动服务、当前提交、清单类型及选定日志标记的只读盘点。 | 目录存在、清单启用与每项实际运行结果分别举证。旧公网使用者及替代覆盖待核。 |
+| E10 | [配置恢复](core-native-config-restoration-r1.md)、E09 旧生产清单 | 原生摄影相关接口和插件为历史线索。 | 核实真实宿主、可达 Provider、业务对象权限和只读闭环。 |
+| E11 | [PWA 渲染候选回归](../tests/collaboration/core-mobile-native-rich-pwa.test.cjs) | 最小客户端候选。由应用创建的复制按钮调用现有剪贴板方法，Chromium 核对了复制的原样代码；原脚本边界、归档和 Work 计数通过回归。 | 最新候选尚未正式发布，待实体手机核对交互。 |
+
+原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
+
+## 剩余能力清单
+
+- 批次一补正式手机的冷开及 AA 历史报告读取，记录报告读前后的 Work 计数。
+- 批次二复验真实各端的公式、SVG、Mermaid、静态卡片、代码复制、媒体和原生交互。继续用同一原生编译器，按客户端分别核验能力。
+- 批次三核对编辑、删除、重生成、引用、分支、搜索及附件的桌面/PWA 对齐。先接现有 Core 操作合同，再做真实跨端收敛。
+- 批次四验证前处理、日记管理、人格编辑及状态读取。独立 Kerr 语料在发现权威来源后再复开。
+- 批次五完成日用工具与摄影场景的真实只读链，随后核对外部费用、数据范围与业务写权限。
+- 批次六验收异步、定时、外发、文件和高敏工具的原生回执及可信人类审批。独立副作用保有自己的被派发、结算、取消和未知状态。
+- 按原计划继续 48–72 小时日用观察。12 月 4 日 18:29（新加坡时间）资源复查已安排。Core 首周结构冻结。
