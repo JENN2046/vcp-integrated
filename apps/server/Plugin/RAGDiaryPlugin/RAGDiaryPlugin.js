@@ -73,7 +73,7 @@ class RAGDiaryPlugin {
         this.pushVcpInfo = null;
         this.enhancedVectorCache = {};
         this.timeParser = new TimeExpressionParser('zh-CN', DEFAULT_TIMEZONE);
-        this.semanticGroups = new SemanticGroupManager(this);
+        this.semanticGroups = new SemanticGroupManager(this, { defer: true });
         this.contextVectorManager = new ContextVectorManager(this);
         this.metaThinkingManager = new MetaThinkingManager(this);
         this.aiMemoHandler = null;
@@ -266,6 +266,7 @@ class RAGDiaryPlugin {
         console.log('[RAGDiaryPlugin] 开始加载配置...');
         await this.loadConfig();
         await this.loadRagParams();
+        await this.semanticGroups.ensureReady();
         await this.tdbProcessor.loadConfig(); // 🧊 加载 tdb_tags.json（可选）
         this._startRagParamsWatcher();
         this._startRagTagsWatcher();

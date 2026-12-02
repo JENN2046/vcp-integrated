@@ -7,6 +7,7 @@ const { assertSafePath } = require('../../modules/safeFilePath');
 module.exports = function(options) {
     const router = express.Router();
     const { dailyNoteRootPath, vectorDBManager } = options;
+    const semanticGroupRoot = path.resolve(process.env.RAG_NATIVE_STATE_DIR || path.join(__dirname, '..', '..', 'Plugin', 'RAGDiaryPlugin'));
     const ragParamsPath = path.join(__dirname, '..', '..', 'rag_params.json');
     const ragParamThemesDir = path.join(__dirname, '..', '..', 'rag_params_themes');
 
@@ -69,14 +70,14 @@ module.exports = function(options) {
         return override;
     };
 
-    const writeJsonFileAtomic = async (filePath, body) => {
+    const writeJsonFileAtomic = async (filePath, body, allowedRoot = path.join(__dirname, '..', '..')) => {
         assertPlainObject(body);
         const dir = path.dirname(filePath);
         const base = path.basename(filePath);
         const tempPath = path.join(dir, `.${base}.${process.pid}.${Date.now()}.tmp`);
         const content = JSON.stringify(body, null, 2);
 
-        await assertSafePath(path.join(__dirname, '..', '..'), filePath);
+        await assertSafePath(allowedRoot, filePath);
         await fs.writeFile(tempPath, content, { encoding: 'utf-8', flag: 'wx' });
         try {
             await fs.rename(tempPath, filePath);
@@ -220,18 +221,20 @@ module.exports = function(options) {
     });
 
     router.get('/semantic-groups', async (req, res) => {
-        const editFilePath = path.join(__dirname, '..', '..', 'Plugin', 'RAGDiaryPlugin', 'semantic_groups.edit.json');
-        const mainFilePath = path.join(__dirname, '..', '..', 'Plugin', 'RAGDiaryPlugin', 'semantic_groups.json');
+        const editFilePath = path.join(semanticGroupRoot, 'semantic_groups.edit.json');
+        const mainFilePath = path.join(semanticGroupRoot, 'semantic_groups.json');
         try {
+            await assertSafePath(semanticGroupRoot, editFilePath);
+            await assertSafePath(semanticGroupRoot, mainFilePath);
             const content = await fs.readFile(editFilePath, 'utf-8').catch(() => fs.readFile(mainFilePath, 'utf-8'));
             res.json(JSON.parse(content));
         } catch (error) { res.json({ config: {}, groups: {} }); }
     });
 
     router.post('/semantic-groups', async (req, res) => {
-        const editFilePath = path.join(__dirname, '..', '..', 'Plugin', 'RAGDiaryPlugin', 'semantic_groups.edit.json');
+        const editFilePath = path.join(semanticGroupRoot, 'semantic_groups.edit.json');
         try {
-            await writeJsonFile(editFilePath, req.body);
+            await writeJsonFileAtomic(editFilePath, req.body, semanticGroupRoot);
             res.json({ message: 'Saved' });
         } catch (error) { res.status(500).json({ error: 'Failed' }); }
     });

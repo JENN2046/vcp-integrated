@@ -54,6 +54,7 @@ test('private native diary search and RAG share the actual authenticated Rust in
     await assert.rejects(run(() => searcher.processToolCall({...payload, folder: 'Denied'})), {code:'CORE_NATIVE_CAPABILITY_DENIED'});
     await assert.rejects(run(() => searcher.searchRunningService({...payload, root_path: os.tmpdir()})), {code:'CORE_NATIVE_CAPABILITY_DENIED'});
     const rag = new Processor({ dailyNoteRootPath: root, logger: {log(){},warn(){}} });
+    assert.equal(await rag.resolveDailyNoteSearcherExecutable(), await searcher.findExecutable());
     const pre = await run(() => rag.tryDailyNoteSearcherKeywordPrefilterViaHttp('Allowed', ['NCCDAILYPROBE'], 10));
     assert.equal(pre.length, 1);
     assert.equal(await run(() => rag.tryDailyNoteSearcherKeywordPrefilterViaHttp('Denied', ['NCCDAILYPROBE'], 10)), null);
@@ -64,6 +65,34 @@ test('private native diary search and RAG share the actual authenticated Rust in
     await assert.rejects(run(() => searcher.searchRunningService(payload)), /CORE_NATIVE_CAPABILITY_REVOKED|CORE_NATIVE_CAPABILITY_DENIED/);
     await searcher.shutdown();
     await assert.rejects(searcher.searchRunningService(payload), /not available/);
+    current = {diaries: ['Allowed']};
+    const fallbackScope = {workId:'stdio-fixture',coreNativeAuthority:grants.createWorkAuthority(() => current, 'fixture', 'agent', () => {})};
+    const fallback = await execution.runCoreTurn(fallbackScope, () =>
+        rag.tryRustBM25DiaryContent('Allowed', 'NCCDAILYPROBE', ['NCCDAILYPROBE'], [], 10, 'body'));
+    assert.equal(fallback?.matched, true);
+    assert.equal(fallback.acceleratedBy, 'rust-dailynote-searcher-stdio');
+    // The native admin route must use the same resolved production executable,
+    // not silently fall back to the JS worker due to a different target triple.
+    const express = require('express');
+    const app = express();
+    app.use(require('../routes/dailyNotesRoutes')(root, false));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise(resolve => server.once('listening', resolve));
+    const original = searcher.findExecutable;
+    let resolved;
+    searcher.findExecutable = async () => (resolved = await original());
+    try {
+        const response = await fetch('http://127.0.0.1:' + server.address().port + '/search?term=NCCDAILYPROBE&folder=Allowed');
+        assert.equal(response.status, 200);
+        const result = await response.json();
+        assert.equal(result.total, 1);
+        assert.match(JSON.stringify(result), /shared test marker/);
+        assert.equal(resolved, await original());
+    } finally {
+        searcher.findExecutable = original;
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+    }
     await searcher.initialize({ DAILY_NOTE_SEARCHER_HOST: '127.0.0.1', DAILY_NOTE_SEARCHER_PORT: await freePort() });
     assert.equal((await searcher.processToolCall(payload)).status, 'success');
 });

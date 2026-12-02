@@ -42,8 +42,15 @@ Core 的配对权限决定设备可对哪个工作区执行、读取或配置。
 ## 正式准入的最小状态接线（2026-12-02 候选）
 
 - DailyNoteSearcher 使用当前 Rust 子进程独立、随机的请求凭据。RAG 复用其进程内 JS 服务入口；旧 Rust 二进制无法通过新就绪检查。部署必须同时替换 JS/Rust，并选择复核无冲突的回环端口；不得对原生旧实例抢占默认端口。
-- RAG 的 `RAG_NATIVE_STATE_DIR` 由运营者预先创建、显式配置，包含折叠 SQLite 和派生向量缓存。未设置时沿用原生插件目录。配置文件仍留在原生配置位置。不得将插件代码目录改成可写；迁移既有折叠数据库需先独立备份、核对，不隐式迁移。
-- AA 继续使用原生 `file/document/AgentTask`（报告及原生连续性回执在同目录），无需改变任务协议或结果引用。在只读发布树中仅将这个目录链接到受控、跨版本保留的可写原生归档目录；继续使用现有 `VCPAsyncResults` 接线。确认原有归档的归属后才可切换。
+- RAG 的 `RAG_NATIVE_STATE_DIR` 由运营者预先创建、显式配置，包含折叠 SQLite、派生向量缓存及原生语义组主文件、编辑暂存文件与向量目录。管理面板、SemanticGroupEditor、LightMemo 与 RAG 读取同一语义组状态，其他原生配置仍留在既有位置。若已有语义组或折叠数据，先核对并一次性迁移，不自动回退或覆盖源文件。未设置时保持原生默认路径。不得将插件代码目录改成可写。
+- AA 的 `AA_NATIVE_STATE_DIR` 为跨版本保留的原生状态目录，包含已审查的 `config.json`、`agent_scores.json` 与 `AgentTask/`。配置及归档须在部署前核对、迁移一次，缺少正式配置时拒绝初始化而非自动重建人格；原生管理面板使用同一配置及积分文件。保持既有 `file/document/AgentTask/...` 结果引用及 `VCPAsyncResults` 接线，发布树和可回退版本的逻辑归档路径必须指向同一持久归档目录。已有归档不得覆盖或丢失。未设置时使用原生路径。
 - 生产授权文件、插件启用和人格引用应通过正式入口逐项确认，本节不代表生产已准入。
 
 回归：在 Node 24、已安装依赖及匹配的 Vexus addon 下构建 DailyNoteSearcher（`cargo build --locked --manifest-path apps/server/Plugin/DailyNoteSearcher/src/Cargo.toml`），执行 `VCP_TEST_FORMAL_NATIVE_ADMISSION=1 VCP_TEST_COLD_ADDON=/absolute/vexus-lite.node node --test apps/server/tests/formalNativeResourceAdmission.test.js`。测试仅使用临时合成文档、独立端口与本地向量。
+
+
+### 只读发布复核（NEON 审查后）
+
+- 配置环境变量应在宿主进程及原生插件加载前设置；生产暂存阶段必须先创建、赋权并校验两个原生状态目录。语义组原有主文件、编辑文件及向量若存在，迁移后只允许一个正式目录；不得让 LightMemo 或管理面板继续读旧副本。
+- AA 的正式配置须在新状态目录预置、与已核实人格映射一致。若回退到不识别 `AA_NATIVE_STATE_DIR` 的版本，先确认其逻辑归档、配置和积分路径指向同一权威，且回退后的原生资源授权语义仍安全；否则保持停用相关能力或前向修复，不自动回退已产生新原生状态的服务。
+- 只读验收：以非 root 身份运行 `node tests/run-host-suite.cjs native -- formal-native-readonly-state.test.cjs`。通过实际文件权限拒绝写入并验证 RAG 启动/重开、SemanticGroupEditor/管理面板/LightMemo 同源、FoldingStore 持久化、AA 正式 Work 子任务报告与身份回执、积分及重新加载后的档案验证。合成 Provider 与 Embedding 夹具不代表生产真实模型调用已验收。

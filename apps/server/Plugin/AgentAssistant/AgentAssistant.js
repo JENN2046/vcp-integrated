@@ -7,7 +7,11 @@ const { v4: uuidv4 } = require('uuid');
 const nativeExecution = require('../../modules/requestExecutionContext');
 const agentManager = require('../../modules/agentManager');
 const { createDelegationContinuity, identityOf, sameIdentity } = require('./delegationContinuity');
-const continuity = createDelegationContinuity(path.resolve(__dirname, '../..'));
+const AA_STATE_DIR = process.env.AA_NATIVE_STATE_DIR || __dirname;
+const AA_ARCHIVE_DIR = process.env.AA_NATIVE_STATE_DIR
+    ? path.join(AA_STATE_DIR, 'AgentTask')
+    : path.join(__dirname, '..', '..', 'file', 'document', 'AgentTask');
+const continuity = createDelegationContinuity(path.resolve(__dirname, '../..'), AA_ARCHIVE_DIR);
 let unregisterTaskProvider;
 const {
     normalizeReasoningTag,
@@ -127,10 +131,11 @@ function shutdown() {
  * 迁移旧的 config.env 到 config.json（仅在 config.json 不存在时执行一次）
  */
 function migrateEnvToJson() {
-    const jsonPath = path.join(__dirname, 'config.json');
+    const jsonPath = path.join(AA_STATE_DIR, 'config.json');
     const envPath = path.join(__dirname, 'config.env');
 
     if (fs.existsSync(jsonPath)) return; // 已经存在，不需要迁移
+    if (process.env.AA_NATIVE_STATE_DIR) throw Error('AA_NATIVE_CONFIG_NOT_STAGED');
     if (!fs.existsSync(envPath)) return; // 没有任何配置文件，跳过
 
     try {
@@ -189,7 +194,7 @@ function migrateEnvToJson() {
  * Loads agent definitions from the plugin's local config.json file.
  */
 function loadAgentsFromLocalConfig() {
-    const jsonPath = path.join(__dirname, 'config.json');
+    const jsonPath = path.join(AA_STATE_DIR, 'config.json');
     let config = {};
 
     if (fs.existsSync(jsonPath)) {
@@ -302,7 +307,7 @@ function periodicCleanup() {
 }
 
 // --- Agent Score System ---
-const AGENT_SCORES_FILE = path.join(__dirname, 'agent_scores.json');
+const AGENT_SCORES_FILE = path.join(AA_STATE_DIR, 'agent_scores.json');
 
 function awardAgentPoints(agentBaseName, agentName, points, reason) {
     try {
@@ -759,7 +764,7 @@ async function processToolCall(args) {
                 }
 
                 // Also check if we have the MD file
-                const docsDir = path.join(__dirname, '..', '..', 'file', 'document', 'AgentTask');
+                const docsDir = AA_ARCHIVE_DIR;
                 if (fs.existsSync(docsDir)) {
                     const files = fs.readdirSync(docsDir);
                     const matchedFile = files.find(f => f.endsWith(`_${query_delegation}.md`));
@@ -1299,7 +1304,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
  */
 async function archiveDelegationReport(delegationId, agentName, status, report, taskPrompt) {
     try {
-        const docDir = path.join(__dirname, '..', '..', 'file', 'document', 'AgentTask');
+        const docDir = AA_ARCHIVE_DIR;
         // Ensure directory exists
         if (!fs.existsSync(docDir)) {
             fs.mkdirSync(docDir, { recursive: true });

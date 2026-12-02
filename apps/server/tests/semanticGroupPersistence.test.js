@@ -19,6 +19,7 @@ async function fixture(t) {
     const mod = { exports: {} };
     vm.runInNewContext(await fs.readFile(sourcePath, 'utf8'), {
         __dirname: dir,
+        process: { env: {} },
         module: mod,
         require: name => name === 'fs' ? { promises: io } : require(name),
         console: { log() {}, warn() {}, error() {} },

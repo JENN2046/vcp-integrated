@@ -5,7 +5,7 @@ const path = require('path');
 // 测试环境可通过 SEMANTIC_GROUPS_PATH 指向隔离夹具，避免触碰生产数据。
 const SEMANTIC_GROUPS_PATH = process.env.SEMANTIC_GROUPS_PATH
     ? path.resolve(process.env.SEMANTIC_GROUPS_PATH)
-    : path.join(__dirname, '..', 'RAGDiaryPlugin', 'semantic_groups.edit.json');
+    : path.join(process.env.RAG_NATIVE_STATE_DIR || path.join(__dirname, '..', 'RAGDiaryPlugin'), 'semantic_groups.edit.json');
 
 // ============ 文件 I/O ============
 

@@ -1125,7 +1125,7 @@ class LightMemoPlugin {
     }
 
     async loadSemanticGroups() {
-        const semanticGroupsPath = path.join(this.projectBasePath, 'Plugin', 'RAGDiaryPlugin', 'semantic_groups.json');
+        const semanticGroupsPath = path.join(process.env.RAG_NATIVE_STATE_DIR || path.join(this.projectBasePath, 'Plugin', 'RAGDiaryPlugin'), 'semantic_groups.json');
         try {
             const data = await fs.readFile(semanticGroupsPath, 'utf-8');
             this.semanticGroups = JSON.parse(data);

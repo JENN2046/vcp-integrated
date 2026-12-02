@@ -47,6 +47,8 @@ function getExecutableCandidates() {
     const binaryName = `DailyNoteSearcher${target.extension}`;
     return [
         path.join(pluginDir, `DailyNoteSearcher-${target.triple}${target.extension}`),
+        ...(process.platform === 'linux' && process.arch === 'x64'
+            ? [path.join(pluginDir, 'DailyNoteSearcher-x86_64-unknown-linux-musl')] : []),
         path.join(pluginDir, binaryName),
         path.join(pluginDir, 'src', 'target', target.triple, 'release', binaryName),
         path.join(pluginDir, 'src', 'target', target.triple, 'debug', binaryName),
@@ -409,5 +411,6 @@ module.exports = {
     getServiceEndpoint,
     ensureServiceStarted,
     postJson,
-    searchRunningService
+    searchRunningService,
+    findExecutable
 };

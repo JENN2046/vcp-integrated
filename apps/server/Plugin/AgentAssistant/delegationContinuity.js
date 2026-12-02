@@ -38,8 +38,7 @@ function publicReceipt(receipt, resultContent) {
     return result;
 }
 
-function createDelegationContinuity(projectRoot) {
-    const directory = path.join(projectRoot, 'file', 'document', 'AgentTask');
+function createDelegationContinuity(projectRoot, directory = path.join(projectRoot, 'file', 'document', 'AgentTask')) {
     function locations(identity) {
         const name = `${identity.agentBaseName}_${identity.nativeTaskId}.md`;
         return {

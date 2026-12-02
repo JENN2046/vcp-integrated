@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const STATS_FLUSH_INTERVAL_MS = 60_000;
 
 class SemanticGroupManager {
-    constructor(ragPlugin) {
+    constructor(ragPlugin, { defer = false } = {}) {
         this.ragPlugin = ragPlugin; // 引用 RAGDiaryPlugin 实例
         this.groups = {};
         this.config = {};
@@ -17,10 +17,22 @@ class SemanticGroupManager {
         this._savedStatsRevision = 0;
         this._statsFlushTimer = null;
         this._stopping = false;
-        this.groupsFilePath = path.join(__dirname, 'semantic_groups.json');
-        this.vectorsDirPath = path.join(__dirname, 'semantic_vectors');
-        this.editFilePath = path.join(__dirname, 'semantic_groups.edit.json');
-        this._ready = this.initialize();
+        const stateDir = process.env.RAG_NATIVE_STATE_DIR || __dirname;
+        this.groupsFilePath = path.join(stateDir, 'semantic_groups.json');
+        this.vectorsDirPath = path.join(stateDir, 'semantic_vectors');
+        this.editFilePath = path.join(stateDir, 'semantic_groups.edit.json');
+        this._ready = null;
+        if (!defer) this.ensureReady();
+    }
+
+    ensureReady() {
+        if (!this._ready) {
+            this._ready = this.initialize();
+            // Constructor callers may await later; preserve the rejection for
+            // the explicit initialization boundary without an unhandled promise.
+            this._ready.catch(() => {});
+        }
+        return this._ready;
     }
 
     async initialize() {

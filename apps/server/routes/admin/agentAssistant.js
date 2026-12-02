@@ -5,7 +5,7 @@ const dotenv = require('dotenv');
 
 module.exports = function(options) {
     const router = express.Router();
-    const ASSISTANT_DIR = path.join(__dirname, '..', '..', 'Plugin', 'AgentAssistant');
+    const ASSISTANT_DIR = process.env.AA_NATIVE_STATE_DIR || path.join(__dirname, '..', '..', 'Plugin', 'AgentAssistant');
     const AGENT_ASSISTANT_CONFIG_FILE = path.join(ASSISTANT_DIR, 'config.json');
     const AGENT_ASSISTANT_SCORES_FILE = path.join(ASSISTANT_DIR, 'agent_scores.json');
 

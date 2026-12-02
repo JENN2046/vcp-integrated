@@ -96,34 +96,12 @@ class DirectDiaryTextProcessor {
         this.bm25QueryOptimizer = new BM25QueryOptimizer({ logger: this.logger });
     }
 
-    getDailyNoteSearcherExecutableCandidates() {
-        const pluginDir = path.resolve(__dirname, '..', 'DailyNoteSearcher');
-        if (process.platform === 'win32') {
-            return [path.join(pluginDir, 'DailyNoteSearcher.exe')];
-        }
-
-        return [
-            path.join(pluginDir, 'DailyNoteSearcher'),
-            path.join(pluginDir, 'DailyNoteSearcher-aarch64-unknown-linux-musl')
-        ];
-    }
-
     async resolveDailyNoteSearcherExecutable() {
-        if (this.dailyNoteSearcherExecutablePath) {
-            return this.dailyNoteSearcherExecutablePath;
+        try {
+            return await diarySearcher.findExecutable();
+        } catch (_) {
+            return null;
         }
-
-        for (const executablePath of this.getDailyNoteSearcherExecutableCandidates()) {
-            try {
-                await fs.access(executablePath);
-                this.dailyNoteSearcherExecutablePath = executablePath;
-                return executablePath;
-            } catch (_) {
-                // 继续尝试下一个平台候选产物。
-            }
-        }
-
-        return null;
     }
 
     buildDailyNoteSearcherBM25Payload(characterName, queryText, queryTokens, limit, mode) {
