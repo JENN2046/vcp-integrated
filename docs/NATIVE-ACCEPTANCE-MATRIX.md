@@ -63,7 +63,9 @@
 
 | E39 | FORMAL-ATTACHMENT-CROSS-DEVICE-ACCEPTANCE.json | 实体 Android 通过系统选档器上传 63 字节文本附件，正式 Work ff5e5519…1a2c 完成。PWA 通过已认证附件入口预览，桌面从同消息读回原件，两端及源文件 SHA-256 均一致。 | 验收范围为文本附件。 |
 
-| E40 | FORMAL-HISTORY-SEARCH-RUNTIME.json、[PWA 引用与搜索回归](../tests/collaboration/core-agent-creation.test.cjs)、[原生历史检索回归](../tests/native/core-memory.test.cjs) | PWA 普通消息引用追加到草稿，搜索复用 Core CDS 与历史读取。隔离实际 CDS 查询及跳转通过，手机搜索响应仅提供已授权的话题与消息位置。正式实例已带 CDS 二进制，当前入口返回 CORE_CDS_UNAVAILABLE。 | 需要包含移动搜索投影修正的发布和启动配置。桌面群聊重生成已有隔离执行回归。正式桌面单聊重生成和历史分支没有对应 Core 写入接线，手机不能仅通过新增菜单接通。 |
+| E40 | FORMAL-HISTORY-SEARCH-RUNTIME.json、[PWA 引用与搜索回归](../tests/collaboration/core-agent-creation.test.cjs)、[原生历史检索回归](../tests/native/core-memory.test.cjs) | PWA 普通消息引用追加到草稿，搜索复用 Core CDS 与历史读取。隔离实际 CDS 查询及跳转通过，手机搜索响应仅提供已授权的话题与消息位置。正式实例启用前响应 CORE_CDS_UNAVAILABLE，正式启用及手机接口验收见 E41。 | PWA 搜索界面尚未发布。桌面群聊重生成已有隔离执行回归。正式桌面单聊重生成和历史分支没有对应 Core 写入接线，手机不能仅通过新增菜单接通。 |
+
+| E41 | CDS-PRODUCTION-ACTIVATION.json、CDS-PRODUCTION-PHONE-ACCEPTANCE.json、CDS-PRODUCTION-RUNTIME-READBACK.json | 正式 Core 启用包内 CDS 及移动搜索定位投影。已配对 Android PWA 在正式接口返回 HTTP 200，命中同一话题的验收消息，受控历史接口可回读原文，已删除消息未被命中。手机搜索响应仅含定位字段，未新增 Work。五项服务正常。 | 正式搜索接口已可用，PWA 导航中的搜索界面与引用功能仍待发布。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
