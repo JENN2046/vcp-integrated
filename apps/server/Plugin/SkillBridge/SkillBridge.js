@@ -5,8 +5,8 @@ const fsSync = require('fs');
 const path = require('path');
 
 const PLUGIN_ROOT = __dirname;
-const SKILL_ROOT = path.join(PLUGIN_ROOT, 'SKILL');
-const OUTPUT_FILE = path.join(PLUGIN_ROOT, 'skill-index.txt');
+const SKILL_ROOT = process.env.SKILLBRIDGE_SKILL_ROOT || path.join(PLUGIN_ROOT, 'SKILL');
+const OUTPUT_FILE = path.join(process.env.SKILLBRIDGE_STATE_DIR || PLUGIN_ROOT, 'skill-index.txt');
 const CONFIG_FILE = path.join(PLUGIN_ROOT, 'config.env');
 const DEFAULT_HEADER_TEXT = '这里是Skill技能目录，若你需要对应技能，可直接引用下方折叠块中已展开的技能正文；如需按需深读完整技能文件，可用 ServerFileOperator 的 ReadFile 命令（filePath 填下方 Linux 绝对路径），或用 LinuxShellExecutor（cat/less 等）直接读取。';
 const DEFAULT_SKILL_THRESHOLD = 0.35;
@@ -62,7 +62,7 @@ function defaultPathMode() {
 
 function getPathMode() {
   const value = String(process.env.SKILLBRIDGE_PATH_MODE || '').trim().toLowerCase();
-  if (value === 'relative') return 'relative';
+  if (value === 'relative' || value === 'catalog') return value;
   if (value === 'absolute_windows') return 'absolute_windows';
   if (value === 'linux' || value === 'posix') return 'linux';
   return defaultPathMode();
@@ -71,6 +71,7 @@ function getPathMode() {
 function formatSkillPath(skillMdPath) {
   const resolvedPath = path.resolve(skillMdPath);
   const mode = getPathMode();
+  if (mode === 'catalog') return path.relative(SKILL_ROOT, resolvedPath).replace(/\\/g, '/');
   if (mode === 'relative') {
     return path.relative(PLUGIN_ROOT, resolvedPath).replace(/\\/g, '/');
   }
@@ -170,6 +171,7 @@ async function collectSkillEntries() {
     const skillMdPath = path.join(SKILL_ROOT, skillDirName, 'SKILL.md');
 
     try {
+      if (process.env.SKILLBRIDGE_STATE_DIR && !(await fs.lstat(skillMdPath)).isFile()) continue;
       const rawContent = await fs.readFile(skillMdPath, 'utf8');
       const frontmatter = extractFrontmatter(rawContent);
       const description = extractDescriptionFromFrontmatter(frontmatter);
@@ -221,7 +223,10 @@ async function main() {
   try {
     const entries = await collectSkillEntries();
     const output = buildFoldOutput(entries);
-    await fs.writeFile(OUTPUT_FILE, output + '\n', 'utf8');
+    const pending = `${OUTPUT_FILE}.${process.pid}.tmp`;
+    await fs.writeFile(pending, output + '\n', { encoding: 'utf8', flag: 'wx' });
+    try { await fs.rename(pending, OUTPUT_FILE); }
+    finally { await fs.unlink(pending).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
     process.stdout.write(output);
   } catch (error) {
     const fallback = [
