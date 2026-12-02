@@ -29,7 +29,7 @@
 | 分支、历史搜索和附件 | [桌面话题管理](../apps/desktop/modules/topicListManager.js)、[原生附件接口](../apps/server/Plugin/NativeSync/mobile/attachmentRoutes.js)。CDS/Tantivy 可重建，附件绑定归账本。 | 原生 History、CDS 和附件 | 正式历史、增量索引和对象授权具备源码 | 桌面保留原生路径；PWA 有话题搜索、附件，缺完整分支及消息搜索 | 部分继承。按工作空间、话题和附件所有权验证。E06、E08 |
 | 长会话压缩与回读 | [Core API](../apps/server/core/service.js)、[桌面原生压缩](../apps/desktop/modules/chat/contextCompactionService.js)。原消息和压缩快照分别可回读。 | 桌面原生压缩 | 具备压缩、回读和取消候选 | 桌面入口与跨端回归证据已归档，正式长会话场景待补 | 部分继承。验证时保留原消息及同步游标。E06、E08 |
 | RAG、LightMemo、原生日记检索与 Vexus 冷库 | [RAG 插件](../apps/server/Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js)、[LightMemo](../apps/server/Plugin/LightMemo/LightMemo.js)、[权限](../apps/server/core/nativeCapabilityGrants.js)。日记及热、冷代际属原生。 | 三项清单启用 | Kerr 的知识召回、冷库前置拒绝已有正式证据 | 两端读正式结果，范围随执行主体 | 部分继承。读路径已验，独立 Kerr 语料缺失，记忆前处理与管理需分开验收。E03、E07 |
-| OneRing、ContextFoldingV2、MemoryThinkingTray、VCPTimeLine | [原生前处理](../apps/server/modules/chatCompletionHandler.js)，OneRing 与时间线各持有独立状态。 | OneRing 与时间线已退出旧端写入 | 正式 Core 已加载四项能力 | 桌面正式 Kerr Work 已确认独立库结算 | 部分继承。时间线注入、托盘、长会话折叠和历史跨端召回待正式复验。E30 |
+| OneRing、ContextFoldingV2、MemoryThinkingTray、VCPTimeLine | [原生前处理](../apps/server/modules/chatCompletionHandler.js)，OneRing 与时间线各持有独立状态。 | OneRing 与时间线已退出旧端写入 | 正式 Core 已加载四项能力 | 桌面正式 Kerr Work 已确认独立库结算 | 部分继承。已验证托盘中的时间线摘要注入。时间线详情、长会话折叠和历史跨端召回待正式复验。E30、E31 |
 | 日记管理、语义分组与思维簇 | [日记 API](../apps/server/routes/dailyNotesRoutes.js)、[RAG 管理](../apps/server/routes/admin/rag.js)。原生目录与配置持有写入事实。 | 相应管理插件清单启用 | 原生路由已存在，管理插件未全部启用 | 管理入口与会话展示分域 | 部分继承。核对管理员角色、受控写入、索引收敛及回读。E07 |
 | 人格、提示词与 Agent 状态 | [AgentManager](../apps/server/modules/agentManager.js)、[人格生命周期](native-persona-lifecycle-r1.md)、执行快照。 | 原生 Agent、OpenHerPersona | Kerr 别名真实绑定，OpenHerPersona 清单未启用 | 配置桌面可绑定；原生编辑和多端状态需复验 | 部分继承。人格文本不构成执行或资源身份。E03、E05 |
 | 群聊、JEV、规则与牌局 | [规则权威](../apps/server/core/tavernAuthoring.js)、[原生 Tavern](../apps/server/Plugin/VCPTavern)。本地领域状态与正式规则修订分域。 | Tavern 清单启用 | 正式规则尚未初始化，外部 JEV 允许列表为空 | 桌面原生规则候选，PWA 显示适用房间及邀请 | 部分继承。验证单文档规则、群聊顺序和真实外发权限。E08 |
@@ -59,7 +59,7 @@ WeatherReporter 与 WeatherInfoNow 已正式热装载，生产原生目录出现
 
 SkillBridge 已在正式宿主热装载，复用现有 11 份技能文件。PluginManager 对清单变化作出响应，刷新了权限为 0600 的持久索引。目录使用相对路径，技能使用继续沿用现有执行授权。现有动态折叠在正式 Work 展开了 PDF 技能，模型使用了实际重排分支；相关脚本或文件处理权限独立验收。E23、E25
 
-OneRing 与 VCPTimeLine 已完成单写者交接。正式 Core 接管四份 SQLite、四份 memo 与时间线状态；旧入口恢复服务，旧端两项写入能力停用。正式日记及向量索引沿用原数据根，未合并有差异的旧日记。ContextFoldingV2、MemoryThinkingTray 与 DailyNoteManager 的读取路径已在正式宿主加载，正式 Work 已证实 OneRing 新轮结算及日记管理读取。时间线摘要已迁移；时间线注入、托盘行为和长会话折叠仍待正式复验。E21、E26、E30
+OneRing 与 VCPTimeLine 已完成单写者交接。正式 Core 接管四份 SQLite、四份 memo 与时间线状态；旧入口恢复服务，旧端两项写入能力停用。正式日记及向量索引沿用原数据根，未合并有差异的旧日记。ContextFoldingV2、MemoryThinkingTray 与 DailyNoteManager 的读取路径已在正式宿主加载，正式 Work 已证实 OneRing 新轮结算及日记管理读取。时间线摘要已迁移，正式模型可读取托盘内摘要。时间线详情召回和长会话摘要替换仍待正式复验。E21、E26、E30、E31
 
 ### 原生记忆维护窗口
 
@@ -209,7 +209,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | VCPSuperDice | — | — | 启用形态／synchronous/stdio | 部分继承 | 依赖原生桌面节点，按配对、插件注册和资源授权确认 | E09 |
 | VCPTaskAssistant | 启用形态／hybridservice/direct | 停用形态／hybridservice/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | VCPTavern | 启用形态／hybridservice/direct | 停用形态／hybridservice/direct | — | 已实现但未启用 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
-| VCPTimeLine | 旧端停用 | 启用／hybridservice/nodejs/direct | 旧摘要已迁移并与冷备哈希一致 | 部分继承 | 正式摘要注入、语义展开与跨端行为待复验。 | E30 |
+| VCPTimeLine | 旧端停用 | 启用／hybridservice/nodejs/direct | 旧摘要哈希及正式模型读取均已核验 | 部分继承 | 时间线详情召回与跨端行为待复验。 | E30、E31 |
 | VCPToolBridge | 启用形态／hybridservice/direct | 停用形态／hybridservice/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | VCPWEWallpaper | — | — | 停用形态／service/nodejs/direct | 部分继承 | 依赖原生桌面节点，按配对、插件注册和资源授权确认 | E09 |
 | VCPWEWallpaperUI | — | — | 停用形态／renderer | 部分继承 | 依赖原生桌面节点，按配对、插件注册和资源授权确认 | E09 |
