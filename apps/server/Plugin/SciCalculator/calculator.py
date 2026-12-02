@@ -105,13 +105,47 @@ def preprocess_expression_string(expr_str: str) -> str:
     expr_str = expr_str.replace('^', '**')
     return expr_str
 
+def parse_symbolic_expression(value, symbols):
+    """Build SymPy objects from the mathematical syntax without evaluating strings."""
+    if not isinstance(value, str):
+        if isinstance(value, (int, float, sympy.Expr)):
+            return sympify(value)
+        raise ValueError("Unsupported symbolic value")
+    tree = ast.parse(preprocess_expression_string(value.strip()), mode='eval')
+    if sum(1 for _ in ast.walk(tree)) > 512:
+        raise ValueError("Symbolic expression is too large")
+
+    def build(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return sympify(node.value)
+        if isinstance(node, ast.Name) and not node.id.startswith('_'):
+            item = symbols.get(node.id)
+            if item is None:
+                return Symbol(node.id)
+            if isinstance(item, sympy.Expr):
+                return item
+            raise ValueError("A function requires parentheses")
+        if isinstance(node, ast.UnaryOp) and type(node.op) in (ast.UAdd, ast.USub):
+            return allowed_operators[type(node.op)](build(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in allowed_operators:
+            return allowed_operators[type(node.op)](build(node.left), build(node.right))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            name = node.func.id
+            function = base_sympy_locals.get(name)
+            if callable(function) and name not in ('Symbol', 'Function', 'Number'):
+                return function(*(build(arg) for arg in node.args))
+        raise ValueError("Unsupported symbolic expression")
+
+    return build(tree.body)
+
+
 def compute_integral(original_expr_str: str, var_name_str: str,
                      lower_limit_in: Any, upper_limit_in: Any) -> Any:
     try:
         var_symbol = Symbol(var_name_str)
         sympy_integration_locals = base_sympy_locals.copy()
         sympy_integration_locals[var_name_str] = var_symbol
-        expr = sympify(original_expr_str, locals=sympy_integration_locals)
+        expr = parse_symbolic_expression(original_expr_str, sympy_integration_locals)
 
         def standardize_limit(lim_val: Any, locals_for_eval: Dict[str, Any]) -> Any:
             # (No changes to standardize_limit from previous version)
@@ -120,7 +154,7 @@ def compute_integral(original_expr_str: str, var_name_str: str,
                 if s_lim_val == 'inf': return sympy_inf
                 if s_lim_val == '-inf': return -sympy_inf
                 try:
-                    return sympify(lim_val, locals=locals_for_eval) 
+                    return parse_symbolic_expression(lim_val, locals_for_eval)
                 except Exception as e_sympify_lim:
                     raise ValueError(f"Invalid string limit value '{lim_val}': {e_sympify_lim}")
             elif lim_val is float('inf'): return sympy_inf 
@@ -129,7 +163,7 @@ def compute_integral(original_expr_str: str, var_name_str: str,
             elif lim_val is None: return None 
             else: 
                 try:
-                    return sympify(lim_val, locals=locals_for_eval)
+                    return parse_symbolic_expression(lim_val, locals_for_eval)
                 except Exception as e_sympify_lim_other:
                     raise ValueError(f"Invalid limit type '{type(lim_val).__name__}' for value '{lim_val}': {e_sympify_lim_other}")
         
@@ -371,8 +405,8 @@ def evaluate(expression: str) -> str:
             right_val = eval_expr(node.comparators[0])
 
             def to_sympy_numeric(val: Any) -> sympy.Expr:
-                if isinstance(val, str):
-                    raise ValueError(f"Cannot compare expression which results in a string: '{val}'")
+                if not isinstance(val, (int, float, complex, sympy.Expr)):
+                    raise ValueError(f"Cannot compare a non-numeric expression: '{val}'")
                 try:
                     # sympify can handle int, float, complex, and existing sympy objects
                     return sympify(val)
@@ -425,7 +459,7 @@ def evaluate(expression: str) -> str:
             # Ensure that base_sympy_locals are available and that symbols from vars_errors take precedence
             current_locals = base_sympy_locals.copy()
             current_locals.update(symbols_map)
-            sympy_expr = sympify(preprocess_expression_string(expr_str), locals=current_locals) # Preprocess here too
+            sympy_expr = parse_symbolic_expression(expr_str, current_locals) # Preprocess here too
             
             subs_values = {symbols_map[k]: v[0] for k, v in vars_errors.items()}
             calculated_value = sympy_expr.subs(subs_values).evalf()
