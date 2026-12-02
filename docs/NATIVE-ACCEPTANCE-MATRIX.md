@@ -77,6 +77,10 @@
 
 | E46 | r8-group-member-projection 的 FORMAL-ACCEPTANCE.json | 正式 r8 手机邀请器可选 Kerr，真机提交邀请并读回回复。随后重生成最新回复，保留上一条助手上下文和原发言者，成功保存后才替换，群聊仍无占位用户消息。目录仅投影成员 ID、显示名、可用状态。独立 AnySearch 正式 Work 8d34d413…8ad4 动态查询 code 子域目录，工具一次 returned，确认代码文档和 library 参数。 | 两项群聊修复均为服务端增量，沿用 r8 前端与已配对手机。 |
 
+| E47 | native-chart-media-lifecycle-r9 的 FORMAL-ACCEPTANCE.json、PRODUCTION-RELEASE.json、SHARED-SCANNER-ACTIVATION.json | 正式 r9 的 55 项 HTTPS 资产通过校验。原配对实体 Android 从正式 Work f32185e6…b57a 打开桌面来源节点上的原生图表，实际点击使数值 3 → 4，跨话题读取返回 404，切回其他话题释放沙箱。历史音频在同一台手机播放，切换话题后暂停并移除媒体源。五项生产服务 active，保留回退入口，桌面临时设置和传输授权已恢复。 | 图表要求话题原始桌面节点在线并已授权。实体实测含桌面节点启动公告修复 4e9e46e。浏览器回归另验证沙箱无法访问父页面或外发请求。带外部数据源的图表未准入。 |
+
+| E48 | native-chart-media-lifecycle-r9 的 FORMAL-SKILLBRIDGE-WORK.json | 正式 Work 675a1141…a50c 完成，AnySearch 调用一次并 returned，结果包含 MDN 官方来源。 | 回复未产出请求的 fullstack-dev 工作流标题，技能与工具组合未通过。E25 的技能指导验收独立有效。摄影插件仍缺可核验的私有原生源码与现有业务只读入口。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单

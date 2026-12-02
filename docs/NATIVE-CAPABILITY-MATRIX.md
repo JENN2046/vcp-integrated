@@ -43,7 +43,7 @@
 
 | 主线 | 本批接线与实际验证 | 发布前仍缺的能力与依赖 |
 | --- | --- | --- |
-| PWA 渲染与交互 | 复用桌面的按钮消息格式、高亮库和工具结果编译器。明确的 data-send 动作进入现有草稿，再由用户通过原发送流程确认；现有草稿保留。HTML 围栏在静态投影中预览。模型形式的音视频只提供用户主动打开的链接。流式段复用原生编译器和节流更新，用户已上翻时保留滚动位置。工具结果按展开动作走安全投影。候选 Worker 为 native-rich-r4。 | 交互图表依赖 Electron ChartController 的按图表身份签发的快照入口，PWA 尚无对应的资源读取授权。已验证附件授权范围内的 WAV、MP4 内联播放，以及 HTML 原生折叠交互。E43任意模型脚本继续受原隔离限制。实体 Android 已在隔离候选验证编辑、重开读回、AA 归档，独立桌面认证路径读回同一修订。正式 r4 已在实体手机使用既有认证冷开，历史 AA 报告及代码复制已实测。E12、E15、E33、E36 |
+| PWA 渲染与交互 | 复用桌面的按钮格式、高亮库、工具结果编译器和流式节流。data-send 进入现有草稿，HTML 围栏可静态预览与原生折叠。正式 r9 使用原生 ChartService 快照和沙箱，Core 按当前话题、已提交回复及来源节点授权读取。预先授权的内联媒体共用附件入口与桌面清理逻辑。 | 已配对实体 Android 已验证交互图表、跨话题拒绝、历史音频播放及切换话题清理。图表需要已授权且在线的来源节点，外部数据源未准入。模型文字中直接提供的媒体链接仍由用户主动打开。E12、E15、E33、E36、E43、E47 |
 | 原生记忆与日用工具 | OneRing、时间线和日记读取接通正式宿主，Core 完成新轮独立结算。SciCalculator、AnySearch、天气和 SkillBridge 已有正式证据。 | 日记写入与整理须使用现有写入授权和高敏审批。时间线注入、托盘行为、长会话折叠及未接通的浏览器和其他 Provider 仍待实测。E18–E30 |
 | 跨端普通聊天 | PWA 用现有 execute、请求 ID 和 revision 入口编辑或删除普通用户正文。遇上桌面先修改，候选回读并提示用户重新核对；删除需单独确认。编辑及删除回归均未触发模型。富消息投影、流程控制消息与原生资源引用保留原入口。 | 普通群聊最新回复已通过实体手机重生成；富消息编辑需先解决安全投影与原始编辑内容的差异。实体 PWA 编辑、删除普通用户消息与桌面实时收敛已通过。E12、E38 |
 
@@ -137,7 +137,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | GPTImageGen | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
 | ImageFileServer | 启用形态／service/nodejs/direct | 停用形态／service/nodejs/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | ImageProcessor | 启用形态／messagePreprocessor/nodejs/direct | 停用形态／messagePreprocessor/nodejs/direct | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
-| JennShootingOperations | 启用形态／synchronous/nodejs/stdio | — | — | 部分继承 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
+| JennShootingOperations | 启用形态／synchronous/nodejs/stdio | — | — | 部分继承 | 业务事实由原系统持有。当前缺可核验的私有原生源码与业务只读入口。 | E09、E10、E48 |
 | LightMemo | 启用形态／hybridservice/direct | 启用形态／hybridservice/direct | — | 部分继承 | 原生记忆代际与独立状态；日记权限按执行主体 | E03、E07 |
 | LinuxLogMonitor | 停用形态／hybridservice/nodejs/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | LinuxLogMonitorServer | 停用形态／service/nodejs/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
@@ -175,7 +175,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | ScreenPilot | — | — | 停用形态／hybridservice/nodejs/direct | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | ScriptoriumCollaborator | — | — | 停用形态／hybridservice/nodejs/direct | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | SemanticGroupEditor | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
-| SkillBridge | 启用形态／static/nodejs/process_stdio | 启用／static/nodejs/process_stdio | — | 部分继承 | 原生宿主已刷新 11 项持久索引，已验证正式模型使用技能指导，未实测文件处理。 | E23、E25 |
+| SkillBridge | 启用形态／static/nodejs/process_stdio | 启用／static/nodejs/process_stdio | — | 部分继承 | 原生宿主已刷新 11 项持久索引，已验证正式模型使用 PDF 技能指导。fullstack-dev 与 AnySearch 联用只验证工具返回，未证明按技能工作流执行，文件处理待验。 | E23、E25、E48 |
 | SnowBridge | 停用形态／hybridservice/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | SpecStreamSearch | — | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | SSHManagerService | 启用形态／service/nodejs/direct | 停用形态／service/nodejs/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
