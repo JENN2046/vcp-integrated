@@ -59,6 +59,16 @@ function runCoreTurn(scope, execute) {
     return local.run({ ...scope, requestId: scope.requestId || scope.workId, core: true, toolRun: { waiting: 0 } }, execute);
 }
 
+function withTrustedToolApproval(assertApproval, execute) {
+    const scope = local.getStore();
+    return scope ? local.run({ ...scope, assertTrustedToolApproval: assertApproval }, execute) : execute();
+}
+
+function assertTrustedToolApproval() {
+    if (!local.getStore()?.assertTrustedToolApproval) throw toolError('CORE_TRUSTED_APPROVAL_REQUIRED');
+    local.getStore().assertTrustedToolApproval();
+}
+
 function notifyCoreApproval(type, details) {
     const scope = local.getStore();
     if (scope?.core) scope.observe(type, details);
@@ -433,7 +443,7 @@ function interruptWork(workId) {
 }
 
 module.exports = {
-    requireModelOutcome, recordModelOutcome, withTurnSignal, runCoreTurn, notifyCoreApproval,
+    requireModelOutcome, recordModelOutcome, withTurnSignal, runCoreTurn, notifyCoreApproval, withTrustedToolApproval, assertTrustedToolApproval,
     isCoreTurn: () => local.getStore()?.core === true,
     middleware, events, waitForApproval, throwIfCancelled, register, agentPrompt,setSharedBoundary,
     interruptWork, controlNativeTask,

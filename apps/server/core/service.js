@@ -1019,6 +1019,7 @@ class CoreService {
     }
     async close() {
         this.beginDrain();
+        this.unregisterTrustedHuman?.();
         await this.compaction.close();
         const jev = this.jev?.close();
         await this.runner.close();

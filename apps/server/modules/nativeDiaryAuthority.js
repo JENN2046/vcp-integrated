@@ -3,6 +3,7 @@
 const execution = require('./requestExecutionContext');
 const fs = require('node:fs');
 const path = require('node:path');
+const { resolveSafePath, assertSafePathSync } = require('./safeFilePath');
 
 function allows(names) {
     const scope = execution.currentCoreNativeAuthority();
@@ -30,6 +31,44 @@ function allowsPath(root, file, diary) {
 // be treated as proof that an already dispatched action did not happen.
 function assertPath(root, file, diary) {
     if (!allowsPath(root, file, diary)) throw require('../core/nativeCapabilityGrants').denied();
+}
+
+function allowsWrite(names) {
+    return !execution.isCoreTurn() || execution.currentCoreNativeAuthority()?.allows('diaryWrites', names) === true;
+}
+
+function assertWrite(names) {
+    if (!allowsWrite(names)) throw require('../core/nativeCapabilityGrants').denied();
+}
+
+function allowsWritePath(root, file, diary) {
+    if (!execution.isCoreTurn()) return true;
+    if (!allowsWrite(diary)) return false;
+    try {
+        const realRoot = fs.realpathSync(root);
+        const base = resolveSafePath(realRoot, diary, { singleSegment: true });
+        const relative = path.relative(path.resolve(root), path.resolve(file));
+        const target = resolveSafePath(realRoot, relative);
+        if (target !== base && !target.startsWith(base + path.sep)) return false;
+        assertSafePathSync(realRoot, target);
+        const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+        return !stat || stat.isDirectory() || stat.isFile() && stat.nlink === 1;
+    } catch {
+        return false;
+    }
+}
+
+function assertWritePath(root, file, diary) {
+    if (!allowsWritePath(root, file, diary)) throw require('../core/nativeCapabilityGrants').denied();
+}
+
+function assertWriteCurrent(root, file, diary) {
+    if (!execution.isCoreTurn()) return;
+    execution.assertTrustedToolApproval();
+    execution.throwIfCancelled();
+    execution.assertDispatch();
+    assertCurrent();
+    assertWritePath(root, file, diary);
 }
 
 const RAG_BLOCK = /<!--\s*VCP_RAG_BLOCK_START\b[\s\S]*?(?:<!--\s*VCP_RAG_BLOCK_END\s*-->|$)/g;
@@ -68,4 +107,5 @@ function canRefresh(block) {
     return !execution.isCoreTurn() || execution.currentCoreNativeAuthority()?.blocks.has(block) === true;
 }
 
-module.exports = { allows, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, assertPath, stripOldBlocks, isCoreTurn: execution.isCoreTurn };
+module.exports = { allows, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, assertPath,
+    allowsWrite, assertWrite, allowsWritePath, assertWritePath, assertWriteCurrent, stripOldBlocks, isCoreTurn: execution.isCoreTurn };

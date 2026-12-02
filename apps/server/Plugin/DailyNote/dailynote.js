@@ -3,6 +3,9 @@
 const fs = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
+const { constants } = require('node:fs');
+const diaryAuthority = require('../../modules/nativeDiaryAuthority');
+const { denied, isDeniedBeforeEffect } = require('../../core/nativeCapabilityGrants');
 
 // --- Load environment variables ---
 require('dotenv').config({ path: path.join(__dirname, 'config.env') });
@@ -460,7 +463,7 @@ async function generateTagsWithAI(content, maxRetries = 3) {
     return null;
 }
 
-async function processTags(contentText, externalTag) {
+async function processTags(contentText, externalTag, allowAutoGenerate = true) {
     debugLog('Processing tags...');
     const detection = detectTagLine(contentText);
 
@@ -484,7 +487,7 @@ async function processTags(contentText, externalTag) {
         return detection.contentWithoutLastLine.trimEnd() + '\n' + fixedTag;
     }
 
-    if (TAG_MASTER_ENABLED) {
+    if (allowAutoGenerate && TAG_MASTER_ENABLED) {
         debugLog('No tag detected, TagMaster enabled; generating with AI...');
         const generatedTag = await generateTagsWithAI(contentText);
         if (generatedTag) {
@@ -636,7 +639,21 @@ function parseLeadingDiaryTimePrefix(content) {
     };
 }
 
+function assertCoreAuthority(args) {
+    if (!diaryAuthority.isCoreTurn()) return;
+    const folder = getArgumentValue(args, 'folder', 'folderName', 'fold');
+    if (!['create', 'update'].includes(args?.command) || typeof folder !== 'string' || !folder ||
+        sanitizePathComponent(folder) !== folder || IGNORED_FOLDERS.includes(folder)) throw denied();
+    diaryAuthority.assertWritePath(dailyNoteRootPath, path.join(dailyNoteRootPath, folder), folder);
+    return folder;
+}
+
+const writeDenied = err => isDeniedBeforeEffect(err) ||
+    ['CORE_NATIVE_CAPABILITY_REVOKED', 'CORE_TRUSTED_APPROVAL_REVOKED', 'CORE_TRUSTED_APPROVAL_REQUIRED'].includes(err?.code);
+
 async function handleCreateCommand(args) {
+    const coreFolder = assertCoreAuthority({ ...args, command: 'create' });
+    let createdDirectory = false;
     // 兼容 'Date'/'dateString', 'Content'/'contentText'/'content', 'maid'/'maidName' (case-insensitive for maid)
     // 新增 folder 字段：用于直接指定存储目录，避免必须把目录塞进 maid 的 [文件夹]署名格式。
     // 额外兼容 fold，降低模型误拼写导致目录未生效的概率。
@@ -659,8 +676,8 @@ async function handleCreateCommand(args) {
 
     try {
         // 先将 file:// 本地路径转换为 ImageServer 内网 URL
-        const fileConvertedContent = await processLocalFiles(contentText);
-        const processedContent = await processTags(fileConvertedContent, tag);
+        const fileConvertedContent = coreFolder ? contentText : await processLocalFiles(contentText);
+        const processedContent = await processTags(fileConvertedContent, tag, !coreFolder);
         debugLog('Content after tag processing (length):', processedContent.length);
 
         const trimmedMaidName = maid.trim();
@@ -683,7 +700,7 @@ async function handleCreateCommand(args) {
             debugLog(`Plain maid. Folder: ${folderName}, Actual Maid: ${actualMaidName}`);
         }
 
-        const folderResolution = await resolveDiaryFolderName(folderName, {
+        const folderResolution = coreFolder ? { folderName: coreFolder } : await resolveDiaryFolderName(folderName, {
             allowFuzzyExisting: true,
             fallbackName: actualMaidName || 'Untitled',
             logContext: 'create folder',
@@ -735,7 +752,8 @@ async function handleCreateCommand(args) {
         let filePath = path.join(dirPath, finalFileName);
         let counter = 1;
 
-        await fs.mkdir(dirPath, { recursive: true });
+        diaryAuthority.assertWriteCurrent(dailyNoteRootPath, dirPath, coreFolder);
+        createdDirectory = Boolean(await fs.mkdir(dirPath, { recursive: true }));
 
         const timeStringForContent = `${runtimeHours}:${runtimeMinutes}`;
         const fileContent = explicitTime
@@ -747,6 +765,7 @@ async function handleCreateCommand(args) {
         while (counter <= maxFileNameAttempts) {
             try {
                 debugLog(`Attempting atomic create: ${filePath}`);
+                diaryAuthority.assertWriteCurrent(dailyNoteRootPath, filePath, coreFolder);
                 await fs.writeFile(filePath, fileContent, { encoding: 'utf-8', flag: 'wx' });
                 break;
             } catch (err) {
@@ -774,6 +793,9 @@ async function handleCreateCommand(args) {
             }
         };
     } catch (error) {
+        if (coreFolder && createdDirectory) return { status: 'partial', error: error.code || 'DIARY_CREATE_INCOMPLETE',
+            result: { folder: coreFolder, directoryCreated: true } };
+        if (writeDenied(error)) throw error;
         console.error("[DailyNote] Error during 'create' command:", error.message);
         return { status: "error", error: error.message || "An unknown error occurred during diary creation." };
     }
@@ -1121,10 +1143,12 @@ function generateDiff(oldText, newText, oldLabel, newLabel) {
 }
 
 // --- 'update' Command Logic ---
-async function atomicReplaceIfUnchanged(filePath, content, expectedStats) {
-    const currentStats = await fs.stat(filePath);
+async function atomicReplaceIfUnchanged(filePath, content, expectedStats, check) {
+    const sameIdentity = stat => !check || stat.isFile() && stat.nlink === 1 &&
+        stat.dev === expectedStats.dev && stat.ino === expectedStats.ino && stat.ctimeMs === expectedStats.ctimeMs;
+    const currentStats = check ? await fs.lstat(filePath) : await fs.stat(filePath);
     if (
-        !expectedStats ||
+        !expectedStats || !sameIdentity(currentStats) ||
         currentStats.size !== expectedStats.size ||
         currentStats.mtimeMs !== expectedStats.mtimeMs
     ) {
@@ -1142,12 +1166,13 @@ async function atomicReplaceIfUnchanged(filePath, content, expectedStats) {
     );
 
     try {
+        check?.(tempPath);
         await fs.writeFile(tempPath, content, { encoding: 'utf-8', flag: 'wx' });
 
         // 临时文件写完后再做一次版本校验，缩小外部写入者抢占提交窗口的概率。
-        const beforeCommitStats = await fs.stat(filePath);
+        const beforeCommitStats = check ? await fs.lstat(filePath) : await fs.stat(filePath);
         if (
-            beforeCommitStats.size !== expectedStats.size ||
+            !sameIdentity(beforeCommitStats) || beforeCommitStats.size !== expectedStats.size ||
             beforeCommitStats.mtimeMs !== expectedStats.mtimeMs
         ) {
             const conflict = new Error(
@@ -1158,6 +1183,7 @@ async function atomicReplaceIfUnchanged(filePath, content, expectedStats) {
             throw conflict;
         }
 
+        check?.(filePath);
         await fs.rename(tempPath, filePath);
     } catch (error) {
         try {
@@ -1209,6 +1235,7 @@ function findDiaryUpdateMatches(content, target) {
 }
 
 async function handleUpdateCommand(args) {
+    const coreFolder = assertCoreAuthority({ ...args, command: 'update' });
     debugLog("Processing 'update' command with args:", args);
 
     // 参数键名大小写不敏感：兼容 target/replace、Target/Replace、TARGET/REPLACE 等写法。
@@ -1276,7 +1303,8 @@ async function handleUpdateCommand(args) {
             };
         }
 
-        const allDirEntries = await fs.readdir(dailyNoteRootPath, { withFileTypes: true });
+        const allDirEntries = coreFolder ? [{ name: coreFolder, isDirectory: () => true }]
+            : await fs.readdir(dailyNoteRootPath, { withFileTypes: true });
         const allDirs = allDirEntries.filter(
             d => d.isDirectory() && !IGNORED_FOLDERS.includes(d.name)
         );
@@ -1361,12 +1389,29 @@ async function handleUpdateCommand(args) {
                             debugLog(`Skipping redirected or unsafe diary file: ${filePath}`);
                             continue;
                         }
-                        const statsBeforeRead = await fs.stat(filePath);
-                        content = await fs.readFile(filePath, 'utf-8');
-                        const statsAfterRead = await fs.stat(filePath);
+                        let statsBeforeRead, statsAfterRead;
+                        if (coreFolder) {
+                            diaryAuthority.assertWritePath(dailyNoteRootPath, filePath, coreFolder);
+                            const handle = await fs.open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+                            try {
+                                statsBeforeRead = await handle.stat();
+                                if (!statsBeforeRead.isFile() || statsBeforeRead.nlink !== 1 ||
+                                    statsBeforeRead.dev !== fileStats.dev || statsBeforeRead.ino !== fileStats.ino) {
+                                    scanIncomplete = true;
+                                    continue;
+                                }
+                                content = await handle.readFile('utf-8');
+                                statsAfterRead = await handle.stat();
+                            } finally { await handle.close(); }
+                        } else {
+                            statsBeforeRead = await fs.stat(filePath);
+                            content = await fs.readFile(filePath, 'utf-8');
+                            statsAfterRead = await fs.stat(filePath);
+                        }
                         if (
                             statsBeforeRead.size !== statsAfterRead.size ||
-                            statsBeforeRead.mtimeMs !== statsAfterRead.mtimeMs
+                            statsBeforeRead.mtimeMs !== statsAfterRead.mtimeMs ||
+                            (coreFolder && statsBeforeRead.ctimeMs !== statsAfterRead.ctimeMs)
                         ) {
                             debugLog(`Skipping concurrently changing diary file: ${filePath}`);
                             scanIncomplete = true;
@@ -1382,7 +1427,15 @@ async function handleUpdateCommand(args) {
                         continue;
                     }
 
-                    const matches = findDiaryUpdateMatches(content, target);
+                    let matches;
+                    if (coreFolder) {
+                        matches = [];
+                        for (let at = content.indexOf(target); at !== -1; at = content.indexOf(target, at + 1)) {
+                            matches.push({ start: at, end: at + target.length });
+                        }
+                    } else {
+                        matches = findDiaryUpdateMatches(content, target);
+                    }
                     matchCount += matches.length;
                     if (matches.length > 0 && !uniqueMatch) {
                         uniqueMatch = { filePath, content, readVersion, dir, ...matches[0] };
@@ -1447,10 +1500,12 @@ async function handleUpdateCommand(args) {
             }
             try {
                 await atomicReplaceIfUnchanged(filePath,
-                    content.substring(0, start) + replace + content.substring(end), readVersion);
+                    content.substring(0, start) + replace + content.substring(end), readVersion,
+                    coreFolder ? file => diaryAuthority.assertWriteCurrent(dailyNoteRootPath, file, coreFolder) : undefined);
                 modificationDone = true;
                 modifiedFilePath = filePath;
             } catch (error) {
+                if (writeDenied(error)) throw error;
                 return { status: 'error', error: error.message, code: error.code };
             }
         }
@@ -1526,6 +1581,7 @@ async function handleUpdateCommand(args) {
             return { status: 'error', error: errorMessage };
         }
     } catch (error) {
+        if (writeDenied(error)) throw error;
         if (error.code === 'ENOENT') {
             return {
                 status: 'error',
@@ -1551,6 +1607,7 @@ async function dispatchCommand(args) {
     }
 
     const { command, ...parameters } = args;
+    assertCoreAuthority(args);
 
     // 鲁棒性兼容：AI 有时会遗漏 command，或把 command 拼错。
     const rawCommand = typeof command === 'string' ? command.trim().toLowerCase() : command;
@@ -1709,6 +1766,7 @@ module.exports = {
     initialize,
     setDependencies,
     processToolCall,
+    assertCoreAuthority,
     shutdown,
     dispatchCommand,
     handleCreateCommand,

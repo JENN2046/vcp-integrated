@@ -24,14 +24,16 @@ test('a signed host receipt still needs a current native business proof to settl
     let stillAdmitted = true;
     let approved = false;
     const pending = {
-        owner: { workspace, isCurrent: () => true }, expiresAt: Date.now() + 20000,
-        request: { data: { requestId, toolName, args } },
-        trustedAuthorization: { requestId, toolName, projectId: args.projectId, intentId: args.intentId },
+        owner: { workspace, workId: 'work-fixture', isCurrent: () => true }, expiresAt: Date.now() + 20000,
+        request: { data: { requestId, toolName, args, workId: 'work-fixture' } },
+        trustedAuthorization: { requestId, toolName, workId: 'work-fixture', argsDigest: digest(args),
+            local: false, projectId: args.projectId, intentId: args.intentId },
         resolve: () => { approved = true; }
     };
     const manager = Object.assign(Object.create(Object.getPrototypeOf(singleton)), {
         toolApprovalManager: singleton.toolApprovalManager,
         pendingApprovals: new Map([[requestId, pending]]),
+        trustedHumanAuthorities: new Map(),
         webSocketServer: null, debugMode: false,
         serviceModules: new Map([[toolName, { module: { async verifyMutationGrantDecision() {
             calls++;
@@ -45,6 +47,7 @@ test('a signed host receipt still needs a current native business proof to settl
     });
     const request = {};
     authority.bindHttpRequest(request, lease);
+    manager.registerTrustedHumanAuthority(workspace, authority);
     const decision = { requestId, targetDigest: digest(args), decision: 'approve' };
     assert.equal(manager.handleCoreDeviceApprovalResponse(workspace, requestId, true), false);
     assert.equal(await manager.handleSignedHumanApproval('different-workspace', decision, authority, request), false);

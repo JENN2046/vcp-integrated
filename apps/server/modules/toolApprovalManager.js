@@ -541,6 +541,17 @@ class ToolApprovalManager {
             };
         }
 
+        const name = String(toolName).toLowerCase();
+        const command = toolArgs?.command;
+        if (name === 'dailynote' || name === 'dailynotemanager' &&
+            this.extractCommands(toolArgs).some(value => value.toLowerCase() === 'organize')) {
+            const tool = name === 'dailynote' ? 'DailyNote' : 'DailyNoteManager';
+            const exact = (tool === 'DailyNote' ? ['create', 'update'] : ['organize']).includes(command);
+            return { ...defaultDecision, requiresApproval: true, requiresTrustedHumanAuthorization: true,
+                matchedRule: tool + ':' + (exact ? command : 'invalid'), matchedCommand: exact ? command : null,
+                ...(exact && { trustedLocalMutation: true }) };
+        }
+
         if (!this.config.enabled) {
             return defaultDecision;
         }

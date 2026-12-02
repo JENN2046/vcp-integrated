@@ -109,7 +109,7 @@ function createGrantReader(directory) {
 function targets(grants, capability) {
     const list = Object.hasOwn(grants, capability) ? grants[capability] : null;
     const valid = capability === 'coldLibraries' ? coldLibrary :
-        name => (capability === 'diaries' ? diaryId : identity).test(name);
+        name => (['diaries', 'diaryWrites'].includes(capability) ? diaryId : identity).test(name);
     return Array.isArray(list) && list.every(name =>
         typeof name === 'string' && name === name.trim() && valid(name)) ? list : [];
 }

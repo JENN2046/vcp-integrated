@@ -4,6 +4,7 @@ const { denied, isDeniedBeforeEffect } = require('../../core/nativeCapabilityGra
 // hybridservice 混合插件：list（列出日记）+ organize（整理日记）+ associate（联想关联日记）
 
 const fs = require('fs').promises;
+const { lstatSync } = require('node:fs');
 const path = require('path');
 const { safeFilePath } = require('../../modules/safeFilePath');
 
@@ -272,6 +273,58 @@ async function handleOrganizeCommand(args) {
     });
 }
 
+async function scopedOrganize(folder, urls) {
+    const core = diaryAuthority.isCoreTurn();
+    const configured = pluginConfig.IsolatedOrganizeFolder;
+    if (!core && configured === undefined) return null;
+    if (typeof folder !== 'string' || !folder || sanitizePathComponent(folder) !== folder ||
+        IGNORED_FOLDERS.includes(folder) || (configured !== undefined &&
+            (folder !== configured || !/^[A-Za-z0-9_-]{1,96}$/.test(configured))) ||
+        typeof urls !== 'string') throw denied();
+    if (core) diaryAuthority.assertWrite(folder);
+    try {
+        const directory = await safeFilePath(dailyNoteRootPath, folder, { singleSegment: true });
+        const archive = await safeFilePath(directory, ARCHIVE_FOLDER, { singleSegment: true });
+        const paths = urls.split('\n').map(url => url.trim()).filter(Boolean);
+        const sources = new Map();
+        if (!paths.length || new Set(paths).size !== paths.length) throw denied();
+        for (const url of paths) {
+            const parts = url.split('/');
+            if (parts.length !== 2 || parts[0] !== folder || path.extname(parts[1]) !== '.' + configuredExtension) throw denied();
+            const source = await safeFilePath(directory, parts[1], { singleSegment: true });
+            const stat = await fs.lstat(source);
+            if (!stat.isFile() || stat.nlink !== 1) throw denied();
+            if (core) diaryAuthority.assertWritePath(dailyNoteRootPath, source, folder);
+            sources.set(source, stat);
+        }
+        return { archive, sources };
+    } catch (error) {
+        if (isDeniedBeforeEffect(error) || error?.code === 'CORE_NATIVE_CAPABILITY_REVOKED') throw error;
+        throw denied();
+    }
+}
+
+function sameSource(previous, current) {
+    return previous && current?.isFile() && current.nlink === 1 &&
+        current.dev === previous.dev && current.ino === previous.ino &&
+        current.size === previous.size && current.mtimeMs === previous.mtimeMs && current.ctimeMs === previous.ctimeMs;
+}
+
+async function assertCoreAuthority(args) {
+    if (!diaryAuthority.isCoreTurn() || args?.command !== 'organize') return;
+    const folder = args.folder || args.Folder || args.folderName || args.FolderName || args.fold || args.Fold;
+    const urls = args.urls || args.Urls || args.URL;
+    const { sources } = await scopedOrganize(folder, urls);
+    return () => {
+        for (const [source, before] of sources) {
+            diaryAuthority.assertWritePath(dailyNoteRootPath, source, folder);
+            if (!sameSource(before, lstatSync(source, { throwIfNoEntry: false }))) {
+                throw Object.assign(Error('DIARY_ARCHIVE_SOURCE_CHANGED'), { code: 'DIARY_ARCHIVE_SOURCE_CHANGED' });
+            }
+        }
+    };
+}
+
 async function _handleOrganizeInternal(args) {
     const urls = args.urls || args.Urls || args.URL;
     const maid = args.maid || args.maidName || args.Maid;
@@ -298,6 +351,9 @@ async function _handleOrganizeInternal(args) {
     // ---- Step 1: 创建新的整理后日记 ----
     let newFilePath = '';
     let archiveDir = path.join(dailyNoteRootPath, ARCHIVE_FOLDER);
+    let scoped;
+    let createdDirectory = false;
+    const core = diaryAuthority.isCoreTurn();
     try {
         const processedContent = processTags(contentText, tag);
 
@@ -332,29 +388,10 @@ async function _handleOrganizeInternal(args) {
             return { status: "error", error: "安全错误：检测到无效的文件夹路径。" };
         }
 
-        // This restriction comes from host configuration, never tool arguments.
-        // Reject every unapproved source before creating the replacement or archive.
-        if (pluginConfig.IsolatedOrganizeFolder !== undefined) {
-            const isolatedFolder = pluginConfig.IsolatedOrganizeFolder;
-            if (folder !== isolatedFolder || sanitizedFolderName !== isolatedFolder
-                || !/^[A-Za-z0-9_-]{1,96}$/.test(isolatedFolder)) {
-                return { status: "error", error: "DIARY_ORGANIZE_SCOPE_FORBIDDEN" };
-            }
-            await safeFilePath(dailyNoteRootPath, isolatedFolder, { singleSegment: true });
-            archiveDir = await safeFilePath(dirPath, ARCHIVE_FOLDER, { singleSegment: true });
-            const uniqueSources = new Set(urlList);
-            if (uniqueSources.size !== urlList.length) return { status: "error", error: "DIARY_ORGANIZE_SCOPE_FORBIDDEN" };
-            for (const url of urlList) {
-                const parts = url.split('/');
-                if (parts.length !== 2 || parts[0] !== isolatedFolder || path.extname(parts[1]) !== '.' + configuredExtension) {
-                    return { status: "error", error: "DIARY_ORGANIZE_SCOPE_FORBIDDEN" };
-                }
-                const source = await safeFilePath(dirPath, parts[1], { singleSegment: true });
-                const sourceInfo = await fs.lstat(source);
-                if (!sourceInfo.isFile() || sourceInfo.nlink !== 1) {
-                    return { status: "error", error: "DIARY_ORGANIZE_SCOPE_FORBIDDEN" };
-                }
-            }
+        if (diaryAuthority.isCoreTurn() || pluginConfig.IsolatedOrganizeFolder !== undefined) {
+            if (folder !== sanitizedFolderName) throw denied();
+            scoped = await scopedOrganize(folder, urls);
+            archiveDir = scoped.archive;
         }
 
         let sanitizedOptionalFileName = '';
@@ -371,12 +408,14 @@ async function _handleOrganizeInternal(args) {
         let counter = 1;
         const MAX_RETRY = 50;
 
-        await fs.mkdir(dirPath, { recursive: true });
+        if (core) diaryAuthority.assertWriteCurrent(dailyNoteRootPath, dirPath, folder);
+        createdDirectory = Boolean(await fs.mkdir(dirPath, { recursive: true }));
 
         // 使用 wx 标志原子性创建文件，防止并发写入同名文件
         const fileContent = `[${datePart}] - ${actualMaidName}\n${processedContent}`;
         while (counter <= MAX_RETRY) {
             try {
+                if (core) diaryAuthority.assertWriteCurrent(dailyNoteRootPath, filePath, folder);
                 await fs.writeFile(filePath, fileContent, { encoding: 'utf-8', flag: 'wx' });
                 break; // 创建成功
             } catch (wxErr) {
@@ -396,6 +435,9 @@ async function _handleOrganizeInternal(args) {
         debugLog(`成功创建整理后日记: ${filePath}`);
 
     } catch (createError) {
+        if (core && createdDirectory) return { status: 'partial', error: createError.code || 'DIARY_ORGANIZE_INCOMPLETE',
+            result: { folder, directoryCreated: true } };
+        if (core && (isDeniedBeforeEffect(createError) || /^CORE_/.test(createError?.code || ''))) throw createError;
         return { status: "error", error: `创建整理后日记失败: ${createError.message}` };
     }
 
@@ -404,7 +446,14 @@ async function _handleOrganizeInternal(args) {
         return { status: "error", error: "安全错误：归档文件夹路径无效。" };
     }
 
-    await fs.mkdir(archiveDir, { recursive: true });
+    try {
+        if (core) diaryAuthority.assertWriteCurrent(dailyNoteRootPath, archiveDir, folder);
+        await fs.mkdir(archiveDir, { recursive: true });
+    } catch (error) {
+        if (!core) throw error;
+        return { status: 'partial', error: error.code || 'DIARY_ARCHIVE_INCOMPLETE',
+            mutationPaths: { upserts: [newFilePath], deletes: [] } };
+    }
 
     const moveResults = [];
     for (const url of urlList) {
@@ -441,6 +490,15 @@ async function _handleOrganizeInternal(args) {
         }
 
         try {
+            if (core) {
+                const original = scoped.sources.get(sourcePath);
+                const current = await fs.lstat(sourcePath);
+                if (archiveCounter > archiveMaxRetry || !sameSource(original, current)) {
+                    throw Object.assign(Error('DIARY_ARCHIVE_SOURCE_CHANGED'), { code: 'DIARY_ARCHIVE_SOURCE_CHANGED' });
+                }
+                diaryAuthority.assertWriteCurrent(dailyNoteRootPath, sourcePath, folder);
+                diaryAuthority.assertWriteCurrent(dailyNoteRootPath, destPath, folder);
+            }
             await fs.rename(sourcePath, destPath);
             moveResults.push({
                 url,
@@ -450,7 +508,11 @@ async function _handleOrganizeInternal(args) {
                 destinationPath: destPath
             });
             debugLog(`已移动: ${sourcePath} -> ${destPath}`);
-        } catch {
+        } catch (error) {
+            if (core) {
+                moveResults.push({ url, status: 'error', message: error.code || 'DIARY_ARCHIVE_INCOMPLETE' });
+                break;
+            }
             try {
                 await fs.copyFile(sourcePath, destPath);
                 await fs.unlink(sourcePath);
@@ -696,8 +758,7 @@ async function processToolCall(args) {
         case 'list':
             return await handleListCommand(params);
         case 'organize':
-            // Core diary grants permit reading. Archiving and rewriting need mutation authority.
-            if (diaryAuthority.isCoreTurn()) throw denied();
+            await assertCoreAuthority({ ...params, command });
             return await handleOrganizeCommand(params);
         case 'associate':
             return await handleAssociateCommand(params);
@@ -720,5 +781,6 @@ module.exports = {
     initialize,
     setDependencies,
     processToolCall,
+    assertCoreAuthority,
     shutdown
 };
