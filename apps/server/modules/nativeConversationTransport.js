@@ -6,7 +6,7 @@ function loopback(ip){return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(ip)
 const actions=new Set(['status','prepare','execute','propose','presented','invalidate','recover']);
 function validateNativeRequest(pluginManager,toolName,credential,body){
  const plugin=pluginManager.plugins.get(toolName);
- if(!plugin||plugin.isDistributed===true||plugin.nativeConversation?.protocol!=='trusted-conversation-v1'||plugin.communication?.protocol!=='stdio')return {status:404,result:{ok:false,code:'NATIVE_TOOL_UNAVAILABLE'}};
+ if(!plugin||plugin.isDistributed===true||plugin.nativeConversation?.protocol!=='trusted-conversation-v1'||plugin.nativeConversation.allowNativeActions===false||plugin.communication?.protocol!=='stdio')return {status:404,result:{ok:false,code:'NATIVE_TOOL_UNAVAILABLE'}};
  if(typeof credential!=='string'||!/^Bearer [\x21-\x7e]{32,4096}$/.test(credential))return {status:403,result:{ok:false,code:'APPLICATION_SESSION_REQUIRED'}};
  if(!body||Object.keys(body).sort().join(',')!=='action,payload'||!actions.has(body.action)||!body.payload||typeof body.payload!=='object'||Array.isArray(body.payload)||JSON.stringify(body).length>32768)return {status:400,result:{ok:false,code:'INVALID_NATIVE_REQUEST'}};
  return {plugin};
@@ -41,7 +41,8 @@ module.exports={registerNativeConversationRoute,executeNativeRequest,validateNat
 async function createStdioContext(plugin,config,nativeContext){
  if(plugin.nativeConversation?.protocol!=='trusted-conversation-v1')return null;
  const native=admitted.get(nativeContext);
- if(nativeContext&&(!native||native.toolName!==plugin.name))throw Error('NATIVE_CONTEXT_REQUIRED');
+ if(nativeContext&&(!native||native.toolName!==plugin.name||plugin.nativeConversation.allowNativeActions===false))throw Error('NATIVE_CONTEXT_REQUIRED');
+ const agentCommands=plugin.nativeConversation.agentCommands;
  const endpoint=new URL(config.JSO_LOCAL_AGENT_ENDPOINT);
  if(endpoint.protocol!=='http:'||!['127.0.0.1','[::1]'].includes(endpoint.hostname)||endpoint.pathname!=='/api/v2/agent/tools'||endpoint.username||endpoint.password||endpoint.search||endpoint.hash)throw Error('JSO_LOCAL_BINDING_INVALID');
  const assistant=config.JSO_LOCAL_AGENT_TOKEN;if(typeof assistant!=='string'||assistant.length<32)throw Error('JSO_ASSISTANT_BINDING_REQUIRED');
@@ -53,6 +54,7 @@ async function createStdioContext(plugin,config,nativeContext){
   try{let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>270336)return send(413,{ok:false});}const body=JSON.parse(raw);let route,authorization,payload;
    if(body.kind==='agent'){
     payload=body.args;if(!payload||Object.keys(payload).sort().join(',')!=='command,payload_json')return send(400,{ok:false,code:'INVALID_AGENT_ARGUMENTS'});
+    if(agentCommands!==undefined&&(!Array.isArray(agentCommands)||!agentCommands.includes(payload.command)))return send(403,{ok:false,code:'AGENT_COMMAND_NOT_ALLOWED'});
     if(!['read_state','read_receipt','preview_shift','preview_calendar','propose_reschedule','reschedule'].includes(payload.command)||((!native||config.JSO_CALL_POLICY!=='native-direct-and-confirm')&&payload.command==='reschedule'))return send(403,{ok:false,code:'TRUSTED_NATIVE_TRANSPORT_REQUIRED'});
     const p=JSON.parse(payload.payload_json);if(payload.command==='read_state'&&p.resourceScope===undefined){p.resourceScope=resources;payload={...payload,payload_json:JSON.stringify(p)};}if(p.resourceId&&!resources.includes(p.resourceId)||p.resourceScope?.some(id=>!resources.includes(id)))return send(403,{ok:false,code:'FORBIDDEN'});
     route='/api/v2/agent/tools';authorization='Bearer '+assistant;
