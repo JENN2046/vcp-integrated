@@ -53,9 +53,13 @@
 
 SciCalculator 已在正式 Core 通过现有 PluginManager 装载。独立运行器使用已验收的科学计算依赖，限制计算进程的内存与 CPU 时间，符号字符串走数学语法解析。正式 Work ecf0345a…41da 的工具账本记录 returned，原生结果与回复均含 323。第一次验收 9514763c…494e 输出了 seed:tool_call 正文，未派发工具。E18
 
-AnySearch 的正式 Work 7bc5f781…dbf6 已通过现有工具执行链返回 SQLite 官方搜索来源。首次启动缺少 Node 命令，原 Work 8ef5e86a…9723 保留待核状态。正式 WeatherReporter 与 WeatherInfoNow 已热装载，生产原生目录出现启用后的 UAPI 观测。天气提示注入仍待正式模型验证。E19、E20
+AnySearch 的正式搜索 Work 7bc5f781…dbf6 返回 SQLite 官方来源，正式网页提取 Work 9de8c43c…4747 返回 SQLite 官方备份文档正文。首次启动缺少 Node 命令，原 Work 8ef5e86a…9723 保留待核状态。原生 UrlFetch 的浏览器模式仍缺受托管的浏览器运行时。E19、E22
 
-旧 OneRing 保持唯一写入权威。实际切换顺序为核对旧服务调用者及状态代际，安排停止旧 OneRing 的写入边界，核对 SQLite 及配套 memo，建立一致性备份并修订新旧入口，离线验证回读后才启动新实例。回退先停止新写入，再以当前已确认状态核对兼容性，避免用旧快照覆盖新确认记录。在线演练已完成四份 SQLite 的一致备份和完整性检查、四份 memo 的 JSON 和字节校验。旧生产继续写入，最终交接仍需停写后重新拍摄一致性快照。E16、E21
+WeatherReporter 与 WeatherInfoNow 已正式热装载，生产原生目录出现启用后的新 UAPI 观测。Kerr 使用的 TarSysPrompt 及人格目前没有天气变量引用，正式模型提示注入仍待验收。E20
+
+SkillBridge 已在正式宿主热装载，复用现有 11 份技能文件。PluginManager 对清单变化作出响应，刷新了权限为 0600 的持久索引。目录使用相对路径，技能使用继续沿用现有执行授权。模型提示注入及真实技能使用仍待验收。E23
+
+旧 OneRing 保持唯一写入权威。实际切换顺序为核对旧服务调用者及状态代际，安排停止旧 OneRing 的写入边界，核对 SQLite 及配套 memo，建立一致性备份并修订新旧入口，离线验证回读后才启动新实例。回退先停止新写入，再以当前已确认状态核对兼容性，避免用旧快照覆盖新确认记录。在线演练已完成四份 SQLite 的一致备份和完整性检查、四份 memo 的 JSON 和字节校验。旧生产继续写入，最终交接仍需停写后重新生成一致性快照。E16、E21
 
 ## 施工顺序
 
@@ -81,7 +85,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | AgnesVideoGen | 启用形态／asynchronous/nodejs/stdio | 停用形态／asynchronous/nodejs/stdio | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | AICodeWorker | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | AnimeFinder | 停用形态／synchronous/nodejs/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
-| AnySearch | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
+| AnySearch | 启用形态／synchronous/nodejs/stdio | 启用／synchronous/nodejs/stdio | 桌面正式 Work 已验收 | 已恢复且真实验收通过 | AnySearch Provider 的公开搜索和网页文本提取，经现有工具审批及 Work 账本核验。 | E19、E22 |
 | ArtistMatcher | 启用形态／synchronous/python/stdio | 停用形态／synchronous/python/stdio | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
 | ArxivDailyPapers | 停用形态／static/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | BilibiliFetch | 启用形态／synchronous/python/stdio | 停用形态／synchronous/python/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
@@ -157,11 +161,11 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | RiverTestPlugin | 停用形态／synchronous/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | ScheduleBriefing | 启用形态／static/nodejs/stdio | 停用形态／static/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | ScheduleManager | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
-| SciCalculator | 启用形态／synchronous/python/stdio | 停用形态／synchronous/python/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
+| SciCalculator | 启用形态／synchronous/python/stdio | 启用／synchronous/python/stdio | 桌面正式 Work 已验收 | 已恢复且真实验收通过 | 正式服务账户运行独立科学计算环境，原生结果入 Work 账本。 | E18 |
 | ScreenPilot | — | — | 停用形态／hybridservice/nodejs/direct | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | ScriptoriumCollaborator | — | — | 停用形态／hybridservice/nodejs/direct | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | SemanticGroupEditor | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
-| SkillBridge | 启用形态／static/nodejs/process_stdio | 停用形态／static/nodejs/process_stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
+| SkillBridge | 启用形态／static/nodejs/process_stdio | 启用／static/nodejs/process_stdio | — | 部分继承 | 原生宿主已刷新 11 项持久索引，待验证提示注入与实际技能使用。 | E23 |
 | SnowBridge | 停用形态／hybridservice/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | SpecStreamSearch | — | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | SSHManagerService | 启用形态／service/nodejs/direct | 停用形态／service/nodejs/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
@@ -174,7 +178,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | ToolCallRecordQuery | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | TopicMemo | — | — | 停用形态／hybridservice/nodejs/direct | 部分继承 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
 | TopicSponsor | — | — | 停用形态／hybridservice/direct | 部分继承 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
-| UrlFetch | 启用形态／synchronous/nodejs/stdio | 停用形态／hybridservice/nodejs/direct | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
+| UrlFetch | 启用形态／synchronous/nodejs/stdio | 停用／hybridservice/nodejs/direct | — | 已实现但未启用 | 浏览器模式需要受托管的浏览器运行时。 | E22 |
 | UserAuth | 启用形态／static | 停用形态／static | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | VAbility | — | — | 停用形态／synchronous/stdio | 部分继承 | 依赖原生桌面节点，按配对、插件注册和资源授权确认 | E09 |
 | VChatAutoTTS | — | — | 停用形态／renderer | 部分继承 | 依赖原生桌面节点，按配对、插件注册和资源授权确认 | E09 |
@@ -205,8 +209,8 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | VTrade | 启用形态／hybridservice/nodejs/direct | 停用形态／hybridservice/nodejs/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | WaitingForUrReply | — | — | 停用形态／synchronous/python/stdio | 部分继承 | 依赖原生桌面节点，按配对、插件注册和资源授权确认 | E09 |
 | WarpedFieldAtlas | — | 停用形态／service/nodejs/direct | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
-| WeatherInfoNow | 启用形态／static/nodejs/stdio | 停用形态／static/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
-| WeatherReporter | 启用形态／static/nodejs/stdio | 停用形态／static/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
+| WeatherInfoNow | 启用形态／static/nodejs/stdio | 启用／static/nodejs/stdio | — | 部分继承 | 读取共享天气缓存，待正式模型提示注入。 | E20 |
+| WeatherReporter | 启用形态／static/nodejs/stdio | 启用／static/nodejs/stdio | — | 部分继承 | 正式 UAPI 观测已刷新持久缓存，待提示链验收。 | E20 |
 | WindowSensor | — | — | 停用形态／static/executable | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | YouSearch | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | ZImageGen2 | 停用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
