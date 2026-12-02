@@ -7,7 +7,7 @@
 | 表面 | 实际观测 |
 | --- | --- |
 | 旧生产 VCPToolBox | 165a126b5b43a743822047801efc2b6d5e436f48，服务 active。101 份清单中 79 份为启用形态。 |
-| 正式 Core | ea1403d9af4b11251a57aa0a8c056f620eb42c37，Core 和 HTTPS active。79 份清单中启用五份，AgentAssistant、DailyNoteSearcher、EmojiListGenerator、LightMemo、RAGDiaryPlugin。内建路径单独列于下表。 |
+| 正式 Core | ea1403d9af4b11251a57aa0a8c056f620eb42c37，Core 和 HTTPS active。现场确认十份清单启用，AgentAssistant、AnySearch、DailyNoteSearcher、EmojiListGenerator、LightMemo、RAGDiaryPlugin、SciCalculator、SkillBridge、WeatherInfoNow、WeatherReporter。内建路径单独列于下表。 |
 | 桌面 | QLL-6 ea1403d，同一日用 Profile 冷开通过，配置权限回读正常。39 份分布式清单中 VCPSuperDice 为启用形态，节点使用须另有证据。jenn-home 对同一版本实测正式历史表情包和 AA。 |
 | 正式 PWA | 独立发布 e913d5d 的 43 项 PWA 资产已通过 HTTPS 校验，实体 Android 证实 native-rich-r4 已激活。Core 仍为 ea1403d。实体 Android 的正式话题截图确认表情包与窄屏卡片。 |
 | 正式权限与账本 | 23 个完成 Work、46 条消息、4 条设备会话。Kerr v2 授权无冷库授予。外部 JEV 允许列表为空，共享高级规则权威尚未初始化。 |
@@ -53,13 +53,23 @@
 
 SciCalculator 已在正式 Core 通过现有 PluginManager 装载。独立运行器使用已验收的科学计算依赖，限制计算进程的内存与 CPU 时间，符号字符串走数学语法解析。正式 Work ecf0345a…41da 的工具账本记录 returned，原生结果与回复均含 323。第一次验收 9514763c…494e 输出了 seed:tool_call 正文，未派发工具。E18
 
-AnySearch 的正式搜索 Work 7bc5f781…dbf6 返回 SQLite 官方来源，正式网页提取 Work 9de8c43c…4747 返回 SQLite 官方备份文档正文。首次启动缺少 Node 命令，原 Work 8ef5e86a…9723 保留待核状态。原生 UrlFetch 的浏览器模式仍缺受托管的浏览器运行时。E19、E22
+AnySearch 的正式搜索 Work 7bc5f781…dbf6 返回 SQLite 官方来源，正式网页提取 Work 9de8c43c…4747 返回 SQLite 官方备份文档正文。首次启动缺少 Node 命令，原 Work 8ef5e86a…9723 已经从桌面人工核对入口解除暂停，调用证据仍为 unknown。原生 UrlFetch 的浏览器模式仍缺受托管的浏览器运行时。E19、E22、E24
 
-WeatherReporter 与 WeatherInfoNow 已正式热装载，生产原生目录出现启用后的新 UAPI 观测。Kerr 使用的 TarSysPrompt 及人格目前没有天气变量引用，正式模型提示注入仍待验收。E20
+WeatherReporter 与 WeatherInfoNow 已正式热装载，生产原生目录出现启用后的新 UAPI 观测。原生 Kerr 人格引用了实时短报。正式模型回复的天气描述与温度匹配生产缓存。管理页路径仍待实测。E20、E25
 
-SkillBridge 已在正式宿主热装载，复用现有 11 份技能文件。PluginManager 对清单变化作出响应，刷新了权限为 0600 的持久索引。目录使用相对路径，技能使用继续沿用现有执行授权。模型提示注入及真实技能使用仍待验收。E23
+SkillBridge 已在正式宿主热装载，复用现有 11 份技能文件。PluginManager 对清单变化作出响应，刷新了权限为 0600 的持久索引。目录使用相对路径，技能使用继续沿用现有执行授权。现有动态折叠在正式 Work 展开了 PDF 技能，模型使用了实际重排分支；相关脚本或文件处理权限独立验收。E23、E25
 
 旧 OneRing 保持唯一写入权威。实际切换顺序为核对旧服务调用者及状态代际，安排停止旧 OneRing 的写入边界，核对 SQLite 及配套 memo，建立一致性备份并修订新旧入口，离线验证回读后才启动新实例。回退先停止新写入，再以当前已确认状态核对兼容性，避免用旧快照覆盖新确认记录。在线演练已完成四份 SQLite 的一致备份和完整性检查、四份 memo 的 JSON 和字节校验。旧生产继续写入，最终交接仍需停写后重新生成一致性快照。E16、E21
+
+### 原生记忆维护窗口
+
+旧主服务和旧管理服务保留入口。现有访问日志无法唯一识别相关调用方，窗口前协调仍在使用旧入口的客户端或自动化，并记录替代入口或约定的短时中断。旧端和正式 Core 分别核对进行中的模型请求、Work、AA 与未结算调用。E26
+
+1. 在窗口内冻结旧主服务与管理服务发起的记忆写入以及正式入口的新执行，等已有结算完成。正常停止旧进程和相关写入任务，核对 OneRing 数据库、WAL、SHM、memo 和时间线状态均无写入句柄。保留原清单和配置，以便恢复。
+2. 停写后重新生成四份 SQLite 一致备份及四份 memo，并备份旧时间线摘要、配置和已存在的进度文件。校验 SQLite 完整性、JSON 和校验和。时间线正式配置与旧端相同，旧端有摘要、无自动同步进度。采用正式独立状态目录，迁移旧摘要，保持已观测的自动同步设置。
+3. 在受控入口用生产基线和已核验增量启动 Core，沿用现有正式日记、RAG 向量及权限。六份同路径异内容的日记和一份仅旧端存在的日记保留来源证据。日记管理读和联想沿用正式读取授予。创建、更新和整理归档须符合现有写入权限与高敏审批。
+4. 确认旧 OneRing 和旧时间线写入已停用并验证无句柄后，恢复旧入口其他服务。用正式绑定用户逐项验证已有 OneRing 数据可读、一次授权的新轮只在正式代际落盘、时间线展开、上下文折叠、记忆托盘、日记读取与拒绝越权。没有正式权限的日记写入保留待验。
+5. 开放写入前失败，停止已启动的候选写入方并恢复旧入口和配置。新代际产生正式状态后，保留当前正式数据，先判断向前修复或以当前状态受控迁回的可行性。E26、E27
 
 ## 施工顺序
 
@@ -165,7 +175,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | ScreenPilot | — | — | 停用形态／hybridservice/nodejs/direct | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | ScriptoriumCollaborator | — | — | 停用形态／hybridservice/nodejs/direct | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | SemanticGroupEditor | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
-| SkillBridge | 启用形态／static/nodejs/process_stdio | 启用／static/nodejs/process_stdio | — | 部分继承 | 原生宿主已刷新 11 项持久索引，待验证提示注入与实际技能使用。 | E23 |
+| SkillBridge | 启用形态／static/nodejs/process_stdio | 启用／static/nodejs/process_stdio | — | 部分继承 | 原生宿主已刷新 11 项持久索引，已验证正式模型使用技能指导，未实测文件处理。 | E23、E25 |
 | SnowBridge | 停用形态／hybridservice/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | SpecStreamSearch | — | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | SSHManagerService | 启用形态／service/nodejs/direct | 停用形态／service/nodejs/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
@@ -209,8 +219,8 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | VTrade | 启用形态／hybridservice/nodejs/direct | 停用形态／hybridservice/nodejs/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | WaitingForUrReply | — | — | 停用形态／synchronous/python/stdio | 部分继承 | 依赖原生桌面节点，按配对、插件注册和资源授权确认 | E09 |
 | WarpedFieldAtlas | — | 停用形态／service/nodejs/direct | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
-| WeatherInfoNow | 启用形态／static/nodejs/stdio | 启用／static/nodejs/stdio | — | 部分继承 | 读取共享天气缓存，待正式模型提示注入。 | E20 |
-| WeatherReporter | 启用形态／static/nodejs/stdio | 启用／static/nodejs/stdio | — | 部分继承 | 正式 UAPI 观测已刷新持久缓存，待提示链验收。 | E20 |
+| WeatherInfoNow | 启用形态／static/nodejs/stdio | 启用／static/nodejs/stdio | — | 部分继承 | 正式模型已使用共享缓存生成天气短报。 | E20、E25 |
+| WeatherReporter | 启用形态／static/nodejs/stdio | 启用／static/nodejs/stdio | — | 部分继承 | 正式 UAPI 观测刷新持久缓存，短报经正式模型验证。 | E20、E25 |
 | WindowSensor | — | — | 停用形态／static/executable | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | YouSearch | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | ZImageGen2 | 停用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
