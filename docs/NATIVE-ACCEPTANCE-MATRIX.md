@@ -29,7 +29,7 @@
 
 | E19 | ANYSEARCH-FORMAL-RUNTIME.json、ANYSEARCH-FORMAL-WORK.json | 正式 Work 7bc5f781…dbf6 完成，原生 AnySearch returned，结果包含 sqlite.org。旧工作 8ef5e86a…9723 的启动日志确认命令未找到 node，账本保留 unknown 与 review_required。 | 网页提取见 E22。 |
 | E20 | WEATHER-NATIVE-HOST-PROBE.json、WEATHER-FORMAL-ACTIVATION.json、WEATHER-FORMAL-READBACK.json | 服务账户探针验证生产者与读取端共享持久缓存，正式两份清单热装载，生产缓存出现启用后的新 UAPI 观测。 | 正式模型天气提示注入和管理页使用同一持久路径仍待验收。 |
-| E21 | ONERING-ONLINE-REHEARSAL.json | 四份 SQLite 在线快照可重开且完整性检查通过；四份 memo 符合 JSON 及内容哈希。 | 旧服务仍是唯一写入方。在线副本仅用于演练，待窗口停写并生成最终交接快照。 |
+| E21 | ONERING-ONLINE-REHEARSAL.json、ONERING-WRITE-BOUNDARY.json | 四份 SQLite 在线快照可重开且完整性检查通过，四份 memo 通过 JSON 和内容哈希核验。旧主进程持有两组数据库、WAL 和 SHM 句柄，旧管理进程和正式 Core 无对应句柄。 | 旧反代仍指向旧主进程及管理进程，调用者替代入口尚未核全。交接须先证明 OneRing 单项停写，或在可协调旧入口流量的维护窗口生成最终快照。 |
 
 | E22 | ANYSEARCH-EXTRACT-WORK.json | 正式 Work 9de8c43c…4747 完成，AnySearch extract 显示 returned 并带回 SQLite 官方备份文档正文。 | UrlFetch 浏览器模式仍缺受托管的运行时。 |
 | E23 | SKILLBRIDGE-NATIVE-ACTIVATION.json、SKILLBRIDGE-NATIVE-READBACK.json | 正式 PluginManager 热装载产生一次 SkillBridge 清单事件并刷新索引。服务账户生成 11 项索引，文件权限 0600，五项服务 active。 | 待验证模型提示注入和真实技能使用。 |
