@@ -9,7 +9,7 @@ const projectBasePath = process.env.PROJECT_BASE_PATH;
 // Source directory for images (relative to project root)
 const sourceImageBaseDir = projectBasePath ? path.join(projectBasePath, 'image') : null;
 // Output directory for generated .txt lists (within this plugin's directory)
-const outputDirForLists = path.join(__dirname, 'generated_lists');
+const outputDirForLists = process.env.VCP_EMOJI_LIST_DIR || path.join(__dirname, 'generated_lists');
 
 // --- Debug Logging (to stderr) ---
 function debugLog(message, ...args) {
@@ -76,9 +76,10 @@ async function generateEmojiLists() {
             const outputFilePath = path.join(outputDirForLists, `${emojiPackName}.txt`);
 
             try {
-                const files = await fs.readdir(emojiPackPath);
+                const files = await fs.readdir(emojiPackPath, { withFileTypes: true });
                 const imageFiles = files
-                    .filter(file => /\.(jpg|jpeg|png|gif)$/i.test(file))
+                    .filter(file => file.isFile() && /\.(jpg|jpeg|png|gif|webp)$/i.test(file.name))
+                    .map(file => file.name)
                     .sort(compareText);
                 const listContent = imageFiles.join('|');
 

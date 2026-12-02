@@ -67,8 +67,29 @@ class CoreSingleClient {
                     before = page.nextBefore;
                 }
             }
+            const previousMessages = new Map((cached?.history || []).map(message => [message.id, message]));
             const previous = new Map((cached?.history || []).flatMap(m => m.attachments || []).map(item => [item.hash, item]));
+            let cachedStickerFilesChanged = false;
             for (const message of rows) {
+                if (message.nativeStickerReferences?.length && r.download && r.storeAttachment) {
+                    const old = previousMessages.get(message.id);
+                    const existing = new Map((old?.revision === message.revision ? old.nativeStickerFiles || [] : [])
+                        .map(file => [file.src, file]));
+                    const files = await Promise.all(message.nativeStickerReferences.map(async ref => {
+                        if (existing.has(ref.src)) return existing.get(ref.src);
+                        try {
+                            const route = this.route(mapping, 'stickers/' + encodeURIComponent(message.id) + '/' + ref.index);
+                            const bytes = await r.download(route);
+                            const local = await r.storeAttachment(bytes, ref.file, mapping.local.itemId, mapping.local.topicId, ref.type);
+                            return { src: ref.src, file: local.internalPath };
+                        } catch (error) {
+                            if (error.code === 'STICKER_UNAVAILABLE' || error.status === 404) return null;
+                            throw error;
+                        }
+                    }));
+                    message.nativeStickerFiles = files.filter(Boolean);
+                    if (message.nativeStickerFiles.length !== existing.size) cachedStickerFilesChanged = true;
+                }
                 message.attachments = await Promise.all(message.attachments.map(async item => {
                     const old = previous.get(item.hash);
                     if (old?.src) return { ...item, src: old.src, _fileManagerData: old._fileManagerData };
@@ -81,7 +102,7 @@ class CoreSingleClient {
             }
             const result = { history: rows, seq };
             r.assertSharedAccess();
-            if (cached?.seq !== seq || cached?.history?.length !== rows.length) await durableJson(file, result);
+            if (cached?.seq !== seq || cached?.history?.length !== rows.length || cachedStickerFilesChanged) await durableJson(file, result);
             return decorate(result);
         } catch (error) {
             if (error.code !== 'NETWORK_UNAVAILABLE' || error.status || !cached) throw error;

@@ -57,3 +57,16 @@ test('rebuild is idempotent and leaves non-list files alone', async () => {
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
+
+test('native generator indexes WebP in the configured writable state directory', () => {
+    const { root, imageRootDir, listsDir } = makeFixture();
+    try {
+        const pack = path.join(imageRootDir, '在册表情包');
+        fs.writeFileSync(path.join(pack, 'a.webp'), 'webp');
+        fs.symlinkSync(path.join(pack, 'a.webp'), path.join(pack,'not-a-file.webp'));
+        require('node:child_process').execFileSync(process.execPath,
+            [path.resolve(__dirname, '../Plugin/EmojiListGenerator/emoji-list-generator.js')],
+            {env:{...process.env,PROJECT_BASE_PATH:root,VCP_EMOJI_LIST_DIR:listsDir}});
+        assert.equal(fs.readFileSync(path.join(listsDir, '在册表情包.txt'), 'utf8'), 'a.png|a.webp');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

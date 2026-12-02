@@ -59,12 +59,12 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
  * @param {string} rawHtml - 经过marked.parse()处理的原始HTML。
  * @param {string} messageId - 消息ID。
  */
-    function setContentAndProcessImages(contentDiv, rawHtml, messageId) {
+    function setContentAndProcessImages(contentDiv, rawHtml, messageId, nativeStickerFiles) {
     if (!imageHandlerRefs) throw new Error('ImageHandler is not initialized');
     cleanupContent(contentDiv);
     cleanupChatMedia(contentDiv);
     // Parse in an inert template before any autoplay attribute reaches live DOM.
-    contentDiv.innerHTML = prepareChatMediaHtml(rawHtml, contentDiv.ownerDocument);
+    contentDiv.innerHTML = prepareChatMediaHtml(rawHtml, contentDiv.ownerDocument, nativeStickerFiles);
     const { electronAPI: transport, chatMessagesDiv } = imageHandlerRefs;
     const listenerDisposers = [];
 

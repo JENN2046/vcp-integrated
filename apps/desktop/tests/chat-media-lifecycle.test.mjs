@@ -72,3 +72,18 @@ test('content replacement unloads detached media before writing normalized new H
     handler.dispose();
     dom.window.close();
 });
+
+test('desktop chat resolves a projected native sticker before an image loads', () => {
+    const { window } = new JSDOM();
+    try {
+        const src='/images/Kerr表情包/测试.png';
+        const markup=prepareChatMediaHtml('<img src="'+src+'" srcset="https://other.invalid/source 2x"><img src="/images/unrelated.png">',window.document,
+            [{src,file:'file:///tmp/owned-sticker.png'}]);
+        const result=window.document.createElement('template');
+        result.innerHTML=markup;
+        const [sticker,unrelated]=result.content.querySelectorAll('img');
+        assert.equal(sticker.getAttribute('src'),'file:///tmp/owned-sticker.png');
+        assert.equal(sticker.hasAttribute('srcset'),false);
+        assert.equal(unrelated.getAttribute('src'),'/images/unrelated.png');
+    } finally { window.close(); }
+});

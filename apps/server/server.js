@@ -1419,7 +1419,7 @@ async function initialize() {
     // in its `generated_lists` directory. No need to call it separately here.
 
     if (DEBUG_MODE) console.log('开始从插件目录加载表情包列表到缓存 (由EmojiListGenerator插件生成)...');
-    const emojiListSourceDir = path.join(__dirname, 'Plugin', 'EmojiListGenerator', 'generated_lists');
+    const emojiListSourceDir = process.env.VCP_EMOJI_LIST_DIR || path.join(__dirname, 'Plugin', 'EmojiListGenerator', 'generated_lists');
     cachedEmojiLists.clear();
 
     try {

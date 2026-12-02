@@ -9,7 +9,7 @@ const { extractZipSafely } = require('../../modules/safeZipExtractor');
 const { resolveSafePath, assertSafePath } = require('../../modules/safeFilePath');
 
 const IMAGE_ROOT_DIR = path.join(__dirname, '..', '..', 'image');
-const EMOJI_LISTS_DIR = path.join(
+const EMOJI_LISTS_DIR = process.env.VCP_EMOJI_LIST_DIR || path.join(
     __dirname,
     '..',
     '..',

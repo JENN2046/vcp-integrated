@@ -1,8 +1,8 @@
 /** Chat media must start only through playback controls, never HTML attributes. */
 import { prepareIsolatedHtmlMarkup, sealActiveHtmlTemplate } from './isolatedHtmlFrame.js';
-export function prepareChatMediaHtml(html, ownerDocument) {
+export function prepareChatMediaHtml(html, ownerDocument, nativeStickerFiles) {
     if (typeof html !== 'string') return html;
-    if (!/<\s*(?:audio|video)\b/i.test(html)) return prepareIsolatedHtmlMarkup(html, ownerDocument);
+    if (!nativeStickerFiles?.length && !/<\s*(?:audio|video)\b/i.test(html)) return prepareIsolatedHtmlMarkup(html, ownerDocument);
     const template = ownerDocument.createElement('template');
     template.innerHTML = html;
     template.content.querySelectorAll('audio, video').forEach(media => {
@@ -11,6 +11,17 @@ export function prepareChatMediaHtml(html, ownerDocument) {
         media.setAttribute('preload', 'metadata');
         media.setAttribute('controls', '');
     });
+    if (nativeStickerFiles?.length) {
+        const stickers = new Map(nativeStickerFiles.map(({src, file}) => [src, file]));
+        for (const image of template.content.querySelectorAll('img[src]')) {
+            const src = image.getAttribute('src');
+            const file = stickers.get(src) || stickers.get(encodeURI(src));
+            if (src.startsWith('/images/') && file?.startsWith('file:')) {
+                image.setAttribute('src', file);
+                image.removeAttribute('srcset');
+            }
+        }
+    }
     sealActiveHtmlTemplate(template, ownerDocument);
     return template.innerHTML;
 }

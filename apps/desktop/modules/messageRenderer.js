@@ -3974,7 +3974,7 @@ async function renderPostProcessedHtml(contentDiv, rawHtml, options = {}) {
         cleanupToolResultFullContentForRoot(contentDiv);
         contentProcessor.cleanupPreviewsInContent(contentDiv);
         cleanupAnimationsInContent(contentDiv);
-        imageHandler.setContentAndProcessImages(contentDiv, rawHtml, messageId);
+        imageHandler.setContentAndProcessImages(contentDiv, rawHtml, messageId, message?.nativeStickerFiles);
         if (message?.role === 'assistant' && typeof mainRendererReferences.electronAPI?.getNativeTaskResult === 'function') {
             renderNativeAssistantReportLinks(contentDiv, messageId);
         }

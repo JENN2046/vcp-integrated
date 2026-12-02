@@ -32,7 +32,7 @@ test('Core mobile only displays scoped native sticker assets from the original m
     const {chat}=host(provider);
     chat.config.cachedEmojiLists = new Map([[pack,'静态.png|动图.gif']]);
     const manual='桌面正文 '+tag('动图.gif')+' 结束。';
-    const native='模型正文 '+tag('静态.png')+' 结束。';
+    const native='模型正文 <img src="/images/'+pack+'/静态.png" width="80"> 结束。';
     const hostPath=category+'/静态.png';
     const nativeUrl=imageOrigin+'/pw='+imageKey+'/images/'+pack+'/静态.png';
     const foreignSticker='https://foreign-sticker.invalid/images/'+encodeURIComponent(pack)+'/静态.png';
@@ -105,7 +105,38 @@ test('Core mobile only displays scoped native sticker assets from the original m
         assert.match(JSON.stringify(provider.calls[0].messages[0]),/动图/);
         assert.ok(!JSON.stringify(provider.calls[0].messages[0]).includes('{{验收表情包}}'));
         const desktopHistory=await request(rootApi+'/messages',{token});
-        assert.ok(JSON.parse(desktopHistory.bytes).messages.some(row=>row.content===manual));
+        const desktopRows=JSON.parse(desktopHistory.bytes).messages;
+        assert.ok(desktopRows.some(row=>row.content===manual&&!row.nativeStickerReferences));
+        const reply=desktopRows.find(row=>row.content===native);
+        assert.deepEqual(reply.nativeStickerReferences,[{index:0,src:'/images/'+pack+'/静态.png',file:'静态.png',type:'image/png'}]);
+        const desktopAsset=await request(rootApi+'/stickers/'+reply.id+'/0',{token});
+        assert.equal(desktopAsset.status,200);
+        assert.deepEqual(desktopAsset.bytes,png);
+        const {CoreSingleClient}=require('../../apps/desktop/modules/services/nativeSync/coreSingleClient.js');
+        let downloaded=0;
+        const cachedFile=path.join(root,'desktop-sticker.png');
+        const desktopClient=new CoreSingleClient({
+            dir:root,root,queue:{revision:()=>0},assertSharedAccess(){},
+            async send(route){const r=await request(route,{token});assert.equal(r.status,200);return JSON.parse(r.bytes);},
+            async download(route){const r=await request(route,{token});assert.equal(r.status,200);downloaded++;return r.bytes;},
+            async storeAttachment(bytes,_name,_owner,_topic,type){
+                assert.equal(type,'image/png');
+                await fs.writeFile(cachedFile,bytes);
+                return {internalPath:require('node:url').pathToFileURL(cachedFile).href};
+            }
+        });
+        desktopClient.route=(_mapping,leaf)=>rootApi+'/'+leaf;
+        const mapping={sharedId:main,local:{itemId:'fixture',topicId:'main'}};
+        for(let i=0;i<2;i++){
+            const {history}=await desktopClient.readHistory(mapping);
+            const projected=history.find(row=>row.id===reply.id);
+            assert.equal(projected.content,native);
+            assert.equal(projected.nativeStickerFiles[0].file,require('node:url').pathToFileURL(cachedFile).href);
+        }
+        assert.equal(downloaded,1);
+        assert.deepEqual(await fs.readFile(cachedFile),png);
+        assert.equal((await request('/core/api/personal/'+other+'/stickers/'+reply.id+'/0',{token})).status,404);
+        assert.equal((await request(rootApi+'/stickers/'+desktopRows.find(row=>row.content===manual).id+'/0',{token})).status,404);
         const mobileRoot='/mobile/api/core/personal/'+main;
         const user=core.store.snapshot(main,Number.MAX_SAFE_INTEGER,20).find(m=>m.content===manual);
         assert.equal((await request(mobileRoot+'/stickers/'+user.id+'/0')).status,401);

@@ -71,20 +71,38 @@ function cleanSegment(part) {
     }
 }
 
-function nativePath(src, { origin, imageKey } = {}) {
-    if (!src || !origin || !imageKey) return null;
+function nativePath(src, { origin, imageKey, allowKeyless } = {}) {
+    if (!src) return null;
+    if (allowKeyless) {
+        const relative = /^\/images\/([^/?#]+)\/([^/?#]+)$/.exec(src);
+        if (relative) return stickerPath(relative[1], relative[2]);
+    }
+    if (!origin || !imageKey) return null;
     try {
         const url = new URL(src);
         if (url.origin !== origin || url.username || url.password || url.search || url.hash) return null;
         const matched = /^\/pw=([^/]+)\/images\/([^/]+)\/([^/]+)$/.exec(url.pathname);
         if (!matched || decodeURIComponent(matched[1]) !== imageKey) return null;
-        const category = cleanSegment(matched[2]);
-        const file = cleanSegment(matched[3]);
-        const type = file && types[path.extname(file).slice(1).toLowerCase()];
-        return category?.endsWith('表情包') && file && type ? { category, file, type } : null;
+        return stickerPath(matched[2], matched[3]);
     } catch {
         return null;
     }
+}
+
+function stickerPath(categoryPart, filePart) {
+    const category = cleanSegment(categoryPart);
+    const file = cleanSegment(filePart);
+    const type = file && types[path.extname(file).slice(1).toLowerCase()];
+    return category?.endsWith('表情包') && file && type ? { category, file, type } : null;
+}
+
+function desktopStickerReferences(message) {
+    if (message.role !== 'assistant' || typeof message.content !== 'string' || !message.content.includes('/images/')) return message;
+    const references = pieces(message.content).flatMap(part => {
+        const image = part.index < maxStickers && nativePath(part.src, { allowKeyless: true });
+        return image ? [{ index: part.index, src: part.src, file: image.file, type: image.type }] : [];
+    });
+    return references.length ? { ...message, nativeStickerReferences: references } : message;
 }
 
 function matchesImage(type, bytes) {
@@ -104,7 +122,7 @@ function sourceOptions(source) {
 
 function projectMessage(message, source) {
     if (typeof message.content !== 'string') return message;
-    const options = sourceOptions(source);
+    const options = { ...sourceOptions(source), allowKeyless: message.role === 'assistant' };
     const segments = pieces(message.content).map(part => part.text !== undefined ? part
         : { sticker: part.index < maxStickers && nativePath(part.src, options) ? part.index : null });
     const content = segments.map(part => part.text ?? unavailable).join('');
@@ -116,10 +134,10 @@ function projectPreview(text) {
     return pieces(text, true).map(part => part.text ?? '').join('');
 }
 
-function readSticker(content, index, source) {
+function readSticker(content, index, source, role) {
     if (!source?.root || !Number.isInteger(index) || index < 0 || index >= maxStickers || typeof content !== 'string') return null;
     const part = pieces(content).find(x => x.index === index);
-    const image = nativePath(part?.src, sourceOptions(source));
+    const image = nativePath(part?.src, { ...sourceOptions(source), allowKeyless: role === 'assistant' });
     if (!image) return null;
     let fd;
     try {
@@ -140,4 +158,4 @@ function readSticker(content, index, source) {
     }
 }
 
-module.exports = { originForNativeImages, projectMessage, projectPreview, readSticker };
+module.exports = { originForNativeImages, projectMessage, desktopStickerReferences, projectPreview, readSticker };

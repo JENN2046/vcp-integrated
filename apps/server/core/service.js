@@ -18,7 +18,7 @@ const { fieldsFrom } = require('../Plugin/NativeSync/sync/metadata');
 const { filterChatModels } = require('../Plugin/NativeSync/sync/contracts.generated.cjs');
 const { AttachmentStore } = require('../Plugin/NativeSync/mobile/attachments');
 const { attachmentRoutes } = require('../Plugin/NativeSync/mobile/attachmentRoutes');
-const { projectMessage, projectPreview, readSticker } = require('../modules/nativeStickers');
+const { projectMessage, desktopStickerReferences, projectPreview, readSticker } = require('../modules/nativeStickers');
 const { effectiveRequest } = require('../Plugin/NativeSync/mobile/effectiveContext');
 const { sanitize, assertPortableContext } = require('../Plugin/NativeSync/mobile/groupRequest');
 const { payloadHash, sessionMarker } = require('../Plugin/NativeSync/mobile/submissionRecovery');
@@ -650,7 +650,8 @@ class CoreService {
             if (!Number.isFinite(before) || before < 1 || before > Number.MAX_SAFE_INTEGER ||
                 !Number.isInteger(before) && before % 1 !== 0.5) throw failure('INVALID_CORE_CURSOR', 400);
             const rows = this.store.snapshot(topic.key, before, limit);
-            const messages = actor.kind === 'mobile' ? rows.map(message => projectMessage(message, this.nativeStickers)) : rows;
+            const messages = actor.kind === 'mobile' ? rows.map(message => projectMessage(message, this.nativeStickers))
+                : actor.kind === 'desktop' && this.nativeStickers?.root ? rows.map(desktopStickerReferences) : rows;
             res.json({ messages, seq: this.store.head(topic.key), nextBefore: messages[0]?.ordinal, hasMore: messages.length === limit });
         }));
         router.get('/:workspace/:key/changes', route((req, res) => {
@@ -658,8 +659,10 @@ class CoreService {
             const after = integer(req.query.after, 0, 0, Number.MAX_SAFE_INTEGER);
             const limit = integer(req.query.limit, 100, 1, 500);
             const rows = this.store.changes(topic.key, after, limit);
-            const changes = actor.kind === 'mobile' ? rows.map(change => change.message
-                ? { ...change, message: projectMessage(change.message, this.nativeStickers) } : change) : rows;
+            const project = actor.kind === 'mobile' ? message => projectMessage(message, this.nativeStickers)
+                : actor.kind === 'desktop' && this.nativeStickers?.root ? desktopStickerReferences : null;
+            const changes = project ? rows.map(change => change.message
+                ? { ...change, message: project(change.message) } : change) : rows;
             res.json({ changes, next: changes.at(-1)?.seq ?? after, head: this.store.head(topic.key) });
         }));
         router.get('/:workspace/:key/works/:id/tasks', route(async (req, res) => {
@@ -858,11 +861,12 @@ class CoreService {
         }));
         router.get('/:workspace/:key/stickers/:messageId/:index', route((req, res) => {
             const { actor, topic } = scope(req, 'read');
-            if (actor.kind !== 'mobile' || !/^\d{1,2}$/.test(req.params.index)) throw failure('STICKER_UNAVAILABLE', 404);
+            if (!['desktop', 'mobile'].includes(actor.kind) || !/^\d{1,2}$/.test(req.params.index)) throw failure('STICKER_UNAVAILABLE', 404);
             this.attachments.spend(actor.principal);
-            const message = this.store.db.prepare('SELECT content FROM messages WHERE conversation_id=? AND id=? AND deleted=0')
+            const message = this.store.db.prepare('SELECT content, role FROM messages WHERE conversation_id=? AND id=? AND deleted=0')
                 .get(topic.key, req.params.messageId);
-            const asset = readSticker(message?.content, Number(req.params.index), this.nativeStickers);
+            const source = actor.kind === 'desktop' ? { root: this.nativeStickers?.root } : this.nativeStickers;
+            const asset = readSticker(message?.content, Number(req.params.index), source, message?.role);
             if (!asset) throw failure('STICKER_UNAVAILABLE', 404);
             this.attachments.spend(actor.principal, asset.bytes.length);
             res.set({ 'Content-Type': asset.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' }).end(asset.bytes);
