@@ -27,6 +27,10 @@
 
 | E18 | native-parity-20261202 的 SCI-FORMAL-STAGE.json、SCI-FORMAL-ACTIVATION.json、SCI-FORMAL-WORK.json | 正式插件已装载，正式 Work ecf0345a…41da 的 SciCalculator 调用 returned、无错误，原生结果及回复包含 323。首次模型协议偏离的 Work 保留，调用数为零。 | 后续搜索、网页读取、天气、技能和工具箱须按真实 Provider、批准范围及现有统一执行链完成实测。 |
 
+| E19 | ANYSEARCH-FORMAL-RUNTIME.json、ANYSEARCH-FORMAL-WORK.json | 正式 Work 7bc5f781…dbf6 完成，原生 AnySearch returned，结果包含 sqlite.org。旧工作 8ef5e86a…9723 的启动日志确认命令未找到 node，账本保留 unknown 与 review_required。 | 网页提取及搜索扩展范围另验。 |
+| E20 | WEATHER-NATIVE-HOST-PROBE.json、WEATHER-FORMAL-ACTIVATION.json、WEATHER-FORMAL-READBACK.json | 服务账户探针验证生产者与读取端共享持久缓存，正式两份清单热装载，生产缓存出现启用后的新 UAPI 观测。 | 正式模型天气提示注入和管理页使用同一持久路径仍待验收。 |
+| E21 | ONERING-ONLINE-REHEARSAL.json | 四份 SQLite 在线快照可重开且完整性检查通过；四份 memo 符合 JSON 及内容哈希。 | 旧服务仍是唯一写入方。在线副本仅用于演练，待窗口停写并生成最终交接快照。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单
