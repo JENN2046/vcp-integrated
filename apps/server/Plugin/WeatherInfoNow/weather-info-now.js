@@ -1,8 +1,7 @@
 const fs = require('fs').promises;
-const path = require('path');
-const { getFreshWeather } = require('../WeatherReporter/weather-data');
+const { getFreshWeather, weatherCachePath } = require('../WeatherReporter/weather-data');
 
-const WEATHER_REPORTER_JSON_CACHE = path.join(__dirname, '../WeatherReporter/weather_cache.json');
+const WEATHER_REPORTER_JSON_CACHE = weatherCachePath('weather_cache.json');
 
 async function main() {
     try {

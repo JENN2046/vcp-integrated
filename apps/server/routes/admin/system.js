@@ -6,7 +6,7 @@ const os = require('os');
 const util = require('util');
 const execAsync = util.promisify(exec);
 const { getAuthCode } = require('../../modules/captchaDecoder');
-const { getFreshWeather } = require('../../Plugin/WeatherReporter/weather-data');
+const { getFreshWeather, weatherCachePath } = require('../../Plugin/WeatherReporter/weather-data');
 
 const CPU_TEMPERATURE_URL = 'http://localhost:8085/data.json';
 const CPU_TEMPERATURE_TIMEOUT_MS = 800;
@@ -272,9 +272,9 @@ module.exports = function(options) {
 
     // 获取天气预报数据
     router.get('/weather', async (req, res) => {
-        const weatherCachePath = path.join(__dirname, '..', '..', 'Plugin', 'WeatherReporter', 'weather_cache.json');
+        const cacheFile = weatherCachePath('weather_cache.json');
         try {
-            const content = await fs.readFile(weatherCachePath, 'utf-8');
+            const content = await fs.readFile(cacheFile, 'utf-8');
             let data;
             try {
                 data = getFreshWeather(JSON.parse(content));

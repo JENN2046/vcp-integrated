@@ -291,7 +291,8 @@ async function getClosestCelestialSnapshot() {
  * @returns {Promise<object>} A promise that resolves to an object containing the random generator, a summary of factors, and the factors themselves.
  */
 async function getDivinationFactors(fateCheckNumber = null, originInput = null) {
-  const weatherCachePath = path.join(PROJECT_BASE_PATH, 'Plugin', 'WeatherReporter', 'weather_cache.json');
+  const { weatherCachePath: resolveWeatherCache } = require('../WeatherReporter/weather-data');
+  const weatherCachePath = resolveWeatherCache('weather_cache.json', path.join(PROJECT_BASE_PATH, 'Plugin', 'WeatherReporter'));
   let weatherData = {};
   let factorsSummary = '占卜因素：\n';
   const now = new Date();

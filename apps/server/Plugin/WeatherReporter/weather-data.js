@@ -1,4 +1,10 @@
-// Shared freshness policy for the prompt plugin and cache consumers.
+// Shared freshness policy and state directory for both native weather readers.
+const path = require('node:path');
+
+function weatherCachePath(name, fallbackDir = __dirname) {
+  return path.join(process.env.VCP_WEATHER_CACHE_DIR || fallbackDir, name);
+}
+
 const MAX_CACHE_AGE_MS = 3 * 60 * 60 * 1000;
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
 
@@ -55,4 +61,4 @@ function getFreshWeather(data, now = Date.now()) {
   return { ...data, now: current, hourly, daily, warning };
 }
 
-module.exports = { MAX_CACHE_AGE_MS, parseWeatherTime, isRecent, filterActiveWarnings, getFreshWeather };
+module.exports = { weatherCachePath, MAX_CACHE_AGE_MS, parseWeatherTime, isRecent, filterActiveWarnings, getFreshWeather };

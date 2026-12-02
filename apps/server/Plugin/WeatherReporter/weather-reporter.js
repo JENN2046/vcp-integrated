@@ -2,7 +2,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const dotenv = require('dotenv');
-const { getFreshWeather } = require('./weather-data');
+const { getFreshWeather, weatherCachePath } = require('./weather-data');
 const { fetchUapiWeather } = require('./uapi-weather');
 
 // Load main config.env from project root
@@ -13,9 +13,9 @@ dotenv.config({ path: path.join(__dirname, 'config.env') });
 
 const DEFAULT_TIMEZONE = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai';
 
-const CACHE_FILE_PATH = path.join(__dirname, 'weather_cache.txt');
-const JSON_CACHE_FILE_PATH = path.join(__dirname, 'weather_cache.json');
-const CITY_CACHE_FILE_PATH = path.join(__dirname, 'city_cache.txt');
+const CACHE_FILE_PATH = weatherCachePath('weather_cache.txt');
+const JSON_CACHE_FILE_PATH = weatherCachePath('weather_cache.json');
+const CITY_CACHE_FILE_PATH = weatherCachePath('city_cache.txt');
 
 function safeErrorMessage(error) {
   let message = error?.message || String(error);
