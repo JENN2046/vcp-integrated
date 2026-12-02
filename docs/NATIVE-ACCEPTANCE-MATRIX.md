@@ -14,7 +14,7 @@
 | E08 | [架构](ARCHITECTURE.md)、[常规工具回执](evidence/ordinary-tools/desktop/receipt.json)、[协作套件](../tests/collaboration/README.md) | 已有实现及候选覆盖可按源码路径复验。正式启用与真实结果独立记录。 | 群聊规则、桌面交互资源、消息操作与受控工具代表链需要生产或专门候选证据。 |
 | E09 | native-parity-20261202 的 PRODUCTION-INVENTORY.json、QLL6-INVENTORY.json | 安装目录、活动服务、当前提交、清单类型及选定日志标记的只读盘点。 | 目录存在、清单启用与每项实际运行结果分别举证。旧公网使用者及替代覆盖待核。 |
 | E10 | [配置恢复](core-native-config-restoration-r1.md)、E09 旧生产清单 | 原生摄影相关接口和插件为历史线索。 | 核实真实宿主、可达 Provider、业务对象权限和只读闭环。 |
-| E11 | [PWA 渲染候选回归](../tests/collaboration/core-mobile-native-rich-pwa.test.cjs) | 最小客户端候选。由应用创建的复制按钮调用现有剪贴板方法，Chromium 核对了复制的原样代码；原脚本边界、归档和 Work 计数通过回归。 | 最新候选尚未正式发布，待实体手机核对交互。 |
+| E11 | [PWA 渲染候选回归](../tests/collaboration/core-mobile-native-rich-pwa.test.cjs) | 最小客户端候选。由应用创建的复制按钮调用现有剪贴板方法，Chromium 核对了复制的原样代码；原脚本边界、归档和 Work 计数通过回归。 | 正式实体手机触发复制见 E36。 |
 
 | E12 | native-parity-20261202 的 CONTINUATION-PWA.log、CONTINUATION-COLLABORATION.log | Chromium 在实际构建上验证草稿确认、代码高亮与复制、静态预览、受控媒体链接、工具结果展开、流式锚定、编辑与删除及并发冲突。内容投影保留原 CSP，草稿、工具结果读取和历史修改没有新增 Work。 | 正式手机实测、原生图表资源接口、内联媒体及富消息操作仍缺。 |
 | E13 | native-parity-20261202 的 CONTINUATION-MEMORY.log、MEMORY-RUNTIME-PREREQUISITES.json | 隔离宿主启动真实原生 OneRing，提交后重开原生库，复用实测 Rust 搜索器与冷库绑定。日记管理读取测试使用本地授权夹具。正式端插件和依赖只读复核。 | 记忆状态权威交接、正式日记管理写链与真实日用工具仍待验收。 |
@@ -45,7 +45,7 @@
 
 | E30 | ONERING-MAINTENANCE-PRECHECK.json、ONERING-MEMORY-CUTOVER-R3.json、ONERING-MEMORY-FORMAL-WORK.json | 台北时间 12 月 2 日 23:01 起的 15 分钟窗口内完成冷备及单写者交接。核验四份 SQLite、四份 memo 与时间线状态，Core 启动五项记忆能力。旧入口恢复，旧 OneRing 和时间线清单已停用，恢复入口前 Core Work 与 AA 计数一致。Kerr 的正式 Work a84a28bc…7542 完成，DailyNoteManager returned，返回已授权目录 11 条日记。新 OneRing 独立库有对应标记及一条 Core 完成记录，旧库两项均为零。时间线摘要哈希与冷备一致。 | 时间线摘要注入见 E31，长会话折叠与跨端接续分别待正式复验。DailyNote 创建更新和 DailyNoteManager 整理归档需写权限。 |
 
-| E31 | TIMELINE-FORMAL-WORK.json、FOLDING-STORE-TIMELINE-WORK-READBACK.json | 正式 Work 18774f57…685e 完成。真实模型从 Kerr 人格的原生记忆托盘输出月份，数量和顺序哈希与迁移后的时间线摘要一致。零工具调用。FoldingStore 在该 Work 时间窗内新增或更新三条记录。 | 长会话摘要替换已验证，见 E34。 |
+| E31 | TIMELINE-FORMAL-WORK.json、FOLDING-STORE-TIMELINE-WORK-READBACK.json | 正式 Work 18774f57…685e 完成。真实模型从 Kerr 人格的原生记忆托盘输出月份，数量和顺序哈希与迁移后的时间线摘要一致。零工具调用。FoldingStore 在该 Work 时间窗内新增或更新三条记录。 | 长会话摘要替换见 E34，时间线详情召回见 E35。 |
 
 | E32 | DISK-RELEASE-DEDUP-20261202.json、DISK-RELEASE-DEDUP-R2-20261202.json、DISK-RELEASE-DEDUP-VERIFY-20261202.json | 同内容、同权限及扩展属性的发布依赖、Git 对象与静态文件以硬链接去重。生产根分区从 98% 降至 88%，可用约 4.8 GiB。五项服务 PID 一致，正式 PWA r4 可读，现役及直接回退目录的关键依赖可加载，冷备哈希与账本检查通过。 | 发布目录内的共享文件按只读资产管理。替换资产使用新文件或新目录，避免原地改写共享 inode。 |
 
@@ -53,12 +53,16 @@
 
 | E34 | FOLDING-MODEL-ACTIVATION.json、FOLDING-FORMAL-WORK.json、PHONE-FORMAL-FOLDING-FINAL-READBACK.json | ContextFoldingV2 复用已授权 Kerr 模型。正式 Work 27a829ae…1a37 生成两条摘要，后续正式 Work fe92e2d1…ebd0 记录实际摘要替换且模型报告已读取。正式实体手机回读同一回复 SHA-256，原有历史助手消息摘要哈希未改变。 | Kerr 原生阈值显式设置为 0.60，向量签名仍为 gemini-embedding-2。 |
 
+| E35 | KERR-TIMELINE-READ-ACTIVATION.json、KERR-TIMELINE-DECLARATION-CORRECTION.json、KERR-TIMELINE-DETAIL-WORK-R4.json、EMBEDDING-ROUTE-EQUIVALENCE-R2.json | Jenn 明确授权 Kerr 及绑定 Kerr AA 只读 Kerrtimeline。修正原生详情声明参数语法后，正式 Work be431d90…9bff 命中 Rust 原生 RiverMemo 联合检索，模型返回两条只存在于月度原文的日期，与原文核对一致。零工具调用。 | Kerr 详情最多召回一份月度文档。Embedding 保留既有模型及向量签名，配置现有兼容备用渠道。 |
+
+| E36 | PHONE-FORMAL-NATIVE-CODE-COPY.json | 已配对的实体 Android PWA 使用实际触摸触发原生代码复制，应用报告剪贴板写入成功。正式话题 Work 数仍为 12。 | 证据覆盖实体手机复制交互，剪贴板未另行读取。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单
 
 - 批次一的正式手机冷开与历史 AA 报告读取已完成，见 E33。
-- 批次二复验真实各端的公式、SVG、Mermaid、静态卡片、代码复制、媒体和原生交互。继续用同一原生编译器，按客户端分别核验能力。
+- 批次二复验真实各端的公式、SVG、Mermaid、静态卡片、媒体和原生交互。正式手机代码复制见 E36。继续用同一原生编译器，按客户端分别核验能力。
 - 批次三核对编辑、删除、重生成、引用、分支、搜索及附件的桌面/PWA 对齐。先接现有 Core 操作合同，再做真实跨端收敛。
 - 批次四验证前处理、日记管理、人格编辑及状态读取。独立 Kerr 语料在发现权威来源后再复开。
 - 批次五完成日用工具与摄影场景的真实只读链，随后核对外部费用、数据范围与业务写权限。
