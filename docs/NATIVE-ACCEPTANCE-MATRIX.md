@@ -113,7 +113,9 @@
 
 | E64 | trusted-diary-write-isolated 的 APPROVAL-REGRESSION.log、NATIVE-HOST-REGRESSION.log、ANCHOR-AND-PRODUCTION-READINESS.json | e07bd9c 复用现有审批入口和待审队列，签名决定绑定工作区、原 Work 和最终参数。日记读写授权独立，绑定 AA 不继承写权。原生创建、更新、目录内整理使用执行期复核。测试使用本机临时目录中的真实文件及隔离索引夹具，覆盖撤权、参数或 inode 变化、普通通道拒绝及部分结算。SUVEIStudio 仍需原业务证明。43 项通过，零失败、零跳过。 | 隔离通过，未发布。正式主机仅有一个业务盘，C2 继续停用，验收目录为空。待独立持久锚盘和正式准入审查，然后由 Jenn 实际确认审批，四步结果以正式原生索引回读为准。产生正式状态后，恢复必须保留最新授权库、执行证据和验收目录。 |
 
-| E65 | trusted-diary-write-isolated 的 DUAL-PARTITION-PROVISIONING.json、ANCHOR-SERVICE-NAMESPACE-ACCEPTANCE.json、COLD-BACKUP-WATERMARK-READBACK.log | Jenn 明确授权后将独立云盘 disk-3tqfq8rm 分为 512 MiB 锚分区与剩余容量冷备分区，使用不同 UUID 和绝对路径持久挂载。原 Core 加固不变，在实际服务命名空间通过双目录访问、不同设备和冷备隔离核验。空信任库 epoch 为 0、零客户端，重复初始化拒绝，不存在、同设备、误指冷备路径触发存储锁定。五项服务正常。 | 存储前置已送审。C2 仍停用，未配置生产登记环境，未发起登记或日记审批，未调整资源授权。冷备水位只读验证通过，轮转待原运维机制接续。 |
+| E65 | trusted-diary-write-isolated 的 DUAL-PARTITION-PROVISIONING.json、ANCHOR-SERVICE-NAMESPACE-ACCEPTANCE.json、COLD-BACKUP-WATERMARK-READBACK.log | Jenn 明确授权后将独立云盘 disk-3tqfq8rm 分为 512 MiB 锚分区与剩余容量冷备分区，使用不同 UUID 和绝对路径持久挂载。原 Core 加固不变，在实际服务命名空间通过双目录访问、不同设备和冷备隔离核验。空信任库 epoch 为 0、零客户端，重复初始化拒绝，不存在、同设备、误指冷备路径触发存储锁定。五项服务正常。 | 存储前置已获 PASS_STORAGE_PRECONDITIONS。未重启宿主机，已核对 Core 重启后的真实服务命名空间。C2 仍停用，未配置生产登记环境，未发起登记或日记审批，未调整资源授权。冷备水位只读验证通过，轮转待原运维机制接续。 |
+
+| E66 | trusted-diary-write-isolated 的 CLIENT-ADMISSION-PREFLIGHT.json、CLIENT-ANCHOR-UUID-REGRESSION.log、ANCHOR-ADMISSION-REVIEW.md | faf7882 增加正式可信入口启动时的锚盘 UUID 检查。现役 Core 服务命名空间内，锚目录设备号与指定 UUID 对应块设备匹配。错误和缺失设备回归通过。jenn-home 的 Electron 44.9.3 桌面环境试验确认 gnome_libsecret 可用。 | C2 正式客户端准入预审已提交。尚未构建正式桌面包、生成登记密钥或登记客户端，UUID 检查源码未部署。生产继续停用 C2。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
@@ -123,7 +125,7 @@
 
 | 剩余能力 | 状态及解除条件 |
 | --- | --- |
-| 可信人类审批 | 待正式客户端准入审查。E65 完成双设备持久挂载、实际服务命名空间校验及空信任库初始化。C2 仍停用，生产登记与人工签名待验。E56、E58、E60、E62、E65 |
+| 可信人类审批 | 待正式客户端准入审查。E65 完成双设备持久挂载、实际服务命名空间校验及空信任库初始化。C2 仍停用，生产登记与人工签名待验。E56、E58、E60、E62、E65、E66 |
 | 日记创建、更新、整理与索引回读 | BLOCKED。沿用正式认可的原生审批、独立写授权及执行入口。Jenn 作真实审批后，仅在独立验收目录执行，归档留在目录内。读取、列表与联想保留 E30、E51 的通过状态。隔离写入路径已接通，生产验收仍受锚盘与正式准入约束。E53、E60、E64 |
 | 通用异步 Provider | BLOCKED。旧 SiliconFlow 绑定的目录请求返回 401，缺适用模型。恢复获准的 Provider 后一次验清受理、后台任务、回调、结果读取与防重。E59、E61 |
 | 其他高敏、外部或独立领域能力 | 保留对应插件行的原范围和实际准入条件。UrlFetch 浏览器需要隔离运行时及安全资源出口，公开正文继续用已验收的 AnySearch。独立 Kerr 日记等待权威语料，图表外部数据源、其他定时工具及业务写入保持现有边界。E07、E22、E47、E49、E50、E57 |
