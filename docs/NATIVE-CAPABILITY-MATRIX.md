@@ -25,7 +25,7 @@
 | Widget、交互 HTML、Canvas、实时引用 | [隔离 HTML](../apps/desktop/modules/renderer/isolatedHtmlFrame.js)、[资源桥](../apps/server/core/desktopContext.js)。各节点持有作品与文件。 | 桌面原生宿主 | 已有身份和资源桥，正式节点可用性须实测 | 桌面保留原生入口，PWA 使用静态预览或来源提示 | 因真实风险需要独立准入。脚本、文件读取、桌面操作保持原边界。E08 |
 | Agent、话题创建和配置 | [配置入口](../apps/server/core/localWorkspace.js)、[设备角色](../apps/server/core/pairDevice.js)。正式 Owner/Topic 及原生人格分别归其权威。 | VChat 原生本地配置 | 管理桌面具备 config，手机建 Agent 独立授权 | QLL-6 配置及阶段 D 建题通过，PWA 从已有话题新建的构建回归通过 | 部分继承。PWA 新建用已有 execute 权限，独立保留 create-agent。手机正式验收待发布。E03、E05、E37 |
 | 发送、终态、跨端接续和恢复 | [Work API](../apps/server/core/service.js)、[原生执行](../apps/server/core/runner.js)、[桌面客户端](../apps/desktop/modules/services/nativeSync/coreSingleClient.js)。正式事实归账本。 | 原生工具循环与桌面 History | Work、SSE、幂等、取消和结算 | 已有手机追问同题与桌面回读，复杂重连与 Steering 以候选测试为主 | 已恢复且真实验收通过，范围见 E03。隔夜重连与真实连续日用独立验收。E06 |
-| 编辑、删除、重新生成和消息引用 | [消息路由](../apps/server/core/service.js)、[桌面会话操作](../apps/desktop/modules/chatManager.js)。账本和墓碑由 Core 持有。 | 桌面原生入口 | 编辑、删除、redo API 已存在 | 桌面有入口，PWA 缺同等历史消息操作菜单 | 缺少客户端入口。现有编辑、删除接受有 execute 权限的设备并校验消息版本；群聊 redo 当前为桌面专用。PWA 投影脱敏正文，编辑富消息前需核对原始内容的可编辑边界。E08 |
+| 编辑、删除、重新生成和消息引用 | [消息路由](../apps/server/core/service.js)、[桌面会话操作](../apps/desktop/modules/chatManager.js)。账本和墓碑由 Core 持有。 | 桌面原生入口 | 编辑、删除、redo API 已存在 | 正式 PWA 普通用户消息可编辑和删除，桌面在线接收变更 | 部分继承。普通消息编辑、删除和收敛已验收，群聊 redo 当前为桌面专用。富消息编辑仍需核对安全投影。E08、E38 |
 | 分支、历史搜索和附件 | [桌面话题管理](../apps/desktop/modules/topicListManager.js)、[原生附件接口](../apps/server/Plugin/NativeSync/mobile/attachmentRoutes.js)。CDS/Tantivy 可重建，附件绑定归账本。 | 原生 History、CDS 和附件 | 正式历史、增量索引和对象授权具备源码 | 桌面保留原生路径；PWA 有话题搜索、附件，缺完整分支及消息搜索 | 部分继承。按工作空间、话题和附件所有权验证。E06、E08 |
 | 长会话压缩与回读 | [Core API](../apps/server/core/service.js)、[桌面原生压缩](../apps/desktop/modules/chat/contextCompactionService.js)。原消息和压缩快照分别可回读。 | 桌面原生压缩 | 具备压缩、回读和取消候选 | 桌面入口与跨端回归证据已归档，正式长会话场景待补 | 部分继承。验证时保留原消息及同步游标。E06、E08 |
 | RAG、LightMemo、原生日记检索与 Vexus 冷库 | [RAG 插件](../apps/server/Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js)、[LightMemo](../apps/server/Plugin/LightMemo/LightMemo.js)、[权限](../apps/server/core/nativeCapabilityGrants.js)。日记及热、冷代际属原生。 | 三项清单启用 | Kerr 的知识召回、冷库前置拒绝已有正式证据 | 两端读正式结果，范围随执行主体 | 部分继承。读路径已验，独立 Kerr 语料缺失，记忆前处理与管理需分开验收。E03、E07 |
@@ -45,7 +45,7 @@
 | --- | --- | --- |
 | PWA 渲染与交互 | 复用桌面的按钮消息格式、高亮库和工具结果编译器。明确的 data-send 动作进入现有草稿，再由用户通过原发送流程确认；现有草稿保留。HTML 围栏在静态投影中预览。模型形式的音视频只提供用户主动打开的链接。流式段复用原生编译器和节流更新，用户已上翻时保留滚动位置。工具结果按展开动作走安全投影。候选 Worker 为 native-rich-r4。 | 交互图表依赖 Electron ChartController 的按图表身份签发的快照入口，PWA 尚无对应的资源读取授权。媒体内联播放仍缺现有附件 MIME 中的音视频及可验证来源。任意模型脚本继续受原隔离限制。实体 Android 已在隔离候选验证编辑、重开读回、AA 归档，独立桌面认证路径读回同一修订。正式 r4 已在实体手机使用既有认证冷开，历史 AA 报告及代码复制已实测。E12、E15、E33、E36 |
 | 原生记忆与日用工具 | OneRing、时间线和日记读取接通正式宿主，Core 完成新轮独立结算。SciCalculator、AnySearch、天气和 SkillBridge 已有正式证据。 | 日记写入与整理须使用现有写入授权和高敏审批。时间线注入、托盘行为、长会话折叠及未接通的浏览器和其他 Provider 仍待实测。E18–E30 |
-| 跨端普通聊天 | PWA 用现有 execute、请求 ID 和 revision 入口编辑或删除普通用户正文。遇上桌面先修改，候选回读并提示用户重新核对；删除需单独确认。编辑及删除回归均未触发模型。富消息投影、流程控制消息与原生资源引用保留原入口。 | 群聊 redo 的现有路由限桌面，补手机需核对并复用原 Work 分派合同；富消息编辑需先解决安全投影与原始编辑内容的差异。实体设备间的真实编辑收敛尚未验收。E12 |
+| 跨端普通聊天 | PWA 用现有 execute、请求 ID 和 revision 入口编辑或删除普通用户正文。遇上桌面先修改，候选回读并提示用户重新核对；删除需单独确认。编辑及删除回归均未触发模型。富消息投影、流程控制消息与原生资源引用保留原入口。 | 群聊 redo 的现有路由限桌面，补手机需核对并复用原 Work 分派合同；富消息编辑需先解决安全投影与原始编辑内容的差异。实体 PWA 编辑、删除普通用户消息与桌面实时收敛已通过。E12、E38 |
 
 本批三条线均有独立提交和回归。成熟客户端修复已独立发布到正式 PWA。e913d5d 的服务端候选仍未启用，Core 继续运行 ea1403d。正式记忆及日用工具的剩余项按各自生命周期和权限实证推进。
 
