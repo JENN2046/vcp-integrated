@@ -39,7 +39,9 @@
 | E26 | MEMORY-MAINTENANCE-LIVE-INVENTORY.json、LEGACY-INGRESS-CALLER-CORRELATION.json、MEMORY-AUTHORITY-READBACK.json、KERR-LEGACY-MEMORY-COVERAGE.json | 重新确认旧写入者、四组 OneRing SQLite 与 memo，以及来自旧端的时间线摘要。旧库含 Kerr 的 SQLite、memo 和时间线摘要。两端日记有六个同路径异内容文件和一个仅旧端存在的文件。近 48 小时有 309 项模型 API 形状的成功访问，现有日志无法归属到旧 upstream 或具体设备。 | 维护窗口需协调旧入口停写。日记分歧独立保留，当前正式根继续是正式日记与索引来源。 |
 | E27 | memory-maintenance-candidate/staging-receipt-r3.json、MEMORY-MAINTENANCE-TARGETED-REGRESSION.log、DAILY-TOOLS-RUNTIME-INVENTORY.json | 正式主机暂存并核验 16 项记忆链增量资产，包括六份候选清单。20 项定向回归通过，含托盘搬运后的合法时间线声明和文本仿冒拒绝。服务账户已能解析 axios、puppeteer 和 puppeteer-core。 | 记忆链未启用。浏览器二进制和隔离、搜索 Provider 配置、工具箱作用域待接。 |
 
-| E28 | NEWAPI-VCP-CORE-CUTOVER.json、NEWAPI-VCP-CORE-WORK.json、NEWAPI-EMBEDDING-RETRY.json | Core 已切换到 New API 的 `vcp-core` 令牌。Kerr 正式 Work 7f0a0ee6…c777 完成，New API 记录该令牌和当前模型，五项服务正常。 | 原模型名 gemini-embedding-2 首次返回 503，原配置重试经渠道 #7 xsg 返回 HTTP 200 与 3072 维。正式日记召回及 OneRing 交接分别验收。 |
+| E28 | NEWAPI-VCP-CORE-CUTOVER.json、NEWAPI-VCP-CORE-WORK.json、NEWAPI-EMBEDDING-RETRY.json | Core 已切换到 New API 的 `vcp-core` 令牌。Kerr 正式 Work 7f0a0ee6…c777 完成，New API 记录该令牌和当前模型，五项服务正常。 | 原模型名 gemini-embedding-2 首次返回 503，原配置重试经渠道 #7 xsg 返回 HTTP 200 与 3072 维。正式日记召回见 E29，OneRing 状态交接待维护窗口。 |
+
+| E29 | NEWAPI-KERR-RECALL-WORK.json、ONERING-WRITE-BOUNDARY-RECHECK.json | 正式 Work ddc3809c…19a4 完成，LightMemo 调用 returned，返回两条来自已授权「Kerr的知识」的来源。对应时段 New API 渠道 #7 有成功 Embedding 请求。旧 OneRing 主进程仍持有数据库和 WAL 句柄。 | 正式日记语料及向量代际沿用现状。OneRing 需单独停写后交接。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
