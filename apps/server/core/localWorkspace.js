@@ -246,6 +246,10 @@ class LocalWorkspace {
             return {
                 key: row.id, ownerType: row.owner_type, ownerId: row.owner_id, topicId: row.native_topic,
                 topicName: def.name, createdAt: row.created_at, agentName: config.name, model: config.model, groupMode: config.group?.mode,
+                ...(config.group && { members: config.group.members.map(id => {
+                    const member = config.agents.find(agent => agent.id === id);
+                    return { id, name: member?.name || id, unavailable: !member || member.unavailable === true };
+                }) }),
                 sharedSpaceId: this.workspace, coreSingle: true, configVersion: row.version, historyReady: true, attachmentsEnabled: true,
                 executable: available, unavailableReason: available ? null : 'SHARED_EXECUTION_PERMISSION_REQUIRED',
                 messageCount: this.db.prepare('SELECT count(*) n FROM messages WHERE conversation_id=? AND deleted=0').get(row.id).n

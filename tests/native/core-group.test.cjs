@@ -22,6 +22,12 @@ test('Core regular groups share native scheduling, context and official history 
     const reader = await f.mobile(['read']);
     const phone = await f.mobile();
     const desktop = await f.desktop();
+    const session = await f.request('/mobile/api/session', { headers: { cookie: phone.cookie } }).then(r => r.json());
+    const directoryGroup = session.topics.find(topic => topic.key === inviteOnly.key);
+    assert.deepEqual(directoryGroup.members, [
+        { id: ids[0], name: 'Member A', unavailable: false },
+        { id: ids[1], name: 'Member B', unavailable: false }
+    ]);
     const observer = new AbortController();
     const events = [];
     const { consumeSharedEvents } = await import(CHAT + '/modules/services/nativeSync/sharedEventClient.mjs');
