@@ -109,6 +109,8 @@
 
 | E62 | diary-timed-async-r1 的 SIGNED-HUMAN-CONTRACT-REGRESSION.log、STABLE-OBSERVATION-BASELINE.json | e65a42e 将 Core 桌面登记、会话、撤销及审批签名绑定到实际 HTTPS 路径，别名和查询参数在消费挑战前被拒绝。沿用 PluginManager 现有待审项，复核工作区、参数摘要和可信会话。原生业务侧仍需独立证明。20 项定向回归通过，含目标不符、证明缺失或错误、等候期间会话撤销。现役五项服务和 PID 与 E60 一致。 | 仅源码和隔离回归。C2 仍为 PRODUCTION_DISABLED，候选未发布，无生产审批或日记写入。独立持久回滚锚及正式准入审查仍是前置条件。 |
 
+| E63 | onering-memo-persona-fix 的 TARGETED.log、PRODUCTION.json | 623ca38 已在正式 Core 生效，单文件替换 OneRingMemo.js。读取前调用现有 agentPrompt() 校验 Core 人格快照，正式安装源码以服务账户跑完合法人格、跨人格、无绑定和原生独立模式四项定向验证。拒绝情形零文件读取。发布后五项服务正常，账本与 Kerr 授权核对一致。 | 首次检查因 Node 测试报告格式差异触发回退，明确指定 TAP 后通过。无需迁移记忆或重验其他已验收路径。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 封板范围和剩余条件
@@ -127,4 +129,5 @@
 - 旧公网入口的使用者尚未完全归属。旧 VCP 与 New API 共用访问日志，早期计数不用于下线决策。旧路由继续沿用。E26、E30
 - 旧日记差异和历史恢复资产保留作为权威与回退证据。独立 Kerr 日记仍缺权威语料。E07、E26、E30
 - 继承 NEON 审查结论。历史规则投影只作兼容证据，共享规则启用仍需显式初始化，旧写入回退须先核对兼容。兼容依赖及外部 Provider 问题留档。见[架构基线](ARCHITECTURE.md#已确认的目标契约与当前差异)。
+- TurnSink 后置结算重复与跨应用依赖列为观察后的减法候选。
 - 现役进入稳定日用观察，冻结 E55、E57 与已验收的记忆、客户端及账本路径。观察期间只处理真实缺陷和明确授权的新需求。E62
