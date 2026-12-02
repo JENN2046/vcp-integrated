@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const execution = require('../../modules/requestExecutionContext');
 const { findLastRealUserMessage } = require('../../modules/messageProcessor');
 
 const PLACEHOLDER_REGEX = /\[\[VCPTimeLine(Summary|Recall)?::([^:\]\r\n]+?)(?::([^:\]\r\n]+?))?(?::([^:\]\r\n]+?))?\]\]/g;
@@ -12,6 +13,14 @@ const PLACEHOLDER_REGEX = /\[\[VCPTimeLine(Summary|Recall)?::([^:\]\r\n]+?)(?::(
 class TimelinePlaceholderProcessor {
     constructor(host) {
         this.host = host;
+    }
+
+    static acceptsDeclaration(message, text, agent) {
+        if (execution.isCoreTurn()) {
+            return message?.role === 'system' && execution.agentPrompt(agent) !== undefined;
+        }
+        return message?.role === 'system'
+            || (message?.role === 'user' && /^\s*\[系统/.test(text));
     }
 
     static parsePlaceholder(match, config) {
@@ -64,13 +73,12 @@ class TimelinePlaceholderProcessor {
         const masked = messages.map(message => {
             const text = this.host._extractTextFromContent(message?.content);
             if (!new RegExp(PLACEHOLDER_REGEX.source).test(text)) return message;
-            const trusted = message?.role === 'system'
-                || (message?.role === 'user' && /^\s*\[系统/.test(text));
             const content = this.host._replaceTextInContent(message?.content, part =>
                 part.replace(new RegExp(PLACEHOLDER_REGEX.source, 'g'), (...args) => {
                     const match = args.slice(0, 5);
                     const declaration = TimelinePlaceholderProcessor.parsePlaceholder(match, service.config);
-                    if (!trusted || declarations.has(declaration.kind)) return '';
+                    if (!TimelinePlaceholderProcessor.acceptsDeclaration(message, text, declaration.agentName)
+                        || declarations.has(declaration.kind)) return '';
                     const token = `${prefix}${tokenIndex++}__`;
                     declarations.set(declaration.kind, { ...declaration, token });
                     tokens.set(token, '');

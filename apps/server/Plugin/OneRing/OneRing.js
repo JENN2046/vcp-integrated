@@ -3478,7 +3478,7 @@ class OneRingPreprocessor {
         oneRingMemo.configure({ projectBasePath, runtimeConfig: config });
         hotConfigPath = nativeStatePath(projectBasePath, HOT_CONFIG_FILE_NAME);
         setupHotConfigWatcher();
-        console.log(`[OneRing] Initialized. agent-scoped SQLite at ${projectBasePath}/Plugin/OneRing/data/`);
+        console.log(`[OneRing] Initialized. agent-scoped SQLite at ${nativeStatePath(projectBasePath, 'data')}`);
     }
 
     shutdown() {

@@ -197,3 +197,34 @@ test('OneRing database and timeline state reopen outside read-only plugin source
     const reopened = new template.constructor();
     assert.equal((await reopened.readConfig()).enabled,false);
 });
+
+test('native OneRing preprocesses and reopens a settled turn in its own state directory', async t => {
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'parity-onering-lifecycle-'));
+    const key='ONERING_NATIVE_STATE_DIR';
+    const previous=process.env[key];
+    process.env[key]=root;
+    const ring=require('../Plugin/OneRing/OneRing');
+    const engine=require('../Plugin/OneRing/OneRingDB');
+    const execution=require('../modules/requestExecutionContext');
+    t.after(async()=>{
+        ring.shutdown();
+        if(previous===undefined)delete process.env[key];
+        else process.env[key]=previous;
+        await fs.rm(root,{recursive:true,force:true});
+    });
+    await fs.writeFile(path.join(root,'OneRingConfig.json'),JSON.stringify({enabled:true,memo:{enabled:false}}));
+    ring.initialize({PROJECT_BASE_PATH:root,ONERING_RECORD_ONLY:'true'});
+    await execution.runCoreTurn({workId:'isolated-parity-turn',agentAlias:'Fixture',agentPrompt:'Verified'},async()=>{
+        const messages=await ring.processMessages([
+            {role:'system',content:'[[OneRing::Fixture::VCPChat::Only]]'},
+            {role:'user',content:'isolated native OneRing user'}
+        ],{});
+        const meta=ring.extractMetaFromMessages(messages);
+        assert.equal(meta?.agentName,'Fixture');
+        await ring.recordAIResponseWithMeta(meta,'isolated native OneRing result',{completed:true});
+    });
+    engine.closeAll();
+    const rows=engine.getRecentMessages('Fixture',5,root);
+    assert.ok(rows.some(message=>message.role==='assistant'&&message.content==='isolated native OneRing result'));
+    assert.equal(engine.getDb('Fixture',root).name,path.join(root,'data','Fixture.db'));
+});

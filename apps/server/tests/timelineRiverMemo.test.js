@@ -229,3 +229,13 @@ test('VCPTimeLine requests RiverMemo and expands the best matching complete mont
         timeline.getTimelineDir = originalGetTimelineDir;
     }
 });
+test('Core timeline declarations bind to the frozen persona before embeddings', async () => {
+    const execution=require('../modules/requestExecutionContext');
+    const processor=require('../Plugin/RAGDiaryPlugin/TimelinePlaceholderProcessor');
+    const accepts=(role,name)=>processor.acceptsDeclaration({role},'[系统] 测试',name);
+    await execution.runCoreTurn({workId:'fixture',agentAlias:'Kerr',agentPrompt:'verified'},async()=>{
+        assert.equal(accepts('system','Kerr'),true);
+        assert.equal(accepts('user','Kerr'),false);
+        assert.equal(accepts('system','Outside'),false);
+    });
+});

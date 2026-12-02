@@ -557,13 +557,10 @@ class VCPTimeLine {
         for (let index = 0; index < messages.length; index++) {
             const message = messages[index];
             const text = this.extractText(message?.content);
-            const trusted = message?.role === 'system'
-                || (message?.role === 'user' && /^\s*\[系统/.test(text));
-            if (!trusted) continue;
-
             for (const match of text.matchAll(new RegExp(PLACEHOLDER_REGEX.source, PLACEHOLDER_REGEX.flags))) {
                 const declaration = this.parsePlaceholder(match);
-                if (!declarations.has(declaration.kind)) {
+                if (TimelinePlaceholderProcessor.acceptsDeclaration(message, text, declaration.agentName)
+                    && !declarations.has(declaration.kind)) {
                     declarations.set(declaration.kind, { index, ...declaration });
                 }
             }
