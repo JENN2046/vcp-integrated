@@ -113,5 +113,4 @@ coverage.xml
 /modules/tavernRulesEngine.js
 /modules/renderer/toolBatchRegions.js
 /modules/renderer/toolResultRegions.js
-/modules/renderer/markdownCodeDomainScanner.js
 /VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-*
