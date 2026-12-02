@@ -16,6 +16,10 @@
 | E10 | [配置恢复](core-native-config-restoration-r1.md)、E09 旧生产清单 | 原生摄影相关接口和插件为历史线索。 | 核实真实宿主、可达 Provider、业务对象权限和只读闭环。 |
 | E11 | [PWA 渲染候选回归](../tests/collaboration/core-mobile-native-rich-pwa.test.cjs) | 最小客户端候选。由应用创建的复制按钮调用现有剪贴板方法，Chromium 核对了复制的原样代码；原脚本边界、归档和 Work 计数通过回归。 | 最新候选尚未正式发布，待实体手机核对交互。 |
 
+| E12 | native-parity-20261202 的 CONTINUATION-PWA.log、CONTINUATION-COLLABORATION.log | Chromium 在实际构建上验证草稿确认、代码高亮与复制、静态预览、受控媒体链接、工具结果展开、流式锚定、编辑与删除及并发冲突。内容投影保留原 CSP，草稿、工具结果读取和历史修改没有新增 Work。 | 正式手机实测、原生图表资源接口、内联媒体及富消息操作仍缺。 |
+| E13 | native-parity-20261202 的 CONTINUATION-MEMORY.log、MEMORY-RUNTIME-PREREQUISITES.json | 隔离宿主启动真实原生 OneRing，提交后重开原生库，复用实测 Rust 搜索器与冷库绑定。日记管理读取测试使用本地授权夹具。正式端插件和依赖只读复核。 | 记忆状态权威交接、正式日记管理写链与真实日用工具仍待验收。 |
+| E14 | native-parity-20261202 的 DISK-RECLAIM.json、DISK-PACK-RECLAIM.json | 生产回收 14 个与保留归档一致的展开文件，并去重两个历史版本的三份不可变 Git 对象。历史目录保留，两份历史 Git 连通性检查通过，五服务及 PID 一致。 | 已保留现役数据、原回退目录、冷备与历史恢复证据。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单
