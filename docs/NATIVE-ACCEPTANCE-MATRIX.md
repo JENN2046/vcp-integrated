@@ -47,6 +47,8 @@
 
 | E31 | TIMELINE-FORMAL-WORK.json、FOLDING-STORE-TIMELINE-WORK-READBACK.json | 正式 Work 18774f57…685e 完成。真实模型从 Kerr 人格的原生记忆托盘输出月份，数量和顺序哈希与迁移后的时间线摘要一致。零工具调用。FoldingStore 在该 Work 时间窗内新增或更新三条记录。 | 时间线详情召回与更长会话中摘要替换仍待使用验收。 |
 
+| E32 | DISK-RELEASE-DEDUP-20261202.json、DISK-RELEASE-DEDUP-R2-20261202.json、DISK-RELEASE-DEDUP-VERIFY-20261202.json | 同内容、同权限及扩展属性的发布依赖、Git 对象与静态文件以硬链接去重。生产根分区从 98% 降至 88%，可用约 4.8 GiB。五项服务 PID 一致，正式 PWA r4 可读，现役及直接回退目录的关键依赖可加载，冷备哈希与账本检查通过。 | 发布目录内的共享文件按只读资产管理。替换资产使用新文件或新目录，避免原地改写共享 inode。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单
