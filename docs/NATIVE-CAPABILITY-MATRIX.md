@@ -36,7 +36,7 @@
 | 日用计算、搜索、天气、记录和简报 | [PluginManager](../apps/server/Plugin.js)、[普通工具回执](evidence/ordinary-tools/desktop/receipt.json)。Provider 和工具记录归原域。 | 代表清单启用 | 普通工具通用接线存在，多数代表插件未启用 | 原生工具结果可展示，设备和 Provider 需实测 | 已实现但未启用。先验受控代表流程，外部请求沿用现有审批。E08、E09 |
 | 摄影业务、图像生成及处理 | [原生多模态](../apps/server/modules/chatCompletionHandler.js)、[插件和恢复配置](core-native-config-restoration-r1.md)。订单和排程归原业务系统。 | JennShootingOperations、ImageProcessor 和生成工具清单启用 | 正式 Core 以旧插件 stdio 读取一个授权资源的摄影日简报 | 原生人工工具入口已返回真实排程修订和简报 | 部分继承。摄影只读已通过，其他命令、业务写入和图像工具仍独立验收。E09、E10、E49 |
 | Archery、定时和异步回调 | [执行期围栏](../apps/server/modules/requestExecutionContext.js)、[原生回调](../apps/server/modules/asyncResultStore.js)。父 Work 和原生任务独立。 | 多个异步与定时清单启用 | 正式定时队列已支持有界 SciCalculator 算术，保留原发起身份。异步回调已上线防重保护，生产者仍停用 | AA 任务状态和归档沿用现有验收 | 因真实风险需要独立准入。正式算术定时已验证到期回读、重启恢复、取消及同请求去重。其他工具仍需逐项确认授权与副作用。异步缺获准 Provider，旧 SiliconFlow 目录请求返回 401。E08、E52、E55、E57、E59、E61 |
-| 高敏审批和分布式本机操作 | [票据](../apps/server/core/wsTickets.js)、[可信人类身份](../apps/server/modules/trustedClientImplementationProfile.js)、[普通权限回归](../tests/collaboration/ordinary-tool-boundary.test.cjs)。 | 原生审批及节点权限 | 正式会话与可信人类授权分离 | QLL-6 设备已核验，本机工具按节点和实际权限运行 | 因真实风险需要独立准入。原生审批、派发围栏和独立授权均保留。桌面登记、撤销与签名审批已接线待验。生产可信准入需独立持久回滚锚及正式准入审查。E05、E08、E56、E58、E60 |
+| 高敏审批和分布式本机操作 | [票据](../apps/server/core/wsTickets.js)、[可信人类身份](../apps/server/modules/trustedClientImplementationProfile.js)、[普通权限回归](../tests/collaboration/ordinary-tool-boundary.test.cjs)。 | 原生审批及节点权限 | 正式会话与可信人类授权分离 | QLL-6 设备已核验，本机工具按节点和实际权限运行 | 因真实风险需要独立准入。原生审批、派发围栏和独立授权均保留。桌面登记、撤销及签名审批已通过实际路径与原生业务双重校验的定向回归。生产可信准入仍需独立持久回滚锚及正式准入审查。E05、E08、E56、E58、E60、E62 |
 | 旧 NativeSync、移动镜像与旧图床 | [现行架构](ARCHITECTURE.md)、[正式入口](../apps/server/core/remoteAccess.js)。正式会话权威为 Core。 | 原生独立服务继续运行 | 已迁移会话走设备绑定、SSE、原生 Work 和按消息读图 | 桌面与 PWA 接续同一正式话题 | 已被现有机制替代，范围为已迁移的会话与读图。旧公网实际使用者和替代覆盖待核。E01、E03、E09 |
 
 ## 正式日用范围
@@ -73,7 +73,7 @@ OneRing 与 VCPTimeLine 已完成单写者交接。正式 Core 接管四份 SQLi
 
 ## 剩余条件
 
-稳定日用范围已经验收的能力直接关闭。生产新增准入只看[封板范围和剩余条件](NATIVE-ACCEPTANCE-MATRIX.md#封板范围和剩余条件)，历史批次计划留在 Git 历史。
+已正式验收的日用路径冻结并进入稳定观察。[封板范围和剩余条件](NATIVE-ACCEPTANCE-MATRIX.md#封板范围和剩余条件)记录待准入项，[历史依赖与稳定观察](NATIVE-ACCEPTANCE-MATRIX.md#历史依赖与稳定观察)记录留档技术债。
 
 ## 插件清单附录
 
