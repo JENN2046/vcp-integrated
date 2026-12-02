@@ -46,6 +46,10 @@ test('trusted desktop registration, authentication, replay rejection and revocat
     const replay = await fetch(capturedProof.target, capturedProof.options);
     assert.equal((await replay.json()).error.code, 'PROOF_REPLAYED');
     assert.equal(authority.isHuman({}), false);
+    await assert.rejects(client.pendingApprovals(authenticated.session.sessionId), { code: 'TRUSTED_CLIENT_NOT_ADMITTED' });
+    await assert.rejects(client.decideApproval(authenticated.session.sessionId, {
+        requestId: 'approve-fixture', args: { command: 'read' }, targetDigest: '0'.repeat(64)
+    }, 'approve'), { code: 'TRUSTED_APPROVAL_TARGET_INVALID' });
     assert.deepEqual(await client.revoke(authenticated.session.sessionId), { revoked: true });
     await assert.rejects(client.authenticate(), { code: 'SESSION_UNKNOWN' });
     await assert.rejects(client.enroll(), { code: 'TRUSTED_CLIENT_NOT_PROVISIONED' });

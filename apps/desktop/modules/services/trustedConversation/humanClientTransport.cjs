@@ -51,6 +51,13 @@ function createHumanClientTransport(origin, identity, request = fetch) {
         const transcript = Buffer.concat([Buffer.from('VCP-HUMAN-CLIENT\0v1\0' + purpose + '\0', 'ascii'), Buffer.from(digest, 'hex')]);
         return { nonceId, signature: identity.sign(transcript) };
     }
+    async function approval(sessionId, operation, payload) {
+        if (!identifier.test(sessionId || '')) throw failure('TRUSTED_CLIENT_CHALLENGE_INVALID');
+        const path = '/approvals/' + operation;
+        const challenge = await post('/sessions/' + sessionId + '/approval-challenge', { operation, payload });
+        const proof = prove(challenge, 'http-request', apiRoot + path, { sessionId }, payload);
+        return post(path, { sessionId, payload, proof });
+    }
     return Object.freeze({
         async enroll() {
             const enrollment = await post('/enrollments', { protocolVersion: 1, publicKeySpki: identity.publicKeySpki });
@@ -76,6 +83,20 @@ function createHumanClientTransport(origin, identity, request = fetch) {
             const path = base + '/revoke';
             const body = { sessionId };
             return post(path, prove(challenge, 'self-revoke', protocolRoot + path, body, body));
+        },
+        async pendingApprovals(sessionId) {
+            const reply = await approval(sessionId, 'pending', {});
+            if (!Array.isArray(reply.requests) || reply.requests.length > 4) throw failure('TRUSTED_APPROVAL_TARGET_INVALID');
+            return reply.requests;
+        },
+        async decideApproval(sessionId, target, decision) {
+            if (!['approve', 'deny'].includes(decision) || !/^approve-[A-Za-z0-9-]{1,128}$/.test(target?.requestId || '')
+                || hash(canonical(target.args)) !== target.targetDigest) throw failure('TRUSTED_APPROVAL_TARGET_INVALID');
+            const { requestId, targetDigest } = target;
+            const receipt = await approval(sessionId, 'decision', { requestId, targetDigest, decision });
+            if (receipt.settled !== true || receipt.requestId !== requestId || receipt.targetDigest !== targetDigest ||
+                receipt.decision !== decision) throw failure('TRUSTED_APPROVAL_RECEIPT_INVALID');
+            return receipt;
         }
     });
 }

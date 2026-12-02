@@ -1,12 +1,15 @@
 'use strict';
 
 const express = require('express');
-const { ApprovalReceiptAuthority } = require('../modules/approvalReceiptAuthority');
+const { ApprovalReceiptAuthority, digest } = require('../modules/approvalReceiptAuthority');
 const { HumanClientAdmission } = require('../modules/humanClientAdmission');
 const { TrustedClientAuthorityStore } = require('../modules/trustedClientAuthorityStore');
 const { importPublicKey } = require('../modules/humanClientAdmissionCrypto');
 
-function createTrustedHuman({ origin, env }) {
+const approvalPath = '/core/api/human-client/approvals/';
+const decisionFields = 'decision,requestId,targetDigest';
+
+function createTrustedHuman({ origin, env, pluginManager, workspace }) {
     const registryRoot = env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
     const anchorRoot = env.VCP_CORE_TRUSTED_CLIENT_ANCHOR;
     const fingerprint = env.VCP_CORE_TRUSTED_CLIENT_ENROLLMENT_FINGERPRINT;
@@ -15,10 +18,10 @@ function createTrustedHuman({ origin, env }) {
         throw new Error('TRUSTED_CLIENT_HOST_CONFIGURATION_INVALID');
     }
     const store = new TrustedClientAuthorityStore({ registryRoot, anchorRoot });
-    return createTrustedHumanRouter({ origin, store, fingerprint });
+    return createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace });
 }
 
-function createTrustedHumanRouter({ origin, store, fingerprint }) {
+function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace }) {
     const authority = new ApprovalReceiptAuthority();
     const enrollmentIntents = new WeakSet();
     const admission = new HumanClientAdmission({
@@ -66,6 +69,67 @@ function createTrustedHumanRouter({ origin, store, fingerprint }) {
         admission.selfRevoke(req.params.id, req.body);
         res.json({ revoked: true });
     });
+    const challengeFor = (operation, payload) => {
+        const valid = payload && Object.getPrototypeOf(payload) === Object.prototype && (operation === 'pending'
+            ? Object.keys(payload).length === 0
+            : operation === 'decision' && Object.keys(payload).sort().join(',') === decisionFields
+                && ['approve', 'deny'].includes(payload.decision)
+                && /^approve-[A-Za-z0-9-]{1,128}$/.test(payload.requestId || '')
+                && /^[a-f0-9]{64}$/.test(payload.targetDigest || ''));
+        if (!valid) throw Object.assign(Error(), { code: 'TRUSTED_APPROVAL_TARGET_INVALID' });
+        return { method: 'POST', path: approvalPath + operation, bodyDigest: digest(payload) };
+    };
+    const current = () => pluginManager?.pendingWorkApprovals(workspace)
+        .map(item => item.data)
+        .filter(item => item.requiresTrustedHumanAuthorization === true)
+        .map(item => ({ ...item, targetDigest: digest(item.args) })) || [];
+
+    router.post('/sessions/:id/approval-challenge', (req, res) => {
+        res.json(admission.httpChallenge(req.params.id, challengeFor(req.body?.operation, req.body?.payload)));
+    });
+    for (const operation of ['pending', 'decision']) {
+        router.post('/approvals/' + operation, async (req, res) => {
+            const { sessionId, proof, payload } = req.body || {};
+            if (!admission.completeHttpRequest(req, sessionId, challengeFor(operation, payload), proof)) {
+                return res.status(403).json({ error: { code: 'TRUSTED_CLIENT_NOT_ADMITTED' } });
+            }
+            const requests = current();
+            if (operation === 'pending') {
+                return res.json({ requests: requests.slice(0, 4).map(({ requestId, toolName, args, targetDigest, approvalTtlMs }) =>
+                    ({ requestId, toolName, args, targetDigest, approvalTtlMs })) });
+            }
+            const target = requests.find(item => item.requestId === payload.requestId && item.targetDigest === payload.targetDigest);
+            if (!target) return res.status(409).json({ error: { code: 'TRUSTED_APPROVAL_TARGET_CHANGED' } });
+            const rule = pluginManager.toolApprovalManager.getApprovalDecision(target.toolName, target.args);
+            if (!rule.requiresTrustedHumanAuthorization) {
+                return res.status(409).json({ error: { code: 'TRUSTED_APPROVAL_TARGET_CHANGED' } });
+            }
+            const record = authority.snapshot(target.toolName, target.args, rule, pluginManager.toolApprovalManager.config);
+            const intent = authority.attestIntent(record, {
+                decision: payload.decision, targetDigest: payload.targetDigest, hostApprovalRequestId: payload.requestId
+            }, req);
+            const approved = payload.decision === 'approve';
+            const execution = {};
+            try {
+                if (approved) {
+                    authority.bindInvocation(authority.approve(record, intent), execution, target.args);
+                    authority.verifyAuthorization({
+                        toolName: target.toolName, command: target.args.command,
+                        requestId: target.args.requestId, payload: target.args
+                    }, execution);
+                }
+                // The existing tool-specific decision verifier remains authoritative
+                // over the actual pending action, including resource-side proofs.
+                if (!await pluginManager.handleApprovalResponse(payload.requestId, approved)) {
+                    return res.status(409).json({ error: { code: 'TRUSTED_APPROVAL_NOT_SETTLED' } });
+                }
+                return res.json({ settled: true, decision: payload.decision, requestId: payload.requestId,
+                    targetDigest: payload.targetDigest });
+            } finally {
+                authority.finishInvocation(execution);
+            }
+        });
+    }
     router.use((error, _req, res, _next) => {
         const code = /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code || '') ? error.code : 'TRUSTED_CLIENT_REQUEST_REJECTED';
         res.status(403).json({ error: { code } });

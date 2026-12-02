@@ -1022,6 +1022,24 @@ async function prepareHumanClientIdentity() {
                 ? '正式 Core 已接受可信审批身份。' : '正式 Core 已登记公钥，生产审批尚未准入。',
             detail: identity.fingerprint, noLink: true
         });
+        if (receipt.client?.productionAdmission !== 'ADMITTED' || window.isDestroyed()) return;
+        const [target] = await transport.pendingApprovals(receipt.session.sessionId);
+        if (!target) return;
+        const detail = JSON.stringify(target.args, null, 2);
+        if (!detail || detail.length > 2500) throw Object.assign(Error(), { code: 'TRUSTED_APPROVAL_TARGET_INVALID' });
+        const decision = await dialog.showMessageBox(window, {
+            type: 'warning', title: '可信人类审批',
+            message: '核对工具和参数后作出决定', detail: target.toolName + '\n' + detail,
+            buttons: ['关闭', '批准', '拒绝'], defaultId: 0, cancelId: 0, noLink: true
+        });
+        if (!decision.response || window.isDestroyed()) return;
+        const currentBinding = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
+        if (currentBinding?.origin !== connection.origin || !currentBinding.configured) return;
+        const confirmed = await transport.decideApproval(receipt.session.sessionId, target, decision.response === 1 ? 'approve' : 'deny');
+        await dialog.showMessageBox(window, {
+            type: 'info', title: '可信审批回执', message: confirmed.decision === 'approve' ? '审批已批准。' : '审批已拒绝。',
+            detail: confirmed.requestId + '\n' + confirmed.targetDigest, noLink: true
+        });
     } catch (error) {
         const code = /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code || '') ? error.code : 'TRUSTED_CLIENT_UNAVAILABLE';
         await dialog.showMessageBox({ type: 'error', title: '可信审批身份', message: '可信审批身份暂不可用。', detail: code });

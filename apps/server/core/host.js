@@ -37,7 +37,9 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
     }
     if (remote) {
         try {
-            core.remote.trustedHuman = require('./trustedHuman').createTrustedHuman({ origin: remoteOrigin, env });
+            core.remote.trustedHuman = require('./trustedHuman').createTrustedHuman({
+                origin: remoteOrigin, env, pluginManager, workspace: core.workspace
+            });
         } catch (error) {
             // Authority recovery failure must close only the trusted surface.
             console.error('[Core] Trusted client admission unavailable:', error.code || error.message);
