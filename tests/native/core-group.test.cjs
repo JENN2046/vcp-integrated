@@ -202,5 +202,20 @@ test('mobile regenerates the last group reply with its original speaker and keep
         { requestId: 'fixture-mobile-group-failure', revision: replacement.revision }, 202);
     await wait(() => ['failed','review_required'].includes(f.core.store.work(failure.id)?.status), 'failed group redo settles');
     assert.deepEqual((await phone.call(route + '/messages')).messages.map(m => m.id), [replacement.id]);
+    provider.setReply((_body, res) => res.end(JSON.stringify({ choices: [{ message: {
+        role: 'assistant', content: 'Follow-up invitation.' }, finish_reason: 'stop' }] })));
+    const later = await phone.call(route + '/invitations', {
+        requestId: 'fixture-mobile-follow-up', agentId: ids[0]
+    }, 202);
+    await wait(() => f.core.store.work(later.id)?.status === 'completed', 'follow-up invitation settles');
+    const laterWork = f.core.store.work(later.id);
+    assert.equal(laterWork.user_message_id, replacement.id);
+    const laterRedo = await phone.call(route + '/messages/' + laterWork.reply_message_id + '/redo', {
+        requestId: 'fixture-redo-with-assistant-anchor', revision: 1
+    }, 202);
+    await wait(() => f.core.store.work(laterRedo.id)?.status === 'completed', 'assistant-anchored redo settles');
+    assert.equal(f.core.store.work(laterRedo.id).user_message_id, replacement.id);
+    const visible = (await phone.call(route + '/messages')).messages;
+    assert.deepEqual(visible.map(m => m.id), [replacement.id, f.core.store.work(laterRedo.id).reply_message_id]);
     assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM messages WHERE conversation_id=? AND role='user'").get(key).n, 0);
 });

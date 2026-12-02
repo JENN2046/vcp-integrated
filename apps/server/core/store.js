@@ -207,11 +207,14 @@ class CoreStore {
         const work = latest.source_work_id && this.work(latest.source_work_id);
         if (work?.status !== 'completed' || work.reply_message_id !== id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
         if (!work.user_message_id && speaker && work.group_ordinal !== null) return null;
-        const anchor = this.db.prepare("SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0 AND role='user'")
-            .get(key, work.user_message_id);
+        const anchor = this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0 AND ordinal<?')
+            .get(key, work.user_message_id, latest.ordinal);
+        if (!anchor) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        // An invitation without a user message is anchored to the preceding assistant reply.
+        if (speaker) return anchor;
         const preceding = this.db.prepare('SELECT id FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal<? ORDER BY ordinal DESC LIMIT 1')
             .get(key, latest.ordinal);
-        if (!anchor || !speaker && preceding?.id !== anchor.id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        if (anchor.role !== 'user' || preceding?.id !== anchor.id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
         return anchor;
     }
 
