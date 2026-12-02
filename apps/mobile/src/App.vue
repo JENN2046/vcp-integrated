@@ -21,6 +21,7 @@ import {consumePairingLink} from './pairingLink.js';
 import {createPairRecovery} from './pairRecovery.js';
 import {uploadAttachment} from './attachmentUpload.js';
 import {readAttachment,saveAttachment} from './attachmentRead.js';
+import InlineAttachmentMedia from './InlineAttachmentMedia.vue';
 import {createSubmissionRecovery,rejectedDraftFiles,restoreRejectedDraft,validSessionRecovery,SUBMISSION_STORAGE_KEY} from './submissionRecovery.js';
 import {nativeTaskLabels,toolLabels} from './nativeTasks.js';
 import {consumeSharedEvents} from '../../desktop/modules/services/nativeSync/sharedEventClient.mjs';
@@ -704,7 +705,7 @@ function invalidateSession(){conversationPanel.value='';stopCoreObservation();di
 function captureContext(){if(!paired.value||!selected.value||!validSessionRecovery(recoveryContext.value))throw Object.assign(Error(recoveryMessages.SUBMISSION_RECOVERY_UNAVAILABLE),{code:'SUBMISSION_RECOVERY_UNAVAILABLE'});return {topicKey:selected.value,recovery:{...recoveryContext.value},generation,authEpoch,draftScope:draftScope()};}
 function sameView(context){return context.topicKey===selected.value&&context.generation===generation&&context.authEpoch===authEpoch&&context.recovery?.entryId===recoveryContext.value?.entryId&&context.recovery?.sessionMarker===recoveryContext.value?.sessionMarker;}
 function newSubmissionContext(){if(!loadRecovery())throw Error(recoveryError.value);const context=captureContext();if(!historyContextReady.value)throw Object.assign(Error('正在载入历史并核对上下文'),{code:'HISTORY_CONTEXT_LOADING'});if(!currentTopic.value)throw Object.assign(Error(recoveryMessages.SUBMISSION_TOPIC_UNAVAILABLE),{code:'SUBMISSION_TOPIC_UNAVAILABLE'});if(submissionStore.current({entryId:context.recovery.entryId,topicKey:context.topicKey}))throw Object.assign(Error(recoveryMessages.SUBMISSION_PENDING),{code:'SUBMISSION_PENDING'});return context;}
-const errors={CORE_AGENT_INSTRUCTIONS_PLAIN_TEXT:'名称和简短指令请使用纯文本，去掉 VCP 模板标记。',CORE_MODEL_NOT_ALLOWED:'这个模型已不在 Core 允许的目录中，请重新选择',CORE_MODEL_CATALOG_UNAVAILABLE:'暂时无法读取 Core 模型目录',INVALID_PAIRING:'配对码无效、已使用或过期，请生成新码。',CORE_DATABASE_IDENTITY_MISMATCH:'此地址的 Core 数据库身份已变化，连接已暂停。请恢复原数据库。',SHARED_TOPIC_BUSY:'此话题正在另一端执行，草稿已保留；完成后请显式重试',SHARED_GROUP_EXECUTION_NOT_READY:'共享群聊暂为只读，发送接线尚未完成',SHARED_CONFIG_PENDING:'共享配置正在核对，请稍后显式发送',SHARED_CONFIG_CONFLICT:'共享配置存在冲突，请先选择采用的版本',SHARED_EXECUTION_PERMISSION_REQUIRED:'本会话尚未授予共享执行权限',ATTACHMENTS_NOT_ENABLED:'当前服务器尚未启用附件传输，已选择的文件和消息草稿仍保留',SHARED_ATTACHMENTS_NOT_READY:'共享附件发送尚未接通，原文件保留',HISTORY_CONTEXT_LOADING:'正在载入历史并核对上下文',DESKTOP_REFERENCE_CLIENT_UPGRADE_REQUIRED:'此历史包含桌面引用，请更新应用后重开',GROUP_MODE_REQUIRES_DESKTOP:'此群聊模式请在桌面执行',GROUP_MEMBER_UNAVAILABLE:'此成员配置暂不可用',DEPENDENCY_REVIEW_REQUIRED:'同一话题有待核对的执行，请先处理暂停任务',DESKTOP_CONTEXT_REQUIRED:'本轮上下文需要桌面专用内容，请在桌面继续',CONFIG_SNAPSHOT_CORRUPT:'执行配置校验失败，请在桌面重新发布',GROUP_CONTEXT_UNAVAILABLE:'有效上下文暂不可用',ATTACHMENT_BLOB_MISSING:'附件暂未同步，请等待电脑补齐',ATTACHMENT_BLOB_CORRUPT:'附件完整性校验失败，请重新同步',ATTACHMENT_TEXT_UNAVAILABLE:'此文件的文本尚不可用',ATTACHMENT_TYPE_REJECTED:'支持 PNG、JPEG、WebP、PDF 和 UTF-8 文本文件',ATTACHMENT_STORAGE_BUDGET:'附件空间已达到上限',ATTACHMENT_REQUEST_BUDGET:'附件请求过多，请稍后重试',MODEL_IMAGE_UNSUPPORTED:'当前模型不支持图片，请在电脑端选择支持图片的模型并发布配置',EXECUTION_CONFIG_REQUIRED:'请先在电脑端发布有效 Agent 配置',PAIR_REQUIRED:'请使用本入口的配对方式连接会话',HTTPS_REQUIRED:'当前入口尚未启用 HTTPS，不能提交 Key',SERVER_NOT_APPROVED:'此地址尚未由服务端批准，请使用已获授权的服务器',PROTECTED_HOST_NOT_READY:'安全链路或服务端接入尚未就绪，暂不接收访问凭据',AUTH_FAILED:'访问凭据不正确',AUTH_RATE_LIMIT:'尝试过于频繁，请稍后重试',AGENT_NOT_EXECUTABLE:'此 Agent 尚未配置服务端执行能力',EXECUTION_INTERRUPTED_REVIEW_REQUIRED:'执行曾被中断，需确认工具副作用后另行发起，系统不会自动重跑'};
+const errors={CORE_AGENT_INSTRUCTIONS_PLAIN_TEXT:'名称和简短指令请使用纯文本，去掉 VCP 模板标记。',CORE_MODEL_NOT_ALLOWED:'这个模型已不在 Core 允许的目录中，请重新选择',CORE_MODEL_CATALOG_UNAVAILABLE:'暂时无法读取 Core 模型目录',INVALID_PAIRING:'配对码无效、已使用或过期，请生成新码。',CORE_DATABASE_IDENTITY_MISMATCH:'此地址的 Core 数据库身份已变化，连接已暂停。请恢复原数据库。',SHARED_TOPIC_BUSY:'此话题正在另一端执行，草稿已保留；完成后请显式重试',SHARED_GROUP_EXECUTION_NOT_READY:'共享群聊暂为只读，发送接线尚未完成',SHARED_CONFIG_PENDING:'共享配置正在核对，请稍后显式发送',SHARED_CONFIG_CONFLICT:'共享配置存在冲突，请先选择采用的版本',SHARED_EXECUTION_PERMISSION_REQUIRED:'本会话尚未授予共享执行权限',ATTACHMENTS_NOT_ENABLED:'当前服务器尚未启用附件传输，已选择的文件和消息草稿仍保留',SHARED_ATTACHMENTS_NOT_READY:'共享附件发送尚未接通，原文件保留',HISTORY_CONTEXT_LOADING:'正在载入历史并核对上下文',DESKTOP_REFERENCE_CLIENT_UPGRADE_REQUIRED:'此历史包含桌面引用，请更新应用后重开',GROUP_MODE_REQUIRES_DESKTOP:'此群聊模式请在桌面执行',GROUP_MEMBER_UNAVAILABLE:'此成员配置暂不可用',DEPENDENCY_REVIEW_REQUIRED:'同一话题有待核对的执行，请先处理暂停任务',DESKTOP_CONTEXT_REQUIRED:'本轮上下文需要桌面专用内容，请在桌面继续',CONFIG_SNAPSHOT_CORRUPT:'执行配置校验失败，请在桌面重新发布',GROUP_CONTEXT_UNAVAILABLE:'有效上下文暂不可用',ATTACHMENT_BLOB_MISSING:'附件暂未同步，请等待电脑补齐',ATTACHMENT_BLOB_CORRUPT:'附件完整性校验失败，请重新同步',ATTACHMENT_TEXT_UNAVAILABLE:'此文件的文本尚不可用',ATTACHMENT_TYPE_REJECTED:'支持 PNG、JPEG、WebP、PDF、UTF-8 文本、WAV 和 MP4',ATTACHMENT_STORAGE_BUDGET:'附件空间已达到上限',ATTACHMENT_REQUEST_BUDGET:'附件请求过多，请稍后重试',MODEL_IMAGE_UNSUPPORTED:'当前模型不支持图片，请在电脑端选择支持图片的模型并发布配置',EXECUTION_CONFIG_REQUIRED:'请先在电脑端发布有效 Agent 配置',PAIR_REQUIRED:'请使用本入口的配对方式连接会话',HTTPS_REQUIRED:'当前入口尚未启用 HTTPS，不能提交 Key',SERVER_NOT_APPROVED:'此地址尚未由服务端批准，请使用已获授权的服务器',PROTECTED_HOST_NOT_READY:'安全链路或服务端接入尚未就绪，暂不接收访问凭据',AUTH_FAILED:'访问凭据不正确',AUTH_RATE_LIMIT:'尝试过于频繁，请稍后重试',AGENT_NOT_EXECUTABLE:'此 Agent 尚未配置服务端执行能力',EXECUTION_INTERRUPTED_REVIEW_REQUIRED:'执行曾被中断，需确认工具副作用后另行发起，系统不会自动重跑'};
 function noteConnectionFailure(error){
  if(!(error instanceof TypeError&&!error.status)&&![502,503,504].includes(error.status))return false;
  online.value=false;
@@ -867,6 +868,7 @@ async function createCoreAgent(){
 
 const topicCreationDialog=ref(null), topicCreationName=ref(''), topicCreationError=ref('');
 const creatingTopic=ref(false), pendingTopicCreation=ref(null), topicCreationSource=ref(null), topicCreationStorageBlocked=ref(false);
+const topicCreationAnchor=ref(null);
 const topicCreationSourceOption=computed(()=>{
  const eligible=t=>t.coreSingle&&t.executable;
  return visibleTopics.value.find(t=>t.key===selected.value&&eligible(t))||visibleTopics.value.find(eligible);
@@ -878,6 +880,7 @@ watch(topicCreationKey,key=>{
  topicCreationDialog.value?.close();
  pendingTopicCreation.value=null;
  topicCreationSource.value=null;
+ topicCreationAnchor.value=null;
  topicCreationName.value='';
  topicCreationError.value='';
  topicCreationStorageBlocked.value=false;
@@ -896,9 +899,20 @@ watch(topicCreationKey,key=>{
  }
 });
 
-function openTopicCreation(){
+function canBranchFrom(message){
+ return Boolean(topicCreationKey.value&&!busy.value&&currentTopic.value?.coreSingle&&currentTopic.value.executable===true&&
+  historyContextReady.value&&!message.contextCompaction&&Number.isSafeInteger(message.revision)&&message.revision>0);
+}
+
+function openTopicCreation(message=null){
  if(!topicCreationKey.value||creatingTopic.value)return;
- topicCreationSource.value=topicCreationSourceOption.value;
+ if(!pendingTopicCreation.value){
+  topicCreationSource.value=message?currentTopic.value:topicCreationSourceOption.value;
+  if(!topicCreationSource.value||message&&!canBranchFrom(message))return;
+  topicCreationAnchor.value=message?{messageId:message.id,revision:message.revision}:null;
+  topicCreationName.value=message?topicCreationSource.value.topicName.slice(0,95)+' (分支)':'';
+  if(!topicCreationStorageBlocked.value)topicCreationError.value='';
+ }
  topicCreationDialog.value.showModal();
 }
 
@@ -907,7 +921,7 @@ async function createCoreTopic(){
  if(!key||creatingTopic.value||busy.value||topicCreationStorageBlocked.value)return;
  const name=topicCreationName.value.trim();
  const sourceKey=topicCreationSource.value?.key;
- const body=pendingTopicCreation.value||{name,sourceKey,requestId:crypto.randomUUID()};
+ const body=pendingTopicCreation.value||{name,sourceKey,requestId:crypto.randomUUID(),...(topicCreationAnchor.value&&{branchFrom:topicCreationAnchor.value})};
  if(!body.name||!body.sourceKey)return;
  const {entryId,sessionMarker}=recoveryContext.value;
  const headers={'X-NativeSync-Entry-Id':entryId,'X-NativeSync-Session-Marker':sessionMarker};
@@ -922,6 +936,7 @@ async function createCoreTopic(){
   const receipt=await api('core/'+encodeURIComponent(coreAgentWorkspace.value)+'/topic-creation',body,headers,timeout(),true);
   received=true;
   if(key!==topicCreationKey.value)return;
+  if(body.branchFrom&&(!Number.isSafeInteger(receipt.copiedMessages)||receipt.copiedMessages<1))throw Error();
   const snapshot=await api('session',undefined,{},timeout(),true);
   if(key!==topicCreationKey.value||snapshot.recovery?.sessionMarker!==sessionMarker)return;
   const topic=snapshot.topics?.find(t=>t.key===receipt.key&&t.topicId===receipt.topicId&&
@@ -946,10 +961,10 @@ async function createCoreTopic(){
   if(key!==topicCreationKey.value)return;
   if(!pendingTopicCreation.value){
    topicCreationError.value='无法保存待确认请求，创建尚未提交。';
-  }else if(!received&&['INVALID_CORE_TOPIC_CREATION','CORE_TOPIC_NOT_FOUND','CORE_CONVERSATION_DELETED','CORE_GROUP_MODE_NOT_MIGRATED','CORE_GAME_ORIGIN_REQUIRED'].includes(error.code)){
+  }else if(!received&&['INVALID_CORE_TOPIC_CREATION','CORE_TOPIC_NOT_FOUND','CORE_CONVERSATION_DELETED','CORE_GROUP_MODE_NOT_MIGRATED','CORE_GAME_ORIGIN_REQUIRED','MESSAGE_NOT_FOUND','MESSAGE_REVISION_CONFLICT','CORE_BRANCH_SOURCE_NOT_PORTABLE'].includes(error.code)){
    sessionStorage.removeItem(key);
    pendingTopicCreation.value=null;
-   topicCreationError.value='无法使用这个话题的配置，请关闭后重新选择。';
+   topicCreationError.value=error.code==='CORE_BRANCH_SOURCE_NOT_PORTABLE'?'所选历史包含桌面实时引用或上下文快照，无法在手机创建此分支。':'原话题或消息已变更，请关闭后刷新并重新选择。';
   }else{
    topicCreationError.value=error.status===401||error.status===403?'当前设备没有新建话题的权限。':'创建结果待确认。请重试原请求。';
   }
@@ -2026,8 +2041,8 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
  </dialog>
  <dialog ref="topicCreationDialog" class="agent-creation-dialog" aria-labelledby="topic-creation-title" @keydown.esc.stop @cancel="creatingTopic && $event.preventDefault()">
   <form @submit.prevent="createCoreTopic">
-   <h2 id="topic-creation-title">新建话题</h2>
-   <p v-if="topicCreationSource&&!pendingTopicCreation">沿用「{{topicCreationSource.topicName}}」的配置。</p>
+   <h2 id="topic-creation-title">{{(pendingTopicCreation?.branchFrom||topicCreationAnchor)?'创建分支':'新建话题'}}</h2>
+   <p v-if="topicCreationAnchor&&!pendingTopicCreation">将截至这条消息的历史复制到新话题。</p><p v-else-if="topicCreationSource&&!pendingTopicCreation">沿用「{{topicCreationSource.topicName}}」的配置。</p>
    <label for="topic-creation-name">话题名称</label>
    <input id="topic-creation-name" v-model="topicCreationName" maxlength="100" required autofocus :readonly="Boolean(pendingTopicCreation)||creatingTopic">
    <p v-if="topicCreationError" role="alert">{{topicCreationError}}</p>
@@ -2165,7 +2180,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <div class="agent-heading"><AgentAvatar :src="activeAgent?.avatar" :name="activeAgent?.name"/><div>
       <label for="agent-select">Agent / 群聊</label><select id="agent-select" v-model="agentId" @change="selectAgent" :disabled="busy"><option v-for="a in visibleAgents" :key="a.id" :value="a.id">{{a.name}}<template v-if="sourceFilter==='*'&&sources.length>1"> · {{sourceName(a)}}</template></option></select>
      </div><button v-if="agentCreationKey" class="quiet-button" type="button" :disabled="busy" @click="openAgentCreation">{{pendingAgentCreation?'重试创建':'新建助手'}}</button></div>
-     <button v-if="topicCreationKey&&(topicCreationSourceOption||pendingTopicCreation)" id="new-topic" class="quiet-button" type="button" :disabled="busy" @click="openTopicCreation">{{pendingTopicCreation?'核对新建话题':'新建话题'}}</button>
+     <button v-if="topicCreationKey&&(topicCreationSourceOption||pendingTopicCreation)" id="new-topic" class="quiet-button" type="button" :disabled="busy" @click="openTopicCreation()">{{pendingTopicCreation?'核对新建话题':'新建话题'}}</button>
      <label class="topic-search"><MobileIcon name="search"/><span class="sr-only">搜索当前 Agent 的话题</span><input id="topic-search" v-model="topicSearch" type="search" placeholder="搜索话题名称或 ID" maxlength="160"></label>
     </div>
     <details v-if="server?.historySearch&&historySearchSource" class="topic-options">
@@ -2204,11 +2219,11 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
     <details class="topic-options">
      <summary>消息与附件</summary>
      <p>普通草稿暂存于本页。被拒绝的草稿保存在此设备，返回原话题可继续编辑。</p>
-     <p v-if="currentTopic?.attachmentsEnabled">附件支持 PNG、JPEG、WebP、PDF 和文本，最多 8 个，每个 20 MB。</p>
+     <p v-if="currentTopic?.attachmentsEnabled">附件支持 PNG、JPEG、WebP、PDF、文本、WAV 和 MP4，最多 8 个，每个 20 MB。</p>
      <p v-else-if="currentTopic?.sharedSpaceId">此话题尚未启用附件传输。</p>
     </details>
    </nav>
-   <section ref="history" id="history" @scroll.passive="trackHistoryEnd" aria-label="聊天历史" :inert="navigationVisible || conversationPanel==='work'"><p v-if="historyProgress" class="history-progress" role="status">{{historyProgress.failed?'历史暂未加载完成，稍后重试':historyProgress.checking?'正在核对历史增量':'正在加载历史'}}<template v-if="historyProgress.total"> · {{historyProgress.loaded}} / {{historyProgress.total}}</template></p><button v-if="historyStart>0" class="earlier-messages" @click="showEarlierMessages">查看更早消息（还有 {{historyStart}} 条）</button><template v-for="m in visibleMessages" :key="m.id"><article class="message" :class="[m.role,{'snapshot-message':m.contextCompaction}]" :data-message-id="m.id" :tabindex="m.role==='assistant'?-1:undefined" :ref="m.role==='assistant'?el=>observeReplyElement(m.id,el):undefined"><div class="message-author" v-if="m.role!=='user'||m.name==='Flowlock'"><AgentAvatar v-if="m.role!=='user'&&!m.contextCompaction" :src="currentTopic?.ownerType==='group'?undefined:currentTopic?.avatar||activeAgent?.avatar" :name="m.name||currentTopic?.agentName"/><small>{{m.contextCompaction?'上下文快照':m.role==='user'?(m.name==='Flowlock'?'Flowlock':'你'):(m.name||currentTopic?.agentName||'Agent')}}</small></div><div v-if="currentTopic?.coreSingle&&m.role==='assistant'&&!m.contextCompaction&&typeof m.content==='string'&&m.content.length<=128000&&m.content" class="bubble rich-bubble"><NativeRichMessage :key="m.id+'/'+m.revision" :text="m.content" :parts="m.nativeStickerParts" :message-id="m.id" @open-report="openHistoryNativeResult" @prepare-action="prepareNativeAction" :base="'/mobile/api/'+corePath(currentTopic)+'/stickers/'+encodeURIComponent(m.id)"/></div><div v-else-if="m.nativeStickerParts?.length||(currentTopic?.coreSingle&&typeof m.content==='string'&&/<img\b|\/pw=/i.test(m.content))" class="bubble"><NativeStickerText :key="m.id+'/'+m.revision" :parts="m.nativeStickerParts" :fallback="m.content" :base="currentTopic?.coreSingle?'/mobile/api/'+corePath(currentTopic)+'/stickers/'+encodeURIComponent(m.id):''"/></div><div v-else-if="m.content?.length>128000" class="long-message"><button @click="toggleLongText(m)">{{expandedLongText.has(longTextKey(m))?'收起全文':'查看长文本'}} · {{m.content.length}} 字符</button><TextPages v-if="expandedLongText.has(longTextKey(m))" :text="m.content" class="bubble" style="max-height:60vh;overflow:auto"/></div><div v-else-if="m.content||!m.attachments?.length" class="bubble">{{typeof m.content==='string'?m.content:'此消息包含非文本内容，请在桌面查看'}}</div><button v-if="canManageMessage(m)" type="button" class="message-edit-action" @click="openMessageEditor(m)">编辑或删除</button><button v-if="canQuoteMessage(m)" type="button" class="message-quote-action" @click="quoteMessage(m)">引用</button><details v-if="m.desktopReferences?.length" class="desktop-references"><summary>桌面活引用 {{m.desktopReferences.length}} 项 · 原件和提取文本未同步</summary><div v-for="r in m.desktopReferences" :key="r.id"><strong>{{r.name}}</strong><small>{{r.workspaceRef ? r.workspaceRef.alias+' / '+r.workspaceRef.relPath : r.target}} · 需在来源电脑核对</small></div></details><div v-if="m.attachments?.length" class="attachments"><div v-for="(a,index) in m.attachments" :key="a.id+'/'+index" class="attachment"><template v-if="attachmentStates[m.id+'/'+a.id]?.state==='available'"><SharedAttachmentImage v-if="currentTopic?.sharedSpaceId&&attachmentStates[m.id+'/'+a.id]?.type?.startsWith('image/')" :key="generation+'/'+m.id+'/'+a.id" :url="attachmentUrl(m,a)" :alt="a.name||'图片附件'"></SharedAttachmentImage><img v-else-if="attachmentStates[m.id+'/'+a.id]?.type?.startsWith('image/')" :src="attachmentUrl(m,a)" :alt="a.name||'图片附件'" loading="lazy"><button class="attachment-open" @click="openAttachment(m,a)"><MobileIcon name="file"/><span>{{a.name||'查看附件'}}</span><MobileIcon name="chevron"/></button><details v-if="a.extractedText" class="attachment-text" @toggle="toggleAttachmentText(m,a,index,$event)"><summary>查看文本</summary><TextPages v-if="expandedAttachmentText.has(attachmentTextKey(m,a,index))" :text="a.extractedText"/></details></template><span v-else>{{a.name||'附件'}} · {{attachmentStates[m.id+'/'+a.id]?.state==='unsupported'?'原件类型暂不支持，引用已保留':attachmentStates[m.id+'/'+a.id]?.state==='corrupt'?'完整性校验失败':'附件暂未同步或正在确认'}}</span></div></div></article>
+   <section ref="history" id="history" @scroll.passive="trackHistoryEnd" aria-label="聊天历史" :inert="navigationVisible || conversationPanel==='work'"><p v-if="historyProgress" class="history-progress" role="status">{{historyProgress.failed?'历史暂未加载完成，稍后重试':historyProgress.checking?'正在核对历史增量':'正在加载历史'}}<template v-if="historyProgress.total"> · {{historyProgress.loaded}} / {{historyProgress.total}}</template></p><button v-if="historyStart>0" class="earlier-messages" @click="showEarlierMessages">查看更早消息（还有 {{historyStart}} 条）</button><template v-for="m in visibleMessages" :key="m.id"><article class="message" :class="[m.role,{'snapshot-message':m.contextCompaction}]" :data-message-id="m.id" :tabindex="m.role==='assistant'?-1:undefined" :ref="m.role==='assistant'?el=>observeReplyElement(m.id,el):undefined"><div class="message-author" v-if="m.role!=='user'||m.name==='Flowlock'"><AgentAvatar v-if="m.role!=='user'&&!m.contextCompaction" :src="currentTopic?.ownerType==='group'?undefined:currentTopic?.avatar||activeAgent?.avatar" :name="m.name||currentTopic?.agentName"/><small>{{m.contextCompaction?'上下文快照':m.role==='user'?(m.name==='Flowlock'?'Flowlock':'你'):(m.name||currentTopic?.agentName||'Agent')}}</small></div><div v-if="currentTopic?.coreSingle&&m.role==='assistant'&&!m.contextCompaction&&typeof m.content==='string'&&m.content.length<=128000&&m.content" class="bubble rich-bubble"><NativeRichMessage :key="m.id+'/'+m.revision" :text="m.content" :parts="m.nativeStickerParts" :message-id="m.id" @open-report="openHistoryNativeResult" @prepare-action="prepareNativeAction" :base="'/mobile/api/'+corePath(currentTopic)+'/stickers/'+encodeURIComponent(m.id)"/></div><div v-else-if="m.nativeStickerParts?.length||(currentTopic?.coreSingle&&typeof m.content==='string'&&/<img\b|\/pw=/i.test(m.content))" class="bubble"><NativeStickerText :key="m.id+'/'+m.revision" :parts="m.nativeStickerParts" :fallback="m.content" :base="currentTopic?.coreSingle?'/mobile/api/'+corePath(currentTopic)+'/stickers/'+encodeURIComponent(m.id):''"/></div><div v-else-if="m.content?.length>128000" class="long-message"><button @click="toggleLongText(m)">{{expandedLongText.has(longTextKey(m))?'收起全文':'查看长文本'}} · {{m.content.length}} 字符</button><TextPages v-if="expandedLongText.has(longTextKey(m))" :text="m.content" class="bubble" style="max-height:60vh;overflow:auto"/></div><div v-else-if="m.content||!m.attachments?.length" class="bubble">{{typeof m.content==='string'?m.content:'此消息包含非文本内容，请在桌面查看'}}</div><button v-if="canManageMessage(m)" type="button" class="message-edit-action" @click="openMessageEditor(m)">编辑或删除</button><button v-if="canQuoteMessage(m)" type="button" class="message-quote-action" @click="quoteMessage(m)">引用</button><button v-if="canBranchFrom(m)" type="button" class="message-branch-action" @click="openTopicCreation(m)">分支</button><details v-if="m.desktopReferences?.length" class="desktop-references"><summary>桌面活引用 {{m.desktopReferences.length}} 项 · 原件和提取文本未同步</summary><div v-for="r in m.desktopReferences" :key="r.id"><strong>{{r.name}}</strong><small>{{r.workspaceRef ? r.workspaceRef.alias+' / '+r.workspaceRef.relPath : r.target}} · 需在来源电脑核对</small></div></details><div v-if="m.attachments?.length" class="attachments"><div v-for="(a,index) in m.attachments" :key="a.id+'/'+index" class="attachment"><template v-if="attachmentStates[m.id+'/'+a.id]?.state==='available'"><SharedAttachmentImage v-if="currentTopic?.sharedSpaceId&&attachmentStates[m.id+'/'+a.id]?.type?.startsWith('image/')" :key="generation+'/'+m.id+'/'+a.id" :url="attachmentUrl(m,a)" :alt="a.name||'图片附件'"></SharedAttachmentImage><img v-else-if="attachmentStates[m.id+'/'+a.id]?.type?.startsWith('image/')" :src="attachmentUrl(m,a)" :alt="a.name||'图片附件'" loading="lazy"><InlineAttachmentMedia v-if="['audio/wav','video/mp4'].includes(attachmentStates[m.id+'/'+a.id]?.type)" :key="generation+'/'+a.hash" :url="attachmentUrl(m,a)" :kind="attachmentStates[m.id+'/'+a.id].type" :name="a.name"/><button class="attachment-open" @click="openAttachment(m,a)"><MobileIcon name="file"/><span>{{a.name||'查看附件'}}</span><MobileIcon name="chevron"/></button><details v-if="a.extractedText" class="attachment-text" @toggle="toggleAttachmentText(m,a,index,$event)"><summary>查看文本</summary><TextPages v-if="expandedAttachmentText.has(attachmentTextKey(m,a,index))" :text="a.extractedText"/></details></template><span v-else>{{a.name||'附件'}} · {{attachmentStates[m.id+'/'+a.id]?.state==='unsupported'?'原件类型暂不支持，引用已保留':attachmentStates[m.id+'/'+a.id]?.state==='corrupt'?'完整性校验失败':'附件暂未同步或正在确认'}}</span></div></div></article>
     <template v-for="run in inlineRuns.get(m.id)" :key="run.id">
      <InlineAgentRun v-if="backgroundRunLabel(run)" :job="run" :status="backgroundRunLabel(run)" :tasks="backgroundTasks(run)"
       :connected="!coreDisconnected" @open-work="openInlineRun(run)"/>
@@ -2342,7 +2357,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <template v-if="canPickComposerAttachment">
       <input ref="imagePicker" id="composer-image-picker" type="file" accept=".png,.jpg,.jpeg,.webp" multiple hidden
         :disabled="attachmentPickerDisabled" @change="selectFiles">
-      <input ref="filePicker" id="composer-file-picker" type="file" accept=".pdf,.txt,.md,.csv,.json" multiple hidden
+      <input ref="filePicker" id="composer-file-picker" type="file" accept=".pdf,.txt,.md,.csv,.json,.wav,.mp4" multiple hidden
         :disabled="attachmentPickerDisabled" @change="selectFiles">
       <button type="button" class="composer-plus" :aria-expanded="composerMenu" aria-controls="composer-attach-menu"
         :aria-label="composerMenu?'收起附件菜单':'展开附件菜单'" :disabled="attachmentPickerDisabled"

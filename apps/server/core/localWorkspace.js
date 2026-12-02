@@ -171,16 +171,19 @@ class LocalWorkspace {
         return key;
     }
 
-    createMobileTopic(subject, requestId, input, resolveSource) {
+    createMobileTopic(subject, requestId, input, resolveSource, copyAttachments) {
         return this.store.command(subject.principal, requestId, { op: 'createTopic', ...input }, () => {
             const source = resolveSource();
             const { owner_type: ownerType, owner_id: ownerId } = source;
-            // Inherit the server-owned execution configuration, without copying history or historical rules.
+            // Inherit the server-owned execution configuration and derive rules from the current authority.
             const config = { ...this.definition(source).config, tavernRules: [] };
             const createdAt = Date.now();
             const topicId = `topic_${createdAt}_${randomUUID()}`;
             const key = this.insertTopic(subject, ownerType, ownerId, topicId, input.name, config, createdAt);
-            return { key, topicId, ownerType, ownerId };
+            if (!input.branchFrom) return { key, topicId, ownerType, ownerId };
+            const copiedMessages = this.store.copyTopicPrefix(source.id, key, topicId, input.branchFrom,
+                (sourceId, targetId, files) => copyAttachments(sourceId, { key, ownerType, ownerId, topicId: key }, targetId, files));
+            return { key, topicId, ownerType, ownerId, copiedMessages };
         });
     }
 

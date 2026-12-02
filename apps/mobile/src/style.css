@@ -95,7 +95,7 @@ nav .topic-search {position:relative; display:flex; align-items:center; margin-b
 .user .bubble {background:var(--surface); border-radius:19px 19px 5px 19px; padding:10px 14px; max-width:88%}
 :root[data-theme="light"] #history .message.user .bubble {background:#315cdf; color:#fff}
 .snapshot-message {border-inline-start:2px solid var(--edge); padding-inline-start:12px}
-.message-edit-action,.message-quote-action {min-height:40px;padding:0 4px;border:0;background:transparent;color:var(--muted);font-size:.8rem;cursor:pointer}
+.message-edit-action,.message-quote-action,.message-branch-action {min-height:40px;padding:0 4px;border:0;background:transparent;color:var(--muted);font-size:.8rem;cursor:pointer}
 .snapshot-message .bubble {font-size:.9rem; color:var(--muted)}
 .long-message {max-width:100%}
 .long-message .bubble {margin-top:8px}
@@ -646,3 +646,7 @@ footer>* {max-width:var(--content); margin-inline:auto}
 .native-rich-message .hljs-keyword,.native-rich-message .hljs-built_in {color:var(--accent);font-weight:650}
 .native-rich-message .hljs-comment {color:var(--muted);font-style:italic}
 .native-rich-message .hljs-string,.native-rich-message .hljs-number {text-decoration:underline dotted}
+
+.inline-attachment-media audio,
+.inline-attachment-media video { display:block; max-width:100%; width:100% }
+.inline-attachment-media video { max-height:55vh; background:#000 }

@@ -16,7 +16,7 @@ const { DesktopContext } = require('./desktopContext');
 const { CoreCompaction } = require('./compaction');
 const { fieldsFrom } = require('../Plugin/NativeSync/sync/metadata');
 const { filterChatModels } = require('../Plugin/NativeSync/sync/contracts.generated.cjs');
-const { AttachmentStore } = require('../Plugin/NativeSync/mobile/attachments');
+const { AttachmentStore, isPlaybackMedia } = require('../Plugin/NativeSync/mobile/attachments');
 const { attachmentRoutes } = require('../Plugin/NativeSync/mobile/attachmentRoutes');
 const { projectMessage, desktopStickerReferences, projectPreview, readSticker } = require('../modules/nativeStickers');
 const { effectiveRequest } = require('../Plugin/NativeSync/mobile/effectiveContext');
@@ -232,7 +232,7 @@ class CoreService {
             for (const file of files) {
                 if (file.type.startsWith('image/')) {
                     if (!(config.group ? config.imageModels?.length : config.imageSupported)) throw failure('MODEL_IMAGE_UNSUPPORTED');
-                } else if (!file.extractedText?.trim()) {
+                } else if (!isPlaybackMedia(file.type) && !file.extractedText?.trim()) {
                     throw failure('ATTACHMENT_TEXT_UNAVAILABLE', 422);
                 }
             }
@@ -496,20 +496,26 @@ class CoreService {
     }
 
     createMobileTopic(actor, workspace, body) {
-        const { requestId, name, sourceKey } = body || {};
-        if (!body || Object.keys(body).some(key => !['requestId', 'name', 'sourceKey'].includes(key)) ||
+        const { requestId, name, sourceKey, branchFrom } = body || {};
+        if (!body || Object.keys(body).some(key => !['requestId', 'name', 'sourceKey', 'branchFrom'].includes(key)) ||
             typeof name !== 'string' || !name.trim() || name.length > 100 ||
             typeof sourceKey !== 'string' || !/^local_[a-f0-9]{64}$/.test(sourceKey)) {
             throw failure('INVALID_CORE_TOPIC_CREATION', 400);
         }
-        return this.local.createMobileTopic(actor, requestId, { name: name.trim(), sourceKey }, () => {
+        if (branchFrom !== undefined && (!branchFrom || Object.keys(branchFrom).some(key => !['messageId', 'revision'].includes(key)) ||
+            typeof branchFrom.messageId !== 'string' || !branchFrom.messageId || branchFrom.messageId.length > 200 ||
+            !Number.isSafeInteger(branchFrom.revision) || branchFrom.revision < 1)) {
+            throw failure('INVALID_CORE_TOPIC_CREATION', 400);
+        }
+        const input = { name: name.trim(), sourceKey, ...(branchFrom && { branchFrom }) };
+        return this.local.createMobileTopic(actor, requestId, input, () => {
             this.topic(actor, workspace, sourceKey, 'execute');
             const source = this.local.row(workspace, sourceKey);
             if (source.owner_type === 'group' && !this.supportsGroup(this.local.definition(source).config.group)) {
                 throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
             }
             return source;
-        });
+        }, (sourceId, target, targetId, files) => this.attachments.copyMessageLinks(sourceKey, sourceId, target, targetId, files));
     }
 
     async agentCreationModels() {
@@ -907,11 +913,22 @@ class CoreService {
                 SELECT 1 FROM messages m JOIN json_each(m.attachments_json) a
                 WHERE m.conversation_id=? AND m.deleted=0 AND json_extract(a.value,'$.hash')=b.hash)`).get(hash, topic.key);
             if (!item) throw failure('ATTACHMENT_NOT_FOUND', 404);
-            this.attachments.spend(actor.principal, item.size);
+            const media = isPlaybackMedia(item.type);
+            const ranges = media ? req.range(item.size) : undefined;
             res.set({
                 'Content-Type': item.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
-                ...(!item.type.startsWith('image/') && { 'Content-Disposition': 'attachment' })
-            }).end(this.attachments.readBlob(hash));
+                ...(!item.type.startsWith('image/') && !media && { 'Content-Disposition': 'attachment' }),
+                ...(media && { 'Accept-Ranges': 'bytes' })
+            });
+            if (ranges === -1) return res.status(416).set('Content-Range', 'bytes */' + item.size).end();
+            this.attachments.spend(actor.principal, item.size);
+            const bytes = this.attachments.readBlob(hash);
+            if (ranges?.type === 'bytes' && ranges.length === 1) {
+                const { start, end } = ranges[0];
+                return res.status(206).set('Content-Range', 'bytes ' + start + '-' + end + '/' + item.size)
+                    .end(bytes.subarray(start, end + 1));
+            }
+            res.end(bytes);
         }));
         router.use((error, _req, res, next) => {
             if (res.headersSent) return next(error);

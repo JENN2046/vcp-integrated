@@ -101,7 +101,7 @@ test('PWA inherits native compiler rich presentation without granting model cont
         await page.waitForFunction(async()=>{
             const registration=await navigator.serviceWorker.getRegistration('/mobile/');
             return registration?.active?.scriptURL.endsWith('/mobile/sw.js')
-                && (await caches.keys()).includes('vcp-mobile-shell-native-rich-r5');
+                && (await caches.keys()).includes('vcp-mobile-shell-native-rich-r6');
         });
         await page.waitForSelector('#pair-submit:not([disabled])');
         await page.$eval('#pair-submit',button=>button.click());

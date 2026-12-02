@@ -12,6 +12,36 @@ function directory(target){
  let current=path.parse(target).root;
  for(const part of target.slice(current.length).split(path.sep).filter(Boolean)){current=path.join(current,part);if(fs.existsSync(current)){const s=fs.lstatSync(current);if(!s.isDirectory()||s.isSymbolicLink())throw fail('ATTACHMENT_PATH_ALIAS');}else fs.mkdirSync(current,{mode:0o700});}
 }
+function isPlaybackMedia(type){
+ return type==='audio/wav'||type==='video/mp4';
+}
+function wavPlayback(bytes){
+ if(bytes.length<44||bytes.toString('ascii',0,4)!=='RIFF'||bytes.toString('ascii',8,12)!=='WAVE'||bytes.readUInt32LE(4)!==bytes.length-8)return false;
+ let format=false,data=false,offset=12;
+ while(offset+8<=bytes.length){
+  const kind=bytes.toString('ascii',offset,offset+4),size=bytes.readUInt32LE(offset+4);
+  const start=offset+8,end=start+size;
+  if(end>bytes.length)return false;
+  if(kind==='fmt ')format=size>=16&&bytes.readUInt16LE(start)===1;
+  if(kind==='data')data=size>0;
+  offset=end+(size&1);
+ }
+ return offset===bytes.length&&format&&data;
+}
+function mp4Playback(bytes){
+ if(bytes.length<32||bytes.toString('ascii',4,8)!=='ftyp'||
+  !['isom','iso2','mp41','mp42','avc1'].includes(bytes.toString('ascii',8,12)))return false;
+ let offset=0,media=false,metadata=false;
+ while(offset+8<=bytes.length){
+  const size=bytes.readUInt32BE(offset),kind=bytes.toString('ascii',offset+4,offset+8);
+  if(size<8||offset+size>bytes.length)return false;
+  if(kind==='ftyp'&&size<16)return false;
+  if(kind==='mdat')media=size>8;
+  if(kind==='moov')metadata=size>8;
+  offset+=size;
+ }
+ return offset===bytes.length&&media&&metadata;
+}
 function detect(bytes,name){
  let type;
  if(bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))type='image/png';
@@ -19,8 +49,10 @@ function detect(bytes,name){
  else if(bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP')type='image/webp';
  else if(['GIF87a','GIF89a'].includes(bytes.toString('latin1',0,6)))type='image/gif';
  else if(bytes.toString('ascii',0,5)==='%PDF-')type='application/pdf';
+ else if(/\.wav$/i.test(name)&&wavPlayback(bytes))type='audio/wav';
+ else if(/\.mp4$/i.test(name)&&mp4Playback(bytes))type='video/mp4';
  else {try{new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{throw fail('ATTACHMENT_TYPE_REJECTED',415);}if(bytes.includes(0))throw fail('ATTACHMENT_TYPE_REJECTED',415);type='text/plain';}
- const extensions={'image/png':['.png'],'image/jpeg':['.jpg','.jpeg'],'image/webp':['.webp'],'image/gif':['.gif'],'application/pdf':['.pdf'],'text/plain':['.txt','.md','.csv','.json']};
+ const extensions={'image/png':['.png'],'image/jpeg':['.jpg','.jpeg'],'image/webp':['.webp'],'image/gif':['.gif'],'application/pdf':['.pdf'],'audio/wav':['.wav'],'video/mp4':['.mp4'],'text/plain':['.txt','.md','.csv','.json']};
  if(!extensions[type].includes(path.extname(name).toLowerCase()))throw fail('ATTACHMENT_TYPE_REJECTED',415);
  return type;
 }
@@ -93,7 +125,7 @@ class AttachmentStore{
   if(r.offset!==r.size)throw fail('UPLOAD_INCOMPLETE');
   const temp=this.temporary(id);let bytes;if(fs.existsSync(temp)){regular(temp);bytes=fs.readFileSync(temp);}else if(r.state==='finalizing'&&r.hash)bytes=this.readBlob(r.hash);else throw fail('UPLOAD_BINARY_MISSING');const digest=hash(bytes);
   if(bytes.length!==r.size||(r.expected_hash&&digest!==r.expected_hash))throw fail('ATTACHMENT_HASH_MISMATCH');
-  const type=detect(bytes,r.name);if(r.declared_type&&r.declared_type!==type&&!(type==='text/plain'&&['text/markdown','text/csv','application/json'].includes(r.declared_type)))throw fail('ATTACHMENT_TYPE_REJECTED',415);
+  const type=detect(bytes,r.name);if(r.declared_type&&r.declared_type!==type&&!(type==='audio/wav'&&['audio/x-wav','audio/wave'].includes(r.declared_type))&&!(type==='text/plain'&&['text/markdown','text/csv','application/json'].includes(r.declared_type)))throw fail('ATTACHMENT_TYPE_REJECTED',415);
   if(type.startsWith('image/')){try{const info=await require('sharp')(bytes,{limitInputPixels:MAX_IMAGE_PIXELS}).metadata();if(!info.width||!info.height)throw Error();}catch{throw fail('ATTACHMENT_TYPE_REJECTED',415);}}
   this.db.prepare("UPDATE attachment_uploads SET state='finalizing',hash=?,actual_type=? WHERE id=?").run(digest,type,id);
   const file=this.blobPath(digest);directory(path.dirname(file));
@@ -150,6 +182,18 @@ class AttachmentStore{
   `).get(identity,messageId,attachment.id,attachment.hash);
   if(!linked)throw fail('ATTACHMENT_LINK_FAILED',500);
  }
+ copyMessageLinks(sourceKey,sourceId,target,targetId,attachments){
+  if(!this.db.isTransaction)throw fail('ATTACHMENT_LINK_FAILED',500);
+  const identity=byIdentity(target);
+  for(const attachment of attachments){
+   const item=this.locate(sourceKey,sourceId,attachment.id,false);
+   this.db.prepare('INSERT INTO attachment_links VALUES(?,?,?,?)').run(identity,targetId,attachment.id,item.blob.hash);
+   for(const index of (attachment.frameHashes||[]).keys()){
+    const frame=this.frame(sourceKey,sourceId,attachment.id,index);
+    this.db.prepare('INSERT INTO attachment_frames VALUES(?,?,?,?,?)').run(identity,targetId,attachment.id,index,frame.blob.hash);
+   }
+  }
+ }
  hasExecutions(){return Boolean(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mobile_executions'").get());}
  bindExecution(principal,key,ids,executionId,messageId){
   const job=this.db.prepare('SELECT session_id,topic_key,user_message_id FROM mobile_executions WHERE id=?').get(executionId);
@@ -202,8 +246,10 @@ class AttachmentStore{
    const metadata=this.locate(key,message.id,a.id,false);
    // The shared worker selected this attachment from a frozen Journal window.
    if(nativeImages&&(a.type?.startsWith('image/')||metadata.blob.type.startsWith('image/'))&&metadata.blob.hash!==(a.blobHash||a.hash))throw fail('ATTACHMENT_BLOB_MISSING',404);
+   const type=metadata.blob.type;
+   if(isPlaybackMedia(type)){parts[0].text+=`\n\n[附件：${a.name}，仅供客户端播放]`;continue;}
    budget.bytes+=metadata.blob.size;if(budget.bytes>MAX_FILE)throw fail('ATTACHMENT_REQUEST_BUDGET',413);
-   const type=metadata.blob.type,bytes=this.readBlob(metadata.blob.hash);
+   const bytes=this.readBlob(metadata.blob.hash);
    if(type.startsWith('image/')){
     if(!imageSupported)throw fail('MODEL_IMAGE_UNSUPPORTED');
     if(!nativeImages){
@@ -250,4 +296,4 @@ class AttachmentStore{
   }
  }
 }
-module.exports={AttachmentStore,CHUNK,MAX_FILE,detect,hash};
+module.exports={AttachmentStore,CHUNK,MAX_FILE,detect,hash,isPlaybackMedia};

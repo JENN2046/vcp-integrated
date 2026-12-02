@@ -278,6 +278,28 @@ class CoreStore {
             });
     }
 
+    copyTopicPrefix(sourceKey, key, nativeTopic, { messageId, revision }, copyAttachments) {
+        const anchor = this.db.prepare('SELECT ordinal,rev FROM messages WHERE conversation_id=? AND id=? AND deleted=0')
+            .get(sourceKey, messageId);
+        if (!anchor) throw failure('MESSAGE_NOT_FOUND', 404);
+        if (anchor.rev !== revision) throw failure('MESSAGE_REVISION_CONFLICT');
+        const select = this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal<=? ORDER BY ordinal');
+        let count = 0;
+        for (const row of select.iterate(sourceKey, anchor.ordinal)) {
+            // Checkpoints and live desktop references carry source-topic identities.
+            if (row.checkpoint_json || row.desktop_refs_json) throw failure('CORE_BRANCH_SOURCE_NOT_PORTABLE');
+            const id = randomUUID();
+            const attachments = parse(row.attachments_json);
+            const metadata = row.history_metadata_json && parse(row.history_metadata_json);
+            if (metadata?.topicId) metadata.topicId = nativeTopic;
+            this.insertMessage({ id, key, role: row.role, content: row.content, attachments,
+                senderName: row.sender_name, createdAt: row.created_at, historyMetadata: metadata });
+            if (attachments.length) copyAttachments(row.id, id, attachments);
+            count++;
+        }
+        return count;
+    }
+
     snapshot(key, before, limit) {
         return this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal<? ORDER BY ordinal DESC LIMIT ?')
             .all(key, before, limit).map(row => this.message(row)).reverse();
