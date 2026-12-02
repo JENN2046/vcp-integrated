@@ -158,3 +158,43 @@ for (const action of ['cancel', 'incomplete']) {
         }
     });
 }
+
+test('mobile regenerates the last group reply with its original speaker and keeps the old reply until commit', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const { route, key } = await group(f, 'invite_only');
+    const phone = await f.mobile();
+    const viewer = await f.mobile(['read']);
+    const initial = await phone.call(route + '/invitations', {
+        requestId: 'fixture-mobile-group-first', agentId: ids[0]
+    }, 202);
+    await wait(() => f.core.store.work(initial.id)?.status === 'completed', 'group invitation settles');
+    const source = (await phone.call(route + '/messages')).messages[0];
+    const redo = route + '/messages/' + source.id + '/redo';
+    const body = { requestId: 'fixture-mobile-group-redo', revision: source.revision };
+    assert.equal(source.agentId, ids[0]);
+    await viewer.call(redo, body, 403);
+    const conflict = await phone.call(redo, { ...body, requestId: 'fixture-mobile-stale-redo', revision: 999 }, 409);
+    assert.equal(conflict.error.code, 'MESSAGE_REVISION_CONFLICT');
+    await phone.call(redo, { ...body, agentId: ids[1] }, 400);
+
+    let upstream;
+    provider.setReply((_body, res) => { upstream = res; });
+    const accepted = await phone.call(redo, body, 202);
+    await wait(() => upstream, 'mobile group redo dispatches');
+    assert.deepEqual((await phone.call(route + '/messages')).messages.map(m => m.id), [source.id]);
+    assert.doesNotMatch(JSON.stringify(provider.calls.at(-1)), new RegExp(source.content));
+    upstream.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Mobile group replacement.' }, finish_reason: 'stop' }] }));
+    await wait(() => f.core.store.work(accepted.id)?.status === 'completed', 'mobile group redo commits');
+    const [replacement] = (await phone.call(route + '/messages')).messages;
+    assert.equal(replacement.agentId, source.agentId);
+    assert.notEqual(replacement.id, source.id);
+    assert.equal(f.core.store.changes(key, 0, 10).find(r => r.action === 'delete').messageId, source.id);
+    assert.equal((await phone.call(redo, body, 202)).id, accepted.id);
+    provider.setReply((_body, res) => { res.writeHead(400); res.end('{}'); });
+    const failure = await phone.call(route + '/messages/' + replacement.id + '/redo',
+        { requestId: 'fixture-mobile-group-failure', revision: replacement.revision }, 202);
+    await wait(() => ['failed','review_required'].includes(f.core.store.work(failure.id)?.status), 'failed group redo settles');
+    assert.deepEqual((await phone.call(route + '/messages')).messages.map(m => m.id), [replacement.id]);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM messages WHERE conversation_id=? AND role='user'").get(key).n, 0);
+});

@@ -1801,9 +1801,12 @@ async function quoteMessage(message){
 
 const regenerateDialog=ref(null), regeneration=ref(null), regenerationBusy=ref(false), regenerationError=ref('');
 function canRegenerate(message){
- return Boolean(server.value?.regenerateSingle&&currentTopic.value?.coreSingle&&currentTopic.value.ownerType==='agent'&&
-  currentTopic.value.executable===true&&historyContextReady.value&&message.role==='assistant'&&!message.contextCompaction&&
-  /^reply_[a-f0-9-]{36}$/.test(message.id)&&Number.isSafeInteger(message.revision)&&messages.value.at(-1)===message);
+ const topic=currentTopic.value;
+ const single=topic?.ownerType==='agent'&&server.value?.regenerateSingle&&/^reply_[a-f0-9-]{36}$/.test(message.id);
+ const group=topic?.ownerType==='group'&&server.value?.regenerateGroup&&!['game','jev'].includes(topic.groupMode)&&
+  message.agentId&&/^reply_[a-f0-9-]{36}_\d+$/.test(message.id);
+ return Boolean((single||group)&&topic.coreSingle&&topic.executable===true&&historyContextReady.value&&
+  message.role==='assistant'&&!message.contextCompaction&&Number.isSafeInteger(message.revision)&&messages.value.at(-1)===message);
 }
 function openRegeneration(message){
  if(!canRegenerate(message)||busy.value||regenerationBusy.value)return;

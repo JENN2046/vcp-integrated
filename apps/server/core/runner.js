@@ -216,7 +216,8 @@ class CoreRunner {
                     fence();
                     runtime.speaker = { step: step.group_step, speaker: memberId, speakerName: member.name || member.id };
                     observe('work_preview', { text: '', ...runtime.speaker });
-                    const packet = await buildGroupPacket(topic, step, config, member, this.store.history(work), this.attachments, this.desktopContext);
+                    const history = this.store.history(work).filter(message => message.id !== config.regenerateReply?.id);
+                    const packet = await buildGroupPacket(topic, step, config, member, history, this.attachments, this.desktopContext);
                     fence();
                     await execute(member, () => runTurn(packet.body));
                     if (this.store.work(id).group_step === step.group_step) break;

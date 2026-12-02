@@ -292,6 +292,7 @@ class CoreService {
             prepared.assertCurrent();
             return {
                 config: { ...config, inviteAgentId: body.agentId, groupId: topic.ownerId, topicId: topic.topicId,
+                    ...(redo?.deferred && { regenerateReply: { id: redo.id, revision: redo.revision, speaker: body.agentId } }),
                     ...(game && { game }) },
                 ...(actor.kind === 'mobile' && !internal && { recovery: {
                     version: 1, kind: 'invitation', sessionMarker: sessionMarker(actor.principal.slice(7)),
@@ -299,7 +300,7 @@ class CoreService {
                 } })
             };
         });
-        if (redo) this.runner.publish(topic.key, 'change_seq', { seq: result.seq });
+        if (redo && !redo.deferred) this.runner.publish(topic.key, 'change_seq', { seq: result.seq });
         this.runner.wake();
         return result;
     }
@@ -866,8 +867,18 @@ class CoreService {
                 if (actor.kind === 'mobile') this.remote.requireSubmissionContext(req);
                 await this.regenerate(topic, actor, body.requestId, target, () => scope(req, 'execute'));
             } else {
-                if (actor.kind !== 'desktop') throw failure('CORE_GROUP_REDO_DESKTOP_REQUIRED', 403);
-                await this.invite(topic, actor, body, () => scope(req, 'execute'), target);
+                if (actor.kind === 'mobile') {
+                    if (Object.keys(body).some(key => key !== 'requestId')) throw failure('INVALID_CORE_SUBMISSION', 400);
+                    this.remote.requireSubmissionContext(req);
+                    const row = this.store.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=?').get(topic.key, target.id);
+                    const agentId = row && this.store.message(row).agentId;
+                    if (!agentId || row.role !== 'assistant') throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+                    await this.invite(topic, actor, { requestId: body.requestId, agentId }, () => scope(req, 'execute'),
+                        { ...target, deferred: true });
+                } else {
+                    if (actor.kind !== 'desktop') throw failure('CORE_GROUP_REDO_DESKTOP_REQUIRED', 403);
+                    await this.invite(topic, actor, body, () => scope(req, 'execute'), target);
+                }
             }
             res.status(202).json(this.receipt(topic, actor.principal, body.requestId));
         }));

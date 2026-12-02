@@ -197,21 +197,21 @@ class CoreStore {
         ) AS value`).get(key, key).value + 1024;
     }
 
-    latestRegenerationTarget(key, { id, revision }) {
+    latestRegenerationTarget(key, { id, revision, speaker }) {
         const latest = this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 ORDER BY ordinal DESC LIMIT 1').get(key);
         if (!latest || latest.id !== id || latest.role !== 'assistant' || latest.checkpoint_json) {
             throw failure('CORE_REGENERATION_LATEST_REPLY_REQUIRED');
         }
         if (latest.rev !== revision) throw failure('MESSAGE_REVISION_CONFLICT');
+        if (speaker && this.message(latest).agentId !== speaker) throw failure('GROUP_REDO_SPEAKER_MISMATCH');
         const work = latest.source_work_id && this.work(latest.source_work_id);
-        if (work?.status !== 'completed' || work.reply_message_id !== id || !work.user_message_id) {
-            throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
-        }
+        if (work?.status !== 'completed' || work.reply_message_id !== id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        if (!work.user_message_id && speaker && work.group_ordinal !== null) return null;
         const anchor = this.db.prepare("SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0 AND role='user'")
             .get(key, work.user_message_id);
         const preceding = this.db.prepare('SELECT id FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal<? ORDER BY ordinal DESC LIMIT 1')
             .get(key, latest.ordinal);
-        if (!anchor || preceding?.id !== anchor.id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        if (!anchor || !speaker && preceding?.id !== anchor.id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
         return anchor;
     }
 
@@ -232,7 +232,7 @@ class CoreStore {
             const { attachments, config, link, recovery, desktopReferences, senderName, senderRole } = prepare();
             const group = topic.ownerType === 'group';
             const ordinal = group ? this.nextGroupOrdinal(topic.key) : null;
-            if (input.redo) {
+            if (input.redo && !config.regenerateReply) {
                 const { id, revision } = input.redo;
                 const target = this.db.prepare('SELECT * FROM messages WHERE id=? AND conversation_id=? AND deleted=0').get(id, topic.key);
                 if (!target) throw failure('MESSAGE_NOT_FOUND', 404);
@@ -448,6 +448,12 @@ class CoreStore {
         if (!user && !(work.user_message_id === null && work.group_ordinal !== null && config.inviteAgentId)) {
             throw failure('WORK_FINAL_UNSETTLED');
         }
+        if (config.regenerateReply) {
+            const { id: targetId, revision } = config.regenerateReply;
+            const anchor = this.latestRegenerationTarget(work.conversation_id, config.regenerateReply);
+            if ((anchor?.id ?? null) !== work.user_message_id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+            this.applyMessageMutation(work.conversation_id, targetId, { revision, delete: true }, true);
+        }
         if (work.group_ordinal !== null) {
             const plan = work.group_plan_json && parse(work.group_plan_json);
             const member = config.agents?.find(agent => agent.id === plan?.[work.group_step]);
@@ -471,17 +477,8 @@ class CoreStore {
                 group_step=group_step+1,dispatched=0 WHERE id=?`).run(status, replyId, id);
             return { workId: id, replyId, seq, status, step: work.group_step, speaker: member.id };
         }
-        let after = user.ordinal + 1023;
-        if (config.regenerateReply) {
-            const { id: targetId, revision } = config.regenerateReply;
-            if (this.latestRegenerationTarget(work.conversation_id, config.regenerateReply).id !== work.user_message_id) {
-                throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
-            }
-            this.applyMessageMutation(work.conversation_id, targetId, { revision, delete: true }, true);
-            // The tombstone keeps its original ordinal. The replacement is a new reply
-            // with its own Work identity and no collision with the source row.
-            after = undefined;
-        }
+        // Regeneration creates a new Work-bound reply; the old row retains its ordinal.
+        const after = config.regenerateReply ? undefined : user.ordinal + 1023;
         const replyId = 'reply_' + id;
         const seq = this.insertMessage({ id: replyId, key: work.conversation_id, role: 'assistant',
             content: final.content, after, sourceWorkId: id });
