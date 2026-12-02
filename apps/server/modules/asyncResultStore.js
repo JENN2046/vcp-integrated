@@ -3,6 +3,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { invalidPath, resolveSafePath, assertSafePath } = require('./safeFilePath');
 
 // Identifiers are names, never paths. Reject percent escapes as well: decode once only.
@@ -28,7 +29,7 @@ function taskPath(root, taskId) {
 
 // Atomic publication avoids partial JSON and never follows an existing target symlink.
 // Directory checks do not defend against a concurrent privileged local directory swap.
-async function writeJson(root, destination, data) {
+async function writeJson(root, destination, data, { publishOnce = false } = {}) {
     await assertSafePath(root, destination);
     await fs.mkdir(root, { recursive: true });
     await assertSafePath(root, destination);
@@ -36,7 +37,19 @@ async function writeJson(root, destination, data) {
     try {
         await fs.writeFile(temporary, JSON.stringify(data, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
         await assertSafePath(root, destination);
-        await fs.rename(temporary, destination);
+        if (publishOnce) {
+            try {
+                await fs.link(temporary, destination);
+            } catch (error) {
+                if (error.code !== 'EEXIST') throw error;
+                await assertSafePath(root, destination);
+                const existing = JSON.parse(await fs.readFile(destination, 'utf8'));
+                return isDeepStrictEqual(existing, data) ? 'duplicate' : 'conflict';
+            }
+        } else {
+            await fs.rename(temporary, destination);
+        }
+        return 'published';
     } finally {
         await fs.unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
     }
@@ -52,7 +65,17 @@ function createCallbackHandler({ root, pluginManager, broadcast, debug = false }
             if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
                 return res.status(400).json({ status: 'error', message: 'Expected a JSON object' });
             }
-            await writeJson(root, destination, req.body);
+            // Native stdio asynchronous plugins send one settlement through
+            // this route. A retry must not change or re-broadcast that receipt.
+            const outcome = await writeJson(root, destination, req.body, {
+                publishOnce: manifest.pluginType === 'asynchronous' && manifest.communication?.protocol === 'stdio'
+            });
+            if (outcome === 'conflict') {
+                return res.status(409).json({ status: 'error', message: 'Async callback already settled' });
+            }
+            if (outcome === 'duplicate') {
+                return res.status(200).json({ status: 'success', message: 'Callback already received' });
+            }
             if (manifest.webSocketPush?.enabled) {
                 broadcast({
                     type: manifest.webSocketPush.messageType || 'plugin_callback_notification',
