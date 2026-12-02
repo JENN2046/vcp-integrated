@@ -130,6 +130,7 @@
     ]
   },
   "configSchema": {
-    "DebugMode": "boolean"
+    "DebugMode": "boolean",
+    "IsolatedOrganizeFolder": "string"
   }
 }

@@ -5,6 +5,7 @@ const { denied, isDeniedBeforeEffect } = require('../../core/nativeCapabilityGra
 
 const fs = require('fs').promises;
 const path = require('path');
+const { safeFilePath } = require('../../modules/safeFilePath');
 
 // --- Runtime State ---
 let pluginConfig = {};
@@ -296,6 +297,7 @@ async function _handleOrganizeInternal(args) {
 
     // ---- Step 1: 创建新的整理后日记 ----
     let newFilePath = '';
+    let archiveDir = path.join(dailyNoteRootPath, ARCHIVE_FOLDER);
     try {
         const processedContent = processTags(contentText, tag);
 
@@ -328,6 +330,31 @@ async function _handleOrganizeInternal(args) {
         const dirPath = path.join(dailyNoteRootPath, sanitizedFolderName);
         if (!isPathWithinBase(dirPath, dailyNoteRootPath)) {
             return { status: "error", error: "安全错误：检测到无效的文件夹路径。" };
+        }
+
+        // This restriction comes from host configuration, never tool arguments.
+        // Reject every unapproved source before creating the replacement or archive.
+        if (pluginConfig.IsolatedOrganizeFolder !== undefined) {
+            const isolatedFolder = pluginConfig.IsolatedOrganizeFolder;
+            if (folder !== isolatedFolder || sanitizedFolderName !== isolatedFolder
+                || !/^[A-Za-z0-9_-]{1,96}$/.test(isolatedFolder)) {
+                return { status: "error", error: "DIARY_ORGANIZE_SCOPE_FORBIDDEN" };
+            }
+            await safeFilePath(dailyNoteRootPath, isolatedFolder, { singleSegment: true });
+            archiveDir = await safeFilePath(dirPath, ARCHIVE_FOLDER, { singleSegment: true });
+            const uniqueSources = new Set(urlList);
+            if (uniqueSources.size !== urlList.length) return { status: "error", error: "DIARY_ORGANIZE_SCOPE_FORBIDDEN" };
+            for (const url of urlList) {
+                const parts = url.split('/');
+                if (parts.length !== 2 || parts[0] !== isolatedFolder || path.extname(parts[1]) !== '.' + configuredExtension) {
+                    return { status: "error", error: "DIARY_ORGANIZE_SCOPE_FORBIDDEN" };
+                }
+                const source = await safeFilePath(dirPath, parts[1], { singleSegment: true });
+                const sourceInfo = await fs.lstat(source);
+                if (!sourceInfo.isFile() || sourceInfo.nlink !== 1) {
+                    return { status: "error", error: "DIARY_ORGANIZE_SCOPE_FORBIDDEN" };
+                }
+            }
         }
 
         let sanitizedOptionalFileName = '';
@@ -373,7 +400,6 @@ async function _handleOrganizeInternal(args) {
     }
 
     // ---- Step 2: 将原始文件移动到「已整理」文件夹 ----
-    const archiveDir = path.join(dailyNoteRootPath, ARCHIVE_FOLDER);
     if (!isPathWithinBase(archiveDir, dailyNoteRootPath)) {
         return { status: "error", error: "安全错误：归档文件夹路径无效。" };
     }

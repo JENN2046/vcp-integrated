@@ -1,6 +1,6 @@
 'use strict';
 
-const { createHash, createPrivateKey, createPublicKey, generateKeyPairSync } = require('node:crypto');
+const { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } = require('node:crypto');
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
@@ -73,7 +73,8 @@ function createHumanClientIdentity({ root, safeStorage }) {
         const spki = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
         return Object.freeze({
             publicKeySpki: spki.toString('base64url'),
-            fingerprint: createHash('sha256').update(spki).digest('hex')
+            fingerprint: createHash('sha256').update(spki).digest('hex'),
+            sign: bytes => sign(null, bytes, privateKey).toString('base64url')
         });
     }
 

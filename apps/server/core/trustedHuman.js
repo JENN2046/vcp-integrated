@@ -1,0 +1,76 @@
+'use strict';
+
+const express = require('express');
+const { ApprovalReceiptAuthority } = require('../modules/approvalReceiptAuthority');
+const { HumanClientAdmission } = require('../modules/humanClientAdmission');
+const { TrustedClientAuthorityStore } = require('../modules/trustedClientAuthorityStore');
+const { importPublicKey } = require('../modules/humanClientAdmissionCrypto');
+
+function createTrustedHuman({ origin, env }) {
+    const registryRoot = env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
+    const anchorRoot = env.VCP_CORE_TRUSTED_CLIENT_ANCHOR;
+    const fingerprint = env.VCP_CORE_TRUSTED_CLIENT_ENROLLMENT_FINGERPRINT;
+    if (!registryRoot && !anchorRoot && !fingerprint) return null;
+    if (!registryRoot || !anchorRoot || !/^[a-f0-9]{64}$/.test(fingerprint || '')) {
+        throw new Error('TRUSTED_CLIENT_HOST_CONFIGURATION_INVALID');
+    }
+    const store = new TrustedClientAuthorityStore({ registryRoot, anchorRoot });
+    return createTrustedHumanRouter({ origin, store, fingerprint });
+}
+
+function createTrustedHumanRouter({ origin, store, fingerprint }) {
+    const authority = new ApprovalReceiptAuthority();
+    const enrollmentIntents = new WeakSet();
+    const admission = new HumanClientAdmission({
+        authority, store, trustedHostOrigin: origin,
+        humanIntentVerifier: event => enrollmentIntents.delete(event.context)
+            && event.context.id === event.exactTarget && event.decision === 'approve'
+    });
+    const router = express.Router();
+    router.use(express.json({ limit: '4kb', strict: true }));
+    router.post('/enrollments', (req, res) => {
+        const key = importPublicKey(req.body?.publicKeySpki);
+        if (key.fingerprint !== fingerprint || store.snapshot().clients.length !== 0) {
+            return res.status(403).json({ error: { code: 'TRUSTED_CLIENT_NOT_PROVISIONED' } });
+        }
+        const enrollment = admission.begin(req.body, fingerprint);
+        // The exact key is selected outside the API by the host operator.
+        const intent = Object.freeze({ id: enrollment.enrollmentId });
+        enrollmentIntents.add(intent);
+        admission.recordEnrollmentDecision(enrollment.enrollmentId, 'approve', intent);
+        return res.json(enrollment);
+    });
+    router.post('/enrollments/:id/claim', (req, res) => {
+        // First claim wins even if competing challenges for the same key
+        // were issued. Never silently re-enroll a revoked identity.
+        if (store.snapshot().clients.length !== 0) {
+            return res.status(403).json({ error: { code: 'TRUSTED_CLIENT_NOT_PROVISIONED' } });
+        }
+        const session = admission.claim(req.params.id, req.body);
+        return res.json({ session, client: admission.client(session.clientEnrollmentId) });
+    });
+    router.post('/sessions/challenge', (req, res) => {
+        const key = importPublicKey(req.body?.publicKeySpki);
+        const client = store.snapshot().clients.find(row => row.publicKeyFingerprint === key.fingerprint);
+        if (!client) return res.status(404).json({ error: { code: 'TRUSTED_CLIENT_NOT_ENROLLED' } });
+        return res.json(admission.sessionChallenge(client.clientEnrollmentId));
+    });
+    router.post('/sessions/authenticate', (req, res) => {
+        const session = admission.authenticate(req.body?.clientEnrollmentId, req.body?.proof);
+        res.json({ session, client: admission.client(session.clientEnrollmentId) });
+    });
+    router.post('/sessions/:id/revoke-challenge', (req, res) => {
+        res.json(admission.nonce(req.params.id, 'self-revoke'));
+    });
+    router.post('/sessions/:id/revoke', (req, res) => {
+        admission.selfRevoke(req.params.id, req.body);
+        res.json({ revoked: true });
+    });
+    router.use((error, _req, res, _next) => {
+        const code = /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code || '') ? error.code : 'TRUSTED_CLIENT_REQUEST_REJECTED';
+        res.status(403).json({ error: { code } });
+    });
+    return { router, authority, admission };
+}
+
+module.exports = { createTrustedHuman, createTrustedHumanRouter };

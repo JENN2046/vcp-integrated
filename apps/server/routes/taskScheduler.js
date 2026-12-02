@@ -10,6 +10,7 @@ let pluginManager;
 let webSocketServer;
 let DEBUG_MODE = false;
 let timedContactWatcher;
+let scopedCoreTasks;
 
 const TIMED_CONTACTS_DIR = path.join(__dirname, '..', 'VCPTimedContacts');
 const TIMED_RESULTS_DIR = path.join(__dirname, '..', 'VCPTimedResults');
@@ -148,6 +149,22 @@ async function scheduleTaskFromFile(filePath) {
     try {
         const content = await fs.readFile(filePath, 'utf-8');
         const task = JSON.parse(content);
+        const fileId = path.basename(filePath, '.json');
+        if (fileId.startsWith('core-timed-') || String(task.taskId || '').startsWith('core-timed-')) {
+            if (!scopedCoreTasks || task.taskId !== fileId || scheduledJobs.has(fileId)) return;
+            const due = Date.parse(task.scheduledLocalTime);
+            if (!Number.isFinite(due)) return;
+            const execute = () => {
+                scheduledJobs.delete(fileId);
+                if (!scopedCoreTasks) return;
+                void scopedCoreTasks.execute(fileId).catch(error => {
+                    console.error('[TaskScheduler] Scoped task settlement:', error.code || error.name);
+                });
+            };
+            if (due <= Date.now()) execute();
+            else scheduledJobs.set(fileId, schedule.scheduleJob(new Date(due), execute));
+            return;
+        }
         if (!task.scheduledLocalTime || !task.taskId) {
             console.error(`[TaskScheduler] 任务文件 ${path.basename(filePath)} 格式错误，缺少 scheduledLocalTime 或 taskId。正在跳过...`);
             return;
@@ -220,7 +237,8 @@ function startTimedContactWatcher() {
     }
 }
 
-function initialize(_pluginManager, _webSocketServer, _debugMode) {
+function initialize(_pluginManager, _webSocketServer, _debugMode, timedTasks) {
+    scopedCoreTasks = timedTasks;
     pluginManager = _pluginManager;
     webSocketServer = _webSocketServer;
     DEBUG_MODE = _debugMode;
@@ -231,6 +249,7 @@ function initialize(_pluginManager, _webSocketServer, _debugMode) {
 }
 
 function shutdown() {
+    scopedCoreTasks = undefined;
     void timedContactWatcher?.close().catch(error => console.error('[TaskScheduler] 关闭目录监视失败:', error));
     timedContactWatcher = undefined;
     if (scheduledJobs.size > 0) {

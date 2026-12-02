@@ -988,13 +988,43 @@ async function prepareHumanClientIdentity() {
         if (current?.origin !== connection.origin || !current.configured) return;
         humanClientIdentity ??= require('./modules/services/trustedConversation/humanClientIdentity.cjs')
             .createHumanClientIdentity({ root: APP_DATA_ROOT_IN_PROJECT, safeStorage: require('electron').safeStorage });
-        const { fingerprint } = await humanClientIdentity.prepare(connection.origin);
-        await dialog.showMessageBox(window, {
-            type: 'info', title: '可信审批身份指纹', message: '本机签名身份已准备，等待正式 Core 准入。',
-            detail: connection.origin + '\n' + fingerprint, noLink: true
+        const identity = await humanClientIdentity.prepare(connection.origin);
+        const action = await dialog.showMessageBox(window, {
+            type: 'info', title: '可信审批身份指纹', message: '本机签名身份',
+            detail: connection.origin + '\n' + identity.fingerprint,
+            buttons: ['关闭', '登记或核实准入', '撤销登记'], defaultId: 0, cancelId: 0, noLink: true
         });
-    } catch {
-        await dialog.showMessageBox({ type: 'error', title: '可信审批身份', message: '无法读取或写入本机系统密钥库。' });
+        if (!action.response || window.isDestroyed()) return;
+        const latest = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
+        if (!latest?.configured || latest.origin !== connection.origin) return;
+        const transport = require('./modules/services/trustedConversation/humanClientTransport.cjs')
+            .createHumanClientTransport(connection.origin, identity);
+        if (action.response === 2) {
+            const decision = await dialog.showMessageBox(window, {
+                type: 'warning', title: '撤销可信审批登记', message: '撤销本机的可信审批身份登记？',
+                buttons: ['取消', '撤销'], defaultId: 0, cancelId: 0, noLink: true
+            });
+            if (decision.response !== 1 || window.isDestroyed()) return;
+            await transport.revoke((await transport.authenticate()).session.sessionId);
+            await dialog.showMessageBox(window, { type: 'info', message: '正式 Core 已确认撤销本机登记。' });
+            return;
+        }
+        let receipt;
+        try {
+            receipt = await transport.authenticate();
+        } catch (error) {
+            if (error.code !== 'TRUSTED_CLIENT_NOT_ENROLLED') throw error;
+            receipt = await transport.enroll();
+        }
+        await dialog.showMessageBox(window, {
+            type: 'info', title: '可信审批登记回执',
+            message: receipt.client?.productionAdmission === 'ADMITTED'
+                ? '正式 Core 已接受可信审批身份。' : '正式 Core 已登记公钥，生产审批尚未准入。',
+            detail: identity.fingerprint, noLink: true
+        });
+    } catch (error) {
+        const code = /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code || '') ? error.code : 'TRUSTED_CLIENT_UNAVAILABLE';
+        await dialog.showMessageBox({ type: 'error', title: '可信审批身份', message: '可信审批身份暂不可用。', detail: code });
     } finally {
         humanIdentityPromptOpen = false;
     }

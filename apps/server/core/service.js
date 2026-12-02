@@ -763,6 +763,21 @@ class CoreService {
             if (this.runner.draining) throw failure('HOST_DRAINING', 503);
             res.json(this.runner.flowlock.control(topic, actor.principal, req.body || {}));
         }));
+        if (this.timedTasks) {
+            router.post('/:workspace/:key/timed-tools', route(async (req, res) => {
+                const { actor, topic } = scope(req, 'execute');
+                if (this.runner.draining) throw failure('HOST_DRAINING', 503);
+                res.json(await this.timedTasks.schedule(topic, actor, req.body));
+            }));
+            router.get('/:workspace/:key/timed-tools/:id', route(async (req, res) => {
+                const { actor, topic } = scope(req, 'read');
+                res.json(await this.timedTasks.status(topic, actor, req.params.id));
+            }));
+            router.post('/:workspace/:key/timed-tools/:id/cancel', route(async (req, res) => {
+                const { actor, topic } = scope(req, 'execute');
+                res.json(await this.timedTasks.cancel(topic, actor, req.params.id));
+            }));
+        }
         router.get('/:workspace/:key/observe', route((req, res) => {
             const { actor, topic } = scope(req, 'read');
             if (this.runner.draining) throw failure('HOST_DRAINING', 503);

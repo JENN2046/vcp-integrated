@@ -1013,6 +1013,9 @@ app.post('/v1/schedule_task', async (req, res) => {
     // 这是一个内部端点，由插件调用以创建定时任务。
     // 它依赖于全局的 Bearer token 认证。
     const { schedule_time, task_id, tool_call } = req.body;
+    if (typeof task_id === 'string' && task_id.startsWith('core-timed-')) {
+        return res.status(400).json({ status: 'error', error: 'Reserved task identifier' });
+    }
 
     if (!schedule_time || !task_id || !tool_call || !tool_call.tool_name || !tool_call.arguments) {
         return res.status(400).json({ status: "error", error: "请求无效，缺少 'schedule_time', 'task_id', 或有效的 'tool_call' 对象。" });
@@ -1366,7 +1369,8 @@ async function initialize() {
     await pluginManager.initializeServices(app, adminPanelRoutes, __dirname);
     if (process.env.VCP_CORE_DATA_DIR || process.env.VCP_CORE_WORKSPACE || process.env.VCP_CORE_MODE) {
         coreHost = require('./core/host').startCoreHost({
-            app, chat: chatCompletionHandler, serverKey, modelCatalog: queryModelCatalog,
+            app, chat: chatCompletionHandler, serverKey, modelCatalog: queryModelCatalog, pluginManager,
+            timedQueue: VCP_TIMED_CONTACTS_DIR,
             nativeStickers: {
                 root: path.join(__dirname, 'image'),
                 origin: require('./modules/nativeStickers').originForNativeImages(process.env),
@@ -1457,7 +1461,7 @@ async function initialize() {
     pluginManager.startPluginWatcher();
 
     // 初始化通用任务调度器
-    taskScheduler.initialize(pluginManager, webSocketServer, DEBUG_MODE);
+    taskScheduler.initialize(pluginManager, webSocketServer, DEBUG_MODE, coreHost?.timedTasks);
 }
 
 // Store the server instance globally so it can be accessed by gracefulShutdown

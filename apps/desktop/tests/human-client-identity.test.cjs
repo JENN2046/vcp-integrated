@@ -28,7 +28,8 @@ test('desktop identity is scoped to the Core origin and persisted only through t
     assert.equal(createPublicKey({ key: Buffer.from(first.publicKeySpki, 'base64url'), type: 'spki', format: 'der' })
         .asymmetricKeyType, 'ed25519');
     const persisted = await createHumanClientIdentity({ root, safeStorage }).prepare(origin);
-    assert.deepEqual(persisted, first);
+    assert.equal(persisted.fingerprint, first.fingerprint);
+    assert.equal(persisted.publicKeySpki, first.publicKeySpki);
     assert.notEqual((await client.prepare('https://other.example')).fingerprint, first.fingerprint);
     const directory = path.join(root, '.vcp-human-client');
     const file = path.join(directory, createHash('sha256').update(origin).digest('hex') + '.json');
