@@ -25,6 +25,8 @@
 
 | E17 | native-parity-20261202 的 SCI-RUNTIME-PROBE.json | 正式主机的独立只读 Python 依赖目录已建立。使用 Core 服务账户启动原生计算器，固定输入结果为 323。 | 正式服务 PATH、插件启用和符号表达式权限仍维持原配置。 |
 
+| E18 | native-parity-20261202 的 SCI-FORMAL-STAGE.json、SCI-FORMAL-ACTIVATION.json、SCI-FORMAL-WORK.json | 正式插件已装载，正式 Work ecf0345a…41da 的 SciCalculator 调用 returned、无错误，原生结果及回复包含 323。首次模型协议偏离的 Work 保留，调用数为零。 | 后续搜索、网页读取、天气、技能和工具箱须按真实 Provider、批准范围及现有统一执行链完成实测。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单
