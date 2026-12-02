@@ -114,6 +114,20 @@ test('a stream reconnect does not invalidate the session or clear a credential f
     assert.equal(status.snapshot().state, 'pair_required');
 });
 
+test('Core status projects a fresh observation and maps the saved reply identity', async () => {
+    const replyId = 'reply_8dfa16d2-c1e8-4e29-801f-18c763332af4';
+    const client = new CoreSingleClient({
+        send: async () => ({ works: [{ id: 'work', status: 'completed', replyId }], flowlock: null }),
+    });
+    client.mapping = () => ({ sharedId: 'shared', local: { itemType: 'agent', itemId: 'Kerr', topicId: 'topic' } });
+    client.route = () => 'test/works';
+    client.observe = () => {};
+    const status = await client.status({});
+    assert.equal(status.freshness, 'current');
+    assert.ok(Number.isSafeInteger(status.observedAt));
+    assert.equal(status.executions[0].replyMessageId, replyId);
+});
+
 test('real Core observer keeps one stream, ignores retired frames and aborts without an offline edge', async t => {
     const { status, events } = fixture();
     const pending = [], notifications = [];

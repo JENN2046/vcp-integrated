@@ -30,6 +30,7 @@ import {
     readToolRequestField
 } from './renderer/toolRequestScanner.js';
 import { replaceMarkdownCodeDomains } from './renderer/markdownCodeDomainScanner.js';
+import { renderNativeAssistantReportLinks } from './renderer/nativeExecutionStatus.js';
 import {
     collectToolResultRanges,
     collectClosedToolResultRanges,
@@ -3974,6 +3975,9 @@ async function renderPostProcessedHtml(contentDiv, rawHtml, options = {}) {
         contentProcessor.cleanupPreviewsInContent(contentDiv);
         cleanupAnimationsInContent(contentDiv);
         imageHandler.setContentAndProcessImages(contentDiv, rawHtml, messageId);
+        if (message?.role === 'assistant' && typeof mainRendererReferences.electronAPI?.getNativeTaskResult === 'function') {
+            renderNativeAssistantReportLinks(contentDiv, messageId);
+        }
     }
 
     if (!isStillValid()) return;

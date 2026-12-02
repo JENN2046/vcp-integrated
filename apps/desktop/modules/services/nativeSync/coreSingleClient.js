@@ -360,8 +360,8 @@ class CoreSingleClient {
             known.canCancel = work.owner && ['queued', 'running', 'waiting_approval'].includes(work.status);
             this.previews.set(work.id, known);
         }
-        return { enabled: true, connection: 'online', topic, coreFlowlock: flowlock,
-            executions: works.map(work => ({ ...work, shared: true,
+        return { enabled: true, connection: 'online', freshness: 'current', observedAt: Date.now(), topic, coreFlowlock: flowlock,
+            executions: works.map(work => ({ ...work, shared: true, replyMessageId: work.replyId,
                 nativeTasks: (work.tasks || []).map(task => ({ ...task, nativeTaskId: task.id, agentBaseName: task.agent,
                     stopAllowed: work.owner && ['accepted', 'waiting', 'running'].includes(task.state), resultRef: task.revision === 1 ? task.id : null })), state: work.status, requestId: work.id, canCancel: work.owner && active.has(work.status),
                 canAbandon: work.owner && work.status === 'review_required' })),

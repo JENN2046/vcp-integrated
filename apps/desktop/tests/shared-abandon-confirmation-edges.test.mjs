@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
-import { createNativeExecutionStatus } from '../modules/renderer/nativeExecutionStatus.js';
+import { createNativeExecutionStatus, renderNativeAssistantReportLinks } from '../modules/renderer/nativeExecutionStatus.js';
 
 const topic = { ownerType: 'group', ownerId: 'test-group', topicId: 'test-topic' };
 const work = {
@@ -13,7 +13,7 @@ const work = {
     canAbandon: true,
 };
 
-function fixture(t, abandonResponse = () => ({ success: true })) {
+function fixture(t, abandonResponse = () => ({ success: true }), getNativeTaskResult) {
     const { window } = new JSDOM('<main><div id="chat"></div></main>', { pretendToBeVisual: true });
     const { document } = window;
     let selected = topic;
@@ -37,6 +37,7 @@ function fixture(t, abandonResponse = () => ({ success: true })) {
         ownerWindow: window,
         api: {
             getNativeExecutionStatus: async () => value,
+            getNativeTaskResult,
             onNativeExecutionStatusChanged: handler => { statusChanged = handler; },
             abandonSharedSend: async payload => {
                 calls.push(payload);
@@ -49,6 +50,7 @@ function fixture(t, abandonResponse = () => ({ success: true })) {
         window.close();
     });
     return {
+        document,
         calls,
         ready: status.refresh,
         publish(update) {
@@ -78,6 +80,47 @@ function fixture(t, abandonResponse = () => ({ success: true })) {
         },
     };
 }
+
+test('missing and invalid observation times do not render Invalid Date', async t => {
+    const ui = fixture(t);
+    await ui.ready();
+    for (const observedAt of [undefined, null, '', 'invalid', Infinity]) {
+        ui.publish({ observedAt });
+        assert.equal(ui.errorVisible('Invalid Date'), false);
+        assert.equal(ui.errorVisible('上次云端记录时间'), false);
+    }
+    ui.publish({ observedAt: 1796205842508 });
+    assert.equal(ui.errorVisible('上次云端记录时间'), true);
+});
+
+test('an assistant report link only reads the archived task owned by that reply', async t => {
+    const replyId = 'reply_8dfa16d2-c1e8-4e29-801f-18c763332af4';
+    const taskId = 'aa-delegation-1796206135029-a43dc454';
+    const token = `{{VCP_ASYNC_RESULT::AgentAssistant::${taskId}}}`;
+    const requests = [];
+    const ui = fixture(t, undefined, async (...args) => {
+        requests.push(args);
+        return { topic, executionId: work.id, task: { nativeTaskId: taskId }, content: '17 × 19 = 323' };
+    });
+    await ui.ready();
+    ui.publish({ executions: [{ ...work, replyMessageId: replyId,
+        nativeTasks: [{ nativeTaskId: taskId, state: 'completed', resultRef: taskId }] }] });
+    const display = ui.document.querySelector('#chat');
+    display.innerHTML = `<p>Result: <code>${token}</code></p><pre>${token}</pre>`;
+    renderNativeAssistantReportLinks(display, 'reply_553e26f3-bab1-4473-835e-f8163abb44c2');
+    display.querySelector('button').click();
+    await ui.tick();
+    assert.equal(requests.length, 0);
+    display.querySelector('code').textContent = token;
+    renderNativeAssistantReportLinks(display, replyId);
+    assert.equal(display.querySelector('pre').textContent, token);
+    const button = display.querySelector('button');
+    assert.equal(button.textContent, '打开 AA 原生报告');
+    button.click();
+    await ui.tick();
+    assert.deepEqual(requests, [[topic.ownerId, topic.ownerType, topic.topicId, work.id, taskId]]);
+    assert.equal(ui.document.querySelector('.native-sync-task-result pre').textContent, '17 × 19 = 323');
+});
 
 function uncheckedControls(ui) {
     const { checkbox, submit } = ui.controls();

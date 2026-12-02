@@ -35,6 +35,44 @@ const inputFailureText = new Map(Object.entries({
 const taskLabels = { accepted: 'AA 已登记，启动待核对', running: 'AA 运行中', waiting: 'AA 等待下一步', cancelling: 'AA 正在取消', completed: 'AA 已完成', failed: 'AA 失败', cancelled: 'AA 已取消', stopped: 'AA 已停止（未成功完成）', unknown: 'AA 状态未知，待核对' };
 const toolLabels = { started: '工具已开始，结果待核对', returned: '工具调用已返回', error: '工具调用返回错误' };
 
+function observedTime(value) {
+    if (typeof value !== 'number' && typeof value !== 'string') return null;
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date : null;
+}
+
+export function renderNativeAssistantReportLinks(content, messageId) {
+    if (!/^reply_[0-9a-f-]{36}$/.test(messageId || '') || !content.textContent.includes('{{VCP_ASYNC_RESULT::AgentAssistant::')) return;
+    const document = content.ownerDocument;
+    const marker = /\{\{VCP_ASYNC_RESULT::AgentAssistant::(aa-delegation-\d+-[a-f0-9]{8})\}\}/g;
+    const walker = document.createTreeWalker(content, document.defaultView.NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.parentElement?.closest('pre, button, a, script, style, .tool-result-block')) nodes.push(node);
+    }
+    for (const node of nodes) {
+        const matches = [...node.data.matchAll(marker)];
+        if (!matches.length) continue;
+        const fragment = document.createDocumentFragment();
+        let start = 0;
+        for (const match of matches) {
+            fragment.append(node.data.slice(start, match.index));
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'native-sync-aa-report-link';
+            button.textContent = '打开 AA 原生报告';
+            button.addEventListener('click', () => button.dispatchEvent(new document.defaultView.CustomEvent('native-sync:open-aa-report', {
+                bubbles: true, detail: {messageId, taskId: match[1]},
+            })));
+            fragment.append(button);
+            start = match.index + match[0].length;
+        }
+        fragment.append(node.data.slice(start));
+        node.replaceWith(fragment);
+    }
+}
+
 function localDeliveryText(delivery) {
     const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
     const pending = count(delivery?.pendingOperations), blocked = count(delivery?.blockedOperations);
@@ -216,7 +254,8 @@ export function createNativeExecutionStatus({ container, api, getSelection, getT
         const delivery = localDeliveryText(value.local);
         summary.textContent = `任务状态${value.connection === 'offline' ? ' · 离线' : value.connection === 'error' ? ' · 暂未更新' : ''}`;
         local.textContent = delivery.detail;
-        const last = value.observedAt === null ? '' : `上次云端记录时间：${new Date(value.observedAt).toLocaleString()}。`;
+        const time = observedTime(value.observedAt);
+        const last = time ? `上次云端记录时间：${time.toLocaleString()}。` : '';
         observed.textContent = `${last}${value.freshness === 'current' ? '以下为这次查询到的云端执行状态。' : '以下为最近已知记录，需要联网核对最新状态。'}${value.error?.code ? `（${value.error.code}）` : ''}`;
         // Preserve only the currently rendered view; disappearing items and Topic
         // changes naturally discard this temporary UI state.
@@ -352,7 +391,7 @@ export function createNativeExecutionStatus({ container, api, getSelection, getT
         if (disposed || turn !== generation || key(scope) !== key(selection)) return;
         if (result?.success === false) {
             if (result.error === 'TOPIC_NOT_ALLOWED' || result.error === 'INVALID_EXECUTION_TOPIC') render(null);
-            else if (view) render({ ...view, freshness: view.observedAt === null ? 'unavailable' : 'last-known', connection: 'error', error: { code: result.error } });
+            else if (view) render({ ...view, freshness: observedTime(view.observedAt) ? 'last-known' : 'unavailable', connection: 'error', error: { code: result.error } });
         } else if (!result?.enabled || key(result.topic) === key(scope)) render(result);
     }
     async function refresh() {
@@ -398,6 +437,29 @@ export function createNativeExecutionStatus({ container, api, getSelection, getT
     ownerWindow?.addEventListener('online', recover);
     const localChanged=()=>{void query(false);};
     ownerWindow?.addEventListener('native-sync:local-input-changed',localChanged);
+    const openMessageReport = async ({detail}) => {
+        const scope = selection;
+        if (!scope || disposed || typeof api.getNativeTaskResult !== 'function') return;
+        const {messageId, taskId} = detail || {};
+        if (typeof messageId !== 'string' || !/^aa-delegation-\d+-[a-f0-9]{8}$/.test(taskId || '')) return;
+        const findJob = () => view?.executions?.find(job =>
+            job.replyMessageId === messageId && job.nativeTasks?.some(task => task.nativeTaskId === taskId));
+        if (!findJob()) await query(true, scope);
+        if (disposed || key(scope) !== key(selection)) return;
+        const job = findJob();
+        const task = job?.nativeTasks.find(item => item.nativeTaskId === taskId);
+        panel.hidden = false;
+        panel.open = true;
+        panel.scrollIntoView?.({block: 'nearest'});
+        if (task?.resultRef) {
+            await showResult(job, task);
+        } else {
+            clearResult();
+            resultPanel.hidden = false;
+            resultStatus.textContent = task ? '原生报告尚未可核对，请查看任务状态。' : '未找到此回复对应的原生报告。';
+        }
+    };
+    container.addEventListener('native-sync:open-aa-report', openMessageReport);
     select();
     return {
         refresh,
@@ -408,6 +470,7 @@ export function createNativeExecutionStatus({ container, api, getSelection, getT
             ownerWindow?.removeEventListener('focus', recover);
             ownerWindow?.removeEventListener('online', recover);
             ownerWindow?.removeEventListener('native-sync:local-input-changed',localChanged);
+            container.removeEventListener('native-sync:open-aa-report', openMessageReport);
             closeResult.removeEventListener('click', clearResult); clearResult();
             controls?.dispose();
             sharedSessionView.dispose();
