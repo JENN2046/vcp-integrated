@@ -14,7 +14,7 @@ dayjs.extend(timezone);
 const DEFAULT_TIMEZONE = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai';
 const fs = require('fs').promises; // fs.promises for async operations
 const path = require('path');
-const { taskPath, writeJson, createCallbackHandler } = require('./modules/asyncResultStore');
+const { asyncResultsRoot, taskPath, writeJson, createCallbackHandler } = require('./modules/asyncResultStore');
 const { Writable } = require('stream');
 const fsSync = require('fs'); // Renamed to fsSync for clarity with fs.promises
 
@@ -1317,7 +1317,7 @@ const forumApiRoutes = require('./routes/forumApi');
 // --- End Admin API Router ---
 
 // 新增：异步插件回调路由
-const VCP_ASYNC_RESULTS_DIR = path.join(__dirname, 'VCPAsyncResults');
+const VCP_ASYNC_RESULTS_DIR = asyncResultsRoot(__dirname);
 
 const receiveAsyncResult = createCallbackHandler({
     root: VCP_ASYNC_RESULTS_DIR,

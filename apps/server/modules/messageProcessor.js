@@ -4,7 +4,7 @@ const nativeExecution = require('./requestExecutionContext');
 const fsSync = require('fs');
 const fs = fsSync.promises;
 const path = require('path');
-const { resultPath } = require('./asyncResultStore');
+const { asyncResultsRoot, resultPath } = require('./asyncResultStore');
 const { assertSafePath } = require('./safeFilePath');
 
 const warnedMissingVarTarKeys = new Set();
@@ -63,7 +63,7 @@ function resolveTvsDir() {
         : path.resolve(__dirname, '..', normalizedPath);
 }
 const TVS_DIR = resolveTvsDir();
-const VCP_ASYNC_RESULTS_DIR = path.join(__dirname, '..', 'VCPAsyncResults');
+const VCP_ASYNC_RESULTS_DIR = asyncResultsRoot(path.resolve(__dirname, '..'));
 
 function escapeRegExp(value) {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

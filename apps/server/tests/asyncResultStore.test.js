@@ -5,7 +5,37 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { createCallbackHandler, resultPath } = require('../modules/asyncResultStore');
+const { asyncResultsRoot, createCallbackHandler, resultPath } = require('../modules/asyncResultStore');
+
+test('the production result root may resolve into Core state but leaf and outside links are denied', async t => {
+    if (process.platform === 'win32') return t.skip('Requires symbolic links without Windows developer mode');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-async-root-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const release = path.join(root, 'release');
+    const core = path.join(root, 'state', 'core');
+    const results = path.join(root, 'state', 'toolbox', 'VCPAsyncResults');
+    const outside = path.join(root, 'other', 'VCPAsyncResults');
+    for (const dir of [release, core, results, outside]) await fs.mkdir(dir, { recursive: true });
+    const alias = path.join(release, 'VCPAsyncResults');
+    await fs.symlink(results, alias);
+    assert.equal(asyncResultsRoot(release, core), results);
+    assert.equal(asyncResultsRoot(release, ''), alias);
+    const target = resultPath(results, 'MimoDubbing', 'task-1');
+    await fs.symlink(path.join(outside, 'outside.json'), target);
+    const response = {
+        code: null,
+        status(code) { this.code = code; return this; },
+        json() { return this; }
+    };
+    await createCallbackHandler({
+        root: results, pluginManager: { getPlugin: () => ({}) }, broadcast: () => {}
+    })({ params: { pluginName: 'MimoDubbing', taskId: 'task-1' }, body: { status: 'Succeed' } }, response);
+    assert.equal(response.code, 400);
+    assert.deepEqual(await fs.readdir(outside), []);
+    await fs.unlink(alias);
+    await fs.symlink(outside, alias);
+    assert.throws(() => asyncResultsRoot(release, core), { code: 'UNSAFE_PATH' });
+});
 
 test('async stdio settlement survives concurrent retries and conflicting callbacks', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-async-settlement-'));

@@ -1,10 +1,26 @@
 'use strict';
 
 const fs = require('fs').promises;
+const { lstatSync, realpathSync } = require('node:fs');
 const path = require('path');
 const crypto = require('crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { invalidPath, resolveSafePath, assertSafePath } = require('./safeFilePath');
+
+function asyncResultsRoot(projectRoot, coreDataDirectory = process.env.VCP_CORE_DATA_DIR) {
+    const configured = path.join(projectRoot, 'VCPAsyncResults');
+    if (!coreDataDirectory || !lstatSync(configured, { throwIfNoEntry: false })?.isSymbolicLink()) return configured;
+    // Production keeps this directory outside the immutable release. Resolve
+    // only this configured root, while result file links remain forbidden.
+    const state = path.dirname(realpathSync(coreDataDirectory));
+    const target = realpathSync(configured);
+    const relative = path.relative(state, target);
+    if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
+        path.basename(target) !== 'VCPAsyncResults' || !lstatSync(target).isDirectory()) {
+        throw invalidPath('Native async results must remain within the Core state parent');
+    }
+    return target;
+}
 
 // Identifiers are names, never paths. Reject percent escapes as well: decode once only.
 function validateResultId(value, maxLength = 120) {
@@ -91,4 +107,4 @@ function createCallbackHandler({ root, pluginManager, broadcast, debug = false }
     };
 }
 
-module.exports = { validateResultId, resultPath, taskPath, writeJson, createCallbackHandler };
+module.exports = { asyncResultsRoot, validateResultId, resultPath, taskPath, writeJson, createCallbackHandler };

@@ -2,7 +2,7 @@
 const WebSocket = require('ws');
 const url = require('url');
 const path = require('path');
-const { resultPath, writeJson } = require('./modules/asyncResultStore');
+const { asyncResultsRoot, resultPath, writeJson } = require('./modules/asyncResultStore');
 const { syncDistributedMusicDiary } = require('./modules/distributedMusicDiarySync');
 const vcpLogReplayManager = require('./modules/vcpLogReplayManager');
 const { createHash } = require('node:crypto');
@@ -38,7 +38,7 @@ const adminPanelClients = new Map(); // 新增：管理面板客户端
 const pendingToolRequests = new Map(); // 跨服务器工具调用的待处理请求
 const distributedServerIPs = new Map(); // 新增：存储分布式服务器的IP信息
 const waitingControlClients = new Map(); // 新增：存储等待页面更新的ChromeControl客户端 (clientId -> requestId)
-const VCP_ASYNC_RESULTS_DIR = path.join(__dirname, 'VCPAsyncResults');
+const VCP_ASYNC_RESULTS_DIR = asyncResultsRoot(__dirname);
 const DEFAULT_TIMEZONE = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai';
 const MANIFEST_RESPONSE_LOG_SUMMARY = 'Sent vcp_manifest_response; payload logging suppressed.';
 const UNCLASSIFIED_FRAME_LOG_SUMMARY = 'Sent outbound frame; payload logging suppressed because classification was unavailable.';
