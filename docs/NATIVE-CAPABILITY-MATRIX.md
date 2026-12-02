@@ -2,7 +2,7 @@
 
 盘点日期为 2026-12-02（新加坡时间）。[AGENTS.md 第 1–4 节](../AGENTS.md)约束施工，[真实验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)记录证据及剩余项。
 
-## 运行基线
+## 历史盘点基线
 
 | 表面 | 实际观测 |
 | --- | --- |
@@ -19,35 +19,35 @@
 | 能力 | 源码入口、关键依赖与数据权威 | 旧生产 VCP | 正式 Core | 桌面与 PWA | 结论、缺口与权限 |
 | --- | --- | --- | --- | --- | --- |
 | 表情包目录、注入和历史读取 | [EmojiListGenerator](../apps/server/Plugin/EmojiListGenerator/emoji-list-generator.js)、[原生投影](../apps/server/modules/nativeStickers.js)、messageProcessor。原生 image 是事实源，索引可重建。 | 生成器及 ImageFileServer 清单启用 | 生成器恢复，8 套 652 张；模型按原生变量取得文件名 | QLL-6 冷开读图通过，手机正式截图通过 | 已恢复且真实验收通过。图片绑定话题、消息及索引，保持原图床密钥边界。E01、E02 |
-| AA 委派、归档和重启回读 | [AgentAssistant](../apps/server/Plugin/AgentAssistant/AgentAssistant.js)、[归档桥](../apps/server/core/agentAssistant.js)。原生任务身份、状态目录与归档哈希是权威。 | 清单启用 | Kerr v2 绑定，正式 AA 分派与归档通过 | 桌面历史按钮通过，PWA 隔离实体机报告读取通过 | 已恢复且真实验收通过，范围为正式委派及桌面归档。手机正式冷开和历史报告尚待核验。E01、E03、E04 |
+| AA 委派、归档和重启回读 | [AgentAssistant](../apps/server/Plugin/AgentAssistant/AgentAssistant.js)、[归档桥](../apps/server/core/agentAssistant.js)。原生任务身份、状态目录与归档哈希是权威。 | 清单启用 | Kerr v2 绑定，正式 AA 分派与归档通过 | 桌面历史按钮通过，PWA 隔离实体机报告读取通过 | 已恢复且真实验收通过，范围为正式委派及桌面归档。实体手机正式冷开及历史归档已通过。E01、E03、E04、E33 |
 | Markdown、表格、代码、公式、SVG、Mermaid 和静态卡片 | [原生编译器](../apps/desktop/modules/renderer/renderTemplateCompiler.js)、[PWA 投影](../apps/mobile/src/nativeRichContent.js)。正文由 Core 持有，客户端负责展示。 | 原生格式与渲染指引 | 结构化消息和端别指引 | 桌面走原生渲染，PWA 共享编译器、静态投影和 CSP | 部分继承。正式窄屏卡片通过，全格式手机覆盖待补。E02、E04 |
-| 复制、报告按钮、媒体预览与播放 | [原生内容增强](../apps/desktop/modules/renderer/contentProcessor.js)、[媒体生命周期](../apps/desktop/modules/renderer/mediaLifecycle.js)。交互状态归客户端。 | 原生宿主消息与工具 | 保留内容和归档接口 | 桌面有复制、媒体、副屏及报告入口；PWA 复制为本轮候选 | 部分继承。纯本地交互使用已有客户端方法，聊天发送走正式 Work。E01、E11 |
+| 复制、报告按钮、媒体预览与播放 | [原生内容增强](../apps/desktop/modules/renderer/contentProcessor.js)、[媒体生命周期](../apps/desktop/modules/renderer/mediaLifecycle.js)。交互状态归客户端。 | 原生宿主消息与工具 | 保留内容和归档接口 | 桌面有复制、媒体、副屏及报告入口；PWA 正式代码复制及媒体播放已通过 | 部分继承。纯本地交互使用已有客户端方法，聊天发送走正式 Work。E01、E11、E36、E43、E47 |
 | Widget、交互 HTML、Canvas、实时引用 | [隔离 HTML](../apps/desktop/modules/renderer/isolatedHtmlFrame.js)、[资源桥](../apps/server/core/desktopContext.js)。各节点持有作品与文件。 | 桌面原生宿主 | 已有身份和资源桥，正式节点可用性须实测 | 桌面保留原生入口，PWA 使用静态预览或来源提示 | 因真实风险需要独立准入。脚本、文件读取、桌面操作保持原边界。E08 |
 | Agent、话题创建和配置 | [配置入口](../apps/server/core/localWorkspace.js)、[设备角色](../apps/server/core/pairDevice.js)。正式 Owner/Topic 及原生人格分别归其权威。 | VChat 原生本地配置 | 管理桌面具备 config，手机建 Agent 独立授权 | QLL-6 配置及阶段 D 建题通过，正式 PWA 从当前配置创建空话题已真机通过 | 部分继承。PWA 新建用已有 execute 权限，独立保留 create-agent。手机验收见 E42。E03、E05、E37、E42 |
 | 发送、终态、跨端接续和恢复 | [Work API](../apps/server/core/service.js)、[原生执行](../apps/server/core/runner.js)、[桌面客户端](../apps/desktop/modules/services/nativeSync/coreSingleClient.js)。正式事实归账本。 | 原生工具循环与桌面 History | Work、SSE、幂等、取消和结算 | 已有手机追问同题与桌面回读，复杂重连与 Steering 以候选测试为主 | 已恢复且真实验收通过，范围见 E03。隔夜重连与真实连续日用独立验收。E06 |
 | 编辑、删除、重新生成和消息引用 | [消息路由](../apps/server/core/service.js)、[桌面会话操作](../apps/desktop/modules/chatManager.js)。账本和墓碑由 Core 持有。 | 桌面原生入口 | 编辑、删除、redo API 已存在 | 正式 PWA 普通用户消息可编辑和删除，桌面在线接收变更 | 部分继承。普通消息编辑、删除和收敛已验收，正式 PWA 普通引用进入草稿已真机通过，见 E42。桌面群聊 redo 有隔离回归，PWA 最新回复重生成及普通群聊邀请、连续重生成已验收。E08、E38、E44–E46 |
 | 分支、历史搜索和附件 | [桌面话题管理](../apps/desktop/modules/topicListManager.js)、[原生附件接口](../apps/server/Plugin/NativeSync/mobile/attachmentRoutes.js)。CDS/Tantivy 可重建，附件绑定归账本。 | 原生 History、CDS 和附件 | 正式历史、增量索引和对象授权具备源码 | 桌面保留原生路径；PWA 文本附件已通过正式跨端验收；消息搜索入口已接线 | 部分继承。正式搜索、手机和 jenn-home 桌面发起分支及附件跨端均已验收。E06、E08、E39–E44 |
-| 长会话压缩与回读 | [Core API](../apps/server/core/service.js)、[桌面原生压缩](../apps/desktop/modules/chat/contextCompactionService.js)。原消息和压缩快照分别可回读。 | 桌面原生压缩 | 具备压缩、回读和取消候选 | 桌面入口与跨端回归证据已归档，正式长会话场景待补 | 部分继承。验证时保留原消息及同步游标。E06、E08 |
+| 长会话压缩与回读 | [Core API](../apps/server/core/service.js)、[桌面原生压缩](../apps/desktop/modules/chat/contextCompactionService.js)。原消息和压缩快照分别可回读。 | 桌面原生压缩 | 具备压缩、回读和取消候选 | 正式模型生成并替换摘要，实体手机回读一致 | 已恢复且真实验收通过。原消息哈希保留。E06、E08、E34 |
 | RAG、LightMemo、原生日记检索与 Vexus 冷库 | [RAG 插件](../apps/server/Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js)、[LightMemo](../apps/server/Plugin/LightMemo/LightMemo.js)、[权限](../apps/server/core/nativeCapabilityGrants.js)。日记及热、冷代际属原生。 | 三项清单启用 | Kerr 的知识召回、冷库前置拒绝已有正式证据 | 两端读正式结果，范围随执行主体 | 部分继承。读路径已验，独立 Kerr 语料缺失，记忆前处理与管理需分开验收。E03、E07 |
-| OneRing、ContextFoldingV2、MemoryThinkingTray、VCPTimeLine | [原生前处理](../apps/server/modules/chatCompletionHandler.js)，OneRing 与时间线各持有独立状态。 | OneRing 与时间线已退出旧端写入 | 正式 Core 已加载四项能力 | 桌面正式 Kerr Work 已确认独立库结算 | 部分继承。已验证托盘中的时间线摘要注入。时间线详情和长会话折叠均有正式 Work，历史跨端召回仍待验。E30、E31、E34、E35 |
+| OneRing、ContextFoldingV2、MemoryThinkingTray、VCPTimeLine | [原生前处理](../apps/server/modules/chatCompletionHandler.js)，OneRing 与时间线各持有独立状态。 | OneRing 与时间线已退出旧端写入 | 正式 Core 已加载四项能力 | 桌面正式 Kerr Work 已确认独立库结算 | 部分继承。已验证托盘中的时间线摘要注入。时间线详情和长会话折叠均有正式 Work，实体手机已回读摘要替换后的同一正式回复。E30、E31、E34、E35 |
 | 日记管理、语义分组与思维簇 | [日记 API](../apps/server/routes/dailyNotesRoutes.js)、[RAG 管理](../apps/server/routes/admin/rag.js)。原生目录与配置持有写入事实。 | 相应管理插件清单启用 | 原生路由已存在，管理插件未全部启用 | 管理入口与会话展示分域，列表和联想已有正式 Work | 部分继承。写入、整理、索引收敛及回读仍需既有写入授权。E07、E30、E51 |
 | 人格、提示词与 Agent 状态 | [AgentManager](../apps/server/modules/agentManager.js)、[人格生命周期](native-persona-lifecycle-r1.md)、执行快照。 | 原生 Agent、OpenHerPersona | Kerr 别名真实绑定，OpenHerPersona 清单未启用 | 配置桌面可绑定；原生编辑和多端状态需复验 | 部分继承。人格文本不构成执行或资源身份。E03、E05 |
 | 群聊、JEV、规则与牌局 | [规则权威](../apps/server/core/tavernAuthoring.js)、[原生 Tavern](../apps/server/Plugin/VCPTavern)。本地领域状态与正式规则修订分域。 | Tavern 清单启用 | 正式规则尚未初始化，外部 JEV 允许列表为空 | 桌面原生规则候选，PWA 显示适用房间及邀请 | 部分继承。验证单文档规则、群聊顺序和真实外发权限。E08 |
 | 日用计算、搜索、天气、记录和简报 | [PluginManager](../apps/server/Plugin.js)、[普通工具回执](evidence/ordinary-tools/desktop/receipt.json)。Provider 和工具记录归原域。 | 代表清单启用 | 普通工具通用接线存在，多数代表插件未启用 | 原生工具结果可展示，设备和 Provider 需实测 | 已实现但未启用。先验受控代表流程，外部请求沿用现有审批。E08、E09 |
 | 摄影业务、图像生成及处理 | [原生多模态](../apps/server/modules/chatCompletionHandler.js)、[插件和恢复配置](core-native-config-restoration-r1.md)。订单和排程归原业务系统。 | JennShootingOperations、ImageProcessor 和生成工具清单启用 | 正式 Core 以旧插件 stdio 读取一个授权资源的摄影日简报 | 原生人工工具入口已返回真实排程修订和简报 | 部分继承。摄影只读已通过，其他命令、业务写入和图像工具仍独立验收。E09、E10、E49 |
-| Archery、定时和异步回调 | [执行期围栏](../apps/server/modules/requestExecutionContext.js)、[原生回调](../apps/server/modules/asyncResultStore.js)。父 Work 和原生任务独立。 | 多个异步与定时清单启用 | 正式定时队列已支持有界 SciCalculator 算术，保留原发起身份。异步回调已上线防重保护，生产者仍停用 | AA 任务状态和归档沿用现有验收 | 因真实风险需要独立准入。正式算术定时已验证到期回读、重启恢复、取消及同请求去重。其他工具仍需逐项确认授权与副作用。异步缺获准 Provider。E08、E52、E55、E57、E59 |
-| 高敏审批和分布式本机操作 | [票据](../apps/server/core/wsTickets.js)、[可信人类身份](../apps/server/modules/trustedClientImplementationProfile.js)、[普通权限回归](../tests/collaboration/ordinary-tool-boundary.test.cjs)。 | 原生审批及节点权限 | 正式会话与可信人类授权分离 | QLL-6 设备已核验，本机工具按节点和实际权限运行 | 因真实风险需要独立准入。原生审批、派发围栏和独立授权均保留。桌面登记、撤销与签名审批已接线待验。生产可信准入需独立持久回滚锚。E05、E08、E56、E58 |
+| Archery、定时和异步回调 | [执行期围栏](../apps/server/modules/requestExecutionContext.js)、[原生回调](../apps/server/modules/asyncResultStore.js)。父 Work 和原生任务独立。 | 多个异步与定时清单启用 | 正式定时队列已支持有界 SciCalculator 算术，保留原发起身份。异步回调已上线防重保护，生产者仍停用 | AA 任务状态和归档沿用现有验收 | 因真实风险需要独立准入。正式算术定时已验证到期回读、重启恢复、取消及同请求去重。其他工具仍需逐项确认授权与副作用。异步缺获准 Provider，旧 SiliconFlow 目录请求返回 401。E08、E52、E55、E57、E59、E61 |
+| 高敏审批和分布式本机操作 | [票据](../apps/server/core/wsTickets.js)、[可信人类身份](../apps/server/modules/trustedClientImplementationProfile.js)、[普通权限回归](../tests/collaboration/ordinary-tool-boundary.test.cjs)。 | 原生审批及节点权限 | 正式会话与可信人类授权分离 | QLL-6 设备已核验，本机工具按节点和实际权限运行 | 因真实风险需要独立准入。原生审批、派发围栏和独立授权均保留。桌面登记、撤销与签名审批已接线待验。生产可信准入需独立持久回滚锚及正式准入审查。E05、E08、E56、E58、E60 |
 | 旧 NativeSync、移动镜像与旧图床 | [现行架构](ARCHITECTURE.md)、[正式入口](../apps/server/core/remoteAccess.js)。正式会话权威为 Core。 | 原生独立服务继续运行 | 已迁移会话走设备绑定、SSE、原生 Work 和按消息读图 | 桌面与 PWA 接续同一正式话题 | 已被现有机制替代，范围为已迁移的会话与读图。旧公网实际使用者和替代覆盖待核。E01、E03、E09 |
 
-## 三条主线的当前合并候选
+## 正式日用范围
 
-| 主线 | 本批接线与实际验证 | 发布前仍缺的能力与依赖 |
+| 主线 | 接线与实际验证 | 能力边界 |
 | --- | --- | --- |
 | PWA 渲染与交互 | 复用桌面的按钮格式、高亮库、工具结果编译器和流式节流。data-send 进入现有草稿，HTML 围栏可静态预览与原生折叠。正式 r9 使用原生 ChartService 快照和沙箱，Core 按当前话题、已提交回复及来源节点授权读取。预先授权的内联媒体共用附件入口与桌面清理逻辑。 | 已配对实体 Android 已验证交互图表、跨话题拒绝、历史音频播放及切换话题清理。图表需要已授权且在线的来源节点，外部数据源未准入。模型文字中直接提供的媒体链接仍由用户主动打开。E12、E15、E33、E36、E43、E47 |
-| 原生记忆与日用工具 | OneRing、时间线和日记读取接通正式宿主，Core 完成新轮独立结算。SciCalculator、AnySearch、天气和 SkillBridge 已有正式证据。 | 日记写入与整理须使用现有写入授权和高敏审批。时间线注入、托盘行为、长会话折叠及未接通的浏览器和其他 Provider 仍待实测。E18–E30 |
+| 原生记忆与日用工具 | OneRing、时间线和日记读取接通正式宿主，Core 完成新轮独立结算。SciCalculator、AnySearch、天气和 SkillBridge 已有正式证据。 | 日记写入与整理须使用现有写入授权和高敏审批。时间线注入、托盘和长会话折叠已通过。浏览器模式和未配置 Provider 仍有独立阻塞。E18–E35、E50–E51、E59–E61 |
 | 跨端普通聊天 | PWA 用现有 execute、请求 ID 和 revision 入口编辑或删除普通用户正文。遇上桌面先修改，候选回读并提示用户重新核对；删除需单独确认。编辑及删除回归均未触发模型。富消息投影、流程控制消息与原生资源引用保留原入口。 | 普通群聊最新回复已通过实体手机重生成；富消息编辑需先解决安全投影与原始编辑内容的差异。实体 PWA 编辑、删除普通用户消息与桌面实时收敛已通过。E12、E38 |
 
-本批三条线均有独立提交和回归。成熟客户端修复已独立发布到正式 PWA。e913d5d 的服务端候选仍未启用，Core 继续运行 ea1403d。正式记忆及日用工具的剩余项按各自生命周期和权限实证推进。
+现役正式 PWA 为 r9，Core 沿用 native-memory-1f1a04d-20261202 发布目录及已核验增量。成熟能力的正式证据见 E33–E57，当前生产边界见 E60。
 
 ### 正式日用插件回执
 
@@ -71,16 +71,9 @@ OneRing 与 VCPTimeLine 已完成单写者交接。正式 Core 接管四份 SQLi
 4. 确认旧 OneRing 和旧时间线写入已停用并验证无句柄后，恢复旧入口其他服务。核对 Kerr 的原生触发声明及托盘来源，使用正式绑定用户验证已有 OneRing 数据可读、一次授权的新轮只在正式代际落盘、时间线展开、上下文折叠、记忆托盘、日记读取与拒绝越权。没有正式权限的日记写入保留待验。
 5. 开放写入前失败，停止已启动的候选写入方并恢复旧入口和配置。新代际产生正式状态后，保留当前正式数据，先判断向前修复或以当前状态受控迁回的可行性。E26、E27
 
-## 施工顺序
+## 剩余条件
 
-1. 表情包和 AA/PWA 已同窗发布。补验正式手机冷开和历史报告读取。
-2. 审查共享编译器与各端交互。先验 PWA 代码复制候选，再逐项核验正式富渲染和桌面原生交互。
-3. 用既有 API 补跨端普通消息菜单，先在候选中核对版本、删除墓碑和 redo 分派。
-4. 隔离核验原生前处理和日记管理，厘清原生状态归属；逐条验证人格、Agent 状态和真实写入。
-5. 日用工具及摄影先核真实只读路径、宿主配置和业务对象，再扩展工作流。
-6. 独立副作用、后台结算和高敏动作沿原生通用契约做专项验收。
-
-Core 首周结构冻结。候选单独提交、各自留验收回执；已有真实证据且通过复核的批次再进入合并维护窗口。
+稳定日用范围已经验收的能力直接关闭。生产新增准入只看[封板范围和剩余条件](NATIVE-ACCEPTANCE-MATRIX.md#封板范围和剩余条件)，历史批次计划留在 Git 历史。
 
 ## 插件清单附录
 
