@@ -97,6 +97,12 @@
 
 | E56 | diary-timed-async-r1 的 HUMAN-CLIENT-IDENTITY-REGRESSION.log、TRUSTED-AUTHORITY-PRODUCTION-STORAGE.json | 已补独立的桌面身份入口。Electron 原生确认后，按 Core HTTPS 源在主进程使用系统密钥库保存 Ed25519 私钥。新增身份持久化与源隔离回归通过，授权内核的既有签名测试直接继承。 | 候选提交 894d04f。正式主机仅有一个业务持久文件系统，现有 TrustedClientAuthorityStore 要求登记库和回滚锚使用独立设备。客户端签名审批传输与正式准入未完成，日记审批未提交，验收目录保持空置。 |
 
+| E57 | diary-timed-async-r1 的 SCOPED-TIMED-PRODUCTION.json、SCOPED-TIMED-RESTART.json、SCOPED-TIMED-FORMAL-ACCEPTANCE.json | 正式桌面以现有设备身份提交 SciCalculator 定时计算。请求重试返回相同任务。原定时队列中的待执行任务经过真实 Core 重启，在到期时用原话题和身份复核执行，桌面回读 323。另一个验收任务到期后仍为已取消。五项服务正常。 | 生产范围为已授权会话的有界算术，其他工具与模型任意 timely_contact 的围栏保留。隔离回归覆盖授权撤回、审批收紧、抢占和执行状态未知时禁止重派。 |
+
+| E58 | diary-timed-async-r1 的 NATIVE-CLOSEOUT-TARGETED-REGRESSION.log、TRUSTED-AUTHORITY-PRODUCTION-STORAGE.json、DIARY-ACCEPTANCE-DIRECTORY.json | bb33604 复用 HumanClientAdmission、原生确认和系统密钥库接通桌面登记、签名会话和撤销。494d6bf 接通签名审批提交和真实回执显示，审批目标使用现有回执权威及工具审批管理器。新增传输回归验证重复签名拒绝及登记成功后生产准入仍拒绝。原生整理器在选定目录模式拒绝越界源与链接，归档到独立目录内。 | 生产仍缺登记库和锚分别使用的两个持久设备。C2 未准入，签名审批提交未发布。日记一次性审批执行入口仍待接通。批准前保持验收目录为空，未修改 Kerr 权限或现有日记。 |
+
+| E59 | diary-timed-async-r1 的 ASYNC-PROVIDER-FORMAL-ADMISSION.json | 已继承正式回调防重复结算 fef4533。MimoDubbing、AgnesVideoGen、VideoGenerator 的正式配置均缺 Provider 绑定，三个清单仍停用。 | 正向生产验收需要获准的真实 Provider 及安全结果读取入口。零外部调用，无合成回调替代。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单
