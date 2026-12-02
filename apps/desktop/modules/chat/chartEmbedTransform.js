@@ -16,14 +16,28 @@ export function parseChartReference(body) {
     return { id: fields.id, height, title: (fields.title || fields.id).slice(0, 160) };
 }
 
-export function transformChartReferences(text) {
+function visitChartReferences(text, visit) {
     return replaceMarkdownCodeDomains(String(text ?? ''), (domain, meta) => {
         if (meta.kind !== 'fence' || !meta.closed) return domain;
         const lines = domain.split('\n');
         if (!/^(`{3,}|~{3,})vcp-chart\s*\r?$/.test(lines[0])) return domain;
         while (lines.length && !lines.at(-1).trim()) lines.pop();
         const reference = parseChartReference(lines.slice(1, -1).join('\n'));
-        if (!reference) return domain;
+        return reference ? visit(reference, domain) : domain;
+    });
+}
+
+export function hasChartReference(text, id) {
+    let found = false;
+    visitChartReferences(text, (reference, domain) => {
+        found ||= reference.id === id;
+        return domain;
+    });
+    return found;
+}
+
+export function transformChartReferences(text) {
+    return visitChartReferences(text, (reference, domain) => {
         const { id, height, title } = reference;
         return `\n\n<div class="vcp-chart-embed" data-vcp-block-type="chart-embed" data-vcp-preserve-children="true" data-chart-id="${escape(id)}" data-chart-height="${height}" data-chart-title="${escape(title)}" data-chart-reference="${escape(encodeURIComponent(domain))}" style="height:${height}px"></div>\n\n`;
     });

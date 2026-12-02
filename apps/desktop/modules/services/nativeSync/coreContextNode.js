@@ -6,7 +6,20 @@ const { isLiveReferenceCandidate, readLiveReferenceText } = require('../../fileM
 
 const unavailable = () => Object.assign(Error('CORE_RESOURCE_UNAVAILABLE'), { code: 'CORE_RESOURCE_UNAVAILABLE' });
 
-async function readCoreContext(input, { workspace, selection, canvas }) {
+async function readCoreContext(input, { workspace, selection, canvas, chartService }) {
+    if (input?.chart) {
+        const { id, agentId, nativeTopicId, topicKey } = input.chart;
+        if (!chartService || !/^[a-z0-9][a-z0-9_-]{1,63}$/.test(id || '') ||
+            ![agentId, nativeTopicId, topicKey].every(value => typeof value === 'string' && value)) throw unavailable();
+        const allowed = manifest => manifest?.owner?.agentId === agentId &&
+            [nativeTopicId, topicKey].includes(manifest.owner.topicId);
+        if (!allowed(await chartService.readManifest(id))) throw unavailable();
+        const { manifest, template, style, runtime, data } = await chartService.readSources(id);
+        if (!allowed(manifest)) throw unavailable();
+        const chart = { manifest: { id, name: manifest.name, libraries: manifest.libraries || [] }, template, style, runtime, data };
+        if (Buffer.byteLength(JSON.stringify(chart)) > 2 * 1024 * 1024) throw unavailable();
+        return { chart };
+    }
     const { canvases, workspaces, references, topics } = input || {};
     if (typeof canvases !== 'boolean' || !Array.isArray(workspaces) || workspaces.length > 16 ||
         !Array.isArray(references) || references.length > 32) throw unavailable();

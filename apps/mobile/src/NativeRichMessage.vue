@@ -2,7 +2,7 @@
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import { mountNativeRichContent } from './nativeRichContent.js';
 
-const props = defineProps({ text: String, parts: Array, base: String, messageId: String, streaming: Boolean, preserveScroll: Function });
+const props = defineProps({ text: String, parts: Array, base: String, chartBase: String, messageId: String, streaming: Boolean, preserveScroll: Function });
 const emit = defineEmits(['open-report', 'prepare-action']);
 const root = ref(null);
 let cleanup, renderTimer;
@@ -16,7 +16,7 @@ function refresh() {
     restoreScroll?.();
 }
 onMounted(refresh);
-watch(() => [props.text, props.parts, props.base, props.messageId, props.streaming], () => {
+watch(() => [props.text, props.parts, props.base, props.chartBase, props.messageId, props.streaming], () => {
     if (!props.streaming) {
         clearTimeout(renderTimer);
         renderTimer = undefined;

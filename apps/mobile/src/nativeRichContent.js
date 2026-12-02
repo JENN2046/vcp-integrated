@@ -1,3 +1,4 @@
+import { attachNativeChart } from './nativeChartEmbed.js';
 // Browser presentation of the existing VCP native template compiler.
 // The compiler output is untrusted until projected into this PWA DOM.
 import '../../desktop/modules/chat/historyWindow/flowlockProtocol.js';
@@ -168,7 +169,7 @@ async function renderDiagram(slot, source, urls, valid) {
     } catch { /* Preserve the diagram source rather than a broken graph. */ }
 }
 
-function safeProjection(html, tools, stickers, base, urls, prepareAction, renderToolResult) {
+function safeProjection(html, tools, stickers, base, urls, prepareAction, renderToolResult, chartSlot) {
     const template = document.createElement('template');
     template.innerHTML = html;
     const output = document.createDocumentFragment(), diagrams = [];
@@ -218,7 +219,16 @@ function safeProjection(html, tools, stickers, base, urls, prepareAction, render
             if (diagrams.length < 4) diagrams.push([slot, text]); return;
         }
         if (source.matches('.vcp-chart-embed')) {
-            parent.append(placeholder((source.getAttribute('data-chart-title') || '图表').slice(0,160) + ' · 请在桌面查看原生图表')); return;
+            const id = source.getAttribute('data-chart-id') || '';
+            const title = (source.getAttribute('data-chart-title') || '图表').slice(0,160);
+            const height = Number(source.getAttribute('data-chart-height'));
+            if (chartSlot && /^[a-z0-9][a-z0-9_-]{1,63}$/.test(id) && Number.isInteger(height) && height>=180 && height<=900) {
+                const slot = document.createElement('div');
+                slot.className = 'native-chart-slot';
+                parent.append(slot);
+                chartSlot(slot, { id, title, height });
+            } else parent.append(placeholder(title + ' · 图表引用'));
+            return;
         }
         if (tag === 'img') { parent.append(placeholder(source.getAttribute('alt') || '图片需通过原生资源查看')); return; }
         if (tag === 'button' && prepareAction && ![...source.attributes].some(attr => /^on/i.test(attr.name))) {
@@ -348,8 +358,8 @@ function addHtmlPreviewButtons(root, urls) {
 
 // The returned cleanup owns every generated image URL and invalidates late
 // async formula/diagram jobs when the message changes or leaves the surface.
-export function mountNativeRichContent(root, { text, parts, base, messageId, streaming }, {openReport, prepareAction} = {}) {
-    const urls = new Set(), tools = new Map(), stickers = new Map();
+export function mountNativeRichContent(root, { text, parts, base, chartBase, messageId, streaming }, {openReport, prepareAction} = {}) {
+    const urls = new Set(), tools = new Map(), stickers = new Map(), charts = [];
     let live = true;
     const valid = () => live && root.isConnected;
     const brand = globalThis.crypto.randomUUID();
@@ -368,7 +378,10 @@ export function mountNativeRichContent(root, { text, parts, base, messageId, str
         });
         const html = compiler.renderMarkdownToHtmlUncached(source,{ messageRole:'assistant' });
         const { output,diagrams } = safeProjection(html,tools,stickers,base,urls,streaming ? undefined : prepareAction,
-            streaming ? undefined : compiler.renderToolResultBlock);
+            streaming ? undefined : compiler.renderToolResultBlock,
+            !streaming && chartBase ? (slot, chart) => charts.push(attachNativeChart(slot, {
+                ...chart, url: chartBase + encodeURIComponent(chart.id)
+            })) : undefined);
         root.replaceChildren(output);
         if (!streaming) {
             if (openReport) renderNativeAssistantReportLinks(root, messageId, openReport);
@@ -393,5 +406,5 @@ export function mountNativeRichContent(root, { text, parts, base, messageId, str
         // Failure never changes the source message or falls back to unsafe HTML.
         root.textContent = nativeStickerFallback(text);
     }
-    return () => { live=false; for(const url of urls) URL.revokeObjectURL(url); urls.clear(); };
+    return () => { live=false; charts.splice(0).forEach(close=>close()); for(const url of urls) URL.revokeObjectURL(url); urls.clear(); };
 }

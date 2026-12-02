@@ -58,6 +58,35 @@ test('PWA inherits native compiler rich presentation without granting model cont
     const narrowCard = '<div style="width:680px;min-width:620px;padding:76px;margin:8px 90px;white-space:nowrap;display:grid;grid-template-columns:400px 400px">'
         + '<p>' + 'Unbroken'.repeat(35) + '</p><p>窄屏富文本</p></div>';
     f.core.store.insertMessage({id:'rich-fixture',key:topic.key,role:'assistant',content:source+'\n\n'+narrowCard});
+    const chartMessage='native-chart-fixture';
+    const chartFence=['```vcp-chart','id: fixture-chart','height: 240','title: Sandbox chart','```'].join('\n');
+    f.core.store.insertMessage({id:chartMessage,key:topic.key,role:'assistant',content:chartFence});
+    const wrongChartMessage='wrong-chart-fixture';
+    f.core.store.insertMessage({id:wrongChartMessage,key:topic.key,role:'assistant',
+        content:['```vcp-chart','id: other-chart','```'].join('\n')});
+    const {readCoreContext}=require('../../apps/desktop/modules/services/nativeSync/coreContextNode');
+    const fixtureManifest=id=>({id,name:'Native fixture',libraries:['anime'],owner:{agentId:'RichFixture',topicId:id==='fixture-chart'?'rich':'different-topic'}});
+    const requests=[];
+    f.core.desktopContext.announce(f.core.local.actor,'a'.repeat(64));
+    f.core.desktopContext.toolHost={bindDistributedTool(name,hash){
+        assert.equal(name,'internal_core_context');
+        assert.equal(hash,'a'.repeat(64));
+        return async request=>{
+            requests.push(request.chart.id);
+            return readCoreContext(request,{chartService:{
+                readManifest:async id=>fixtureManifest(id),
+                readSources:async id=>({
+                    manifest:fixtureManifest(id),template:'<button id="raise">Add</button><output id="result"></output>',
+                    style:'output { display:block }',
+                    data:{value:3}, runtime:`let isolated;try{parent.document;isolated=false;}catch{isolated=true;}
+                      let count=data.value;return {mount(){const root=document.querySelector('#vcp-chart-root');
+                      const out=root.querySelector('#result');out.textContent=isolated+':'+count;
+                      root.querySelector('#raise').addEventListener('click',()=>{out.textContent=isolated+':'+(++count);});
+                      fetch('https://rich-forbidden.invalid/chart').catch(()=>{});}};`
+                })
+            }});
+        };
+    }};
     const editableId='plain-user-edit-fixture';
     f.core.store.insertMessage({id:editableId,key:topic.key,role:'user',content:'旧正文'});
     const workId = '06283ad8-45bf-47b6-9a67-b8671bd08fb9';
@@ -101,7 +130,7 @@ test('PWA inherits native compiler rich presentation without granting model cont
         await page.waitForFunction(async()=>{
             const registration=await navigator.serviceWorker.getRegistration('/mobile/');
             return registration?.active?.scriptURL.endsWith('/mobile/sw.js')
-                && (await caches.keys()).includes('vcp-mobile-shell-native-rich-r8');
+                && (await caches.keys()).includes('vcp-mobile-shell-native-rich-r9');
         });
         await page.waitForSelector('#pair-submit:not([disabled])');
         await page.$eval('#pair-submit',button=>button.click());
@@ -112,6 +141,25 @@ test('PWA inherits native compiler rich presentation without granting model cont
         await page.waitForSelector(selector+' table');
         assert.equal(await page.$eval(selector+' th',n=>n.textContent),'项目');
         assert.equal(await page.$eval(selector+' pre code',n=>n.textContent.includes('<script>literal</script>')),true);
+        const chart='[data-message-id="'+chartMessage+'"] .native-chart-slot';
+        await page.waitForSelector(chart+' button');
+        assert.equal(await page.$eval(chart,e=>e.querySelectorAll('iframe').length),0);
+        await page.$eval(chart+' button',e=>e.click());
+        await page.waitForSelector(chart+' iframe');
+        const sandbox=await (await page.$(chart+' iframe')).contentFrame();
+        await sandbox.waitForFunction(()=>document.querySelector('#result')?.textContent==='true:3');
+        await sandbox.click('#raise');
+        await sandbox.waitForFunction(()=>document.querySelector('#result')?.textContent==='true:4');
+        assert.equal(await page.$eval(chart+' iframe',e=>e.getAttribute('sandbox')),'allow-scripts');
+        const pathPrefix='/mobile/api'+topic.route+'/messages/';
+        const blocked=await page.evaluate(async (prefix,id)=>[
+            (await fetch(prefix+id+'/charts/other-chart')).status,
+            (await fetch(prefix+'wrong-chart-fixture/charts/other-chart')).status
+        ],pathPrefix,chartMessage);
+        assert.deepEqual(blocked,[409,409]);
+        assert.deepEqual(requests,['fixture-chart','other-chart']);
+        await page.$eval(chart+' button',e=>e.click());
+        await page.waitForFunction(s=>!document.querySelector(s+' iframe'),{},chart);
         const permissions=await page.createCDPSession();
         await permissions.send('Browser.grantPermissions',{origin:f.endpoint,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
         await page.bringToFront();

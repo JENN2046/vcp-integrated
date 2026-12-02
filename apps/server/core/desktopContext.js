@@ -37,6 +37,18 @@ class DesktopContext {
         }
         if (this.routes.get(source) !== route) throw failure('CORE_RESOURCE_NODE_OFFLINE', 503);
         this.directory.authorize(route.actor, this.workspace, 'execute');
+        if (request.chart) {
+            const snapshot = result?.chart;
+            const libraries = snapshot?.manifest?.libraries;
+            if (snapshot?.manifest?.id !== request.chart.id || !Array.isArray(libraries) ||
+                libraries.some(name => !['anime', 'three', 'pixi'].includes(name)) ||
+                !['template','style','runtime'].every(key => typeof snapshot[key] === 'string') ||
+                Buffer.byteLength(JSON.stringify(snapshot)) > 2 * 1024 * 1024) throw failure('CORE_RESOURCE_UNAVAILABLE', 409);
+            return { chart: {
+                manifest: { id: request.chart.id, name: String(snapshot.manifest.name || '').slice(0, 120), libraries, dataSources: [] },
+                template: snapshot.template, style: snapshot.style, runtime: snapshot.runtime, data: snapshot.data
+            } };
+        }
         if (!Array.isArray(result?.references) || result.references.length !== request.references.length ||
             !Array.isArray(result.workspaces) || result.workspaces.length !== request.workspaces.length ||
             [...result.references, ...result.workspaces].some(value => typeof value !== 'string') ||
@@ -44,6 +56,17 @@ class DesktopContext {
             throw failure('CORE_RESOURCE_UNAVAILABLE', 409);
         }
         return result;
+    }
+
+    async chart(topic, id) {
+        if (topic.ownerType !== 'agent') throw failure('CORE_RESOURCE_UNAVAILABLE', 409);
+        const binding = this.directory.resourceBinding(topic);
+        if (binding.length !== 1) throw failure('CORE_RESOURCE_UNAVAILABLE', 409);
+        const [owner] = binding;
+        const result = await this.read(topic.originSource, {
+            chart: { id, agentId: owner.itemId, nativeTopicId: owner.topicId, topicKey: topic.key }
+        });
+        return result.chart;
     }
 
     gameTool(topic, game, agentName, args) {

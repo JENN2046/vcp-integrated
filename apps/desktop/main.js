@@ -524,6 +524,7 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
         workspaceService: workspaceHandlers.workspaceService,
         coreMemory: require('./modules/services/nativeSync/coreMemory').createCoreMemory(APP_DATA_ROOT_IN_PROJECT, () => historyMutationQueue?.coreClient),
         readCoreContext: input => require('./modules/services/nativeSync/coreContextNode').readCoreContext(input, {
+            chartService,
             workspace: workspaceHandlers.workspaceService,
             selection: () => mainWindow?.webContents.executeJavaScript(
                 'window.VCPStateChannels?.get("conversation.current")?.get()'

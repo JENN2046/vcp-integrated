@@ -121,9 +121,12 @@ class RemoteAccess {
                 return next(failure('ORIGIN_REJECTED', 403));
             }
             this.core.checkStorage(req);
+            const chartSandbox = mobile && req.path === '/native-chart/chart-sandbox.html' && ['GET', 'HEAD'].includes(req.method);
             res.set({
                 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
-                'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+                'Content-Security-Policy': chartSandbox
+                    ? "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
+                    : "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
             });
             next();
         });

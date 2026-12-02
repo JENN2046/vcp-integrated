@@ -650,3 +650,6 @@ footer>* {max-width:var(--content); margin-inline:auto}
 .inline-attachment-media audio,
 .inline-attachment-media video { display:block; max-width:100%; width:100% }
 .inline-attachment-media video { max-height:55vh; background:#000 }
+
+.native-chart-slot { display:grid; gap:8px; min-width:0 }
+.native-chart-frame { display:block; width:100%; min-width:0; border:0 }

@@ -945,6 +945,22 @@ class CoreService {
             this.attachments.spend(actor.principal, asset.bytes.length);
             res.set({ 'Content-Type': asset.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' }).end(asset.bytes);
         }));
+        router.get('/:workspace/:key/messages/:id/charts/:chartId', route(async (req, res) => {
+            const { topic } = scope(req, 'read');
+            const { id, chartId } = req.params;
+            if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(chartId)) throw failure('CORE_RESOURCE_UNAVAILABLE', 409);
+            const read = () => this.store.db.prepare(`SELECT content,rev FROM messages
+                WHERE conversation_id=? AND id=? AND role='assistant' AND deleted=0`).get(topic.key, id);
+            const message = read();
+            if (!message) throw failure('MESSAGE_NOT_FOUND', 404);
+            const { hasChartReference } = await import('../../desktop/modules/chat/chartEmbedTransform.js');
+            if (!hasChartReference(message.content, chartId)) throw failure('CORE_RESOURCE_UNAVAILABLE', 409);
+            const snapshot = await this.desktopContext.chart(topic, chartId);
+            scope(req, 'read');
+            const current = read();
+            if (!current || current.rev !== message.rev) throw failure('MESSAGE_REVISION_CONFLICT');
+            res.json(snapshot);
+        }));
         router.get('/:workspace/:key/blob/:hash', route((req, res) => {
             const { actor, topic } = scope(req, 'read');
             const { hash } = req.params;
