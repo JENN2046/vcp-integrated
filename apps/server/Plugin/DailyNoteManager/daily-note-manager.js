@@ -1,3 +1,4 @@
+const diaryAuthority = require('../../modules/nativeDiaryAuthority');
 // Plugin/DailyNoteManager/daily-note-manager.js
 // hybridservice 混合插件：list（列出日记）+ organize（整理日记）+ associate（联想关联日记）
 
@@ -173,6 +174,7 @@ async function handleListCommand(args) {
         return { status: "error", error: `不允许访问被忽略的文件夹: ${sanitizedFolder}` };
     }
 
+    diaryAuthority.assertPath(dailyNoteRootPath, dirPath, sanitizedFolder);
     try {
         await fs.access(dirPath);
     } catch {
@@ -198,6 +200,7 @@ async function handleListCommand(args) {
             if (fileNum < startNum || fileNum > endNum) continue;
 
             const filePath = path.join(dirPath, file);
+            if (!diaryAuthority.allowsPath(dailyNoteRootPath, filePath, sanitizedFolder)) continue;
             let content = '';
             try {
                 content = await fs.readFile(filePath, 'utf-8');
@@ -210,6 +213,7 @@ async function handleListCommand(args) {
             results.push({ url: relativeUrl, date: dateStr, filename: file, content });
         }
 
+        diaryAuthority.assertCurrent();
         debugLog(`在 ${sanitizedFolder} 中找到 ${results.length} 条日记（${startDate} ~ ${endDate}）`);
 
         if (results.length === 0) {
@@ -230,6 +234,7 @@ async function handleListCommand(args) {
         return { status: "success", result: output.trimEnd() };
 
     } catch (error) {
+        if (error?.code === 'CORE_NATIVE_CAPABILITY_REVOKED') throw error;
         console.error(`[DailyNoteManager] list 命令错误:`, error);
         return { status: "error", error: `读取文件夹失败: ${error.message}` };
     }

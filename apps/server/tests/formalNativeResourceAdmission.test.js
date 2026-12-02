@@ -162,3 +162,30 @@ test('actual Vexus cold store, LightMemo and RAG enforce independent exact cold 
     revoke = true;
     await assert.rejects(run(() => runtime.search('probe',{libraries:['Alpha']})), {code:'CORE_NATIVE_CAPABILITY_REVOKED'});
 });
+
+test('native diary manager lists only the already authorized diary and skips escaping links', async t => {
+    const manager = require('../Plugin/DailyNoteManager/daily-note-manager');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(),'parity-diary-manager-'));
+    const previous=process.env.KNOWLEDGEBASE_ROOT_PATH;
+    process.env.KNOWLEDGEBASE_ROOT_PATH=root;
+    t.after(async()=>{
+        await manager.shutdown();
+        if (previous===undefined) delete process.env.KNOWLEDGEBASE_ROOT_PATH;
+        else process.env.KNOWLEDGEBASE_ROOT_PATH=previous;
+        fs.rmSync(root,{recursive:true,force:true});
+    });
+    for(const [name,text] of [['Granted','authorized content'],['Outside','private content']]){
+        fs.mkdirSync(path.join(root,name));
+        fs.writeFileSync(path.join(root,name,'2026-12-02-entry.txt'),text);
+    }
+    fs.symlinkSync(path.join(root,'Outside','2026-12-02-entry.txt'),path.join(root,'Granted','2026-12-02-alias.txt'));
+    manager.initialize({});
+    const coreNativeAuthority=grants.createWorkAuthority(()=>({diaries:['Granted']}),'fixture','agent',()=>{});
+    const list=folder=>execution.runCoreTurn({workId:'fixture',coreNativeAuthority},()=>manager.processToolCall({
+        command:'list',folder,startDate:'2026-12-01',endDate:'2026-12-03'
+    }));
+    const result=await list('Granted');
+    assert.match(result.result,/authorized content/);
+    assert.doesNotMatch(result.result,/private content|alias\.txt/);
+    await assert.rejects(list('Outside'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+});
