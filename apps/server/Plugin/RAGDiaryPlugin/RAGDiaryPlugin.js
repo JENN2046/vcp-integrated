@@ -136,7 +136,7 @@ class RAGDiaryPlugin {
 
         // --- 🌟 V2折叠：初始化 FoldingStore（热重载安全：先关旧实例再开新实例） ---
         try {
-            const foldingDbPath = path.join(__dirname, 'folding_store.db');
+            const foldingDbPath = path.join(process.env.RAG_NATIVE_STATE_DIR || __dirname, 'folding_store.db');
             const foldingStoreOptions = {
                 maxEntries: parseInt(process.env.FOLDING_STORE_MAX_ENTRIES) || 200,
                 evictCount: parseInt(process.env.FOLDING_STORE_EVICT_COUNT) || 20
@@ -171,7 +171,7 @@ class RAGDiaryPlugin {
             }
         } catch (e) {
             console.error('[RAGDiaryPlugin] FoldingStore 初始化失败，折叠功能将不可用。');
-            console.error(`[RAGDiaryPlugin] FoldingStore 初始化失败详情: dbPath=${path.join(__dirname, 'folding_store.db')}, cwd=${process.cwd()}, pluginDir=${__dirname}`);
+            console.error(`[RAGDiaryPlugin] FoldingStore 初始化失败详情: dbPath=${path.join(process.env.RAG_NATIVE_STATE_DIR || __dirname, 'folding_store.db')}, cwd=${process.cwd()}, pluginDir=${__dirname}`);
             console.error('[RAGDiaryPlugin] FoldingStore 初始化错误消息:', e.message);
             if (e.stack) {
                 console.error('[RAGDiaryPlugin] FoldingStore 初始化错误堆栈:', e.stack);

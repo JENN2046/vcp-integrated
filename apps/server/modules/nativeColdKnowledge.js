@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { fork } = require('node:child_process');
 const store = require('./coldKnowledgeStore');
+const execution = require('./requestExecutionContext');
 const { canonicalRelative } = require('./coldLegacyReader');
 
 class NativeColdKnowledge {
@@ -240,10 +241,36 @@ class NativeColdKnowledge {
         await db.replaceFile(key, before.checksum, texts.map((text, i) => ({ text, vector: vectors[i] })));
     }
 
+    // Native cold retrieval is the common resource boundary for both
+    // LightMemo and RAG. Diary grants never authorize cold libraries.
+    selectLibraries(options = {}) {
+        const requested = Array.isArray(options.libraries) && options.libraries.length
+            ? options.libraries : null;
+        if (!execution.isCoreTurn()) {
+            const available = this.listLibraries();
+            return requested ? available.filter(name => requested.includes(name)) : available;
+        }
+        const authority = execution.currentCoreNativeAuthority();
+        const deny = () => { throw require('../core/nativeCapabilityGrants').denied(); };
+        if (!authority || (options.libraries != null && !Array.isArray(options.libraries))) deny();
+        if (requested) authority.assert('coldLibraries', requested);
+        const available = this.listLibraries();
+        const libraries = requested
+            ? available.filter(name => requested.includes(name))
+            : available.filter(name => authority.allows('coldLibraries', name, { track: false }));
+        if (!requested && !libraries.length) deny();
+        if (!requested) authority.assert('coldLibraries', libraries);
+        authority.assertCurrent();
+        return libraries;
+    }
+
     async search(queryText, options = {}) {
         if (!this.initialized || typeof queryText !== 'string' || !queryText.trim()) return [];
+        const libraries = this.selectLibraries(options);
+        if (!libraries.length) return [];
         const [vector] = await this.embed([queryText], this.config);
-        return this.searchBytes(vector, options);
+        execution.currentCoreNativeAuthority()?.assertCurrent();
+        return this.searchBytes(vector, { ...options, libraries });
     }
 
     async searchWithVector(vector, queryText, options = {}) {
@@ -258,14 +285,16 @@ class NativeColdKnowledge {
 
     async searchBytes(bytes, options) {
         if (!this.initialized) return [];
-        const available = this.listLibraries();
-        const libraries = Array.isArray(options.libraries) && options.libraries.length
-            ? available.filter(name => options.libraries.includes(name)) : available;
+        const libraries = this.selectLibraries(options);
+        const authority = execution.currentCoreNativeAuthority();
         const topK = Math.min(2000, Math.max(1, Math.floor(Number(options.topK) || 10)));
         const all = [];
         // Keep fan-out bounded; libraries have independent fitted geometry.
         for (const library of libraries) {
-            for (const hit of await this.db(library).search(bytes, topK)) {
+            authority?.assertCurrent();
+            const matches = await this.db(library).search(bytes, topK);
+            authority?.assertCurrent();
+            for (const hit of matches) {
                 const score = 1 / (1 + Math.max(0, hit.distance));
                 if (score < (options.minScore || 0)) continue;
                 all.push({ ...hit, library, score, sourceFile: hit.path,
@@ -279,7 +308,12 @@ class NativeColdKnowledge {
         return hits.filter(hit => {
             if (seen.has(hit.path)) return false;
             seen.add(hit.path);
-            try { hit.text = store.fileText(this.config.root, hit.path).text; hit._expanded = true; }
+            try {
+                if (store.identify(this.config, hit.path)?.library === hit.library) {
+                    hit.text = store.fileText(this.config.root, hit.path).text;
+                    hit._expanded = true;
+                }
+            }
             catch { /* A source that vanished during a query does not erase SQL text. */ }
             return true;
         });

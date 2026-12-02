@@ -1,0 +1,135 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const net = require('node:net');
+const enabled = process.env.VCP_TEST_FORMAL_NATIVE_ADMISSION === '1';
+const execution = require('../modules/requestExecutionContext');
+const grants = require('../core/nativeCapabilityGrants');
+
+async function freePort() {
+    const server = net.createServer();
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    await new Promise(resolve => server.close(resolve));
+    return port;
+}
+
+test('private native diary search and RAG share the actual authenticated Rust instance', { skip: !enabled }, async t => {
+    const searcher = require('../Plugin/DailyNoteSearcher/DailyNoteSearcher');
+    const Processor = require('../Plugin/RAGDiaryPlugin/DirectDiaryTextProcessor');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ncc-diary-'));
+    const oldRoot = process.env.KNOWLEDGEBASE_ROOT_PATH;
+    t.after(async () => {
+        await searcher.shutdown();
+        if (oldRoot === undefined) delete process.env.KNOWLEDGEBASE_ROOT_PATH;
+        else process.env.KNOWLEDGEBASE_ROOT_PATH = oldRoot;
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+    for (const [name, body] of [['Allowed', 'shared test marker'], ['Denied', 'private synthetic marker']]) {
+        fs.mkdirSync(path.join(root, name));
+        fs.writeFileSync(path.join(root, name, 'note.txt'), 'NCCDAILYPROBE ' + body + '\nTag: NCCDAILYPROBE\n');
+    }
+    process.env.KNOWLEDGEBASE_ROOT_PATH = root;
+    await assert.rejects(searcher.searchRunningService({query:'NCCDAILYPROBE'}), /not available/);
+    await searcher.initialize({ DAILY_NOTE_SEARCHER_HOST: '127.0.0.1', DAILY_NOTE_SEARCHER_PORT: await freePort() });
+    const payload = { query: 'NCCDAILYPROBE', folder: 'Allowed', root_path: root, allowed_extensions: 'txt' };
+    for (const route of ['/search','/']) for (const auth of [undefined,'Bearer invalid']) {
+        const response = await fetch(new URL(route, searcher.getServiceEndpoint()), {
+            method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? {Authorization: auth} : {}) },
+            body: JSON.stringify(payload),
+        });
+        assert.equal(response.status, 403);
+        assert.equal((await response.json()).status, 'error');
+    }
+    let current = { diaries: ['Allowed'] };
+    const scope = { workId: 'fixture', coreNativeAuthority: grants.createWorkAuthority(() => current, 'fixture', 'agent', () => {}) };
+    const run = fn => execution.runCoreTurn(scope, fn);
+    const result = await run(() => searcher.processToolCall(payload));
+    assert.equal(result.status, 'success');
+    assert.match(JSON.stringify(result), /shared test marker/);
+    assert.doesNotMatch(JSON.stringify(result), /private synthetic marker/);
+    await assert.rejects(run(() => searcher.processToolCall({...payload, folder: 'Denied'})), {code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    await assert.rejects(run(() => searcher.searchRunningService({...payload, root_path: os.tmpdir()})), {code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    const rag = new Processor({ dailyNoteRootPath: root, logger: {log(){},warn(){}} });
+    const pre = await run(() => rag.tryDailyNoteSearcherKeywordPrefilterViaHttp('Allowed', ['NCCDAILYPROBE'], 10));
+    assert.equal(pre.length, 1);
+    assert.equal(await run(() => rag.tryDailyNoteSearcherKeywordPrefilterViaHttp('Denied', ['NCCDAILYPROBE'], 10)), null);
+    const bm = await run(() => rag.tryRustBM25DiaryContentViaHttp('Allowed', 'NCCDAILYPROBE', ['NCCDAILYPROBE'], [], 10, 'body'));
+    assert.equal(bm.matched, true);
+    assert.equal(bm.acceleratedBy, 'rust-dailynote-searcher-http');
+    current = {diaries: []};
+    await assert.rejects(run(() => searcher.searchRunningService(payload)), /CORE_NATIVE_CAPABILITY_REVOKED|CORE_NATIVE_CAPABILITY_DENIED/);
+    await searcher.shutdown();
+    await assert.rejects(searcher.searchRunningService(payload), /not available/);
+    await searcher.initialize({ DAILY_NOTE_SEARCHER_HOST: '127.0.0.1', DAILY_NOTE_SEARCHER_PORT: await freePort() });
+    assert.equal((await searcher.processToolCall(payload)).status, 'success');
+});
+
+test('actual Vexus cold store, LightMemo and RAG enforce independent exact cold library grants', { skip: !enabled }, async t => {
+    const store = require('../modules/coldKnowledgeStore');
+    const { digest } = require('../modules/coldLegacyReader');
+    const { NativeColdKnowledge } = require('../modules/nativeColdKnowledge');
+    const RAG = require('../Plugin/RAGDiaryPlugin/TDBPlaceholderProcessor');
+    const light = require('../Plugin/LightMemo/LightMemo');
+    const { applyLightMemoCompatibility } = require('../modules/lightMemoCompatibility');
+    assert.ok(process.env.VCP_TEST_COLD_ADDON, 'explicit candidate native addon required');
+    const binding = {exports:{}};
+    process.dlopen(binding, path.resolve(process.env.VCP_TEST_COLD_ADDON));
+    const one = [1,0,0,0,0,0,0,0], vec = store.encodeVector(one, 8);
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ncc-cold-'));
+    const root = path.join(base, 'source'), operator = path.join(base, 'operator');
+    fs.mkdirSync(root); fs.mkdirSync(operator);
+    const writeGrant = cold => fs.writeFileSync(path.join(operator, 'native-capability-grants.json'), JSON.stringify({
+        version:2, workspace:'fixture', agents:{ Kerr:{ diaries:['Alpha'], ...(cold ? {coldLibraries:cold} : {}) } }
+    }), {mode:0o600});
+    let embeds = 0, revoke = false;
+    const runtime = new NativeColdKnowledge({}, {binding:binding.exports, embed:async () => {
+        embeds++; if (revoke) writeGrant([]); return [vec];
+    }});
+    t.after(async () => { await runtime.shutdown(); fs.rmSync(base,{recursive:true,force:true}); });
+    runtime.config = store.configuration({root, store:path.join(base,'store'), dimension:8, model:'fixture', modelSig:'fixture'});
+    runtime.generation = store.createGeneration(runtime.config);
+    runtime.sourceIdentity = runtime.rootIdentity();
+    runtime.initialized = true;
+    for (const [name, body] of [['Alpha','alpha native fixture document'],['Beta','beta synthetic private fixture']]) {
+        fs.mkdirSync(path.join(root,name)); fs.writeFileSync(path.join(root,name,'test.txt'),body);
+        await runtime.db(name).replaceFile(name+'/test.txt', digest(body), [{text:body, vector:vec}]);
+    }
+    const reader = grants.createGrantReader(operator);
+    const run = fn => execution.runCoreTurn({
+        workId:'fixture', coreNativeAuthority:grants.createWorkAuthority(reader,'fixture','Kerr',()=>{})
+    }, fn);
+    writeGrant(undefined);
+    for (const opts of [{},{libraries:['Alpha']},{libraries:['Beta']},{libraries:[]}]) {
+        await assert.rejects(run(() => runtime.search('probe', opts)), {code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    }
+    assert.equal(embeds,0);
+    writeGrant(['Alpha']);
+    assert.deepEqual((await run(() => runtime.search('probe'))).map(x=>x.library), ['Alpha']);
+    assert.deepEqual((await run(() => runtime.searchBytes(vec,{libraries:[]}))).map(x=>x.library), ['Alpha']);
+    assert.deepEqual((await run(() => runtime.searchWithVector(one,'probe',{modelSig:'fixture',libraries:['Alpha'],expand:true}))).map(x=>x.text), ['alpha native fixture document']);
+    const before = embeds;
+    for (const libraries of [['Alpha','Beta'],'Beta']) await assert.rejects(run(() => runtime.search('probe',{libraries})), {code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    assert.equal(embeds,before);
+    assert.deepEqual(new Set((await runtime.searchBytes(vec,{})).map(x=>x.library)), new Set(['Alpha','Beta']));
+    light.tdbKnowledgeManager = runtime;
+    applyLightMemoCompatibility(light);
+    const result = await run(() => light.processToolCall({query:'probe',knowledge_base:'Alpha',cold_result_mode:'structured',cold_text_mode:'legacy_full_body',rerank:false,k:3}));
+    assert.match(JSON.stringify(result), /alpha native fixture document/);
+    assert.doesNotMatch(JSON.stringify(result), /beta synthetic private fixture/);
+    await assert.rejects(run(() => light.processToolCall({query:'probe',knowledge_base:'Beta',cold_result_mode:'structured',cold_text_mode:'preview',rerank:false,k:3})), {code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    let metadataEmbeds = 0;
+    const rag = new RAG({getSingleEmbeddingCached:async()=>{metadataEmbeds++;return one},cosineSimilarity:()=>1});
+    rag.setTdbKnowledgeManager(runtime);
+    rag.libraryConfig.Beta = {description:'synthetic restricted metadata'};
+    assert.match(await run(() => rag.processHybrid('Beta','',one,'probe',3)), /CORE_NATIVE_CAPABILITY_DENIED/);
+    assert.equal(metadataEmbeds,0);
+    assert.match(await run(() => rag.processDirect('Beta','',one,'probe',3)), /CORE_NATIVE_CAPABILITY_DENIED/);
+    assert.match(await run(() => rag.processDirect('Alpha','',one,'probe',3)), /alpha native fixture document/);
+    assert.match(await run(() => rag.processHybrid('Alpha','',one,'probe',3)), /alpha native fixture document/);
+    revoke = true;
+    await assert.rejects(run(() => runtime.search('probe',{libraries:['Alpha']})), {code:'CORE_NATIVE_CAPABILITY_REVOKED'});
+});

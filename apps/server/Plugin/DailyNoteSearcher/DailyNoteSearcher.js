@@ -77,6 +77,19 @@ async function findExecutable() {
 }
 
 async function postJson(payload, timeoutMs = serviceConfig.timeout, requestPath = '/search') {
+    const child = serviceProcess;
+    const isSearch = requestPath === '/search' || requestPath === '/';
+    if (isSearch && (!child || child.exitCode !== null || child.signalCode !== null || !child.__dailyNoteSearcherSearchToken)) {
+        throw new Error('DailyNoteSearcher private service is not running');
+    }
+    if (isSearch && diaryAuthority.isCoreTurn()) {
+        const root = path.resolve(process.env.KNOWLEDGEBASE_ROOT_PATH || path.join(__dirname, '../../dailynote'));
+        if (payload?.root_path && path.resolve(payload.root_path) !== root) {
+            throw require('../../core/nativeCapabilityGrants').denied();
+        }
+        diaryAuthority.assertPath(root, payload?.folder, payload?.folder);
+        payload = { ...payload, root_path: root };
+    }
     const body = JSON.stringify(payload || {});
     const requestOptions = {
         hostname: serviceConfig.host,
@@ -86,7 +99,8 @@ async function postJson(payload, timeoutMs = serviceConfig.timeout, requestPath 
         timeout: timeoutMs,
         headers: {
             'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(body)
+            'Content-Length': Buffer.byteLength(body),
+            ...(isSearch ? { Authorization: `Bearer ${child.__dailyNoteSearcherSearchToken}` } : {})
         }
     };
 
@@ -103,6 +117,12 @@ async function postJson(payload, timeoutMs = serviceConfig.timeout, requestPath 
     const maxAttempts = 3;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
+            if (isSearch) {
+                if (serviceProcess !== child || child.exitCode !== null || child.signalCode !== null) {
+                    throw new Error('DailyNoteSearcher private service instance changed');
+                }
+                diaryAuthority.assertCurrent();
+            }
             return await new Promise((resolve, reject) => {
                 const req = http.request(requestOptions, (res) => {
                     let data = '';
@@ -199,6 +219,7 @@ async function waitForServiceReady(child, instanceId, deadlineMs = 8000) {
             const result = await postJson({}, 1000, '/health');
             if (
                 result?.status === 'success' &&
+                result.search_auth === 'instance-bearer-v1' &&
                 result.instance_id === instanceId &&
                 Number(result.pid) === child.pid
             ) {
@@ -234,12 +255,14 @@ async function ensureServiceStarted() {
         serviceConfig.executablePath = serviceConfig.executablePath || await findExecutable();
         const instanceId = crypto.randomBytes(16).toString('hex');
         const shutdownToken = crypto.randomBytes(32).toString('hex');
+        const searchToken = crypto.randomBytes(32).toString('hex');
         const env = {
             ...process.env,
             DAILY_NOTE_SEARCHER_HOST: serviceConfig.host,
             DAILY_NOTE_SEARCHER_PORT: String(serviceConfig.port),
             DAILY_NOTE_SEARCHER_INSTANCE_ID: instanceId,
-            DAILY_NOTE_SEARCHER_SHUTDOWN_TOKEN: shutdownToken
+            DAILY_NOTE_SEARCHER_SHUTDOWN_TOKEN: shutdownToken,
+            DAILY_NOTE_SEARCHER_SEARCH_TOKEN: searchToken
         };
 
         const child = spawn(serviceConfig.executablePath, ['--serve'], {
@@ -250,6 +273,7 @@ async function ensureServiceStarted() {
         });
         child.__dailyNoteSearcherInstanceId = instanceId;
         child.__dailyNoteSearcherShutdownToken = shutdownToken;
+        child.__dailyNoteSearcherSearchToken = searchToken;
         serviceProcess = child;
 
         child.stdout.on('data', chunk => {
@@ -316,6 +340,16 @@ async function processToolCall(args) {
     return result;
 }
 
+// Native RAG shares the initialized service instance and its private request
+// credentials. Do not start a disabled plugin just to accelerate a fallback.
+async function searchRunningService(args) {
+    if (serviceShutdownPromise || (!serviceProcess && !serviceReadyPromise)) {
+        throw new Error('DailyNoteSearcher private service is not available');
+    }
+    if (serviceReadyPromise) await serviceReadyPromise;
+    return postJson(args || {});
+}
+
 async function shutdown() {
     if (serviceShutdownPromise) return serviceShutdownPromise;
 
@@ -374,5 +408,6 @@ module.exports = {
     shutdown,
     getServiceEndpoint,
     ensureServiceStarted,
-    postJson
+    postJson,
+    searchRunningService
 };

@@ -108,7 +108,7 @@ function loadEnvironment(host) {
 
 async function loadTagVectors(host) {
     const configPath = path.join(__dirname, 'rag_tags.json');
-    const cachePath = path.join(__dirname, 'vector_cache.json');
+    const cachePath = path.join(process.env.RAG_NATIVE_STATE_DIR || __dirname, 'vector_cache.json');
 
     try {
         const currentConfigHash = await host._getFileHash(configPath);
@@ -412,7 +412,7 @@ async function _writeJsonFileAtomic(host, filePath, data) {
 async function _reloadRagTagsConfig(host, configPath) {
     console.log('[RAGDiaryPlugin] 🔄 正在热重载 rag_tags.json 配置与向量缓存...');
     try {
-        const cachePath = path.join(__dirname, 'vector_cache.json');
+        const cachePath = path.join(process.env.RAG_NATIVE_STATE_DIR || __dirname, 'vector_cache.json');
         const nextConfig = await host._readJsonFileStable(configPath, {}, { label: 'rag_tags.json' });
         const currentConfigHash = crypto.createHash('sha256')
             .update(JSON.stringify(nextConfig, null, 2))

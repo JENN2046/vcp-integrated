@@ -4,6 +4,8 @@ const fs = require('node:fs').promises;
 const path = require('node:path');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const coldStore = require('./coldKnowledgeStore');
+const execution = require('./requestExecutionContext');
+const { isDeniedBeforeEffect } = require('../core/nativeCapabilityGrants');
 
 const TRACE_CONTEXT = new AsyncLocalStorage();
 const APPLIED = Symbol.for('vcp.p6.lightmemo.compatibility.v1');
@@ -91,6 +93,7 @@ async function readColdSource(lightMemo, root, configuredRoot, doc, budget) {
   const scope = coldStore.identify(manager.config, relative);
   if (scope?.library !== doc.dbName) fail('源路径与命中知识库不一致');
 
+  execution.currentCoreNativeAuthority()?.assertCurrent();
   const before = await fs.stat(canonical);
   if (!before.isFile()) fail('源路径不是普通文件');
   const allowance = Math.min(256 * 1024, budget.remaining);
@@ -150,7 +153,9 @@ async function expandColdKnowledgeDocs(lightMemo, docs) {
     try {
       if (!root || !doc.sourceFile) throw new Error('源路径不可用');
       if (!budget.remaining) throw new Error('本次读取预算已用完');
+      execution.currentCoreNativeAuthority()?.assertCurrent();
       text = await readColdSource(lightMemo, root, configuredRoot, doc, budget);
+      execution.currentCoreNativeAuthority()?.assertCurrent();
       const anchor = preview.trim();
       const at = anchor ? text.indexOf(anchor) : -1;
       if (at < 0) throw new Error('命中预览未在源文件中找到，索引可能已过期');
@@ -162,6 +167,7 @@ async function expandColdKnowledgeDocs(lightMemo, docs) {
       }
       expanded = true;
     } catch (error) {
+      if (isDeniedBeforeEffect(error) || error.code === 'CORE_NATIVE_CAPABILITY_REVOKED') throw error;
       text = preview;
       start = 0;
       reason = error.coldBodyReason || error.message;
@@ -211,7 +217,7 @@ function formatScoreMetadata(result, vectorType) {
 
 function formatColdKnowledgeResults(results, query, libraries, includeBodyStatus, preserveBodySlice = false) {
   if (!results || results.length === 0) {
-    const scope = libraries.length > 0 ? libraries.join(', ') : '全部知识库';
+    const scope = libraries.length > 0 ? libraries.join(', ') : (execution.isCoreTurn() ? '已授权知识库' : '全部知识库');
     return `关于"${query}"，在冷知识库（${scope}）中没有找到相关内容。`;
   }
   const searchedLibs = [...new Set(results.map((result) => result.dbName))];
@@ -339,11 +345,12 @@ async function searchColdCompatibility(lightMemo, {
       expand: false
     });
   } catch (error) {
+    if (isDeniedBeforeEffect(error) || error.code === 'CORE_NATIVE_CAPABILITY_REVOKED') throw error;
     return `冷知识库检索出错: ${error.message}`;
   }
 
   if (!hits || hits.length === 0) {
-    const scope = libraries.length > 0 ? libraries.join(', ') : '全部知识库';
+    const scope = libraries.length > 0 ? libraries.join(', ') : (execution.isCoreTurn() ? '已授权知识库' : '全部知识库');
     return finish([], `关于"${query}"，在冷知识库（${scope}）中没有找到相关内容。`);
   }
 
@@ -364,6 +371,7 @@ async function searchColdCompatibility(lightMemo, {
     docs = await expandColdKnowledgeDocs(lightMemo, docs);
   }
 
+  execution.currentCoreNativeAuthority()?.assertCurrent();
   if (useRerank && docs.length > 0) {
     docs.forEach((doc, index) => { doc.retrieval_rank = index + 1; });
     docs = await lightMemo._rerankDocuments(query, docs, normalizedK, rrfOptions);
@@ -371,6 +379,7 @@ async function searchColdCompatibility(lightMemo, {
     docs = docs.slice(0, normalizedK);
   }
 
+  execution.currentCoreNativeAuthority()?.assertCurrent();
   return finish(
     docs,
     formatColdKnowledgeResults(
@@ -537,6 +546,7 @@ function applyLightMemoCompatibility(lightMemo) {
 
       return originalProcessToolCall(args);
     } catch (error) {
+      if (isDeniedBeforeEffect(error) || error.code === 'CORE_NATIVE_CAPABILITY_REVOKED') throw error;
       return { plugin_error: error.message || String(error) };
     }
   };

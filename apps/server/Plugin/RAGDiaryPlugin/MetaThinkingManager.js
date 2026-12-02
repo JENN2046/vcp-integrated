@@ -35,7 +35,7 @@ class MetaThinkingManager {
             // --- 加载并缓存元思考链主题向量 ---
             try {
                 const metaChainPath = path.join(__dirname, 'meta_thinking_chains.json');
-                const metaChainCachePath = path.join(__dirname, 'meta_chain_vector_cache.json');
+                const metaChainCachePath = path.join(process.env.RAG_NATIVE_STATE_DIR || __dirname, 'meta_chain_vector_cache.json');
                 const currentMetaChainHash = await this.ragPlugin._getFileHash(metaChainPath);
 
                 if (currentMetaChainHash) {

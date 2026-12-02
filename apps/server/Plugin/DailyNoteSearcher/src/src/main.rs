@@ -447,6 +447,7 @@ fn print_output(output: Output) {
 struct ServerControl {
     instance_id: String,
     shutdown_token: String,
+    search_token: String,
     shutdown_requested: Arc<AtomicBool>,
 }
 
@@ -456,11 +457,19 @@ fn start_http_server() {
     let instance_id = env::var("DAILY_NOTE_SEARCHER_INSTANCE_ID")
         .unwrap_or_else(|_| format!("standalone-{}", std::process::id()));
     let shutdown_token = env::var("DAILY_NOTE_SEARCHER_SHUTDOWN_TOKEN").unwrap_or_default();
+    let search_token = match env::var("DAILY_NOTE_SEARCHER_SEARCH_TOKEN") {
+        Ok(token) if !token.is_empty() => token,
+        _ => {
+            eprintln!("[DailyNoteSearcher] Missing private search credential");
+            std::process::exit(1);
+        }
+    };
     let address = format!("{}:{}", host, port);
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let control = ServerControl {
         instance_id,
         shutdown_token,
+        search_token,
         shutdown_requested: Arc::clone(&shutdown_requested),
     };
 
@@ -591,7 +600,8 @@ fn handle_http_connection(mut stream: TcpStream, control: ServerControl) -> Resu
         let response = json!({
             "status": "success",
             "pid": std::process::id(),
-            "instance_id": control.instance_id
+            "instance_id": control.instance_id,
+            "search_auth": "instance-bearer-v1"
         });
         write_http_json(&mut stream, 200, &response.to_string())?;
         return Ok(());
@@ -599,6 +609,9 @@ fn handle_http_connection(mut stream: TcpStream, control: ServerControl) -> Resu
 
     let body_start = headers_end + 4;
     let body_end = body_start + content_length;
+    if body_end > buffer.len() {
+        return Err("Incomplete HTTP request body".to_string());
+    }
     let body = String::from_utf8_lossy(&buffer[body_start..body_end]).to_string();
 
     if request_path == "/shutdown" {
@@ -633,6 +646,21 @@ fn handle_http_connection(mut stream: TcpStream, control: ServerControl) -> Resu
             &mut stream,
             404,
             r#"{"status":"error","error":"Not found"}"#,
+        )?;
+        return Ok(());
+    }
+
+    let headers = String::from_utf8_lossy(&buffer[..headers_end]);
+    let mut authorization = headers.lines().skip(1).filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim().eq_ignore_ascii_case("authorization").then(|| value.trim())
+    });
+    let expected = format!("Bearer {}", control.search_token);
+    if authorization.next() != Some(expected.as_str()) || authorization.next().is_some() {
+        write_http_json(
+            &mut stream,
+            403,
+            r#"{"status":"error","error":"Invalid search credentials"}"#,
         )?;
         return Ok(());
     }

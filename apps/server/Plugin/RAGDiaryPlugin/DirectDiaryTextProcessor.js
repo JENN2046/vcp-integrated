@@ -2,7 +2,7 @@ const diaryAuthority = require('../../modules/nativeDiaryAuthority');
 const fs = require('fs').promises;
 const path = require('path');
 const { spawn } = require('child_process');
-const http = require('http');
+const diarySearcher = require('../DailyNoteSearcher/DailyNoteSearcher');
 const BM25QueryOptimizer = require('./BM25QueryOptimizer.js');
 
 let Jieba = null;
@@ -170,13 +170,10 @@ class DirectDiaryTextProcessor {
 
     async tryRustBM25DiaryContentViaHttp(characterName, queryText, queryTokens, recentFiles, limit, mode) {
         if (!diaryAuthority.allowsPath(this.dailyNoteRootPath, characterName, characterName)) return null;
-        const host = String(process.env.DAILY_NOTE_SEARCHER_HOST || '127.0.0.1');
-        const port = parseInt(process.env.DAILY_NOTE_SEARCHER_PORT || '38765', 10) || 38765;
-        const timeoutMs = parseInt(process.env.DAILY_NOTE_SEARCHER_TIMEOUT || '60000', 10) || 60000;
         const payload = this.buildDailyNoteSearcherBM25Payload(characterName, queryText, queryTokens, limit, mode);
 
         try {
-            const parsed = await this.postDailyNoteSearcherHttp(host, port, payload, timeoutMs);
+            const parsed = await diarySearcher.searchRunningService(payload);
             const normalized = this.normalizeRustBM25Output(parsed, queryTokens, recentFiles, 'rust-dailynote-searcher-http');
             if (!normalized.matched && normalized.content === null) {
                 normalized.content = await this.readDiaryFileMetas(recentFiles);
@@ -208,67 +205,6 @@ class DirectDiaryTextProcessor {
         } catch (error) {
             this.logger.warn(`[DirectDiaryTextProcessor] Rust DailyNoteSearcher stdio BM25 failed, falling back to JS BM25: ${error.message}`);
             return null;
-        }
-    }
-
-    async postDailyNoteSearcherHttp(host, port, payload, timeoutMs) {
-        const body = JSON.stringify(payload || {});
-        const isTransientNetworkError = (err) => {
-            if (!err) return false;
-            const msg = String(err.message || err.code || '');
-            return msg.includes('ECONNRESET') ||
-                msg.includes('socket hang up') ||
-                msg.includes('10035') ||
-                msg.includes('ECONNREFUSED') ||
-                msg.includes('EPIPE');
-        };
-
-        const maxAttempts = 3;
-        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-            try {
-                return await new Promise((resolve, reject) => {
-                    const req = http.request({
-                        hostname: host,
-                        port,
-                        path: '/search',
-                        method: 'POST',
-                        timeout: timeoutMs,
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Content-Length': Buffer.byteLength(body)
-                        }
-                    }, (res) => {
-                        let data = '';
-                        res.setEncoding('utf8');
-                        res.on('data', chunk => {
-                            data += chunk;
-                            if (data.length > 64 * 1024 * 1024) {
-                                req.destroy(new Error('DailyNoteSearcher HTTP response exceeded 64MB'));
-                            }
-                        });
-                        res.on('end', () => {
-                            try {
-                                resolve(JSON.parse(String(data || '').trim()));
-                            } catch (error) {
-                                reject(new Error(`DailyNoteSearcher HTTP returned invalid JSON: ${error.message}`));
-                            }
-                        });
-                    });
-
-                    req.on('timeout', () => req.destroy(new Error(`DailyNoteSearcher HTTP timed out after ${timeoutMs}ms`)));
-                    req.on('error', reject);
-                    req.write(body);
-                    req.end();
-                });
-            } catch (error) {
-                if (attempt < maxAttempts && isTransientNetworkError(error)) {
-                    const delayMs = attempt * 60;
-                    this.logger.warn(`[DirectDiaryTextProcessor] DailyNoteSearcher HTTP transient socket error (${error.message}), retrying in ${delayMs}ms (${attempt}/${maxAttempts - 1})...`);
-                    await new Promise(resolve => setTimeout(resolve, delayMs));
-                    continue;
-                }
-                throw error;
-            }
         }
     }
 
@@ -364,15 +300,13 @@ class DirectDiaryTextProcessor {
     }
 
     async tryDailyNoteSearcherKeywordPrefilterViaHttp(characterName, queryTokens, limit) {
+        if (!diaryAuthority.allowsPath(this.dailyNoteRootPath, characterName, characterName)) return null;
         const terms = this.selectBM25PrefilterTerms(queryTokens);
         if (terms.length === 0) return null;
 
         const queryRegex = this.buildBM25PrefilterRegex(terms);
         if (!queryRegex) return null;
 
-        const host = String(process.env.DAILY_NOTE_SEARCHER_HOST || '127.0.0.1');
-        const port = parseInt(process.env.DAILY_NOTE_SEARCHER_PORT || '38765', 10) || 38765;
-        const timeoutMs = parseInt(process.env.DAILY_NOTE_SEARCHER_TIMEOUT || '60000', 10) || 60000;
         const prefilterLimit = Math.max(1, parseInt(limit, 10) || this.getBM25PrefilterLimit());
 
         const payload = {
@@ -389,7 +323,7 @@ class DirectDiaryTextProcessor {
         };
 
         try {
-            const parsed = await this.postDailyNoteSearcherHttp(host, port, payload, timeoutMs);
+            const parsed = await diarySearcher.searchRunningService(payload);
             const metas = this.normalizeDailyNoteSearcherPrefilterOutput(parsed, characterName);
             if (metas.length > 0) {
                 this.logger.log(`[DirectDiaryTextProcessor] BM25 OR prefilter hit ${metas.length} files for "${characterName}" using terms: ${terms.join(', ')}`);

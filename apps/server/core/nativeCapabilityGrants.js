@@ -8,6 +8,9 @@ const rejectedBeforeEffect = new WeakSet();
 const diaryId = /^[\p{L}\p{N}_ -]{1,96}$/u;
 const identity = /^(?:aa:)?[a-zA-Z0-9_-]{1,200}$/;
 const stableId = /^[a-zA-Z0-9_-]{1,200}$/;
+// Exact native cold library names, independent of diary/owner bindings.
+const coldLibrary = name => name !== '.' && name !== '..' && name !== '*' &&
+    name.length > 0 && Buffer.byteLength(name) <= 120 && !/[\\/:\u0000-\u001f\u007f]/u.test(name);
 
 // Optional operator-owned bindings share ONLY explicit diary grants. Formal history
 // ownership, AA task/attempt identity, and every other capability remain route-local.
@@ -105,9 +108,10 @@ function createGrantReader(directory) {
 
 function targets(grants, capability) {
     const list = Object.hasOwn(grants, capability) ? grants[capability] : null;
-    const valid = capability === 'diaries' ? diaryId : identity;
+    const valid = capability === 'coldLibraries' ? coldLibrary :
+        name => (capability === 'diaries' ? diaryId : identity).test(name);
     return Array.isArray(list) && list.every(name =>
-        typeof name === 'string' && name === name.trim() && valid.test(name)) ? list : [];
+        typeof name === 'string' && name === name.trim() && valid(name)) ? list : [];
 }
 
 function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {

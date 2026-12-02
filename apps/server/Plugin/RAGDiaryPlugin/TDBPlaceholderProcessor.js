@@ -15,6 +15,7 @@
 const path = require('path');
 const fs = require('fs').promises;
 const BM25QueryOptimizer = require('./BM25QueryOptimizer.js');
+const execution = require('../../modules/requestExecutionContext');
 
 const DEFAULT_TDB_THRESHOLD = 0.30; // 《《》》门控的默认相似度阈值（冷知识库通常比日记本更宽松）
 
@@ -149,6 +150,7 @@ class TDBPlaceholderProcessor {
     // ────────────────────────────────────────────────────────────
 
     async _getLibraryVectors(libraryName) {
+        execution.currentCoreNativeAuthority()?.assertCurrent();
         if (this.libraryVectorCache.has(libraryName)) {
             return this.libraryVectorCache.get(libraryName);
         }
@@ -171,6 +173,7 @@ class TDBPlaceholderProcessor {
         let enhancedVector = null;
         try {
             nameVector = await this.host.getSingleEmbeddingCached(libraryName);
+            execution.currentCoreNativeAuthority()?.assertCurrent();
             if (enhancedText) {
                 enhancedVector = await this.host.getSingleEmbeddingCached(enhancedText);
             }
@@ -178,6 +181,7 @@ class TDBPlaceholderProcessor {
             console.warn(`[TDBPlaceholder] 库名向量化失败 "${libraryName}":`, e.message);
         }
 
+        execution.currentCoreNativeAuthority()?.assertCurrent();
         const entry = {
             nameVector,
             enhancedVector,
@@ -315,6 +319,7 @@ class TDBPlaceholderProcessor {
         });
 
         if (!hits || hits.length === 0) return [];
+        execution.currentCoreNativeAuthority()?.assertCurrent();
 
         // 复用 RAGDiaryPlugin 的 Rerank（含 RRF 融合）
         if (useRerank && hits.length > 0) {
@@ -339,6 +344,7 @@ class TDBPlaceholderProcessor {
             }
         }
 
+        execution.currentCoreNativeAuthority()?.assertCurrent();
         return hits;
     }
 
@@ -514,6 +520,10 @@ class TDBPlaceholderProcessor {
         const opts = this._parseModifiers(modifiers, defaultK || 5);
 
         try {
+            // Authorize the requested libraries before reading their metadata or
+            // sending names/descriptions to the embedding provider.
+            if (execution.isCoreTurn() &&
+                !this.tdbKnowledgeManager.selectLibraries({ libraries: libraryNames }).length) return '';
             // 门控：库名/增强向量相似度
             const { maxSim, avgThreshold } = await this._computeGate(queryVector, libraryNames);
 
