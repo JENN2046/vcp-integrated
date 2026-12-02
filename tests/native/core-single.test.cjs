@@ -779,3 +779,55 @@ test('a provider-marked malformed FC cannot dispatch a Core tool or commit a rep
     assert.equal(f.core.store.db.prepare('SELECT COUNT(*) AS n FROM work_invocations WHERE work_id=?').get(workId).n, 0);
     assert.equal(f.core.store.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE conversation_id=? AND role='assistant'").get(key).n, 0);
 });
+
+test('single reply regeneration and desktop branching use the Core ledger and existing routes', async t => {
+    const provider = await localProvider(t);
+    const { chat } = host(provider);
+    const f = await coreFixture(t, chat);
+    const { route, key, descriptor } = await f.define({ config: fixtureConfig });
+    const phone = await f.mobile();
+    const desktop = await f.desktop();
+    const finish = (res, content) => res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+    provider.setReply((_body, res) => finish(res, 'Original Core reply'));
+    const original = await phone.call(route + '/send', { requestId: 'original-rerun', text: 'One real prompt.' }, 202);
+    await wait(() => f.core.store.work(original.id)?.status === 'completed', 'first reply');
+    const initial = await phone.call(route + '/messages');
+    const target = initial.messages[1];
+    const branch = await desktop.runtime.prepareSharedSend({
+        descriptor, kind: 'branch', name: 'Desktop ledger branch',
+        targetMessage: initial.messages[0], message: { id: 'fixture-desktop-branch' }
+    });
+    assert.equal(branch.handled, true);
+    const branchDescriptor = { ...descriptor, topicId: branch.topicId };
+    const branchHistory = await desktop.runtime.coreSingle.history(branchDescriptor);
+    assert.deepEqual(branchHistory.history.map(m => m.content), ['One real prompt.']);
+
+    const redoRoute = route + '/messages/' + target.id + '/redo';
+    assert.equal((await phone.call(redoRoute, { requestId: 'stale-rerun', revision: 999 }, 409)).error.code, 'MESSAGE_REVISION_CONFLICT');
+    let upstream;
+    provider.setReply((_body, res) => { upstream = res; });
+    const prep = await desktop.runtime.prepareSharedSend({
+        descriptor, kind: 'regenerate', targetMessage: target,
+        message: { id: 'fixture-desktop-regen' }
+    });
+    assert.equal(prep.coreRegenerated, true);
+    await wait(() => upstream, 'regeneration dispatch');
+    assert.deepEqual((await phone.call(route + '/messages')).messages.map(m => m.id), initial.messages.map(m => m.id));
+    assert.doesNotMatch(JSON.stringify(provider.calls.at(-1)), /Original Core reply/);
+    assert.match(JSON.stringify(provider.calls.at(-1)), /One real prompt\./);
+    assert.equal((await phone.call(route + '/send', { requestId: 'busy-rerun', text: 'Do not race.' }, 409)).error.code, 'CORE_REGENERATION_IN_PROGRESS');
+    finish(upstream, 'Replacement Core reply');
+    await wait(() => f.core.store.work(prep.workId)?.status === 'completed', 'regeneration settles');
+    const replacement = await phone.call(route + '/messages');
+    assert.deepEqual(replacement.messages.map(m => m.content), ['One real prompt.', 'Replacement Core reply']);
+    assert.equal(replacement.messages[0].id, initial.messages[0].id);
+    assert.notEqual(replacement.messages[1].id, target.id);
+    assert.equal(f.core.store.db.prepare('SELECT deleted FROM messages WHERE id=?').get(target.id).deleted, 1);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM messages WHERE conversation_id=? AND role='user'").get(key).n, 1);
+
+    provider.setReply((_body, res) => { res.writeHead(400); res.end('{}'); });
+    const fresh = replacement.messages[1];
+    const failed = await phone.call(route + '/messages/' + fresh.id + '/redo', { requestId: 'phone-rerun-failure', revision: fresh.revision }, 202);
+    await wait(() => ['failed','review_required'].includes(f.core.store.work(failed.id)?.status), 'failed regeneration settles');
+    assert.deepEqual((await phone.call(route + '/messages')).messages, replacement.messages);
+});

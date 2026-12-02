@@ -1926,6 +1926,10 @@ export const chatManager = (() => {
                 ...(modelSaveRef ? { modelSaveRef } : {}),
             });
             if (prepared?.success === false) throw failure(prepared.error || 'SHARED_SEND_UNAVAILABLE');
+            if (prepared?.coreRegenerated && prepared?.workId) {
+                if (isCurrent()) uiHelper.showToastNotification('已提交重新生成，原回复将在新回复保存后替换。', 'info');
+                return { handled: true };
+            }
             if (!prepared?.handled || prepared.turn?.kind !== 'regenerate' || prepared.turn.targetId !== targetMessage.id
                 || !prepared.replyId || !Array.isArray(prepared.history)) throw failure('SHARED_REGENERATION_RECEIPT_INVALID');
             replyId = prepared.replyId;
@@ -3071,6 +3075,21 @@ export const chatManager = (() => {
             originalTopic = itemConfig.topics.find(t => t.id === currentTopicId);
             const originalTopicName = normalizeTopicTitle(originalTopic ? originalTopic.name : "未命名话题");
             const newBranchTopicName = `${originalTopicName} (分支)`;
+            const descriptor = { itemType, itemId, topicId: currentTopicId };
+            const authority = await executionAuthority(descriptor);
+            if (authority.core) {
+                const result = await electronAPI.prepareSharedSend({
+                    descriptor, kind: 'branch', name: `${originalTopicName.slice(0, 95)} (分支)`, targetMessage: selectedMessage,
+                    message: { id: 'branch_' + crypto.randomUUID() }
+                });
+                if (!result?.handled || !result.topicId) throw Error(result?.error || 'CORE_BRANCH_UNCONFIRMED');
+                if (currentSelectedItemRef.get()?.id === itemId && currentTopicIdRef.get() === currentTopicId) {
+                    currentTopicIdRef.set(result.topicId);
+                    await loadChatHistory(itemId, itemType, result.topicId);
+                }
+                uiHelper.showToastNotification('已创建分支话题。', 'success');
+                return;
+            }
 
             if (itemType === 'agent') {
                 createResult = await electronAPI.createNewTopicForAgent(itemId, newBranchTopicName, true);

@@ -460,9 +460,35 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             try { await operation; }
             finally { if (pending.get(sharedId) === operation) pending.delete(sharedId); }
         },
-        async prepareSharedSend({ descriptor, message, localOnly }) {
+        async prepareSharedSend({ descriptor, message, localOnly, kind, targetMessage, name }) {
             if (localOnly) return { handled: false };
-            return runtime.coreSingle.send(descriptor, message);
+            if (kind !== 'regenerate' && kind !== 'branch') return runtime.coreSingle.send(descriptor, message);
+            await runtime.define(descriptor);
+            const client = runtime.coreSingle;
+            const mapping = client.mapping(descriptor);
+            const target = { messageId: targetMessage?.id, revision: targetMessage?.revision };
+            if (kind === 'regenerate') {
+                const receipt = await runtime.send(client.route(mapping, 'messages/' + encodeURIComponent(target.messageId) + '/redo'), {
+                    body: { requestId: message.id, revision: target.revision }
+                });
+                client.observe(mapping);
+                return { handled: true, coreRegenerated: true, workId: receipt.id };
+            }
+            const branch = await runtime.send(workspaceRoute + '/topic-creation', {
+                body: { requestId: message.id, name, sourceKey: mapping.sharedId, branchFrom: target }
+            });
+            if (remote) await loadRemoteDirectory();
+            else {
+                const { itemType, itemId } = descriptor;
+                const read = itemType === 'agent' ? readAgent : readGroup;
+                const owner = await read(itemId);
+                if (!owner.topics.some(topic => topic.id === branch.topicId)) {
+                    await writeOwner(itemType, itemId, { ...owner, topics: [...owner.topics,
+                        { id: branch.topicId, name, createdAt: Date.now() }] }, true);
+                    notifyDirectory?.();
+                }
+            }
+            return { handled: true, topicId: branch.topicId };
         },
         async saveOwnerConfig(request) {
             runtime.assertSharedAccess();

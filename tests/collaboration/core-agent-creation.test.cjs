@@ -240,7 +240,7 @@ test('Core Agent creation from mobile PWA preserves device scopes and a single c
         await page.click('[data-topic-key="' + createdKey + '"]');
         await page.waitForFunction(() => document.querySelector('#message-text')?.value === 'Draft for the original topic');
         await page.waitForSelector('article.user .message-branch-action', { visible: true });
-        await page.click('article.user .message-branch-action');
+        await page.$eval('article.user .message-branch-action', button => button.click());
         await page.waitForFunction(() => document.querySelector('#topic-creation-title')?.textContent === '创建分支');
         await page.$eval('#topic-creation-name', el => { el.value = 'Phone branch'; el.dispatchEvent(new Event('input', { bubbles: true })); });
         await page.click(topicDialog + ' button[type=submit]');

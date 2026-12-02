@@ -157,7 +157,7 @@ class CoreService {
     }
 
     async buildPacket(topic, work, config, previousTurn) {
-        const history = this.store.history(work);
+        const history = this.store.history(work).filter(message => message.id !== config.regenerateReply?.id);
         if (previousTurn) {
             const indices = history.flatMap((message, index) => message.sourceWorkId === work.id ? [index] : []);
             const insertAt = indices[previousTurn.includedCount];
@@ -256,6 +256,21 @@ class CoreService {
         if (admitted && config.group?.mode === 'jev') this.jev.input(topic, actor, config, { id: result.messageId, content: text });
         this.runner.wake();
         return result;
+    }
+
+    async regenerate(topic, actor, requestId, target, reauthorize) {
+        if (this.runner.draining) throw failure('HOST_DRAINING', 503);
+        const input = { regenerateReply: target };
+        const prior = this.store.replay(actor.principal, requestId, { key: topic.key, op: 'send', input });
+        if (prior) return prior;
+        const prepared = await this.prepareAdmissionConfiguration(topic);
+        reauthorize();
+        const receipt = this.store.admit(topic, actor.principal, requestId, input, () => {
+            prepared.assertCurrent();
+            return { config: { ...prepared.config, regenerateReply: target } };
+        });
+        this.runner.wake();
+        return receipt;
     }
 
     async invite(topic, actor, body, reauthorize, redo, { internal = false, game } = {}) {
@@ -565,6 +580,12 @@ class CoreService {
             this.local.authorize(actor, req.params.workspace, 'config');
             return actor;
         };
+        router.post('/:workspace/topic-creation', route((req, res) => {
+            if (this.runner.draining) throw failure('HOST_DRAINING', 503);
+            const actor = resolveActor(req, req.params.workspace, 'execute');
+            if (actor.kind !== 'desktop') throw failure('CORE_DESKTOP_REQUIRED', 403);
+            res.json(this.createMobileTopic(actor, req.params.workspace, req.body));
+        }));
         router.put('/:workspace/:key/definition', route(async (req, res) => {
             const actor = mutationActor(req);
             res.json(await this.local.define(req.params.key, req.body, config => this.supportsGroup(config), actor, () => mutationActor(req)));
@@ -837,10 +858,17 @@ class CoreService {
         }));
         router.post('/:workspace/:key/messages/:id/redo', route(async (req, res) => {
             const { actor, topic } = scope(req, 'execute');
-            if (actor.kind !== 'desktop') throw failure('CORE_GROUP_REDO_DESKTOP_REQUIRED', 403);
             const { revision, ...body } = req.body || {};
             if (!Number.isSafeInteger(revision) || revision < 1) throw failure('MESSAGE_REVISION_CONFLICT', 400);
-            await this.invite(topic, actor, body, () => scope(req, 'execute'), { id: req.params.id, revision });
+            const target = { id: req.params.id, revision };
+            if (topic.ownerType === 'agent') {
+                if (Object.keys(body).some(key => key !== 'requestId')) throw failure('INVALID_CORE_SUBMISSION', 400);
+                if (actor.kind === 'mobile') this.remote.requireSubmissionContext(req);
+                await this.regenerate(topic, actor, body.requestId, target, () => scope(req, 'execute'));
+            } else {
+                if (actor.kind !== 'desktop') throw failure('CORE_GROUP_REDO_DESKTOP_REQUIRED', 403);
+                await this.invite(topic, actor, body, () => scope(req, 'execute'), target);
+            }
             res.status(202).json(this.receipt(topic, actor.principal, body.requestId));
         }));
         router.post('/:workspace/:key/messages/:id', route((req, res) => {

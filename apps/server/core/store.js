@@ -197,9 +197,32 @@ class CoreStore {
         ) AS value`).get(key, key).value + 1024;
     }
 
+    latestRegenerationTarget(key, { id, revision }) {
+        const latest = this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 ORDER BY ordinal DESC LIMIT 1').get(key);
+        if (!latest || latest.id !== id || latest.role !== 'assistant' || latest.checkpoint_json) {
+            throw failure('CORE_REGENERATION_LATEST_REPLY_REQUIRED');
+        }
+        if (latest.rev !== revision) throw failure('MESSAGE_REVISION_CONFLICT');
+        const work = latest.source_work_id && this.work(latest.source_work_id);
+        if (work?.status !== 'completed' || work.reply_message_id !== id || !work.user_message_id) {
+            throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        }
+        const anchor = this.db.prepare("SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0 AND role='user'")
+            .get(key, work.user_message_id);
+        const preceding = this.db.prepare('SELECT id FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal<? ORDER BY ordinal DESC LIMIT 1')
+            .get(key, latest.ordinal);
+        if (!anchor || preceding?.id !== anchor.id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        return anchor;
+    }
+
     admit(topic, principal, requestId, input, prepare) {
         return this.command(principal, requestId, { key: topic.key, op: 'send', input }, () => {
             this.ensureConversation(topic);
+            if (this.db.prepare(`SELECT 1 FROM works WHERE conversation_id=?
+                AND status IN ('queued','running','waiting_approval','cancelling')
+                AND json_type(frozen_config_json,'$.regenerateReply')='object'`).get(topic.key)) {
+                throw failure('CORE_REGENERATION_IN_PROGRESS');
+            }
             if (this.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status='review_required'").get(topic.key)) {
                 throw failure('WORK_REVIEW_REQUIRED');
             }
@@ -216,17 +239,20 @@ class CoreStore {
                 if (target.role !== 'assistant' || this.message(target).agentId !== input.inviteAgentId) throw failure('GROUP_REDO_SPEAKER_MISMATCH');
                 this.applyMessageMutation(topic.key, id, { revision, delete: true });
             }
+            const regeneration = config.regenerateReply;
+            if (regeneration) this.requireIdleCompaction(topic.key);
             const invitation = Boolean(input.inviteAgentId);
-            const anchor = invitation && this.db.prepare(`SELECT id FROM messages
+            const anchor = regeneration ? this.latestRegenerationTarget(topic.key, regeneration) : invitation && this.db.prepare(`SELECT id FROM messages
                 WHERE conversation_id=? AND deleted=0 ORDER BY role='user' DESC,ordinal DESC LIMIT 1`).get(topic.key);
-            const userId = invitation ? anchor?.id ?? null : randomUUID();
+            const existingUser = invitation || Boolean(regeneration);
+            const userId = existingUser ? anchor?.id ?? null : randomUUID();
             const workId = randomUUID();
-            const seq = invitation ? this.head(topic.key) : this.insertMessage({
+            const seq = existingUser ? this.head(topic.key) : this.insertMessage({
                 id: userId, key: topic.key, role: senderRole || 'user', content: input.text,
                 attachments, desktopReferences, senderName, after: ordinal,
                 historyMetadata: group ? { groupId: topic.ownerId, topicId: topic.topicId, isGroupMessage: true } : null
             });
-            if (!invitation) link?.(userId);
+            if (!existingUser) link?.(userId);
             this.db.prepare(`INSERT INTO works
                 (id,conversation_id,principal,request_id,status,admitted_seq,user_message_id,frozen_config_json,created_at,group_ordinal)
                 VALUES(?,?,?,?,'queued',?,?,?,?,?)`).run(workId, topic.key, principal, requestId, seq, userId, json(config), Date.now(), ordinal);
@@ -324,13 +350,14 @@ class CoreStore {
             () => this.applyMessageMutation(key, id, input));
     }
 
-    applyMessageMutation(key, id, input) {
+    applyMessageMutation(key, id, input, finishingRegeneration = false) {
         const row = this.db.prepare('SELECT * FROM messages WHERE id=? AND conversation_id=? AND deleted=0').get(id, key);
         if (!row) throw failure('MESSAGE_NOT_FOUND', 404);
         if (row.rev !== input.revision) throw failure('MESSAGE_REVISION_CONFLICT');
         if (row.checkpoint_json) throw failure('CORE_CHECKPOINT_IMMUTABLE');
         if (this.db.prepare(`SELECT 1 FROM works
-            WHERE (user_message_id=? OR id=?) AND status IN ('queued','running','waiting_approval','cancelling')`).get(id, row.source_work_id || '')) {
+            WHERE (user_message_id=? OR id=? OR (?=0 AND conversation_id=? AND json_extract(frozen_config_json,'$.regenerateReply.id')=?))
+            AND status IN ('queued','running','waiting_approval','cancelling')`).get(id, row.source_work_id || '', Number(finishingRegeneration), key, id)) {
             throw failure('MESSAGE_IN_ACTIVE_WORK');
         }
         const rev = row.rev + 1;
@@ -444,9 +471,20 @@ class CoreStore {
                 group_step=group_step+1,dispatched=0 WHERE id=?`).run(status, replyId, id);
             return { workId: id, replyId, seq, status, step: work.group_step, speaker: member.id };
         }
+        let after = user.ordinal + 1023;
+        if (config.regenerateReply) {
+            const { id: targetId, revision } = config.regenerateReply;
+            if (this.latestRegenerationTarget(work.conversation_id, config.regenerateReply).id !== work.user_message_id) {
+                throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+            }
+            this.applyMessageMutation(work.conversation_id, targetId, { revision, delete: true }, true);
+            // The tombstone keeps its original ordinal. The replacement is a new reply
+            // with its own Work identity and no collision with the source row.
+            after = undefined;
+        }
         const replyId = 'reply_' + id;
         const seq = this.insertMessage({ id: replyId, key: work.conversation_id, role: 'assistant',
-            content: final.content, after: user.ordinal + 1023, sourceWorkId: id });
+            content: final.content, after, sourceWorkId: id });
         this.db.prepare("UPDATE works SET status='completed', reply_message_id=?, pending_final_json=NULL, error_code=NULL WHERE id=?")
             .run(replyId, id);
         return { workId: id, replyId, seq, status: 'completed' };

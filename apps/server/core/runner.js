@@ -161,7 +161,7 @@ class CoreRunner {
             const topic = this.resolveAcceptedTopic(work);
             if (!topic) throw failure('WORK_AUTHORITY_REVOKED');
             if (config.game) this.desktopContext.gameNode(topic);
-            if (!group) await this.automaticCompaction(topic, work, config, signal, fence);
+            if (!group && !config.regenerateReply) await this.automaticCompaction(topic, work, config, signal, fence);
             const execute = async (agent, turn) => {
                 // Admission fixed this Work's identity and prompt together. Native
                 // persona edits affect later Work, not this Work's stable authority.

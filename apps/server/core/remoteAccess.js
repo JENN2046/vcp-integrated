@@ -110,7 +110,7 @@ class RemoteAccess {
         const authorize = (req, space, permission) => this.actor(find(req), kind, space, permission);
         const server = { serverUrl: this.url.origin, credentialExchangeAllowed: false, mode: 'core',
             modelSelection: Boolean(this.core.modelCatalog),
-            ...(mobile && { historySearch: Boolean(this.core.cds.binaryPath) }),
+            ...(mobile && { historySearch: Boolean(this.core.cds.binaryPath), regenerateSingle: true }),
             ...(mobile && this.speech && { localSpeech: true }) };
         router.use((req, res, next) => {
             // The only proxy trusted for this surface is the colocated TLS terminator.
