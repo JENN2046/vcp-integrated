@@ -112,8 +112,8 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | ContextFoldingV2 | 启用形态／messagePreprocessor/direct | 启用／messagePreprocessor/direct | — | 部分继承 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E30 |
 | CrossRefDailyPapers | 停用形态／static/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | DailyHot | 停用形态／static/nodejs/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
-| DailyNote | 启用形态／hybridservice/nodejs/direct | 停用形态／hybridservice/nodejs/direct | — | 已实现但未启用 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
-| DailyNoteManager | 启用形态／hybridservice/nodejs/direct | 启用列表与联想 | 桌面列表与联想已正式验收 | 部分继承 | 复用现有日记读取授权。整理需写入授权。 | E30、E51 |
+| DailyNote | 启用形态／hybridservice/nodejs/direct | 停用形态／hybridservice/nodejs/direct | — | 已实现但未启用 | 正式创建和更新仍停用。独立验收目录需要正式可信审批及限定写入入口。 | E07、E09、E53 |
+| DailyNoteManager | 启用形态／hybridservice/nodejs/direct | 启用列表与联想 | 桌面列表与联想已正式验收 | 部分继承 | 复用现有日记读取授权。正式 Core 在写入前拒绝整理。待可信审批绑定独立验收目录。 | E30、E51、E53 |
 | DailyNotePanel | 停用形态／service/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | DailyNoteSearcher | 启用形态／hybridservice/direct | 启用形态／hybridservice/direct | — | 部分继承 | 原生记忆代际与独立状态；日记权限按执行主体 | E03、E07 |
 | DeedPage | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
