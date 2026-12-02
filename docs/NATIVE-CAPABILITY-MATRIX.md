@@ -137,7 +137,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | GPTImageGen | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
 | ImageFileServer | 启用形态／service/nodejs/direct | 停用形态／service/nodejs/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | ImageProcessor | 启用形态／messagePreprocessor/nodejs/direct | 停用形态／messagePreprocessor/nodejs/direct | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
-| JennShootingOperations | 启用形态／synchronous/nodejs/stdio | — | — | 部分继承 | 业务事实由原系统持有。当前缺可核验的私有原生源码与业务只读入口。 | E09、E10、E48 |
+| JennShootingOperations | 启用形态／synchronous/nodejs/stdio | — | — | 部分继承 | 业务事实由原系统持有。已核验旧环境源码，正式环境仍缺业务适配依赖和经授权的只读入口。 | E09、E10、E48 |
 | LightMemo | 启用形态／hybridservice/direct | 启用形态／hybridservice/direct | — | 部分继承 | 原生记忆代际与独立状态；日记权限按执行主体 | E03、E07 |
 | LinuxLogMonitor | 停用形态／hybridservice/nodejs/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | LinuxLogMonitorServer | 停用形态／service/nodejs/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
@@ -175,7 +175,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | ScreenPilot | — | — | 停用形态／hybridservice/nodejs/direct | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | ScriptoriumCollaborator | — | — | 停用形态／hybridservice/nodejs/direct | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | SemanticGroupEditor | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
-| SkillBridge | 启用形态／static/nodejs/process_stdio | 启用／static/nodejs/process_stdio | — | 部分继承 | 原生宿主已刷新 11 项持久索引，已验证正式模型使用 PDF 技能指导。fullstack-dev 与 AnySearch 联用只验证工具返回，未证明按技能工作流执行，文件处理待验。 | E23、E25、E48 |
+| SkillBridge | 启用形态／static/nodejs/process_stdio | 启用／static/nodejs/process_stdio | — | 部分继承 | 原生宿主已刷新 11 项持久索引，已验证正式模型使用 PDF 技能指导。fullstack-dev 独立调用及与 AnySearch 联用均通过正式 Work 验收。技能文件处理仍待验。 | E23、E25、E48 |
 | SnowBridge | 停用形态／hybridservice/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | SpecStreamSearch | — | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | SSHManagerService | 启用形态／service/nodejs/direct | 停用形态／service/nodejs/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
