@@ -137,8 +137,24 @@ export function createMathRenderer({
                 if (!isValid()) return;
                 const formula = tail.splitText(expression.start - consumed);
                 tail = formula.splitText(expression.finish - expression.start);
-                const wrapper = root.ownerDocument.createElement('span');
-                wrapper.innerHTML = html;
+                const document = root.ownerDocument;
+                const wrapper = document.createElement('span');
+                const template = document.createElement('template');
+                template.innerHTML = html;
+                // KaTeX's trusted, trust:false layout uses inline metrics.
+                // Apply them through CSSOM so a strict host CSP need not
+                // permit inline styles in parsed message markup.
+                const styled = [...template.content.querySelectorAll('[style]')].map(element =>
+                    [element, element.getAttribute('style')]);
+                for (const [element] of styled) element.removeAttribute('style');
+                wrapper.append(template.content);
+                const scratch = document.createElement('span').style;
+                for (const [element, raw] of styled) {
+                    scratch.cssText = raw;
+                    for (const name of Array.from(scratch)) {
+                        element.style.setProperty(name, scratch.getPropertyValue(name), scratch.getPropertyPriority(name));
+                    }
+                }
                 formula.replaceWith(wrapper);
                 consumed = expression.finish;
                 yield;

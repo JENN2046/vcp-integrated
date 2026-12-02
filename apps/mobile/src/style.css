@@ -581,3 +581,33 @@ footer>* {max-width:var(--content); margin-inline:auto}
 #history .message[tabindex="-1"]:focus {outline:2px solid currentColor;outline-offset:-2px}
 
 .inline-reply-status {margin:0 0 8px auto;display:flex;justify-content:flex-end;align-items:center;gap:8px;color:var(--muted);font-size:.85rem}
+
+
+/* Native VCP template presentation, not a second message/history model. */
+.native-rich-message {
+ --primary-bg:var(--surface); --primary-text:var(--ink); --secondary-text:var(--muted);
+ --border-color:var(--line); --highlight-text:var(--accent);
+ white-space:normal; overflow-wrap:anywhere; min-width:0; max-width:100%;
+ overflow:auto; contain:layout paint; isolation:isolate;
+}
+.native-rich-message > :first-child {margin-top:0}
+.native-rich-message > :last-child {margin-bottom:0}
+.native-rich-message p {margin:.65em 0;line-height:1.64}
+.native-rich-message h1,.native-rich-message h2,.native-rich-message h3 {font-size:1.16em;line-height:1.35;margin:1em 0 .5em}
+.native-rich-message h4,.native-rich-message h5,.native-rich-message h6 {font-size:1em;margin:.8em 0 .4em}
+.native-rich-message ul,.native-rich-message ol {padding-inline-start:1.5em;margin:.55em 0}
+.native-rich-message blockquote {margin:.7em 0;padding:.3em .8em;border-inline-start:3px solid var(--edge);color:var(--muted)}
+.native-rich-message table {border-collapse:collapse;max-width:100%;font-size:.9em;margin:.8em 0}
+.native-rich-message td,.native-rich-message th {padding:7px 9px;border:1px solid var(--line);text-align:start;vertical-align:top}
+.native-rich-message th {background:var(--surface);font-weight:650}
+.native-rich-message pre {white-space:pre;overflow:auto;max-width:100%;padding:12px;background:var(--surface);border:1px solid var(--line);border-radius:9px;margin:.65em 0;font-size:.83em;line-height:1.5}
+.native-rich-message code {font-family:ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--surface);border-radius:3px;padding:.1em .3em}
+.native-rich-message pre code {background:none;padding:0}
+.native-rich-message a {color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.native-rich-message hr {border:0;border-top:1px solid var(--line);margin:1em 0}
+.native-rich-message img {max-width:100%;height:auto}
+.native-rich-message .native-sticker {display:inline-block;vertical-align:middle;max-width:min(10rem,100%);max-height:10rem;object-fit:contain}
+.native-rich-message .native-rich-diagram {display:block;margin:.8em auto;max-width:100%}
+.native-rich-message .katex-display {overflow:auto;max-width:100%;padding:.25em 0}
+.native-rich-message .native-rich-tool {padding:0 10px;border:1px solid var(--line);border-radius:9px;margin:.6em 0}
+.native-rich-message .native-rich-unavailable,.native-rich-message .native-sticker-unavailable {color:var(--muted);font-size:.85em}
