@@ -3,6 +3,7 @@ const fs = require('fs').promises;
 const path = require('path');
 const finalContextStore = require('../../modules/finalContextStore.js');
 const oneRingMemo = require('../../Plugin/OneRing/OneRingMemo.js');
+const nativeStatePath = require('../../Plugin/OneRing/nativeState');
 const {
     CONFIG_PATH: BRIDGE_CONFIG_PATH,
     DESCRIPTION: BRIDGE_CONFIG_DESCRIPTION,
@@ -69,7 +70,7 @@ async function readOneRingConfig() {
 }
 
 function getOneRingConfigPath() {
-    return path.join(__dirname, '..', '..', 'Plugin', 'OneRing', 'OneRingConfig.json');
+    return nativeStatePath(undefined, 'OneRingConfig.json');
 }
 
 module.exports = function() {

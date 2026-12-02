@@ -3,22 +3,25 @@
 // 表结构：messages(id, agentName, role, senderName, frontendSource, content, timestamp, postContextHash)
 
 const path = require('path');
+const nativeStatePath = require('./nativeState');
 let Database;
 try { Database = require('better-sqlite3'); } catch (e) {console.error('[OneRingDB] better-sqlite3 not available:', e.message);
 }
 
-const DB_DIR = path.join(__dirname, 'data');
-const dbCache = new Map(); // agentName -> db instance
+const dbCache = new Map(); // database path -> db instance
 
 function getDb(agentName, projectBasePath) {
-    if (dbCache.has(agentName)) return dbCache.get(agentName);
+    if (typeof agentName !== 'string' || !agentName.trim() || agentName === '.' || agentName === '..' ||
+        /[<>:"/\\|?*\x00-\x1f]/.test(agentName)) throw Error('Invalid OneRing agent name');
+    const dir = nativeStatePath(projectBasePath, 'data');
+    const file = path.join(dir, `${agentName}.db`);
+    if (dbCache.has(file)) return dbCache.get(file);
     if (!Database) throw new Error('better-sqlite3 unavailable');
 
     const fs = require('fs');
-    const dir = projectBasePath ? path.join(projectBasePath, 'Plugin', 'OneRing', 'data') : DB_DIR;
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
-    const db = new Database(path.join(dir, `${agentName}.db`));
+    const db = new Database(file);
     db.pragma('journal_mode = WAL');
     db.exec(`CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -56,7 +59,7 @@ function getDb(agentName, projectBasePath) {
     if (!postTurnColumns.includes('requestTotalBlockCount')) {
         db.prepare('ALTER TABLE postTurns ADD COLUMN requestTotalBlockCount INTEGER').run();
     }
-    dbCache.set(agentName, db);
+    dbCache.set(file, db);
     return db;
 }
 

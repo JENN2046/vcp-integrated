@@ -14,7 +14,7 @@ const system = content => ({ role: 'system', content });
 const user = content => ({ role: 'user', content });
 const rag = text => `<!-- VCP_RAG_BLOCK_START -->${text}<!-- VCP_RAG_BLOCK_END -->`;
 
-function loadRing() {
+function loadRing(coreAlias) {
     const sandbox = {
         module: { exports: {} },
         __dirname: path.dirname(filename),
@@ -22,6 +22,11 @@ function loadRing() {
         process,
         require(name) {
             if (name === './OneRingFuzzy.js') return fuzzy;
+            if (name === './nativeState') return require('../Plugin/OneRing/nativeState');
+            if (name === '../../modules/requestExecutionContext') return {
+                isCoreTurn: () => coreAlias !== undefined,
+                agentPrompt: alias => alias === coreAlias ? 'fixed persona' : undefined,
+            };
             if (name === './OneRingMemo.js') {
                 return { DEFAULT_CONFIG: {}, injectMemo: messages => messages };
             }
@@ -113,4 +118,14 @@ test('final metadata recovery honors temporary contract over attached metadata a
     assert.equal(meta.lastUserTimestamp, '2026-10-10 12:00:00');
     assert.match(messages[2].content, /发送于VCPChat/);
     assert.equal(ring.extractMetaFromMessages(JSON.parse(JSON.stringify(messages))).frontendSource, 'VCPMobile');
+});
+
+test('Core OneRing uses the bound persona for retrieval and terminal metadata', async () => {
+    const request = [system(main), user('你好')];
+    const rejected = loadRing('其他人');
+    assert.equal(await rejected.processMessages(request, {}), request);
+    assert.equal(rejected.extractMetaFromMessages(request), null);
+    const accepted = loadRing('小克');
+    const result = await accepted.processMessages(request, {});
+    assert.equal(result.__oneRingMeta.agentName, '小克');
 });

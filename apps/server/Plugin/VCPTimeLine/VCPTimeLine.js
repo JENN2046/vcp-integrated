@@ -66,7 +66,7 @@ class VCPTimeLine {
     }
 
     getConfigPath() {
-        return path.join(__dirname, 'config.json');
+        return path.join(process.env.VCP_TIMELINE_NATIVE_STATE_DIR || __dirname, 'config.json');
     }
 
     normalizePositiveInteger(value, fallback, min = 1, max = 1000000) {
@@ -156,7 +156,7 @@ class VCPTimeLine {
     }
 
     getAutoSyncStatePath() {
-        return path.join(__dirname, 'auto_sync_state.json');
+        return path.join(process.env.VCP_TIMELINE_NATIVE_STATE_DIR || __dirname, 'auto_sync_state.json');
     }
 
     async runAutoSync(now = new Date(), tz = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai') {
@@ -355,7 +355,7 @@ class VCPTimeLine {
     }
 
     getSummaryPath() {
-        return path.join(__dirname, 'timeline_summaries.json');
+        return path.join(process.env.VCP_TIMELINE_NATIVE_STATE_DIR || __dirname, 'timeline_summaries.json');
     }
 
     async readSummaryStore() {

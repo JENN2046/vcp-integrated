@@ -15,6 +15,8 @@ const timelineCommon = require('./OneRingTimelineCommon.js');
 const { RawClientTimelineStrategy, probeRawClientTimestampBindings } = require('./OneRingRawClientTimeline.js');
 const { ServerInferredTimelineStrategy } = require('./OneRingServerInferredTimeline.js');
 const oneRingMemo = require('./OneRingMemo.js');
+const execution = require('../../modules/requestExecutionContext');
+const canUseAgentMemory = agent => !execution.isCoreTurn() || execution.agentPrompt(agent) !== undefined;
 const { isMetaThinkingV3Message } = require(path.resolve(__dirname, '../../modules/messageProcessor.js'));
 
 // ─── 触发语法解析 ────────────────────────────────────────────────────────────
@@ -551,7 +553,8 @@ let config = {};
 let projectBasePath = '';
 let debugMode = false;
 let hotConfig = { ...DEFAULT_HOT_CONFIG };
-let hotConfigPath = path.join(__dirname, HOT_CONFIG_FILE_NAME);
+const nativeStatePath = require('./nativeState');
+let hotConfigPath = nativeStatePath(undefined, HOT_CONFIG_FILE_NAME);
 let hotConfigWatcher = null;
 
 function toBoolean(value, defaultValue = true) {
@@ -1002,6 +1005,7 @@ class OneRingPreprocessor {
 
         const onlyTriggerMatch = getLastOnlyTriggerMatch(systemText);
         const agentName = triggerMatch[1].trim();
+        if (!canUseAgentMemory(agentName)) return originalMessages || messages;
         const frontendSource = getTemporaryFrontendSource(originalMessages || messages) || triggerMatch[2].trim();
         const triggerMode = (triggerMatch[3] || '').trim();
         const onlyMode = triggerMode.toLowerCase() === 'only' || !!onlyTriggerMatch;
@@ -3086,7 +3090,7 @@ class OneRingPreprocessor {
         const agentName = attachedMeta?.agentName || (triggerMatch ? triggerMatch[1].trim() : null) || noticeMeta?.agentName || null;
         const temporaryFrontendSource = getTemporaryFrontendSource(messages);
         const frontendSourceFromTrigger = temporaryFrontendSource || attachedMeta?.frontendSource || (triggerMatch ? triggerMatch[2].trim() : null) || noticeMeta?.frontendSource || null;
-        if (!agentName || !frontendSourceFromTrigger) return null;
+        if (!agentName || !frontendSourceFromTrigger || !canUseAgentMemory(agentName)) return null;
 
         const tailPostBatch = this._findTailPostBatch(messages, config.ONERING_USER_NAME || 'Ryan', agentName);
         const tailMeta = tailPostBatch?.user ? getOneRingTailMeta(tailPostBatch.user.message.content) : null;
@@ -3472,7 +3476,7 @@ class OneRingPreprocessor {
         projectBasePath = config.PROJECT_BASE_PATH || '';
         this._projectBasePath = projectBasePath;
         oneRingMemo.configure({ projectBasePath, runtimeConfig: config });
-        hotConfigPath = path.join(projectBasePath || path.join(__dirname, '..', '..'), 'Plugin', 'OneRing', HOT_CONFIG_FILE_NAME);
+        hotConfigPath = nativeStatePath(projectBasePath, HOT_CONFIG_FILE_NAME);
         setupHotConfigWatcher();
         console.log(`[OneRing] Initialized. agent-scoped SQLite at ${projectBasePath}/Plugin/OneRing/data/`);
     }

@@ -90,8 +90,10 @@ function configure(options = {}) {
     runtimeConfig = options.runtimeConfig || runtimeConfig;
 }
 
+const nativeStatePath = require('./nativeState');
+
 function getStoreDir() {
-    return path.join(projectBasePath || path.join(__dirname, '..', '..'), 'Plugin', 'OneRing', 'memo');
+    return nativeStatePath(projectBasePath, 'memo');
 }
 
 function safeAgentFileName(agentName) {
@@ -140,7 +142,7 @@ function updateMemoText(agentName, summary) {
 
 function listAgentNames() {
     const names = new Set();
-    const dataDir = path.join(projectBasePath || path.join(__dirname, '..', '..'), 'Plugin', 'OneRing', 'data');
+    const dataDir = nativeStatePath(projectBasePath, 'data');
     try {
         for (const file of fs.readdirSync(dataDir)) {
             if (file.toLowerCase().endsWith('.db')) names.add(file.slice(0, -3));

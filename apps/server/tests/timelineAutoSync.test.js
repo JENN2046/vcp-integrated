@@ -162,3 +162,38 @@ test('two auto-sync Agents overlap and persist both results', { timeout: 5000 },
         assert.equal(state[agent][month].summarySourceHash, createHash('sha256').update(file.content).digest('hex'));
     }
 });
+
+test('OneRing database and timeline state reopen outside read-only plugin source', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'native-memory-state-'));
+    const ringPath = path.join(root, 'onering');
+    const timelinePath = path.join(root, 'timeline');
+    const original = [process.env.ONERING_NATIVE_STATE_DIR, process.env.VCP_TIMELINE_NATIVE_STATE_DIR];
+    process.env.ONERING_NATIVE_STATE_DIR = ringPath;
+    process.env.VCP_TIMELINE_NATIVE_STATE_DIR = timelinePath;
+    const oneRing = require('../Plugin/OneRing/OneRingDB');
+    const template = require('../Plugin/VCPTimeLine/VCPTimeLine');
+    const timeline = new template.constructor();
+    t.after(async () => {
+        await timeline.shutdown();
+        oneRing.closeAll();
+        for (const [i,key] of ['ONERING_NATIVE_STATE_DIR','VCP_TIMELINE_NATIVE_STATE_DIR'].entries()) {
+            if (original[i] === undefined) delete process.env[key];
+            else process.env[key] = original[i];
+        }
+        await fs.rm(root,{recursive:true,force:true});
+    });
+    const db = oneRing.getDb('Fixture', root);
+    assert.equal(db.name,path.join(ringPath,'data','Fixture.db'));
+    assert.throws(()=>oneRing.getDb('../escape',root),/Invalid OneRing agent name/);
+    db.exec('create table fixture_roundtrip (text text); insert into fixture_roundtrip values (\'retained\')');
+    oneRing.closeAll();
+    assert.equal(oneRing.getDb('Fixture',root).prepare('select text from fixture_roundtrip').get().text,'retained');
+
+    const config = await timeline.saveConfig({enabled:false});
+    assert.equal(config.enabled,false);
+    assert.equal(timeline.getConfigPath(),path.join(timelinePath,'config.json'));
+    assert.equal(timeline.getAutoSyncStatePath(),path.join(timelinePath,'auto_sync_state.json'));
+    assert.equal(timeline.getSummaryPath(),path.join(timelinePath,'timeline_summaries.json'));
+    const reopened = new template.constructor();
+    assert.equal((await reopened.readConfig()).enabled,false);
+});
