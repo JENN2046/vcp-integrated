@@ -3,9 +3,39 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash, generateKeyPairSync, sign } = require('node:crypto');
+const fs = require('node:fs');
 const express = require('express');
 const { createTrustedHuman, createTrustedHumanRouter } = require('../core/trustedHuman');
 const { createHumanClientTransport } = require('../../desktop/modules/services/trustedConversation/humanClientTransport.cjs');
+
+test('production admission requires the mounted block device to match the configured anchor UUID', t => {
+    const origin = 'https://desktop.fixture.invalid';
+    const uuid = 'b3ffddf1-2a63-4cfb-a7bc-aa295efde852';
+    const anchor = '/not-a-production-anchor';
+    const env = {
+        VCP_CORE_TRUSTED_CLIENT_REGISTRY: '/not-a-production-registry',
+        VCP_CORE_TRUSTED_CLIENT_ANCHOR: anchor,
+        VCP_CORE_TRUSTED_CLIENT_ENROLLMENT_FINGERPRINT: 'a'.repeat(64)
+    };
+    assert.throws(() => createTrustedHuman({ origin, env }), /TRUSTED_CLIENT_HOST_CONFIGURATION_INVALID/);
+    env.VCP_CORE_TRUSTED_CLIENT_ANCHOR_UUID = uuid;
+    let deviceId = 64786;
+    const original = fs.statSync;
+    t.mock.method(fs, 'statSync', (path, ...options) => {
+        if (path === anchor) return { isDirectory: () => true, dev: 64785 };
+        if (path === '/dev/disk/by-uuid/' + uuid) {
+            if (deviceId === null) throw Object.assign(Error('Missing device'), { code: 'ENOENT' });
+            return { isBlockDevice: () => true, rdev: deviceId };
+        }
+        return original(path, ...options);
+    });
+    assert.throws(() => createTrustedHuman({ origin, env }), { code: 'TRUSTED_CLIENT_ANCHOR_DEVICE_MISMATCH' });
+    deviceId = null;
+    assert.throws(() => createTrustedHuman({ origin, env }), { code: 'TRUSTED_CLIENT_ANCHOR_DEVICE_MISMATCH' });
+    deviceId = 64785;
+    // The UUID check succeeds; the store still independently requires its real, valid pair.
+    assert.throws(() => createTrustedHuman({ origin, env }), { code: 'TRUSTED_CLIENT_RECOVERY_LOCKDOWN' });
+});
 
 test('trusted desktop registration, authentication, replay rejection and revocation over Core HTTP', async t => {
     const origin = 'https://desktop.fixture.invalid';

@@ -1,6 +1,7 @@
 'use strict';
 
 const express = require('express');
+const fs = require('node:fs');
 const { ApprovalReceiptAuthority, digest } = require('../modules/approvalReceiptAuthority');
 const { HumanClientAdmission } = require('../modules/humanClientAdmission');
 const { TrustedClientAuthorityStore } = require('../modules/trustedClientAuthorityStore');
@@ -10,14 +11,29 @@ const mountPath = '/human-client';
 const publicRoot = '/core/api' + mountPath;
 const decisionFields = 'decision,requestId,targetDigest';
 
+function assertTrustedAnchorDevice(anchorRoot, uuid) {
+    try {
+        const anchor = fs.statSync(anchorRoot);
+        const device = fs.statSync('/dev/disk/by-uuid/' + uuid);
+        if (anchor.isDirectory() && device.isBlockDevice() && anchor.dev === device.rdev) return;
+    } catch {
+        // A missing device or inaccessible mount closes the trusted surface.
+    }
+    throw Object.assign(new Error('TRUSTED_CLIENT_ANCHOR_DEVICE_MISMATCH'),
+        { code: 'TRUSTED_CLIENT_ANCHOR_DEVICE_MISMATCH' });
+}
+
 function createTrustedHuman({ origin, env, pluginManager, workspace }) {
     const registryRoot = env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
     const anchorRoot = env.VCP_CORE_TRUSTED_CLIENT_ANCHOR;
+    const anchorUuid = env.VCP_CORE_TRUSTED_CLIENT_ANCHOR_UUID;
     const fingerprint = env.VCP_CORE_TRUSTED_CLIENT_ENROLLMENT_FINGERPRINT;
-    if (!registryRoot && !anchorRoot && !fingerprint) return null;
-    if (!registryRoot || !anchorRoot || !/^[a-f0-9]{64}$/.test(fingerprint || '')) {
+    if (!registryRoot && !anchorRoot && !anchorUuid && !fingerprint) return null;
+    if (!registryRoot || !anchorRoot || !/^[a-f0-9]{64}$/.test(fingerprint || '') ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(anchorUuid || '')) {
         throw new Error('TRUSTED_CLIENT_HOST_CONFIGURATION_INVALID');
     }
+    assertTrustedAnchorDevice(anchorRoot, anchorUuid);
     const store = new TrustedClientAuthorityStore({ registryRoot, anchorRoot });
     return createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace });
 }
