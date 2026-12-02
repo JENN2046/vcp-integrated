@@ -85,6 +85,10 @@
 
 | E50 | shooting-read-state-r1 的 NEXT-URLFETCH-RUNTIME.json | 正式服务账户经现有浏览器管理器未找到 Chrome。网页正文可继续沿用 E22 的正式 AnySearch 提取。 | 原浏览器链缺可验证的公网出站隔离，截图链将图床凭据写入返回链接。浏览器模式保持停用，待受托管浏览器及安全资源入口齐备。 |
 
+| E51 | diary-timed-async-r1 的 DIARY-ASSOCIATE-FORMAL.json | Kerr 正式 Work fccd1c5e…73bb 完成。DailyNoteManager associate 调用一次并 returned，从已授权的一个源文件召回 3 条去重结果，均在同一个已授权目录。回执只保存数量与结果哈希。 | 列表继承 E30。此处验收联想读取，日记创建、更新和整理仍需既有写入授权。 |
+
+| E52 | diary-timed-async-r1 的 FORMAL-TIMED-BOUNDARY.json、FORMAL-ASYNC-CALLBACK-INVENTORY.json | 正式 Work 7452d9f9…4083 携带 timely_contact 请求 SciCalculator，账本记为 CORE_TOOL_NOT_MIGRATED，零下游工具调用、零待执行和结果文件。正式宿主的通用回调路由存在，当前没有已启用的独立异步回调插件。 | 定时正向验收仍缺能保留发起身份和审批的正式执行入口。通用异步结算仍缺已准入的真实任务生产者。独立 AA 归档沿用既有验收。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单

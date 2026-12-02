@@ -30,12 +30,12 @@
 | 长会话压缩与回读 | [Core API](../apps/server/core/service.js)、[桌面原生压缩](../apps/desktop/modules/chat/contextCompactionService.js)。原消息和压缩快照分别可回读。 | 桌面原生压缩 | 具备压缩、回读和取消候选 | 桌面入口与跨端回归证据已归档，正式长会话场景待补 | 部分继承。验证时保留原消息及同步游标。E06、E08 |
 | RAG、LightMemo、原生日记检索与 Vexus 冷库 | [RAG 插件](../apps/server/Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js)、[LightMemo](../apps/server/Plugin/LightMemo/LightMemo.js)、[权限](../apps/server/core/nativeCapabilityGrants.js)。日记及热、冷代际属原生。 | 三项清单启用 | Kerr 的知识召回、冷库前置拒绝已有正式证据 | 两端读正式结果，范围随执行主体 | 部分继承。读路径已验，独立 Kerr 语料缺失，记忆前处理与管理需分开验收。E03、E07 |
 | OneRing、ContextFoldingV2、MemoryThinkingTray、VCPTimeLine | [原生前处理](../apps/server/modules/chatCompletionHandler.js)，OneRing 与时间线各持有独立状态。 | OneRing 与时间线已退出旧端写入 | 正式 Core 已加载四项能力 | 桌面正式 Kerr Work 已确认独立库结算 | 部分继承。已验证托盘中的时间线摘要注入。时间线详情和长会话折叠均有正式 Work，历史跨端召回仍待验。E30、E31、E34、E35 |
-| 日记管理、语义分组与思维簇 | [日记 API](../apps/server/routes/dailyNotesRoutes.js)、[RAG 管理](../apps/server/routes/admin/rag.js)。原生目录与配置持有写入事实。 | 相应管理插件清单启用 | 原生路由已存在，管理插件未全部启用 | 管理入口与会话展示分域 | 部分继承。核对管理员角色、受控写入、索引收敛及回读。E07 |
+| 日记管理、语义分组与思维簇 | [日记 API](../apps/server/routes/dailyNotesRoutes.js)、[RAG 管理](../apps/server/routes/admin/rag.js)。原生目录与配置持有写入事实。 | 相应管理插件清单启用 | 原生路由已存在，管理插件未全部启用 | 管理入口与会话展示分域，列表和联想已有正式 Work | 部分继承。写入、整理、索引收敛及回读仍需既有写入授权。E07、E30、E51 |
 | 人格、提示词与 Agent 状态 | [AgentManager](../apps/server/modules/agentManager.js)、[人格生命周期](native-persona-lifecycle-r1.md)、执行快照。 | 原生 Agent、OpenHerPersona | Kerr 别名真实绑定，OpenHerPersona 清单未启用 | 配置桌面可绑定；原生编辑和多端状态需复验 | 部分继承。人格文本不构成执行或资源身份。E03、E05 |
 | 群聊、JEV、规则与牌局 | [规则权威](../apps/server/core/tavernAuthoring.js)、[原生 Tavern](../apps/server/Plugin/VCPTavern)。本地领域状态与正式规则修订分域。 | Tavern 清单启用 | 正式规则尚未初始化，外部 JEV 允许列表为空 | 桌面原生规则候选，PWA 显示适用房间及邀请 | 部分继承。验证单文档规则、群聊顺序和真实外发权限。E08 |
 | 日用计算、搜索、天气、记录和简报 | [PluginManager](../apps/server/Plugin.js)、[普通工具回执](evidence/ordinary-tools/desktop/receipt.json)。Provider 和工具记录归原域。 | 代表清单启用 | 普通工具通用接线存在，多数代表插件未启用 | 原生工具结果可展示，设备和 Provider 需实测 | 已实现但未启用。先验受控代表流程，外部请求沿用现有审批。E08、E09 |
 | 摄影业务、图像生成及处理 | [原生多模态](../apps/server/modules/chatCompletionHandler.js)、[插件和恢复配置](core-native-config-restoration-r1.md)。订单和排程归原业务系统。 | JennShootingOperations、ImageProcessor 和生成工具清单启用 | 正式 Core 以旧插件 stdio 读取一个授权资源的摄影日简报 | 原生人工工具入口已返回真实排程修订和简报 | 部分继承。摄影只读已通过，其他命令、业务写入和图像工具仍独立验收。E09、E10、E49 |
-| Archery、定时和异步回调 | [执行期围栏](../apps/server/modules/requestExecutionContext.js)、[原生回调](../apps/server/modules/asyncResultStore.js)。父 Work 和原生任务独立。 | 多个异步与定时清单启用 | 通用接线及候选证据存在，正式各入口待核 | 具备任务状态与部分结果读取 | 因真实风险需要独立准入。实测受理、结果、取消和不确定状态的恢复。E08、E09 |
+| Archery、定时和异步回调 | [执行期围栏](../apps/server/modules/requestExecutionContext.js)、[原生回调](../apps/server/modules/asyncResultStore.js)。父 Work 和原生任务独立。 | 多个异步与定时清单启用 | Core 定时门禁拒绝未迁移调用。通用回调路由已注册，独立插件均停用 | AA 任务状态和归档沿用现有验收 | 因真实风险需要独立准入。定时须保留发起身份与审批，通用异步需要已准入的生产者。E08、E09、E52 |
 | 高敏审批和分布式本机操作 | [票据](../apps/server/core/wsTickets.js)、[可信人类身份](../apps/server/modules/trustedClientImplementationProfile.js)、[普通权限回归](../tests/collaboration/ordinary-tool-boundary.test.cjs)。 | 原生审批及节点权限 | 正式会话与可信人类授权分离 | QLL-6 设备已核验，本机工具按节点和实际权限运行 | 因真实风险需要独立准入。原生审批、派发围栏和独立授权均保留。E05、E08 |
 | 旧 NativeSync、移动镜像与旧图床 | [现行架构](ARCHITECTURE.md)、[正式入口](../apps/server/core/remoteAccess.js)。正式会话权威为 Core。 | 原生独立服务继续运行 | 已迁移会话走设备绑定、SSE、原生 Work 和按消息读图 | 桌面与 PWA 接续同一正式话题 | 已被现有机制替代，范围为已迁移的会话与读图。旧公网实际使用者和替代覆盖待核。E01、E03、E09 |
 
@@ -113,7 +113,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | CrossRefDailyPapers | 停用形态／static/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | DailyHot | 停用形态／static/nodejs/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | DailyNote | 启用形态／hybridservice/nodejs/direct | 停用形态／hybridservice/nodejs/direct | — | 已实现但未启用 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
-| DailyNoteManager | 启用形态／hybridservice/nodejs/direct | 启用列表与联想 | 桌面列表已正式验收 | 部分继承 | 复用现有日记读取授权。联想待正式 Work，整理需写入授权。 | E30 |
+| DailyNoteManager | 启用形态／hybridservice/nodejs/direct | 启用列表与联想 | 桌面列表与联想已正式验收 | 部分继承 | 复用现有日记读取授权。整理需写入授权。 | E30、E51 |
 | DailyNotePanel | 停用形态／service/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | DailyNoteSearcher | 启用形态／hybridservice/direct | 启用形态／hybridservice/direct | — | 部分继承 | 原生记忆代际与独立状态；日记权限按执行主体 | E03、E07 |
 | DeedPage | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
