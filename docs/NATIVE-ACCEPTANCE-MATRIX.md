@@ -23,6 +23,8 @@
 | E15 | native-parity-20261202 的 PHONE-E913D5D.json、DESKTOP-E913D5D-READBACK.json、PHONE-PRODUCTION-R4.json、continuation-candidate/PWA-PRODUCTION-E913D5D.json | 实体 Android 在隔离 Core 修改普通消息、重开回读并打开 AA 归档，独立桌面认证读取修订 2，未新增 Work。正式静态资产原子发布，43 项 HTTPS 校验通过，Android 核实正式地址 r4 已激活。r2 资产已逐项验证并留作原子回退。 | 隔离跨端证据与正式地址的 Worker 证据分开，正式手机会话尚未认证。 |
 | E16 | native-parity-20261202 的 MEMORY-COMBINED-PROBE.log | 现有 RAGDiaryPlugin、OneRing、ContextVectorManager 与 MemoryThinkingTray 组合回归通过。旧 OneRing 服务仍持有两个数据库文件句柄。 | 旧库由旧服务持有。正式切换需明确日记写入、前处理生命周期及禁止共写的落盘机制。 |
 
+| E17 | native-parity-20261202 的 SCI-RUNTIME-PROBE.json | 正式主机的独立只读 Python 依赖目录已建立。使用 Core 服务账户启动原生计算器，固定输入结果为 323。 | 正式服务 PATH、插件启用和符号表达式权限仍维持原配置。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单
