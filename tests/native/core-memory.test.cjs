@@ -28,6 +28,8 @@ test('authorized Core memory reads project inserts, edits and deletes into the n
     const histories = t.mock.method(core.store, 'cdsHistory');
     const first = await search('{红外光谱|长江大桥:2},[晚霞]');
     assert.deepEqual(first.windows[0].messages.map(message => message.msgId), ['bridge_before', 'bridge_target', 'bridge_after']);
+    assert.equal(Object.hasOwn(first, 'formattedResult'), false);
+    assert.deepEqual(Object.keys(first.windows[0].messages[0]).sort(), ['msgId', 'ordinal']);
     assert.deepEqual(histories.mock.calls.map(call => call.arguments[0]).sort(), [key, sibling.key].sort());
     histories.mock.resetCalls();
     assert.equal((await search('红外光谱', { excludeCurrentTopic: true })).windows.length, 0);

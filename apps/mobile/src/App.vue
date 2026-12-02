@@ -284,6 +284,53 @@ const searchedTopics=computed(()=>{const query=topicSearch.value.trim().toLocale
 const topicLimit=ref(30);
 watch([topicSearch,agentId,sourceFilter],()=>{topicLimit.value=30;});
 const activeAgent=computed(()=>agents.value.find(a=>a.id===agentId.value));
+const historyQuery=ref(''), historySearchState=ref(null), historySearching=ref(false);
+let historySearchRequest=0;
+const historySearchSource=computed(()=>visibleTopics.value.find(t=>t.coreSingle&&t.key===selected.value)||
+ visibleTopics.value.find(t=>t.coreSingle));
+watch([agentId,sourceFilter,historyQuery,()=>recoveryContext.value?.sessionMarker],()=>{
+ historySearchRequest++;
+ historySearchState.value=null;
+ historySearching.value=false;
+});
+async function searchTopicHistory(){
+ const topic=historySearchSource.value,query=historyQuery.value.trim();
+ if(!topic||!query||historySearching.value)return;
+ const turn=++historySearchRequest,epoch=authEpoch;
+ const current=()=>turn===historySearchRequest&&epoch===authEpoch;
+ historySearching.value=true;
+ historySearchState.value=null;
+ try{
+  const result=await api(corePath(topic)+'/memories',{query,windowBefore:0,windowAfter:0,resultLimit:20}, {},AbortSignal.timeout(35000));
+  if(!current())return;
+  const matches=new Map();
+  for(const window of result.windows||[]){
+   const source=visibleTopics.value.find(t=>t.key===window.topicId);
+   if(!source)continue;
+   for(const hit of window.messages||[]){
+    if(typeof hit.msgId!=='string'||!Number.isSafeInteger(hit.ordinal))continue;
+    const id=JSON.stringify([source.key,hit.msgId]);
+    matches.set(id,{id,key:source.key,title:source.topicName,messageId:hit.msgId,ordinal:hit.ordinal});
+   }
+  }
+  historySearchState.value={matches:[...matches.values()]};
+ }catch(error){
+  if(current())historySearchState.value={error:error.code==='CORE_CDS_UNAVAILABLE'?'此服务器的历史搜索暂未就绪。':'暂时无法搜索历史，请稍后重试。'};
+ }finally{if(current())historySearching.value=false;}
+}
+async function openHistoryMatch(match){
+ if(busy.value||!visibleTopics.value.some(t=>t.key===match.key))return;
+ if(selected.value!==match.key){selected.value=match.key;await changeTopic();}
+ if(selected.value!==match.key)return;
+ const index=messages.value.findIndex(message=>message.id===match.messageId);
+ closePanel();
+ if(index<0){notice.value='这条搜索结果已变更，请重新搜索。';return;}
+ historyStart.value=Math.min(historyStart.value,index);
+ await nextTick();
+ if(selected.value!==match.key)return;
+ history.value?.querySelector('[data-message-id="'+CSS.escape(match.messageId)+'"]')?.scrollIntoView({block:'center'});
+ trackHistoryEnd();
+}
 function openTopic(key){
  if(busy.value)return;
  if(key!==selected.value){selected.value=key;void changeTopic();}
@@ -1719,6 +1766,24 @@ async function sendCoreSteering(quote){
   if(!context||sameView(context))notice.value=recoveryMessage(error);
  }finally{busy.value=false;}
 }
+function canQuoteMessage(message){
+ return Boolean(canEditComposer.value&&currentTopic.value?.coreSingle&&currentTopic.value?.executable===true&&
+  !taskQuote.value&&!message.contextCompaction&&!message.nativeStickerParts?.length&&!message.desktopReferences?.length&&
+  ['user','assistant'].includes(message.role)&&typeof message.content==='string'&&message.content.trim());
+}
+async function quoteMessage(message){
+ if(!canQuoteMessage(message))return;
+ const original=message.content.trim();
+ const excerpt=original.length>1000?original.slice(0,1000)+'…':original;
+ const quote=excerpt.split(/\r?\n/).map(line=>'> '+line).join('\n');
+ const draft=text.value?text.value+'\n\n'+quote+'\n\n':quote+'\n\n';
+ if(draft.length>12000){notice.value='草稿已接近字数上限，引用未加入。';return;}
+ text.value=draft;
+ await nextTick();
+ composer.value?.focus();
+ composer.value?.setSelectionRange(draft.length,draft.length);
+}
+
 const messageEditor=ref(null), messageEditDialog=ref(null);
 function canManageMessage(message){
  return Boolean(currentTopic.value?.coreSingle&&currentTopic.value.executable===true&&historyContextReady.value&&
@@ -2103,6 +2168,21 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <button v-if="topicCreationKey&&(topicCreationSourceOption||pendingTopicCreation)" id="new-topic" class="quiet-button" type="button" :disabled="busy" @click="openTopicCreation">{{pendingTopicCreation?'核对新建话题':'新建话题'}}</button>
      <label class="topic-search"><MobileIcon name="search"/><span class="sr-only">搜索当前 Agent 的话题</span><input id="topic-search" v-model="topicSearch" type="search" placeholder="搜索话题名称或 ID" maxlength="160"></label>
     </div>
+    <details v-if="server?.historySearch&&historySearchSource" class="topic-options">
+     <summary>搜索消息历史</summary>
+     <form @submit.prevent="searchTopicHistory">
+      <label for="history-query">当前 Agent 或群聊的消息</label>
+      <input id="history-query" v-model="historyQuery" type="search" maxlength="200" placeholder="输入消息关键词">
+      <button type="submit" :disabled="historySearching||!historyQuery.trim()">{{historySearching?'搜索中…':'搜索'}}</button>
+     </form>
+     <p v-if="historySearchState?.error" role="alert">{{historySearchState.error}}</p>
+     <p v-else-if="historySearchState&&!historySearchState.matches.length" role="status">没有匹配的消息。</p>
+     <ul v-if="historySearchState?.matches?.length" class="topic-list">
+      <li v-for="match in historySearchState.matches" :key="match.id">
+       <button type="button" class="history-search-match" @click="openHistoryMatch(match)"><span><strong>{{match.title}}</strong><small>第 {{match.ordinal}} 条消息</small></span></button>
+      </li>
+     </ul>
+    </details>
     <ul v-if="searchedTopics.length" class="topic-list">
      <li v-for="t in searchedTopics.slice(0,topicLimit)" :key="t.key">
       <button type="button" :data-topic-key="t.key" :aria-current="t.key===selected?'true':undefined" :disabled="busy" @click="openTopic(t.key)">
@@ -2128,7 +2208,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <p v-else-if="currentTopic?.sharedSpaceId">此话题尚未启用附件传输。</p>
     </details>
    </nav>
-   <section ref="history" id="history" @scroll.passive="trackHistoryEnd" aria-label="聊天历史" :inert="navigationVisible || conversationPanel==='work'"><p v-if="historyProgress" class="history-progress" role="status">{{historyProgress.failed?'历史暂未加载完成，稍后重试':historyProgress.checking?'正在核对历史增量':'正在加载历史'}}<template v-if="historyProgress.total"> · {{historyProgress.loaded}} / {{historyProgress.total}}</template></p><button v-if="historyStart>0" class="earlier-messages" @click="showEarlierMessages">查看更早消息（还有 {{historyStart}} 条）</button><template v-for="m in visibleMessages" :key="m.id"><article class="message" :class="[m.role,{'snapshot-message':m.contextCompaction}]" :data-message-id="m.id" :tabindex="m.role==='assistant'?-1:undefined" :ref="m.role==='assistant'?el=>observeReplyElement(m.id,el):undefined"><div class="message-author" v-if="m.role!=='user'||m.name==='Flowlock'"><AgentAvatar v-if="m.role!=='user'&&!m.contextCompaction" :src="currentTopic?.ownerType==='group'?undefined:currentTopic?.avatar||activeAgent?.avatar" :name="m.name||currentTopic?.agentName"/><small>{{m.contextCompaction?'上下文快照':m.role==='user'?(m.name==='Flowlock'?'Flowlock':'你'):(m.name||currentTopic?.agentName||'Agent')}}</small></div><div v-if="currentTopic?.coreSingle&&m.role==='assistant'&&!m.contextCompaction&&typeof m.content==='string'&&m.content.length<=128000&&m.content" class="bubble rich-bubble"><NativeRichMessage :key="m.id+'/'+m.revision" :text="m.content" :parts="m.nativeStickerParts" :message-id="m.id" @open-report="openHistoryNativeResult" @prepare-action="prepareNativeAction" :base="'/mobile/api/'+corePath(currentTopic)+'/stickers/'+encodeURIComponent(m.id)"/></div><div v-else-if="m.nativeStickerParts?.length||(currentTopic?.coreSingle&&typeof m.content==='string'&&/<img\b|\/pw=/i.test(m.content))" class="bubble"><NativeStickerText :key="m.id+'/'+m.revision" :parts="m.nativeStickerParts" :fallback="m.content" :base="currentTopic?.coreSingle?'/mobile/api/'+corePath(currentTopic)+'/stickers/'+encodeURIComponent(m.id):''"/></div><div v-else-if="m.content?.length>128000" class="long-message"><button @click="toggleLongText(m)">{{expandedLongText.has(longTextKey(m))?'收起全文':'查看长文本'}} · {{m.content.length}} 字符</button><TextPages v-if="expandedLongText.has(longTextKey(m))" :text="m.content" class="bubble" style="max-height:60vh;overflow:auto"/></div><div v-else-if="m.content||!m.attachments?.length" class="bubble">{{typeof m.content==='string'?m.content:'此消息包含非文本内容，请在桌面查看'}}</div><button v-if="canManageMessage(m)" type="button" class="message-edit-action" @click="openMessageEditor(m)">编辑或删除</button><details v-if="m.desktopReferences?.length" class="desktop-references"><summary>桌面活引用 {{m.desktopReferences.length}} 项 · 原件和提取文本未同步</summary><div v-for="r in m.desktopReferences" :key="r.id"><strong>{{r.name}}</strong><small>{{r.workspaceRef ? r.workspaceRef.alias+' / '+r.workspaceRef.relPath : r.target}} · 需在来源电脑核对</small></div></details><div v-if="m.attachments?.length" class="attachments"><div v-for="(a,index) in m.attachments" :key="a.id+'/'+index" class="attachment"><template v-if="attachmentStates[m.id+'/'+a.id]?.state==='available'"><SharedAttachmentImage v-if="currentTopic?.sharedSpaceId&&attachmentStates[m.id+'/'+a.id]?.type?.startsWith('image/')" :key="generation+'/'+m.id+'/'+a.id" :url="attachmentUrl(m,a)" :alt="a.name||'图片附件'"></SharedAttachmentImage><img v-else-if="attachmentStates[m.id+'/'+a.id]?.type?.startsWith('image/')" :src="attachmentUrl(m,a)" :alt="a.name||'图片附件'" loading="lazy"><button class="attachment-open" @click="openAttachment(m,a)"><MobileIcon name="file"/><span>{{a.name||'查看附件'}}</span><MobileIcon name="chevron"/></button><details v-if="a.extractedText" class="attachment-text" @toggle="toggleAttachmentText(m,a,index,$event)"><summary>查看文本</summary><TextPages v-if="expandedAttachmentText.has(attachmentTextKey(m,a,index))" :text="a.extractedText"/></details></template><span v-else>{{a.name||'附件'}} · {{attachmentStates[m.id+'/'+a.id]?.state==='unsupported'?'原件类型暂不支持，引用已保留':attachmentStates[m.id+'/'+a.id]?.state==='corrupt'?'完整性校验失败':'附件暂未同步或正在确认'}}</span></div></div></article>
+   <section ref="history" id="history" @scroll.passive="trackHistoryEnd" aria-label="聊天历史" :inert="navigationVisible || conversationPanel==='work'"><p v-if="historyProgress" class="history-progress" role="status">{{historyProgress.failed?'历史暂未加载完成，稍后重试':historyProgress.checking?'正在核对历史增量':'正在加载历史'}}<template v-if="historyProgress.total"> · {{historyProgress.loaded}} / {{historyProgress.total}}</template></p><button v-if="historyStart>0" class="earlier-messages" @click="showEarlierMessages">查看更早消息（还有 {{historyStart}} 条）</button><template v-for="m in visibleMessages" :key="m.id"><article class="message" :class="[m.role,{'snapshot-message':m.contextCompaction}]" :data-message-id="m.id" :tabindex="m.role==='assistant'?-1:undefined" :ref="m.role==='assistant'?el=>observeReplyElement(m.id,el):undefined"><div class="message-author" v-if="m.role!=='user'||m.name==='Flowlock'"><AgentAvatar v-if="m.role!=='user'&&!m.contextCompaction" :src="currentTopic?.ownerType==='group'?undefined:currentTopic?.avatar||activeAgent?.avatar" :name="m.name||currentTopic?.agentName"/><small>{{m.contextCompaction?'上下文快照':m.role==='user'?(m.name==='Flowlock'?'Flowlock':'你'):(m.name||currentTopic?.agentName||'Agent')}}</small></div><div v-if="currentTopic?.coreSingle&&m.role==='assistant'&&!m.contextCompaction&&typeof m.content==='string'&&m.content.length<=128000&&m.content" class="bubble rich-bubble"><NativeRichMessage :key="m.id+'/'+m.revision" :text="m.content" :parts="m.nativeStickerParts" :message-id="m.id" @open-report="openHistoryNativeResult" @prepare-action="prepareNativeAction" :base="'/mobile/api/'+corePath(currentTopic)+'/stickers/'+encodeURIComponent(m.id)"/></div><div v-else-if="m.nativeStickerParts?.length||(currentTopic?.coreSingle&&typeof m.content==='string'&&/<img\b|\/pw=/i.test(m.content))" class="bubble"><NativeStickerText :key="m.id+'/'+m.revision" :parts="m.nativeStickerParts" :fallback="m.content" :base="currentTopic?.coreSingle?'/mobile/api/'+corePath(currentTopic)+'/stickers/'+encodeURIComponent(m.id):''"/></div><div v-else-if="m.content?.length>128000" class="long-message"><button @click="toggleLongText(m)">{{expandedLongText.has(longTextKey(m))?'收起全文':'查看长文本'}} · {{m.content.length}} 字符</button><TextPages v-if="expandedLongText.has(longTextKey(m))" :text="m.content" class="bubble" style="max-height:60vh;overflow:auto"/></div><div v-else-if="m.content||!m.attachments?.length" class="bubble">{{typeof m.content==='string'?m.content:'此消息包含非文本内容，请在桌面查看'}}</div><button v-if="canManageMessage(m)" type="button" class="message-edit-action" @click="openMessageEditor(m)">编辑或删除</button><button v-if="canQuoteMessage(m)" type="button" class="message-quote-action" @click="quoteMessage(m)">引用</button><details v-if="m.desktopReferences?.length" class="desktop-references"><summary>桌面活引用 {{m.desktopReferences.length}} 项 · 原件和提取文本未同步</summary><div v-for="r in m.desktopReferences" :key="r.id"><strong>{{r.name}}</strong><small>{{r.workspaceRef ? r.workspaceRef.alias+' / '+r.workspaceRef.relPath : r.target}} · 需在来源电脑核对</small></div></details><div v-if="m.attachments?.length" class="attachments"><div v-for="(a,index) in m.attachments" :key="a.id+'/'+index" class="attachment"><template v-if="attachmentStates[m.id+'/'+a.id]?.state==='available'"><SharedAttachmentImage v-if="currentTopic?.sharedSpaceId&&attachmentStates[m.id+'/'+a.id]?.type?.startsWith('image/')" :key="generation+'/'+m.id+'/'+a.id" :url="attachmentUrl(m,a)" :alt="a.name||'图片附件'"></SharedAttachmentImage><img v-else-if="attachmentStates[m.id+'/'+a.id]?.type?.startsWith('image/')" :src="attachmentUrl(m,a)" :alt="a.name||'图片附件'" loading="lazy"><button class="attachment-open" @click="openAttachment(m,a)"><MobileIcon name="file"/><span>{{a.name||'查看附件'}}</span><MobileIcon name="chevron"/></button><details v-if="a.extractedText" class="attachment-text" @toggle="toggleAttachmentText(m,a,index,$event)"><summary>查看文本</summary><TextPages v-if="expandedAttachmentText.has(attachmentTextKey(m,a,index))" :text="a.extractedText"/></details></template><span v-else>{{a.name||'附件'}} · {{attachmentStates[m.id+'/'+a.id]?.state==='unsupported'?'原件类型暂不支持，引用已保留':attachmentStates[m.id+'/'+a.id]?.state==='corrupt'?'完整性校验失败':'附件暂未同步或正在确认'}}</span></div></div></article>
     <template v-for="run in inlineRuns.get(m.id)" :key="run.id">
      <InlineAgentRun v-if="backgroundRunLabel(run)" :job="run" :status="backgroundRunLabel(run)" :tasks="backgroundTasks(run)"
       :connected="!coreDisconnected" @open-work="openInlineRun(run)"/>

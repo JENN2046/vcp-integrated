@@ -172,6 +172,23 @@ test('Core Agent creation from mobile PWA preserves device scopes and a single c
         await page.click('#send');
         await page.waitForFunction(() => document.querySelector('#history')?.textContent.includes('隔离模型回复'));
         assert.equal(provider.calls.length, 1);
+        await page.type('#message-text', 'Keep this draft');
+        await page.click('article.assistant .message-quote-action');
+        assert.equal(await page.$eval('#message-text', el => el.value), 'Keep this draft\n\n> 隔离模型回复\n\n');
+        assert.equal(provider.calls.length, 1);
+        await page.$eval('#message-text', el => { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); });
+        if (process.env.VCP_CORE_CDS_BINARY) {
+            await openList();
+            await page.$eval('#history-query', input => { input.closest('details').open = true; });
+            await page.type('#history-query', 'First manual message');
+            await page.click('#history-query + button');
+            await page.waitForSelector('.history-search-match', { visible: true, timeout: 30000 });
+            assert.match(await page.$eval('.history-search-match', el=>el.textContent), /主要对话/);
+            await page.click('.history-search-match');
+            await page.waitForFunction(() => !document.querySelector('#conversation-navigation').checkVisibility() &&
+                document.querySelector('#history').textContent.includes('First manual message'));
+            assert.equal(provider.calls.length, 1);
+        }
         assert.equal(provider.calls[0].model, 'first-chat');
         assert.equal(provider.calls[0].messages.some(message => JSON.stringify(message).includes('Keep replies short.')), true);
 

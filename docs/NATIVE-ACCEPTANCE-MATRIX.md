@@ -61,6 +61,10 @@
 
 | E38 | CROSS-DEVICE-MESSAGE-ACCEPTANCE.json | 同一正式话题中，实体 Android PWA 编辑普通用户测试消息到修订 2，并删除到墓碑修订 3。桌面两步均实时同步，手机重开页面仍不显示消息。助手回复及其他历史哈希不变，执行编辑删除前后 Work 均为 16。 | 覆盖手机发起普通消息操作与桌面收敛，复用已配对会话与既有 API。群聊重生成和富消息编辑独立验收。 |
 
+| E39 | FORMAL-ATTACHMENT-CROSS-DEVICE-ACCEPTANCE.json | 实体 Android 通过系统选档器上传 63 字节文本附件，正式 Work ff5e5519…1a2c 完成。PWA 通过已认证附件入口预览，桌面从同消息读回原件，两端及源文件 SHA-256 均一致。 | 验收范围为文本附件。 |
+
+| E40 | FORMAL-HISTORY-SEARCH-RUNTIME.json、[PWA 引用与搜索回归](../tests/collaboration/core-agent-creation.test.cjs)、[原生历史检索回归](../tests/native/core-memory.test.cjs) | PWA 普通消息引用追加到草稿，搜索复用 Core CDS 与历史读取。隔离实际 CDS 查询及跳转通过，手机搜索响应仅提供已授权的话题与消息位置。正式实例已带 CDS 二进制，当前入口返回 CORE_CDS_UNAVAILABLE。 | 需要包含移动搜索投影修正的发布和启动配置。桌面群聊重生成已有隔离执行回归。正式桌面单聊重生成和历史分支没有对应 Core 写入接线，手机不能仅通过新增菜单接通。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单

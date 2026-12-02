@@ -658,7 +658,19 @@ class CoreService {
             const { actor, topic } = scope(req, 'read');
             const result = await this.searchMemories(topic, actor, req.body);
             scope(req, 'read');
-            res.json(result);
+            if (actor.kind !== 'mobile') return res.json(result);
+            // Mobile opens hits through the existing, projected history endpoint.
+            // CDS also returns raw message bodies and unprojected formatted text.
+            const windows = result.windows.filter(window => {
+                try { this.topic(actor, topic.workspace, window.topicId, 'read'); return true; }
+                catch (error) {
+                    if (error.status !== 403 && error.status !== 404) throw error;
+                    return false;
+                }
+            }).map(({ topicId, messages }) => ({
+                topicId, messages: messages.map(({ msgId, ordinal }) => ({ msgId, ordinal }))
+            }));
+            res.json({ windows });
         }));
         router.get('/:workspace/:key/messages', route((req, res) => {
             const { actor, topic } = scope(req, 'read');

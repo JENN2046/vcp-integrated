@@ -95,7 +95,7 @@ nav .topic-search {position:relative; display:flex; align-items:center; margin-b
 .user .bubble {background:var(--surface); border-radius:19px 19px 5px 19px; padding:10px 14px; max-width:88%}
 :root[data-theme="light"] #history .message.user .bubble {background:#315cdf; color:#fff}
 .snapshot-message {border-inline-start:2px solid var(--edge); padding-inline-start:12px}
-.message-edit-action {min-height:40px;padding:0 4px;border:0;background:transparent;color:var(--muted);font-size:.8rem;cursor:pointer}
+.message-edit-action,.message-quote-action {min-height:40px;padding:0 4px;border:0;background:transparent;color:var(--muted);font-size:.8rem;cursor:pointer}
 .snapshot-message .bubble {font-size:.9rem; color:var(--muted)}
 .long-message {max-width:100%}
 .long-message .bubble {margin-top:8px}
