@@ -44,7 +44,7 @@ function read(filePath, testOnly) {
   }
 }
 
-function writeAtomic(filePath, value, testOnly) {
+function writeAtomic(filePath, value, testOnly, { exclusive = false } = {}) {
   const tempPath = `${filePath}.${crypto.randomBytes(16).toString('hex')}`;
   const fd = fs.openSync(tempPath, 'wx', 0o600);
   try {
@@ -53,7 +53,12 @@ function writeAtomic(filePath, value, testOnly) {
   } finally {
     fs.closeSync(fd);
   }
-  fs.renameSync(tempPath, filePath);
+  try {
+    if (exclusive) fs.linkSync(tempPath, filePath);
+    else fs.renameSync(tempPath, filePath);
+  } finally {
+    if (exclusive) fs.unlinkSync(tempPath);
+  }
   // Node cannot open a directory for fsync on Windows; production still fails closed.
   if (testOnly === true && process.platform === 'win32') return;
   const directoryFd = fs.openSync(path.dirname(filePath), 'r');
@@ -105,6 +110,31 @@ class TrustedClientAuthorityStore {
   #root;
   #anchorRoot;
   #testOnly;
+
+  static initialize({ registryRoot, anchorRoot }) {
+    const registryStat = directory(registryRoot, false);
+    const anchorStat = directory(anchorRoot, false);
+    if (inside(registryRoot, anchorRoot) || inside(anchorRoot, registryRoot) || registryStat.dev === anchorStat.dev) fail();
+    const registryPath = path.join(registryRoot, 'authority.json');
+    const anchorPath = path.join(anchorRoot, 'anchor.json');
+    const lockPath = path.join(registryRoot, 'authority.lock');
+    const lock = fs.openSync(lockPath, 'wx', 0o600);
+    try {
+      if (fs.lstatSync(registryPath, { throwIfNoEntry: false }) ||
+          fs.lstatSync(anchorPath, { throwIfNoEntry: false })) fail();
+      const registry = { version: 1, hostAuthorityId: crypto.randomBytes(32).toString('base64url'), epoch: 0, clients: [] };
+      const anchor = {
+        version: 1, hostAuthorityId: registry.hostAuthorityId,
+        highestCommittedAuthorityEpoch: 0, authorityHeadCommitment: commitment(registry)
+      };
+      writeAtomic(registryPath, registry, false, { exclusive: true });
+      writeAtomic(anchorPath, anchor, false, { exclusive: true });
+    } finally {
+      fs.closeSync(lock);
+      fs.unlinkSync(lockPath);
+    }
+    return new this({ registryRoot, anchorRoot });
+  }
 
   constructor({ registryRoot, anchorRoot, testOnly = false }) {
     this.#root = registryRoot;
