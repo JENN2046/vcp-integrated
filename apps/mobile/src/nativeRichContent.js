@@ -4,9 +4,10 @@ import '../../desktop/modules/chat/historyWindow/flowlockProtocol.js';
 import { Marked } from '../../desktop/node_modules/marked/lib/marked.esm.js';
 import { applyMarkdownPolicy } from '../../desktop/modules/renderer/markdownPolicy.js';
 import { createRenderTemplateCompiler } from '../../desktop/modules/renderer/renderTemplateCompiler.js';
-import { createContentProcessor } from '../../desktop/modules/renderer/contentProcessor.js';
+import { createContentProcessor, formatAIButtonMessage } from '../../desktop/modules/renderer/contentProcessor.js';
 import { renderNativeAssistantReportLinks } from '../../desktop/modules/renderer/nativeAssistantReportLinks.js';
 import { createMathRenderer } from '../../desktop/modules/renderer/mathRenderer.js';
+import highlightUrl from '../../desktop/vendor/highlight.min.js?url';
 import katexUrl from '../../desktop/vendor/katex.min.js?url';
 import mermaidUrl from '../../desktop/vendor/mermaid.min.js?url';
 import '../../desktop/vendor/katex.min.css';
@@ -167,7 +168,7 @@ async function renderDiagram(slot, source, urls, valid) {
     } catch { /* Preserve the diagram source rather than a broken graph. */ }
 }
 
-function safeProjection(html, tools, stickers, base, urls) {
+function safeProjection(html, tools, stickers, base, urls, prepareAction) {
     const template = document.createElement('template');
     template.innerHTML = html;
     const output = document.createDocumentFragment(), diagrams = [];
@@ -203,6 +204,32 @@ function safeProjection(html, tools, stickers, base, urls) {
             parent.append(placeholder((source.getAttribute('data-chart-title') || '图表').slice(0,160) + ' · 请在桌面查看原生图表')); return;
         }
         if (tag === 'img') { parent.append(placeholder(source.getAttribute('alt') || '图片需通过原生资源查看')); return; }
+        if (tag === 'button' && prepareAction && ![...source.attributes].some(attr => /^on/i.test(attr.name))) {
+            const payload = formatAIButtonMessage(source.getAttribute('data-send'));
+            const label = source.textContent.trim().slice(0, 120);
+            if (payload && label && !source.hasAttribute('disabled')) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'native-rich-prepare-action';
+                button.textContent = label;
+                button.title = '填入草稿，确认后发送';
+                button.addEventListener('click', () => prepareAction(payload));
+                parent.append(button);
+                return;
+            }
+        }
+        if (tag === 'audio' || tag === 'video') {
+            const href = safeLink(source.getAttribute('src') || source.querySelector('source[src]')?.getAttribute('src') || '');
+            if (href) {
+                const open = document.createElement('a');
+                open.href = href;
+                open.target = '_blank';
+                open.rel = 'noopener noreferrer';
+                open.textContent = tag === 'audio' ? '打开音频' : '打开视频';
+                parent.append(open);
+            } else parent.append(placeholder('媒体源需在桌面查看'));
+            return;
+        }
         if (discardTags.has(tag)) {
             if (['script','iframe','canvas','object','embed','form'].includes(tag)) interactive = true;
             return;
@@ -210,6 +237,10 @@ function safeProjection(html, tools, stickers, base, urls) {
         // Never copy host selectors, IDs, event attributes, arbitrary URLs or
         // control actions. Recreate semantic nodes; controls stay display-only.
         const node = document.createElement(allowedTags.has(tag) ? tag : 'span');
+        if (tag === 'code') {
+            const language = [...source.classList].find(value => /^language-[a-z0-9_+-]{1,32}$/i.test(value));
+            if (language) node.className = language;
+        }
         if (tag === 'a') {
             const href = safeLink(source.getAttribute('href') || '');
             if (href) { node.href = href; node.target = '_blank'; node.rel = 'noopener noreferrer'; }
@@ -274,9 +305,33 @@ function addCodeCopyButtons(root) {
     }
 }
 
+function addHtmlPreviewButtons(root, urls) {
+    for (const code of root.querySelectorAll('pre > code.language-html')) {
+        const text = code.textContent;
+        if (!text || text.length > 24000 || code.closest('.native-rich-tool')) continue;
+        const button = root.ownerDocument.createElement('button');
+        button.type = 'button';
+        button.className = 'native-rich-html-preview';
+        button.textContent = '静态预览 HTML';
+        button.setAttribute('aria-expanded', 'false');
+        const preview = root.ownerDocument.createElement('div');
+        preview.hidden = true;
+        preview.className = 'native-rich-html-preview-content';
+        button.addEventListener('click', () => {
+            if (preview.hidden && !preview.hasChildNodes()) {
+                const {output} = safeProjection(text, new Map(), new Map(), '', urls);
+                preview.replaceChildren(output);
+            }
+            preview.hidden = !preview.hidden;
+            button.setAttribute('aria-expanded', String(!preview.hidden));
+        });
+        code.parentElement.after(button, preview);
+    }
+}
+
 // The returned cleanup owns every generated image URL and invalidates late
 // async formula/diagram jobs when the message changes or leaves the surface.
-export function mountNativeRichContent(root, { text, parts, base, messageId }, openReport) {
+export function mountNativeRichContent(root, { text, parts, base, messageId, streaming }, {openReport, prepareAction} = {}) {
     const urls = new Set(), tools = new Map(), stickers = new Map();
     let live = true;
     const valid = () => live && root.isConnected;
@@ -295,16 +350,27 @@ export function mountNativeRichContent(root, { text, parts, base, messageId }, o
             registerLazyTool(entry) { const id=brand+'-tool-'+tools.size; tools.set(id,entry); return id; }
         });
         const html = compiler.renderMarkdownToHtmlUncached(source,{ messageRole:'assistant' });
-        const { output,diagrams } = safeProjection(html,tools,stickers,base,urls);
+        const { output,diagrams } = safeProjection(html,tools,stickers,base,urls,streaming ? undefined : prepareAction);
         root.replaceChildren(output);
-        if (openReport) renderNativeAssistantReportLinks(root, messageId, openReport);
-        addCodeCopyButtons(root);
-        if (/\$|\\[([]/.test(source)) {
+        if (!streaming) {
+            if (openReport) renderNativeAssistantReportLinks(root, messageId, openReport);
+            addCodeCopyButtons(root);
+            addHtmlPreviewButtons(root, urls);
+            const codeBlocks = root.querySelectorAll('pre > code[class^="language-"]');
+            if (codeBlocks.length) loadVendor(highlightUrl,'hljs').then(highlight => {
+                if (!valid()) return;
+                for (const code of codeBlocks) {
+                    const language = code.className.slice('language-'.length);
+                    if (highlight.getLanguage(language)) highlight.highlightElement(code);
+                }
+            }).catch(()=>{});
+        }
+        if (!streaming && /\$|\\[([]/.test(source)) {
             loadVendor(katexUrl,'katex').then(() => {
                 if (valid()) return math.processAsync(root,{isValid:valid});
             }).catch(()=>{});
         }
-        for (const [slot,diagram] of diagrams) renderDiagram(slot,diagram,urls,valid);
+        if (!streaming) for (const [slot,diagram] of diagrams) renderDiagram(slot,diagram,urls,valid);
     } catch {
         // Failure never changes the source message or falls back to unsafe HTML.
         root.textContent = nativeStickerFallback(text);

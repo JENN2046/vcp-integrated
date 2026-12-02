@@ -613,7 +613,9 @@ footer>* {max-width:var(--content); margin-inline:auto}
 .native-rich-message .native-rich-unavailable,.native-rich-message .native-sticker-unavailable {color:var(--muted);font-size:.85em}
 
 .native-rich-message .native-sync-aa-report-link,
-.native-rich-message .native-rich-copy-code {
+.native-rich-message .native-rich-copy-code,
+.native-rich-message .native-rich-html-preview,
+.native-rich-message .native-rich-prepare-action {
  min-height:44px; max-width:100%; padding:0 .75em; border:1px solid var(--line);
  border-radius:8px; background:var(--surface); color:var(--accent); font:inherit;
  white-space:normal; cursor:pointer;
@@ -638,3 +640,8 @@ footer>* {max-width:var(--content); margin-inline:auto}
  .native-rich-message .native-rich-flex {flex-wrap:wrap !important}
  .native-rich-message .native-rich-block pre :where(span,strong,small) {white-space:inherit !important}
 }
+
+.native-rich-message .native-rich-html-preview-content {margin-block:.5em;padding:.65em;border:1px solid var(--line);border-radius:8px;overflow:auto}
+.native-rich-message .hljs-keyword,.native-rich-message .hljs-built_in {color:var(--accent);font-weight:650}
+.native-rich-message .hljs-comment {color:var(--muted);font-style:italic}
+.native-rich-message .hljs-string,.native-rich-message .hljs-number {text-decoration:underline dotted}

@@ -26,6 +26,14 @@ test('PWA inherits native compiler rich presentation without granting model cont
         '',
         '公式 \\(x^2+1\\)',
         '',
+        '<button data-send="请查看日历">准备指令</button>',
+        '',
+        '<video src="https://manual-media.invalid/sample.mp4" autoplay></video>',
+        '',
+        '```html',
+        '<strong>安全静态预览</strong><script>window.__richExecuted=true</script>',
+        '```',
+        '',
         '<div class="fixture-card"><style>.fixture-card{background-color:rgb(24, 70, 100);color:white;padding:12px;border-radius:12px;display:grid;gap:8px}.fixture-card strong{font-size:20px}</style><strong>静态原生卡片</strong><span style="color:rgb(255, 200, 20)">卡片说明</span></div>',
         '',
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40" width="120" height="40"><rect width="120" height="40" rx="5" fill="#277a6c"/><text x="10" y="24" fill="white">SVG</text></svg>',
@@ -80,18 +88,18 @@ test('PWA inherits native compiler rich presentation without granting model cont
     try {
         const page=await browser.newPage(), errors=[], forbidden=[], violations=[];
         page.on('pageerror',error=>errors.push(error.message));
-        page.on('request',request=>{if(request.url().includes('rich-forbidden'))forbidden.push(request.url());});
+        page.on('request',request=>{if(/rich-forbidden|manual-media.invalid/.test(request.url()))forbidden.push(request.url());});
         page.on('console',msg=>{if(msg.type()==='error')violations.push(msg.text().slice(0,200));});
         await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true,deviceScaleFactor:1});
         page.setDefaultTimeout(15000);
-        const code=f.core.remote.sessions.createCode(['shared:personal:read']).pairingCode;
+        const code=f.core.remote.sessions.createCode(['shared:personal:read','shared:personal:execute']).pairingCode;
         const response=await page.goto(f.endpoint+'/mobile/#pair='+code,{waitUntil:'domcontentloaded'});
         assert.match(response.headers()['content-security-policy'],/default-src 'self'/);
         assert.doesNotMatch(response.headers()['content-security-policy'],/unsafe-inline|unsafe-eval/);
         await page.waitForFunction(async()=>{
             const registration=await navigator.serviceWorker.getRegistration('/mobile/');
             return registration?.active?.scriptURL.endsWith('/mobile/sw.js')
-                && (await caches.keys()).includes('vcp-mobile-shell-native-rich-r3');
+                && (await caches.keys()).includes('vcp-mobile-shell-native-rich-r4');
         });
         await page.waitForSelector('#pair-submit:not([disabled])');
         await page.$eval('#pair-submit',button=>button.click());
@@ -110,11 +118,25 @@ test('PWA inherits native compiler rich presentation without granting model cont
         await page.waitForFunction(s=>document.querySelector(s+' .native-rich-copy-code')?.textContent!=='复制代码',{},selector);
         assert.equal(await page.$eval(selector+' .native-rich-copy-code',node=>node.textContent),'已复制代码');
         assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),codeText);
+        await page.waitForSelector(selector+' pre code.hljs .hljs-keyword');
+        const action=selector+' .native-rich-prepare-action';
+        await page.click(action);
+        assert.equal(await page.$eval('#message-text',el=>el.value),'[[点击按钮:请查看日历]]');
+        await page.$eval('#message-text',el=>{el.value='已有草稿';el.dispatchEvent(new Event('input',{bubbles:true}));});
+        await page.click(action);
+        assert.equal(await page.$eval('#message-text',el=>el.value),'已有草稿');
+        assert.equal(db.prepare('SELECT count(*) n FROM works').get().n,101);
+        const preview=selector+' .native-rich-html-preview';
+        await page.click(preview);
+        assert.equal(await page.$eval(selector+' .native-rich-html-preview-content strong',el=>el.textContent),'安全静态预览');
+        await page.click(preview);
+        assert.equal(await page.$eval(selector+' .native-rich-html-preview-content',el=>el.hidden),true);
+        assert.equal(await page.$eval(selector+' a[href*="manual-media.invalid"]',el=>el.textContent),'打开视频');
         await page.waitForSelector(selector+' .katex');
         await page.waitForFunction(s=>[...document.querySelectorAll(s+' img.native-rich-diagram')].filter(img=>img.complete&&img.naturalWidth>0).length>=2,{},selector);
         const actual=await page.$eval(selector,root=>{
             const card=[...root.querySelectorAll('strong')].find(x=>x.textContent==='静态原生卡片')?.parentElement;
-            const bad=[...root.querySelectorAll('a')].filter(a=>a.hasAttribute('href'));
+            const bad=[...root.querySelectorAll('a')].filter(a=>a.hasAttribute('href')&&!a.href.includes('manual-media.invalid'));
             const math=root.querySelector('.katex .strut');
             const caption=[...root.querySelectorAll('span')].find(x=>x.textContent==='卡片说明');
             const wide=[...root.querySelectorAll('.native-rich-grid')].at(-1);
@@ -125,7 +147,7 @@ test('PWA inherits native compiler rich presentation without granting model cont
                 wideNoOverflow:wide.scrollWidth<=wide.clientWidth+1,
                 inlineColor:caption&&getComputedStyle(caption).color,
                 mathMetric:math?.style.height,mathHeight:math?.getBoundingClientRect().height,
-                unsafeLinks:bad.map(a=>a.getAttribute('href')),active:root.querySelectorAll('script,iframe,form,input,button:not(.native-rich-copy-code),[onclick],[data-send],[id]').length,
+                unsafeLinks:bad.map(a=>a.getAttribute('href')),active:root.querySelectorAll('script,iframe,form,input,button:not(.native-rich-copy-code,.native-rich-html-preview,.native-rich-prepare-action),[onclick],[data-send],[id]').length,
                 executed:!!window.__richExecuted,styleLeak:getComputedStyle(document.body).position,
                 tool:!!root.querySelector('details.native-rich-tool'),viewport:document.documentElement.scrollWidth};
         });

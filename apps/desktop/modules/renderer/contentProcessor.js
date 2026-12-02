@@ -4,6 +4,12 @@ import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
 import { createMathRenderer } from './mathRenderer.js';
 import { linkProseUrls } from './proseLinks.js';
 
+export function formatAIButtonMessage(value) {
+    if (typeof value !== 'string' || !value.trim()) return '';
+    const limit = 500 - '[[点击按钮:]]'.length;
+    return `[[点击按钮:${value.slice(0, limit)}]]`;
+}
+
 /** Creates one rendered-content interaction owner for one MessageRenderer instance. */
 export function createContentProcessor() {
 let mainRefs = {};
@@ -1009,7 +1015,8 @@ function handleAIButtonClick(event) {
     const sendText = button.dataset.send || button.textContent.trim();
 
     // 🟢 第二道防线：若无有效发送内容，静默让出事件处理权，绝不掐死系统级事件冒泡
-    if (!sendText || sendText.length === 0) {
+    const finalSendText = formatAIButtonMessage(sendText);
+    if (!finalSendText) {
         return false;
     }
 
@@ -1017,17 +1024,6 @@ function handleAIButtonClick(event) {
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation();
-
-    // Format the text to be sent
-    let finalSendText = `[[点击按钮:${sendText}]]`;
-
-    // Truncate if the final text is too long
-    if (finalSendText.length > 500) {
-        console.warn('[ContentProcessor] Button text too long, truncating');
-        const maxTextLength = 500 - '[[点击按钮:]]'.length; // Account for '[[点击按钮:' and ']]'
-        const truncatedText = sendText.substring(0, maxTextLength);
-        finalSendText = `[[点击按钮:${truncatedText}]]`;
-    }
 
     // Disable button to prevent double-click
     disableButton(button);

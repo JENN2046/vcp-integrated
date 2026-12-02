@@ -2,17 +2,28 @@
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import { mountNativeRichContent } from './nativeRichContent.js';
 
-const props = defineProps({ text: String, parts: Array, base: String, messageId: String });
-const emit = defineEmits(['open-report']);
+const props = defineProps({ text: String, parts: Array, base: String, messageId: String, streaming: Boolean });
+const emit = defineEmits(['open-report', 'prepare-action']);
 const root = ref(null);
-let cleanup;
+let cleanup, renderTimer;
 function refresh() {
     cleanup?.();
-    if (root.value) cleanup = mountNativeRichContent(root.value, props, taskId => emit('open-report', props.messageId, taskId));
+    if (root.value) cleanup = mountNativeRichContent(root.value, props, {
+        openReport: taskId => emit('open-report', props.messageId, taskId),
+        prepareAction: value => emit('prepare-action', value),
+    });
 }
 onMounted(refresh);
-watch(() => [props.text, props.parts, props.base, props.messageId], refresh, { flush:'post' });
-onBeforeUnmount(() => cleanup?.());
+watch(() => [props.text, props.parts, props.base, props.messageId, props.streaming], () => {
+    if (!props.streaming) {
+        clearTimeout(renderTimer);
+        renderTimer = undefined;
+        refresh();
+    } else if (!renderTimer) {
+        renderTimer = setTimeout(() => { renderTimer = undefined; refresh(); }, 100);
+    }
+}, { flush:'post' });
+onBeforeUnmount(() => { clearTimeout(renderTimer); cleanup?.(); });
 </script>
 
 <template><div ref="root" class="native-rich-message"></div></template>
