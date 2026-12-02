@@ -1,5 +1,5 @@
 const diaryAuthority = require('../../modules/nativeDiaryAuthority');
-const { isDeniedBeforeEffect } = require('../../core/nativeCapabilityGrants');
+const { denied, isDeniedBeforeEffect } = require('../../core/nativeCapabilityGrants');
 // Plugin/DailyNoteManager/daily-note-manager.js
 // hybridservice 混合插件：list（列出日记）+ organize（整理日记）+ associate（联想关联日记）
 
@@ -670,6 +670,8 @@ async function processToolCall(args) {
         case 'list':
             return await handleListCommand(params);
         case 'organize':
+            // Core diary grants permit reading. Archiving and rewriting need mutation authority.
+            if (diaryAuthority.isCoreTurn()) throw denied();
             return await handleOrganizeCommand(params);
         case 'associate':
             return await handleAssociateCommand(params);

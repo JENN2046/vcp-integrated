@@ -188,6 +188,8 @@ test('native diary manager lists only the already authorized diary and skips esc
     assert.match(result.result,/authorized content/);
     assert.doesNotMatch(result.result,/private content|alias\.txt/);
     await assert.rejects(list('Outside'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    await assert.rejects(execution.runCoreTurn({workId:'fixture',coreNativeAuthority}, () =>
+        manager.processToolCall({command:'organize', folder:'Granted'})), grants.isDeniedBeforeEffect);
 });
 
 test('native diary association checks the source and recall scope before query dispatch', async t => {
