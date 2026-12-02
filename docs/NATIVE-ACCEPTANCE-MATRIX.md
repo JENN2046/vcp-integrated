@@ -63,11 +63,13 @@
 
 | E39 | FORMAL-ATTACHMENT-CROSS-DEVICE-ACCEPTANCE.json | 实体 Android 通过系统选档器上传 63 字节文本附件，正式 Work ff5e5519…1a2c 完成。PWA 通过已认证附件入口预览，桌面从同消息读回原件，两端及源文件 SHA-256 均一致。 | 验收范围为文本附件。 |
 
-| E40 | FORMAL-HISTORY-SEARCH-RUNTIME.json、[PWA 引用与搜索回归](../tests/collaboration/core-agent-creation.test.cjs)、[原生历史检索回归](../tests/native/core-memory.test.cjs) | PWA 普通消息引用追加到草稿，搜索复用 Core CDS 与历史读取。隔离实际 CDS 查询及跳转通过，手机搜索响应仅提供已授权的话题与消息位置。正式实例启用前响应 CORE_CDS_UNAVAILABLE，正式启用及手机接口验收见 E41。 | PWA 搜索与引用的正式实机验收见 E42。桌面群聊重生成已有隔离执行回归。正式桌面单聊重生成和历史分支没有对应 Core 写入接线，手机不能仅通过新增菜单接通。 |
+| E40 | FORMAL-HISTORY-SEARCH-RUNTIME.json、[PWA 引用与搜索回归](../tests/collaboration/core-agent-creation.test.cjs)、[原生历史检索回归](../tests/native/core-memory.test.cjs) | PWA 普通消息引用追加到草稿，搜索复用 Core CDS 与历史读取。隔离实际 CDS 查询及跳转通过，手机搜索响应仅提供已授权的话题与消息位置。正式实例启用前响应 CORE_CDS_UNAVAILABLE，正式启用及手机接口验收见 E41。 | PWA 搜索与引用的正式实机验收见 E42。桌面群聊重生成已有隔离执行回归。单聊重生成仍缺 Core 接线。手机分支正式验收见 E43。 |
 
 | E41 | CDS-PRODUCTION-ACTIVATION.json、CDS-PRODUCTION-PHONE-ACCEPTANCE.json、CDS-PRODUCTION-RUNTIME-READBACK.json | 正式 Core 启用包内 CDS 及移动搜索定位投影。已配对 Android PWA 在正式接口返回 HTTP 200，命中同一话题的验收消息，受控历史接口可回读原文，已删除消息未被命中。手机搜索响应仅含定位字段，未新增 Work。五项服务正常。 | 正式搜索接口已可用，PWA 导航的正式实机验收见 E42。 |
 
 | E42 | combined-pwa-topic-quote-search 的 PRODUCTION-RELEASE.json、FORMAL-COMBINED-PWA-ACCEPTANCE.json | 新建话题、普通引用和历史搜索合并发布为 r5，43 项正式 HTTPS 资产哈希通过。原配对实体 Android 创建并进入空话题，搜索老消息并点击跳转，引用追加到原草稿并还原。正式账本只新增一个空话题，Work 前后均为 43，五项服务正常。 | 保留 r4 与旧 Core 文件回退。首次入口检查触发回退，补 HTTPS 就绪检查后再次切换成功。 |
+
+| E43 | pwa-media-branch-r6 的 PRODUCTION-RELEASE.json、FORMAL-R6-MEDIA-BRANCH-ACCEPTANCE.json | 正式 r6 合并发布，43 项 HTTPS 资产通过。已配对 Android 确认 WAV、MP4 在消息内解码并播放，HTML 预览的原生 details 可展开及收起。实体手机从选中消息分支，复制至该点且可重播，桌面回读两个附件的 SHA-256 一致。分支零 Work，验收全程仅媒体消息发起一个 Work。其他话题请求同媒体返回 404。修复 HTTPS 请求体临时目录属主后，两个真实分块上传均成功。 | 保留 r5、旧源码与账本。已写入的媒体及分支保留，回退按兼容恢复流程。桌面发起分支、重生成、动态交互图及脚本交互仍是独立验收。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
