@@ -57,15 +57,17 @@
 
 | E36 | PHONE-FORMAL-NATIVE-CODE-COPY.json | 已配对的实体 Android PWA 使用实际触摸触发原生代码复制，应用报告剪贴板写入成功。正式话题 Work 数仍为 12。 | 证据覆盖实体手机复制交互，剪贴板未另行读取。 |
 
-| E37 | [新建话题与权限回归](../tests/collaboration/core-agent-creation.test.cjs) | PWA 通过普通已配对执行会话创建空话题，配置来自所选已有话题。回执丢失后重开并重试只创建一次，原话题草稿保留，桌面目录可见，创建过程零 Work。只读配对、错误会话绑定和客户端配置注入均被拒绝。 | 已通过隔离 HTTPS 和浏览器构建回归，尚未部署到正式环境。 |
+| E37 | [新建话题与权限回归](../tests/collaboration/core-agent-creation.test.cjs) | PWA 通过普通已配对执行会话创建空话题，配置来自所选已有话题。回执丢失后重开并重试只创建一次，原话题草稿保留，桌面目录可见，创建过程零 Work。只读配对、错误会话绑定和客户端配置注入均被拒绝。 | 已通过隔离 HTTPS 和浏览器构建回归，正式发布与实机验收见 E42。 |
 
 | E38 | CROSS-DEVICE-MESSAGE-ACCEPTANCE.json | 同一正式话题中，实体 Android PWA 编辑普通用户测试消息到修订 2，并删除到墓碑修订 3。桌面两步均实时同步，手机重开页面仍不显示消息。助手回复及其他历史哈希不变，执行编辑删除前后 Work 均为 16。 | 覆盖手机发起普通消息操作与桌面收敛，复用已配对会话与既有 API。群聊重生成和富消息编辑独立验收。 |
 
 | E39 | FORMAL-ATTACHMENT-CROSS-DEVICE-ACCEPTANCE.json | 实体 Android 通过系统选档器上传 63 字节文本附件，正式 Work ff5e5519…1a2c 完成。PWA 通过已认证附件入口预览，桌面从同消息读回原件，两端及源文件 SHA-256 均一致。 | 验收范围为文本附件。 |
 
-| E40 | FORMAL-HISTORY-SEARCH-RUNTIME.json、[PWA 引用与搜索回归](../tests/collaboration/core-agent-creation.test.cjs)、[原生历史检索回归](../tests/native/core-memory.test.cjs) | PWA 普通消息引用追加到草稿，搜索复用 Core CDS 与历史读取。隔离实际 CDS 查询及跳转通过，手机搜索响应仅提供已授权的话题与消息位置。正式实例启用前响应 CORE_CDS_UNAVAILABLE，正式启用及手机接口验收见 E41。 | PWA 搜索界面尚未发布。桌面群聊重生成已有隔离执行回归。正式桌面单聊重生成和历史分支没有对应 Core 写入接线，手机不能仅通过新增菜单接通。 |
+| E40 | FORMAL-HISTORY-SEARCH-RUNTIME.json、[PWA 引用与搜索回归](../tests/collaboration/core-agent-creation.test.cjs)、[原生历史检索回归](../tests/native/core-memory.test.cjs) | PWA 普通消息引用追加到草稿，搜索复用 Core CDS 与历史读取。隔离实际 CDS 查询及跳转通过，手机搜索响应仅提供已授权的话题与消息位置。正式实例启用前响应 CORE_CDS_UNAVAILABLE，正式启用及手机接口验收见 E41。 | PWA 搜索与引用的正式实机验收见 E42。桌面群聊重生成已有隔离执行回归。正式桌面单聊重生成和历史分支没有对应 Core 写入接线，手机不能仅通过新增菜单接通。 |
 
-| E41 | CDS-PRODUCTION-ACTIVATION.json、CDS-PRODUCTION-PHONE-ACCEPTANCE.json、CDS-PRODUCTION-RUNTIME-READBACK.json | 正式 Core 启用包内 CDS 及移动搜索定位投影。已配对 Android PWA 在正式接口返回 HTTP 200，命中同一话题的验收消息，受控历史接口可回读原文，已删除消息未被命中。手机搜索响应仅含定位字段，未新增 Work。五项服务正常。 | 正式搜索接口已可用，PWA 导航中的搜索界面与引用功能仍待发布。 |
+| E41 | CDS-PRODUCTION-ACTIVATION.json、CDS-PRODUCTION-PHONE-ACCEPTANCE.json、CDS-PRODUCTION-RUNTIME-READBACK.json | 正式 Core 启用包内 CDS 及移动搜索定位投影。已配对 Android PWA 在正式接口返回 HTTP 200，命中同一话题的验收消息，受控历史接口可回读原文，已删除消息未被命中。手机搜索响应仅含定位字段，未新增 Work。五项服务正常。 | 正式搜索接口已可用，PWA 导航的正式实机验收见 E42。 |
+
+| E42 | combined-pwa-topic-quote-search 的 PRODUCTION-RELEASE.json、FORMAL-COMBINED-PWA-ACCEPTANCE.json | 新建话题、普通引用和历史搜索合并发布为 r5，43 项正式 HTTPS 资产哈希通过。原配对实体 Android 创建并进入空话题，搜索老消息并点击跳转，引用追加到原草稿并还原。正式账本只新增一个空话题，Work 前后均为 43，五项服务正常。 | 保留 r4 与旧 Core 文件回退。首次入口检查触发回退，补 HTTPS 就绪检查后再次切换成功。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
