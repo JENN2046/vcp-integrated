@@ -91,7 +91,7 @@ test('PWA inherits native compiler rich presentation without granting model cont
         await page.waitForFunction(async()=>{
             const registration=await navigator.serviceWorker.getRegistration('/mobile/');
             return registration?.active?.scriptURL.endsWith('/mobile/sw.js')
-                && (await caches.keys()).includes('vcp-mobile-shell-native-rich-r2');
+                && (await caches.keys()).includes('vcp-mobile-shell-native-rich-r3');
         });
         await page.waitForSelector('#pair-submit:not([disabled])');
         await page.$eval('#pair-submit',button=>button.click());
@@ -102,6 +102,14 @@ test('PWA inherits native compiler rich presentation without granting model cont
         await page.waitForSelector(selector+' table');
         assert.equal(await page.$eval(selector+' th',n=>n.textContent),'项目');
         assert.equal(await page.$eval(selector+' pre code',n=>n.textContent.includes('<script>literal</script>')),true);
+        const permissions=await page.createCDPSession();
+        await permissions.send('Browser.grantPermissions',{origin:f.endpoint,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
+        await page.bringToFront();
+        const codeText=await page.$eval(selector+' pre code',node=>node.textContent);
+        await page.click(selector+' .native-rich-copy-code');
+        await page.waitForFunction(s=>document.querySelector(s+' .native-rich-copy-code')?.textContent!=='复制代码',{},selector);
+        assert.equal(await page.$eval(selector+' .native-rich-copy-code',node=>node.textContent),'已复制代码');
+        assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),codeText);
         await page.waitForSelector(selector+' .katex');
         await page.waitForFunction(s=>[...document.querySelectorAll(s+' img.native-rich-diagram')].filter(img=>img.complete&&img.naturalWidth>0).length>=2,{},selector);
         const actual=await page.$eval(selector,root=>{
@@ -117,7 +125,7 @@ test('PWA inherits native compiler rich presentation without granting model cont
                 wideNoOverflow:wide.scrollWidth<=wide.clientWidth+1,
                 inlineColor:caption&&getComputedStyle(caption).color,
                 mathMetric:math?.style.height,mathHeight:math?.getBoundingClientRect().height,
-                unsafeLinks:bad.map(a=>a.getAttribute('href')),active:root.querySelectorAll('script,iframe,form,input,button,[onclick],[data-send],[id]').length,
+                unsafeLinks:bad.map(a=>a.getAttribute('href')),active:root.querySelectorAll('script,iframe,form,input,button:not(.native-rich-copy-code),[onclick],[data-send],[id]').length,
                 executed:!!window.__richExecuted,styleLeak:getComputedStyle(document.body).position,
                 tool:!!root.querySelector('details.native-rich-tool'),viewport:document.documentElement.scrollWidth};
         });

@@ -612,11 +612,13 @@ footer>* {max-width:var(--content); margin-inline:auto}
 .native-rich-message .native-rich-tool {padding:0 10px;border:1px solid var(--line);border-radius:9px;margin:.6em 0}
 .native-rich-message .native-rich-unavailable,.native-rich-message .native-sticker-unavailable {color:var(--muted);font-size:.85em}
 
-.native-rich-message .native-sync-aa-report-link {
+.native-rich-message .native-sync-aa-report-link,
+.native-rich-message .native-rich-copy-code {
  min-height:44px; max-width:100%; padding:0 .75em; border:1px solid var(--line);
  border-radius:8px; background:var(--surface); color:var(--accent); font:inherit;
  white-space:normal; cursor:pointer;
 }
+.native-rich-message .native-rich-copy-code + pre {margin-top:.35em}
 .native-rich-message .native-rich-block {box-sizing:border-box;max-inline-size:100%;min-inline-size:0}
 @media (max-width:480px) {
  .native-rich-message .native-rich-block {

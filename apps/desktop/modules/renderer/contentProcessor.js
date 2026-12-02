@@ -1494,6 +1494,7 @@ const contentProcessor = Object.freeze({
     processRenderedContent,
     processRenderedContentAsync,
     getMathRenderStats: () => mathRenderer.getStats(),
+    writeTextToClipboard,
     processInteractiveButtons,
     handleAIButtonClick,
     highlightAllPatternsInMessage, // Export the new async highlighter

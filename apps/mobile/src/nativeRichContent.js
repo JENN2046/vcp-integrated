@@ -252,6 +252,28 @@ function safeProjection(html, tools, stickers, base, urls) {
     return { output, diagrams };
 }
 
+// Bind app-owned controls after projection. Model-authored buttons never reach this DOM.
+function addCodeCopyButtons(root) {
+    for (const code of root.querySelectorAll('pre > code')) {
+        if (code.closest('.native-rich-tool, .native-rich-mermaid') || !code.textContent) continue;
+        const button = root.ownerDocument.createElement('button');
+        button.type = 'button';
+        button.className = 'native-rich-copy-code';
+        button.textContent = '复制代码';
+        button.setAttribute('aria-live', 'polite');
+        button.addEventListener('click', async () => {
+            button.disabled = true;
+            try {
+                await processor.writeTextToClipboard(code.textContent, root.ownerDocument);
+                button.textContent = '已复制代码';
+            } catch {
+                button.textContent = '复制失败，点此重试';
+            } finally { button.disabled = false; }
+        });
+        code.parentElement.before(button);
+    }
+}
+
 // The returned cleanup owns every generated image URL and invalidates late
 // async formula/diagram jobs when the message changes or leaves the surface.
 export function mountNativeRichContent(root, { text, parts, base, messageId }, openReport) {
@@ -276,6 +298,7 @@ export function mountNativeRichContent(root, { text, parts, base, messageId }, o
         const { output,diagrams } = safeProjection(html,tools,stickers,base,urls);
         root.replaceChildren(output);
         if (openReport) renderNativeAssistantReportLinks(root, messageId, openReport);
+        addCodeCopyButtons(root);
         if (/\$|\\[([]/.test(source)) {
             loadVendor(katexUrl,'katex').then(() => {
                 if (valid()) return math.processAsync(root,{isValid:valid});
