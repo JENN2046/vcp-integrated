@@ -91,6 +91,8 @@
 
 | E53 | diary-timed-async-r1 的 FORMAL-DIARY-WRITE-ADMISSION.json | 正式 DailyNote 创建和更新仍停用，DailyNoteManager 在 Core 执行期拒绝整理。现役 Core 的 `CORE_TRUSTED_APPROVAL_UNAVAILABLE` 围栏仍生效，v2 授权没有独立日记写入能力。旧宿主和正式 Core 使用不同日记根。 | 待在正式宿主接通可信人类审批，并将一次审批精确绑定到验收目录和四步操作。未创建测试日记，未修改现有日记、Kerr 授权或审批配置。 |
 
+| E54 | diary-timed-async-r1 的 DIARY-ACCEPTANCE-DIRECTORY.json、DIARY-APPROVAL-PLAN.json、TRUSTED-HUMAN-FIXTURE-REGRESSION.log、ASYNC-SETTLEMENT-REGRESSION.log | 正式日记根已准备空目录 QA-Diary-Approval-20261203（0700），创建、精确更新、目录内归档和索引回读的操作范围已固定。现有可信签名和审批回执仅通过测试档案，正式 vcp_chat.c2 档案仍为 PRODUCTION_DISABLED。异步 stdio 回调的首份结算保护通过并发、重复及重新实例化回归，提交 fef4533。 | 正式审批申请尚未发出。旧整理器归档到共享已整理目录，须由可信执行端把批准的归档目标限制在该验收目录。定时任务文件不保留正式发起身份；保持现有围栏。异步修复未部署，正式宿主没有获准生产者。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单

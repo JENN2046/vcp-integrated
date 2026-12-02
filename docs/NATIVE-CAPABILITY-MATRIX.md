@@ -35,7 +35,7 @@
 | 群聊、JEV、规则与牌局 | [规则权威](../apps/server/core/tavernAuthoring.js)、[原生 Tavern](../apps/server/Plugin/VCPTavern)。本地领域状态与正式规则修订分域。 | Tavern 清单启用 | 正式规则尚未初始化，外部 JEV 允许列表为空 | 桌面原生规则候选，PWA 显示适用房间及邀请 | 部分继承。验证单文档规则、群聊顺序和真实外发权限。E08 |
 | 日用计算、搜索、天气、记录和简报 | [PluginManager](../apps/server/Plugin.js)、[普通工具回执](evidence/ordinary-tools/desktop/receipt.json)。Provider 和工具记录归原域。 | 代表清单启用 | 普通工具通用接线存在，多数代表插件未启用 | 原生工具结果可展示，设备和 Provider 需实测 | 已实现但未启用。先验受控代表流程，外部请求沿用现有审批。E08、E09 |
 | 摄影业务、图像生成及处理 | [原生多模态](../apps/server/modules/chatCompletionHandler.js)、[插件和恢复配置](core-native-config-restoration-r1.md)。订单和排程归原业务系统。 | JennShootingOperations、ImageProcessor 和生成工具清单启用 | 正式 Core 以旧插件 stdio 读取一个授权资源的摄影日简报 | 原生人工工具入口已返回真实排程修订和简报 | 部分继承。摄影只读已通过，其他命令、业务写入和图像工具仍独立验收。E09、E10、E49 |
-| Archery、定时和异步回调 | [执行期围栏](../apps/server/modules/requestExecutionContext.js)、[原生回调](../apps/server/modules/asyncResultStore.js)。父 Work 和原生任务独立。 | 多个异步与定时清单启用 | Core 定时门禁拒绝未迁移调用。通用回调路由已注册，独立插件均停用 | AA 任务状态和归档沿用现有验收 | 因真实风险需要独立准入。定时须保留发起身份与审批，通用异步需要已准入的生产者。E08、E09、E52 |
+| Archery、定时和异步回调 | [执行期围栏](../apps/server/modules/requestExecutionContext.js)、[原生回调](../apps/server/modules/asyncResultStore.js)。父 Work 和原生任务独立。 | 多个异步与定时清单启用 | Core 定时门禁拒绝未迁移调用。通用回调路由已注册，独立插件均停用 | AA 任务状态和归档沿用现有验收 | 因真实风险需要独立准入。定时须保留发起身份与审批。异步回调防重复结算已通过隔离回归，正式通用异步需要已准入的生产者。E08、E09、E52、E54 |
 | 高敏审批和分布式本机操作 | [票据](../apps/server/core/wsTickets.js)、[可信人类身份](../apps/server/modules/trustedClientImplementationProfile.js)、[普通权限回归](../tests/collaboration/ordinary-tool-boundary.test.cjs)。 | 原生审批及节点权限 | 正式会话与可信人类授权分离 | QLL-6 设备已核验，本机工具按节点和实际权限运行 | 因真实风险需要独立准入。原生审批、派发围栏和独立授权均保留。E05、E08 |
 | 旧 NativeSync、移动镜像与旧图床 | [现行架构](ARCHITECTURE.md)、[正式入口](../apps/server/core/remoteAccess.js)。正式会话权威为 Core。 | 原生独立服务继续运行 | 已迁移会话走设备绑定、SSE、原生 Work 和按消息读图 | 桌面与 PWA 接续同一正式话题 | 已被现有机制替代，范围为已迁移的会话与读图。旧公网实际使用者和替代覆盖待核。E01、E03、E09 |
 
@@ -112,8 +112,8 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | ContextFoldingV2 | 启用形态／messagePreprocessor/direct | 启用／messagePreprocessor/direct | — | 部分继承 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E30 |
 | CrossRefDailyPapers | 停用形态／static/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | DailyHot | 停用形态／static/nodejs/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
-| DailyNote | 启用形态／hybridservice/nodejs/direct | 停用形态／hybridservice/nodejs/direct | — | 已实现但未启用 | 正式创建和更新仍停用。独立验收目录需要正式可信审批及限定写入入口。 | E07、E09、E53 |
-| DailyNoteManager | 启用形态／hybridservice/nodejs/direct | 启用列表与联想 | 桌面列表与联想已正式验收 | 部分继承 | 复用现有日记读取授权。正式 Core 在写入前拒绝整理。待可信审批绑定独立验收目录。 | E30、E51、E53 |
+| DailyNote | 启用形态／hybridservice/nodejs/direct | 停用形态／hybridservice/nodejs/direct | — | 已实现但未启用 | 正式创建和更新仍停用。独立验收目录已准备，需生产可信客户端与目录限定写入入口。 | E07、E09、E53、E54 |
+| DailyNoteManager | 启用形态／hybridservice/nodejs/direct | 启用列表与联想 | 桌面列表与联想已正式验收 | 部分继承 | 复用现有日记读取授权。正式 Core 在写入前拒绝整理。已准备独立验收目录，归档须限定在该目录。 | E30、E51、E53、E54 |
 | DailyNotePanel | 停用形态／service/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | DailyNoteSearcher | 启用形态／hybridservice/direct | 启用形态／hybridservice/direct | — | 部分继承 | 原生记忆代际与独立状态；日记权限按执行主体 | E03、E07 |
 | DeedPage | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
