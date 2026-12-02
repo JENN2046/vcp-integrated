@@ -47,7 +47,30 @@ test('PWA inherits native compiler rich presentation without granting model cont
         '返回内容: <script>window.__richExecuted=true</script>',
         'VCP调用结果结束]]'
     ].join('\n');
-    f.core.store.insertMessage({id:'rich-fixture',key:topic.key,role:'assistant',content:source});
+    const narrowCard = '<div style="width:680px;min-width:620px;padding:76px;margin:8px 90px;white-space:nowrap;display:grid;grid-template-columns:400px 400px">'
+        + '<p>' + 'Unbroken'.repeat(35) + '</p><p>窄屏富文本</p></div>';
+    f.core.store.insertMessage({id:'rich-fixture',key:topic.key,role:'assistant',content:source+'\n\n'+narrowCard});
+    const workId = '06283ad8-45bf-47b6-9a67-b8671bd08fb9';
+    const replyId = 'reply_' + workId;
+    const taskId = 'aa-delegation-1796206135029-a43dc454';
+    const wrongTaskId = 'aa-delegation-1796206135030-a43dc455';
+    const marker = id => '{{VCP_ASYNC_RESULT::AgentAssistant::'+id+'}}';
+    const archivedReply = '报告 '+marker(taskId)+'\n\n另一个任务 '+marker(wrongTaskId);
+    f.core.store.insertMessage({id:replyId,key:topic.key,role:'assistant',content:archivedReply});
+    // Exercise the real mobile read routes with an isolated immutable archive fixture.
+    const db = f.core.store.db;
+    const addWork = db.prepare(`INSERT INTO works (id,conversation_id,principal,request_id,status,admitted_seq,reply_message_id,frozen_config_json,created_at)
+        VALUES (?,?,'fixture',?,'completed',?,?, '{}',0)`);
+    addWork.run(workId,topic.key,workId,0,replyId);
+    for (let i=1;i<=100;i++) addWork.run('filler-'+i,topic.key,'filler-'+i,i,null);
+    const archiveReads = [];
+    f.core.runner.agentAssistant.list = async work => work.id === workId ? [{id:taskId,revision:1,state:'completed'}] : [];
+    f.core.runner.agentAssistant.result = (work,id) => {
+        assert.equal(work.id,workId);
+        assert.equal(id,taskId);
+        archiveReads.push(id);
+        return {id,revision:1,state:'completed',content:'Verified AA report from historical reply.'};
+    };
     const spki=createHash('sha256').update(new X509Certificate(f.certificate).publicKey.export({type:'spki',format:'der'})).digest('base64');
     const browser=await require(BOX+'/node_modules/puppeteer').launch({
         executablePath:process.env.CHROME_BIN||'/opt/google/chrome/chrome',headless:true,
@@ -65,6 +88,11 @@ test('PWA inherits native compiler rich presentation without granting model cont
         const response=await page.goto(f.endpoint+'/mobile/#pair='+code,{waitUntil:'domcontentloaded'});
         assert.match(response.headers()['content-security-policy'],/default-src 'self'/);
         assert.doesNotMatch(response.headers()['content-security-policy'],/unsafe-inline|unsafe-eval/);
+        await page.waitForFunction(async()=>{
+            const registration=await navigator.serviceWorker.getRegistration('/mobile/');
+            return registration?.active?.scriptURL.endsWith('/mobile/sw.js')
+                && (await caches.keys()).includes('vcp-mobile-shell-native-rich-r2');
+        });
         await page.waitForSelector('#pair-submit:not([disabled])');
         await page.$eval('#pair-submit',button=>button.click());
         await page.waitForSelector('#topic-select');
@@ -81,7 +109,12 @@ test('PWA inherits native compiler rich presentation without granting model cont
             const bad=[...root.querySelectorAll('a')].filter(a=>a.hasAttribute('href'));
             const math=root.querySelector('.katex .strut');
             const caption=[...root.querySelectorAll('span')].find(x=>x.textContent==='卡片说明');
+            const wide=[...root.querySelectorAll('.native-rich-grid')].at(-1);
             return {cardBackground:card&&getComputedStyle(card).backgroundColor,cardPadding:card&&getComputedStyle(card).padding,
+                widePadding:['paddingTop','paddingRight','paddingBottom','paddingLeft'].map(side=>parseFloat(getComputedStyle(wide)[side])),
+                wideWithin:wide.getBoundingClientRect().right<=root.getBoundingClientRect().right+1,
+                wideWrap:wide.firstElementChild.getBoundingClientRect().height>40,
+                wideNoOverflow:wide.scrollWidth<=wide.clientWidth+1,
                 inlineColor:caption&&getComputedStyle(caption).color,
                 mathMetric:math?.style.height,mathHeight:math?.getBoundingClientRect().height,
                 unsafeLinks:bad.map(a=>a.getAttribute('href')),active:root.querySelectorAll('script,iframe,form,input,button,[onclick],[data-send],[id]').length,
@@ -91,6 +124,10 @@ test('PWA inherits native compiler rich presentation without granting model cont
         assert.equal(actual.cardBackground,'rgb(24, 70, 100)');
         assert.equal(actual.cardPadding,'12px');
         assert.equal(actual.inlineColor,'rgb(255, 200, 20)');
+        assert.ok(actual.widePadding.every(value=>value>0&&value<=16));
+        assert.equal(actual.wideWithin,true);
+        assert.equal(actual.wideWrap,true);
+        assert.equal(actual.wideNoOverflow,true);
         assert.match(actual.mathMetric,/em$/);
         assert.ok(actual.mathHeight>1,'formula metrics applied under strict CSP');
         assert.equal(actual.active,0);
@@ -106,7 +143,18 @@ test('PWA inherits native compiler rich presentation without granting model cont
         if(evidence){await fs.mkdir(evidence,{recursive:true});await page.screenshot({path:path.join(evidence,'native-rich-390.png')});}
         await page.reload({waitUntil:'domcontentloaded'});
         await page.waitForSelector(selector+' table');
-        assert.equal(f.core.store.snapshot(topic.key,Number.MAX_SAFE_INTEGER,20).find(m=>m.id==='rich-fixture').content,source);
-        assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM works').get().n,0);
+        const reportButton='[data-message-id="'+replyId+'"] .native-sync-aa-report-link';
+        await page.waitForSelector(reportButton);
+        const buttons=await page.$$(reportButton);
+        assert.equal(buttons.length,2);
+        await buttons[1].click();
+        await page.waitForFunction(()=>document.querySelector('#conversation-work')?.innerText.includes('报告暂不可核对'));
+        assert.deepEqual(archiveReads,[]);
+        await page.click('#conversation-work button[aria-label="返回聊天"]');
+        await page.click(reportButton);
+        await page.waitForFunction(()=>document.querySelector('#conversation-work')?.innerText.includes('Verified AA report from historical reply.'));
+        assert.deepEqual(archiveReads,[taskId]);
+        assert.equal(f.core.store.snapshot(topic.key,Number.MAX_SAFE_INTEGER,20).find(m=>m.id===replyId).content,archivedReply);
+        assert.equal(db.prepare('SELECT count(*) n FROM works').get().n,101);
     }finally{await browser.close();}
 });

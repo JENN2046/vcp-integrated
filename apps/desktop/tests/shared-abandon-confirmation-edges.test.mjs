@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
-import { createNativeExecutionStatus, renderNativeAssistantReportLinks } from '../modules/renderer/nativeExecutionStatus.js';
+import { createNativeExecutionStatus } from '../modules/renderer/nativeExecutionStatus.js';
+import { renderNativeAssistantReportLinks } from '../modules/renderer/nativeAssistantReportLinks.js';
+import { createContentProcessor } from '../modules/renderer/contentProcessor.js';
 
 const topic = { ownerType: 'group', ownerId: 'test-group', topicId: 'test-topic' };
 const work = {
@@ -108,6 +110,8 @@ test('an assistant report link only reads the archived task owned by that reply'
     const display = ui.document.querySelector('#chat');
     display.innerHTML = `<p>Result: <code>${token}</code></p><pre>${token}</pre>`;
     renderNativeAssistantReportLinks(display, 'reply_553e26f3-bab1-4473-835e-f8163abb44c2');
+    createContentProcessor().processInteractiveButtons(display);
+    assert.equal(display.querySelector('button').dataset.vcpInteractive, undefined);
     display.querySelector('button').click();
     await ui.tick();
     assert.equal(requests.length, 0);

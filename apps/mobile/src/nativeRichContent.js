@@ -5,6 +5,7 @@ import { Marked } from '../../desktop/node_modules/marked/lib/marked.esm.js';
 import { applyMarkdownPolicy } from '../../desktop/modules/renderer/markdownPolicy.js';
 import { createRenderTemplateCompiler } from '../../desktop/modules/renderer/renderTemplateCompiler.js';
 import { createContentProcessor } from '../../desktop/modules/renderer/contentProcessor.js';
+import { renderNativeAssistantReportLinks } from '../../desktop/modules/renderer/nativeAssistantReportLinks.js';
 import { createMathRenderer } from '../../desktop/modules/renderer/mathRenderer.js';
 import katexUrl from '../../desktop/vendor/katex.min.js?url';
 import mermaidUrl from '../../desktop/vendor/mermaid.min.js?url';
@@ -18,6 +19,7 @@ const scripts = new Map();
 const htmlNS = 'http://www.w3.org/1999/xhtml';
 const svgNS = 'http://www.w3.org/2000/svg';
 const allowedTags = new Set('p br hr div span section article aside main header footer figure figcaption pre code blockquote ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td strong b em i del s u mark sub sup small h1 h2 h3 h4 h5 h6 a details summary kbd samp var time'.split(' '));
+const cardTags = new Set(['div', 'section', 'article', 'aside', 'main', 'header', 'footer', 'figure']);
 const discardTags = new Set('script style iframe object embed link meta base form input textarea select option template noscript audio video source track canvas math'.split(' '));
 const allowedStyles = new Set(('color background background-color background-image border border-color border-style border-width border-radius border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius border-top border-right border-bottom border-left box-shadow opacity '+
  'display flex flex-direction flex-wrap flex-grow flex-shrink flex-basis align-items align-content justify-content justify-items align-self justify-self gap row-gap column-gap grid-template-columns grid-template-rows grid-column grid-row '+
@@ -229,6 +231,15 @@ function safeProjection(html, tools, stickers, base, urls) {
             scratch.cssText = rawStyle;
             applyStyle(node, scratch);
         }
+        if (cardTags.has(tag)) {
+            node.classList.add('native-rich-block');
+            if (['grid','inline-grid'].includes(node.style.display)) node.classList.add('native-rich-grid');
+            if (['flex','inline-flex'].includes(node.style.display)) node.classList.add('native-rich-flex');
+            for (const side of ['top', 'right', 'bottom', 'left']) {
+                const padding = node.style.getPropertyValue('padding-' + side);
+                if (padding) node.style.setProperty('--native-pad-' + side, padding);
+            }
+        }
         for (const child of source.childNodes) project(child,node,depth+1);
         parent.append(node);
     }
@@ -243,7 +254,7 @@ function safeProjection(html, tools, stickers, base, urls) {
 
 // The returned cleanup owns every generated image URL and invalidates late
 // async formula/diagram jobs when the message changes or leaves the surface.
-export function mountNativeRichContent(root, { text, parts, base }) {
+export function mountNativeRichContent(root, { text, parts, base, messageId }, openReport) {
     const urls = new Set(), tools = new Map(), stickers = new Map();
     let live = true;
     const valid = () => live && root.isConnected;
@@ -264,6 +275,7 @@ export function mountNativeRichContent(root, { text, parts, base }) {
         const html = compiler.renderMarkdownToHtmlUncached(source,{ messageRole:'assistant' });
         const { output,diagrams } = safeProjection(html,tools,stickers,base,urls);
         root.replaceChildren(output);
+        if (openReport) renderNativeAssistantReportLinks(root, messageId, openReport);
         if (/\$|\\[([]/.test(source)) {
             loadVendor(katexUrl,'katex').then(() => {
                 if (valid()) return math.processAsync(root,{isValid:valid});

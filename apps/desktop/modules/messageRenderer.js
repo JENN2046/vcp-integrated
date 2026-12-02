@@ -30,7 +30,7 @@ import {
     readToolRequestField
 } from './renderer/toolRequestScanner.js';
 import { replaceMarkdownCodeDomains } from './renderer/markdownCodeDomainScanner.js';
-import { renderNativeAssistantReportLinks } from './renderer/nativeExecutionStatus.js';
+import { renderNativeAssistantReportLinks } from './renderer/nativeAssistantReportLinks.js';
 import {
     collectToolResultRanges,
     collectClosedToolResultRanges,

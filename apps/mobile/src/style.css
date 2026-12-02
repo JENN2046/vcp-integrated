@@ -611,3 +611,28 @@ footer>* {max-width:var(--content); margin-inline:auto}
 .native-rich-message .katex-display {overflow:auto;max-width:100%;padding:.25em 0}
 .native-rich-message .native-rich-tool {padding:0 10px;border:1px solid var(--line);border-radius:9px;margin:.6em 0}
 .native-rich-message .native-rich-unavailable,.native-rich-message .native-sticker-unavailable {color:var(--muted);font-size:.85em}
+
+.native-rich-message .native-sync-aa-report-link {
+ min-height:44px; max-width:100%; padding:0 .75em; border:1px solid var(--line);
+ border-radius:8px; background:var(--surface); color:var(--accent); font:inherit;
+ white-space:normal; cursor:pointer;
+}
+.native-rich-message .native-rich-block {box-sizing:border-box;max-inline-size:100%;min-inline-size:0}
+@media (max-width:480px) {
+ .native-rich-message .native-rich-block {
+  min-inline-size:0 !important; max-inline-size:100% !important; margin-inline:0 !important;
+  white-space:normal !important; overflow-wrap:anywhere !important; word-break:normal !important;
+  padding-top:min(var(--native-pad-top,0px),clamp(8px,4vw,16px)) !important;
+  padding-bottom:min(var(--native-pad-bottom,0px),clamp(8px,4vw,16px)) !important;
+  padding-left:min(var(--native-pad-left,0px),clamp(8px,4vw,16px)) !important;
+  padding-right:min(var(--native-pad-right,0px),clamp(8px,4vw,16px)) !important;
+ }
+ .native-rich-message .native-rich-block :where(div,section,article,aside,p,span,strong,small,li,dt,dd,th,td,a) {
+  box-sizing:border-box; min-inline-size:0 !important; max-inline-size:100% !important; white-space:normal !important;
+  overflow-wrap:anywhere !important; word-break:normal !important;
+ }
+ .native-rich-message .native-rich-grid {grid-template-columns:minmax(0,1fr) !important}
+ .native-rich-message .native-rich-grid > * {grid-column:auto !important}
+ .native-rich-message .native-rich-flex {flex-wrap:wrap !important}
+ .native-rich-message .native-rich-block pre :where(span,strong,small) {white-space:inherit !important}
+}
