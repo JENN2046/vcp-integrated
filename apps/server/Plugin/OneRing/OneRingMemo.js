@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const db = require('./OneRingDB.js');
+const execution = require('../../modules/requestExecutionContext');
 
 const MEMO_TRIGGER_REGEX = /\[\[OneRingMemo::([^:\]\r\n]+?)\]\]/g;
 const DEFAULT_CONFIG = Object.freeze({
@@ -202,6 +203,7 @@ function injectMemo(messages) {
     if (!selected) return messages;
 
     const agentName = selected.match[1].trim();
+    if (execution.isCoreTurn() && execution.agentPrompt(agentName) === undefined) return messages;
     const memo = readMemo(agentName);
     const replacement = memo?.summary?.trim() || '';
     const result = [...messages];
