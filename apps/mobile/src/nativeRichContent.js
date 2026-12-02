@@ -168,7 +168,7 @@ async function renderDiagram(slot, source, urls, valid) {
     } catch { /* Preserve the diagram source rather than a broken graph. */ }
 }
 
-function safeProjection(html, tools, stickers, base, urls, prepareAction) {
+function safeProjection(html, tools, stickers, base, urls, prepareAction, renderToolResult) {
     const template = document.createElement('template');
     template.innerHTML = html;
     const output = document.createDocumentFragment(), diagrams = [];
@@ -190,7 +190,24 @@ function safeProjection(html, tools, stickers, base, urls, prepareAction) {
             summary.textContent = source.querySelector('.vcp-tool-summary,.vcp-tool-result-header')?.textContent?.trim()
                 || (lazy.type === 'request' ? '原生工具调用' : '原生工具结果');
             pre.textContent = lazy.raw;
-            details.append(summary, pre); parent.append(details); return;
+            details.append(summary, pre);
+            if (lazy.type === 'result' && renderToolResult && lazy.raw.length <= 24000) {
+                const show = () => {
+                    if (!details.open) return;
+                    details.removeEventListener('toggle', show);
+                    try {
+                        const view = document.createElement('template');
+                        view.innerHTML = renderToolResult(lazy.raw, lazy.ordinal, false);
+                        const body = view.content.querySelector('.vcp-tool-result-collapsible-content');
+                        if (!body) return;
+                        const { output } = safeProjection(body.innerHTML, new Map(), stickers, base, urls);
+                        pre.replaceWith(output);
+                    } catch { /* Keep the literal fallback available. */ }
+                };
+                details.addEventListener('toggle', show);
+            }
+            parent.append(details);
+            return;
         }
         if (source.matches('.mermaid-placeholder[data-mermaid-code]')) {
             const slot = document.createElement('div'), code = document.createElement('pre');
@@ -350,7 +367,8 @@ export function mountNativeRichContent(root, { text, parts, base, messageId, str
             registerLazyTool(entry) { const id=brand+'-tool-'+tools.size; tools.set(id,entry); return id; }
         });
         const html = compiler.renderMarkdownToHtmlUncached(source,{ messageRole:'assistant' });
-        const { output,diagrams } = safeProjection(html,tools,stickers,base,urls,streaming ? undefined : prepareAction);
+        const { output,diagrams } = safeProjection(html,tools,stickers,base,urls,streaming ? undefined : prepareAction,
+            streaming ? undefined : compiler.renderToolResultBlock);
         root.replaceChildren(output);
         if (!streaming) {
             if (openReport) renderNativeAssistantReportLinks(root, messageId, openReport);

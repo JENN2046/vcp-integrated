@@ -105,6 +105,11 @@ function returnToLatest(){
  if(area)area.scrollTop=area.scrollHeight;
  trackHistoryEnd();
 }
+function preserveHistoryFollow(){
+ const area=history.value,key=selected.value;
+ const follow=area&&nearHistoryEnd(area);
+ return ()=>{if(follow&&area===history.value&&key===selected.value)returnToLatest();};
+}
 // Preserve the reader's position when the keyboard or composer changes height.
 watch(history, (area, previous, onCleanup) => {
  if(!area)return;
@@ -1625,7 +1630,7 @@ async function sendCoreSteering(quote){
 const messageEditor=ref(null), messageEditDialog=ref(null);
 function canManageMessage(message){
  return Boolean(currentTopic.value?.coreSingle&&currentTopic.value.executable===true&&historyContextReady.value&&
-  message.role==='user'&&!message.contextCompaction&&!message.nativeStickerParts?.length&&!message.desktopReferences?.length&&
+  message.role==='user'&&message.name!=='Flowlock'&&!message.contextCompaction&&!message.nativeStickerParts?.length&&!message.desktopReferences?.length&&
   typeof message.content==='string'&&message.content.length<=12000&&!message.content.includes('表情包暂不可用')&&
   Number.isSafeInteger(message.revision)&&message.revision>0);
 }
@@ -2037,7 +2042,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
    <section v-if="currentTopic?.coreSingle && coreReplyPreviews.length" aria-label="正在回复">
     <article v-for="work in coreReplyPreviews" :key="work.id" class="message assistant live-message" :data-live-work-id="work.id" :data-core-speaker="work.speaker">
      <div class="message-author"><AgentAvatar :src="work.speaker?undefined:currentTopic?.avatar||activeAgent?.avatar" :name="work.speakerName||currentTopic?.agentName"/><small>{{work.speakerName||currentTopic?.agentName||'Agent'}}</small></div>
-     <div v-if="work.text" class="bubble"><NativeRichMessage v-if="work.text.length<=16000" :text="work.text" streaming/><template v-else>{{work.text}}</template></div>
+     <div v-if="work.text" class="bubble"><NativeRichMessage v-if="work.text.length<=16000" :text="work.text" streaming :preserve-scroll="preserveHistoryFollow"/><template v-else>{{work.text}}</template></div>
      <div v-if="work.presentation" class="bubble"><strong>{{work.presentation.title}}</strong><p>{{work.presentation.challenge}}</p></div>
     </article>
    </section>

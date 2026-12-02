@@ -50,9 +50,9 @@ test('PWA inherits native compiler rich presentation without granting model cont
         '<span style="background-image:url(https://rich-forbidden.invalid/css.png);position:fixed;z-index:999999">安全样式</span>',
         '',
         '[[VCP调用结果信息汇总:',
-        '工具名称: Fixture',
-        '执行状态: success',
-        '返回内容: <script>window.__richExecuted=true</script>',
+        '- 工具名称: Fixture',
+        '- 执行状态: success',
+        '- 返回内容: **原生结果格式** <script>window.__richExecuted=true</script>',
         'VCP调用结果结束]]'
     ].join('\n');
     const narrowCard = '<div style="width:680px;min-width:620px;padding:76px;margin:8px 90px;white-space:nowrap;display:grid;grid-template-columns:400px 400px">'
@@ -165,6 +165,10 @@ test('PWA inherits native compiler rich presentation without granting model cont
         assert.equal(actual.active,0);
         assert.equal(actual.executed,false);
         assert.equal(actual.tool,true);
+        await page.click(selector+' .native-rich-tool > summary');
+        await page.waitForFunction(s=>document.querySelector(s+' .native-rich-tool strong')?.textContent==='原生结果格式',{},selector);
+        assert.equal(await page.$eval(selector+' .native-rich-tool',el=>el.querySelectorAll('script,[onclick],[data-send]').length),0);
+        assert.equal(await page.evaluate(()=>!!window.__richExecuted),false);
         assert.deepEqual(actual.unsafeLinks,[]);
         assert.equal(actual.styleLeak,'static');
         assert.ok(actual.viewport<=390);
