@@ -1,4 +1,5 @@
 const diaryAuthority = require('../../modules/nativeDiaryAuthority');
+const { isDeniedBeforeEffect } = require('../../core/nativeCapabilityGrants');
 // Plugin/DailyNoteManager/daily-note-manager.js
 // hybridservice 混合插件：list（列出日记）+ organize（整理日记）+ associate（联想关联日记）
 
@@ -614,6 +615,7 @@ async function handleAssociateCommand(args) {
         return { status: "success", result: output.trimEnd() };
 
     } catch (error) {
+        if (isDeniedBeforeEffect(error) || error?.code === 'CORE_NATIVE_CAPABILITY_REVOKED') throw error;
         console.error(`[DailyNoteManager] associate 命令错误:`, error);
         return { status: "error", error: `联想搜索失败: ${error.message}` };
     }

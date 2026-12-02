@@ -189,3 +189,44 @@ test('native diary manager lists only the already authorized diary and skips esc
     assert.doesNotMatch(result.result,/private content|alias\.txt/);
     await assert.rejects(list('Outside'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
 });
+
+test('native diary association checks the source and recall scope before query dispatch', async t => {
+    const discovery = require('../modules/associativeDiscovery');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-diary-association-'));
+    const originalManager = discovery.kbm;
+    t.after(() => {
+        discovery.kbm = originalManager;
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+    for (const folder of ['Granted', 'Outside']) {
+        fs.mkdirSync(path.join(root, folder));
+        for (const name of ['seed.txt', 'result.txt']) fs.writeFileSync(path.join(root, folder, name), name);
+    }
+    fs.symlinkSync(path.join(root, 'Outside', 'seed.txt'), path.join(root, 'Granted', 'alias.txt'));
+    const queryScopes = [];
+    discovery.kbm = {
+        config: { rootPath: root, dimension: 2 },
+        listDistinctDiaries: async () => ['Granted', 'Outside'],
+        getChunksByFilePaths: async () => [{ vector: [1, 0] }],
+        executeNativeRiverQuery: async (_, { diaryNames }) => {
+            queryScopes.push(diaryNames);
+            return { results: [
+                { sourceFile: 'Granted/result.txt', text: 'granted result', score: 0.9 },
+                { sourceFile: 'Outside/result.txt', text: 'outside result', score: 0.8 },
+            ] };
+        },
+    };
+    t.mock.method(discovery, '_getFileVectorFromDb', async () => new Float32Array([1, 0]));
+    const authority = grants.createWorkAuthority(() => ({ diaries: ['Granted'] }), 'fixture', 'agent', () => {});
+    const run = args => execution.runCoreTurn({ workId: 'fixture', coreNativeAuthority: authority }, () => discovery.discover(args));
+    for (const args of [
+        { sourceFilePath: 'Outside/seed.txt' },
+        { sourceFilePath: 'Granted/alias.txt' },
+        { sourceFilePath: 'Granted/seed.txt', range: ['Granted', 'Outside'] },
+    ]) await assert.rejects(run(args), grants.isDeniedBeforeEffect);
+    assert.deepEqual(queryScopes, []);
+    const result = await run({ sourceFilePath: 'Granted/seed.txt' });
+    assert.deepEqual(queryScopes, [['Granted']]);
+    assert.deepEqual(result.results.map(entry => entry.path), ['Granted/result.txt']);
+    assert.deepEqual(result.metadata.range, ['Granted']);
+});

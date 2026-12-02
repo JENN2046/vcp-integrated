@@ -2,6 +2,8 @@ const path = require('path');
 const fs = require('fs').promises;
 const KnowledgeBaseManager = require('../KnowledgeBaseManager');
 const { getEmbeddingsBatch } = require('../EmbeddingUtils');
+const diaryAuthority = require('./nativeDiaryAuthority');
+const { denied } = require('../core/nativeCapabilityGrants');
 
 /**
  * 联想发现公共模块
@@ -25,7 +27,6 @@ class AssociativeDiscovery {
         
         // 1. 归一化路径 (统一使用正斜杠进行逻辑处理)
         const normalizedSourcePath = sourceFilePath.replace(/\\/g, '/');
-        console.log(`[AssociativeDiscovery] Checking file: ${normalizedSourcePath}`);
 
         if (
             !this.kbm
@@ -40,7 +41,23 @@ class AssociativeDiscovery {
 
         // 2. 读取源文件文本。RiverMemo 使用正文作为查询观测文本；已有首个
         // chunk 向量优先作为查询坐标，未摄取文件才调用 Embedding API。
-        const fullSourcePath = path.join(this.kbm.config.rootPath, normalizedSourcePath);
+        const root = this.kbm.config.rootPath;
+        const fullSourcePath = path.join(root, normalizedSourcePath);
+        const requestedRange = Array.isArray(range)
+            ? range.map(name => String(name || '').trim()).filter(Boolean)
+            : [];
+        diaryAuthority.assertPath(root, fullSourcePath, normalizedSourcePath.split('/')[0]);
+        if (requestedRange.length && !diaryAuthority.allows(requestedRange)) throw denied();
+        const diaryNames = requestedRange.length
+            ? [...new Set(requestedRange)]
+            : diaryAuthority.allowedNames(await this.kbm.listDistinctDiaries());
+        if (diaryNames.length === 0) {
+            const error = new Error('没有可用于 RiverMemo 联想的已索引日记本');
+            error.code = 'RIVERMEMO_EMPTY_DIARY_SCOPE';
+            throw error;
+        }
+        diaryAuthority.assertCurrent();
+        console.log(`[AssociativeDiscovery] Checking file: ${normalizedSourcePath}`);
         let content;
         try {
             content = await fs.readFile(fullSourcePath, 'utf-8');
@@ -59,6 +76,7 @@ class AssociativeDiscovery {
             console.log(`[AssociativeDiscovery] File not found in DB or no vector: ${normalizedSourcePath}`);
             warning = '⚠️ 该文件尚未被扫描或位于屏蔽目录，将使用即时向量化。';
 
+            diaryAuthority.assertCurrent();
             const [vector] = await getEmbeddingsBatch([seedText], {
                 apiKey: this.kbm.config.apiKey,
                 apiUrl: this.kbm.config.apiUrl,
@@ -71,21 +89,6 @@ class AssociativeDiscovery {
             throw new Error('文件向量化失败，请检查 API 配置。');
         }
 
-        // 3. RiverMemo 强制要求显式权限域。range 为空时也不使用隐式全局
-        // 权限，而是从已摄取文件中枚举全部日记本。
-        const requestedRange = Array.isArray(range)
-            ? range.map(name => String(name || '').trim()).filter(Boolean)
-            : [];
-        const diaryNames = requestedRange.length > 0
-            ? [...new Set(requestedRange)]
-            : await this.kbm.listDistinctDiaries();
-
-        if (diaryNames.length === 0) {
-            const error = new Error('没有可用于 RiverMemo 联想的已索引日记本');
-            error.code = 'RIVERMEMO_EMPTY_DIARY_SCOPE';
-            throw error;
-        }
-
         const safeK = Math.max(1, Math.min(200, Math.floor(Number(k) || 10)));
         const searchK = Math.min(600, Math.max(safeK, safeK * 3));
         const numericTagBoost = Number.parseFloat(String(tagBoost).replace(/\+$/, ''));
@@ -95,6 +98,7 @@ class AssociativeDiscovery {
 
         // 4. 单次进入 Rust Native Query Plan：
         // ANN → 合并 → hydrate → 去重 → RiverMemo Topology V3/Rayon。
+        diaryAuthority.assertCurrent();
         const riverResult = await this.kbm.executeNativeRiverQuery(
             {
                 text: seedText,
@@ -113,6 +117,7 @@ class AssociativeDiscovery {
                 fallbackToLegacy: true
             }
         );
+        diaryAuthority.assertCurrent();
         const searchResults = Array.isArray(riverResult?.results)
             ? riverResult.results
             : [];
@@ -128,6 +133,11 @@ class AssociativeDiscovery {
 
             // 排除源文件自身
             if (normalizedResPath === normalizedSourcePath) continue;
+
+            const resultRelativePath = path.isAbsolute(normalizedResPath)
+                ? path.relative(root, normalizedResPath)
+                : normalizedResPath;
+            if (!diaryAuthority.allowsPath(root, resultRelativePath, resultRelativePath.split(/[\\/]/, 1)[0])) continue;
 
             const filePath = normalizedResPath;
             const resultText = String(res.text || '');
@@ -197,7 +207,7 @@ class AssociativeDiscovery {
                 totalChunksFound: searchResults.length,
                 uniqueFilesFound: fileMap.size,
                 k: safeK,
-                range: requestedRange.length > 0 ? diaryNames : 'All'
+                range: requestedRange.length > 0 || diaryAuthority.isCoreTurn() ? diaryNames : 'All'
             }
         };
     }
