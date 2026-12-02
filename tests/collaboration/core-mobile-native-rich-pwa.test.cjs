@@ -58,6 +58,8 @@ test('PWA inherits native compiler rich presentation without granting model cont
     const narrowCard = '<div style="width:680px;min-width:620px;padding:76px;margin:8px 90px;white-space:nowrap;display:grid;grid-template-columns:400px 400px">'
         + '<p>' + 'Unbroken'.repeat(35) + '</p><p>窄屏富文本</p></div>';
     f.core.store.insertMessage({id:'rich-fixture',key:topic.key,role:'assistant',content:source+'\n\n'+narrowCard});
+    const editableId='plain-user-edit-fixture';
+    f.core.store.insertMessage({id:editableId,key:topic.key,role:'user',content:'旧正文'});
     const workId = '06283ad8-45bf-47b6-9a67-b8671bd08fb9';
     const replyId = 'reply_' + workId;
     const taskId = 'aa-delegation-1796206135029-a43dc454';
@@ -185,6 +187,33 @@ test('PWA inherits native compiler rich presentation without granting model cont
         await page.waitForFunction(()=>document.querySelector('#conversation-work')?.innerText.includes('Verified AA report from historical reply.'));
         assert.deepEqual(archiveReads,[taskId]);
         assert.equal(f.core.store.snapshot(topic.key,Number.MAX_SAFE_INTEGER,20).find(m=>m.id===replyId).content,archivedReply);
+        assert.equal(db.prepare('SELECT count(*) n FROM works').get().n,101);
+        await page.click('#conversation-work button[aria-label="返回聊天"]');
+        const original='[data-message-id="'+editableId+'"]';
+        const openEditor=()=>page.click(original+' .message-edit-action');
+        const replaceText=text=>page.$eval('#message-edit-text',(el,text)=>{
+            el.value=text;
+            el.dispatchEvent(new Event('input',{bubbles:true}));
+        },text);
+        await openEditor();
+        await page.waitForSelector('dialog[open] #message-edit-text');
+        await replaceText('手机修改后的正文');
+        await page.click('#message-edit-submit');
+        await page.waitForFunction(selector=>document.querySelector(selector)?.innerText.includes('手机修改后的正文'),{},original);
+        await openEditor();
+        await page.waitForSelector('dialog[open] #message-edit-text');
+        await replaceText('过期修改');
+        f.core.store.mutateMessage(topic.key,'fixture-desktop','desktop-edit-test',editableId,{revision:2,text:'桌面先修改',delete:false});
+        await page.click('#message-edit-submit');
+        await page.waitForFunction(()=>document.querySelector('dialog[open] [role=alert]')?.textContent.includes('其他设备变更'));
+        await page.$eval('dialog[open]',dialog=>[...dialog.querySelectorAll('button')].find(x=>x.textContent==='关闭').click());
+        await page.waitForFunction(selector=>document.querySelector(selector)?.innerText.includes('桌面先修改'),{},original);
+        await openEditor();
+        await page.$eval('dialog[open]',dialog=>[...dialog.querySelectorAll('button')].find(x=>x.textContent==='删除消息…').click());
+        assert.ok(await page.$(original),'preparing deletion keeps the original visible');
+        await page.click('#message-edit-submit');
+        await page.waitForSelector(original,{hidden:true});
+        assert.equal(db.prepare('SELECT deleted FROM messages WHERE id=?').get(editableId).deleted,1);
         assert.equal(db.prepare('SELECT count(*) n FROM works').get().n,101);
     }finally{await browser.close();}
 });
