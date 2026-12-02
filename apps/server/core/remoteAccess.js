@@ -138,7 +138,7 @@ class RemoteAccess {
             next();
         }, express.json({ limit: mobile ? '128kb' : '16mb', strict: true }), this.core.router(authorize));
         if (!mobile) {
-            if (this.trustedHuman) router.use('/human-client', this.trustedHuman.router);
+            if (this.trustedHuman) router.use(this.trustedHuman.mountPath, this.trustedHuman.router);
             router.post('/pair', exchange, (req, res) => {
                 if (this.core.runner.draining) throw failure('HOST_DRAINING', 503);
                 const { token, id } = this.sessions.redeem(req.body, null, kind);

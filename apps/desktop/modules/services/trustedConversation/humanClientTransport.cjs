@@ -3,7 +3,6 @@
 const { createHash } = require('node:crypto');
 
 const apiRoot = '/core/api/human-client';
-const protocolRoot = '/v1/human-client';
 const identifier = /^[A-Za-z0-9_-]{43}$/;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -65,7 +64,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
             if (!identifier.test(clientEnrollmentId || '')) throw failure('TRUSTED_CLIENT_CHALLENGE_INVALID');
             const path = '/enrollments/' + clientEnrollmentId + '/claim';
             const body = { clientEnrollmentId };
-            const proof = prove(enrollment.proof, 'enrollment-claim', protocolRoot + path, body, body);
+            const proof = prove(enrollment.proof, 'enrollment-claim', apiRoot + path, body, body);
             return post(path, proof);
         },
         async authenticate() {
@@ -73,7 +72,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
             const body = { clientEnrollmentId: challenge.boundFields?.clientEnrollmentId };
             if (!identifier.test(body.clientEnrollmentId || '')) throw failure('TRUSTED_CLIENT_CHALLENGE_INVALID');
             const path = '/sessions/authenticate';
-            const proof = prove(challenge, 'session-authenticate', protocolRoot + path, body, body);
+            const proof = prove(challenge, 'session-authenticate', apiRoot + path, body, body);
             return post(path, { ...body, proof });
         },
         async revoke(sessionId) {
@@ -82,7 +81,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
             const challenge = await post(base + '/revoke-challenge', {});
             const path = base + '/revoke';
             const body = { sessionId };
-            return post(path, prove(challenge, 'self-revoke', protocolRoot + path, body, body));
+            return post(path, prove(challenge, 'self-revoke', apiRoot + path, body, body));
         },
         async pendingApprovals(sessionId) {
             const reply = await approval(sessionId, 'pending', {});

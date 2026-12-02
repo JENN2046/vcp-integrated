@@ -32,10 +32,22 @@ test('trusted desktop registration, authentication, replay rejection and revocat
     t.after(() => new Promise(resolve => server.close(resolve)));
     const loopback = 'http://127.0.0.1:' + server.address().port;
     let capturedProof;
+    const paths = new Map();
     const client = createHumanClientTransport(origin, identity, (url, options) => {
         const target = loopback + new URL(url).pathname;
-        if (url.endsWith('/authenticate')) capturedProof = { target, options };
-        return fetch(target, options);
+        if (url.endsWith('/authenticate')) {
+            capturedProof = { target, options };
+            return fetch(target + '?alias=1', options).then(async alias => {
+                assert.equal((await alias.json()).error.code, 'TRUSTED_CLIENT_PATH_MISMATCH');
+                return fetch(target, options);
+            });
+        }
+        return fetch(target, options).then(async response => {
+            const body = await response.clone().json();
+            const challenge = body.proof || body;
+            if (challenge.boundFields) paths.set(challenge.purpose, challenge.boundFields.path);
+            return response;
+        });
     });
     await assert.rejects(client.authenticate(), { code: 'TRUSTED_CLIENT_NOT_ENROLLED' });
     const enrolled = await client.enroll();
@@ -43,6 +55,9 @@ test('trusted desktop registration, authentication, replay rejection and revocat
     assert.equal(enrolled.client.productionAdmission, 'DENIED');
     const authenticated = await client.authenticate();
     assert.equal(authenticated.client.clientEnrollmentId, enrolled.client.clientEnrollmentId);
+    assert.equal(paths.get('enrollment-claim'),
+        '/core/api/human-client/enrollments/' + enrolled.client.clientEnrollmentId + '/claim');
+    assert.equal(paths.get('session-authenticate'), '/core/api/human-client/sessions/authenticate');
     const replay = await fetch(capturedProof.target, capturedProof.options);
     assert.equal((await replay.json()).error.code, 'PROOF_REPLAYED');
     assert.equal(authority.isHuman({}), false);
@@ -51,6 +66,8 @@ test('trusted desktop registration, authentication, replay rejection and revocat
         requestId: 'approve-fixture', args: { command: 'read' }, targetDigest: '0'.repeat(64)
     }, 'approve'), { code: 'TRUSTED_APPROVAL_TARGET_INVALID' });
     assert.deepEqual(await client.revoke(authenticated.session.sessionId), { revoked: true });
+    assert.equal(paths.get('self-revoke'),
+        '/core/api/human-client/sessions/' + authenticated.session.sessionId + '/revoke');
     await assert.rejects(client.authenticate(), { code: 'SESSION_UNKNOWN' });
     await assert.rejects(client.enroll(), { code: 'TRUSTED_CLIENT_NOT_PROVISIONED' });
 });

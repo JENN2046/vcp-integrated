@@ -2720,6 +2720,41 @@ class PluginManager extends EventEmitter {
         return this._settleApprovalResponse(requestId, approved, reason, approval);
     }
 
+    async handleSignedHumanApproval(workspace, decision, authority, request) {
+        const { digest } = require('./modules/approvalReceiptAuthority');
+        const { requestId, targetDigest } = decision;
+        const pending = this.pendingApprovals.get(requestId);
+        const target = pending?.request?.data;
+        const args = target?.args;
+        if (!authority.isHuman(request) || !this._canAnswerApproval(pending) ||
+            !pending.trustedAuthorization || pending.owner?.workspace !== workspace ||
+            target?.requestId !== requestId || !args || digest(args) !== targetDigest ||
+            !['approve', 'deny'].includes(decision.decision)) return false;
+        const rule = this.toolApprovalManager.getApprovalDecision(target.toolName, args);
+        if (!rule.requiresTrustedHumanAuthorization) return false;
+        const record = authority.snapshot(target.toolName, args, rule, this.toolApprovalManager.config);
+        const intent = authority.attestIntent(record, {
+            decision: decision.decision, targetDigest, hostApprovalRequestId: requestId
+        }, request);
+        const approved = decision.decision === 'approve';
+        const invocation = {};
+        try {
+            if (approved) {
+                authority.bindInvocation(authority.approve(record, intent), invocation, args);
+                authority.verifyAuthorization({ toolName: target.toolName, command: args.command,
+                    requestId: args.requestId, payload: args }, invocation);
+            }
+            return await this._verifyTrustedMutationApproval(requestId, approved, undefined, pending,
+                () => {
+                    const live = pending.request?.data;
+                    return authority.isHuman(request) && live?.requestId === requestId &&
+                        live.toolName === target.toolName && live.args && digest(live.args) === targetDigest;
+                });
+        } finally {
+            authority.finishInvocation(invocation);
+        }
+    }
+
     handleApprovalResponse(requestId, approved, reason) {
         const approval = this.pendingApprovals.get(requestId);
         if (typeof approved !== 'boolean' || !this._canAnswerApproval(approval)) return false;
@@ -2727,7 +2762,7 @@ class PluginManager extends EventEmitter {
         return this._verifyTrustedMutationApproval(requestId, approved, reason, approval);
     }
 
-    async _verifyTrustedMutationApproval(requestId, approved, reason, approval) {
+    async _verifyTrustedMutationApproval(requestId, approved, reason, approval, signedTargetCurrent) {
         if (typeof approved !== 'boolean') return false;
         const target = approval.trustedAuthorization;
         const service = this.serviceModules.get('SUVEIStudio')?.module;
@@ -2742,6 +2777,7 @@ class PluginManager extends EventEmitter {
         }
         const proof = await approval.trustedDecisionCheck;
         if (this.pendingApprovals.get(requestId) !== approval || !this._canAnswerApproval(approval)
+            || (signedTargetCurrent && !signedTargetCurrent())
             || proof?.schemaVersion !== 'suvei.mutation.grant.decision.v1'
             || proof.requestId !== requestId || proof.projectId !== target.projectId || proof.intentId !== target.intentId
             || !Number.isInteger(proof.revision) || proof.revision < 1

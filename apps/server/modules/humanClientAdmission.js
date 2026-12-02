@@ -37,12 +37,14 @@ class HumanClientAdmission {
   #starts = new Map();
   #terminal = [];
 
-  constructor({ authority, store, now = Date.now, trustedHostOrigin, humanIntentVerifier }) {
+  constructor({ authority, store, now = Date.now, trustedHostOrigin, humanIntentVerifier, httpRoot = ROOT }) {
     if (!authority || !store || typeof humanIntentVerifier !== 'function') C.fail('ADMISSION_DISABLED');
+    if (typeof httpRoot !== 'string' || !/^\/(?:[a-z0-9-]+\/)*[a-z0-9-]+$/u.test(httpRoot)) C.fail('ADMISSION_DISABLED');
     this.authority = authority;
     this.store = store;
     this.now = now;
     this.hostOrigin = C.origin(trustedHostOrigin);
+    this.httpRoot = httpRoot;
     this.humanIntentVerifier = humanIntentVerifier;
     this.implementationProfile = profile(store);
     authority.setHumanClientAdmission(this);
@@ -153,7 +155,7 @@ class HumanClientAdmission {
       clientEnrollmentId: enrollmentId,
       publicKeyFingerprint: imported.fingerprint,
       method: 'POST',
-      path: `${ROOT}/enrollments/${enrollmentId}/claim`,
+      path: `${this.httpRoot}/enrollments/${enrollmentId}/claim`,
       bodyDigest: digest({ clientEnrollmentId: enrollmentId })
     }, { key: imported.key, fingerprint: imported.fingerprint, algorithm: imported.publicKeyAlgorithm }, LIMITS.enrollmentMs);
     return this.#safe(record);
@@ -240,7 +242,7 @@ class HumanClientAdmission {
       clientEnrollmentId,
       publicKeyFingerprint: client.publicKeyFingerprint,
       method: 'POST',
-      path: `${ROOT}/sessions/authenticate`,
+      path: `${this.httpRoot}/sessions/authenticate`,
       bodyDigest: digest({ clientEnrollmentId })
     }, { key: imported.key, fingerprint: imported.fingerprint, algorithm: imported.publicKeyAlgorithm });
   }
@@ -265,7 +267,7 @@ class HumanClientAdmission {
       sessionId,
       publicKeyFingerprint: session.fingerprint,
       method: 'POST',
-      path: `${ROOT}/sessions/${sessionId}/${purpose === 'capability-mint' ? 'capability' : 'revoke'}`,
+      path: `${this.httpRoot}/sessions/${sessionId}/${purpose === 'capability-mint' ? 'capability' : 'revoke'}`,
       bodyDigest: digest({ sessionId })
     }, session, Math.min(LIMITS.nonceMs, session.expiresAt - this.now()));
   }
