@@ -85,13 +85,13 @@
     },
     {
       "path": "Agenttaskmodules/task.html",
-      "size": 11823,
-      "sha256": "4350c3ace3d4d9ab9c351a7d27c3bf9c5972f7fe143dd12a6bd37b6f3b36a62e"
+      "size": 11887,
+      "sha256": "91217090882c314b941b137cb3af3737901d3dbce73c6688d433de1bb333c205"
     },
     {
       "path": "Agenttaskmodules/task.js",
-      "size": 59244,
-      "sha256": "355f4c29a6b4bbb1c34271c39c1f581b4462405d5296ab9134eee258f5464a13"
+      "size": 59326,
+      "sha256": "35ce42549a98ec78df266f22f3cc8c4ff8f72abba821c9e1eb70fb7b9280e987"
     },
     {
       "path": "Canvasmodules/canvas.css",
@@ -125,8 +125,8 @@
     },
     {
       "path": "Desktopmodules/api/vcpProxy.js",
-      "size": 7847,
-      "sha256": "0d7c25280fe88330fa005a2f3352d884ec2530b01b577a6dbb054baacc1a5958"
+      "size": 7835,
+      "sha256": "0aaba75c196583369d98d6afc2bf6afb0120bff0cca81f84ef70d01696b2d858"
     },
     {
       "path": "Desktopmodules/builtinWidgets/appTrayWidget.js",
@@ -365,13 +365,13 @@
     },
     {
       "path": "Forummodules/forum.html",
-      "size": 11492,
-      "sha256": "ba2229a3d6f43dd1ad531ba078fd5a7cba3bf6f9be66fcfc3fba7af41156e9c4"
+      "size": 11556,
+      "sha256": "23f70697260a73b8375a8d330b4266209c52babf03662ddc607a9b532932ba4a"
     },
     {
       "path": "Forummodules/forum.js",
-      "size": 87099,
-      "sha256": "4723ef05cbfd19b6d8d80e5da7f1b060e0cf81c0ec7b6841344e734a7b503782"
+      "size": 86762,
+      "sha256": "8f9c29688998aaa3347d7b7f5fbcf1b4efacb344068575c67ba8e5c73fb9379d"
     },
     {
       "path": "Gamemodules/doudizhu/index.html",
@@ -680,13 +680,13 @@
     },
     {
       "path": "Logmodules/log.html",
-      "size": 5157,
-      "sha256": "d04c1fe8c89aeaa27a58d17a13ecd64c4054d612f4c586b9984cad30db07e154"
+      "size": 5221,
+      "sha256": "94b47be1256eaa3284d2d6f8c4bc72a2c0d3e989f34f244d5c4e3780f96200cb"
     },
     {
       "path": "Logmodules/log.js",
-      "size": 16698,
-      "sha256": "4a1e30a121e83f9c2812efde5416a27cf437177f7f141f0be09df1d49edc3197"
+      "size": 16780,
+      "sha256": "352b484011348ceb2eba3a40cf07932a2ea1c3a6d921445bf3f600e7e85380b4"
     },
     {
       "path": "Loommodules/device-menu.html",
@@ -710,38 +710,38 @@
     },
     {
       "path": "Memomodules/memo-workbench.js",
-      "size": 14085,
-      "sha256": "f6e0266fa07c8e6b6e9ccc8885c0ccadc425628b2337f150e4a9c926542f42a8"
+      "size": 13379,
+      "sha256": "9979c80bd44bce609095ca5ea499024551e4cff6707ebeed03c5f1ca95e573ff"
     },
     {
       "path": "Memomodules/memo.css",
-      "size": 29362,
-      "sha256": "d1a2bdd6526b20fd8888a377cdaa83b162fbab60e0ee4efc7338452be40ed1f1"
+      "size": 30398,
+      "sha256": "d40d880ea05733f58c2f1ba80d6945a52fb73cdc612f70cadf9a38da289c220d"
     },
     {
       "path": "Memomodules/memo.html",
-      "size": 30841,
-      "sha256": "48837edc1e8d6b57abcd3bf2784087ea9d1f86db91f0c046b710bc6e83ab328a"
+      "size": 30905,
+      "sha256": "6a35d1ea7b7c54d397ce2737574aa09732ab0d2a1e8f284ddbe7df6be2cff918"
     },
     {
       "path": "Memomodules/memo.js",
-      "size": 61754,
-      "sha256": "601b1efb3f25dd8f5964e5fea9f3c840f569cabcb738f59d9458b69ac0e1e94f"
+      "size": 66651,
+      "sha256": "c55a33710933b789c48045b5a32a1bb7952ace2c0c5bb67faa3bf16a48c449dd"
     },
     {
       "path": "Musicmodules/music-ambient-pixi.js",
-      "size": 18189,
-      "sha256": "dbbb045fda1410fa23e11366ab19a58efca911d037d89abe3aa361de844fd500"
+      "size": 19341,
+      "sha256": "21f4ef310b9253240ad50aa1a1bdb50c2b800ec3a1408c6cfa3dbe098ad60d33"
     },
     {
       "path": "Musicmodules/music-effects.js",
-      "size": 9743,
-      "sha256": "70b7d294dcd960b2addbbabf5ad2055193fb35b46414d6816bd89fcfa33b3a92"
+      "size": 11655,
+      "sha256": "02b8c0ffbdf13a279e17f6979b96ac2581bc8ebbbb066d44dc9765ce0b489b82"
     },
     {
       "path": "Musicmodules/music-lyrics.js",
-      "size": 25379,
-      "sha256": "66ed639276b9a6b4a1b9f9e6dba9f4ad0babd990166d3c381070321bf4de1f9c"
+      "size": 28718,
+      "sha256": "277e3470b006745fb16a77d5422958055c0693ca9be2dbb588e31a515b0a7885"
     },
     {
       "path": "Musicmodules/music-output.js",
@@ -750,8 +750,8 @@
     },
     {
       "path": "Musicmodules/music-player.js",
-      "size": 18964,
-      "sha256": "c14a5990a55d854eb52e6ca3b4ed4037d65a51db6bf7c222db77ccfb8f0f4ca9"
+      "size": 32665,
+      "sha256": "c677d0fe2c74f32e21ff74e5300f83d75606f0d6a5acddc85c19c6cdd62af3a4"
     },
     {
       "path": "Musicmodules/music-sidebar.js",
@@ -765,33 +765,33 @@
     },
     {
       "path": "Musicmodules/music-stage/modes/diorama-camera.js",
-      "size": 12994,
-      "sha256": "f88ae35407108a5aab3e7a22635064384ff8e25000ee538d401cead5a22896cc"
+      "size": 38289,
+      "sha256": "ef5c6b783de81dae5d9a118db4ca64496e2a6660f073f8a9084ce583b11db344"
     },
     {
       "path": "Musicmodules/music-stage/modes/diorama-director.js",
-      "size": 16315,
-      "sha256": "e40995a330a71f5a8a2873fb8a09b3745e712a28302ec5c63a1c97cc8b7488f5"
+      "size": 20129,
+      "sha256": "6a2dea9dea21af2318fa333c6de2390f5af4d96ec75c159fb597960e24d846ec"
     },
     {
       "path": "Musicmodules/music-stage/modes/diorama-events.js",
-      "size": 53428,
-      "sha256": "88f6d49237e172e6ec4e2216632e0b278052de00b10eef426e91be289b48b504"
+      "size": 53923,
+      "sha256": "2d6382793b6306a4572c811c45bddedfa242ec56f70ebeaf7c86bd3d83ae88b2"
     },
     {
       "path": "Musicmodules/music-stage/modes/diorama-lyrics.js",
-      "size": 33972,
-      "sha256": "e942833472534502316ed3c7a14e31f3305461772cb0eaa695e16ca1b0fb020d"
+      "size": 56743,
+      "sha256": "15fc6f3ca144627dfa1475b4b606af0c4a8270dc369ef29749d4aa631840a0b3"
     },
     {
       "path": "Musicmodules/music-stage/modes/diorama-manager.js",
-      "size": 13341,
-      "sha256": "e886442561c4f955a5fb8b37942b2dea242637f8a5c97ea5c0a5fe01de460482"
+      "size": 19111,
+      "sha256": "48be031be95bb9620b5019158611f005f289164c89dd5d3abef786bd4a0591d4"
     },
     {
       "path": "Musicmodules/music-stage/modes/diorama-optics.js",
-      "size": 3976,
-      "sha256": "4c32e64478c9f7847296031a5fdfd3558074b2563301d61e421dd2c89d3ac981"
+      "size": 12520,
+      "sha256": "538cdb2d72633a575e855ddd62a50f4ff8324415f3e7d4829d67b39c7e157386"
     },
     {
       "path": "Musicmodules/music-stage/modes/diorama-stations.js",
@@ -800,8 +800,8 @@
     },
     {
       "path": "Musicmodules/music-stage/modes/diorama-world.js",
-      "size": 48170,
-      "sha256": "7418389d2ea942f903fb87b8649551277dd463522c0a81de94a047d2f62ef865"
+      "size": 387381,
+      "sha256": "a1f5026c6c1fac7dabbbfa273ced03d1dbb1ea2e686ca34dbda28ffbcd9cc08b"
     },
     {
       "path": "Musicmodules/music-stage/modes/fume-manager.js",
@@ -850,8 +850,8 @@
     },
     {
       "path": "Musicmodules/music-stage/modes/stage-mode-utils.js",
-      "size": 6706,
-      "sha256": "e78f0cfba4a5913eacdbd8582ed27a2d4e77606299a5553844f551b8c2f73895"
+      "size": 13849,
+      "sha256": "595d90f36dbe4823a07b0676b195a752591ee5dc6f7fe337e77aafc98ce14b0d"
     },
     {
       "path": "Musicmodules/music-stage/modes/stage-pixi-effects.js",
@@ -875,8 +875,8 @@
     },
     {
       "path": "Musicmodules/music-stage/modes/tunnel-manager.js",
-      "size": 113879,
-      "sha256": "c8d18dcd0ef71d2b2c2c7c5b9048607241bfcdd60f2b3ca8f23dc1027386d9cf"
+      "size": 272061,
+      "sha256": "4115a6a128d0ec9103eff89d064c3858c3e593d0dde9927ae1e40b929d9efa74"
     },
     {
       "path": "Musicmodules/music-stage/music-stage-advanced-modes.js",
@@ -885,13 +885,13 @@
     },
     {
       "path": "Musicmodules/music-stage/music-stage-config.js",
-      "size": 18935,
-      "sha256": "2f3ce8ce418ca41b64ad1c7d4bffc8b3dfa63557dc003f5d85c3ff4974f3f28a"
+      "size": 18999,
+      "sha256": "b533b415680c121ac4441b0c5988ed0c1dd9bf77ea6098788e5e1074d3e53a7a"
     },
     {
       "path": "Musicmodules/music-stage/music-stage-host.js",
-      "size": 68917,
-      "sha256": "65a72af72a16720a62d52c260ec2a686cc71c139fd26e4b537a7efcf6447dcf1"
+      "size": 78315,
+      "sha256": "8cbe40c68bfc7c9c97183b040698a82b2fa90c84d4261fda76c2b4e683b1bbd8"
     },
     {
       "path": "Musicmodules/music-stage/music-stage-modes.js",
@@ -900,48 +900,48 @@
     },
     {
       "path": "Musicmodules/music-stage/music-stage-runtime.js",
-      "size": 25074,
-      "sha256": "7ac2955043636e3ff55108817c3fb89b0d368eee8fd94faec76fa6fba54c43af"
+      "size": 26930,
+      "sha256": "1fff5be04e7f8fabfb036ab2d996e65d2cebc0da997b9db7c1b70711e783411a"
     },
     {
       "path": "Musicmodules/music-stage/music-stage.css",
-      "size": 83674,
-      "sha256": "445046ef7fb53979de6f5abacedef8b24c9c0ca2a36f01c4bb2802f64c1560a4"
+      "size": 88102,
+      "sha256": "ad1d14ef554b2e12437d49b73ea5a2120e7a8b8f9a97bfa6e532af63ca7fe36c"
     },
     {
       "path": "Musicmodules/music-ui.js",
-      "size": 9437,
-      "sha256": "7e46c9900f1d077ca646d70c7279281a23f91a13b8295ce17d971fd4c7319f66"
+      "size": 10765,
+      "sha256": "c39d4a114519861760aee6638ca4a043e3433584006528291dc636097bf779e2"
     },
     {
       "path": "Musicmodules/music-utils.js",
-      "size": 10220,
-      "sha256": "dce014801fffa8826094ccf09d420326323dbda286af7dc602af8d861a0f0faf"
+      "size": 9713,
+      "sha256": "30cd8427cd0d24ed9d0a68fdd0b2b194695735811272ae93f86071dff8ecf920"
     },
     {
       "path": "Musicmodules/music-visualizer.js",
-      "size": 17478,
-      "sha256": "0df2501e66438ed7664478a6e01c8950f8cae55e147364debbc1292b496172b7"
+      "size": 19888,
+      "sha256": "d4994ffd845a5b8f8d9c4b16e57e0dc78b245d8fbfa9f0661efb1c41923bf4c5"
     },
     {
       "path": "Musicmodules/music-webdav.js",
-      "size": 11924,
-      "sha256": "38ed039d483c3c552f726430f3641cd3b0d9843e2176abae6d0d6418ef2ccb5a"
+      "size": 11691,
+      "sha256": "5d7bb6e255bed659c8a38aed0fcb81509cda8a646d05e274edd86e2b60e0c0ef"
     },
     {
       "path": "Musicmodules/music.css",
-      "size": 58905,
-      "sha256": "ef533a9f48e2ded3ff70fa343c3c1f7f328714fdcbd08b5f9f5cd6d9d439f08c"
+      "size": 59506,
+      "sha256": "8d147d4005d2609dc7d01324b992a971f7b24b5f274d0723fa0edf069230abe9"
     },
     {
       "path": "Musicmodules/music.html",
-      "size": 51432,
-      "sha256": "cc32c403d8258f9e3d26467e02c8db8dad6dc5ea03fa3516010f83b341701c76"
+      "size": 51496,
+      "sha256": "4a693a3aa0ee0067fb25ca16dd15f75f251c67c1f8e9304de0201ccc0471764e"
     },
     {
       "path": "Musicmodules/music.js",
-      "size": 63309,
-      "sha256": "2e782df067dcfc1ce52e066aafc4b03d733da4c6cd830cbeb4e4fe5de95dc2e1"
+      "size": 66269,
+      "sha256": "787e46f3cc0d0f90bc16c52fd3eeccc2ebfc86b566507829428664e63d4b0bb1"
     },
     {
       "path": "Musicmodules/socket.io.min.js",
