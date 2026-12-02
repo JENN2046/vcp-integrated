@@ -36,12 +36,14 @@
 
 | E24 | ANYSEARCH-REVIEW-BEFORE.json、ANYSEARCH-REVIEW-RELEASE.json | 归属设备通过现有桌面人工核对入口释放正式 Work 8ef5e86a…9723。调用状态仍为 unknown，复核前后调用证据哈希一致，话题 Work 数均为 12。 | 保留原执行错误及未知调用记录。 |
 | E25 | KERR-DAILY-PROMPT-ACTIVATION.json、SKILL-WEATHER-FORMAL-WORK.json | 正式 Work fc0eda63…2c67 通过 Kerr 原生人格载入两个已有占位符。真实模型给出的 PDF 重排分支、首个脚本与下一阶段匹配已部署技能，天气描述与温度匹配生产缓存。该 Work 未调用工具。 | SkillBridge 行为验收到只读指导。实际文件处理及浏览器操作分别依赖相应原生工具和访问范围。 |
-| E26 | MEMORY-MAINTENANCE-LIVE-INVENTORY.json、LEGACY-INGRESS-CALLER-CORRELATION.json、MEMORY-AUTHORITY-READBACK.json、KERR-LEGACY-MEMORY-COVERAGE.json | 重新确认旧写入者、四组 OneRing SQLite 与 memo，以及来自旧端的时间线摘要。旧库含 Kerr 的 SQLite、memo 和时间线摘要。两端日记有六个同路径异内容文件和一个仅旧端存在的文件。近 48 小时有 309 项模型 API 形状的成功访问，现有日志无法归属到旧 upstream 或具体设备。 | 维护窗口需协调旧入口停写。日记分歧独立保留，当前正式根继续是正式日记与索引来源。 |
+| E26 | MEMORY-MAINTENANCE-LIVE-INVENTORY.json、LEGACY-INGRESS-CALLER-CORRELATION.json、MEMORY-AUTHORITY-READBACK.json、KERR-LEGACY-MEMORY-COVERAGE.json | 重新确认旧写入者、四组 OneRing SQLite 与 memo，以及来自旧端的时间线摘要。旧库含 Kerr 的 SQLite、memo 和时间线摘要。两端日记有六个同路径异内容文件和一个仅旧端存在的文件。旧 VCP 与 New API 共用 Nginx 日志，309 条成功模型 API 请求无法归属。jenn-home 桌面、QLL-6 日用 Profile、QLL-6 p3 与手机 PWA 均已核实使用 Core，未发现明确的旧入口定时任务。 | 外部调用者未完全排除。旧入口已在短时窗口恢复，见 E30。日记分歧独立保留。 |
 | E27 | memory-maintenance-candidate/staging-receipt-r3.json、MEMORY-MAINTENANCE-TARGETED-REGRESSION.log、DAILY-TOOLS-RUNTIME-INVENTORY.json | 正式主机暂存并核验 16 项记忆链增量资产，包括六份候选清单。20 项定向回归通过，含托盘搬运后的合法时间线声明和文本仿冒拒绝。服务账户已能解析 axios、puppeteer 和 puppeteer-core。 | 记忆链未启用。浏览器二进制和隔离、搜索 Provider 配置、工具箱作用域待接。 |
 
 | E28 | NEWAPI-VCP-CORE-CUTOVER.json、NEWAPI-VCP-CORE-WORK.json、NEWAPI-EMBEDDING-RETRY.json | Core 已切换到 New API 的 `vcp-core` 令牌。Kerr 正式 Work 7f0a0ee6…c777 完成，New API 记录该令牌和当前模型，五项服务正常。 | 原模型名 gemini-embedding-2 首次返回 503，原配置重试经渠道 #7 xsg 返回 HTTP 200 与 3072 维。正式日记召回见 E29，OneRing 状态交接待维护窗口。 |
 
-| E29 | NEWAPI-KERR-RECALL-WORK.json、ONERING-WRITE-BOUNDARY-RECHECK.json | 正式 Work ddc3809c…19a4 完成，LightMemo 调用 returned，返回两条来自已授权「Kerr的知识」的来源。对应时段 New API 渠道 #7 有成功 Embedding 请求。旧 OneRing 主进程仍持有数据库和 WAL 句柄。 | 正式日记语料及向量代际沿用现状。OneRing 需单独停写后交接。 |
+| E29 | NEWAPI-KERR-RECALL-WORK.json、ONERING-WRITE-BOUNDARY-RECHECK.json | 正式 Work ddc3809c…19a4 完成，LightMemo 调用 returned，返回两条来自已授权「Kerr的知识」的来源。对应时段 New API 渠道 #7 有成功 Embedding 请求。旧 OneRing 主进程仍持有数据库和 WAL 句柄。 | 正式日记语料及向量代际沿用现状。正式交接见 E30。 |
+
+| E30 | ONERING-MAINTENANCE-PRECHECK.json、ONERING-MEMORY-CUTOVER-R3.json、ONERING-MEMORY-FORMAL-WORK.json | 台北时间 12 月 2 日 23:01 起的 15 分钟窗口内完成冷备及单写者交接。核验四份 SQLite、四份 memo 与时间线状态，Core 启动五项记忆能力。旧入口恢复，旧 OneRing 和时间线清单已停用，恢复入口前 Core Work 与 AA 计数一致。Kerr 的正式 Work a84a28bc…7542 完成，DailyNoteManager returned，返回已授权目录 11 条日记。新 OneRing 独立库有对应标记及一条 Core 完成记录，旧库两项均为零。时间线摘要哈希与冷备一致。 | 时间线注入、托盘可见行为、长会话折叠与跨端接续分别待正式复验。DailyNote 创建更新和 DailyNoteManager 整理归档需写权限。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
