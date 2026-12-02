@@ -501,7 +501,15 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
     return new DistributedServer({
         configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
         mainServerUrl: settings.vcpLogUrl,
-        onConnectionStatus,
+        onConnectionStatus: status => {
+            onConnectionStatus(status);
+            if (coreWsAccess && status.state === 'open') {
+                // Chart and other desktop resources must be readable before a new Work is submitted.
+                historyMutationQueue?.coreClient?.announceResources?.().catch(() => {
+                    console.warn('[Main] CORE_RESOURCE_NODE_ANNOUNCE_FAILED');
+                });
+            }
+        },
         coreWsAccess,
         nativeConversationWebSocket,
         nativeSyncRouteId: require('./modules/services/topicSponsorDelivery').nativeSyncRouteId,
