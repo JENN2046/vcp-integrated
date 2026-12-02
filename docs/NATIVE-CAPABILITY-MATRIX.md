@@ -34,7 +34,7 @@
 | 人格、提示词与 Agent 状态 | [AgentManager](../apps/server/modules/agentManager.js)、[人格生命周期](native-persona-lifecycle-r1.md)、执行快照。 | 原生 Agent、OpenHerPersona | Kerr 别名真实绑定，OpenHerPersona 清单未启用 | 配置桌面可绑定；原生编辑和多端状态需复验 | 部分继承。人格文本不构成执行或资源身份。E03、E05 |
 | 群聊、JEV、规则与牌局 | [规则权威](../apps/server/core/tavernAuthoring.js)、[原生 Tavern](../apps/server/Plugin/VCPTavern)。本地领域状态与正式规则修订分域。 | Tavern 清单启用 | 正式规则尚未初始化，外部 JEV 允许列表为空 | 桌面原生规则候选，PWA 显示适用房间及邀请 | 部分继承。验证单文档规则、群聊顺序和真实外发权限。E08 |
 | 日用计算、搜索、天气、记录和简报 | [PluginManager](../apps/server/Plugin.js)、[普通工具回执](evidence/ordinary-tools/desktop/receipt.json)。Provider 和工具记录归原域。 | 代表清单启用 | 普通工具通用接线存在，多数代表插件未启用 | 原生工具结果可展示，设备和 Provider 需实测 | 已实现但未启用。先验受控代表流程，外部请求沿用现有审批。E08、E09 |
-| 摄影业务、图像生成及处理 | [原生多模态](../apps/server/modules/chatCompletionHandler.js)、[插件和恢复配置](core-native-config-restoration-r1.md)。订单等业务事实归原业务系统。 | JennShootingOperations、ImageProcessor 和生成工具清单启用 | 对应代表插件未启用，当前 Core 清单无 JennShootingOperations | Windows 节点和附件可承接入口，真实摄影业务待验 | 部分继承。先核真实业务的只读接口；订单、收费、发布另核权限。E09、E10 |
+| 摄影业务、图像生成及处理 | [原生多模态](../apps/server/modules/chatCompletionHandler.js)、[插件和恢复配置](core-native-config-restoration-r1.md)。订单和排程归原业务系统。 | JennShootingOperations、ImageProcessor 和生成工具清单启用 | 正式 Core 以旧插件 stdio 读取一个授权资源的摄影日简报 | 原生人工工具入口已返回真实排程修订和简报 | 部分继承。摄影只读已通过，其他命令、业务写入和图像工具仍独立验收。E09、E10、E49 |
 | Archery、定时和异步回调 | [执行期围栏](../apps/server/modules/requestExecutionContext.js)、[原生回调](../apps/server/modules/asyncResultStore.js)。父 Work 和原生任务独立。 | 多个异步与定时清单启用 | 通用接线及候选证据存在，正式各入口待核 | 具备任务状态与部分结果读取 | 因真实风险需要独立准入。实测受理、结果、取消和不确定状态的恢复。E08、E09 |
 | 高敏审批和分布式本机操作 | [票据](../apps/server/core/wsTickets.js)、[可信人类身份](../apps/server/modules/trustedClientImplementationProfile.js)、[普通权限回归](../tests/collaboration/ordinary-tool-boundary.test.cjs)。 | 原生审批及节点权限 | 正式会话与可信人类授权分离 | QLL-6 设备已核验，本机工具按节点和实际权限运行 | 因真实风险需要独立准入。原生审批、派发围栏和独立授权均保留。E05、E08 |
 | 旧 NativeSync、移动镜像与旧图床 | [现行架构](ARCHITECTURE.md)、[正式入口](../apps/server/core/remoteAccess.js)。正式会话权威为 Core。 | 原生独立服务继续运行 | 已迁移会话走设备绑定、SSE、原生 Work 和按消息读图 | 桌面与 PWA 接续同一正式话题 | 已被现有机制替代，范围为已迁移的会话与读图。旧公网实际使用者和替代覆盖待核。E01、E03、E09 |
@@ -137,7 +137,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | GPTImageGen | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
 | ImageFileServer | 启用形态／service/nodejs/direct | 停用形态／service/nodejs/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | ImageProcessor | 启用形态／messagePreprocessor/nodejs/direct | 停用形态／messagePreprocessor/nodejs/direct | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
-| JennShootingOperations | 启用形态／synchronous/nodejs/stdio | — | — | 部分继承 | 业务事实由原系统持有。已核验旧环境源码，正式环境仍缺业务适配依赖和经授权的只读入口。 | E09、E10、E48 |
+| JennShootingOperations | 启用形态／synchronous/nodejs/stdio | 启用／synchronous/nodejs/stdio，仅 read_state | 正式 Core 人工工具只读调用已验收 | 已恢复且真实验收通过（read_state） | 原业务继续持有事实，沿用一个业务资源及原审批配置。可信会话业务操作与其余命令停用。 | E49 |
 | LightMemo | 启用形态／hybridservice/direct | 启用形态／hybridservice/direct | — | 部分继承 | 原生记忆代际与独立状态；日记权限按执行主体 | E03、E07 |
 | LinuxLogMonitor | 停用形态／hybridservice/nodejs/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | LinuxLogMonitorServer | 停用形态／service/nodejs/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
@@ -188,7 +188,7 @@ Core 首周结构冻结。候选单独提交、各自留验收回执；已有真
 | ToolCallRecordQuery | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | TopicMemo | — | — | 停用形态／hybridservice/nodejs/direct | 部分继承 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
 | TopicSponsor | — | — | 停用形态／hybridservice/direct | 部分继承 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
-| UrlFetch | 启用形态／synchronous/nodejs/stdio | 停用／hybridservice/nodejs/direct | — | 已实现但未启用 | 浏览器模式需要受托管的浏览器运行时。 | E22 |
+| UrlFetch | 启用形态／synchronous/nodejs/stdio | 停用／hybridservice/nodejs/direct | — | 已实现但未启用 | 浏览器模式缺受托管的 Chrome 和公网出站隔离。截图须复用现有安全图片入口。公开网页正文的 AnySearch 提取已通过。 | E22、E50 |
 | UserAuth | 启用形态／static | 停用形态／static | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | VAbility | — | — | 停用形态／synchronous/stdio | 部分继承 | 依赖原生桌面节点，按配对、插件注册和资源授权确认 | E09 |
 | VChatAutoTTS | — | — | 停用形态／renderer | 部分继承 | 依赖原生桌面节点，按配对、插件注册和资源授权确认 | E09 |

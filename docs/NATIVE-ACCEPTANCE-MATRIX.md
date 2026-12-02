@@ -81,6 +81,10 @@
 
 | E48 | native-chart-media-lifecycle-r9 的 FORMAL-SKILLBRIDGE-FOCUSED-WORK.json、FORMAL-SKILLBRIDGE-COMBINED-WORK.json、PHOTOGRAPHY-FORMAL-DEPENDENCIES.json | 正式 Work 75c7f3b9…a29b 使用 fullstack-dev 原始步骤及检查项。联用 Work 8a0ebd14…2c95 在最终答复保留同一技能工作流，并通过一次 AnySearch returned 取得 PostgreSQL 官方结果。 | 首次联用的 AnySearch 成功、技能结果缺失，原回执 FORMAL-SKILLBRIDGE-WORK.json 保留。旧摄影插件入口源码已验证，正式 Core 不可读取三个原业务依赖，摄影尚未启用。 |
 
+| E49 | shooting-read-state-r1 的 FORMAL-ACTIVATION.json、FORMAL-READ-STATE.json | 正式 Core 通过现有认证人工工具入口和 PluginManager，以旧插件原生 stdio 执行一次业务 `read_state`。返回 HTTP 200、`ok`、排程修订、业务资源和日简报。保留脱敏字段名和摘要哈希。既有业务凭据仅在主机内沿用，限定原有一个业务资源。五项服务正常，现有审批配置及 Kerr 授权哈希保持一致。 | 传输层仅允许 `read_state`，可信会话业务操作关闭。边界测试核验其他命令和越界资源在上游调用前被拒绝。人工验收未调用模型，直接工具记录存储原本关闭。首次发布自检回退后已修正并重新发布。 |
+
+| E50 | shooting-read-state-r1 的 NEXT-URLFETCH-RUNTIME.json | 正式服务账户经现有浏览器管理器未找到 Chrome。网页正文可继续沿用 E22 的正式 AnySearch 提取。 | 原浏览器链缺可验证的公网出站隔离，截图链将图床凭据写入返回链接。浏览器模式保持停用，待受托管浏览器及安全资源入口齐备。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单
