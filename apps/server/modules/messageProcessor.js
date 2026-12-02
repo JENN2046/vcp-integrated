@@ -1059,12 +1059,12 @@ async function replaceOtherVariables(text, model, role, context) {
         // and independent HTTP configuration stays exactly as configured.
         const mobileRendering = nativeExecution.currentCoreClientKind() === 'mobile';
         const envKeys = new Set(Object.keys(process.env));
-        if (mobileRendering) for (const key of ['VarRendering', 'VarDivRender', 'VarAdaptiveBubbleTip']) envKeys.add(key);
+        if (mobileRendering) for (const key of ['VarRendering', 'VarDivRender', 'VarAdaptiveBubbleTip', 'VarDesktop']) envKeys.add(key);
         for (const envKey of envKeys) {
             if (envKey.startsWith('Tar') || envKey.startsWith('Var')) {
                 const placeholder = `{{${envKey}}}`;
                 if (processedText.includes(placeholder)) {
-                    if (mobileRendering && ['VarDivRender', 'VarAdaptiveBubbleTip'].includes(envKey)) {
+                    if (mobileRendering && ['VarDivRender', 'VarAdaptiveBubbleTip', 'VarDesktop'].includes(envKey)) {
                         processedText = processedText.replaceAll(placeholder, '');
                         continue;
                     }
