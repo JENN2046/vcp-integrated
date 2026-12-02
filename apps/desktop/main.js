@@ -963,6 +963,43 @@ function loadMainWindow() {
     return mainWindow.loadFile('main.html');
 }
 
+let humanClientIdentity;
+let humanIdentityPromptOpen = false;
+
+async function prepareHumanClientIdentity() {
+    if (humanIdentityPromptOpen) return;
+    humanIdentityPromptOpen = true;
+    try {
+        const window = mainWindow;
+        if (!window || window.isDestroyed()) return;
+        const { readConnectionMetadata } = require('./modules/nativeSyncDesktopRuntime');
+        const connection = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
+        if (!connection?.configured || !connection.origin) {
+            await dialog.showMessageBox(window, { type: 'info', message: '请先连接正式 Core，再准备可信审批身份。' });
+            return;
+        }
+        const confirmation = await dialog.showMessageBox(window, {
+            type: 'question', title: '准备可信审批身份',
+            message: '使用系统密钥库为当前 Core 准备独立的签名身份？',
+            detail: connection.origin, buttons: ['取消', '准备或查看指纹'], defaultId: 0, cancelId: 0, noLink: true
+        });
+        if (confirmation.response !== 1 || window.isDestroyed()) return;
+        const current = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
+        if (current?.origin !== connection.origin || !current.configured) return;
+        humanClientIdentity ??= require('./modules/services/trustedConversation/humanClientIdentity.cjs')
+            .createHumanClientIdentity({ root: APP_DATA_ROOT_IN_PROJECT, safeStorage: require('electron').safeStorage });
+        const { fingerprint } = await humanClientIdentity.prepare(connection.origin);
+        await dialog.showMessageBox(window, {
+            type: 'info', title: '可信审批身份指纹', message: '本机签名身份已准备，等待正式 Core 准入。',
+            detail: connection.origin + '\n' + fingerprint, noLink: true
+        });
+    } catch {
+        await dialog.showMessageBox({ type: 'error', title: '可信审批身份', message: '无法读取或写入本机系统密钥库。' });
+    } finally {
+        humanIdentityPromptOpen = false;
+    }
+}
+
 function createTray() {
     const iconPath = path.join(__dirname, 'assets', 'icon.png');
 
@@ -1039,6 +1076,7 @@ function createTray() {
                 desktopHandlers.openDesktopWindow();
             }
         },
+        { label: '可信审批身份', click: () => { void prepareHumanClientIdentity(); } },
         ...hostHooks.collect('tray:menu-items'),
         { type: 'separator' },
         {

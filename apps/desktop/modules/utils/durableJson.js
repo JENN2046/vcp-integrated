@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
-async function durableJson(file, value) {
+async function durableJson(file, value, { exclusive = false } = {}) {
     await fs.mkdir(path.dirname(file), { recursive: true });
     const temporary = `${file}.${randomUUID()}.tmp`;
     let handle;
@@ -17,7 +17,15 @@ async function durableJson(file, value) {
         // or regenerate the payload/operation identity. Permanent errors still
         // propagate to the existing intent/state recovery boundary.
         for(let attempt=0;;attempt++){
-            try { await fs.rename(temporary, file); break; }
+            try {
+                if (exclusive) {
+                    await fs.link(temporary, file);
+                    await fs.unlink(temporary);
+                } else {
+                    await fs.rename(temporary, file);
+                }
+                break;
+            }
             catch(error){
                 if(process.platform!=='win32'||attempt>=5||!['EPERM','EACCES','EBUSY'].includes(error.code))throw error;
                 await new Promise(resolve=>setTimeout(resolve,10*(attempt+1)));
