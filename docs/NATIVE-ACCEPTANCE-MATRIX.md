@@ -71,7 +71,9 @@
 
 | E43 | pwa-media-branch-r6 的 PRODUCTION-RELEASE.json、FORMAL-R6-MEDIA-BRANCH-ACCEPTANCE.json | 正式 r6 合并发布，43 项 HTTPS 资产通过。已配对 Android 确认 WAV、MP4 在消息内解码并播放，HTML 预览的原生 details 可展开及收起。实体手机从选中消息分支，复制至该点且可重播，桌面回读两个附件的 SHA-256 一致。分支零 Work，验收全程仅媒体消息发起一个 Work。其他话题请求同媒体返回 404。修复 HTTPS 请求体临时目录属主后，两个真实分块上传均成功。 | 保留 r5、旧源码与账本。已写入的媒体及分支保留，回退按兼容恢复流程。桌面发起分支和单聊重生成见 E44。动态交互图及脚本交互仍是独立验收。 |
 
-| E44 | pwa-redo-desktop-branch-r7 的 PRODUCTION-RELEASE.json、FORMAL-R7-ACCEPTANCE.json、TEST-NATIVE-TARGETED.log | r7 合并发布且 43 项 HTTPS 资产哈希通过。正式实体 Android 单聊最新回复重生成，受理时保留旧回复，Work 完成后用新回复替换并保持同一条用户消息。jenn-home 正式桌面发起分支，回读截至目标消息的原文和两个附件，SHA-256 一致。分支零 Work。手机和桌面运行时分别发起一次重生成，均只替换助手回复。桌面读回正式终稿。23 项定向原生回归含生成失败保留原回复。 | PWA 最新正式单聊回复及 jenn-home 桌面发起分支已验收。桌面运行时调用及界面回读通过。桌面右键菜单点击、较早回复及 PWA 群聊重生成未在此轮正式验收。 |
+| E44 | pwa-redo-desktop-branch-r7 的 PRODUCTION-RELEASE.json、FORMAL-R7-ACCEPTANCE.json、TEST-NATIVE-TARGETED.log | r7 合并发布且 43 项 HTTPS 资产哈希通过。正式实体 Android 单聊最新回复重生成，受理时保留旧回复，Work 完成后用新回复替换并保持同一条用户消息。jenn-home 正式桌面发起分支，回读截至目标消息的原文和两个附件，SHA-256 一致。分支零 Work。手机和桌面运行时分别发起一次重生成，均只替换助手回复。桌面读回正式终稿。23 项定向原生回归含生成失败保留原回复。 | PWA 最新正式单聊回复及 jenn-home 桌面发起分支已验收。桌面运行时调用及界面回读通过。桌面右键菜单点击、较早回复未在此轮正式验收；手机群聊见 E45。 |
+
+| E45 | pwa-group-redo-r8 的 FORMAL-R8-AND-TOOL-ACCEPTANCE.json | 正式 r8，43 项 HTTPS 资产通过。原配对 Android 对测试群中的最新 Kerr 回复发起重生成，原回复保留至提交，替换后仍为 Kerr，零占位用户消息。既有邀请 API 建立原始验收回复。独立正式 AnySearch Work 7d3e30a9…a22a 一次批量调用 returned，结果含 SQLite 和 MDN 官方来源。 | 群聊范围为已提交的最新回复，不含 JEV 或游戏。现有手机邀请器在 Core 群聊缺少成员投影，未作为本次合格项。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
