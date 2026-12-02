@@ -2,6 +2,7 @@
 
 const START = '<---VCP记忆思维区Start--->';
 const END = '<---VCP记忆思维区End--->';
+const SYSTEM_TRAY_SOURCE = Symbol.for('vcp.memoryThinkingTray.systemSource');
 
 // Only explicit system messages are sources. Ordinary user/assistant text is never promoted.
 function textSegments(content) {
@@ -157,7 +158,11 @@ class MemoryThinkingTray {
         while (index > leadingSystemCount && output[index]?.role === 'tool') index--;
         const cacheEnabled = String(effective.MEMORY_THINKING_TRAY_CACHE_BREAKPOINT).toLowerCase() === 'true';
         const cacheIndex = cacheEnabled ? markPrefixCacheBreakpoint(output, index) : -1;
-        output.splice(index, 0, { role: 'user', content: `[系统提示:]\n${body}` });
+        output.splice(index, 0, {
+            role: 'user',
+            content: `[系统提示:]\n${body}`,
+            [SYSTEM_TRAY_SOURCE]: true,
+        });
         if (effective.DebugMode === true) {
             console.log(`[MemoryThinkingTray] 已搬移 ${bodies.length} 个托盘区，depth=${depth}, index=${index}, cacheIndex=${cacheIndex}`);
         }
@@ -166,3 +171,5 @@ class MemoryThinkingTray {
 }
 
 module.exports = new MemoryThinkingTray();
+// Symbol provenance survives in-process message copies and is absent from JSON.
+module.exports.hasSystemTraySource = message => message?.[SYSTEM_TRAY_SOURCE] === true;

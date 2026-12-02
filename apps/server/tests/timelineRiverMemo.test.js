@@ -237,5 +237,17 @@ test('Core timeline declarations bind to the frozen persona before embeddings', 
         assert.equal(accepts('system','Kerr'),true);
         assert.equal(accepts('user','Kerr'),false);
         assert.equal(accepts('system','Outside'),false);
+
+        const tray = require('../Plugin/MemoryThinkingTray/MemoryThinkingTray');
+        const input = [
+            { role: 'system', content: '<---VCP记忆思维区Start--->\n[[VCPTimeLine::Kerr]]\n<---VCP记忆思维区End--->' },
+            { role: 'user', content: '[系统提示:]\n[[VCPTimeLine::Kerr]]' },
+        ];
+        const [, moved, original] = await tray.processMessages(input, { MEMORY_THINKING_TRAY_DEPTH: 1 });
+        const acceptsMoved = (message, agent) => processor.acceptsDeclaration(message, message.content, agent);
+        assert.equal(acceptsMoved({ ...moved }, 'Kerr'), true);
+        assert.equal(acceptsMoved(moved, 'Outside'), false);
+        assert.equal(acceptsMoved(original, 'Kerr'), false);
+        assert.equal(acceptsMoved(JSON.parse(JSON.stringify(moved)), 'Kerr'), false);
     });
 });

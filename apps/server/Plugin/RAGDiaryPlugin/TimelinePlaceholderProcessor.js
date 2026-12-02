@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const execution = require('../../modules/requestExecutionContext');
+const { hasSystemTraySource } = require('../MemoryThinkingTray/MemoryThinkingTray');
 const { findLastRealUserMessage } = require('../../modules/messageProcessor');
 
 const PLACEHOLDER_REGEX = /\[\[VCPTimeLine(Summary|Recall)?::([^:\]\r\n]+?)(?::([^:\]\r\n]+?))?(?::([^:\]\r\n]+?))?\]\]/g;
@@ -17,7 +18,8 @@ class TimelinePlaceholderProcessor {
 
     static acceptsDeclaration(message, text, agent) {
         if (execution.isCoreTurn()) {
-            return message?.role === 'system' && execution.agentPrompt(agent) !== undefined;
+            return (message?.role === 'system' || hasSystemTraySource(message))
+                && execution.agentPrompt(agent) !== undefined;
         }
         return message?.role === 'system'
             || (message?.role === 'user' && /^\s*\[系统/.test(text));
