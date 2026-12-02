@@ -93,6 +93,10 @@
 
 | E54 | diary-timed-async-r1 的 DIARY-ACCEPTANCE-DIRECTORY.json、DIARY-APPROVAL-PLAN.json、TRUSTED-HUMAN-FIXTURE-REGRESSION.log、ASYNC-SETTLEMENT-REGRESSION.log | 正式日记根已准备空目录 QA-Diary-Approval-20261203（0700），创建、精确更新、目录内归档和索引回读的操作范围已固定。现有可信签名和审批回执仅通过测试档案，正式 vcp_chat.c2 档案仍为 PRODUCTION_DISABLED。异步 stdio 回调的首份结算保护通过并发、重复及重新实例化回归，提交 fef4533。 | 正式审批申请尚未发出。旧整理器归档到共享已整理目录，须由可信执行端把批准的归档目标限制在该验收目录。定时任务文件不保留正式发起身份；保持现有围栏。异步修复未部署，正式宿主没有获准生产者。 |
 
+| E55 | diary-timed-async-r1 的 ASYNC-SETTLEMENT-PRODUCTION.json、FLOWLOCK-FORMAL-SETTLEMENT.json | 原生异步 stdio 回调防重复结算已在正式 Core 激活。五项服务正常，账本和 Kerr 授权核对一致。正式单聊 Flowlock 自动续轮 c5ff5d52…ec32 保留原桌面执行身份，仅产生一个续轮，零工具调用，停止后零活动定时器。 | 通用定时工具仍受 E52 围栏约束。正式异步生产者仍缺，未结算真实 Provider 任务。 |
+
+| E56 | diary-timed-async-r1 的 HUMAN-CLIENT-IDENTITY-REGRESSION.log、TRUSTED-AUTHORITY-PRODUCTION-STORAGE.json | 已补独立的桌面身份入口。Electron 原生确认后，按 Core HTTPS 源在主进程使用系统密钥库保存 Ed25519 私钥。新增身份持久化与源隔离回归通过，授权内核的既有签名测试直接继承。 | 候选提交 894d04f。正式主机仅有一个业务持久文件系统，现有 TrustedClientAuthorityStore 要求登记库和回滚锚使用独立设备。客户端签名审批传输与正式准入未完成，日记审批未提交，验收目录保持空置。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 剩余能力清单
