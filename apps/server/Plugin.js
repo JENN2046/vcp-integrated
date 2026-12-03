@@ -1960,9 +1960,19 @@ class PluginManager extends EventEmitter {
         // --- 人工审核逻辑 (新增) ---
         const owner = nativeExecution.approvalOwner();
         const directService = plugin.isDistributed ? null : this.serviceModules?.get(toolName)?.module;
-        const recheckResources = nativeExecution.isCoreTurn() && typeof directService?.assertCoreAuthority === 'function'
+        const resourceAuthority = nativeExecution.isCoreTurn() && typeof directService?.assertCoreAuthority === 'function'
             ? await directService.assertCoreAuthority(pluginSpecificArgs) : null;
-        const approvalDecision = this.toolApprovalManager.getApprovalDecision(toolName, pluginSpecificArgs);
+        const automaticDiaryAuthor = toolName === 'DailyNote' && pluginSpecificArgs.command === 'create' &&
+            plugin.communication?.protocol === 'direct' && this.toolApprovalManager.config?.enabled === true
+            ? resourceAuthority?.createAuthor : undefined;
+        if (automaticDiaryAuthor !== undefined) {
+            // Match ordinary rules against the same author and directory the native tool will use.
+            pluginSpecificArgs.maid = automaticDiaryAuthor;
+            pluginSpecificArgs.folder = resourceAuthority.folder;
+            Object.freeze(pluginSpecificArgs);
+        }
+        const approvalDecision = this.toolApprovalManager.getApprovalDecision(toolName, pluginSpecificArgs,
+            { autonomousDiaryCreate: automaticDiaryAuthor !== undefined });
         let assertSignedApproval;
         if (approvalDecision.requiresTrustedHumanAuthorization === true) {
             if (!owner?.workId || !this.hasTrustedHumanAuthority(owner.workspace) ||
@@ -2132,14 +2142,22 @@ class PluginManager extends EventEmitter {
                 getServiceModule: name => this.getServiceModule(name),
                 getDecryptedAuthCode: () => this._getDecryptedAuthCode(),
                 executeDirectWithTimeout: (...args) => invokeDirect(() => {
-                    const execute = () => this._executeDirectToolCallWithTimeout(...args);
+                    const execute = () => {
+                        if (automaticDiaryAuthor !== undefined) {
+                            if (args[1] !== toolName || args[2] !== directService || args[3] !== pluginSpecificArgs) {
+                                throw require('./core/nativeCapabilityGrants').denied();
+                            }
+                            args[4].coreDiaryCreate = automaticDiaryAuthor;
+                        }
+                        return this._executeDirectToolCallWithTimeout(...args);
+                    };
                     if (!assertSignedApproval) return execute();
                     const assertDispatchApproval = () => {
                         if (args[4]?.signal?.aborted) throw args[4].signal.reason;
                         assertSignedApproval(args[3]);
                     };
                     assertDispatchApproval();
-                    if (typeof recheckResources === 'function') recheckResources();
+                    if (typeof resourceAuthority === 'function') resourceAuthority();
                     return nativeExecution.withTrustedToolApproval(assertDispatchApproval, execute);
                 }),
                 executeStdio: (...args) => this.executePlugin(...args),

@@ -41,9 +41,9 @@ function assertWrite(names) {
     if (!allowsWrite(names)) throw require('../core/nativeCapabilityGrants').denied();
 }
 
-function allowsWritePath(root, file, diary) {
+function allowsWritePath(root, file, diary, capability = 'diaryWrites') {
     if (!execution.isCoreTurn()) return true;
-    if (!allowsWrite(diary)) return false;
+    if (execution.currentCoreNativeAuthority()?.allows(capability, diary) !== true) return false;
     try {
         const realRoot = fs.realpathSync(root);
         const base = resolveSafePath(realRoot, diary, { singleSegment: true });
@@ -58,17 +58,20 @@ function allowsWritePath(root, file, diary) {
     }
 }
 
-function assertWritePath(root, file, diary) {
-    if (!allowsWritePath(root, file, diary)) throw require('../core/nativeCapabilityGrants').denied();
+function assertWritePath(root, file, diary, capability) {
+    if (!allowsWritePath(root, file, diary, capability)) throw require('../core/nativeCapabilityGrants').denied();
 }
 
-function assertWriteCurrent(root, file, diary) {
+function assertWriteCurrent(root, file, diary, capability = 'diaryWrites') {
     if (!execution.isCoreTurn()) return;
-    execution.assertTrustedToolApproval();
+    if (capability !== 'diaryCreates') execution.assertTrustedToolApproval();
     execution.throwIfCancelled();
     execution.assertDispatch();
-    assertCurrent();
-    assertWritePath(root, file, diary);
+    assertWritePath(root, file, diary, capability);
+}
+
+function ownDiaryAuthor(diary) {
+    return execution.currentCoreNativeAuthority()?.ownDiaryAuthor?.(diary);
 }
 
 const RAG_BLOCK = /<!--\s*VCP_RAG_BLOCK_START\b[\s\S]*?(?:<!--\s*VCP_RAG_BLOCK_END\s*-->|$)/g;
@@ -108,4 +111,5 @@ function canRefresh(block) {
 }
 
 module.exports = { allows, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, assertPath,
-    allowsWrite, assertWrite, allowsWritePath, assertWritePath, assertWriteCurrent, stripOldBlocks, isCoreTurn: execution.isCoreTurn };
+    allowsWrite, assertWrite, allowsWritePath, assertWritePath, assertWriteCurrent, ownDiaryAuthor,
+    stripOldBlocks, isCoreTurn: execution.isCoreTurn };

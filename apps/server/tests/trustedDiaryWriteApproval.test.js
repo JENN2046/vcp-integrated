@@ -42,8 +42,10 @@ test('trusted diary writes use the ordinary plugin pipeline and a signed Work-bo
         await fs.rm(root, { recursive: true, force: true });
     });
     const index = new Map();
+    let beforeMutation;
     const coordination = {
         async runExternalFileMutation(_name, perform) {
+            await beforeMutation?.();
             const result = await perform();
             for (const file of result.mutationPaths?.deletes || []) index.delete(file);
             for (const file of result.mutationPaths?.upserts || []) index.set(file, await fs.readFile(file, 'utf8'));
@@ -261,6 +263,126 @@ test('trusted diary writes use the ordinary plugin pipeline and a signed Work-bo
         assert.equal(result.mutationPaths.upserts.length, 1);
         assert.match(index.get(result.mutationPaths.upserts[0]), /Known new file/);
         assert.deepEqual(await fs.readFile(file), originalBytes);
+    });
+
+    const author = 'DiaryAuthor';
+    const authorFolder = path.join(diaryRoot, author);
+    const owner = { kind: 'owner', alias: author };
+    const binding = { ownerId: author, agentAlias: author, aaName: 'Assistant', aaBaseName: 'Assistant' };
+    const grantPath = path.join(root, 'native-capability-grants.json');
+    async function grantOwnDiary({ allowCreate = true, allowEdit = false, version = 2, bindings = [binding] } = {}) {
+        await fs.writeFile(grantPath + '.next', JSON.stringify({ version, workspace, diaryBindings: bindings,
+            agents: {
+                [author]: { diaries: [author, folder],
+                    ...(allowCreate && { diaryCreates: [author] }),
+                    ...(allowEdit && { diaryWrites: [author] }) },
+                'aa:Assistant': { diaryCreates: [author] }
+            }
+        }), { mode: 0o600 });
+        await fs.rename(grantPath + '.next', grantPath);
+    }
+    const readGrants = grants.createGrantReader(root);
+    const ownCreate = { folder: author, command: 'create', Date: '2026-12-03', Tag: 'fixture',
+        Content: '[12:34:56] New synthetic entry' };
+    const settlements = [];
+    function runOwn(tool, args, persona = owner, id = author, coreAuthority) {
+        return execution.runCoreTurn({ workspace, workId, fence() {}, signal: controller.signal, observe() {},
+            coreNativeAuthority: coreAuthority ?? grants.createWorkAuthority(readGrants, workspace, id, () => {}, persona),
+            bridge: { onToolDispatch() {}, onToolSettled: event => settlements.push(event) }
+        }, () => manager.processToolCall(tool, args, null, null, { toolCallRecordHandle: { id: 'isolated-diary' } }));
+    }
+
+    await t.test('only the bound owner can create in its exact diary and the native writer owns the authorship', async () => {
+        await grantOwnDiary();
+        revokeAfterOrganizedWrite = false;
+        const approvalCount = sent.length;
+        const first = await runOwn('DailyNote', ownCreate);
+        const second = await runOwn('DailyNote', { ...ownCreate, maid: author, Content: '[12:34:56] Second synthetic entry' });
+        assert.notEqual(first.fileName, second.fileName);
+        assert.equal(sent.length, approvalCount);
+        assert.deepEqual(settlements.slice(-2).map(e => [e.pluginName, e.outcome]),
+            [['DailyNote', 'returned'], ['DailyNote', 'returned']]);
+        assert.match(await fs.readFile(path.join(authorFolder, first.fileName), 'utf8'), /^\[2026-12-03\] - DiaryAuthor\n.*New synthetic entry/);
+        assert.match(index.get(path.join(authorFolder, second.fileName)), /Second synthetic entry/);
+        const existing = await fs.readdir(authorFolder);
+        for (const args of [{ ...ownCreate, folder }, { ...ownCreate, maid: 'Impostor' },
+            { ...ownCreate, Date: '2026-12-03] - Impostor' }, { ...ownCreate, folder: author + '/other' }]) {
+            await assert.rejects(runOwn('DailyNote', args), grants.isDeniedBeforeEffect);
+        }
+        for (const [persona, id] of [[{ kind: 'owner' }, author], [{ kind: 'owner', alias: 'Impostor' }, author],
+            [{ kind: 'aa', name: 'Assistant', alias: author }, 'aa:Assistant'], [owner, 'DifferentOwner']]) {
+            await assert.rejects(runOwn('DailyNote', ownCreate, persona, id), grants.isDeniedBeforeEffect);
+        }
+        await assert.rejects(execution.runCoreTurn({ workspace, workId, fence() {}, signal: controller.signal, observe() {},
+            coreNativeAuthority: grants.createWorkAuthority(readGrants, workspace, author, () => {}, owner)
+        }, () => daily.dispatchCommand(ownCreate)), grants.isDeniedBeforeEffect);
+        assert.deepEqual(await fs.readdir(authorFolder), existing);
+    });
+
+    await t.test('ordinary approval remains active and history updates retain trusted signed approval', async () => {
+        const config = manager.toolApprovalManager.config;
+        const files = await fs.readdir(authorFolder);
+        const change = { ...ownCreate, command: 'update', fileName: files[0], target: 'New synthetic entry', replace: 'changed' };
+        const latestPending = async () => {
+            for (let i = 0; i < 40 && !manager.pendingApprovals.size; i++) await new Promise(resolve => setTimeout(resolve, 5));
+            assert.equal(manager.pendingApprovals.size, 1);
+            return [...manager.pendingApprovals.values()][0].request.data;
+        };
+        try {
+            await assert.rejects(runOwn('DailyNote', change), grants.isDeniedBeforeEffect);
+            await grantOwnDiary({ allowEdit: true });
+            const modification = runOwn('DailyNote', change);
+            modification.catch(() => {});
+            const item = await latestPending();
+            assert.equal(item.requiresTrustedHumanAuthorization, true);
+            assert.equal(await manager.handleApprovalResponse(item.requestId, true), false);
+            pendingCancel(item);
+            await assert.rejects(modification);
+            assert.equal(manager.toolApprovalManager.getApprovalDecision('DailyNoteManager', { command: 'organize' },
+                { autonomousDiaryCreate: true }).requiresTrustedHumanAuthorization, true);
+
+            const { folder: FolderName, ...rawCreate } = ownCreate;
+            for (const rule of ['DailyNote:create', 'DailyNote:maid:[=DiaryAuthor]', 'DailyNote:folder:[=DiaryAuthor]']) {
+                manager.toolApprovalManager.config = { ...config, approvalList: [rule] };
+                const before = await fs.readdir(authorFolder);
+                const attempt = runOwn('DailyNote', { ...rawCreate, FolderName });
+                attempt.catch(() => {});
+                const ordinary = await latestPending();
+                assert.equal(ordinary.requiresTrustedHumanAuthorization, undefined);
+                assert.equal(ordinary.args.maid, author);
+                assert.equal(ordinary.args.folder, author);
+                assert.deepEqual(await fs.readdir(authorFolder), before);
+                assert.equal(manager.handleCoreDeviceApprovalResponse(workspace, ordinary.requestId, true), true);
+                await attempt;
+                assert.equal((await fs.readdir(authorFolder)).length, before.length + 1);
+            }
+        } finally {
+            manager.toolApprovalManager.config = config;
+        }
+    });
+
+    await t.test('revocation blocks queued creation, and later grants cannot expand an admitted Work', async () => {
+        await grantOwnDiary();
+        const files = await fs.readdir(authorFolder);
+        beforeMutation = () => grantOwnDiary({ allowCreate: false });
+        try {
+            await assert.rejects(runOwn('DailyNote', ownCreate), /CORE_NATIVE_CAPABILITY_(?:DENIED|REVOKED)/);
+        } finally {
+            beforeMutation = undefined;
+        }
+        assert.deepEqual(await fs.readdir(authorFolder), files);
+        assert.equal(settlements.at(-1).errorCode, 'CORE_NATIVE_CAPABILITY_DENIED');
+        const oldWork = grants.createWorkAuthority(readGrants, workspace, author, () => {}, owner);
+        await grantOwnDiary();
+        await assert.rejects(runOwn('DailyNote', ownCreate, owner, author, oldWork), grants.isDeniedBeforeEffect);
+        await grantOwnDiary({ version: 1 });
+        await assert.rejects(runOwn('DailyNote', ownCreate), grants.isDeniedBeforeEffect);
+        await grantOwnDiary({ bindings: [] });
+        await assert.rejects(runOwn('DailyNote', ownCreate), grants.isDeniedBeforeEffect);
+        await grantOwnDiary();
+        await fs.chmod(grantPath, 0o644);
+        await assert.rejects(runOwn('DailyNote', ownCreate), grants.isDeniedBeforeEffect);
+        assert.deepEqual(await fs.readdir(authorFolder), files);
     });
     function pendingCancel(item) { manager._takePendingApproval(item.requestId)?.reject(Error('fixture cancelled')); }
 });

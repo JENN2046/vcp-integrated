@@ -8,6 +8,7 @@ const rejectedBeforeEffect = new WeakSet();
 const diaryId = /^[\p{L}\p{N}_ -]{1,96}$/u;
 const identity = /^(?:aa:)?[a-zA-Z0-9_-]{1,200}$/;
 const stableId = /^[a-zA-Z0-9_-]{1,200}$/;
+const privateGrantFile = Symbol();
 // Exact native cold library names, independent of diary/owner bindings.
 const coldLibrary = name => name !== '.' && name !== '..' && name !== '*' &&
     name.length > 0 && Buffer.byteLength(name) <= 120 && !/[\\/:\u0000-\u001f\u007f]/u.test(name);
@@ -71,6 +72,7 @@ function createGrantReader(directory) {
             const grant = JSON.parse(bytes.subarray(0, size).toString('utf8'));
             if (![1, 2].includes(grant?.version) || grant.workspace !== workspace ||
                 !grant.agents || typeof grant.agents !== 'object' || Array.isArray(grant.agents)) return null;
+            grant[privateGrantFile] = (stat.mode & 0o7777) === 0o600;
             return grant;
         } catch (error) {
             // An absent file is the historical empty-grant configuration.
@@ -87,8 +89,11 @@ function createGrantReader(directory) {
     // Pin the operator's stable binding for this execution; removal or replacement
     // cannot fall back to an older route-local grant during the same execution.
     read.forExecution = (workspace, id, subject) => {
-        const initial = diaryBinding(document(workspace), id);
+        const initialDocument = document(workspace);
+        const initial = diaryBinding(initialDocument, id);
         const verified = initial.state === 'bound' && matchesIdentity(initial.binding, id, subject);
+        const ownDiary = verified && initialDocument[privateGrantFile] && subject.kind === 'owner' &&
+            targets(own(initialDocument, id), 'diaryCreates').includes(initial.binding.agentAlias);
         return () => {
             const doc = document(workspace), routeGrant = own(doc, id);
             const current = diaryBinding(doc, id);
@@ -96,11 +101,16 @@ function createGrantReader(directory) {
                 legacyReported = true;
                 console.warn('[Core] CORE_NATIVE_BINDING_MIGRATION_REQUIRED: review diaryBindings and explicitly convert to version 2 stable identities.');
             }
-            if (initial.state === 'none' && current.state === 'none') return routeGrant;
+            if (initial.state === 'none' && current.state === 'none') return { ...routeGrant, diaryCreates: [] };
             if (verified && current.state === 'bound' && current.signature === initial.signature) {
-                return { ...routeGrant, diaries: targets(own(doc, initial.binding.ownerId), 'diaries') };
+                return {
+                    ...routeGrant,
+                    diaries: targets(own(doc, initial.binding.ownerId), 'diaries'),
+                    diaryCreates: ownDiary && doc[privateGrantFile]
+                        ? targets(routeGrant, 'diaryCreates').filter(name => name === initial.binding.agentAlias) : []
+                };
             }
-            return { ...routeGrant, diaries: [] };
+            return { ...routeGrant, diaries: [], diaryCreates: [] };
         };
     };
     return read;
@@ -109,7 +119,7 @@ function createGrantReader(directory) {
 function targets(grants, capability) {
     const list = Object.hasOwn(grants, capability) ? grants[capability] : null;
     const valid = capability === 'coldLibraries' ? coldLibrary :
-        name => (['diaries', 'diaryWrites'].includes(capability) ? diaryId : identity).test(name);
+        name => (['diaries', 'diaryWrites', 'diaryCreates'].includes(capability) ? diaryId : identity).test(name);
     return Array.isArray(list) && list.every(name =>
         typeof name === 'string' && name === name.trim() && valid(name)) ? list : [];
 }
@@ -124,6 +134,11 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
         workspace, agentId, blocks: new Set(),
         // The resource read shares one snapshot until an asynchronous handoff or dispatch.
         beginResourceRead() { snapshot = undefined; },
+        ownDiaryAuthor(folder) {
+            if (persona?.kind !== 'owner' || typeof persona.alias !== 'string' || folder !== persona.alias) return;
+            this.beginResourceRead();
+            if (this.allows('diaryCreates', folder)) return persona.alias;
+        },
         allows(capability, names, { track = true } = {}) {
             const requested = Array.isArray(names) ? names : [names];
             if (!requested.length) return false;
