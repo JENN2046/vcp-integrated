@@ -820,7 +820,7 @@ class PluginManager extends EventEmitter {
 
         const manifests = [];
         for (const record of result.records || []) {
-            if (!record.enabled || !nativePluginState.canStart(record)) continue;
+            if (!record.enabled) continue;
 
             try {
                 await fs.access(path.join(record.pluginPath, '.disabled'));
@@ -836,10 +836,6 @@ class PluginManager extends EventEmitter {
 
             const manifest = this._createRuntimePluginEntryFromNativeManifest(nativeManifest);
             manifest.basePath = record.pluginPath;
-            if (record.releaseEnabled === false) {
-                manifest.managedAddition = true;
-                manifest.coreResourceContract = nativeManifest.coreResourceContract;
-            }
             manifest.pluginSource = record.source;
             manifest.pluginRoot = record.rootPath;
             manifest.pluginRootId = record.rootId;
@@ -1694,13 +1690,8 @@ class PluginManager extends EventEmitter {
 
     // New method to get all individual descriptions
     getIndividualPluginDescriptions() {
-        const hidden = new Set();
-        for (const plugin of this.plugins.values()) {
-            if (!nativePluginState.canPublishToWork(plugin)) hidden.add(`VCP${plugin.name}`);
-        }
-        if (!hidden.size && !nativeExecution.currentCoreSponsor()) return this.individualPluginDescriptions;
-        const descriptions = new Map([...this.individualPluginDescriptions].filter(([key]) => !hidden.has(key)));
-        if (!nativeExecution.currentCoreSponsor()) return descriptions;
+        if (!nativeExecution.currentCoreSponsor()) return this.individualPluginDescriptions;
+        const descriptions = new Map(this.individualPluginDescriptions);
         descriptions.set('VCPTopicSponsor', [
             'TopicSponsor sends a message to an existing single-chat topic in the same shared workspace.',
             '<<<[TOOL_REQUEST]>>>',
@@ -1725,7 +1716,7 @@ class PluginManager extends EventEmitter {
                 if (!manifest || manifest.jev === undefined) continue;
                 items.push({
                     manifest,
-                    enabled: nativePluginState.canPublishToWork(manifest),
+                    enabled: true,
                     origin: manifest.isDistributed ? 'cloud' : 'local',
                     serverId: manifest.serverId || null,
                     manifestFile: manifest.basePath
@@ -1818,9 +1809,7 @@ class PluginManager extends EventEmitter {
 
     getPlugin(name) {
         const coreMemory = ['DeepMemo', 'TopicMemo'].includes(name) && nativeExecution.currentCoreMemory();
-        const plugin = this.plugins.get(name);
-        if (nativeExecution.isCoreTurn() && !nativePluginState.canPublishToWork(plugin)) return undefined;
-        return plugin || ((name === 'TopicSponsor' && nativeExecution.currentCoreSponsor() || coreMemory)
+        return this.plugins.get(name) || ((name === 'TopicSponsor' && nativeExecution.currentCoreSponsor() || coreMemory)
             ? { name, pluginType: 'hybridservice', isDistributed: true, communication: { protocol: 'direct' } }
             : undefined);
     }
@@ -1876,7 +1865,7 @@ class PluginManager extends EventEmitter {
     }
 
     _tryTriggerDreamForVCPSleep(plugin, pluginSpecificArgs) {
-        if (!plugin || plugin.name !== 'VCPSleep' || plugin.managedAddition) return;
+        if (!plugin || plugin.name !== 'VCPSleep') return;
 
         const sleepConfig = this._getPluginConfig(plugin);
         if (sleepConfig.VCPSLEEP_DREAM_ENABLED !== true) return;
@@ -1951,9 +1940,6 @@ class PluginManager extends EventEmitter {
             throw require('./core/nativeCapabilityGrants').denied();
         }
         nativeExecution.assertToolsAllowed(toolName, toolArgs, { indirect: !!executionOptions?.archeryNoReply });
-        if (!nativePluginState.canPublishToWork(this.plugins.get(toolName))) {
-            throw require('./core/nativeCapabilityGrants').denied();
-        }
         const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
         const managedToolCallRecord = shouldManageToolCallRecord
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
@@ -2426,9 +2412,6 @@ class PluginManager extends EventEmitter {
         if (!plugin) {
             // This case should ideally be caught by processToolCall before calling executePlugin
             throw new Error(`[PluginManager executePlugin] Plugin "${pluginName}" not found.`);
-        }
-        if (!nativePluginState.canPublishToWork(plugin)) {
-            throw require('./core/nativeCapabilityGrants').denied();
         }
         // Validations for pluginType, communication, entryPoint remain important
         if (!((plugin.pluginType === 'synchronous' || plugin.pluginType === 'asynchronous') && plugin.communication?.protocol === 'stdio')) {

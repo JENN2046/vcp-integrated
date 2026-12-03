@@ -60,9 +60,6 @@ module.exports = function(options) {
                 const patch = update(req.body || {}, req.params, record, old || {});
                 if (!patch) return res.status(400).json({ error: 'Invalid plugin settings.' });
                 if (patch.enabled === true && !record.enabled) {
-                    if (!nativePluginState.canStart(record)) return res.status(409).json({
-                        error: '该插件装载时可能启动服务或任务，尚未核对启动权限。'
-                    });
                     const { missing } = await nativePluginState.dependencyStatus(record.pluginPath);
                     if (missing.length) return res.status(409).json({
                         error: '插件缺少运行依赖，请先安装已审定的依赖包。',
@@ -182,7 +179,6 @@ module.exports = function(options) {
                         dashboardCards: readPluginDashboardCards(record.name, manifest),
                         enabled: false,
                         dependencyStatus: await nativePluginState.dependencyStatus(record.pluginPath),
-                        startupReviewRequired: !nativePluginState.canStart(record),
                         staleState: record.staleState === true,
                         configEnvContent,
                         hasReadme: Boolean(await findPluginReadmePath(record.pluginPath)),

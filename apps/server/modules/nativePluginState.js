@@ -92,28 +92,15 @@ function contract(manifest) {
         return value;
     };
     const { name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
-        coreResourceContract, schedule, scheduledTasks, refreshIntervalCron, capabilities } = manifest;
+        schedule, scheduledTasks, refreshIntervalCron, capabilities } = manifest;
     const invocationCommands = capabilities?.invocationCommands?.map(({ description, example, ...action }) => action);
     return createHash('sha256').update(JSON.stringify(stable({
         name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
-        coreResourceContract, schedule, scheduledTasks, refreshIntervalCron, invocationCommands
+        schedule, scheduledTasks, refreshIntervalCron, invocationCommands
     }))).digest('hex');
 }
 
-function canStart(record) {
-    const manifest = record.manifest;
-    return record.releaseEnabled !== false ||
-        (manifest.pluginType === 'synchronous' && manifest.communication?.protocol === 'stdio' &&
-            !manifest.hasApiRoutes && !manifest.schedule &&
-            !manifest.scheduledTasks && !manifest.refreshIntervalCron && !manifest.entryPoint?.script);
-}
-
-function canPublishToWork(plugin) {
-    return !plugin?.managedAddition || plugin.coreResourceContract === 'local-no-resource-v1';
-}
-
 function apply(record, state) {
-    record = { ...record, releaseEnabled: record.enabled };
     if (!state) return record;
     if (state.name !== record.name || state.contract !== contract(record.manifest)) {
         return { ...record, staleState: true };
@@ -179,4 +166,4 @@ async function dependencyStatus(pluginPath) {
     return { declared: true, missing };
 }
 
-module.exports = { configured, read, write, apply, contract, canStart, canPublishToWork, parseConfig, validConfig, dependencyStatus };
+module.exports = { configured, read, write, apply, contract, parseConfig, validConfig, dependencyStatus };
