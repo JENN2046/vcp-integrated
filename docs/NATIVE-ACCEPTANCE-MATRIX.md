@@ -132,7 +132,8 @@
 | E78 | e78-production-preflight-801574d 的 FINAL-ACCEPTANCE.json、QLL6-E78-IDENTITY.json、PHONE-E78-READBACK.json、ADMIN-E78-READBACK.json、CORE-E78-ORDINARY-READBACK.json、C2-E78-SIGNED-TAGS-READBACK.json | `801574d` 发布清单的 86 项运行文件匹配。正式 storageId、独立信任库、C2 登记及锚保留。Linux 和 QLL-6 Windows 沿用原配对，手机 PWA 原会话与正式账本一致。Kerr 日记写入、修订、跨话题检索、索引落盘与 AA 子任务归档通过。后台登录直连通知、后台普通审批、正式 Core Work 普通审批及 jenn-home C2 真机签名创建分别通过。 | 已通过并关闭。Windows 补齐包仅增加构建证明。浏览器直连状态由应用的 WebSocket 打开状态确认，单独的 HTTP 状态码未采集。签名验收前两次参数校验失败，均未写入。补齐作者与独立 Tag 后仅创建一条合成记录。临时设备权限、审批规则与 QA 写许可均已撤回。 |
 
 | OPS-01 | 生产私有冷备的 CONVERGENCE-RECEIPT.json | 四层配置、稳定发行入口、现役 CDS 与天气资源接续通过。原手机 PWA 在正式 CDS 命中 E78 既有消息。 | 旧 ToolBox 与独立服务继续运行。 |
-| OPS-02 | final-release-4da3af9 的 PRODUCTION-CUTOVER-READBACK.json | `4da3af9` 已切换，80 个原生插件中 17 个原启用清单保持一致，模型目录 51 项。已验证原生后台登录、配置页读取和通知，以及 Linux 与 QLL-6 既有配对接续。独立状态与只读发行管理闭环在隔离环境通过。 | 生产代表插件启停、保存及真实调用另待授权。旧消费者归属、切换及停机观察另行裁决。 |
+| OPS-02 | PRODUCTION-CUTOVER-READBACK.json、VCPSLEEP-PRODUCTION-ACCEPTANCE.json、EXECUTION-RECEIPT.json | `4da3af9` 正式日用上线，80 个原生插件中 17 个原启用项保持一致，模型目录 51 项。原生后台登录、通知、配置页、Linux 与 Windows 原配对接续、PWA HTTPS 入口通过。VCPSleep 经生产后台启用、配置保存、正式 Work 成功调用一次（2 ms），并恢复停用及原配置。 | 生产管理闭环通过；隔离验证覆盖跨重启/发行状态及真实初始化失败恢复。不能据此推定所有插件、Provider 和资源操作已验收。 |
+| OPS-02 停机观察 | LEGACY-TELEMETRY-PRODUCTION.json、LEGACY-TOOLBOX-STOP.json、LEGACY-TOOLBOX-BOOT-DISABLED.txt | 2026-12-04 启用脱敏入口统计；旧主服务及旧后台于 00:42（UTC+8）停止，随后禁用开机自启。正式服务与独立 NewAPI 保持运行，旧服务可手动恢复。 | 2026-12-18 00:45（UTC+8）只读复核；消费者尚未完成归属及切换，资料未清理。不是最终退役或零消费者证明。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
@@ -148,8 +149,8 @@
 
 ## 历史依赖与稳定观察
 
-- 旧公网入口的使用者尚未完全归属。旧 VCP 与 New API 共用访问日志，早期计数不用于下线决策。旧路由继续沿用。E26、E30
+- 旧入口使用者尚未完全归属。旧 VCP 与 New API 共享历史访问日志的计数不用于退役决策。OPS-02 已启用仅包含时间、虚拟主机、预定义路由类别、方法、状态的脱敏统计；旧服务已停止并禁用开机自启，保留路由、数据及手动恢复能力。12 月 18 日只读复核实际访问与影响，不自动清理或判定退役。E26、E30、OPS-02
 - 旧日记差异和历史恢复资产保留作为权威与回退证据。Kerr 的早期独立日记仍缺权威语料。首条自主创建及索引核对见 E71。E07、E26、E30、E71
 - 继承 NEON 审查结论。历史规则投影只作兼容证据，共享规则启用仍需显式初始化，旧写入回退须先核对兼容。兼容依赖及外部 Provider 问题留档。见[架构基线](ARCHITECTURE.md#已确认的目标契约与当前差异)。
 - TurnSink 后置结算重复与跨应用依赖列为观察后的减法候选。
-- 现役进入稳定日用观察，冻结 E55、E57 与已验收的记忆、客户端及账本路径。观察期间只处理真实缺陷和明确授权的新需求。E62
+- Integrated 已进入正式日用和持续维护，保留 E55、E57 与已验收的记忆、客户端及账本不变量。按真实缺陷和明确需求推进，不重复全量架构施工。E78、OPS-02

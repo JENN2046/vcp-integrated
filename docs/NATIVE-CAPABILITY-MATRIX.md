@@ -1,10 +1,12 @@
 # NATIVE-PARITY 原生能力恢复矩阵
 
-盘点日期为 2026-12-02（新加坡时间）。[AGENTS.md 第 1–4 节](../AGENTS.md)约束施工，[真实验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)记录证据及剩余项。
+历史盘点日期为 2026-12-02（UTC+8）；现行 OPS-02 状态更新至 2026-12-04。[AGENTS.md 第 1–4 节](../AGENTS.md)约束施工，[真实验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)记录证据及剩余项。
 
 ## OPS-02 现役生产状态
 
-`4da3af9` 在 OPS-01 四层配置基础上运行，现有 80 份原生插件清单中启用 17 份。原生后台已验证登录、列出启用状态、读取配置页和通知在线。启停、配置保存、实际调用及状态接续的完整闭环在隔离环境通过，生产单插件写入验收另行授权。ServerFileOperator、DeedPage、ScheduleBriefing 维持停用。配置与源码分离、运行时依赖和回退见[正式运维说明](ops-02-native-plugin-operations.md)。
+`4da3af9` 在 OPS-01 四层配置基础上运行，现有 80 份原生插件清单中启用 17 份。原生后台已验证登录、列出启用状态、读取配置页和通知在线。隔离环境已通过跨重启、跨发行状态接续及真实初始化失败回退；生产 VCPSleep 已经完成启用、配置保存、正式 Work 调用一次（2 ms）、停用及原配置恢复，启用数回到 17。ServerFileOperator、DeedPage、ScheduleBriefing 维持停用，分别保留宿主文件权属、外站发布/删除与启动清理日程的待核资源问题。管理员管理插件无需新增插件级执行准入标签。旧 ToolBox 已停止并禁用开机自启，旧资料保留；12 月 18 日复核停机观察。配置与源码分离、运行时依赖和回退见[正式运维说明](ops-02-native-plugin-operations.md)。
+
+OPS-02 对旧实例的 159 份日记和 296 份冷知识文件完成逐路径、逐字节对照，未发现必须再次导入的独有资料。人格、模板、插件及派生索引差异按具体用途处理，不整目录覆盖现役权威。
 
 ## E78 验收与直接回退基线
 
@@ -57,9 +59,11 @@ Linux 同版本正式客户端沿用原配对，Kerr 的 DailyNote 自主写入�
 | 原生记忆与日用工具 | OneRing、时间线和日记读取接通正式宿主，Core 完成新轮独立结算。SciCalculator、AnySearch、天气和 SkillBridge 已有正式证据。 | 日记写入与整理须使用现有写入授权和高敏审批。时间线注入、托盘和长会话折叠已通过。浏览器模式和未配置 Provider 仍有独立阻塞。E18–E35、E50–E51、E59–E61 |
 | 跨端普通聊天 | PWA 用现有 execute、请求 ID 和 revision 入口编辑或删除普通用户正文。遇上桌面先修改，候选回读并提示用户重新核对；删除需单独确认。编辑及删除回归均未触发模型。富消息投影、流程控制消息与原生资源引用保留原入口。 | 普通群聊最新回复已通过实体手机重生成；富消息编辑需先解决安全投影与原始编辑内容的差异。实体 PWA 编辑、删除普通用户消息与桌面实时收敛已通过。E12、E38 |
 
-现役正式 PWA 为 r9，Core 沿用 native-memory-1f1a04d-20261202 发布目录及已核验增量。成熟能力的正式证据见 E33–E57，当前生产边界见 E60。
+PWA r9 与 native-memory-1f1a04d-20261202 是 E33–E60 的历史发布基线。现役 Core 为 OPS-02 `4da3af9`，E78 `801574d` 为直接回退版本；原手机 PWA 的 E78 接续及 OPS-02 HTTPS 入口回执分别保留。
 
 ### 正式日用插件回执
+
+VCPSleep 已在 OPS-02 生产通过原生后台启用、配置保存、正式 Work 实际调用一次（2 ms）、停用和原配置恢复。17 个原有启用项恢复不变。此回执证明日用管理闭环，不是所有插件执行能力的验收。
 
 SciCalculator 已在正式 Core 通过现有 PluginManager 装载。独立运行器使用已验收的科学计算依赖，限制计算进程的内存与 CPU 时间，符号字符串走数学语法解析。正式 Work ecf0345a…41da 的工具账本记录 returned，原生结果与回复均含 323。第一次验收 9514763c…494e 输出了 seed:tool_call 正文，未派发工具。E18
 
@@ -73,7 +77,7 @@ OneRing 与 VCPTimeLine 已完成单写者交接。正式 Core 接管四份 SQLi
 
 ### 原生记忆维护窗口
 
-四个正式客户端均使用 Core。旧 VCP 和 New API 共用访问日志，无法从 309 条记录归属旧流量。窗口前核对旧入口连接、Core Work 与 AA，停写后核对旧状态无打开句柄。旧入口已在窗口内恢复。E26、E30
+以下为 E26、E30 历史维护窗口。当时四个正式客户端均使用 Core；旧 VCP 与 New API 的共享日志不能从 309 条记录归属旧流量，旧入口在窗口内恢复。OPS-02 后续已启用脱敏入口统计并进入旧实例停机观察，不再以此历史状态推定现役。
 
 1. 在窗口内冻结旧主服务与管理服务发起的记忆写入以及正式入口的新执行，等已有结算完成。正常停止旧进程和相关写入任务，核对 OneRing 数据库、WAL、SHM、memo 和时间线状态均无写入句柄。保留原清单和配置，以便恢复。
 2. 停写后重新生成四份 SQLite 一致备份及四份 memo，并备份旧时间线摘要、配置和已存在的进度文件。校验 SQLite 完整性、JSON 和校验和。时间线正式配置与旧端相同，旧端有摘要、无自动同步进度。采用正式独立状态目录，迁移旧摘要，保持已观测的自动同步设置。
@@ -83,7 +87,7 @@ OneRing 与 VCPTimeLine 已完成单写者交接。正式 Core 接管四份 SQLi
 
 ## 剩余条件
 
-已正式验收的日用路径冻结并进入稳定观察。[封板范围和剩余条件](NATIVE-ACCEPTANCE-MATRIX.md#封板范围和剩余条件)记录待准入项，[历史依赖与稳定观察](NATIVE-ACCEPTANCE-MATRIX.md#历史依赖与稳定观察)记录留档技术债。
+已正式验收的日用路径进入正常使用与持续维护，按实际缺陷和授权需求定向修复。[封板范围和剩余条件](NATIVE-ACCEPTANCE-MATRIX.md#封板范围和剩余条件)记录待准入项，[历史依赖与稳定观察](NATIVE-ACCEPTANCE-MATRIX.md#历史依赖与稳定观察)记录留档技术债。
 
 ## 插件清单附录
 
@@ -208,7 +212,7 @@ OneRing 与 VCPTimeLine 已完成单写者交接。正式 Core 接管四份 SQLi
 | VCPLog | 启用形态／service/direct | 停用形态／service/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | VCPMobileSync | — | — | 停用形态／service/direct | 已被现有机制替代 | 保留旧数据证据；正式会话走 Core、配对与 SSE | E03、E09 |
 | VCPQQBotServer | 启用形态／hybridservice/nodejs/direct | — | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
-| VCPSleep | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
+| VCPSleep | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 生产管理及调用已验收，验收后恢复停用 | 原生配置保存、一次 2 ms 正式 Work、原配置与停用状态回读通过；长时等待、取消和入梦联动按各自证据 | E09、OPS-02 |
 | VCPSuperDice | — | — | 启用形态／synchronous/stdio | 部分继承 | 依赖原生桌面节点，按配对、插件注册和资源授权确认 | E09 |
 | VCPTaskAssistant | 启用形态／hybridservice/direct | 停用形态／hybridservice/direct | — | 因真实风险需要独立准入 | 原生领域或设备；先核账户、作用域、回执和副作用 | E09 |
 | VCPTavern | 启用形态／hybridservice/direct | 停用形态／hybridservice/direct | — | 已实现但未启用 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
