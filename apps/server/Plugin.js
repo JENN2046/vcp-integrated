@@ -17,6 +17,7 @@ const express = require('express'); // For plugin API routing
 const chokidar = require('chokidar');
 const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的解码函数
 const ToolApprovalManager = require('./modules/toolApprovalManager');
+const nativePluginState = require('./modules/nativePluginState');
 const nativeExecution = require('./modules/requestExecutionContext');
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult, containsProtectedCredentials } = require('./modules/toolResultPrivacyGuard');
@@ -477,7 +478,7 @@ class PluginManager extends EventEmitter {
         }
 
         return {
-            ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !trust.isReservedEnv(key))),
+            ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'VCP_NATIVE_PLUGIN_STATE_DIR' && !trust.isReservedEnv(key))),
             ...Object.fromEntries(
                 Object.entries(pluginConfig || {})
                     .filter(([key, value]) => value !== undefined && (!trust.isReservedEnv(key) || (key === 'API_KEY' || key === 'API_URL') && !trust.containsVaultMarker(value)))
@@ -819,7 +820,7 @@ class PluginManager extends EventEmitter {
 
         const manifests = [];
         for (const record of result.records || []) {
-            if (!record.enabled) continue;
+            if (!record.enabled || !nativePluginState.canStart(record)) continue;
 
             try {
                 await fs.access(path.join(record.pluginPath, '.disabled'));
@@ -835,13 +836,19 @@ class PluginManager extends EventEmitter {
 
             const manifest = this._createRuntimePluginEntryFromNativeManifest(nativeManifest);
             manifest.basePath = record.pluginPath;
+            if (record.releaseEnabled === false) {
+                manifest.managedAddition = true;
+                manifest.coreResourceContract = nativeManifest.coreResourceContract;
+            }
             manifest.pluginSource = record.source;
             manifest.pluginRoot = record.rootPath;
             manifest.pluginRootId = record.rootId;
             manifest.pluginRootDisplayPath = record.rootDisplayPath;
             manifest.pluginSpecificEnvConfig = record.allowConfigEnv === false
                 ? {}
-                : await this._loadPluginEnvConfig(record.pluginPath, manifest.name);
+                : record.managedState?.configText !== undefined
+                    ? nativePluginState.parseConfig(record.managedState.configText, nativeManifest)
+                    : await this._loadPluginEnvConfig(record.pluginPath, manifest.name);
             manifests.push(manifest);
         }
 
@@ -1450,6 +1457,7 @@ class PluginManager extends EventEmitter {
         // 在关闭任何现有模块前先验证全部启用清单，避免编辑中的半截 JSON
         // 将一个正常运行的插件注册表破坏为部分加载状态。
         await this._validateLocalPluginManifestsBeforeReload();
+        const managedManifests = nativePluginState.configured() ? await this._discoverLegacyPluginManifests() : null;
 
         // 1. 清理现有插件状态
         // 1.1 识别并关闭本地插件，保留分布式插件
@@ -1491,7 +1499,7 @@ class PluginManager extends EventEmitter {
 
         try {
             // 2. 发现并加载所有插件模块，但不初始化
-            const legacyManifests = await this._discoverLegacyPluginManifests();
+            const legacyManifests = managedManifests || await this._discoverLegacyPluginManifests();
             for (const manifest of legacyManifests) {
                 if (this.plugins.has(manifest.name)) {
                     this._warnDuplicateLocalPluginSkipped(manifest, this.plugins.get(manifest.name));
@@ -1678,8 +1686,13 @@ class PluginManager extends EventEmitter {
 
     // New method to get all individual descriptions
     getIndividualPluginDescriptions() {
-        if (!nativeExecution.currentCoreSponsor()) return this.individualPluginDescriptions;
-        const descriptions = new Map(this.individualPluginDescriptions);
+        const hidden = new Set();
+        for (const plugin of this.plugins.values()) {
+            if (!nativePluginState.canPublishToWork(plugin)) hidden.add(`VCP${plugin.name}`);
+        }
+        if (!hidden.size && !nativeExecution.currentCoreSponsor()) return this.individualPluginDescriptions;
+        const descriptions = new Map([...this.individualPluginDescriptions].filter(([key]) => !hidden.has(key)));
+        if (!nativeExecution.currentCoreSponsor()) return descriptions;
         descriptions.set('VCPTopicSponsor', [
             'TopicSponsor sends a message to an existing single-chat topic in the same shared workspace.',
             '<<<[TOOL_REQUEST]>>>',
@@ -1704,7 +1717,7 @@ class PluginManager extends EventEmitter {
                 if (!manifest || manifest.jev === undefined) continue;
                 items.push({
                     manifest,
-                    enabled: true,
+                    enabled: nativePluginState.canPublishToWork(manifest),
                     origin: manifest.isDistributed ? 'cloud' : 'local',
                     serverId: manifest.serverId || null,
                     manifestFile: manifest.basePath
@@ -1797,7 +1810,9 @@ class PluginManager extends EventEmitter {
 
     getPlugin(name) {
         const coreMemory = ['DeepMemo', 'TopicMemo'].includes(name) && nativeExecution.currentCoreMemory();
-        return this.plugins.get(name) || ((name === 'TopicSponsor' && nativeExecution.currentCoreSponsor() || coreMemory)
+        const plugin = this.plugins.get(name);
+        if (nativeExecution.isCoreTurn() && !nativePluginState.canPublishToWork(plugin)) return undefined;
+        return plugin || ((name === 'TopicSponsor' && nativeExecution.currentCoreSponsor() || coreMemory)
             ? { name, pluginType: 'hybridservice', isDistributed: true, communication: { protocol: 'direct' } }
             : undefined);
     }
@@ -1853,7 +1868,7 @@ class PluginManager extends EventEmitter {
     }
 
     _tryTriggerDreamForVCPSleep(plugin, pluginSpecificArgs) {
-        if (!plugin || plugin.name !== 'VCPSleep') return;
+        if (!plugin || plugin.name !== 'VCPSleep' || plugin.managedAddition) return;
 
         const sleepConfig = this._getPluginConfig(plugin);
         if (sleepConfig.VCPSLEEP_DREAM_ENABLED !== true) return;
@@ -1928,6 +1943,9 @@ class PluginManager extends EventEmitter {
             throw require('./core/nativeCapabilityGrants').denied();
         }
         nativeExecution.assertToolsAllowed(toolName, toolArgs, { indirect: !!executionOptions?.archeryNoReply });
+        if (!nativePluginState.canPublishToWork(this.plugins.get(toolName))) {
+            throw require('./core/nativeCapabilityGrants').denied();
+        }
         const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
         const managedToolCallRecord = shouldManageToolCallRecord
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
@@ -2400,6 +2418,9 @@ class PluginManager extends EventEmitter {
         if (!plugin) {
             // This case should ideally be caught by processToolCall before calling executePlugin
             throw new Error(`[PluginManager executePlugin] Plugin "${pluginName}" not found.`);
+        }
+        if (!nativePluginState.canPublishToWork(plugin)) {
+            throw require('./core/nativeCapabilityGrants').denied();
         }
         // Validations for pluginType, communication, entryPoint remain important
         if (!((plugin.pluginType === 'synchronous' || plugin.pluginType === 'asynchronous') && plugin.communication?.protocol === 'stdio')) {
@@ -3219,6 +3240,14 @@ class PluginManager extends EventEmitter {
     }
 
     async _discoverDisabledPluginManifests() {
+        if (nativePluginState.configured()) {
+            const { records } = await discoverLegacyManifestRecordsFromRoot({ rootPath: PLUGIN_DIR, source: 'core' });
+            return records.filter(record => !record.enabled).map(record => ({
+                manifest: { ...record.manifest, basePath: record.pluginPath },
+                folderName: record.folderName,
+                manifestPath: record.manifestPath
+            }));
+        }
         const disabledPlugins = [];
         const pluginFolders = await fs.readdir(PLUGIN_DIR, { withFileTypes: true });
         for (const folder of pluginFolders) {
@@ -3587,7 +3616,8 @@ class PluginManager extends EventEmitter {
         if (!freshManifest.name) return { refreshed: false };
 
         const currentManifest = this.plugins.get(freshManifest.name);
-        if (!currentManifest || currentManifest.isDistributed) {
+        if (!currentManifest || currentManifest.isDistributed ||
+            (nativePluginState.configured() && currentManifest.pluginSource !== 'external')) {
             return { refreshed: false };
         }
 

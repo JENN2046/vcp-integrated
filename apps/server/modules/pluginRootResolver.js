@@ -2,6 +2,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const nativePluginState = require('./nativePluginState');
 
 const LEGACY_MANIFEST_FILE_NAME = 'plugin-manifest.json';
 const BLOCKED_MANIFEST_SUFFIX = '.block';
@@ -260,7 +261,7 @@ async function discoverLegacyManifestRecordsFromRoot(rootInfo, options = {}) {
             continue;
         }
 
-        records.push({
+        const record = {
             name: selected.manifest.name,
             folderName: folder.name,
             manifest: selected.manifest,
@@ -276,7 +277,10 @@ async function discoverLegacyManifestRecordsFromRoot(rootInfo, options = {}) {
             allowConfigEnv: rootInfo.allowConfigEnv !== false,
             displayPath: toRootRelativeDisplayPath(rootInfo, pluginPath),
             pathKey: pathKey(pluginPath)
-        });
+        };
+        records.push(nativePluginState.configured() && record.source === 'core'
+            ? nativePluginState.apply(record, await nativePluginState.read(folder.name))
+            : record);
     }
 
     return { records, diagnostics };

@@ -3,6 +3,9 @@ const fs = require('fs').promises;
 const path = require('path');
 const { readPluginDashboardCards } = require('./lib/dashboardCards');
 const { assertSafePath } = require('../../modules/safeFilePath');
+const { discoverLegacyManifestRecordsFromRoot } = require('../../modules/pluginRootResolver');
+const nativePluginState = require('../../modules/nativePluginState');
+const localRoot = path.join(__dirname, '..', '..', 'Plugin');
 
 const manifestFileName = 'plugin-manifest.json';
 const blockedManifestExtension = '.block';
@@ -28,6 +31,80 @@ module.exports = function(options) {
     const { pluginManager, DEBUG_MODE } = options;
     const PREPROCESSOR_ORDER_FILE = path.join(__dirname, '..', '..', 'preprocessor_order.json');
 
+    const managedRecords = () => discoverLegacyManifestRecordsFromRoot({ rootPath: localRoot, source: 'core' });
+    let pendingMutation = Promise.resolve();
+
+    function manage(update) {
+        return (req, res, next) => {
+            if (!nativePluginState.configured()) return next();
+            const mutation = pendingMutation.then(async () => {
+                const { pluginName } = req.params;
+                const { records } = await managedRecords();
+                const matches = records.filter(record => record.name === pluginName);
+                if (matches.length !== 1) {
+                    return res.status(matches.length ? 409 : 404).json({ error: 'Plugin is missing or ambiguous.' });
+                }
+                const record = matches[0];
+                if (record.staleState) return res.status(409).json({ error: '插件发行契约已变化，请先核对原配置。' });
+                const old = record.managedState || null;
+                const patch = update(req.body || {}, req.params, record, old || {});
+                if (!patch) return res.status(400).json({ error: 'Invalid plugin settings.' });
+                if (patch.enabled === true && !record.enabled) {
+                    if (!nativePluginState.canStart(record)) return res.status(409).json({
+                        error: '该插件装载时可能启动服务或任务，尚未核对启动权限。'
+                    });
+                    const { missing } = await nativePluginState.dependencyStatus(record.pluginPath);
+                    if (missing.length) return res.status(409).json({
+                        error: '插件缺少运行依赖，请先安装已审定的依赖包。',
+                        missing
+                    });
+                }
+                await nativePluginState.write(record.folderName, { ...old, ...patch, name: pluginName, contract: nativePluginState.contract(record.manifest) });
+                try {
+                    if (record.enabled || patch.enabled === true) await pluginManager.loadPlugins();
+                    if (patch.enabled !== undefined) {
+                        const active = pluginManager.plugins.get(pluginName);
+                        const samePlugin = active?.basePath === record.pluginPath && !active.isDistributed;
+                        if (samePlugin !== patch.enabled) throw new Error('Plugin reload did not reach the requested state.');
+                    }
+                } catch (error) {
+                    await nativePluginState.write(record.folderName, old);
+                    await pluginManager.loadPlugins();
+                    throw error;
+                }
+                return res.json({ message: '插件设置已保存。' });
+            });
+            pendingMutation = mutation.catch(() => {});
+            mutation.catch(error => {
+                console.error('[AdminPanelRoutes] Managed plugin update failed:', error.code || error.name);
+                res.status(500).json({ error: '无法应用插件设置，请检查服务端日志。' });
+            });
+        };
+    }
+
+    router.post('/plugins/:pluginName/toggle', manage(body =>
+        typeof body.enable === 'boolean' ? { enabled: body.enable } : null));
+    router.post('/plugins/:pluginName/config', manage((body, _params, record) => {
+        if (typeof body.content !== 'string' || !nativePluginState.validConfig(body.content, record.manifest)) return null;
+        return { configText: body.content };
+    }));
+    router.post('/plugins/:pluginName/description', manage(body =>
+        typeof body.description === 'string' ? { description: body.description } : null));
+    router.post([
+        '/plugins/:pluginName/commands/:commandIdentifier/description',
+        '/plugins/:pluginName/commands/:commandIdentifier/metadata'
+    ], manage((body, { commandIdentifier }, record, old) => {
+        const present = record.manifest.capabilities?.invocationCommands?.some(command =>
+            (command.commandIdentifier || command.command) === commandIdentifier);
+        const patch = {};
+        if (Object.hasOwn(body, 'description') && typeof body.description === 'string') patch.description = body.description;
+        if (Object.hasOwn(body, 'example') && (typeof body.example === 'string' || body.example === null)) patch.example = body.example;
+        if (!present || !Object.keys(patch).length || Object.keys(body).length !== Object.keys(patch).length) return null;
+        const commands = old.commands || {};
+        const previous = Object.hasOwn(commands, commandIdentifier) ? commands[commandIdentifier] : null;
+        return { commands: { ...commands, [commandIdentifier]: { ...previous, ...patch } } };
+    }));
+
     // GET plugin list
     router.get('/plugins', async (req, res) => {
         try {
@@ -35,12 +112,15 @@ module.exports = function(options) {
             const PLUGIN_DIR = path.join(__dirname, '..', '..', 'Plugin');
 
             const loadedPlugins = Array.from(pluginManager.plugins.values());
+            const managed = nativePluginState.configured() ? (await managedRecords()).records : [];
+            const byPath = new Map(managed.map(record => [record.pluginPath, record]));
             for (const p of loadedPlugins) {
                 let configEnvContent = null;
                 if (!p.isDistributed && p.basePath) {
                     try {
                         const pluginConfigPath = path.join(p.basePath, 'config.env');
-                        configEnvContent = await fs.readFile(pluginConfigPath, 'utf-8');
+                        configEnvContent = byPath.get(p.basePath)?.managedState?.configText
+                            ?? await fs.readFile(pluginConfigPath, 'utf-8');
                     } catch (envError) {
                         if (envError.code !== 'ENOENT') {
                             console.warn(`[AdminPanelRoutes] Error reading config.env for ${p.name}:`, envError);
@@ -55,11 +135,40 @@ module.exports = function(options) {
                     manifest: p,
                     dashboardCards: readPluginDashboardCards(p.name, p),
                     enabled: true,
+                    ...(byPath.has(p.basePath) && {
+                        dependencyStatus: await nativePluginState.dependencyStatus(p.basePath)
+                    }),
                     configEnvContent: configEnvContent,
                     hasReadme: Boolean(readmePath),
                     isDistributed: p.isDistributed || false,
                     serverId: p.serverId || null
                 });
+            }
+
+            if (nativePluginState.configured()) {
+                for (const record of managed) {
+                    if (pluginDataMap.has(record.name)) continue;
+                    const configEnvContent = record.managedState?.configText ??
+                        await fs.readFile(path.join(record.pluginPath, 'config.env'), 'utf8').catch(error => {
+                            if (error.code === 'ENOENT') return null;
+                            throw error;
+                        });
+                    const manifest = { ...record.manifest, basePath: record.pluginPath };
+                    pluginDataMap.set(record.name, {
+                        name: record.name,
+                        manifest,
+                        dashboardCards: readPluginDashboardCards(record.name, manifest),
+                        enabled: false,
+                        dependencyStatus: await nativePluginState.dependencyStatus(record.pluginPath),
+                        startupReviewRequired: !nativePluginState.canStart(record),
+                        staleState: record.staleState === true,
+                        configEnvContent,
+                        hasReadme: Boolean(await findPluginReadmePath(record.pluginPath)),
+                        isDistributed: false,
+                        serverId: null
+                    });
+                }
+                return res.json(Array.from(pluginDataMap.values()));
             }
 
             const pluginFolders = await fs.readdir(PLUGIN_DIR, { withFileTypes: true });

@@ -1,0 +1,182 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const { constants } = require('node:fs');
+const path = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
+const { createRequire } = require('node:module');
+const dotenv = require('dotenv');
+
+const maxBytes = 256 * 1024;
+
+function configured() {
+    return Boolean(process.env.VCP_NATIVE_PLUGIN_STATE_DIR);
+}
+
+function statePath(folder) {
+    const root = process.env.VCP_NATIVE_PLUGIN_STATE_DIR;
+    if (!root || !path.isAbsolute(root) || !folder || path.basename(folder) !== folder ||
+        folder === '.' || folder === '..') {
+        throw new Error('Native plugin state requires a private absolute directory and a local plugin folder.');
+    }
+    return path.join(root, Buffer.from(folder).toString('base64url') + '.json');
+}
+
+async function read(folder) {
+    const file = statePath(folder);
+    await assertPrivateDirectory(path.dirname(file));
+    let handle;
+    try {
+        handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid()) || stat.size > maxBytes || (stat.mode & 0o077) !== 0) {
+            throw new Error('Invalid native plugin state file.');
+        }
+        const state = JSON.parse(await handle.readFile('utf8'));
+        if (!state || typeof state !== 'object' || Array.isArray(state) ||
+            typeof state.name !== 'string' || typeof state.contract !== 'string' ||
+            (state.enabled !== undefined && typeof state.enabled !== 'boolean') ||
+            (state.configText !== undefined && typeof state.configText !== 'string') ||
+            (state.description !== undefined && typeof state.description !== 'string') ||
+            (state.commands !== undefined &&
+                (!state.commands || typeof state.commands !== 'object' || Array.isArray(state.commands)))) {
+            throw new Error('Invalid native plugin state.');
+        }
+        return state;
+    } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    } finally {
+        await handle?.close();
+    }
+}
+
+async function assertPrivateDirectory(root) {
+    const stat = await fs.lstat(root);
+    if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 ||
+        (process.getuid && stat.uid !== process.getuid()) || await fs.realpath(root) !== path.resolve(root)) {
+        throw new Error('Native plugin state directory must be private.');
+    }
+}
+
+async function write(folder, state) {
+    const file = statePath(folder);
+    await assertPrivateDirectory(path.dirname(file));
+    if (!state) {
+        try { await fs.unlink(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        return;
+    }
+    const text = JSON.stringify(state) + '\n';
+    if (Buffer.byteLength(text) > maxBytes) throw new Error('Native plugin state is too large.');
+    const temporary = file + '.' + randomUUID() + '.tmp';
+    try {
+        const handle = await fs.open(temporary, 'wx', 0o600);
+        try {
+            await handle.writeFile(text);
+            await handle.sync();
+        } finally {
+            await handle.close();
+        }
+        await fs.rename(temporary, file);
+    } finally {
+        await fs.unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
+}
+
+function contract(manifest) {
+    const stable = value => {
+        if (Array.isArray(value)) return value.map(stable);
+        if (value && typeof value === 'object') {
+            return Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])]));
+        }
+        return value;
+    };
+    const { name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
+        coreResourceContract, schedule, scheduledTasks, refreshIntervalCron, capabilities } = manifest;
+    const invocationCommands = capabilities?.invocationCommands?.map(({ description, example, ...action }) => action);
+    return createHash('sha256').update(JSON.stringify(stable({
+        name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
+        coreResourceContract, schedule, scheduledTasks, refreshIntervalCron, invocationCommands
+    }))).digest('hex');
+}
+
+function canStart(record) {
+    const manifest = record.manifest;
+    return record.releaseEnabled !== false ||
+        (manifest.pluginType === 'synchronous' && manifest.communication?.protocol === 'stdio' &&
+            !manifest.hasApiRoutes && !manifest.schedule &&
+            !manifest.scheduledTasks && !manifest.refreshIntervalCron && !manifest.entryPoint?.script);
+}
+
+function canPublishToWork(plugin) {
+    return !plugin?.managedAddition || plugin.coreResourceContract === 'local-no-resource-v1';
+}
+
+function apply(record, state) {
+    record = { ...record, releaseEnabled: record.enabled };
+    if (!state) return record;
+    if (state.name !== record.name || state.contract !== contract(record.manifest)) {
+        return { ...record, staleState: true };
+    }
+    const manifest = { ...record.manifest };
+    if (typeof state.description === 'string') manifest.description = state.description;
+    if (Array.isArray(manifest.capabilities?.invocationCommands) && state.commands) {
+        const invocationCommands = manifest.capabilities.invocationCommands.map(command => {
+            const id = command.commandIdentifier || command.command;
+            const patch = id && Object.hasOwn(state.commands, id) ? state.commands[id] : null;
+            if (!patch || typeof patch !== 'object') return command;
+            const next = { ...command };
+            if (typeof patch.description === 'string') next.description = patch.description;
+            if (patch.example === null) delete next.example;
+            else if (typeof patch.example === 'string') next.example = patch.example;
+            return next;
+        });
+        manifest.capabilities = { ...manifest.capabilities, invocationCommands };
+    }
+    return { ...record, manifest, enabled: state.enabled ?? record.enabled, managedState: state };
+}
+
+function allowedSetting(key, schema) {
+    return !/^(?:NODE_OPTIONS|NODE_PATH|PATH|LD_.*|DYLD_.*|PYTHONPATH|PYTHONHOME|VCP_CORE_.*|VCP_LOCAL_TRUST_DIR|VCP_NATIVE_PLUGIN_STATE_DIR|ADMINUSERNAME|ADMINPASSWORD|KEY|VCP_KEY)$/i.test(key)
+        && (key === 'DebugMode' || Object.hasOwn(schema, key));
+}
+
+function parseConfig(text, manifest) {
+    const schema = manifest.configSchema || {};
+    const config = Object.fromEntries(Object.entries(dotenv.parse(text))
+        .filter(([key]) => allowedSetting(key, schema)));
+    return config;
+}
+
+function validConfig(text, manifest) {
+    const schema = manifest.configSchema || {};
+    return Buffer.byteLength(text) <= maxBytes && Object.keys(dotenv.parse(text))
+        .every(key => allowedSetting(key, schema));
+}
+
+async function dependencyStatus(pluginPath) {
+    const packagePath = path.join(pluginPath, 'package.json');
+    let dependencies;
+    try {
+        dependencies = Object.keys(JSON.parse(await fs.readFile(packagePath, 'utf8')).dependencies || {});
+    } catch (error) {
+        if (error.code === 'ENOENT') return { declared: false, missing: [] };
+        throw error;
+    }
+    const pluginRequire = createRequire(packagePath);
+    const missing = [];
+    for (const name of dependencies) {
+        const candidates = pluginRequire.resolve.paths(name) || [];
+        const installed = (await Promise.all(candidates.map(async root => {
+            try { return (await fs.stat(path.join(root, name, 'package.json'))).isFile(); }
+            catch (error) {
+                if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+                throw error;
+            }
+        }))).some(Boolean);
+        if (!installed) missing.push(name);
+    }
+    return { declared: true, missing };
+}
+
+module.exports = { configured, read, write, apply, contract, canStart, canPublishToWork, parseConfig, validConfig, dependencyStatus };

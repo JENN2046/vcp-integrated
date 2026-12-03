@@ -1,5 +1,6 @@
 {
   "manifestVersion": "1.0.0",
+  "coreResourceContract": "local-no-resource-v1",
   "name": "ArtistMatcher",
   "version": "1.0.0",
   "displayName": "画师匹配查询器",

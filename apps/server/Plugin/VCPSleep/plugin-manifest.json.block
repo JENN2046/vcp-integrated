@@ -1,5 +1,6 @@
 {
   "manifestVersion": "1.0.0",
+  "coreResourceContract": "local-no-resource-v1",
   "name": "VCPSleep",
   "version": "1.0.0",
   "displayName": "VCPSleep 打盹小枕头",

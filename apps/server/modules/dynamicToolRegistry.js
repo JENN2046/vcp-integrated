@@ -4,6 +4,7 @@ const fsSync = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const dotenv = require('dotenv');
+const nativePluginState = require('./nativePluginState');
 const { buildDynamicFoldObject, hasFoldMarkers } = require('./foldProtocol');
 const { extractTextFromContent } = require('../Plugin/RAGDiaryPlugin/MessageContentUtils');
 
@@ -478,7 +479,8 @@ class DynamicToolRegistry {
         const messages = options.messages || [];
         const queryText = extractMessageText(messages);
         const directives = this._parseDirectives(queryText);
-        const available = this._getAvailableRecords();
+        const available = this._getAvailableRecords().filter(record =>
+            nativePluginState.canPublishToWork(this.pluginManager?.plugins.get(record.pluginName)));
         if (available.length === 0) return 'Dynamic VCP Tools: no currently available tools.';
 
         const scored = available.map((record) => ({
@@ -761,7 +763,7 @@ class DynamicToolRegistry {
         const records = [];
 
         for (const manifest of pluginManager.plugins.values()) {
-            if (!manifest || !manifest.name) continue;
+            if (!manifest || !manifest.name || !nativePluginState.canPublishToWork(manifest)) continue;
             const commands = asArray(manifest.capabilities?.invocationCommands);
             if (commands.length === 0) continue;
 
