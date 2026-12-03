@@ -117,6 +117,8 @@
 
 | E66 | trusted-diary-write-isolated 的 CLIENT-ADMISSION-PREFLIGHT.json、CLIENT-ANCHOR-UUID-REGRESSION.log、ANCHOR-ADMISSION-REVIEW.md | faf7882 增加正式可信入口启动时的锚盘 UUID 检查。现役 Core 服务命名空间内，锚目录设备号与指定 UUID 对应块设备匹配。错误和缺失设备回归通过。jenn-home 的 Electron 44.9.3 桌面环境试验确认 gnome_libsecret 可用。 | C2 正式客户端准入预审已提交。尚未构建正式桌面包、生成登记密钥或登记客户端，UUID 检查源码未部署。生产继续停用 C2。 |
 
+| E67 | trusted-diary-write-isolated/desktop-candidate-605027e/c2-authorized-activation-inputs 的 ACTIVATION-MANIFEST.json、C2-PRODUCTION-ACTIVATION.json | 经 Jenn 明确授权，正式 C2 按固定清单激活。16 项文件校验，14 项原子替换。正式 HTTPS 登记入口拒绝非指定公钥，五项服务健康。双盘权威文件、审批配置、Kerr 授权和正式账本均一致。DailyNote 保持停用，QA 日记目录为空。 | 生产就绪，等待 Jenn 用指定 jenn-home 客户端实际登记。就绪时信任库 epoch 为 0、零客户端。账本和双盘状态不进入代码回退。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 封板范围和剩余条件
@@ -125,7 +127,7 @@
 
 | 剩余能力 | 状态及解除条件 |
 | --- | --- |
-| 可信人类审批 | 待正式客户端准入审查。E65 完成双设备持久挂载、实际服务命名空间校验及空信任库初始化。C2 仍停用，生产登记与人工签名待验。E56、E58、E60、E62、E65、E66 |
+| 可信人类审批 | 正式 C2 已激活，仅允许指定 jenn-home 公钥发起登记。等待 Jenn 实际登记及后续独立人工签名验收。E65–E67 |
 | 日记创建、更新、整理与索引回读 | BLOCKED。沿用正式认可的原生审批、独立写授权及执行入口。Jenn 作真实审批后，仅在独立验收目录执行，归档留在目录内。读取、列表与联想保留 E30、E51 的通过状态。隔离写入路径已接通，生产验收仍受锚盘与正式准入约束。E53、E60、E64 |
 | 通用异步 Provider | BLOCKED。旧 SiliconFlow 绑定的目录请求返回 401，缺适用模型。恢复获准的 Provider 后一次验清受理、后台任务、回调、结果读取与防重。E59、E61 |
 | 其他高敏、外部或独立领域能力 | 保留对应插件行的原范围和实际准入条件。UrlFetch 浏览器需要隔离运行时及安全资源出口，公开正文继续用已验收的 AnySearch。独立 Kerr 日记等待权威语料，图表外部数据源、其他定时工具及业务写入保持现有边界。E07、E22、E47、E49、E50、E57 |
