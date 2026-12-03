@@ -9,8 +9,8 @@ const HEADER = 'x-vcp-agent-delegation';
 const proof = randomBytes(32).toString('hex');
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
-function delegationHeaders() {
-    return { [HEADER]: proof };
+function delegationHeaders({ immediate = false } = {}) {
+    return { [HEADER]: proof, ...(immediate && { 'x-vcp-aa-immediate': '1' }) };
 }
 
 function isAgentDelegation(req) {

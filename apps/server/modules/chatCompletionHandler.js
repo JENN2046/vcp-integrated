@@ -832,11 +832,13 @@ class ChatCompletionHandler {
     req.on('aborted', onAborted);
     req.on('close', onRequestClose);
     res.on('close', onResponseClose);
+    const admittedAgentAssistant = isAgentDelegation(req);
     let outcome;
     try {
       outcome = await nativeContext.withTurnSignal(abortController.signal, signal => this.executeTurn({
         body: req.body, clientIp, userAgent: req.headers['user-agent'],
-        acceptHeader: req.headers.accept, forceShowVCP, signal, timelineTrace, handoffGate, touchRequestActivity, admittedDelegation: isAgentDelegation(req)
+        acceptHeader: req.headers.accept, forceShowVCP, signal, timelineTrace, handoffGate, touchRequestActivity, admittedAgentAssistant,
+        admittedDelegation: admittedAgentAssistant && req.headers['x-vcp-aa-immediate'] !== '1'
       }, new HttpTurnSink(req, res)));
       return outcome;
     } finally {
@@ -851,7 +853,7 @@ class ChatCompletionHandler {
     }
   }
 
-  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedDelegation = false }, sink) {
+  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedAgentAssistant = false, admittedDelegation = false }, sink) {
     const {
       apiUrl,
       apiKey,
@@ -1389,7 +1391,7 @@ class ChatCompletionHandler {
       });
 
       const willStreamResponse = isOriginalRequestStreaming;
-      const hostedExtension = agentDelegation ? vcpchatExtensions : undefined;
+      const hostedExtension = admittedAgentAssistant || agentAssistantTurn ? vcpchatExtensions : undefined;
       const nativeTools = resolveNativeVcpTools(originalBody, hostedExtension, vcpToolUseForbidden);
       const ownsNativeVcpTools = nativeTools.owned;
       originalBody = nativeTools.body;

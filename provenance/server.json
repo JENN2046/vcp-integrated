@@ -219,6 +219,34 @@
       "resolution": "Compare the fork merge base, initial integrated import, integrated baseline and fixed main separately. Retain Core execution identity, controlled batch and diary scopes. Inherit the native parser, marker matching, abort propagation, LightMemo admission, async file store and callback authentication. Keep ChannelHub event ingress reserved to its own authenticator."
     },
     "fixtureNotes": "Optional plugin sources use blocked or example manifests. The native host tests opt in using a separate test directory with fresh synthetic data.",
+    "toolAndCollaborationInheritance": {
+      "integratedBase": "a04851da661ce3755f16d34f9c63cd7514a51966",
+      "upstreamHead": "834ab0d2242e3c2c1f3760f729abaf3ff69c95a3",
+      "commits": [
+        "21ebce31",
+        "7b118bfc",
+        "c1831b48",
+        "864ebf82",
+        "aeabadd2",
+        "e606b631",
+        "9249abbf",
+        "d7cdb56b",
+        "f4894bb5",
+        "d333a636",
+        "81d82d7a"
+      ],
+      "preservedSeams": [
+        "Core tool invocation, C2 and unknown outcomes",
+        "AA task continuity and owner fences",
+        "source-scoped file cache, authenticated source selection and destination permission",
+        "existing external plugin config isolation"
+      ],
+      "partial": [
+        "9249abbf cross-OS prefetch and EXDEV only; arbitrary tunnel-IP attribution, shared cache and cache-wide move permission excluded",
+        "operator/global tool-record batch reads; no cross-owner Core query",
+        "native desktop rendering guide; PWA safe rendering keeps its own capabilities"
+      ]
+    },
     "preReleaseMemoryInheritance": {
       "integratedBase": "16759b42bdfcca290c89124c6fdc10cc87eeb4a3",
       "upstreamHead": "834ab0d2242e3c2c1f3760f729abaf3ff69c95a3",

@@ -187,7 +187,8 @@ describe("plugin config store", () => {
     expect(saveCall[1]).toContain("ENABLED=true");
     expect(saveCall[1]).toContain("RETRIES=5");
     expect(saveCall[1]).toContain("TITLE=DefaultTitle");
-    expect(saveCall[1]).toContain('CUSTOM_KEY="overridden \\"quoted\\"\\nnext"');
+    const { parseEnvToList } = await vi.importActual<typeof UtilsModule>("@/utils");
+    expect(parseEnvToList(saveCall[1]).find(entry => entry.key === "CUSTOM_KEY")?.value).toBe(customEntry.value);
     expect(mockShowMessage).toHaveBeenCalledWith("插件配置已保存！", "success");
   });
 
