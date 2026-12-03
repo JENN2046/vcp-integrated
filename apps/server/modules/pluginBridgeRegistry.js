@@ -59,9 +59,6 @@ class PluginExecutionBridgeRegistry {
         }
         for (const bridge of this.bridges) {
             if (await bridge.canHandle(plugin, context)) {
-                if (native.controlledToolWork() && bridge.name !== 'direct-hybrid-service') {
-                    throw Object.assign(Error('CONTROLLED_TOOL_FORBIDDEN'), { code: 'CONTROLLED_TOOL_FORBIDDEN' });
-                }
                 if (context.debugMode) {
                     console.log(`[PluginManager] Executing "${plugin.name}" through bridge "${bridge.name}".`);
                 }

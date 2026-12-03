@@ -1,12 +1,11 @@
-const http = require('http');
+const execution = require('../../modules/requestExecutionContext');
 const path = require('path');
 const fs = require('fs').promises;
 const { spawn } = require('child_process');
 
 let vcpConfig = {};
 let vcpProjectBasePath = '';
-let serverPort = '8080';
-let serverKey = '';
+let pluginManager;
 
 const VCP_RAG_BLOCK_REGEX = /<!--\s*VCP_RAG_BLOCK_START\b[\s\S]*?<!--\s*VCP_RAG_BLOCK_END\s*-->/gi;
 
@@ -53,87 +52,22 @@ function replaceOutsideVcpRagBlocks(text, regex, replacement) {
     return result + text.slice(lastIndex);
 }
 
-/**
- * 通过 /v1/human/tool 端点调用分布式 ScreenPilot
- * @param {Object} params ScreenPilot 的参数；command 默认为 ScreenCapture
- * @returns {Promise<Object>} ScreenPilot 返回的数据对象
- */
-function callScreenPilot(params = {}) {
-    return new Promise((resolve, reject) => {
-        if (!serverKey) {
-            return reject(new Error('VCP Server API Key is missing.'));
-        }
-
-        const timeoutMs = parseInt(vcpConfig.MONITOR_TIMEOUT_MS || '30000', 10);
-        const command = params.command || 'ScreenCapture';
-
-        let toolRequestBody = `<<<[TOOL_REQUEST]>>>
-tool_name:「始」ScreenPilot「末」,
-command:「始」${command}「末」`;
-
-        if (command === 'ScreenCapture') {
-            toolRequestBody += `,\nocr:「始」false「末」`;
-        }
-
-        if (params.hwnd) {
-            toolRequestBody += `,\nhwnd:「始」${params.hwnd}「末」`;
-        } else if (params.windowTitle) {
-            toolRequestBody += `,\nwindowTitle:「始」${params.windowTitle}「末」`;
-        }
-
-        toolRequestBody += `\n<<<[END_TOOL_REQUEST]>>>`;
-
-        const options = {
-            hostname: '127.0.0.1',
-            port: serverPort,
-            path: '/v1/human/tool',
-            method: 'POST',
-            timeout: timeoutMs,
-            headers: {
-                'Content-Type': 'text/plain;charset=UTF-8',
-                'Authorization': `Bearer ${serverKey}`,
-                'Content-Length': Buffer.byteLength(toolRequestBody)
-            }
-        };
-
-        const req = http.request(options, (res) => {
-            let data = '';
-            res.setEncoding('utf8');
-            res.on('data', (chunk) => {
-                data += chunk;
-            });
-
-            res.on('end', () => {
-                if (res.statusCode >= 200 && res.statusCode < 300) {
-                    try {
-                        const parsed = JSON.parse(data);
-                        resolve(parsed);
-                    } catch (e) {
-                        reject(new Error(`Failed to parse response: ${e.message}. Raw: ${data.substring(0, 100)}`));
-                    }
-                } else {
-                    let errorMessage = `HTTP Error ${res.statusCode}`;
-                    try {
-                        const parsed = JSON.parse(data);
-                        errorMessage = parsed.error || parsed.plugin_error || parsed.plugin_execution_error || errorMessage;
-                    } catch (e) { }
-                    reject(new Error(errorMessage));
-                }
-            });
-        });
-
-        req.on('error', (e) => {
-            reject(new Error(`Request failed: ${e.message}`));
-        });
-
-        req.on('timeout', () => {
-            req.destroy();
-            reject(new Error(`ScreenPilot request timed out after ${timeoutMs}ms.`));
-        });
-
-        req.write(toolRequestBody);
-        req.end();
-    });
+async function callScreenPilot(params = {}) {
+    const screenPilot = pluginManager?.getPlugin('ScreenPilot');
+    // The native standalone profile may use its registered node. A formal Work
+    // must use a resource-authorized capture route instead of borrowing it.
+    if (execution.isCoreTurn() || !screenPilot?.isDistributed || !screenPilot.serverId) {
+        throw Error('ScreenPilot is unavailable in this execution context');
+    }
+    const command = params.command || 'ScreenCapture';
+    execution.throwIfCancelled();
+    const timeout = Number(vcpConfig.MONITOR_TIMEOUT_MS) || 30000;
+    return execution.withTurnSignal(AbortSignal.timeout(timeout), () => pluginManager.processToolCall('ScreenPilot', {
+        command,
+        ...(command === 'ScreenCapture' && { ocr: 'false' }),
+        ...(params.hwnd && { hwnd: params.hwnd }),
+        ...(params.windowTitle && { windowTitle: params.windowTitle })
+    }, null, 'CapturePreprocessor'));
 }
 
 /**
@@ -458,9 +392,7 @@ class CapturePreprocessor {
             vcpProjectBasePath = path.join(__dirname, '..', '..');
         }
 
-        // Caching PORT and Key for the internal HTTP requests
-        if (initialConfig.PORT) serverPort = initialConfig.PORT;
-        if (initialConfig.Key) serverKey = initialConfig.Key;
+        pluginManager = dependencies?.pluginManager;
 
         console.log('[CapturePreprocessor] Initialized as distributed facade using ScreenPilot.');
     }

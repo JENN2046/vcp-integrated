@@ -10,7 +10,7 @@
 Zed / 其他 MCP 客户端
   → node mcpbridge/server.cjs --config /absolute/path/config.json
   ├─ ProjectForgeService.js → 原生 projectforge_indexer 服务 + 桥独立数据库（默认离线）
-  └─ topic.cjs → POST /v1/human/tool → VChat TopicSponsor / TopicMemo（仅 enableTopic=true）
+  └─ topic.cjs → 本机 VChat TopicMemo（仅 enableTopic=true 且可读取本地 AppData）
 ```
 
 stdio 的 stdout 仅用于 MCP 协议消息；日志写 stderr，避免污染协议流。
@@ -166,38 +166,4 @@ node VCPDistributedServer/Plugin/ProjectForge/mcpbridge/server.cjs --config H:/V
 
 ### TopicSponsor 与 TopicMemo 可选话题工具
 
-仅当 `enableTopic=true` 且配置了 `vcpKey`（或环境变量 `VCP_API_KEY`）时启用，参数同样采用 MCP camelCase。本机同仓部署下 `tm_*` 优先直接只读访问本地 `AppData`（毫秒级无子进程开销，远端 URL 自动回退 HTTP），`ts_*` 通过 `POST <vcpUrl>/v1/human/tool` 转发并返回可读 Markdown 报告与 `structuredContent`：
-
-- **TopicSponsor（`ts_*`）**：`ts_list_agents`、`ts_list_groups`、`ts_list_recent_topics`、`ts_check_new_topics`、`ts_check_unread_messages`、`ts_check_topic_ownership`、`ts_create_topic`、`ts_create_flowlock_topic`、`ts_reply_to_topic`。
-- **TopicMemo（`tm_*` 四阶渐进阅读）**：`tm_list_topics`（关键词过滤、未读筛选与分页）、`tm_outline_topic`（轻量楼层序号与首行摘要）、`tm_search_topic`（单话题内字面/正则定位楼层）、`tm_get_topic_content`（长话题自动尾窗截断，支持 `tail`、`startSeq`–`endSeq`、`maxCharsPerTurn`、`includeTools`，完整保护 Markdown 代码缩进与泛型尖括号）。
-- `ts_reply_to_topic` 区分已有话题留言（传 `topicId`，省略 `mode`）与跨话题新建派工（传 `mode="new_topic"`、`sourceTopicId`、`targetAgent`，可选 `flowlock`，不传 `topicId`）；发言者 `senderId` 或 `senderName` 须匹配已注册 Agent。
-- 支持可选 `riverLast`（抽取源话题最近 N 轮干净对话）与 `contextItems`（附加结构化代码切片、日志或工具回执），由桥自动编码为前端原生折叠引用卡 `[VCP_TOPIC_RIVER_V2]`。插件业务错误（HTTP 500 `plugin_error`）统一映射为 MCP `isError: true`。
-
-### Instructions、Prompts 与 Resources
-
-三层内容用途不同，全文只有一个来源：`MCPPrompt.md`。
-
-| MCP 接口 | 约定 |
-| --- | --- |
-| 初始化响应 `instructions` | 短规则：源码读写主用 `pf_*`；先查工作区 / 工程；保持 camelCase 参数；多点编辑用 `edits`；默认署名来自配置；遵守能力开关；提示加载完整开发 prompt |
-| `prompts/list` | 提供名为 `projectforge_development` 的无必需参数 prompt |
-| `prompts/get` | `name="projectforge_development"`，以文本消息返回 `MCPPrompt.md` 全文，不摘要、不另维护副本 |
-| `resources/list` | 提供 URI `projectforge://instructions`，MIME 类型 `text/markdown` |
-| `resources/read` | `uri="projectforge://instructions"`，返回同一份 `MCPPrompt.md` 全文 |
-
-短 `instructions` 不重复完整参数说明；全文 prompt / resource 不硬编码本机绝对路径。不同客户端可能不会自动把 prompt、resource 或初始化 instructions 放进 Agent 上下文，需在客户端实际加载 / 验证；提供资源并不代表 Zed 一定会自动读取它。
-
-## 验收与已知边界
-
-- 安装桥依赖、编译原生服务后，能以 `node …/server.cjs --config …/config.json` 完成 stdio MCP 初始化，无 VCP 后端或 GUI 进程依赖。
-- `tools/list` 覆盖以上命令且字段一致；默认隐藏 Eval / Purge / Bash，直接调用也拒绝；开启后仍执行原服务校验。
-- 临时工作区与独立数据库中验证工程创建、读取、多步 `edits`、diff、回退和默认署名；不使用真实工程进行破坏性冒烟测试。
-- 测试单步 / 多步参数校验、原快照坐标、重叠拒绝和歧义票据，确保不是多次独立写入。
-- 验证 prompt 与 resource 文本均等于 `MCPPrompt.md` 全文；初始化仅给短规则；stdout 无日志。
-- 运行 `npm --prefix VCPDistributedServer/Plugin/ProjectForge/mcpbridge test`，再在 Zed 检查工具发现与开发 prompt 加载。
-
-桥返回插件的可读文本和原生 MCP 图片 / 音频，不把重复源码和快照整体塞入模型上下文。Query 结果和 Eval / Bash 的执行证据另通过 `structuredContent` 保留。视频不能作为 MCP 内联视频返回，桥会明确提示使用外部查看器；不会获取外部媒体 URL。
-
-服务关闭会取消活动的 Query / Bash，并等待服务清理；已发生的 Bash 写入不会被撤销。桥不进行盲目写重试。客户端强杀进程仍可能导致结果未知，应检查工程历史和磁盘内容后再决定下一步。
-
-现有插件的 MoveCode / CopyCode 在某些歧义结果中未渲染完整候选；桥不猜测候选。遇到这种结果，应使用 Outline / ReadCode 明确范围后重新调用。EditCode 的歧义票据链路不受此限制。
+当 `enableTopic=true` 且有已配置的本地 AppData 时，仅暴露 TopicMemo 本地读取。旧 `vcpKey` 和 `VCP_API_KEY` 不参与话题请求。旧 HTTP 话题投递已退役，正式话题写入走已配对客户端。

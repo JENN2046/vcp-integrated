@@ -392,7 +392,6 @@ class NonStreamHandler {
     let currentAIContentForLoop = fullContentFromAI;
     let currentParsedResponse = initParsedResponse;
     let nativeTerminalResponse = null;
-    require('../requestExecutionContext').checkpointAssistant(currentAIContentForLoop);
     let currentMessagesForNonStreamLoop = originalBody.messages ? JSON.parse(JSON.stringify(originalBody.messages)) : [];
 
     do {
@@ -769,7 +768,6 @@ class NonStreamHandler {
           currentMessagesForNonStreamLoop,
           { residentPresentationSink }
         );
-        require('../requestExecutionContext').assertToolBoundary();
         if (sink.isClosed() || abortController?.signal.aborted) break;
         if (residentProposalCalls.length === 1) {
           const proposalIndex = normalCalls.findIndex(isResidentProposalToolCall);
@@ -942,12 +940,6 @@ class NonStreamHandler {
     }
 
     if (writeChatLog) writeChatLog(originalBody, chatLogs);
-    // Seal the same client-facing text before the response can be lost in transport.
-    const publishFinalReply = require('../requestExecutionContext').finalReplyPublisher();
-    if (completed && !abortController?.signal.aborted && finalJsonResponse.choices[0].finish_reason === 'stop'
-        && !(publishFinalReply?.readStreamDelta && Object.hasOwn(finalJsonResponse, 'nativeFailure'))) {
-      publishFinalReply?.({ content: finalContentForClient, finishReason: 'stop' });
-    }
     // OneRing 由主流程在整轮完成且响应发送完成后提交。
     if (delegationBudgetStop) {
       finalJsonResponse.vcp_incomplete = true;

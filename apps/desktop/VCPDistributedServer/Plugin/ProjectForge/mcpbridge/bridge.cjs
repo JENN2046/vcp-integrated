@@ -6,7 +6,7 @@ const { tools, validateArguments } = require('./tools.cjs');
 const { searchTool, createSearcher } = require('./search.cjs');
 const { DEFAULT_VCP_URL, topicTools, normalizeVcpUrl, createTopicClient } = require('./topic.cjs');
 
-const INSTRUCTIONS = 'Use ProjectForge tools for source investigation and edits instead of raw file writes. First reuse an existing projectId in the configured workspace; paths are relative to its root. Use pf_search for workspace content search via native CodeSearcher (no project required), Outline/FindSymbol for definitions and bounded ReadCode; batch same-file changes in EditCode.edits against one original snapshot. Supply reason for changes. Resolve ambiguous edits using returned tickets; never guess candidates or blindly retry uncertain writes. When topic tools are enabled, read topics progressively via tm_list_topics -> tm_outline_topic / tm_search_topic -> bounded tm_get_topic_content, and pass structured contextItems or riverLast on ts_reply_to_topic. Read projectforge_development prompt (or projectforge://instructions) for full workflow. Keep terminal, Git and LSP diagnostics for builds, tests and validation. No VCPToolCall, ink or valet fields are used.';
+const INSTRUCTIONS = 'Use ProjectForge tools for source investigation and edits instead of raw file writes. First reuse an existing projectId in the configured workspace; paths are relative to its root. Use pf_search for workspace content search via native CodeSearcher (no project required), Outline/FindSymbol for definitions and bounded ReadCode; batch same-file changes in EditCode.edits against one original snapshot. Supply reason for changes. Resolve ambiguous edits using returned tickets; never guess candidates or blindly retry uncertain writes. When topic tools are enabled, read topics progressively via tm_list_topics -> tm_outline_topic / tm_search_topic -> bounded tm_get_topic_content. Read projectforge_development prompt (or projectforge://instructions) for full workflow. Keep terminal, Git and LSP diagnostics for builds, tests and validation. No VCPToolCall, ink or valet fields are used.';
 const PROMPT_URI = 'projectforge://instructions';
 
 function loadConfig(filename) {
@@ -50,18 +50,15 @@ function loadConfig(filename) {
     if (raw.vcpKey !== undefined && (typeof raw.vcpKey !== 'string' || !raw.vcpKey.trim() || /[\r\n\0]/.test(raw.vcpKey))) {
         throw new Error('vcpKey must be a single-line non-empty string');
     }
-    const envKey = typeof process.env.VCP_API_KEY === 'string' ? process.env.VCP_API_KEY.trim() : '';
-    if (envKey && /[\r\n\0]/.test(envKey)) throw new Error('VCP_API_KEY must not contain newlines or NUL');
     const enableTopic = raw.enableTopic === true;
-    const vcpKey = raw.vcpKey !== undefined ? raw.vcpKey.trim() : envKey;
-    if (enableTopic && !vcpKey) throw new Error('enableTopic requires vcpKey or VCP_API_KEY');
+    const { vcpKey: _retiredHostKey, ...localConfig } = raw;
     return {
-        ...raw, workspaces,
+        ...localConfig, workspaces,
         activeWorkspaceId: raw.activeWorkspaceId || workspaces.find(ws => ws.enabled).id,
         dbPath: raw.dbPath || path.resolve(__dirname, '../../../../AppData/ProjectForge/mcp-projectforge.db'),
         maid: raw.maid || 'MCP',
         enableEval: raw.enableEval === true, enablePurge: raw.enablePurge === true, enableBash: raw.enableBash === true,
-        enableTopic, vcpUrl, ...(vcpKey ? { vcpKey } : {}),
+        enableTopic, vcpUrl,
     };
 }
 
@@ -102,7 +99,7 @@ function createBridge(config, service) {
     const available = [
         ...tools,
         searchTool,
-        ...(topicClient ? topicTools : []),
+        ...(topicClient?.available ? topicTools : []),
     ].filter(tool =>
         (tool.command !== 'EvalSymbol' || config.enableEval) &&
         (tool.command !== 'PurgeProjects' || config.enablePurge) &&

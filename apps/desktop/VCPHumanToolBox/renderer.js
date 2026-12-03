@@ -20,7 +20,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const resultContainer = document.getElementById('result-container');
 
     // --- 全局变量 ---
-    let VCP_SERVER_URL = '';
     let VCP_API_KEY = '';
     let USER_NAME = 'Human';
     let settings = {};
@@ -82,13 +81,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function initializeApp() {
         await loadSettings();
 
-        if (settings.vcpServerUrl) {
-            try {
-                VCP_SERVER_URL = globalThis.vcpServerRoutes.vcpServerEndpoint(settings.vcpServerUrl, 'humanTool');
-            } catch (e) {
-                console.error("Invalid vcpServerUrl in settings:", settings.vcpServerUrl);
-            }
-        }VCP_API_KEY = settings.vcpApiKey || '';
+        VCP_API_KEY = settings.vcpApiKey || '';
         USER_NAME = settings.userName || 'Human';
         MAX_FILENAME_LENGTH = settings.maxFilenameLength || 400;
     // 恢复执行历史
@@ -98,8 +91,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         
         canvasHandler.setMaxFilenameLength(MAX_FILENAME_LENGTH);
 
-        if (!VCP_SERVER_URL || !VCP_API_KEY) {
-            toolGrid.innerHTML = `<div class="info-box"><p><strong>错误：无法加载配置文件 (settings.json)。请确保文件存在且格式正确。</strong></p><p>未能从settings.json 中找到 vcpServerUrl 或 vcpApiKey</p></div>`;
+        if (!settings.humanToolReady) {
+            toolGrid.innerHTML = `<div class="info-box"><p><strong>错误：无法加载配置文件 (settings.json)。请确保文件存在且格式正确。</strong></p><p>请配置 VCP_HUMAN_TOOL_URL 与 VCP_HUMAN_TOOL_TOKEN</p></div>`;
             return;
         }
 
@@ -1064,7 +1057,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         // maid 兜底：普通工具未填写时使用默认值；记忆 A/B 对比保留显式作用域语义。
-        if (!args.maid && !requiresExplicitScope) {
+        if (finalToolName !== 'ArtistMatcher' && !args.maid && !requiresExplicitScope) {
             args.maid = USER_NAME;
         }
         // 计时器
@@ -1079,8 +1072,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         try {
             const result = await window.electronAPI.invoke('vcp-ht-execute-tool-proxy', {
-                url: VCP_SERVER_URL,
-                apiKey: VCP_API_KEY,
                 toolName: finalToolName,
                 args
             });

@@ -990,7 +990,6 @@ app.use((req, res, next) => {
 
 // Dispatch changes shared state. Run it only after the host's IP, drain and
 // Bearer gates, and before every model handler, including the special router.
-app.use(require('./modules/requestExecutionContext').middleware);
 app.use(specialModelRouter);
 
 // This function is no longer needed as the EmojiListGenerator plugin handles generation.
@@ -1228,7 +1227,7 @@ const chatCompletionHandler = new ChatCompletionHandler({
 // Route for standard chat completions. VCP info is shown based on the .env config.
 app.post('/v1/chat/completions', async (req, res) => {
     try {
-        await require('./modules/requestExecutionContext').runNativeHandler(()=>chatCompletionHandler.handle(req,res,false));
+        await chatCompletionHandler.handle(req, res, false);
     } catch (e) {
         console.error(`[FATAL] Uncaught exception from chatCompletionHandler for ${req.path}:`, e);
         if (!res.headersSent) {
@@ -1242,7 +1241,7 @@ app.post('/v1/chat/completions', async (req, res) => {
 // Route to force VCP info to be shown, regardless of the .env config.
 app.post('/v1/chatvcp/completions', async (req, res) => {
     try {
-        await require('./modules/requestExecutionContext').runNativeHandler(()=>chatCompletionHandler.handle(req,res,true));
+        await chatCompletionHandler.handle(req, res, true);
     } catch (e) {
         console.error(`[FATAL] Uncaught exception from chatCompletionHandler for ${req.path}:`, e);
         if (!res.headersSent) {

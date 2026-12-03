@@ -273,44 +273,19 @@ ipcMain.handle('vcp-ht-process-wallpaper', async (event, imagePath) => {
 });
 
 // --- IPC Handler for proxying tool execution requests ---
-ipcMain.handle('vcp-ht-execute-tool-proxy', async (event, { url, apiKey, toolName, args }) => {
+ipcMain.handle('vcp-ht-execute-tool-proxy', async (_event, { toolName, args }) => {
     try {
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${apiKey}`
-            },
-            body: JSON.stringify({ name: toolName, arguments: args })
-        });
-
-        const responseText = await response.text();
-
-        if (!response.ok) {
-            try {
-                const errorJson = JSON.parse(responseText);
-                throw new Error(`HTTP ${response.status}: ${errorJson.error || responseText}`);
-            } catch (e) {
-                throw new Error(`HTTP ${response.status}: ${responseText}`);
-            }
-        }
-        
-        // 3. 返回成功结果
-        return {
-            success: true,
-            data: JSON.parse(responseText)
+        const settings = {
+            humanToolUrl: process.env.VCP_HUMAN_TOOL_URL,
+            humanToolToken: process.env.VCP_HUMAN_TOOL_TOKEN
         };
-
-    } catch (error) {
-        console.error(`[Main Process Proxy] Error executing tool '${toolName}':`, error);
-        // 4. 返回失败结果
-        return {
-            success: false,
-            error: error.message
-        };
+        const response = await postHumanTool(settings, toolName, args, { signal: AbortSignal.timeout(120_000) });
+        if (!response.ok) return { success: false, error: `HumanTool HTTP ${response.status}` };
+        return { success: true, data: await response.json() };
+    } catch {
+        return { success: false, error: 'HumanTool 调用失败，请检查独立入口及授权' };
     }
 });
-
 
 // --- File System IPC Handlers for Plugin Manager ---
 function registerFileSystemHandlers() {
@@ -388,7 +363,7 @@ function registerFileSystemHandlers() {
 }
 
 // --- Settings IPC Handlers ---
-const { normalizeVcpServerUrl } = require('../modules/utils/vcpServerRoutes');
+const { normalizeVcpServerUrl, postHumanTool } = require('../modules/utils/vcpServerRoutes');
 function normalizeServerSetting(settings) {
     if (settings && Object.hasOwn(settings, 'vcpServerUrl')) {
         return { ...settings, vcpServerUrl: normalizeVcpServerUrl(settings.vcpServerUrl) };
@@ -400,11 +375,12 @@ ipcMain.handle('vcp-ht-get-settings', async () => {
     const settingsPath = path.join(app.getAppPath(), '..', 'AppData', 'settings.json');
     try {
         const settingsData = await fs.promises.readFile(settingsPath, 'utf8');
-        return normalizeServerSetting(JSON.parse(settingsData));
+        return { ...normalizeServerSetting(JSON.parse(settingsData)),
+            humanToolReady: Boolean(process.env.VCP_HUMAN_TOOL_URL && process.env.VCP_HUMAN_TOOL_TOKEN) };
     } catch (error) {
         // 如果文件不存在或无效，则返回默认对象
         console.warn(`[Main]无法从 ${settingsPath} 读取 settings.json，返回默认值。错误:`, error.code);
-        return {};
+        return { humanToolReady: Boolean(process.env.VCP_HUMAN_TOOL_URL && process.env.VCP_HUMAN_TOOL_TOKEN) };
     }
 });
 
@@ -414,7 +390,8 @@ ipcMain.handle('vcp-ht-save-settings', async (event, settings) => {
     try {
         // 确保目录存在
         await fs.promises.mkdir(path.dirname(settingsPath), { recursive: true });
-        await fs.promises.writeFile(settingsPath, JSON.stringify(normalizeServerSetting(settings), null, 4), 'utf8');
+        const { humanToolReady, ...persistedSettings } = settings;
+        await fs.promises.writeFile(settingsPath, JSON.stringify(normalizeServerSetting(persistedSettings), null, 4), 'utf8');
         return { success: true };
     } catch (error) {
         console.error(`[Main] 无法将 settings.json 保存到 ${settingsPath}:`, error);

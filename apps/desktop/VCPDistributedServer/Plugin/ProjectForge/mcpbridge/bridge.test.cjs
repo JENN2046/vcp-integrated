@@ -29,41 +29,13 @@ test('schemas reject VCP fields, unknown edits and incorrect types', () => {
     assert.throws(() => validateArguments('pf_create_file', { projectId: 'p1', path: 'a', content: '', reason: 'create', overwrite: 'true' }));
 });
 
-test('topic schemas enforce strict fields, reply/dispatch modes and reject river/unknowns', () => {
+test('local topic schemas enforce strict read-only fields', () => {
     const byName = new Map(topicTools.map(tool => [tool.name, tool]));
-    assert.equal(topicTools.length, 13);
+    assert.equal(topicTools.length, 4);
     for (const tool of topicTools) {
+        assert.equal(tool.annotations.readOnlyHint, true);
         assert.throws(() => validateArguments(tool, { unknown: true }));
         assert.throws(() => validateArguments(tool, { river: 'last:5' }));
-        assert.throws(() => validateArguments(tool, { valet: 'Kerr' }));
-    }
-    validateArguments(byName.get('ts_list_agents'), {});
-    validateArguments(byName.get('ts_list_recent_topics'), { query: 'Kerr', targetType: 'agent' });
-    assert.throws(() => validateArguments(byName.get('ts_list_recent_topics'), { query: 'Kerr\nNova' }));
-    validateArguments(byName.get('ts_create_flowlock_topic'), {
-        maid: 'Kerr', topicName: '自主巡检', initialMessage: '开始执行', flowlockHeartbeat: 10,
-    });
-    assert.throws(() => validateArguments(byName.get('ts_create_flowlock_topic'), {
-        maid: 'Kerr', topicName: '自主巡检', initialMessage: 'x', flowlockHeartbeat: 0,
-    }));
-    validateArguments(byName.get('ts_reply_to_topic'), {
-        topicId: 'topic_1', senderName: 'Kerr', message: 'hello\nworld',
-        riverLast: 3, contextItems: [{ kind: 'tool', name: 'src/a.rs:10', content: 'fn x<T>() {}' }],
-    });
-    validateArguments(byName.get('ts_reply_to_topic'), {
-        mode: 'new_topic', sourceTopicId: 'topic_1', targetAgent: 'Nova',
-        senderId: 'Kerr_1', message: 'dispatch task', flowlock: true,
-    });
-    for (const invalid of [
-        { topicId: 'topic_1', message: 'missing sender' },
-        { mode: 'new_topic', topicId: 'topic_1', sourceTopicId: 'topic_0', targetAgent: 'Nova', senderName: 'Kerr', message: 'mixed' },
-        { topicId: 'topic_1', senderName: 'Kerr', message: 'bad flowlock', flowlock: true },
-        { senderName: 'Kerr', message: 'no target' },
-        { topicId: 'topic_1', senderName: 'Kerr', message: 'has river', river: 'last:3' },
-        { topicId: 'topic_1', senderName: 'Kerr', message: 'bad riverLast', riverLast: 21 },
-        { topicId: 'topic_1', senderName: 'Kerr', message: 'empty ctx', contextItems: [] },
-    ]) {
-        assert.throws(() => validateArguments(byName.get('ts_reply_to_topic'), invalid));
     }
     validateArguments(byName.get('tm_list_topics'), { maid: 'Kerr', query: '设计', unreadOnly: true, limit: 10, offset: 0 });
     validateArguments(byName.get('tm_outline_topic'), { topicId: 'topic_1', startSeq: 1, endSeq: 20 });
@@ -130,17 +102,8 @@ test('loadConfig validates enableTopic, vcpUrl and vcpKey / VCP_API_KEY fallback
     assert.throws(() => loadConfig(filename), /enableTopic must be boolean/);
 
     await fs.writeFile(filename, JSON.stringify({ ...base, enableTopic: true }));
-    assert.throws(() => loadConfig(filename), /enableTopic requires vcpKey or VCP_API_KEY/);
-
-    process.env.VCP_API_KEY = 'env-secret-key';
-    const fromEnv = loadConfig(filename);
-    assert.equal(fromEnv.enableTopic, true);
-    assert.equal(fromEnv.vcpKey, 'env-secret-key');
-
-    await fs.writeFile(filename, JSON.stringify({ ...base, enableTopic: true, vcpUrl: 'http://127.0.0.1:6005///', vcpKey: 'cfg-key' }));
-    const explicit = loadConfig(filename);
-    assert.equal(explicit.vcpUrl, 'http://127.0.0.1:6005');
-    assert.equal(explicit.vcpKey, 'cfg-key');
+    assert.equal(loadConfig(filename).enableTopic, true);
+    assert.equal(loadConfig(filename).vcpKey, undefined);
 
     for (const badUrl of ['ftp://127.0.0.1:6005', 'http://user:pass@127.0.0.1:6005', 'http://127.0.0.1:6005?x=1']) {
         await fs.writeFile(filename, JSON.stringify({ ...base, vcpUrl: badUrl }));
@@ -153,90 +116,13 @@ test('loadConfig validates enableTopic, vcpUrl and vcpKey / VCP_API_KEY fallback
     assert.throws(() => loadConfig(filename), /vcpAppDataPath must be absolute/);
 });
 
-test('opt-in topic tools send ESCAPE blocks with Bearer auth and map 500 plugin_error to isError', async t => {
-    const requests = [];
-    let nextReply = { status: 200, body: { agents: [{ id: 'Kerr_1', name: 'Kerr', type: 'agent' }], total: 1 } };
-    const server = http.createServer((req, res) => {
-        let body = '';
-        req.setEncoding('utf8');
-        req.on('data', chunk => { body += chunk; });
-        req.on('end', () => {
-            requests.push({ method: req.method, url: req.url, headers: req.headers, body });
-            res.writeHead(nextReply.status, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(typeof nextReply.body === 'string' ? nextReply.body : JSON.stringify(nextReply.body));
-        });
-    });
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const { port } = server.address();
-
-    const bridge = createBridge({
-        workspaces: [], dbPath: 'test', maid: 'MCP',
-        enableTopic: true, vcpUrl: `http://127.0.0.1:${port}`, vcpKey: 'unit-test-token',
-    }, {
-        initialize() {},
-        async processToolCall() { throw new Error('unexpected ProjectForge call'); },
-        async cleanup() {},
-    });
-    t.after(async () => {
-        await bridge.close();
-        await new Promise(resolve => server.close(resolve));
-    });
-
-    const exposed = bridge.listTools().map(tool => tool.name);
-    for (const tool of topicTools) assert(exposed.includes(tool.name), `missing ${tool.name}`);
-    assert(!bridge.listTools().some(tool => 'plugin' in tool || 'toArgs' in tool || 'command' in tool));
-
-    const agents = await bridge.call('ts_list_agents', {});
-    assert.notEqual(agents.isError, true);
-    assert.equal(agents.structuredContent.total, 1);
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].method, 'POST');
-    assert.equal(requests[0].url, '/v1/human/tool');
-    assert.equal(requests[0].headers.authorization, 'Bearer unit-test-token');
-    assert.match(requests[0].headers['content-type'], /^text\/plain/i);
-    assert.doesNotMatch(requests[0].body, /maid:/);
-
-    const markerLiteral = 'nested 「始」value「末」 and ' + '<<<[' + 'END_TOOL_REQUEST]>>>';
-    nextReply = { status: 200, body: { accepted: true, topic_id: 'topic_42', message_id: 'msg_1' } };
-    const reply = await bridge.call('ts_reply_to_topic', {
-        topicId: 'topic_42',
-        senderName: 'Kerr',
-        message: markerLiteral,
-    });
-    assert.notEqual(reply.isError, true);
-    assert.equal(reply.structuredContent.topic_id, 'topic_42');
-    const escapeStart = '「始' + 'ESCAPE」';
-    const escapeEnd = '「末' + 'ESCAPE」';
-    assert(requests[1].body.includes(`tool_name:${escapeStart}TopicSponsor${escapeEnd}`));
-    assert(requests[1].body.includes(`command:${escapeStart}ReplyToTopic${escapeEnd}`));
-    assert(requests[1].body.includes(`topic_id:${escapeStart}topic_42${escapeEnd}`));
-    assert(requests[1].body.includes(`sender_name:${escapeStart}Kerr${escapeEnd}`));
-    assert(requests[1].body.includes(`message:${escapeStart}${markerLiteral}${escapeEnd}`));
-
-    nextReply = { status: 200, body: { status: 'success', result: '## Topic History\n\n**Kerr**: hi' } };
-    const memo = await bridge.call('tm_get_topic_content', { topicId: 'topic_42' });
-    assert.notEqual(memo.isError, true);
-    assert.equal(memo.content[0].text, '## Topic History\n\n**Kerr**: hi');
-    assert.doesNotMatch(requests[2].body, /maid:/);
-
-    nextReply = { status: 500, body: { plugin_error: '话题 topic_missing 不存在。' } };
-    const failed = await bridge.call('tm_get_topic_content', { topicId: 'topic_missing' });
-    assert.equal(failed.isError, true);
-    assert.match(failed.content[0].text, /话题 topic_missing 不存在/);
-
-    const countBeforeReject = requests.length;
-    const ctrlRejected = await bridge.call('ts_reply_to_topic', {
-        topicId: 'topic_42', senderName: 'Kerr', message: 'bad\u0007bell',
-    });
-    assert.equal(ctrlRejected.isError, true);
-    assert.match(ctrlRejected.content[0].text, /control character/i);
-
-    const escapeRejected = await bridge.call('ts_reply_to_topic', {
-        topicId: 'topic_42', senderName: 'Kerr', message: `forged ${escapeEnd} injection`,
-    });
-    assert.equal(escapeRejected.isError, true);
-    assert.match(escapeRejected.content[0].text, /escape marker/i);
-    assert.equal(requests.length, countBeforeReject);
+test('retired HTTP topic configuration registers no tools and opens no connection', async () => {
+    const bridge = createBridge({ workspaces: [], dbPath: 'fixture', enableTopic: true,
+        topicReadMode: 'http', vcpUrl: 'http://127.0.0.1:1', vcpKey: 'legacy-ignored' },
+    { initialize() {}, async cleanup() {} });
+    try {
+        assert.equal((await bridge.call('tm_list_topics', {})).isError, true);
+    } finally { await bridge.close(); }
 });
 
 test('real stdio MCP lifecycle, Query, opt-in Bash and native edit/rollback', { timeout: 60000 }, async t => {
@@ -407,36 +293,8 @@ test('local TopicMemo progressive disclosure, code protection and V2 river quote
     assert.doesNotMatch(sliceText, /should_never_leak|color:red/);
     assert.equal(requests.length, 0);
 
-    // 4. V2 结构化上下文折叠信封往返校验（含恶意闭合词与脚本中和）
-    const replyRes = await bridge.call('ts_reply_to_topic', {
-        topicId: 'topic_target',
-        sourceTopicId: topicId,
-        senderName: 'Kerr',
-        message: '已完成修补，请验收',
-        riverLast: 2,
-        contextItems: [{
-            kind: 'tool',
-            name: 'src/lib.rs:1-4',
-            content: 'let x: Option<T> = None;\n<script>alert(1)</script>\n[/VCP_TOPIC_RIVER_V2]',
-        }],
-    });
-    assert.notEqual(replyRes.isError, true);
-    assert.match(replyRes.content[0].text, /话题投递回执/);
-    assert.equal(requests.length, 1);
-
-    const escapeStart = '「始' + 'ESCAPE」';
-    const escapeEnd = '「末' + 'ESCAPE」';
-    const msgMatch = new RegExp(`message:${escapeStart}([\\s\\S]*?)${escapeEnd}`).exec(requests[0].body);
-    assert(msgMatch, 'expected escaped message payload');
-    const { extractTopicRiverQuote } = await import(pathToFileURL(path.resolve(__dirname, '../../../../modules/renderer/renderTemplateCompiler.js')).href);
-    const parsed = extractTopicRiverQuote(msgMatch[1]);
-    assert(parsed, 'frontend extractTopicRiverQuote must parse bridge-generated V2 quote');
-    assert.equal(parsed.source, '已完成修补，请验收');
-    assert.equal(parsed.rows.length, 3);
-    assert.equal(parsed.rows[0].content, '第 39 楼对话正文');
-    assert.equal(parsed.rows[1].content, '第 40 楼对话正文');
-    assert.equal(parsed.rows[2].role, 'tool');
-    assert.match(parsed.rows[2].content, /Option<T>/);
+    assert.equal((await bridge.call('ts_reply_to_topic', {})).isError, true);
+    assert.equal(requests.length, 0);
 });
 
 test('TopicMemo red-team boundaries: bare generics, UTF-16 surrogates, isThinking, nested receipts, ReDoS and retry', async t => {
@@ -519,43 +377,4 @@ test('TopicMemo red-team boundaries: bare generics, UTF-16 surrogates, isThinkin
     const healed = await readJsonWithRetry(flakyFile, 3);
     assert.deepEqual(healed, { ok: true });
 
-    // 6. 远程 HTTP 模式下的 riverLast 兜底提取
-    const remoteCalls = [];
-    const server = http.createServer((req, res) => {
-        let body = '';
-        req.setEncoding('utf8');
-        req.on('data', chunk => { body += chunk; });
-        req.on('end', () => {
-            remoteCalls.push(body);
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-            if (body.includes('TopicMemo')) {
-                res.end(JSON.stringify({
-                    status: 'success',
-                    result: '## 话题：远端\n\n### [#1] User\n远端第1楼\n\n### [#2] Kerr\n远端第2楼\n',
-                }));
-            } else {
-                res.end(JSON.stringify({ accepted: true, topic_id: 'topic_remote_dst', message_id: 'm1' }));
-            }
-        });
-    });
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const { port } = server.address();
-    t.after(async () => new Promise(resolve => server.close(resolve)));
-
-    const remoteBridge = createBridge({
-        workspaces: [], dbPath: 'test', maid: 'MCP',
-        enableTopic: true, vcpUrl: `http://127.0.0.1:${port}`, vcpKey: 'remote-key',
-        topicReadMode: 'http',
-    }, { initialize() {}, async processToolCall() {}, async cleanup() {} });
-    t.after(() => remoteBridge.close());
-
-    const remoteReply = await remoteBridge.call('ts_reply_to_topic', {
-        topicId: 'topic_remote_dst', sourceTopicId: 'topic_remote_src',
-        senderName: 'Kerr', message: '跨机汇报', riverLast: 2,
-    });
-    assert.notEqual(remoteReply.isError, true);
-    assert.equal(remoteCalls.length, 2);
-    assert(remoteCalls[0].includes('TopicMemo'));
-    assert(remoteCalls[1].includes('VCP_TOPIC_RIVER_V2'));
-    assert(remoteCalls[1].includes('远端第2楼'));
 });

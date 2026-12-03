@@ -6,7 +6,7 @@ const { fileURLToPath } = require('node:url');
 const { DatabaseSync } = require('node:sqlite');
 const { CoreStore } = require('./store');
 const { identity, stable, sha256 } = require('../Plugin/NativeSync/sync/protocol');
-const { projectStoredMessage } = require('../Plugin/NativeSync/sync/centralStore');
+const { projectStoredMessage } = require('../Plugin/NativeSync/sync/legacyMessageProjection');
 const { AttachmentStore, MAX_FILE, detect, hash } = require('../Plugin/NativeSync/mobile/attachments');
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));

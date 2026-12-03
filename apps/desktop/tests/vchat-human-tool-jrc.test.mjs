@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-const settings = { vcpServerUrl: 'http://localhost:6005/v1/chat/completions', vcpApiKey: 'test' };
+const settings = { vcpServerUrl: 'http://localhost:6005/v1/chat/completions', vcpApiKey: 'test', humanToolUrl: 'http://127.0.0.1:6007', humanToolToken: 'isolated-human' };
 const api = { loadSettings: async () => settings };
 const text = '正文 「末」\n  第二行';
 const date = '2026-11-28';
@@ -34,8 +34,8 @@ function setup(globals = {}, { status = 200 } = {}) {
     runInContext(read('modules/utils/vcpServerRoutes.js'), context);
     function check(name, args, signal) {
         assert.deepEqual(requests, [{
-            url: 'http://localhost:6005/v1/human/tool', method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test' },
+            url: 'http://127.0.0.1:6007/v1/human/tool', method: 'POST', redirect: 'error',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer isolated-human' },
             body: { name, arguments: args }, signal
         }]);
     }

@@ -806,7 +806,6 @@ class ChatCompletionHandler {
     const clientIp = normalizeClientIp(req.ip);
     const resident = residentPresence.hasIntent(req.body);
     const responseCacheKey = resident ? null : this.responseReplayCache.buildKey(clientIp, id);
-    nativeContext.requireModelOutcome(res);
     if (responseCacheKey && this.responseReplayCache.replay(responseCacheKey, req, res)) return;
     const abortController = new AbortController();
     const finalizeCache = responseCacheKey ? installResponseCacheRecorder(res, {
@@ -842,7 +841,6 @@ class ChatCompletionHandler {
       }, new HttpTurnSink(req, res)));
       return outcome;
     } finally {
-      nativeContext.recordModelOutcome(res, outcome?.completed === true);
       handoffGate.dispose();
       req.off('aborted', onAborted);
       req.off('close', onRequestClose);
@@ -920,7 +918,7 @@ class ChatCompletionHandler {
     };
 
     const id = body.requestId || body.messageId;
-    let originalBody = nativeContext.prepareContinuationBody(body);
+    let originalBody = body;
     if (diaryAuthority.isCoreTurn()) {
       const authority = nativeContext.currentCoreNativeAuthority();
       authority?.beginResourceRead();
@@ -1494,9 +1492,8 @@ class ChatCompletionHandler {
       if (error.name === 'AbortError' || signal.aborted) {
         return { completed: false, errorCode: 'TURN_CANCELLED' };
       }
-      const toolBoundary = error.code === 'WORK_SAFE_TOOL_BOUNDARY' && nativeContext.settleToolPause();
       console.error('处理请求或转发时出错:', error.message, error.stack);
-      sink.onExecutionError(error, { originalBody, isOriginalRequestStreaming, writeChatLog, toolBoundary });
+      sink.onExecutionError(error, { originalBody, isOriginalRequestStreaming, writeChatLog });
       return { completed: false, errorCode: error.code || 'TURN_FAILED' };
     } finally {
       if (!interactionOutcomeAccepted) interactionCompletion?.fail();

@@ -723,7 +723,7 @@ function throwToolError(message) {
  * @returns {Promise<object>} A promise that resolves to the result of the tool call.
  */
 async function processToolCall(args) {
-    const controlled = nativeExecution.assertDelegationInvocation(args);
+    nativeExecution.assertToolsAllowed('AgentAssistant', args);
     if (!VCP_SERVER_PORT || !VCP_SERVER_ACCESS_KEY) {
         const errorMsg = "AgentAssistant Critical Error: VCP Server PORT or Access Key is not configured.";
         if (DEBUG_MODE) console.error(`[AgentAssistant Service] ${errorMsg}`);
@@ -738,7 +738,7 @@ async function processToolCall(args) {
 
     if (targetId) {
         const workId = nativeExecution.currentWork();
-        const target = nativeExecution.sharedTaskLink('AgentAssistant', targetId);
+        const target = nativeExecution.coreTaskLink('AgentAssistant', targetId);
         if (workId || target) {
             if (!target || cancel_delegation || workId !== target.workId) {
                 throwToolError('请通过原共享 Work 查看或停止该委托。');
@@ -900,7 +900,6 @@ async function processToolCall(args) {
             console.error('[AgentAssistant] Background delegation finalization failed:', err.code || 'NATIVE_RESULT_UNCONFIRMED');
         });
 
-        if (controlled) return createTextResult(`委托任务 (ID: ${delegationId}) 已提交给 ${agent_name}。`);
 
         const successMessage = `委托任务 (ID: ${delegationId}) 已成功提交给 ${agent_name} 进行后台处理。\n您可以使用带有 \`query_delegation: "${delegationId}"\` 参数的工具调用来查询其进度。\n这是一个动态上下文占位符，当任务完全完成时，它会被自动替换为实际的最终报告。\n请在你的回复中包含以下占位符原文：{{VCP_ASYNC_RESULT::AgentAssistant::${delegationId}}}`;
 
@@ -1149,22 +1148,17 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             };
 
             observeDelegation(state, { state: 'running', revision: 0 });
-            let release;
             if (state.link?.requests) {
                 lastChildId = `${delegationId}-round-${state.currentRound + 1}`;
                 payloadForVCP.requestId = lastChildId;
-                release = state.link.requests.register?.(payloadForVCP);
             }
-            let responseFromVCP;
-            try {
-                responseFromVCP = state.link?.requests?.execute
-                    ? await state.link.requests.execute(payloadForVCP)
-                    : await axios.post(`${VCP_API_TARGET_URL}/chat/completions`, payloadForVCP, {
-                    headers: { 'Authorization': `Bearer ${VCP_SERVER_ACCESS_KEY}`, 'Content-Type': 'application/json', ...delegationHeaders(), ...release?.headers },
+            const responseFromVCP = state.link?.requests?.execute
+                ? await state.link.requests.execute(payloadForVCP)
+                : await axios.post(`${VCP_API_TARGET_URL}/chat/completions`, payloadForVCP, {
+                    headers: { Authorization: `Bearer ${VCP_SERVER_ACCESS_KEY}`, 'Content-Type': 'application/json', ...delegationHeaders() },
                     proxy: false, maxRedirects: 0,
                     timeout: (parseInt(process.env.PLUGIN_COMMUNICATION_TIMEOUT) || DEFAULT_PLUGIN_COMMUNICATION_TIMEOUT_MS),
                 });
-            } finally { release?.(); }
             const budgetReport = delegationBudgetReport(responseFromVCP.data?.vcp_context_budget);
             if (budgetReport) {
                 finalReport = budgetReport;

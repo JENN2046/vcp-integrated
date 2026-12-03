@@ -41,16 +41,17 @@
         return vcpServerEndpoint(value, enableVcpToolInjection === true ? 'chatWithTools' : 'chat');
     }
 
-    // Keep response handling with the caller: search parses results, writers only need status.
     function postHumanTool(settings, name, args, { signal } = {}) {
-        const { vcpServerUrl, vcpApiKey } = settings ?? {};
-        if (!vcpApiKey) throw new Error('API Key 未配置');
-        return fetch(vcpServerEndpoint(vcpServerUrl, 'humanTool'), {
+        const { humanToolUrl, humanToolToken } = settings ?? {};
+        if (!humanToolUrl || !humanToolToken) throw new Error('HumanTool 独立入口或凭据未配置');
+        const endpoint = new URL(vcpServerEndpoint(humanToolUrl, 'humanTool'));
+        if (endpoint.protocol !== 'https:' && !['127.0.0.1', '[::1]'].includes(endpoint.hostname)) {
+            throw new Error('HumanTool 明文连接仅支持本机回环');
+        }
+        return fetch(endpoint.href, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${vcpApiKey}`
-            },
+            redirect: 'error',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${humanToolToken}` },
             body: JSON.stringify({ name, arguments: args }),
             signal
         });

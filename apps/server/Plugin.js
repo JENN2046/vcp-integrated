@@ -12,7 +12,7 @@ const trust = require('./modules/trustRuntime');
 const jevToolReview = require('./modules/jevToolReview');
 const { issueCallbackToken } = require('./modules/pluginCallbackCredential');
 const { referencesVault } = require('./modules/protectedToolArgs');
-const CORE_API_CONFIG_CONSUMERS = new Set(['AgentAssistant', 'CapturePreprocessor', 'OneRing', 'VCPBridgeServer', 'VCPTimeLine']);
+const CORE_API_CONFIG_CONSUMERS = new Set(['AgentAssistant', 'OneRing', 'VCPBridgeServer', 'VCPTimeLine']);
 const express = require('express'); // For plugin API routing
 const chokidar = require('chokidar');
 const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的解码函数
@@ -1923,23 +1923,11 @@ class PluginManager extends EventEmitter {
         };
     }
 
-    assertControlledDirectTool(toolName, { requireLoaded = false } = {}) {
-        const plugin = this.getPlugin(toolName);
-        if (!plugin || plugin.isDistributed || plugin.requiresAdmin
-            || plugin.pluginType !== 'hybridservice' || plugin.communication?.protocol !== 'direct'
-            || ['ChromeControl', RESIDENT_TOOL_NAME].includes(toolName)
-            || (toolName === 'AgentAssistant' && !nativeExecution.controlledDelegation())
-            || (requireLoaded && typeof this.getServiceModule(toolName)?.processToolCall !== 'function')) {
-            throw Object.assign(Error('CONTROLLED_TOOL_FORBIDDEN'), { code: 'CONTROLLED_TOOL_FORBIDDEN' });
-        }
-    }
-
     async processToolCall(toolName, toolArgs, requestIp = null, sourceNode = null, executionOptions = {}) {
         if (referencesVault(toolArgs) || trust.containsVaultMarker(toolArgs) || trust.shellInputReferencesVaultDirectory(toolName, toolArgs)) {
             throw require('./core/nativeCapabilityGrants').denied();
         }
         nativeExecution.assertToolsAllowed(toolName, toolArgs, { indirect: !!executionOptions?.archeryNoReply });
-        nativeExecution.assertDelegationDispatch(toolName);
         const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
         const managedToolCallRecord = shouldManageToolCallRecord
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
@@ -1980,7 +1968,6 @@ class PluginManager extends EventEmitter {
             throw notFoundError;
         }
 
-        if (nativeExecution.controlledToolWork()) this.assertControlledDirectTool(toolName);
 
         const maidNameFromArgs = toolArgs && toolArgs.maid ? toolArgs.maid : null;
         const pluginSpecificArgs = { ...toolArgs };
@@ -2179,10 +2166,8 @@ class PluginManager extends EventEmitter {
                 sourceNode,
                 pluginName: toolName,
                 executionOptions,
-                ...(nativeExecution.isCoreTurn() && {
-                    signal: nativeExecution.currentSignal(),
-                    dispatchTransport: invokeDirect
-                }),
+                signal: nativeExecution.currentSignal(),
+                ...(nativeExecution.isCoreTurn() && { dispatchTransport: invokeDirect }),
                 webSocketServer: this.webSocketServer,
                 ...(['DeepMemo', 'TopicMemo'].includes(toolName) && nativeExecution.currentCoreMemory() && {
                     executeCoreMemory: args => invokeDirect(() => nativeExecution.currentCoreMemory()(

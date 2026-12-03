@@ -288,14 +288,7 @@ class ToolExecutor {
    */
   async execute(toolCall, clientIp, contextMessages = [], requestExecutionContext = {}) {
     const { name, args, river, vref, archeryNoReply } = toolCall;
-    const controlledDelegation = nativeExecution.controlledDelegation();
-    nativeExecution.assertToolsAllowed(name, args, {
-      indirect: Boolean(river || vref || archeryNoReply || jevToolCallExp.isVirtualToolName(name) ||
-        (controlledDelegation && (toolCall.archery || toolCall.markHistory ||
-          preparations.get(this.pluginManager.executionBridgeRegistry)?.has(name)))),
-      allowToolPassword: Boolean(this.vcpToolCode)
-    });
-    if (controlledDelegation) this.pluginManager.assertControlledDirectTool(name, { requireLoaded: true });
+    nativeExecution.assertToolsAllowed(name, args);
     const residentProposalCall = isResidentProposalCall(toolCall);
 
     if (toolCall[JEV_PLANNING_ERROR]) {
@@ -577,22 +570,8 @@ class ToolExecutor {
    * 批量执行工具调用
    */
   async executeAll(toolCalls, clientIp, contextMessages = [], requestExecutionContext = {}) {
-    const execute = call => this.execute(call, clientIp, contextMessages, requestExecutionContext);
-    if (!nativeExecution.controlledToolWork()) return Promise.all(toolCalls.map(execute));
     nativeExecution.assertToolBatch(toolCalls);
-    if (toolCalls.length === 2) {
-      for (const { name, args, river, vref, archeryNoReply } of toolCalls) {
-        nativeExecution.assertToolsAllowed(name, args, {
-          indirect: Boolean(river || vref || archeryNoReply || jevToolCallExp.isVirtualToolName(name) ||
-            preparations.get(this.pluginManager.executionBridgeRegistry)?.has(name))
-        });
-        this.pluginManager.assertControlledDirectTool(name, { requireLoaded: true });
-        if (this.vcpToolCode && !(await this._verifyAuth({ ...args })).valid) {
-          throw Object.assign(Error('CONTROLLED_TOOL_FORBIDDEN'), { code: 'CONTROLLED_TOOL_FORBIDDEN' });
-        }
-      }
-    }
-    return nativeExecution.executeControlledToolBatch(toolCalls, execute);
+    return Promise.all(toolCalls.map(call => this.execute(call, clientIp, contextMessages, requestExecutionContext)));
   }
 
   _attachRecordIdToResult(result, recordHandle) {

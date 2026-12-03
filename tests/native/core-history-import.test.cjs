@@ -10,7 +10,6 @@ const { DatabaseSync } = require('node:sqlite');
 const { BOX, localProvider, host } = require('./fixtures/coreSingleHarness.cjs');
 const { localTopicKey } = require(BOX + '/core/localWorkspace');
 const { CoreStore } = require(BOX + '/core/store');
-const { CentralStore } = require(BOX + '/Plugin/NativeSync/sync/centralStore');
 const { AttachmentStore } = require(BOX + '/Plugin/NativeSync/mobile/attachments');
 
 test('offline migration reconciles native order, central commits and both CDS deletion layouts', t => {
@@ -35,17 +34,29 @@ test('offline migration reconciles native order, central commits and both CDS de
     ]));
     fs.writeFileSync(path.join(source, 'second.json'), JSON.stringify([msg('hidden_by_topic')]));
     fs.writeFileSync(path.join(source, 'note.txt'), bytes);
-    const central = new CentralStore(path.join(source, manifest.central));
-    function apply(id, content, action = 'upsert', baseHash = null) {
-        return central.apply({ ...topic, deviceId: 'fixture', opId: action + id, msgId: id, action, baseHash,
-            ...(action === 'upsert' && { message: msg(id, content) }) });
+    const { identity, messageHash, tombstoneHash } = require(BOX + '/Plugin/NativeSync/sync/protocol');
+    const central = new DatabaseSync(path.join(source, manifest.central));
+    central.exec(`CREATE TABLE messages (owner_type, owner_id, topic_id, msg_id, hash, deleted, message_json,
+                     last_seq, metadata_version, metadata_hash);
+                  CREATE TABLE journal (seq, owner_type, owner_id, topic_id, msg_id, action, hash, message_json,
+                     device_id, metadata_version, metadata_hash);`);
+    const writeMessage = central.prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,0,NULL)');
+    const journal = central.prepare('INSERT INTO journal VALUES(?,?,?,?,?,?,?,?,?,0,NULL)');
+    function append(id, content, seq, deleted = false) {
+        const message = deleted ? null : msg(id, content);
+        const hash = deleted ? tombstoneHash(identity({ ...topic, msgId: id })) : messageHash(message);
+        const encoded = message && JSON.stringify(message);
+        journal.run(seq, topic.ownerType, topic.ownerId, topic.topicId, id, deleted ? 'delete' : 'upsert', hash, encoded, 'fixture');
+        if (!(id === 'central_deleted' && !deleted)) {
+            writeMessage.run(topic.ownerType, topic.ownerId, topic.topicId, id, hash, Number(deleted), encoded, seq);
+        }
     }
-    apply('central_prefix', '先于匹配锚点');
-    apply('edited', '中央修订');
-    const prior = apply('central_deleted', 'removed');
-    apply('central_deleted', '', 'delete', prior.hash);
-    apply('central_only', '中央独有');
-    central.db.close();
+    append('central_prefix', '先于匹配锚点', 1);
+    append('edited', '中央修订', 2);
+    append('central_deleted', 'removed', 3);
+    append('central_deleted', '', 4, true);
+    append('central_only', '中央独有', 5);
+    central.close();
     const cds = new DatabaseSync(path.join(source, manifest.cds));
     cds.exec(`CREATE TABLE messages (owner_type,owner_id,topic_id,msg_id,deleted_at);
         CREATE TABLE topics (owner_type,owner_id,topic_id,deleted_at);

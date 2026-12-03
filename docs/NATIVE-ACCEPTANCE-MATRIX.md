@@ -128,6 +128,7 @@
 | E74 | [记忆继承来源](../provenance/server.json)及现有 `memory-upstream-834ab0d2` 发布记录 | 114 项隔离测试通过，Linux x64 AppImage 冷启动，142 项运行资产核对。 | 发布物保持归档，生产启用另计。 |
 | E75 | [工具协议和预算](../apps/server/tests/protocolCorrection.test.js)、[AA 正式 Work 夹具](../tests/native/fixtures/aaCoreSelfDelegationProbe.cjs)、[文件边界](../apps/server/tests/fileFetcherTunnelFallback.test.js)、[来源](../provenance/server.json) | 作者 HEAD 固定为 834ab0d2。定向覆盖原生 FC、文本纠错及执行后拒绝重生成，AA 任务连续性、SSH 连接替身、真实回环 HTTP 与分布式隧道、配置及媒体 URL。通过 E73/E74 受影响回归与管理前端构建。 | 跨设备源端移动缺明确授权，保留现有边界。正式模型、远端 SSH 真机、真实媒体计费与最终发行包装留在相应批准范围。 |
 | E76 | [原生来源](../provenance/server.json)、[浏览器与回调入口](../apps/server/tests/nativeTrustIngress.test.js)、[保险库测试](../apps/server/tests/localTrustVault.test.js)、[JEV 与审批](../apps/server/tests/jevToolReview.test.js) | 合成保险库下的真实主服务及独立管理进程验证通过。定向覆盖迁移、管理员校验、通知票据隔离、MiMo 任务归属与首次结算、原生 AA 结果发布、JEV 升级审查及 E73–E75 回归。 | 生产凭据、旧直调调用者迁移、HumanTool 准入与 JEV 披露范围待统一切换时确认。 |
+| E77 | [历史迁移](../tests/native/core-history-import.test.cjs)、[AA 身份和归档](../tests/native/aa-tool-boundary.test.cjs)、[执行围栏与采集](../tests/native/tool-batch-preflight.test.cjs)、[工具箱](../apps/desktop/tests/human-toolbox-jrc.test.mjs) | 移除 Shared 请求注册、控制批次和任务恢复支线。独立工具箱使用专用入口。CapturePreprocessor 复用已注册分布式节点，ProjectForge 保留本地 TopicMemo。历史导入以只读方式读取旧数据库并验证投影。 | 未提供 ProjectForge 远端话题写入的正式身份和目标接线。正式 Work 的屏幕权限沿用原边界。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 

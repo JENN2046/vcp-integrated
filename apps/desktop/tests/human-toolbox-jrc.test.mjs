@@ -24,9 +24,15 @@ function createProxy(fetch) {
         require(id) {
             if (id === 'electron') return electron;
             if (id === 'sharp' || id === './ComfyUImodules/comfyui-ipc') return {};
+            if (id === '../modules/utils/vcpServerRoutes') {
+                const context = { URL, fetch };
+                runInNewContext(readFileSync(requireMain.resolve(id), 'utf8'), context);
+                return context.vcpServerRoutes;
+            }
             return requireMain(id);
         },
-        fetch,
+        fetch, URL, AbortSignal,
+        process: { env: { VCP_HUMAN_TOOL_URL: vcpServerUrl, VCP_HUMAN_TOOL_TOKEN: apiKey } },
         console: quiet
     });
     return args => handlers.get(channel)(null, { url, apiKey, ...args });
@@ -35,7 +41,7 @@ function createProxy(fetch) {
 async function createWorkflow(fetch) {
     const window = {
         electronAPI: {
-            invoke: async () => ({ vcpServerUrl, vcpApiKey: apiKey, userName: 'Human' })
+            invoke: async (name, args) => name === channel ? createProxy(fetch)(args) : { humanToolReady: true, userName: 'Human' }
         }
     };
     runInNewContext(readFileSync(workflowFile, 'utf8'), {
@@ -86,7 +92,7 @@ test('tool card IPC does not replay an HTTP failure as a legacy text request', a
     const result = await createProxy(http.fetch)({ toolName: 'Example', args: {} });
     expectRequest(http.requests, 'Example', {});
     assert.equal(result.success, false);
-    assert.match(result.error, /HTTP 400.*rejected/);
+    assert.match(result.error, /HTTP 400/);
 });
 
 test('workflow node sends resolved native values with existing command and maid precedence', async () => {
@@ -114,6 +120,6 @@ test('workflow node keeps an explicit command override and does not replay faile
     };
     await assert.rejects(engine.executePluginNode({
         id: 'node-1', category: 'vcp', pluginId: 'Example', config: { command: 'chosen' }
-    }), /HTTP 400.*rejected/);
+    }), /HTTP 400/);
     expectRequest(http.requests, 'Example', { maid: 'Human', command: 'chosen' });
 });

@@ -122,19 +122,6 @@ class StreamHandler {
       reasoningToContentModels
     );
     const reasoningTag = normalizeReasoningTag(reasoningToContentTag);
-    const publishFinalReply = require('../requestExecutionContext').finalReplyPublisher();
-    // Most requests already have the exact visible text in the native stream
-    // accumulator. Track transformed deltas only when this Work exposes them.
-    const displayParts = publishFinalReply && reasoningToContentEnabled ? [] : null;
-    const workerDelta = publishFinalReply?.readStreamDelta;
-    const workerParts = workerDelta ? [] : null;
-    let workerFrameInvalid = false;
-    const appendWorkerDelta = packet => {
-      if (!workerParts) return;
-      if (Object.hasOwn(packet, 'nativeFailure')) workerFrameInvalid = true;
-      const text = workerDelta(packet);
-      if (text) workerParts.push(text);
-    };
     const id = originalBody.requestId || originalBody.messageId;
     const residentProposalFramingActive = hasResidentProposalSurface(originalBody.messages);
     const residentPresentationSink = openResidentPresentation(
@@ -263,7 +250,6 @@ class StreamHandler {
         let clientReasoningEndsWithNewline = false;
 
         let deferredClientWrites = [];
-        const workerTurnStart = workerParts?.length;
         const writeProviderClientChunk = (chunk, parsedData, { textDelta = '', reasoningDelta = '' } = {}) => {
           const frame = { rawLine: chunk, parsedData, textDelta, reasoningDelta, displayDelta: parsedData?.choices?.[0]?.delta?.content };
           const keepalive = typeof chunk === 'string' && chunk.startsWith(': vcp-keepalive');
@@ -282,7 +268,6 @@ class StreamHandler {
         };
         const discardDeferredClientWrites = () => {
           deferredClientWrites = [];
-          if (workerParts) workerParts.length = workerTurnStart;
         };
         const invalidResidentFrame = Object.freeze({
           clientContent: '',
@@ -307,7 +292,6 @@ class StreamHandler {
             model: originalBody.model || 'unknown',
             choices: [{ index: 0, delta: { content }, finish_reason: null }]
           };
-          workerParts?.push(content);
           sink.onDelta({ rawLine: `data: ${JSON.stringify(payload)}\n\n`, parsedData: payload, textDelta: content, reasoningDelta: '', displayDelta: content });
         };
 
@@ -452,8 +436,6 @@ class StreamHandler {
         const forwardVisiblePacket = (packet, source) => {
           const delta = source?.choices?.[0]?.delta;
           const choice = packet.choices?.[0];
-          appendWorkerDelta(packet);
-          if (displayParts && typeof choice?.delta?.content === 'string') displayParts.push(choice.delta.content);
           // The loop emits the final stop after it has settled any server-owned tools.
           if (choice?.finish_reason === 'stop') choice.finish_reason = null;
           writeProviderClientChunk(`data: ${JSON.stringify(packet)}\n`, packet, {
@@ -601,8 +583,6 @@ class StreamHandler {
               finish_reason: null
             }]
           };
-          displayParts?.push(closePayload.choices[0].delta.content);
-          appendWorkerDelta(closePayload);
           writeProviderClientChunk(`data: ${JSON.stringify(closePayload)}\n\n`, closePayload);
         };
         const canTakeToolTail = () =>
@@ -985,7 +965,6 @@ class StreamHandler {
     }
     validUpstreamTurns = initialAIResponseData.completed;
     currentAIContentForLoop = initialAIResponseData.content;
-    require('../requestExecutionContext').checkpointAssistant(currentAIContentForLoop);
     if (writeChatLog) chatLogs.push({ request: originalBody, response: initialAIResponseData.message });
     if (currentAIContentForLoop && currentAIContentForLoop.trim()) {
       oneRingAssistantTurnParts.push(currentAIContentForLoop);
@@ -1251,9 +1230,7 @@ class StreamHandler {
           break;
         }
         if (DEBUG_MODE) console.log('[VCP Stream Loop] No tool calls found. Exiting loop.');
-        if (publishFinalReply && !workerFrameInvalid && validUpstreamTurns && !abortController?.signal.aborted) {
-          publishFinalReply({ content: workerParts ? workerParts.join('') : displayParts ? displayParts.join('') : currentAIContentForLoop, finishReason: 'stop' });
-        }
+
         if (!sink.hasEnded()) {
           const finalChunkPayload = {
             id: `chatcmpl-VCP-final-stop-${Date.now()}`,
@@ -1290,7 +1267,6 @@ class StreamHandler {
         if (sink.isClosed() || abortController?.signal.aborted) return;
         const content = formatToolResultBatch(visibleToolResults, enableRoleDivider);
         if (!content) return;
-        workerParts?.push(content);
         sink.onToolBatchDisplay(content, `data: ${JSON.stringify({
           id: `chatcmpl-vcp-batch-${Date.now()}`,
           object: 'chat.completion.chunk',
@@ -1348,7 +1324,6 @@ class StreamHandler {
               visibleToolResults.push(`\n[本轮工具调用摘要:]\n${archeryStatusSummaryItems.join('；')}。\n[本轮工具调用摘要结束]\n`);
             }
             emitToolBatch();
-            workerParts?.push('\n');
             sink.onProtocolFrame(`data: ${JSON.stringify({
               id: `chatcmpl-VCP-separator-${Date.now()}`,
               object: 'chat.completion.chunk',
@@ -1415,9 +1390,7 @@ class StreamHandler {
         emitToolBatch();
         completed = validUpstreamTurns && archeryErrorContents.length === 0;
         if (!sink.isClosed()) {
-          if (workerParts && !workerFrameInvalid && completed && !abortController?.signal.aborted) {
-            publishFinalReply({ content: workerParts.join(''), finishReason: 'stop' });
-          }
+
           try {
             sink.onProtocolFrame(`data: ${JSON.stringify({
               id: `chatcmpl-VCP-final-stop-${Date.now()}`,
@@ -1440,7 +1413,6 @@ class StreamHandler {
         currentMessagesForLoop,
         { residentPresentationSink }
       );
-      require('../requestExecutionContext').assertToolBoundary();
       if (sink.isClosed() || abortController?.signal.aborted) break;
       if (residentProposalCalls.length === 1) {
         const proposalIndex = normalCalls.findIndex(isResidentProposalToolCall);
@@ -1527,7 +1499,6 @@ class StreamHandler {
 
       if (!sink.isClosed()) {
         try {
-          workerParts?.push('\n');
           sink.onProtocolFrame(`data: ${JSON.stringify({
             id: `chatcmpl-VCP-separator-${Date.now()}`,
             object: 'chat.completion.chunk',

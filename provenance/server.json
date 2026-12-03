@@ -219,6 +219,24 @@
       "resolution": "Compare the fork merge base, initial integrated import, integrated baseline and fixed main separately. Retain Core execution identity, controlled batch and diary scopes. Inherit the native parser, marker matching, abort propagation, LightMemo admission, async file store and callback authentication. Keep ChannelHub event ingress reserved to its own authenticator."
     },
     "fixtureNotes": "Optional plugin sources use blocked or example manifests. The native host tests opt in using a separate test directory with fresh synthetic data.",
+    "releaseCompatibilityCleanup": {
+      "integratedBase": "5a84d5e2480c5f56de850bc71f6373cd42c34e3f",
+      "retiredRuntimeFiles": [
+        "Plugin/AgentAssistant/delegationControl.js",
+        "modules/nativeContinuationStore.cjs",
+        "Plugin/NativeSync/sync/centralStore.js"
+      ],
+      "remaining": [
+        "Core execution context, cancellation, textOnly, approvals and tool receipt fences",
+        "AA delegationContinuity",
+        "read-only history import and validated legacy message projection"
+      ],
+      "compatibility": [
+        "Native HumanTool credential for desktop cards and workflows",
+        "CapturePreprocessor uses the current standalone native distributed plugin bridge",
+        "ProjectForge TopicMemo local reads; former host-key HTTP topic requests removed"
+      ]
+    },
     "nativeTrustInheritance": {
       "integratedBase": "3b38dc98d0696e1b9553989ad1f50891bbb7d232",
       "upstreamHead": "834ab0d2242e3c2c1f3760f729abaf3ff69c95a3",
