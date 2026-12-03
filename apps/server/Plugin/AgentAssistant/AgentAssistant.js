@@ -33,6 +33,7 @@ let CONTEXT_TTL_HOURS;
 let DEBUG_MODE;
 let VCP_API_TARGET_URL;
 let nativeFcFields = {};
+let publishResult;
 let REASONING_TO_CONTENT_ENABLED;
 let REASONING_TO_CONTENT_TAG;
 let REASONING_TO_CONTENT_MODELS;
@@ -68,6 +69,7 @@ let cleanupInterval;
  * @param {object} dependencies - An object containing dependencies, like vcpLogFunctions.
  */
 function initialize(config, dependencies) {
+    publishResult = dependencies?.publishResult;
     const requestedConcurrency = Number(process.env.VCP_AA_DELEGATION_CONCURRENCY || 1);
     DELEGATION_MAX_CONCURRENT_PER_AGENT = Number.isSafeInteger(requestedConcurrency) && requestedConcurrency >= 1 && requestedConcurrency <= 2
         ? requestedConcurrency : 1;
@@ -1364,7 +1366,6 @@ async function archiveDelegationReport(delegationId, agentName, status, report, 
  * Sends the completion notification via VCP's plugin callback webhook
  */
 async function sendDelegationCallback(delegationId, status, report, agentName) {
-    const callbackUrl = `${VCP_API_TARGET_URL.replace('/v1', '')}/plugin-callback/AgentAssistant/${delegationId}`;
     const payload = {
         requestId: delegationId,
         pluginName: 'AgentAssistant',
@@ -1373,13 +1374,8 @@ async function sendDelegationCallback(delegationId, status, report, agentName) {
     };
 
     try {
-        if (DEBUG_MODE) console.error(`[AgentAssistant Delegation] Sending callback for ${delegationId} to ${callbackUrl}`);
-        await axios.post(callbackUrl, payload, {
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${VCP_SERVER_ACCESS_KEY}` },
-            timeout: 15000,
-            maxRedirects: 0
-        });
-        if (DEBUG_MODE) console.error(`[AgentAssistant Delegation] Callback sent successfully.`);
+        if (!publishResult) throw Error('Native result publisher unavailable');
+        if (await publishResult(delegationId, payload) === 'conflict') throw Error('Native result already settled');
 
         // Additionally broadcast VCP info
         pushVcpInfo({

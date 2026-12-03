@@ -7,6 +7,7 @@ const axios = require('axios');
 // --- 全局变量和配置 ---
 let serverConfig = {}; // 存储来自VCP主服务器的配置
 let pluginConfig = {}; // 存储此插件目录下的 config.env
+let publishResult;
 let sendVcpLog; // 用于发送VCPLog通知的函数
 // 移除 ESM 的 __dirname 定义，直接使用 CJS 全局变量
 const meetingsDir = path.join(__dirname, 'meetings');
@@ -21,6 +22,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
  * @param {object} services - VCP主服务器提供的服务函数
  */
 async function initialize(config, services) { // 移除了 export
+    publishResult = services.publishResult;
     sendVcpLog = services.sendVcpLog; // 从主服务获取VCPLog发送函数
     try {
         // 主动读取主服务器根目录的config.env
@@ -236,22 +238,7 @@ async function conductMagiDiscussion(meetingId) {
     await sendCompletionCallback(meeting);
 }
 async function sendCompletionCallback(meeting) {
-    if (!serverConfig.CALLBACK_BASE_URL) {
-        console.error(`[MagiAgent] CALLBACK_BASE_URL not configured. Cannot send completion notification for meeting ${meeting.id}.`);
-        if (sendVcpLog) {
-             sendVcpLog({
-                type: 'warning',
-                source: 'MagiAgent',
-                message: `会议 [${meeting.id}] 完成，但因未配置CALLBACK_BASE_URL而无法发送前端通知。`
-            });
-        }
-        return;
-    }
-    if (!serverConfig.Key) {
-        console.error('[MagiAgent] Server Key not configured; completion callback was not sent.');
-        return;
-    }
-    const callbackUrl = `${serverConfig.CALLBACK_BASE_URL.replace(/\/+$/, '')}/MagiAgent/${encodeURIComponent(meeting.id)}`;
+    if (!publishResult) return;
     try {
         const resultPayload = await formatMeetingResult(meeting);
         const callbackPayload = {
@@ -261,15 +248,7 @@ async function sendCompletionCallback(meeting) {
             message: resultPayload.result,
             ...(meeting.status === 'failed' && { reason: meeting.error })
         };
-        console.log(`[MagiAgent] Sending completion callback for meeting ${meeting.id} to ${callbackUrl}`);
-        await axios.post(callbackUrl, callbackPayload, {
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${serverConfig.Key}`
-            },
-            timeout: 15000,
-            maxRedirects: 0
-        });
+        if (await publishResult(meeting.id, callbackPayload) === 'conflict') throw Error('Native result already settled');
         console.log(`[MagiAgent] Callback for meeting ${meeting.id} sent successfully.`);
     } catch (error) {
         console.error(`[MagiAgent] Failed to send completion callback for meeting ${meeting.id}:`, error.message);
@@ -284,12 +263,13 @@ async function callLanguageModel(config, topic, history, systemPrompt) {
         { role: 'user', content: `Here is the discussion history so far:\n${history}` },
         { role: 'user', content: `现在轮到你，${config.name}，发言了。请严格按照你的角色设定，开始你的论述：` }
     ];
+    const { apiUrl, apiKey } = require('../../modules/trustRuntime').upstream();
     const maxRetries = 3;
     let lastError = null;
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
         try {
             const response = await axios.post(
-                `${serverConfig.API_URL}/v1/chat/completions`,
+                `${apiUrl}/v1/chat/completions`,
                 {
                     model: config.model,
                     messages: messages,
@@ -299,7 +279,7 @@ async function callLanguageModel(config, topic, history, systemPrompt) {
                 },
                 {
                     headers: {
-                        'Authorization': `Bearer ${serverConfig.API_Key}`,
+                        'Authorization': `Bearer ${apiKey}`,
                         'Content-Type': 'application/json'
                     }
                 }

@@ -13,7 +13,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { systemApi } from "@/api";
-import type { NotificationsConnectionInfo } from "@/types/api.system";
 import { createLogger } from "@/utils";
 
 const logger = createLogger("NotificationsStore");
@@ -298,7 +297,6 @@ export const useNotificationsStore = defineStore("notifications", () => {
   const lastViewedAt = ref<number>(0);
 
   let socket: WebSocket | null = null;
-  let connectionInfo: NotificationsConnectionInfo | null = null;
   let reconnectAttempts = 0;
   let reconnectTimer: number | null = null;
   let manuallyClosed = false;
@@ -407,7 +405,7 @@ export const useNotificationsStore = defineStore("notifications", () => {
     }
   }
 
-  async function connect(forceReload = false) {
+  async function connect(_forceReload = false) {
     clearReconnectTimer();
     manuallyClosed = false;
 
@@ -416,12 +414,10 @@ export const useNotificationsStore = defineStore("notifications", () => {
     }
 
     try {
-      if (!connectionInfo || forceReload) {
-        setStatus("connecting", "正在获取连接信息…");
-        connectionInfo = await systemApi.getNotificationsConnection();
-      }
+      setStatus("connecting", "正在获取连接信息…");
+      const connectionInfo = await systemApi.getNotificationsConnection();
       if (!connectionInfo?.wsUrl) {
-        setStatus("error", "未获取到 VCP_Key，无法建立连接");
+        setStatus("error", "未获取到通知票据，无法建立连接");
         return;
       }
       openSocket(connectionInfo.wsUrl);

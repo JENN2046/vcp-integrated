@@ -71,11 +71,22 @@ async function writeJson(root, destination, data, { publishOnce = false } = {}) 
     }
 }
 
+async function publishPluginResult(root, manifest, pluginName, taskId, payload, broadcast) {
+    if (require('./trustRuntime').containsVaultMarker(payload)) throw Error('Protected tool result');
+    const outcome = await writeJson(root, resultPath(root, pluginName, taskId), payload, { publishOnce: true });
+    if (outcome === 'published' && manifest.webSocketPush?.enabled) {
+        broadcast?.({ type: manifest.webSocketPush.messageType || 'plugin_callback_notification', data: payload },
+            manifest.webSocketPush.targetClientType || null);
+    }
+    return outcome;
+}
+
 function createCallbackHandler({ root, pluginManager, broadcast, debug = false }) {
     return async (req, res) => {
         const { pluginName, taskId } = req.params;
         try {
-            const destination = resultPath(root, pluginName, taskId);
+            validateResultId(pluginName, 100);
+            validateResultId(taskId);
             const manifest = pluginManager.getPlugin(pluginName);
             if (!manifest) return res.status(404).json({ status: 'error', message: 'Plugin not found' });
             if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
@@ -83,20 +94,12 @@ function createCallbackHandler({ root, pluginManager, broadcast, debug = false }
             }
             // Native stdio asynchronous plugins send one settlement through
             // this route. A retry must not change or re-broadcast that receipt.
-            const outcome = await writeJson(root, destination, req.body, {
-                publishOnce: manifest.pluginType === 'asynchronous' && manifest.communication?.protocol === 'stdio'
-            });
+            const outcome = await publishPluginResult(root, manifest, pluginName, taskId, req.body, broadcast);
             if (outcome === 'conflict') {
                 return res.status(409).json({ status: 'error', message: 'Async callback already settled' });
             }
             if (outcome === 'duplicate') {
                 return res.status(200).json({ status: 'success', message: 'Callback already received' });
-            }
-            if (manifest.webSocketPush?.enabled) {
-                broadcast({
-                    type: manifest.webSocketPush.messageType || 'plugin_callback_notification',
-                    data: req.body
-                }, manifest.webSocketPush.targetClientType || null);
             }
             return res.status(200).json({ status: 'success', message: 'Callback received and processed' });
         } catch (error) {
@@ -107,4 +110,4 @@ function createCallbackHandler({ root, pluginManager, broadcast, debug = false }
     };
 }
 
-module.exports = { asyncResultsRoot, validateResultId, resultPath, taskPath, writeJson, createCallbackHandler };
+module.exports = { asyncResultsRoot, validateResultId, resultPath, taskPath, writeJson, publishPluginResult, createCallbackHandler };

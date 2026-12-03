@@ -523,7 +523,6 @@ export interface SystemMonitorResponse {
 }
 
 export interface NotificationsConnectionInfo {
-  vcpKey: string;
   port: number;
   hostname: string;
   wsUrl: string;

@@ -5,6 +5,8 @@ const { exec } = require('child_process');
 const os = require('os');
 const util = require('util');
 const execAsync = util.promisify(exec);
+const { websocketKey } = require('../../modules/trustRuntime');
+const { BROWSER_NOTIFICATION_PATH, issueBrowserNotificationTicket } = require('../../modules/browserNotificationTicket');
 const { getAuthCode } = require('../../modules/captchaDecoder');
 const { getFreshWeather, weatherCachePath } = require('../../Plugin/WeatherReporter/weather-data');
 
@@ -331,9 +333,9 @@ module.exports = function(options) {
     // 用于 Vue 管理面板的右上角通知中心直连 VCP 主服务器的 VCPLog 频道
     router.get('/notifications/connection', (req, res) => {
         try {
-            const vcpKey = process.env.VCP_Key || '';
+            const ticket = issueBrowserNotificationTicket(websocketKey());
             const port = parseInt(process.env.PORT, 10) || 6005;
-            if (!vcpKey) {
+            if (!ticket) {
                 return res.status(503).json({
                     success: false,
                     error: 'VCP_Key 未在 config.env 中配置，无法建立 VCPLog 通知连接。'
@@ -361,12 +363,13 @@ module.exports = function(options) {
             endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
 
             const deviceName = 'AdminPanel-Vue-Notifications';
-            endpoint.pathname = '/VCPlog/VCP_Key=' + encodeURIComponent(vcpKey);
+            endpoint.pathname = BROWSER_NOTIFICATION_PATH;
+            endpoint.searchParams.set('ticket', ticket);
+            res.set('Cache-Control', 'no-store');
             endpoint.searchParams.set('deviceName', deviceName);
             res.json({
                 success: true,
                 connection: {
-                    vcpKey,
                     port,
                     hostname,
                     deviceName,

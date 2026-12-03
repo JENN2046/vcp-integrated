@@ -36,10 +36,6 @@ function response(label,n){
   let chunks=[];for await(const c of req)chunks.push(c);
   try{
    const packet=JSON.parse(Buffer.concat(chunks).toString()||'{}');
-   if(req.url.startsWith('/plugin-callback/AgentAssistant/')){
-    callbacks.push({id:req.url.split('/').at(-1),status:packet.status,report:packet.message});
-    res.writeHead(200,{'content-type':'application/json'});return res.end('{}');
-   }
    assert.equal(req.url,'/v1/chat/completions');
    const user=text(packet.messages.find(m=>m.role==='user')), label=labels.find(l=>user.includes(marker(l)));assert(label,'unknown request');
    const n=(seen.get(label)||0)+1;seen.set(label,n);
@@ -56,7 +52,16 @@ function response(label,n){
   }catch(e){unexpected.push(e.message);res.writeHead(500);res.end('{}')}
  });
  await new Promise(a=>server.listen(0,'127.0.0.1',a));
- aa=require(p.join(aaDir,'AgentAssistant.js'));aa.initialize({PORT:String(server.address().port),Key:'fixture-only'}, {vcpLogFunctions:{pushVcpInfo(){}}});
+ const { asyncResultsRoot, publishPluginResult } = require(p.join(s, 'modules/asyncResultStore'));
+ aa=require(p.join(aaDir,'AgentAssistant.js'));
+ aa.initialize({PORT:String(server.address().port),Key:'fixture-only'}, {
+  vcpLogFunctions:{pushVcpInfo(){}},
+  async publishResult(id, packet) {
+   const result = await publishPluginResult(asyncResultsRoot(s), {}, 'AgentAssistant', id, packet);
+   if (result === 'published') callbacks.push({id,status:packet.status,report:packet.message});
+   return result;
+  }
+ });
  const ids={};
  await check('bounded_admission_and_cross_agent_independence',async()=>{
   const a=hold('A'),bb=hold('B'),c=hold('C'),e=hold('E');

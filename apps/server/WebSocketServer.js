@@ -1,3 +1,4 @@
+const { BROWSER_NOTIFICATION_PATH, verifyBrowserNotificationTicket } = require('./modules/browserNotificationTicket');
 ﻿// WebSocketServer.js
 const WebSocket = require('ws');
 const url = require('url');
@@ -151,7 +152,8 @@ async function handleDistributedPluginCallback(serverId, message) {
         }
         // Atomic publication is shared with the HTTP callback path. Do not
         // broadcast a failed write or a result from a subsequently retired node.
-        await writeJson(VCP_ASYNC_RESULTS_DIR, destination, callbackData);
+        const outcome = await writeJson(VCP_ASYNC_RESULTS_DIR, destination, callbackData, { publishOnce: true });
+        if (outcome !== 'published') return;
         if (distributedServers.get(serverId) !== sender || !checkCoreSocket(sender.ws) ||
             (sender.ws.coreWsBinding && pluginManager.getPlugin(pluginName) !== manifest)) return;
         if (manifest.webSocketPush?.enabled) {
@@ -264,6 +266,8 @@ function checkCoreSocket(ws) {
 }
 
 function approvalVisible(ws, payload) {
+    if (ws.browserNotifications && payload?.type === 'tool_approval_request' &&
+        (payload.data?.requiresTrustedHumanAuthorization || payload.data?.workId)) return false;
     return !ws.coreWsBinding || payload?.type !== 'tool_approval_request' ||
         (ws.coreWsBinding.channel === 'vcplog' && payload.data?.workspace === ws.coreWsBinding.workspace);
 }
@@ -321,6 +325,7 @@ function initialize(httpServer, config) {
 
         const parsedUrl = url.parse(request.url, true);
         const pathname = parsedUrl.pathname;
+        const browserNotifications = pathname === BROWSER_NOTIFICATION_PATH;
 
         const vcpLogPathRegex = /^\/VCPlog\/VCP_Key=(.+)$/;
         const vcpInfoPathRegex = /^\/vcpinfo\/VCP_Key=(.+)$/; // 新增：VCPInfo 通道
@@ -355,6 +360,13 @@ function initialize(httpServer, config) {
         } else if (pathname?.startsWith('/core/ws/')) {
             rejectCoreUpgrade(socket, { code: 'WS_PATH_INVALID' });
             return;
+        } else if (browserNotifications) {
+            clientType = 'VCPLog';
+            if (!verifyBrowserNotificationTicket(serverConfig.vcpKey, parsedUrl.query.ticket)) {
+                socket.destroy();
+                return;
+            }
+            isAuthenticated = true;
         } else if (vcpMatch && vcpMatch[1]) {
             clientType = 'VCPLog';
             connectionKey = vcpMatch[1];
@@ -387,7 +399,7 @@ function initialize(httpServer, config) {
 
         // Legacy clients send a raw path key. Prefer exact matching so a
         // literal percent escape remains valid; decode at most once otherwise.
-        if (!coreBinding) {
+        if (!coreBinding && !browserNotifications) {
             let keyMatches = connectionKey === serverConfig.vcpKey;
             if (!keyMatches && connectionKey) {
                 try { keyMatches = decodeURIComponent(connectionKey) === serverConfig.vcpKey; } catch {}
@@ -424,6 +436,7 @@ function initialize(httpServer, config) {
                 const clientId = generateClientId();
                 ws.clientId = clientId;
                 ws.clientType = clientType;
+                ws.browserNotifications = browserNotifications;
                 ws.clientIp = clientIp || null;
                 ws.deviceName = deviceName;
                 if (coreBinding) {
@@ -479,7 +492,7 @@ function initialize(httpServer, config) {
                     writeLog(`Client ${clientId} (Type: ${clientType}) authenticated and connected.`);
 
                     // VCPLog 类型客户端接入设备识别 + 离线补发管理器
-                    if (clientType === 'VCPLog') {
+                    if (clientType === 'VCPLog' && !browserNotifications) {
                         const deviceKey = coreBinding ? 'core:' + coreBindingKey(coreBinding) : ws.deviceName
                             ? `deviceName:${ws.deviceName}`
                             : (ws.clientIp || `noip-${clientId}`);
@@ -552,6 +565,13 @@ function initialize(httpServer, config) {
             
             try {
                 const parsedMessage = JSON.parse(message);
+                if (ws.browserNotifications) {
+                    if (parsedMessage?.type === 'tool_approval_response') {
+                        const { requestId, approved, reason } = parsedMessage.data || {};
+                        await pluginManager?.handleApprovalResponse(requestId, approved, reason, { browserNotifications: true });
+                    }
+                    return;
+                }
                 if (ws.coreWsBinding?.channel === 'vcplog' && parsedMessage?.type !== 'tool_approval_response') return;
                 failureCode = 'WS_NATIVE_HANDLER_FAILED';
                 // Exact native execution routing is separate from broader log sensitivity.
