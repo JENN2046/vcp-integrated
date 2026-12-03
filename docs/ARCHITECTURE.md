@@ -19,7 +19,7 @@
 
 v3 个人域已生效。Kerr 原目录、知识及时间线显式授权和 AA 共享范围按已批准规则延续；QA 稳定身份排除。正式 Linux 桌面运行同一修订并以既有配对读取、提交 Work。Kerr 本人域创建、原位修订、新话题原生检索、向量分块落盘及 AA 子任务真实归档已验证。验收中 AA 默认预算拦截在派发前，配置通过现有 `AgentDelegationContextTokenLimit=70000` 接缝修正后另建 Work 复验成功。
 
-本轮仍处在生产验收阶段。真实手机连续性、后台认证通知及本轮 C2 真机签名按独立证据记录。此前历史验收和代码基线见[原生能力矩阵](NATIVE-CAPABILITY-MATRIX.md)和[真实验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)。
+E78 生产验收已完成。QLL-6 同修订 Windows 便携版通过原配对接续，手机 PWA 原会话读取到同一正式 Work 回复。原生管理后台直连通知、后台普通审批、配对设备上的正式 Core Work 普通审批和 jenn-home 可信客户端的 C2 签名创建均已通过。临时设备权限、审批规则和 QA 目录写许可均已撤回。此前历史验收和代码基线见[原生能力矩阵](NATIVE-CAPABILITY-MATRIX.md)和[真实验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)。
 
 ## 已确认的目标契约与当前差异
 

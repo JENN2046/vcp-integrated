@@ -6,7 +6,7 @@
 
 `801574d` 已启用 86 项正式运行文件、v3 个人记忆域和独立宿主 Trust Vault。相同发行的私有管理服务已在回环 18082 运行。正式服务器、HTTPS、过渡旧 ToolBox 保持各自实例身份。HumanTool 与 JEV Review 保持停用。
 
-Linux 同版本正式客户端沿用原配对，Kerr 的 DailyNote 自主写入、精确修订、新话题 DailyNoteSearcher 检索、向量分块落盘和 AgentAssistant 真实归档已获 E78 证据。Windows x64 同修订便携包已构建并通过静态资产闭包及归档校验，真实 Windows 启动尚待验证。生产已激活与必要验收仍待完成的项目见验收矩阵。
+Linux 同版本正式客户端沿用原配对，Kerr 的 DailyNote 自主写入、精确修订、新话题 DailyNoteSearcher 检索、向量分块落盘和 AgentAssistant 真实归档已获 E78 证据。Windows x64 同修订便携包补齐原生历史服务的构建证明后，QLL-6 真机沿用原配对。手机 PWA 原会话接续通过。原生后台直连通知、后台普通审批、正式 Core Work 普通审批和可信客户端 C2 签名创建均有生产证据，临时权限已撤回。
 
 ## 历史盘点基线
 
