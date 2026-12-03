@@ -1,0 +1,373 @@
+{
+  "browser": "Google Chrome 158.0.8127.36",
+  "sttLoadMs": null,
+  "fixtures": [
+    {
+      "name": "short",
+      "text": "请打开窗户",
+      "durationMs": 2437.4603174603176
+    },
+    {
+      "name": "pause",
+      "text": "先不要发送等我确认以后再继续",
+      "durationMs": 5298.049886621316
+    },
+    {
+      "name": "numbers",
+      "text": "把会议改到十二月四日下午三点二十分",
+      "durationMs": 4945.260770975056
+    },
+    {
+      "name": "silence",
+      "text": "",
+      "durationMs": 1000
+    }
+  ],
+  "repeats": 3,
+  "summary": {
+    "captureStartMs": {
+      "count": 12,
+      "p50": 60.59999996423721,
+      "p90": 86.80000001192093,
+      "max": 116.90000003576279
+    },
+    "releaseToWavMs": {
+      "count": 12,
+      "p50": 19,
+      "p90": 30.80000001192093,
+      "max": 31.80000001192093
+    },
+    "firstActiveMs": {
+      "count": 9,
+      "p50": 347,
+      "p90": 460.39999997615814,
+      "max": 460.39999997615814
+    },
+    "chunkToScheduleMs": {
+      "count": 12,
+      "p50": 17.099999964237213,
+      "p90": 20.100000023841858,
+      "max": 22.899999976158142
+    },
+    "firstLookaheadMs": {
+      "count": 12,
+      "p50": 25,
+      "p90": 25.000000000000004,
+      "max": 25.000000000000004
+    },
+    "interChunkGapMs": {
+      "count": 12,
+      "p50": 0,
+      "p90": 4.440892098500626e-13,
+      "max": 4.440892098500626e-13
+    },
+    "stopDispatchMs": {
+      "count": 12,
+      "p50": 0.09999996423721313,
+      "p90": 0.19999998807907104,
+      "max": 0.19999998807907104
+    },
+    "peakGroupRssKiB": {
+      "count": 12,
+      "p50": 1374416,
+      "p90": 1379380,
+      "max": 1379516
+    },
+    "peakSampledGroupLifetimeCpuPct": {
+      "count": 12,
+      "p50": 410.29999999999995,
+      "p90": 642.5,
+      "max": 983.8
+    }
+  },
+  "samples": [
+    {
+      "fixture": "short",
+      "repeat": 1,
+      "capture": {
+        "captureStartMs": 50,
+        "releaseToWavMs": 15.199999988079071,
+        "firstActiveMs": 460.39999997615814,
+        "peakRms": 0.34052288940417436,
+        "wavBytes": 82604,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 14.800000011920929,
+        "firstLookaheadMs": 25.000000000000004,
+        "interChunkGapMs": 4.440892098500626e-13,
+        "stopDispatchMs": 0.09999996423721313,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1374416,
+      "peakSampledGroupLifetimeCpuPct": 642.5
+    },
+    {
+      "fixture": "pause",
+      "repeat": 1,
+      "capture": {
+        "captureStartMs": 58.200000047683716,
+        "releaseToWavMs": 23.599999964237213,
+        "firstActiveMs": 325.60000002384186,
+        "peakRms": 0.41788674729575953,
+        "wavBytes": 172844,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 17.900000035762787,
+        "firstLookaheadMs": 25,
+        "interChunkGapMs": 0,
+        "stopDispatchMs": 0.09999996423721313,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1378988,
+      "peakSampledGroupLifetimeCpuPct": 355.4
+    },
+    {
+      "fixture": "numbers",
+      "repeat": 1,
+      "capture": {
+        "captureStartMs": 63.89999997615814,
+        "releaseToWavMs": 26.30000001192093,
+        "firstActiveMs": 348.19999998807907,
+        "peakRms": 0.416102243658422,
+        "wavBytes": 163244,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 19.5,
+        "firstLookaheadMs": 25,
+        "interChunkGapMs": 0,
+        "stopDispatchMs": 0.19999998807907104,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1376240,
+      "peakSampledGroupLifetimeCpuPct": 502.9
+    },
+    {
+      "fixture": "silence",
+      "repeat": 1,
+      "capture": {
+        "captureStartMs": 72.90000003576279,
+        "releaseToWavMs": 13.200000047683716,
+        "firstActiveMs": null,
+        "peakRms": 0,
+        "wavBytes": 36524,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 17.099999964237213,
+        "firstLookaheadMs": 25.000000000000004,
+        "interChunkGapMs": 4.440892098500626e-13,
+        "stopDispatchMs": 0.10000002384185791,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1371456,
+      "peakSampledGroupLifetimeCpuPct": 387.20000000000005
+    },
+    {
+      "fixture": "short",
+      "repeat": 2,
+      "capture": {
+        "captureStartMs": 51.69999998807907,
+        "releaseToWavMs": 19,
+        "firstActiveMs": 347,
+        "peakRms": 0.31495977274076054,
+        "wavBytes": 82604,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 14.399999976158142,
+        "firstLookaheadMs": 25,
+        "interChunkGapMs": 0,
+        "stopDispatchMs": 0.10000002384185791,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1363516,
+      "peakSampledGroupLifetimeCpuPct": 983.8
+    },
+    {
+      "fixture": "pause",
+      "repeat": 2,
+      "capture": {
+        "captureStartMs": 65.80000001192093,
+        "releaseToWavMs": 30.80000001192093,
+        "firstActiveMs": 325.69999998807907,
+        "peakRms": 0.41788674729575953,
+        "wavBytes": 174764,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 20.100000023841858,
+        "firstLookaheadMs": 25,
+        "interChunkGapMs": 0,
+        "stopDispatchMs": 0.09999996423721313,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1375384,
+      "peakSampledGroupLifetimeCpuPct": 379.29999999999995
+    },
+    {
+      "fixture": "numbers",
+      "repeat": 2,
+      "capture": {
+        "captureStartMs": 54.69999998807907,
+        "releaseToWavMs": 28.69999998807907,
+        "firstActiveMs": 345.89999997615814,
+        "peakRms": 0.416102243658422,
+        "wavBytes": 161324,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 17.30000001192093,
+        "firstLookaheadMs": 25,
+        "interChunkGapMs": 0,
+        "stopDispatchMs": 0.19999998807907104,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1379516,
+      "peakSampledGroupLifetimeCpuPct": 498.7
+    },
+    {
+      "fixture": "silence",
+      "repeat": 2,
+      "capture": {
+        "captureStartMs": 116.90000003576279,
+        "releaseToWavMs": 16.19999998807907,
+        "firstActiveMs": null,
+        "peakRms": 0,
+        "wavBytes": 36524,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 17.099999964237213,
+        "firstLookaheadMs": 25.000000000000004,
+        "interChunkGapMs": 4.440892098500626e-13,
+        "stopDispatchMs": 0.19999998807907104,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1370996,
+      "peakSampledGroupLifetimeCpuPct": 353.29999999999995
+    },
+    {
+      "fixture": "short",
+      "repeat": 3,
+      "capture": {
+        "captureStartMs": 68.19999998807907,
+        "releaseToWavMs": 15.399999976158142,
+        "firstActiveMs": 349.5,
+        "peakRms": 0.31495977274076054,
+        "wavBytes": 82604,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 15.599999964237213,
+        "firstLookaheadMs": 25,
+        "interChunkGapMs": 0,
+        "stopDispatchMs": 0.19999998807907104,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1371924,
+      "peakSampledGroupLifetimeCpuPct": 486.7
+    },
+    {
+      "fixture": "pause",
+      "repeat": 3,
+      "capture": {
+        "captureStartMs": 60.59999996423721,
+        "releaseToWavMs": 31.80000001192093,
+        "firstActiveMs": 325.0999999642372,
+        "peakRms": 0.41788674729575953,
+        "wavBytes": 172844,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 22.899999976158142,
+        "firstLookaheadMs": 25,
+        "interChunkGapMs": 0,
+        "stopDispatchMs": 0.09999996423721313,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1379380,
+      "peakSampledGroupLifetimeCpuPct": 410.29999999999995
+    },
+    {
+      "fixture": "numbers",
+      "repeat": 3,
+      "capture": {
+        "captureStartMs": 86.80000001192093,
+        "releaseToWavMs": 26.399999976158142,
+        "firstActiveMs": 347.69999998807907,
+        "peakRms": 0.416102243658422,
+        "wavBytes": 163244,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 16.80000001192093,
+        "firstLookaheadMs": 25,
+        "interChunkGapMs": 0,
+        "stopDispatchMs": 0.09999996423721313,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1378932,
+      "peakSampledGroupLifetimeCpuPct": 453.7
+    },
+    {
+      "fixture": "silence",
+      "repeat": 3,
+      "capture": {
+        "captureStartMs": 58.09999996423721,
+        "releaseToWavMs": 15.599999964237213,
+        "firstActiveMs": null,
+        "peakRms": 0,
+        "wavBytes": 36524,
+        "echoCancellation": true,
+        "noiseSuppression": true
+      },
+      "playback": {
+        "chunkToScheduleMs": 14.600000023841858,
+        "firstLookaheadMs": 25,
+        "interChunkGapMs": 0,
+        "stopDispatchMs": 0.09999996423721313,
+        "sourcesStopped": 2,
+        "staleChunkRejected": true
+      },
+      "recognition": null,
+      "peakGroupRssKiB": 1362172,
+      "peakSampledGroupLifetimeCpuPct": 315.7
+    }
+  ]
+}

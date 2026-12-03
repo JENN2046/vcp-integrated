@@ -11,6 +11,14 @@
 - 本机与远程模式共用会话存储、Work 调度、配置、上下文和附件；接入身份不同，正式会话语义相同。
 - 原生领域资源仍由各自领域所有者管理。Core 不是所有 VCP 数据、记忆或工具副作用的统一数据库。
 
+## 实时语音 R1：相对 VLG 的增量
+
+继承 VLG [VOICE_CORE_CONTRACT_R1](https://github.com/JENN2046/VCP-Live-Gateway/blob/eae23f76ac898b070c94bcbe8180523e06e0366d/docs/VOICE_CORE_CONTRACT_R1.md) 的媒体/任务分离和身份隔离，不继承其聊天权威或另起 Gateway。现有 VoiceChat 负责设备和呈现；Core 是正式 Topic、回执、History、Work 的唯一所有者，继续调用原生 ToolBox。
+
+- 主窗选定的 Topic 固定绑定实际 VoiceChat 主帧。正式发送复用桌面 `CoreSingleClient`、认证及持久草稿；未知结果在手动重试时先查原 `requestId` 的 `receipt`。202 表示接收，不表示完成。语音独立订阅同一 SSE，不抢占主窗的观察；只把所提交 Work 的 `textDelta` 送去朗读，reasoning、工具事件和历史回放不进入 TTS。
+- 媒体停音只围栏当前播放身份。明确停止当前生成时才请求 Core 取消当前 Window 已提交的 Work；独立后台 Work/Task 取消继续用原控制入口。关窗、切题和切断 SSE 不调用任何取消，不写临时 Topic。播放水位只数同代际完整结束的连续音频块，不推算文本、耳机或外放效果。
+- 播放水位由媒体维护，不写回 History。现行 `send` 白名单不接收播放字段，`desktopContext.js` 是现有桌面引用处理而非现成播放接口。施工应复用现有原生 prompt 组装路径，在 Core 侧加入经 Topic/回复身份校验的最窄只读上下文输入；同请求重试不能悄悄改变输入。只描述实际可确认的播放区间；排程、静音或确认不足时应省略，不声称用户已听到或理解，不伪造聊天消息。
+
 ## 2026-12-04 OPS-02 现役发行
 
 生产源码为 `4da3af9dfcacf500f23ddc5a9acaf82c56e2a9df`，正式 Core 与管理后台通过 `current` 进入 OPS-02 发行。正式模型目录核对有 51 项，原生插件清单 80 项、启用 17 项。已进入正式日用与持续维护。旧 ToolBox 两项服务已于 2026-12-04 停止，随后禁用开机自启；仍保留手动启动和恢复入口，处于停机观察而非最终退役。

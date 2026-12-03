@@ -62,9 +62,9 @@ class LocalCoreClient extends CoreSingleClient {
         return super.history(descriptor);
     }
 
-    async send(descriptor, message) {
+    async send(descriptor, message, options) {
         await this.runtime.define(descriptor);
-        return super.send(descriptor, message);
+        return super.send(descriptor, message, options);
     }
 
     async defineTopic(descriptor) { await this.runtime.define(descriptor); }

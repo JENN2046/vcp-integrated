@@ -1,0 +1,31 @@
+{
+  "environment": "Linux actual sandboxed Electron / loopback HTTPS Core / typed Chinese / synthetic local model / no audio hardware",
+  "actual": {
+    "entry": "actual sandboxed desktop VoiceChat",
+    "history": [
+      "请打开窗户",
+      "正式回复：窗户还关着。"
+    ],
+    "workAfterClose": "running",
+    "providerCalls": 4,
+    "otherTopicInitiallyEmpty": true,
+    "reconnected": true,
+    "switchedTopic": true,
+    "recoveredWithoutDuplicate": true,
+    "sharedWithMainText": true,
+    "explicitReplyCancelled": true,
+    "admissionToContextMs": 39.99200500000006,
+    "contextToFirstTextMs": 28.255715999999666
+  },
+  "regressions": {
+    "affectedDesktop": "71/71",
+    "coreReference": "15/15",
+    "coreCandidate": "16/16"
+  },
+  "failureHistory": [
+    "Early direct Node Core run: 7/16; 7 failures at Electron module/runtime resolution, 1 missing generated renderer import in compaction, 1 required the isolated native runner.",
+    "Core with partially provisioned build: 2 compaction ERR_MODULE_NOT_FOUND failures; corrected both checkout-local @vcp dependency paths and build:preloads on both trees.",
+    "Desktop startup attempts: headless GTK failed; X11 solved it. Missing or symlinked CDS executable failed authority validation; copied the authentic executable/manifest and kept the normal single-instance lock.",
+    "Desktop application debugging corrected missing read-only renderer capabilities and snapshot render ordering. The initial Topic switch assertion selected a detached Puppeteer page; fixed the harness to wait for the new window."
+  ]
+}

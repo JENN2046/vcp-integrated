@@ -133,7 +133,7 @@ class CoreSingleClient {
         return response.uploadId;
     }
 
-    async send(descriptor, message) {
+    async send(descriptor, message, { detached = false } = {}) {
         if (this.runtime.readOnly) throw fail('SHARED_READ_ONLY');
         const projected = projectDesktopReferences(message);
         const references = projected.desktopReferences || [];
@@ -144,6 +144,7 @@ class CoreSingleClient {
             await this.announceResources();
             const file = this.file(mapping, 'draft');
             let draft = await ownedJson(r.root, file, { optional: true });
+            const recovering = Boolean(draft?.requestId);
             const signature = stable({ text: message.content, attachments: projected.attachments?.map(item => [
                 item.name, item.hash || item._fileManagerData?.hash, item.size
             ]) || [], ...(references.length && { desktopReferences: references }) });
@@ -156,11 +157,18 @@ class CoreSingleClient {
                 await durableJson(file, draft);
             }
             let accepted;
+            let recovered = false;
+            const body = {
+                requestId: draft.requestId, text: draft.text, attachments: draft.attachments,
+                ...(draft.desktopReferences?.length && { desktopReferences: draft.desktopReferences })
+            };
             try {
-                accepted = await r.send(this.route(mapping, 'send'), { body: {
-                    requestId: draft.requestId, text: draft.text, attachments: draft.attachments,
-                    ...(draft.desktopReferences?.length && { desktopReferences: draft.desktopReferences })
-                } });
+                if (detached && recovering) {
+                    const receipts = await r.send(this.route(mapping, 'receipt?' + new URLSearchParams({ requestId: draft.requestId })));
+                    accepted = receipts.executions.find(receipt => receipt.requestId === draft.requestId);
+                    recovered = Boolean(accepted);
+                }
+                accepted ||= await r.send(this.route(mapping, 'send'), { body });
             } catch (error) {
                 if (error.status >= 400 && error.status < 500 && error.code !== 'REQUEST_ID_REUSED') await durableJson(file, {});
                 throw error;
@@ -171,9 +179,10 @@ class CoreSingleClient {
             const userMessage = snapshot.history.find(row => row.id === accepted.messageId) || accepted.message;
             const history = snapshot.history.some(row => row.id === userMessage.id) ? snapshot.history : [...snapshot.history, userMessage];
             await durableJson(file, {});
-            this.observe(mapping);
+            if (!detached) this.observe(mapping);
             return { handled: true, success: true, history, userMessage, replyId: 'reply_' + accepted.id,
-                serverSession: { executionId: accepted.id }, core: true };
+                serverSession: { executionId: accepted.id }, core: true,
+                ...(detached && { workState: accepted.state, recovered }) };
         });
     }
 
@@ -379,10 +388,11 @@ class CoreSingleClient {
         throw fail('INVALID_CORE_TIMED_TASK');
     }
 
-    async status(descriptor) {
+    async status(descriptor, { detached = false } = {}) {
         const mapping = this.mapping(descriptor);
-        this.observe(mapping);
+        if (!detached) this.observe(mapping);
         const { works, flowlock } = await this.runtime.send(this.route(mapping, 'works'));
+        if (detached) return works;
         const topic = this.topic(mapping);
         for (const work of works.filter(work => active.has(work.status))) {
             const known = this.previews.get(work.id) || { executionId: work.id, sharedId: mapping.sharedId, text: '',
@@ -403,6 +413,37 @@ class CoreSingleClient {
         return { ownerType: local.itemType, ownerId: local.itemId, topicId: local.topicId };
     }
 
+    async consumeObservation(mapping, signal, receive) {
+        const { consumeSharedEvents } = await import('./sharedEventClient.mjs');
+        const response = await this.runtime.observeRequest(this.route(mapping, 'observe'), signal);
+        await consumeSharedEvents(response, receive, { signal, envelope: true });
+    }
+
+    subscribe(descriptor, receive, signal) {
+        const runtime = this.runtime;
+        const mapping = this.mapping(descriptor);
+        if (runtime.accessController) signal = AbortSignal.any([signal, runtime.accessController.signal]);
+        const task = async () => {
+            while (!signal.aborted && !runtime.closed) {
+                try {
+                    await this.consumeObservation(mapping, signal, (data, type) => {
+                        if (!signal.aborted && !runtime.closed) receive(data, type);
+                    });
+                } catch (error) {
+                    if (signal.aborted || runtime.closed) return;
+                    if (error.code === 'SHARED_EVENT_PERMISSION_REQUIRED') {
+                        receive(null, 'unavailable');
+                        return;
+                    }
+                }
+                if (signal.aborted || runtime.closed) return;
+                receive(null, 'disconnected');
+                await require('node:timers/promises').setTimeout(1000, null, { signal }).catch(() => {});
+            }
+        };
+        return task();
+    }
+
     observe(mapping) {
         if (this.observer?.key === mapping.sharedId) return;
         this.observer?.controller.abort();
@@ -415,16 +456,13 @@ class CoreSingleClient {
         const signal = r.accessController ? AbortSignal.any([controller.signal, r.accessController.signal]) : controller.signal;
         const current = () => this.observer === observer && !signal.aborted && !r.closed;
         const run = async () => {
-            const { consumeSharedEvents } = await import('./sharedEventClient.mjs');
-            const route = this.route(mapping, 'observe');
             while (!signal.aborted && !r.closed) {
                 try {
-                    const response = await r.observeRequest(route, signal);
-                    await consumeSharedEvents(response, (data, type) => {
+                    await this.consumeObservation(mapping, signal, (data, type) => {
                         if (!current()) return;
                         r.connectionStatus?.observationChanged(observation, 'open');
                         this.onEvent(mapping, data, type);
-                    }, { signal, envelope: true });
+                    });
                 } catch (error) {
                     if (signal.aborted || r.closed || !current()) break;
                     r.connectionStatus?.observationChanged(observation, 'reconnecting');

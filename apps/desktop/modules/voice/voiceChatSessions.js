@@ -27,10 +27,13 @@ function createVoiceChatSessions({ timeoutMs = 8000 } = {}) {
         pending.delete(id);
         job.resolve(result);
     }
-    function register(agentId, win) {
+    function register(agentId, win, topicId) {
         const old = sessions.get(agentId);
-        if (old) settleFor(old, '语音会话已切换，请确认后重新发送');
-        const row = { agentId, win, ready: false };
+        if (old) {
+            settleFor(old, '语音会话已切换，请确认后重新发送');
+            if (alive(old) && topicId && old.topicId !== topicId) old.win.close();
+        }
+        const row = { agentId, win, topicId, ready: false };
         sessions.set(agentId, row);
         const remove = () => {
             if (sessions.get(agentId) !== row) return;
@@ -56,9 +59,9 @@ function createVoiceChatSessions({ timeoutMs = 8000 } = {}) {
         notify(row.agentId);
         return true;
     }
-    function focus(agentId) {
+    function focus(agentId, topicId) {
         const row = sessions.get(agentId);
-        if (!alive(row)) return false;
+        if (!alive(row) || (topicId && row.topicId !== topicId)) return false;
         if (row.win.isMinimized()) row.win.restore();
         row.win.show();
         row.win.focus();

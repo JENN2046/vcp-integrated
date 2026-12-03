@@ -2227,7 +2227,12 @@ if (!gotTheLock) {
             fs.existsSync(path.join(APP_DATA_ROOT_IN_PROJECT, '.vcp-core', 'profile.json'))
         ) });
         if (startupTeardownStarted) return;
-        voiceHandlers.initialize({ mainWindow, openChildWindows, settingsManager: appSettingsManager, projectRoot: PROJECT_ROOT });
+        voiceHandlers.initialize({ mainWindow, openChildWindows, settingsManager: appSettingsManager, projectRoot: PROJECT_ROOT,
+            getCoreClient: async () => {
+                await nativeSyncLifecycle?.ready;
+                return nativeSyncLifecycle?.getRuntime()?.coreSingle;
+            }
+        });
         localSttHandlers.initialize({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
         // 应用功能模块拿到的宿主能力（modules/appFeatures.js 的 register(host)）
         const runtimeEntry = path.join(PROJECT_ROOT, 'modules/nativeSyncDesktopRuntime/index.js');

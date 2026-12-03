@@ -1408,6 +1408,7 @@ class ChatCompletionHandler {
         });
       }
       budgetGuard.noteRequest(finalUpstreamBody);
+      timelineTrace?.emit('context_assembled');
 
       const inspectBody = beforeDiaryMessages ? { ...finalUpstreamBody, messages: beforeDiaryMessages } : finalUpstreamBody;
       finalContextStore.setLastFinalContext(inspectBody, {

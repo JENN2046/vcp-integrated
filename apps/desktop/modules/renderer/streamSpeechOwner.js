@@ -49,6 +49,7 @@ export function createStreamSpeechOwner({ document, render, speak, stop, resetPl
             }
         },
         cancel(messageId) { cancel(messageId); stop?.(); },
+        mute() { cancel(); },
         dispose() { cancel(); unsubscribe?.(); },
     });
 }

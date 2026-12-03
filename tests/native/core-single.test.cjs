@@ -10,6 +10,48 @@ const { coreFixture, wait, BOX, CHAT, localProvider, host } = require('./fixture
 
 const fixtureConfig = { name: 'Fixture Agent', model: 'synthetic', systemPrompt: 'Isolated fixture.' };
 
+test('voice observation disconnect preserves the formal turn and its original receipt', async t => {
+    const provider = await localProvider(t);
+    const { chat } = host(provider);
+    const fixture = await coreFixture(t, chat);
+    const { route } = await fixture.define({ config: { ...fixtureConfig, streamOutput: true } });
+    const client = await fixture.mobile();
+    const observer = new AbortController();
+    let stream;
+    let observed;
+    provider.setReply((_body, response) => {
+        response.setHeader('Content-Type', 'text/event-stream');
+        response.write('data: {"choices":[{"delta":{"content":"窗户"}}]}\n\n');
+        stream = response;
+    });
+    try {
+        const events = [];
+        const { consumeSharedEvents } = await import(CHAT + '/modules/services/nativeSync/sharedEventClient.mjs');
+        const response = await client.observe(route + '/observe', observer.signal);
+        observed = consumeSharedEvents(response, (data, type) => events.push({ type, ...data }),
+            { signal: observer.signal, envelope: true }).catch(error => { if (!observer.signal.aborted) throw error; });
+        const request = { requestId: 'voice-r1-turn', text: '请打开窗户' };
+        const accepted = await client.call(route + '/send', request, 202);
+        await wait(() => stream && events.some(event => event.type === 'work_state' && event.workId === accepted.id
+            && event.status === 'running'), 'voice observes the formal Work running');
+        observer.abort();
+        await observed;
+        assert.equal(fixture.core.store.work(accepted.id).status, 'running');
+        assert.deepEqual(await client.call(route + '/receipt?requestId=' + request.requestId), {
+            executions: [{ ...accepted, state: 'running' }],
+        });
+        stream.end('data: {"choices":[{"delta":{"content":"还关着。"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+        await wait(() => fixture.core.store.work(accepted.id).status === 'completed', 'voice Work completes after observation detaches');
+        const snapshot = await client.call(route + '/messages');
+        assert.deepEqual(snapshot.messages.map(message => message.content), [request.text, '窗户还关着。']);
+        assert.equal(provider.calls.length, 1);
+    } finally {
+        observer.abort();
+        stream?.destroy();
+        await observed;
+    }
+});
+
 test('Core single chat uses native execution without Resident and separates observation from Work', async t => {
     const provider = await localProvider(t);
     const { chat, events } = host(provider);

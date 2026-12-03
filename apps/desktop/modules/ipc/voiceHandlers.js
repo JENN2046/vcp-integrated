@@ -2,6 +2,9 @@
 
 const { BrowserWindow, ipcMain, nativeTheme, screen } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('node:url');
+const { mainWindowSender } = require('../services/nativeSync/queries');
+const quitAdmission = require('../services/quitAdmission.cjs');
 const { PRELOAD_ROLES, resolveProjectPreload } = require('../services/preloadPaths');
 const { VoiceInputEngineAdapter } = require('../voice/voice-input-engine-adapter');
 const { MainChatVoiceCoordinator } = require('./mainChatVoiceCoordinator');
@@ -12,6 +15,8 @@ let mainWindow = null;
 let openChildWindows = [];
 let settingsManager = null;
 let PROJECT_ROOT = null;
+let getCoreClient;
+const voiceBindings = new WeakMap();
 let isInitialized = false;
 let mainChatVoiceCoordinator = null;
 let voiceInputEngine = null;
@@ -521,7 +526,8 @@ async function releaseNativeVoiceInput({ restoreFocus = true, shutdown = true } 
     }
 }
 
-function createVoiceChatWindow(agentId) {
+function createVoiceChatWindow(descriptor, client) {
+    const { itemId: agentId, topicId } = descriptor;
     const voiceChatWindow = new BrowserWindow({
         width: 500,
         height: 700,
@@ -539,12 +545,25 @@ function createVoiceChatWindow(agentId) {
         show: false,
     });
 
-    voiceChatSessions.register(agentId, voiceChatWindow);
+    voiceChatSessions.register(agentId, voiceChatWindow, topicId);
     const voiceWebContentsId = voiceChatWindow.webContents.id;
+    const contents = voiceChatWindow.webContents;
+    const voicePage = path.join(PROJECT_ROOT, 'Voicechatmodules', 'voicechat.html');
+    const binding = { descriptor, client, url: pathToFileURL(voicePage).href };
+    voiceBindings.set(contents, binding);
+    const detach = () => {
+        binding.observation?.abort();
+        binding.observation = null;
+        require('./sovitsHandlers').stopSpeechFrom(contents);
+    };
+    contents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+        if (mainFrame && !inPlace) detach();
+    });
+    contents.once('destroyed', detach);
     const theme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
     voiceChatWindow.webContents.once('did-finish-load', async () => {
         if (voiceChatWindow.isDestroyed() || voiceChatWindow.webContents.isDestroyed()) return;
-        voiceChatWindow.webContents.send('voice-chat-data', { agentId, theme });
+        voiceChatWindow.webContents.send('voice-chat-data', { agentId, topicId, theme });
 
         try {
             const shortcutStatus = await configureNativeVoiceHotkey();
@@ -563,7 +582,7 @@ function createVoiceChatWindow(agentId) {
         }
     });
 
-    voiceChatWindow.loadFile(path.join(PROJECT_ROOT, 'Voicechatmodules', 'voicechat.html'));
+    voiceChatWindow.loadFile(voicePage);
 
     voiceChatWindow.once('ready-to-show', () => {
         voiceChatWindow.show();
@@ -607,10 +626,58 @@ function createVoiceChatWindow(agentId) {
     return voiceChatWindow;
 }
 
-function handleOpenVoiceChatWindow(_event, { agentId } = {}) {
-    if (typeof agentId !== 'string' || !agentId) return;
-    if (voiceChatSessions.focus(agentId)) return;
-    return createVoiceChatWindow(agentId);
+async function handleOpenVoiceChatWindow(event, { agentId, topicId } = {}) {
+    if (!mainWindowSender(() => mainWindow, PROJECT_ROOT)(event)) return { success: false, error: '必须从主聊天窗口打开' };
+    if (typeof agentId !== 'string' || !agentId || typeof topicId !== 'string' || !topicId) {
+        return { success: false, error: '请先选择正式话题' };
+    }
+    const client = await getCoreClient?.();
+    if (!client) return { success: false, error: 'Core 未连接；语音不会另建历史' };
+    if (!voiceChatSessions.focus(agentId, topicId)) createVoiceChatWindow({ itemType: 'agent', itemId: agentId, topicId }, client);
+    return { success: true };
+}
+
+async function handleVoiceCore(event, command = {}) {
+    const contents = event.sender;
+    const binding = voiceBindings.get(contents);
+    if (!binding || event.senderFrame !== contents.mainFrame || event.senderFrame?.url !== binding.url) {
+        throw new Error('VOICE_WINDOW_REQUIRED');
+    }
+    const { descriptor, client } = binding;
+    if (command.action === 'stopAudio') {
+        require('./sovitsHandlers').stopSpeechFrom(contents);
+        return;
+    }
+    if (command.action === 'attach') {
+        binding.observation?.abort();
+        const snapshot = await client.history(descriptor);
+        const controller = new AbortController();
+        if (contents.isDestroyed()) return;
+        binding.observation = controller;
+        client.subscribe(descriptor, (data, type) => {
+            if (!contents.isDestroyed() && !controller.signal.aborted) contents.send('voice-chat:core-event', { type, data });
+        }, controller.signal).catch(error => console.warn('[VoiceChat] Core observation:', error.code || error.message));
+        return snapshot;
+    }
+    if (command.action === 'history') return client.history(descriptor);
+    if (command.action === 'replyState') {
+        if (!binding.workId) return null;
+        const works = await client.status(descriptor, { detached: true });
+        return works.find(work => work.id === binding.workId)?.status || null;
+    }
+    if (command.action === 'send') {
+        if (typeof command.text !== 'string' || !command.text.trim() ||
+            (Number.isFinite(command.deadline) && Date.now() >= command.deadline)) throw new Error('VOICE_INPUT_EXPIRED_OR_EMPTY');
+        return quitAdmission.run(async () => {
+            const result = await client.send(descriptor, { role: 'user', content: command.text }, { detached: true });
+            binding.workId = result?.serverSession?.executionId;
+            return result;
+        });
+    }
+    if (command.action === 'cancelReply' && binding.workId && command.workId === binding.workId) {
+        return quitAdmission.run(() => client.control(descriptor, command.workId, 'cancel', command.operationId));
+    }
+    throw new Error('VOICE_COMMAND_UNAVAILABLE');
 }
 
 function initialize(options) {
@@ -618,12 +685,14 @@ function initialize(options) {
     openChildWindows = options.openChildWindows;
     settingsManager = options.settingsManager;
     PROJECT_ROOT = options.projectRoot;
+    getCoreClient = options.getCoreClient;
 
     if (isInitialized) {
         return;
     }
 
-    ipcMain.on('open-voice-chat-window', handleOpenVoiceChatWindow);
+    ipcMain.handle('open-voice-chat-window', handleOpenVoiceChatWindow);
+    ipcMain.handle('voice-chat:core', handleVoiceCore);
     ipcMain.on('voice-chat:session-ready', (event, ready) => {
         if (findVoiceChatWindowBySender(event.sender)) voiceChatSessions.setReady(event.sender, ready);
     });

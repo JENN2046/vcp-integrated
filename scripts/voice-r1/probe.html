@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+window.addEventListener('error', event => {
+    fetch('/result', { method: 'POST', body: JSON.stringify({ error: event.message || event.target.src || 'Script load error' }) });
+}, true);
+</script>
+<script src="/encoder.js"></script>
+<script src="/recorder.js"></script>
+<script type="module" src="/probe.js"></script>

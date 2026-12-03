@@ -1154,81 +1154,21 @@ try {
     assert.equal(flowlockHistory.filter(message => message?.content === 'fixture response').length, 1,
         'Flowlock non-stream completion must commit exactly one assistant terminal');
     await fs.writeFile(flowlockAgentConfigPath, JSON.stringify(flowlockAgentConfig), 'utf8');
-    await runAuxiliaryWindowScenario({
-        fragment: 'Voicechatmodules/voicechat.html',
-        open: () => page.evaluate(agentId => window.chatAPI.openVoiceChatWindow({ agentId }), identities[0]),
-        closeSelector: '#close-btn-voicechat',
-        label: 'voice',
-    });
+    const voiceWithoutCore = await page.evaluate(({ agentId, topicId }) =>
+        window.chatAPI.openVoiceChatWindow({ agentId, topicId }), { agentId: identities[0], topicId: topics[identities[0]][0] });
+    assert.equal(voiceWithoutCore.success, false);
     await runAuxiliaryWindowScenario({
         fragment: 'rust_assistant_engine/ui/assistant.html',
         open: () => page.evaluate(() => window.chatAPI.assistantAction('open')),
         closeSelector: '#close-btn-assistant',
         label: 'assistant',
     });
-
-    // D7: both auxiliary surfaces must be able to own real operations at the
-    // same time. Opening and settling them independently catches accidental
-    // singleton renderer/stream state, while the final close verifies that
-    // each window reaches its own quiescent terminal before teardown.
-    // Open through the main renderer serially (the two IPC open commands share
-    // one composition root), then run their actual stream operations in
-    // parallel below.
-    await page.evaluate(agentId => window.chatAPI.openVoiceChatWindow({ agentId }), identities[0]);
-    await page.evaluate(() => window.chatAPI.assistantAction('open'));
-    const [concurrentVoicePage, concurrentAssistantPage] = await Promise.all([
-        waitForAuxiliaryPage('Voicechatmodules/voicechat.html'),
-        waitForAuxiliaryPage('rust_assistant_engine/ui/assistant.html'),
-    ]);
-    // The input is enabled before the preload data callback finishes in the
-    // auxiliary windows. Wait for each window's real agent binding before
-    // sending, otherwise the context filter quite correctly rejects events.
-    await concurrentAssistantPage.waitForFunction(() => {
-        const avatar = document.querySelector('#agentAvatar');
-        return Boolean(avatar?.getAttribute('src'))
-            && document.querySelector('#currentChatAgentName')?.textContent !== '划词助手';
-    }, { timeout });
-    await concurrentVoicePage.waitForFunction(() => (
-        document.querySelector('#currentChatAgentName')?.textContent
-        && document.querySelector('#currentChatAgentName')?.textContent !== '语音聊天'
-    ), { timeout });
-    await Promise.all([
-        (async () => {
-            await concurrentVoicePage.type('#messageInput', 'voice-concurrent');
-            await concurrentVoicePage.click('#sendMessageBtn');
-            await concurrentVoicePage.waitForFunction(() => (
-                !document.querySelector('#messageInput')?.disabled
-                && [...document.querySelectorAll('.message-item.assistant .md-content')]
-                    .some(node => /fixture\s+stream\s+complete/.test(node.textContent || ''))
-            ), { timeout });
-        })(),
-        (async () => {
-            await concurrentAssistantPage.type('#messageInput', 'assistant-concurrent');
-            await concurrentAssistantPage.click('#sendMessageBtn');
-            await concurrentAssistantPage.waitForFunction(() => (
-                !document.querySelector('#messageInput')?.disabled
-                && [...document.querySelectorAll('.message-item.assistant .md-content')]
-                    .some(node => /fixture\s+stream\s+complete/.test(node.textContent || ''))
-            ), { timeout });
-        })(),
-    ]);
-    await concurrentVoicePage.click('#close-btn-voicechat');
-    await concurrentAssistantPage.click('#close-btn-assistant');
-    await Promise.all([
-        waitForAuxiliaryClose(concurrentVoicePage),
-        waitForAuxiliaryClose(concurrentAssistantPage),
-    ]);
     const allHistoryFiles = await findFilesNamed(path.join(appData, 'UserData'), 'history.json');
     const parsedHistories = await Promise.all(allHistoryFiles
         .map(async file => ({ file, history: JSON.parse(await fs.readFile(file, 'utf8')) })));
-    const auxiliaryHistories = parsedHistories.filter(({ history }) => history.some(message => (
-        message?.content === 'voice-success' || message?.content === 'assistant-success'
-    )));
-    const durableAuxiliaryLabels = new Set(auxiliaryHistories.flatMap(({ history }) => history
-        .map(message => message?.content)
-        .filter(content => content === 'voice-success' || content === 'assistant-success')));
-    assert.deepEqual([...durableAuxiliaryLabels].sort(), ['assistant-success', 'voice-success'],
-        `Voice and Rust Assistant must each commit a real auxiliary history; histories=${JSON.stringify(parsedHistories.map(({ file, history }) => ({ file, messages: history.map(message => ({ role: message?.role, content: message?.content, thinking: message?.isThinking })) })))}; console=${JSON.stringify(consoleMessages.filter(message => message.type === 'error').slice(-20))}`);
+    const auxiliaryHistories = parsedHistories.filter(({ history }) =>
+        history.some(message => message?.content === 'assistant-success'));
+    assert.equal(auxiliaryHistories.length, 1, 'Rust Assistant must commit its own auxiliary history');
     for (const { file, history } of auxiliaryHistories) {
         assert.equal(history.some(message => message?.isThinking), false, `Auxiliary close persisted a thinking placeholder: ${file}`);
         assert.equal(history.some(message => /fixture\s+stream\s+complete/.test(message?.content || '')), true,

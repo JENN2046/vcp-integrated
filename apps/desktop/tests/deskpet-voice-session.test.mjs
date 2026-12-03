@@ -91,7 +91,7 @@ test('pet bridge prioritizes voice and restores ordinary routing after close', a
     const mainWindow = windowStub();
     const voice = windowStub();
     const bridge = createPetMainBridge({ mainWindow });
-    voiceChatSessions.register('RouteTest', voice);
+    voiceChatSessions.register('RouteTest', voice, 'formal-topic');
     voiceChatSessions.setReady(voice.webContents, true);
     try {
         const pending = bridge.sendFromPet('RouteTest', 'voice');
@@ -100,7 +100,7 @@ test('pet bridge prioritizes voice and restores ordinary routing after close', a
             requestId: voice.sent.at(-1).payload.requestId, success: true,
         });
         assert.equal((await pending).route, 'voice');
-        assert.equal(await bridge.openTopic('RouteTest', 'voicechat_RouteTest'), true);
+        assert.equal(await bridge.openTopic('RouteTest', 'formal-topic'), true);
         assert.equal(mainWindow.actions.length, 0);
         voice.close();
         const normal = bridge.sendFromPet('RouteTest', 'normal');

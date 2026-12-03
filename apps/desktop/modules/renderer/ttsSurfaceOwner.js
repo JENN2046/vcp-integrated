@@ -20,6 +20,8 @@ export function createTtsSurfaceOwner({
     const streamingSources = new Set();
     let streamDecodeTail = Promise.resolve();
     let nextStreamingStartTime = 0;
+    let scheduledMediaSeconds = 0;
+    let playbackWatermark = null;
     let queue = [];
     let playing = false;
     let currentMessageId = null;
@@ -43,6 +45,7 @@ export function createTtsSurfaceOwner({
         playing = false;
         streamDecodeTail = Promise.resolve();
         nextStreamingStartTime = 0;
+        scheduledMediaSeconds = 0;
         if (currentSource) {
             currentSource.onended = null;
             try { currentSource.stop(); } catch (error) { logger.warn?.('[TTS] failed to stop source', error); }
@@ -121,10 +124,18 @@ export function createTtsSurfaceOwner({
             // 提前解码并按音频时钟连续排程，而不是等上一块 onended 后才解码，
             // 避免 MiMo PCM SSE 块之间因 JS 调度和解码产生明显空隙。
             const startAt = Math.max(audioContext.currentTime + 0.025, nextStreamingStartTime);
-            nextStreamingStartTime = startAt + (buffer.duration / normalizedRate);
+            const duration = buffer.duration / normalizedRate;
+            const mediaStart = scheduledMediaSeconds;
+            const mediaEnd = mediaStart + duration;
+            const audioSession = sessionId;
+            nextStreamingStartTime = startAt + duration;
+            scheduledMediaSeconds = mediaEnd;
             source.onended = () => {
                 streamingSources.delete(source);
-                if (!disposed && ownerGeneration === generation && streamingSources.size === 0) {
+                if (disposed || ownerGeneration !== generation) return;
+                if (playbackWatermark?.sessionId === audioSession && playbackWatermark.messageId === msgId &&
+                    Math.abs(playbackWatermark.endedThrough - mediaStart) < 0.001) playbackWatermark.endedThrough = mediaEnd;
+                if (streamingSources.size === 0) {
                     nextStreamingStartTime = 0;
                     setIndicator(currentMessageId, false);
                     currentMessageId = null;
@@ -173,6 +184,7 @@ export function createTtsSurfaceOwner({
             if (incomingSession > sessionId) {
                 stopPlayback();
                 sessionId = incomingSession;
+                playbackWatermark = { sessionId, messageId: msgId, endedThrough: 0 };
             }
             if (!ensureAudioContext()) return;
             // 同一会话可能混发 streaming(网络SSE) 与整段(缓存命中/本地SoVITS)块；
@@ -197,5 +209,6 @@ export function createTtsSurfaceOwner({
         audioContext = null;
     };
 
-    return Object.freeze({ mount, ensureAudioContext, stopPlayback, dispose });
+    return Object.freeze({ mount, ensureAudioContext, stopPlayback, dispose,
+        getPlaybackWatermark: () => playbackWatermark && { ...playbackWatermark } });
 }

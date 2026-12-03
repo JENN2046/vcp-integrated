@@ -1314,9 +1314,10 @@ export function setupEventListeners(deps) {
 
             try {
                 console.log(`[VoiceChat] Opening voice chat for agent: ${currentSelectedItem.id}`);
-                await chatAPI.openVoiceChatWindow({
-                    agentId: currentSelectedItem.id
-                });
+                const topicId = refs.currentTopicId.get();
+                if (!topicId) throw new Error('请先选择正式话题');
+                const result = await chatAPI.openVoiceChatWindow({ agentId: currentSelectedItem.id, topicId });
+                if (!result?.success) throw new Error(result?.error || '正式语音会话不可用');
             } catch (error) {
                 console.error('[VoiceChat] Failed to open voice chat window:', error);
                 uiHelperFunctions.showToastNotification(`打开语音聊天失败: ${error.message}`, 'error');

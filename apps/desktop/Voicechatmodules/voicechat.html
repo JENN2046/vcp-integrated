@@ -36,6 +36,12 @@
         </div>
     </header>
     <div class="chat-messages-container">
+        <div>
+            <button type="button" id="voice-stop-audio">停音</button>
+            <button type="button" id="voice-cancel-reply" disabled>停止当前回复</button>
+            <span id="voice-core-status" role="status">正在连接正式话题…</span>
+            <p id="voice-live-reply" aria-live="polite" hidden></p>
+        </div>
         <div class="chat-messages" id="chatMessages">
             <!-- Messages will be rendered here -->
         </div>

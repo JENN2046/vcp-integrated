@@ -70,3 +70,27 @@ test('TTS owner mount and dispose are idempotent', async () => {
     await harness.owner.dispose();
     assert.equal(harness.unsubscribed, 2);
 });
+
+test('stop during asynchronous decode fences late audio and records only naturally ended media', async () => {
+    const harness = createHarness();
+    harness.owner.mount();
+    harness.emitPlay({ audioData: 'old', msgId: 'old', sessionId: 1 });
+    await harness.flush();
+    harness.emitStop();
+    harness.resolveDecode({ duration: 1 });
+    await harness.flush();
+    harness.emitPlay({ audioData: 'late', msgId: 'old', sessionId: 1 });
+    assert.equal(harness.sources.length, 0);
+    assert.deepEqual(harness.owner.getPlaybackWatermark(), { messageId: 'old', sessionId: 1, endedThrough: 0 });
+    harness.emitPlay({ audioData: 'new', msgId: 'new', sessionId: 2 });
+    await harness.flush();
+    harness.resolveDecode({ duration: 2 });
+    await harness.flush();
+    const ended = harness.sources[0].onended;
+    ended();
+    assert.equal(harness.owner.getPlaybackWatermark().endedThrough, 2);
+    harness.emitStop();
+    ended();
+    assert.equal(harness.owner.getPlaybackWatermark().endedThrough, 2);
+    await harness.owner.dispose();
+});
