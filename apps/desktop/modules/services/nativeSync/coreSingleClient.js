@@ -477,8 +477,10 @@ class CoreSingleClient {
             if (!active.has(data.status)) this.previews.delete(id);
             else this.previews.set(id, preview);
         } else {
-            if (type === 'approval_requested') preview.activity = { type: 'approval', state: 'waiting_approval' };
-            if (type === 'approval_settled') preview.activity = { type: 'approval', state: 'running' };
+            if (type === 'approval_requested' || type === 'approval_settled') {
+                preview.activity = { type: 'approval', state: type === 'approval_requested' ? 'waiting_approval' : 'running' };
+                r.notifyTrustedApproval?.(type, data);
+            }
             if (type === 'tool') preview.activity = { type: 'tool', state: data.status === 'dispatched' ? 'started' : 'settled' };
             if (type === 'resident_presentation') { const { workId, ...presentation } = data; preview.presentation = presentation; }
             this.previews.set(id, preview);

@@ -39,15 +39,19 @@ function createHumanClientIdentity({ root, safeStorage }) {
         }
     }
 
-    async function load(origin) {
+    async function load(origin, onlyExisting = false) {
         if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') {
             throw identityError('TRUSTED_CLIENT_KEYRING_REQUIRED');
         }
         const directory = path.join(root, '.vcp-human-client');
-        await fs.mkdir(directory, { mode: 0o700 }).catch(error => {
+        if (!onlyExisting) await fs.mkdir(directory, { mode: 0o700 }).catch(error => {
             if (error.code !== 'EEXIST') throw error;
         });
-        const stat = await fs.lstat(directory);
+        const stat = await fs.lstat(directory).catch(error => {
+            if (onlyExisting && error.code === 'ENOENT') return null;
+            throw error;
+        });
+        if (!stat) return null;
         if (!stat.isDirectory() || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) {
             throw identityError('TRUSTED_CLIENT_IDENTITY_UNSAFE');
         }
@@ -61,6 +65,7 @@ function createHumanClientIdentity({ root, safeStorage }) {
             privateKey = createPrivateKey(safeStorage.decryptString(Buffer.from(saved.encrypted, 'base64')));
             if (privateKey.asymmetricKeyType !== 'ed25519') throw identityError('TRUSTED_CLIENT_IDENTITY_INVALID');
         } else {
+            if (onlyExisting) return null;
             ({ privateKey } = generateKeyPairSync('ed25519'));
             const encrypted = safeStorage.encryptString(privateKey.export({ type: 'pkcs8', format: 'pem' }));
             try {
@@ -79,6 +84,7 @@ function createHumanClientIdentity({ root, safeStorage }) {
     }
 
     return {
+        existing(value) { return load(normalizeOrigin(value), true); },
         prepare(value) {
             const origin = normalizeOrigin(value);
             if (!pending.has(origin)) {

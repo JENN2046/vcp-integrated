@@ -60,7 +60,7 @@ require = function (id) {
     return result;
 };
 
-const { app, BrowserWindow, webContents, ipcMain, nativeTheme, globalShortcut, screen, clipboard, shell, dialog, protocol, Tray, Menu, powerMonitor } = require('electron'); // Added screen, clipboard, and shell
+const { app, BrowserWindow, webContents, ipcMain, nativeTheme, globalShortcut, screen, clipboard, shell, dialog, protocol, Tray, Menu, Notification, powerMonitor } = require('electron'); // Added screen, clipboard, and shell
 const { registerChartEmbedScheme, installChartEmbedProtocol } = require('./modules/services/chartEmbedProtocol');
 registerChartEmbedScheme(protocol);
 // 文坊中原位打开的网页（scriptorium-page:// 协议），须在 app ready 之前登记。
@@ -942,6 +942,8 @@ function createWindow({ deferLoad = false } = {}) {
         }
     });
 
+    mainWindow.on('focus', () => { void trustedApprovalDelivery.foreground(); });
+
     // Listen for theme changes and notify all relevant windows
 }
 
@@ -966,6 +968,106 @@ function loadMainWindow() {
 let humanClientIdentity;
 let humanIdentityPromptOpen = false;
 
+const { approvalDetails, createTrustedApprovalDelivery } =
+    require('./modules/services/trustedConversation/trustedApprovalDelivery.cjs');
+
+function getHumanClientIdentity() {
+    humanClientIdentity ??= require('./modules/services/trustedConversation/humanClientIdentity.cjs')
+        .createHumanClientIdentity({ root: APP_DATA_ROOT_IN_PROJECT, safeStorage: require('electron').safeStorage });
+    return humanClientIdentity;
+}
+
+function humanClientTransport(origin, identity) {
+    return require('./modules/services/trustedConversation/humanClientTransport.cjs')
+        .createHumanClientTransport(origin, identity);
+}
+
+async function matchesTrustedApprovalConnection({ origin, workspace }) {
+    const binding = await require('./modules/nativeSyncDesktopRuntime').readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
+    return binding?.configured && binding.origin === origin && binding.workspace === workspace;
+}
+
+function isApprovalWindowForeground() {
+    return !isFinalizingQuit && !app.isQuitting && mainWindow && !mainWindow.isDestroyed() &&
+        mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused();
+}
+
+function trustedApprovalErrorCode(error) {
+    return /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code || '') ? error.code : 'TRUSTED_CLIENT_UNAVAILABLE';
+}
+
+async function reviewTrustedApproval(window, connection, transport, sessionId, target, event, isCurrent = () => true, requireForeground = false) {
+    if (!await matchesTrustedApprovalConnection(connection) || !isCurrent() || window.isDestroyed()) return;
+    const detail = approvalDetails(target, event);
+    if (requireForeground && !isApprovalWindowForeground()) return false;
+    const decision = await dialog.showMessageBox(window, {
+        type: 'warning', title: '可信人类审批',
+        message: '核对原 Work、工具和完整参数后作出决定', detail,
+        buttons: ['关闭', '批准', '拒绝'], defaultId: 0, cancelId: 0, noLink: true
+    });
+    if (!decision.response || window.isDestroyed() || isFinalizingQuit || app.isQuitting) return;
+    if (!await matchesTrustedApprovalConnection(connection) || !isCurrent()) {
+        await dialog.showMessageBox(window, { type: 'info', title: '可信人类审批', message: '该审批已结束或连接已切换。' });
+        return;
+    }
+    if (window.isDestroyed() || isFinalizingQuit || app.isQuitting) return;
+    const confirmed = await transport.decideApproval(sessionId, target, decision.response === 1 ? 'approve' : 'deny');
+    await dialog.showMessageBox(window, {
+        type: 'info', title: '可信审批回执', message: confirmed.decision === 'approve' ? '审批已批准。' : '审批已拒绝。',
+        detail: confirmed.requestId + '\n' + confirmed.targetDigest, noLink: true
+    });
+}
+
+const trustedApprovalDelivery = createTrustedApprovalDelivery({
+    isForeground: isApprovalWindowForeground,
+    canOpen: () => !humanIdentityPromptOpen && isApprovalWindowForeground(),
+    async prepare(event) {
+        if (!await matchesTrustedApprovalConnection(event)) return;
+        const identity = await getHumanClientIdentity().existing(event.origin);
+        if (!identity) return;
+        const transport = humanClientTransport(event.origin, identity);
+        const receipt = await transport.authenticate();
+        if (receipt.client?.productionAdmission !== 'ADMITTED') return;
+        const { sessionId } = receipt.session;
+        const pending = await transport.pendingApprovals(sessionId);
+        const target = pending.find(item => item.requestId === event.requestId);
+        if (!target || !await matchesTrustedApprovalConnection(event)) return;
+        approvalDetails(target, event);
+        return { transport, sessionId, target };
+    },
+    notify(activate) {
+        if (isFinalizingQuit || app.isQuitting || !Notification.isSupported()) return null;
+        const notification = new Notification({
+            title: 'VCPChat · 可信审批',
+            body: '有操作等待你确认。点击查看 Work 和完整参数。'
+        });
+        notification.once('click', () => {
+            if (!mainWindow || mainWindow.isDestroyed() || !activate()) return;
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+            void trustedApprovalDelivery.foreground();
+        });
+        notification.show();
+        return notification;
+    },
+    async open(event, { transport, sessionId, target }, isCurrent) {
+        if (!isApprovalWindowForeground()) return false;
+        humanIdentityPromptOpen = true;
+        const window = mainWindow;
+        try {
+            return await reviewTrustedApproval(window, event, transport, sessionId, target, event, isCurrent, true);
+        } catch (error) {
+            if (!window.isDestroyed()) await dialog.showMessageBox(window, {
+                type: 'error', title: '可信人类审批', message: '未能确认审批回执。', detail: trustedApprovalErrorCode(error)
+            });
+        } finally {
+            humanIdentityPromptOpen = false;
+        }
+    },
+    onError: error => console.warn('[Trusted Approval] Desktop delivery unavailable:', trustedApprovalErrorCode(error))
+});
+
 async function prepareHumanClientIdentity() {
     if (humanIdentityPromptOpen) return;
     humanIdentityPromptOpen = true;
@@ -986,9 +1088,7 @@ async function prepareHumanClientIdentity() {
         if (confirmation.response !== 1 || window.isDestroyed()) return;
         const current = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
         if (current?.origin !== connection.origin || !current.configured) return;
-        humanClientIdentity ??= require('./modules/services/trustedConversation/humanClientIdentity.cjs')
-            .createHumanClientIdentity({ root: APP_DATA_ROOT_IN_PROJECT, safeStorage: require('electron').safeStorage });
-        const identity = await humanClientIdentity.prepare(connection.origin);
+        const identity = await getHumanClientIdentity().prepare(connection.origin);
         const action = await dialog.showMessageBox(window, {
             type: 'info', title: '可信审批身份指纹', message: '本机签名身份',
             detail: connection.origin + '\n' + identity.fingerprint,
@@ -997,8 +1097,7 @@ async function prepareHumanClientIdentity() {
         if (!action.response || window.isDestroyed()) return;
         const latest = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
         if (!latest?.configured || latest.origin !== connection.origin) return;
-        const transport = require('./modules/services/trustedConversation/humanClientTransport.cjs')
-            .createHumanClientTransport(connection.origin, identity);
+        const transport = humanClientTransport(connection.origin, identity);
         if (action.response === 2) {
             const decision = await dialog.showMessageBox(window, {
                 type: 'warning', title: '撤销可信审批登记', message: '撤销本机的可信审批身份登记？',
@@ -1025,26 +1124,16 @@ async function prepareHumanClientIdentity() {
         if (receipt.client?.productionAdmission !== 'ADMITTED' || window.isDestroyed()) return;
         const [target] = await transport.pendingApprovals(receipt.session.sessionId);
         if (!target) return;
-        const detail = JSON.stringify(target.args, null, 2);
-        if (!detail || detail.length > 2500) throw Object.assign(Error(), { code: 'TRUSTED_APPROVAL_TARGET_INVALID' });
-        const decision = await dialog.showMessageBox(window, {
-            type: 'warning', title: '可信人类审批',
-            message: '核对工具和参数后作出决定', detail: target.toolName + '\n' + detail,
-            buttons: ['关闭', '批准', '拒绝'], defaultId: 0, cancelId: 0, noLink: true
-        });
-        if (!decision.response || window.isDestroyed()) return;
-        const currentBinding = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
-        if (currentBinding?.origin !== connection.origin || !currentBinding.configured) return;
-        const confirmed = await transport.decideApproval(receipt.session.sessionId, target, decision.response === 1 ? 'approve' : 'deny');
-        await dialog.showMessageBox(window, {
-            type: 'info', title: '可信审批回执', message: confirmed.decision === 'approve' ? '审批已批准。' : '审批已拒绝。',
-            detail: confirmed.requestId + '\n' + confirmed.targetDigest, noLink: true
-        });
+        const event = trustedApprovalDelivery.takeForManualReview(target.requestId, connection);
+        await reviewTrustedApproval(window, connection, transport, receipt.session.sessionId, target, event,
+            event ? () => event.expiresAt > Date.now() : undefined);
     } catch (error) {
-        const code = /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code || '') ? error.code : 'TRUSTED_CLIENT_UNAVAILABLE';
-        await dialog.showMessageBox({ type: 'error', title: '可信审批身份', message: '可信审批身份暂不可用。', detail: code });
+        await dialog.showMessageBox({
+            type: 'error', title: '可信审批身份', message: '可信审批身份暂不可用。', detail: trustedApprovalErrorCode(error)
+        });
     } finally {
         humanIdentityPromptOpen = false;
+        void trustedApprovalDelivery.foreground();
     }
 }
 
@@ -2147,6 +2236,7 @@ if (!gotTheLock) {
             agentConfigManager, groupChat, tavernHandlers, fileManager, settingsManager: appSettingsManager,
             historyAuthority, waitForHistory: () => chatDataServiceStartPromise,
             isolated: Boolean(isolatedAppDataRoot),
+            notifyTrustedApproval: trustedApprovalDelivery.onEvent,
             withCorePairing: configure => nativeConnections.withCorePairing(configure),
             invalidateAgentCaches: () => require('./modules/ipc/agentHandlers').invalidateCaches(),
         };
@@ -2342,6 +2432,7 @@ if (!gotTheLock) {
     });
 
     app.on('will-quit', () => {
+        trustedApprovalDelivery.clear();
         // 0. Clean up the ready signal file for the native splash screen
         const readyFile = NATIVE_SPLASH_READY_FILE;
         if (fs.existsSync(readyFile)) {

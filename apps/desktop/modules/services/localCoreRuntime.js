@@ -77,7 +77,7 @@ class LocalCoreClient extends CoreSingleClient {
 }
 
 async function openLocalCore({ queue, appDataRoot, workspace, readSettings, readAgent, readGroup,
-    ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, storeAttachment, writeOwner, notifyDirectory,
+    ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, notifyTrustedApproval, storeAttachment, writeOwner, notifyDirectory,
     remoteOrigin, remoteToken, remotePairCode, expectedStorageId = process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID,
     assertActive = () => {}, connectionStatus }) {
     assertActive();
@@ -285,6 +285,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     }
     const runtime = {
         enabled: true, root, dir, workspace, base, queue, notify, notifyExecutionStatus, notifyGroupEvent, storeAttachment, readOnly: false,
+        notifyTrustedApproval: remote ? (type, event) => notifyTrustedApproval?.(type, event, endpoint.origin, workspace) : undefined,
         connectionStatus: status,
         groupModes: new Map(), localTopics: new Map(),
         attachments: { localFile: DesktopAttachments.prototype.localFile.bind({ root }) },

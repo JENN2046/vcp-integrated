@@ -30,7 +30,7 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
     const {
         ipcMain, getMainWindow = () => mainWindow, BrowserWindow, agentConfigManager,
         groupChat, fileManager, waitForHistory, tavernHandlers,
-        isolated, invalidateAgentCaches, connectionStatus,
+        isolated, invalidateAgentCaches, connectionStatus, notifyTrustedApproval,
     } = dependencies;
     function broadcast(channel, change) {
         let sent = false;
@@ -81,6 +81,7 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                     storeAttachment: (...args) => fileManager.storeFile(...args),
                     notify: change => broadcast('history-file-updated', change),
                     notifyExecutionStatus: change => broadcast('native-sync:executions-changed', change),
+                    notifyTrustedApproval,
                     notifyGroupEvent: event => broadcast('vcp-stream-event', event)
                 });
                 if (tavernHandlers) {
