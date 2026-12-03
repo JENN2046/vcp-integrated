@@ -219,6 +219,33 @@
       "resolution": "Compare the fork merge base, initial integrated import, integrated baseline and fixed main separately. Retain Core execution identity, controlled batch and diary scopes. Inherit the native parser, marker matching, abort propagation, LightMemo admission, async file store and callback authentication. Keep ChannelHub event ingress reserved to its own authenticator."
     },
     "fixtureNotes": "Optional plugin sources use blocked or example manifests. The native host tests opt in using a separate test directory with fresh synthetic data.",
+    "nativeTrustInheritance": {
+      "integratedBase": "3b38dc98d0696e1b9553989ad1f50891bbb7d232",
+      "upstreamHead": "834ab0d2242e3c2c1f3760f729abaf3ff69c95a3",
+      "upstreamChanges": [
+        "17dad9cb",
+        "be5905c2",
+        "5b90d2d7",
+        "ef5d8658",
+        "92d9045a",
+        "33021b47",
+        "4a6936aa",
+        "834ab0d2"
+      ],
+      "scope": "Native vault and migration, independently authenticated loopback HumanTool, admin browser notification ticket, scoped MiMo callback, local AA/Magi result publication, optional JEV review and native admin UI.",
+      "retainedIntegratedAuthority": [
+        "Core paired device tickets and revocation",
+        "C2 exact signed dispatch and original parameters",
+        "first settlement and invocation receipts",
+        "personal memory scope and no external full-diary disclosure",
+        "ChannelHub and separate distributed authentication"
+      ],
+      "operatorChoices": [
+        "HumanTool exposes only the reviewed installed local ArtistMatcher actions. Legacy caller migration must precede production cutover.",
+        "JEV rule defaults disabled and empty. Standalone exact native action metadata is eligible. Core Work and argument bodies do not leave through this integration.",
+        "MiMo callback token is process-scoped. Drain ongoing background work or inspect durable receipts before migration."
+      ]
+    },
     "toolAndCollaborationInheritance": {
       "integratedBase": "a04851da661ce3755f16d34f9c63cd7514a51966",
       "upstreamHead": "834ab0d2242e3c2c1f3760f729abaf3ff69c95a3",

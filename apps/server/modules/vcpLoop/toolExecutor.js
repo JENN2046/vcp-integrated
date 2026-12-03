@@ -11,6 +11,8 @@ const jevToolCallExp = require('../jevToolCallExp');
 const { coreJevToolAdmission } = require('../../core/jevToolAdmission');
 const nativeExecution = require('../requestExecutionContext');
 const protocolCorrection = require('./protocolCorrection');
+const trust = require('../trustRuntime');
+const { referencesVault } = require('../protectedToolArgs');
 
 const VCP_TIMED_CONTACTS_DIR = path.join(__dirname, '..', '..', 'VCPTimedContacts');
 const RESIDENT_TOOL_NAME = 'AGENTSOSResident';
@@ -454,6 +456,9 @@ class ToolExecutor {
     const executionOptions = { archeryNoReply: !!archeryNoReply };
     const prepare = preparations.get(this.pluginManager.executionBridgeRegistry)?.get(name);
     if (prepare) await prepare({ args, river, executionOptions });
+    if (referencesVault(args) || trust.containsVaultMarker(args) || trust.shellInputReferencesVaultDirectory(name, args)) {
+      return this._createErrorResult(name, 'Protected tool arguments');
+    }
     const recordHandle = toolCallRecordStore.beginRecord({
       toolName: name,
       args,
