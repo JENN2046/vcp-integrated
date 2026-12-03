@@ -122,7 +122,7 @@
 | E68 | trusted-diary-write-isolated/desktop-candidate-605027e/c2-authorized-activation-inputs 的 C2-PRODUCTION-NATIVE-ENROLLMENT.json | Jenn 在 jenn-home 完成原生登记。正式登记库仅有一个 C2 客户端，状态 ENROLLED/ADMITTED，Ed25519 公钥指纹与批准值匹配。登记库和回滚锚 epoch 1、提交摘要一致，仍分属独立设备。五项服务正常。 | 只验收生产客户端登记。Kerr 授权原样，DailyNote 仍停用，独立日记验收目录为空。真正的高敏审批及日记写入另行授权和验收。 |
 | E69 | trusted-diary-write-isolated 的 diary-production/CREATE-DIARY-APPROVED.json、desktop-approval-ux-e7879bc/DIARY-WORK-STATUS.json | Jenn 在正式可信桌面实际批准创建，Work `fdf81f95…576c` 的原生 DailyNote 回执为 returned，文件仅位于 `QA-Diary-Approval-20261203`。此前更新 Work `a31993a4…9c68` 已结束，工具调用表没有记录。验收文件 SHA-256 与创建回执一致，未发现更新或整理。 | 正式高敏签名和日记创建已通过。旧 Work 未重放。新审批及最终写权撤回见 E70。 |
 | E70 | trusted-diary-write-isolated/desktop-approval-ux-e7879bc 的 CANDIDATE-ACCEPTANCE.json、NATIVE-NOTIFICATION-ACCEPTANCE.json、NEW-UPDATE-WORK.json、FINAL-ORGANIZE-WORK.json、FINAL-NATIVE-INDEX.json、DIARY-QA-CLOSEOUT.json | e7879bc 使用现有观察流和签名通道。34 项定向回归、Linux AppImage 冷启动与 142 项运行资产校验通过。隔离桌面出现系统通知，模拟点击打开同一原生确认，关窗未提交签名。jenn-home 用原配对验证正式更新 `8730a12b…34e1` 自动弹窗及签名成功。正式后台整理 `50aeb037…0b0c` 经可信签名执行成功，操作前桌面处于最小化。 | 正式创建、精确更新、目录内整理和索引回读均通过。索引含新内容，旧活跃路径已退出，归档路径仍在索引中。验收写权限已撤回，其他授权原样，临时整理声明已恢复，Core PID 未变。后台系统通知点击的生产侧独立确认尚未记录。 |
-| E71 | trusted-diary-write-isolated/owner-diary-create-candidate 的 AUTHORIZATION-REVIEW.json、PRODUCTION-READONLY.json、DIARY-APPROVAL-REGRESSION.log、ISOLATED-HOST-REGRESSION.log | bfd9c27 新增独立的 `diaryCreates`。仅匹配 v2 正式 Owner 与原生人格绑定、精确同名目录和实际作者。沿用原生排他创建及索引队列，每次建目录和写文件前复核授权。11 项日记审批回归和 16 项隔离宿主回归通过。普通审批仍按实际目录及作者匹配，历史更新与整理仍需独立写权和可信签名。 | 待 Jenn 确认生产启用。唯一候选为 personal / Kerr / Kerr，只允许 `DailyNote:create`。独立 Kerr 目录目前不存在，首次获准创建时按需建立。现有阅读目录维持原授权。生产拟仅更新 5 个服务端文件，为 Kerr 增加现有原生工具声明和这一项授权。现场尚未写入或重启。 |
+| E71 | trusted-diary-write-isolated/owner-diary-create-candidate 的 PRODUCTION-RESULT.json、PRODUCTION-ACTIVATION.json、NATIVE-FORMAT-WORK.json、FINAL-PRODUCTION-STATE.json | 经 Jenn 确认，bfd9c27 更新正式 Core 的 5 个运行文件，并追加 Kerr 工具声明和 personal / Kerr / Kerr 的 `diaryCreates`。Core 重启一次，账本、审批和信任库核对一致。正式 Work `8273365d…c79e` 获得一次 DailyNote returned 回执，创建 `Kerr/2026-12-03-13_40_39-E71-Kerr-Owner-Create.txt`。署名 Kerr，原生索引命中唯一标记，验收窗口内零 DailyNote 审批请求。 | 正式本人创建通过。AA 和其他目录的授权保持原样，历史更新及整理继续沿用现有独立写权及可信签名。首条 Work `7dcb7441…92c4` 输出既有 `seed:tool_call` 文本，零工具调用及日记副作用。新 Work 明确使用现有 VCP 区块，工具协议未更改。冷备及恢复清单位于部署回执，五项服务健康。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
@@ -134,12 +134,12 @@
 | --- | --- |
 | 可信人类审批 | 指定 jenn-home 正式登记、前台自动确认及日记签名执行均通过。系统通知及点击联动通过隔离桌面验证；生产后台整理已有签名回执，通知点击缺独立确认。E65–E70 |
 | 通用异步 Provider | BLOCKED。旧 SiliconFlow 绑定的目录请求返回 401，缺适用模型。恢复获准的 Provider 后一次验清受理、后台任务、回调、结果读取与防重。E59、E61 |
-| 其他高敏、外部或独立领域能力 | 保留对应插件行的原范围和实际准入条件。UrlFetch 浏览器需要隔离运行时及安全资源出口，公开正文继续用已验收的 AnySearch。独立 Kerr 日记等待权威语料，图表外部数据源、其他定时工具及业务写入保持现有边界。E07、E22、E47、E49、E50、E57 |
+| 其他高敏、外部或独立领域能力 | 保留对应插件行的原范围和实际准入条件。UrlFetch 浏览器需要隔离运行时及安全资源出口，公开正文继续用已验收的 AnySearch。Kerr 的早期独立日记仍缺权威语料，图表外部数据源、其他定时工具及业务写入保持现有边界。E07、E22、E47、E49、E50、E57 |
 
 ## 历史依赖与稳定观察
 
 - 旧公网入口的使用者尚未完全归属。旧 VCP 与 New API 共用访问日志，早期计数不用于下线决策。旧路由继续沿用。E26、E30
-- 旧日记差异和历史恢复资产保留作为权威与回退证据。独立 Kerr 日记仍缺权威语料。E07、E26、E30
+- 旧日记差异和历史恢复资产保留作为权威与回退证据。Kerr 的早期独立日记仍缺权威语料。首条自主创建及索引核对见 E71。E07、E26、E30、E71
 - 继承 NEON 审查结论。历史规则投影只作兼容证据，共享规则启用仍需显式初始化，旧写入回退须先核对兼容。兼容依赖及外部 Provider 问题留档。见[架构基线](ARCHITECTURE.md#已确认的目标契约与当前差异)。
 - TurnSink 后置结算重复与跨应用依赖列为观察后的减法候选。
 - 现役进入稳定日用观察，冻结 E55、E57 与已验收的记忆、客户端及账本路径。观察期间只处理真实缺陷和明确授权的新需求。E62
