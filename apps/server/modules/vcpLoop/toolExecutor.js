@@ -10,6 +10,7 @@ const jevRiverReranker = require('../jevRiverReranker'); // river semantic:N 的
 const jevToolCallExp = require('../jevToolCallExp');
 const { coreJevToolAdmission } = require('../../core/jevToolAdmission');
 const nativeExecution = require('../requestExecutionContext');
+const protocolCorrection = require('./protocolCorrection');
 
 const VCP_TIMED_CONTACTS_DIR = path.join(__dirname, '..', '..', 'VCPTimedContacts');
 const RESIDENT_TOOL_NAME = 'AGENTSOSResident';
@@ -516,7 +517,8 @@ class ToolExecutor {
       if (residentProposalCall) {
         return this._failResidentProposal('PROPOSAL_DISPATCH_FAILED', recordHandle);
       }
-      const message = `未找到名为 "${name}" 的插件`;
+      const mismatch = protocolCorrection.buildRoleToolMismatchHint(name, args, { pluginManager: this.pluginManager });
+      const message = `未找到名为 "${name}" 的插件${mismatch.isMismatch ? `。${mismatch.hint}` : ''}`;
       const errorResult = this._createErrorResult(name, message);
       toolCallRecordStore.finishRecord(recordHandle, {
         success: false,

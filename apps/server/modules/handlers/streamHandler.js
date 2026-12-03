@@ -7,6 +7,7 @@ const finalContextStore = require('../finalContextStore.js');
 const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, isMalformedFunctionCall, collectStreamToolCalls, admitNativeCalls, rejectionNotice, prepareNativeToolMessages } = require('../nativeToolLoop');
+const protocolCorrection = require('../vcpLoop/protocolCorrection');
 
 const {
   extractReasoningText,
@@ -181,10 +182,14 @@ class StreamHandler {
     let currentMessagesForLoop = originalBody.messages ? JSON.parse(JSON.stringify(originalBody.messages)) : [];
     let recursionDepth = 0;
     const maxRecursion = maxVCPLoopStream || 5;
+    const maxCorrectionRetries = protocolCorrection.getMaxCorrectionRetries(this.context.maxProtocolCorrectionRetries);
+    let correctionRetries = 0;
+    let enteredToolExecution = false;
     let currentAIContentForLoop = '';
     let chatLogs = [];
     let oneRingAssistantTurnParts = [];
     let validUpstreamTurns = true;
+    let prevValidUpstreamTurns = true;
     let completed = false;
     let finalContent;
     let upstreamIdleTimedOut = false;
@@ -318,6 +323,7 @@ class StreamHandler {
         let ownedNativeTurn = null;
         let invalidOwnedNativeTurn = false;
         let unframedProposal = false;
+        let nativeRejection = null;
         const nativeToolFrames = [];
         const MAX_NATIVE_TOOL_BYTES = 4 * 1024 * 1024;
         let nativeToolBytes = 0;
@@ -339,7 +345,7 @@ class StreamHandler {
           return {
             content: collectedContentThisTurn, message, malformedFunctionCall,
             streamAborted, hasPayloadError, sawNativeToolCall: nativeToolCallCommitted,
-            ownedNativeTurn, invalidOwnedNativeTurn,
+            ownedNativeTurn, invalidOwnedNativeTurn, nativeRejection,
             finishReason, nativeFinishReason,
             completed: !streamAborted && !invalidPayload && aiResponse.ok && (
               (collectedContentThisTurn.trim().length > 0 &&
@@ -539,7 +545,23 @@ class StreamHandler {
           if (this.context.ownsNativeVcpTools) {
             const { calls, normalized } = batch;
             const notice = rejectionNotice(batch, originalBody);
-            if (notice) writeProviderClientChunk(`data: ${JSON.stringify({ object:'chat.completion.chunk', model:originalBody.model, choices:[{ index:0, delta:{content:notice}, finish_reason:null }] })}\n\n`);
+            const canPotentiallyRetryAllRejected =
+              !calls.length &&
+              batch.rejected.length > 0 &&
+              !vcpToolUseForbidden &&
+              typeof fetchWithRetry === 'function' &&
+              !enteredToolExecution && correctionRetries < maxCorrectionRetries &&
+              !ToolCallParser.endsWithCompleteToolRequest?.(collectedContentThisTurn);
+            if (notice && !canPotentiallyRetryAllRejected) sink.onProtocolFrame(`data: ${JSON.stringify({ object:'chat.completion.chunk', model:originalBody.model, choices:[{ index:0, delta:{content:notice}, finish_reason:null }] })}\n\n`);
+            if (batch.rejected.length > 0) {
+              nativeRejection = {
+                notice,
+                noticeEmitted: Boolean(notice && !canPotentiallyRetryAllRejected),
+                rejected: batch.rejected,
+                acceptedCount: calls.length,
+                diagnostics: protocolCorrection.diagnoseNativeBatch(entries, batch, pluginManager)
+              };
+            }
             if (!calls.length) {
               invalidOwnedNativeTurn = !ToolCallParser.endsWithCompleteToolRequest?.(collectedContentThisTurn);
               invalidPayload = invalidOwnedNativeTurn;
@@ -954,6 +976,7 @@ class StreamHandler {
     if (DEBUG_MODE) console.log('[VCP Stream Loop] Processing initial AI call.');
     let initialAIResponseData = await processAIResponseStreamHelper(firstAiAPIResponse, true);
     let lastAIResponseData = initialAIResponseData;
+    let lastTurnFinishReason = initialAIResponseData.finishReason || null;
     let lastTurnSawNativeToolCall = Boolean(initialAIResponseData.sawNativeToolCall);
     let currentResidentFrame = initialAIResponseData.residentFrame || null;
     if (currentResidentFrame?.kind === 'INVALID') {
@@ -972,7 +995,10 @@ class StreamHandler {
     while (!upstreamIdleTimedOut && recursionDepth < maxRecursion) {
       // A truncated/invalid provider turn is display data, never an execution
       // acceptance point. Do not dispatch even a syntactically complete prefix.
-      if (!validUpstreamTurns) {
+      const rejectedBeforeExecution = !enteredToolExecution && lastAIResponseData.invalidOwnedNativeTurn &&
+        lastAIResponseData.nativeRejection?.acceptedCount === 0 && !lastAIResponseData.hasPayloadError &&
+        !lastAIResponseData.streamAborted && !lastAIResponseData.malformedFunctionCall;
+      if (!validUpstreamTurns && !rejectedBeforeExecution) {
         sink.disableReplay();
         if (!sink.isClosed() && !abortController?.signal.aborted) {
           try {
@@ -996,6 +1022,95 @@ class StreamHandler {
       const roundStartIndex = currentMessagesForLoop.length;
       const nativeTurn = lastAIResponseData.ownedNativeTurn;
       const nativeReasoning = lastAIResponseData.message?.reasoning_content;
+      const canRetryRejectedNative = Boolean(
+        rejectedBeforeExecution &&
+        !vcpToolUseForbidden &&
+        typeof fetchWithRetry === 'function' &&
+        !enteredToolExecution && correctionRetries < maxCorrectionRetries &&
+        !abortController?.signal.aborted &&
+        !sink.isClosed()
+      );
+
+      if (canRetryRejectedNative) {
+        correctionRetries += 1;
+        const assistantBody = (currentAIContentForLoop && currentAIContentForLoop.trim())
+          ? currentAIContentForLoop
+          : '（上一轮发起了格式无效的原生工具调用）';
+        let partialAssistant = [{ role: 'assistant', content: assistantBody }];
+        if (enableRoleDivider && enableRoleDividerInLoop) {
+          partialAssistant = roleDivider.process(partialAssistant, {
+            ignoreList: roleDividerIgnoreList,
+            switches: roleDividerSwitches,
+            scanSwitches: roleDividerScanSwitches,
+            removeDisabledTags: roleDividerRemoveDisabledTags,
+            skipCount: 0
+          });
+        }
+        currentMessagesForLoop.push(...partialAssistant);
+        currentMessagesForLoop.push({
+          role: 'user',
+          content: protocolCorrection.buildNativeCorrectionPrompt(lastAIResponseData.nativeRejection.diagnostics)
+        });
+        console.warn(`[VCP Protocol Correction] requestId=${id || 'unknown'} 原生 FC 整批被拒，正在内存纠偏重试（第 ${correctionRetries}/${maxCorrectionRetries} 次）`);
+        if (currentAIContentForLoop && currentAIContentForLoop.trim() && !sink.isClosed()) {
+          try {
+            sink.onProtocolFrame(`data: ${JSON.stringify({
+              id: `chatcmpl-VCP-separator-${Date.now()}`,
+              object: 'chat.completion.chunk',
+              choices: [{ index: 0, delta: { content: '\n' }, finish_reason: null }],
+            })}\n\n`);
+          } catch (_) {}
+        }
+        const retryKeepAlive = setInterval(() => {
+          touchRequestActivity?.();
+          if (!sink.isClosed()) {
+            try { sink.onProtocolFrame(': vcp-correction-keepalive\n\n'); } catch (_) {}
+          }
+        }, 5000);
+        retryKeepAlive.unref?.();
+        let retryAiResponse;
+        try {
+          if (this.context.handoffGate?.isReady()) await waitForHandoff();
+          if (abortController.signal.aborted || sink.isClosed()) break;
+          const retryBody = prepareLoopRequest(roundStartIndex);
+          if (!retryBody) { completed = false; break; }
+          retryAiResponse = await fetchWithRetry(
+            `${apiUrl}/v1/chat/completions`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiKey}`,
+                Accept: 'text/event-stream',
+              },
+              body: JSON.stringify(retryBody),
+              signal: abortController.signal,
+            },
+            { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates }
+          );
+        } finally {
+          clearInterval(retryKeepAlive);
+        }
+        if (!retryAiResponse.ok) {
+          sink.onUpstreamError?.({ status: retryAiResponse.status, phase: 'Native Protocol Correction' });
+          completed = false;
+          break;
+        }
+        const retryAIResponseData = await processAIResponseStreamHelper(retryAiResponse, false);
+        lastAIResponseData = retryAIResponseData;
+        lastTurnSawNativeToolCall = Boolean(retryAIResponseData.sawNativeToolCall);
+        lastTurnFinishReason = retryAIResponseData.finishReason || null;
+        validUpstreamTurns = prevValidUpstreamTurns && retryAIResponseData.completed;
+        currentAIContentForLoop = retryAIResponseData.content;
+        if (currentAIContentForLoop && currentAIContentForLoop.trim()) {
+          oneRingAssistantTurnParts.push(currentAIContentForLoop);
+        }
+        if (writeChatLog) {
+          chatLogs.push({ request: { messages: currentMessagesForLoop }, response: retryAIResponseData.message });
+        }
+        continue;
+      }
+
       let assistantMessages = [nativeTurn ? {
         role: 'assistant',
         content: currentAIContentForLoop || null,
@@ -1013,10 +1128,107 @@ class StreamHandler {
       }
       currentMessagesForLoop.push(...assistantMessages);
 
-      const toolCalls = vcpToolUseForbidden || lastTurnSawNativeToolCall || lastAIResponseData.invalidOwnedNativeTurn
-        ? []
-        : nativeTurn?.normalized ?? ToolCallParser.parse(currentAIContentForLoop);
+      let textProtocolErrors = [];
+      let toolCalls;
+      if (vcpToolUseForbidden || lastTurnSawNativeToolCall || lastAIResponseData.invalidOwnedNativeTurn) {
+        toolCalls = [];
+      } else if (nativeTurn) {
+        toolCalls = nativeTurn.normalized;
+      } else {
+        const textInspection = protocolCorrection.inspectTextToolCalls(currentAIContentForLoop, {
+          ToolCallParser,
+          pluginManager
+        });
+        toolCalls = textInspection.validCalls;
+        textProtocolErrors = textInspection.protocolErrors;
+      }
+
+      if (toolCalls.length === 0 && textProtocolErrors.length > 0) {
+        const isLengthTruncated = lastTurnFinishReason === 'length' || lastAIResponseData?.nativeFinishReason === 'length';
+        const canRetryText =
+          !isLengthTruncated &&
+          typeof fetchWithRetry === 'function' &&
+          !enteredToolExecution && correctionRetries < maxCorrectionRetries &&
+          !abortController?.signal.aborted &&
+          !sink.isClosed();
+        if (canRetryText) {
+          correctionRetries += 1;
+          currentMessagesForLoop.push({
+            role: 'user',
+            content: protocolCorrection.buildTextCorrectionPrompt(textProtocolErrors)
+          });
+          console.warn(`[VCP Protocol Correction] requestId=${id || 'unknown'} 文本工具协议校验失败 (${textProtocolErrors.map(e => e.errorCode).join(', ')})，正在内存纠偏重试（第 ${correctionRetries}/${maxCorrectionRetries} 次）`);
+          if (!sink.isClosed()) {
+            try {
+              sink.onProtocolFrame(`data: ${JSON.stringify({
+                id: `chatcmpl-VCP-separator-${Date.now()}`,
+                object: 'chat.completion.chunk',
+                choices: [{ index: 0, delta: { content: '\n' }, finish_reason: null }],
+              })}\n\n`);
+            } catch (_) {}
+          }
+          const retryKeepAlive = setInterval(() => {
+            touchRequestActivity?.();
+            if (!sink.isClosed()) {
+              try { sink.onProtocolFrame(': vcp-correction-keepalive\n\n'); } catch (_) {}
+            }
+          }, 5000);
+          retryKeepAlive.unref?.();
+          let retryAiResponse;
+          try {
+            if (this.context.handoffGate?.isReady()) await waitForHandoff();
+            if (abortController.signal.aborted || sink.isClosed()) break;
+            const retryBody = prepareLoopRequest(roundStartIndex);
+            if (!retryBody) { completed = false; break; }
+            retryAiResponse = await fetchWithRetry(
+              `${apiUrl}/v1/chat/completions`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${apiKey}`,
+                  Accept: 'text/event-stream',
+                },
+                body: JSON.stringify(retryBody),
+                signal: abortController.signal,
+              },
+              { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates }
+            );
+          } finally {
+            clearInterval(retryKeepAlive);
+          }
+          if (!retryAiResponse.ok) {
+            sink.onUpstreamError?.({ status: retryAiResponse.status, phase: 'Text Protocol Correction' });
+            completed = false;
+            break;
+          }
+          const retryAIResponseData = await processAIResponseStreamHelper(retryAiResponse, false);
+          lastAIResponseData = retryAIResponseData;
+          lastTurnSawNativeToolCall = Boolean(retryAIResponseData.sawNativeToolCall);
+          lastTurnFinishReason = retryAIResponseData.finishReason || null;
+          validUpstreamTurns = prevValidUpstreamTurns && retryAIResponseData.completed;
+          currentAIContentForLoop = retryAIResponseData.content;
+          if (currentAIContentForLoop && currentAIContentForLoop.trim()) {
+            oneRingAssistantTurnParts.push(currentAIContentForLoop);
+          }
+          if (writeChatLog) {
+            chatLogs.push({ request: { messages: currentMessagesForLoop }, response: retryAIResponseData.message });
+          }
+          continue;
+        }
+        if (!sink.isClosed()) {
+          const errSummary = textProtocolErrors.map(e => `${e.errorCode}: ${e.message}`).join('；');
+          sink.onProtocolFrame(`data: ${JSON.stringify({
+            object: 'chat.completion.chunk', model: originalBody.model, vcp_incomplete: true,
+            choices: [{ index: 0, delta: { content: `\n[VCP 工具协议校验未通过，本轮工具未执行：${errSummary}]\n` }, finish_reason: null }]
+          })}\n\n`);
+        }
+      }
+
       if (lastAIResponseData.invalidOwnedNativeTurn && !sink.isClosed()) {
+        if (lastAIResponseData.nativeRejection?.notice && !lastAIResponseData.nativeRejection?.noticeEmitted) {
+          sink.onProtocolFrame(`data: ${JSON.stringify({ object:'chat.completion.chunk', model:originalBody.model, choices:[{ index:0, delta:{content:lastAIResponseData.nativeRejection.notice}, finish_reason:null }] })}\n\n`);
+        }
         sink.onProtocolFrame(`data: ${JSON.stringify({
           object: 'chat.completion.chunk', model: originalBody.model, vcp_incomplete: true,
           choices: [{ index: 0, delta: { content: '\n[VCP 原生工具调用格式无效，本批未执行。]\n' }, finish_reason: null }]
@@ -1091,6 +1303,7 @@ class StreamHandler {
       // 执行 Archery 调用
       const archeryLogs = await Promise.all(archeryCalls.map(async (toolCall, index) => {
         try {
+          enteredToolExecution = true;
           const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForLoop);
           const isError = !result.success || (result.raw && this.context.isToolResultError(result.raw));
 
@@ -1119,11 +1332,15 @@ class StreamHandler {
       if (sink.isClosed() || abortController?.signal.aborted) break;
       const archeryGroups = archeryReceiptGroups.filter(Boolean);
       const archeryErrorContents = archeryGroups.flatMap(group => group.parts);
+      const textProtocolErrorGroups = !nativeTurn
+        ? textProtocolErrors.map(err => protocolCorrection.createTextProtocolErrorResult(err))
+        : [];
 
+        const combinedArcheryGroups = [...archeryGroups, ...textProtocolErrorGroups];
       // 处理纯 Archery 的错误或用户审核留言；成功留言不改变工具成功状态。
-      if (normalCalls.length === 0 && archeryErrorContents.length > 0) {
+      if (normalCalls.length === 0 && combinedArcheryGroups.length > 0) {
         if (nativeTurn) currentMessagesForLoop.push(...await prepareNativeToolMessages(nativeTurn.calls, archeryGroups, maybeTranslateToolPayloadMedia));
-        else currentMessagesForLoop.push(await buildToolPayloadMessage(archeryGroups));
+        else currentMessagesForLoop.push(await buildToolPayloadMessage(combinedArcheryGroups));
 
         if (!sink.isClosed()) {
           try {
@@ -1170,6 +1387,8 @@ class StreamHandler {
           }
           lastAIResponseData = nextAIResponseData;
           lastTurnSawNativeToolCall = Boolean(nextAIResponseData.sawNativeToolCall);
+          lastTurnFinishReason = nextAIResponseData.finishReason || null;
+          prevValidUpstreamTurns = validUpstreamTurns;
           validUpstreamTurns = validUpstreamTurns && nextAIResponseData.completed;
           currentAIContentForLoop = nextAIResponseData.content;
           if (currentAIContentForLoop && currentAIContentForLoop.trim()) {
@@ -1214,6 +1433,7 @@ class StreamHandler {
       // 执行普通调用
       if (residentProposalCalls.length > 0) residentProposalExecuted = true;
       touchRequestActivity?.();
+      enteredToolExecution = true;
       const toolResults = await toolExecutor.executeAll(
         normalCalls,
         clientIp,
@@ -1299,7 +1519,8 @@ class StreamHandler {
           callId: normalCalls[index]?.[NATIVE_CALL_ID],
           parts: result.contentForAI ?? result.content
         })),
-        ...archeryGroups
+        ...archeryGroups,
+        ...textProtocolErrorGroups
       ];
       if (nativeTurn) currentMessagesForLoop.push(...await prepareNativeToolMessages(nativeTurn.calls, modelResultGroups, maybeTranslateToolPayloadMedia));
       else currentMessagesForLoop.push(await buildToolPayloadMessage(modelResultGroups, maybeTranslateToolPayloadMedia));
@@ -1349,6 +1570,8 @@ class StreamHandler {
         failResidentProposalStream('PROPOSAL_SEQUENCE_REJECTED');
         return;
       }
+      lastTurnFinishReason = nextAIResponseData.finishReason || null;
+      prevValidUpstreamTurns = validUpstreamTurns;
       validUpstreamTurns = validUpstreamTurns && nextAIResponseData.completed;
       currentAIContentForLoop = nextAIResponseData.content;
       if (currentAIContentForLoop && currentAIContentForLoop.trim()) {

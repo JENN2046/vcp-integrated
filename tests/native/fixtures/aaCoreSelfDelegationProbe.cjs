@@ -6,6 +6,7 @@ const prompt='KERR_SHARED_PERSONA_FIXTURE. Work on the isolated engineering test
 const editedPrompt='KERR_EDITED_NATIVE_PERSONA_FIXTURE. Use the newer isolated instruction.';
 const parentModel='parent-kerr-fixture',childModel='child-kerr-fixture',scope='Kerr fixture diary';
 let pm,core,provider,api,closed=false,peak=0,parentCalls=0,active=0,callbackCalls=0,errors=[];
+let rejectedChildFc = false;
 const seen=[],auths=[],holds=new Map(),steps={};
 function put(f,v){fs.mkdirSync(p.dirname(f),{recursive:true,mode:0o700});fs.writeFileSync(f,v,{mode:0o600,flag:'wx'})}
 function hold(l){let release;const promise=new Promise(a=>release=a);holds.set(l,{release,promise});return release}
@@ -24,14 +25,24 @@ async function check(name,fn){const x=await fn();steps[name]={status:'PASS',...x
   assert.equal(req.url,'/v1/chat/completions');
   if(x.model===parentModel){
    parentCalls++;
+   assert.equal(x.tools, undefined);
    assertPersona(x,parentCalls<=2?prompt:editedPrompt);
    return answer(res,x.model,parentCalls===1?['A','B','C'].map(command).join('\n'):parentCalls===3?['D','E'].map(command).join('\n'):'CORE_PARENT_COMPLETE');
   }
   assert.equal(x.model,childModel);
+  assert.equal(x.tools[0].function.name,'vcptools');
+  assert.equal(x.tools[0].function.description,'Fixture native AA tools');
   const first=(x.messages||[]).find(m=>m.role==='user');const firstText=typeof first.content==='string'?first.content:txt(first.content);
   const label=['A','B','C','D','E'].find(l=>firstText.includes(marker(l)));assert(label);
   const expected=['A','B','C'].includes(label)?prompt:editedPrompt;
   assertPersona(x,expected);assert(['A','B','C','D','E'].every(l=>l===label||!txt(x.messages).includes(marker(l))));
+  if(label==='A' && !rejectedChildFc) {
+   rejectedChildFc=true;
+   res.writeHead(200,{'content-type':'application/json'});
+   return res.end(txt({ model:x.model,choices:[{ finish_reason:'tool_calls',message:{role:'assistant',
+    tool_calls:[{id:'bad-fc',type:'function',function:{name:'vcptools',arguments:'{}'}}]}}]}));
+  }
+  if(label==='A' && !seen.some(row=>row.label==='A')) assert.match(txt(x.messages), /本批未执行/);
   const n=seen.filter(y=>y.label===label).length+1;seen.push({label,n,persona:expected===prompt?'original':'edited'});
   active++;peak=Math.max(peak,active);
   try{if(n===1&&holds.has(label))await holds.get(label).promise}finally{active--}
@@ -41,7 +52,7 @@ async function check(name,fn){const x=await fn();steps[name]={status:'PASS',...x
  Object.assign(process.env,{PROJECT_BASE_PATH:s,API_URL:url,API_Key:'fixture-only',Key:'fixture-only',PORT:String(provider.address().port),VCP_CORE_DELEGATION_AGENTS:'["Kerr"]',VCP_AA_DELEGATION_CONCURRENCY:'2'});
  put(p.join(s,'Agent/Kerr.txt'),prompt);
  fs.writeFileSync(p.join(s,'agent_map.json'),txt({Kerr:'Kerr.txt'}));
- put(p.join(aaDir,'config.json'),txt({delegationMaxRounds:2,delegationTimeout:45000,agents:[{baseName:'Kerr',chineseName:'Kerr',modelId:childModel,systemPrompt:'{{Kerr}}',temperature:.4}]}));
+ put(p.join(aaDir,'config.json'),txt({delegationMaxRounds:2,delegationTimeout:45000,nativeFcEnabled:true,nativeFcDescription:'Fixture native AA tools',agents:[{baseName:'Kerr',chineseName:'Kerr',modelId:childModel,systemPrompt:'{{Kerr}}',temperature:.4}]}));
  fs.renameSync(p.join(aaDir,'plugin-manifest.json.block'),p.join(aaDir,'plugin-manifest.json'));
  const mgr=require(p.join(s,'modules/agentManager'));mgr.setAgentDir(p.join(s,'Agent'));await mgr.initialize(false);
  pm=require(p.join(s,'Plugin'));pm.setProjectBasePath(s);await pm.loadPlugins();assert.equal(pm.plugins.size,1);

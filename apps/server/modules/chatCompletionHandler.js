@@ -7,7 +7,8 @@ const roleDivider = require('./roleDivider.js');
 const { projectToolBatchForUpstream } = require('./toolResultBatch.js');
 const nativeContext = require('./requestExecutionContext');
 const diaryAuthority = require('./nativeDiaryAuthority');
-const { withNativeToolDebug } = require('./nativeToolDebug.js');
+const { isAgentDelegation, delegationLimit } = require('./agentDelegationBudget');
+const { resolveNativeVcpTools } = require('./nativeToolDebug.js');
 
 const { createHandoffGate } = require('./vcpLoop/handoffGate.js');
 const fs = require('fs').promises;
@@ -835,7 +836,7 @@ class ChatCompletionHandler {
     try {
       outcome = await nativeContext.withTurnSignal(abortController.signal, signal => this.executeTurn({
         body: req.body, clientIp, userAgent: req.headers['user-agent'],
-        acceptHeader: req.headers.accept, forceShowVCP, signal, timelineTrace, handoffGate, touchRequestActivity
+        acceptHeader: req.headers.accept, forceShowVCP, signal, timelineTrace, handoffGate, touchRequestActivity, admittedDelegation: isAgentDelegation(req)
       }, new HttpTurnSink(req, res)));
       return outcome;
     } finally {
@@ -850,7 +851,7 @@ class ChatCompletionHandler {
     }
   }
 
-  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity }, sink) {
+  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedDelegation = false }, sink) {
     const {
       apiUrl,
       apiKey,
@@ -950,12 +951,14 @@ class ChatCompletionHandler {
     // 1. 拦截 contextTokenLimit 参数：它是 VCP 自己的预算参数，不发给上游。
     //    裁剪和预算检查都放在所有展开完成之后（见下方「出站前预算」），
     //    因为展开前的消息体积和真正发给模型的体积可以差出很多。
-    const contextTokenLimit = originalBody.contextTokenLimit;
+    const agentAssistantTurn = nativeContext.currentCoreNativeAuthority()?.agentId?.startsWith('aa:');
+    const agentDelegation = admittedDelegation || agentAssistantTurn === true;
+    const contextTokenLimit = agentDelegation ? delegationLimit(originalBody.contextTokenLimit) : originalBody.contextTokenLimit;
     if (contextTokenLimit !== undefined) {
       if (DEBUG_MODE) console.log(`[ContextControl] 检测到 contextTokenLimit: ${contextTokenLimit}`);
       delete originalBody.contextTokenLimit;
     }
-    const inboundBudgetEstimate = contextBudget.guardMode() !== 'off' && contextBudget.effectiveLimit(contextTokenLimit)
+    const inboundBudgetEstimate = (agentDelegation || contextBudget.guardMode() !== 'off') && contextBudget.effectiveLimit(contextTokenLimit)
       ? contextBudget.estimateBodyTokens(originalBody)
       : 0;
 
@@ -1321,10 +1324,11 @@ class ChatCompletionHandler {
       // 预算 = 请求里的 contextTokenLimit 与服务端硬上限取小；非法值（负数、非数字）视为没有。
       const budgetGuard = contextBudget.createBudgetGuard({
         limit: contextTokenLimit,
+        mode: agentDelegation ? 'enforce' : undefined,
         model: originalBody.model,
         requestId: body.requestId || body.messageId || null
       });
-      const pruningEnabled = contextManager.isPruningEnabled();
+      const pruningEnabled = !agentDelegation && contextManager.isPruningEnabled();
       if (budgetGuard.enforcing && Array.isArray(processedMessages)) {
         // 第一步（仅 enforce）：超预算时先把历史里较早的工具结果压成摘要（当前轮不动）。它们通常占了
         // 绝大部分体积，压掉之后多数请求就不需要删消息、也不需要拒绝了。
@@ -1385,9 +1389,10 @@ class ChatCompletionHandler {
       });
 
       const willStreamResponse = isOriginalRequestStreaming;
-      const nativeToolBody = vcpToolUseForbidden ? originalBody : withNativeToolDebug(originalBody);
-      const ownsNativeVcpTools = nativeToolBody !== originalBody;
-      originalBody = nativeToolBody;
+      const hostedExtension = agentDelegation ? vcpchatExtensions : undefined;
+      const nativeTools = resolveNativeVcpTools(originalBody, hostedExtension, vcpToolUseForbidden);
+      const ownsNativeVcpTools = nativeTools.owned;
+      originalBody = nativeTools.body;
       const finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
 
       // --- 出站前预算：检查 ---
@@ -1469,6 +1474,7 @@ class ChatCompletionHandler {
         semanticModelFallbackCandidates,
         oneRingResponseMeta,
         budgetGuard,
+        agentDelegation,
         shouldProcessMedia,
         shouldProcessMediaPlus,
         isTextOnlyForceTranslateModel,
