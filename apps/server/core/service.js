@@ -78,10 +78,13 @@ class CoreService {
             projectMessage: row => this.store.message(row)
         };
         this.attachments = new AttachmentStore({ store: attachmentsStore, root: directory, topics: [] });
-        this.readNativeGrants = createGrantReader(directory);
+        this.readNativeGrants = createGrantReader(directory, id => {
+            const owner = this.local.ownerRecord('agent', id);
+            return Boolean(owner && !owner.deleted);
+        });
         this.runner = new CoreRunner({
             store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext, allowedAgents: this.local.delegationAgents,
-            resolveAcceptedTopic: work => this.resolveAcceptedTopic(work),
+            resolveAcceptedTopic: (work, speaker) => this.resolveAcceptedTopic(work, speaker),
             buildPacket: (...args) => this.buildPacket(...args),
             sponsor: (...args) => this.deliverSponsoredMessage(...args),
             send: (...args) => this.send(...args),
@@ -145,8 +148,9 @@ class CoreService {
         throw failure('WORK_AUTHORITY_REVOKED', 403);
     }
 
-    resolveAcceptedTopic(work) {
+    resolveAcceptedTopic(work, speaker) {
         try {
+            if (speaker && this.local.ownerRecord('agent', speaker)?.deleted) return null;
             const actor = this.liveActor(work.principal);
             const topic = this.topic(actor, this.workspace, work.conversation_id, 'execute');
             return { ...topic, actor };

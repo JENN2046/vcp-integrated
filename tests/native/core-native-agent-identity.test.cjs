@@ -215,3 +215,56 @@ test('native AA distinguishes builtin and ordinary variables from actual persona
         assert.equal(captured?.agentBaseName, name);
     }
 });
+
+test('v3 AA receives only explicit shared reads and the owner keeps its domain after an alias change', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-v3-aa-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(dir, 'native-capability-grants.json'), JSON.stringify({
+        version: 3, workspace: 'personal', personalMemory: { Kerr: 'Personal notes' },
+        agents: { Kerr: { diaries: ['Shared notes'] } }, diaryBindings: [binding]
+    }), { mode: 0o600 });
+    const read = createGrantReader(dir, id => id === 'Kerr');
+    const assistant = createWorkAuthority(read, 'personal', 'aa:Kerr', () => {}, aa);
+    assert(assistant.allows('diaries', 'Shared notes'));
+    assert.equal(assistant.allows('diaries', 'Personal notes'), false);
+    assert.equal(assistant.ownsDiary('Personal notes'), false);
+    const current = createWorkAuthority(read, 'personal', 'Kerr', () => {}, { kind: 'owner', alias: 'Other' });
+    assert(current.allows('diaries', 'Shared notes'));
+    assert(current.ownsDiary('Personal notes'));
+});
+
+test('mobile admission, persona edit and group-member retirement share the formal Owner authority', async t => {
+    const { coreFixture } = require('./fixtures/coreSingleHarness.cjs');
+    const f = await coreFixture(t, { config: {}, executeTurn() { throw Error('No model needed'); } }, {
+        modelCatalog: async () => ({ status: 200, data: { purpose: 'chat', data: [{ id: 'synthetic' }] } })
+    });
+    fs.writeFileSync(path.join(f.directory, 'native-capability-grants.json'), JSON.stringify({
+        version: 3, workspace: f.workspace, agents: {}, personalMemory: {}
+    }), { mode: 0o600 });
+    const mobile = await f.pair('mobile', ['read', 'execute', 'create-agent']);
+    const create = async requestId => {
+        const response = await f.request('/mobile/api/core/personal/agent-creation', { headers: {
+            cookie: mobile.cookie, 'x-nativesync-entry-id': mobile.identity.entryId,
+            'x-nativesync-session-marker': mobile.identity.sessionMarker
+        }, body: { requestId, name: 'Same name', model: 'synthetic' } });
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    const authority = id => createWorkAuthority(f.core.readNativeGrants, f.workspace, id, () => {}, { kind: 'owner' });
+    const current = await create('memory-owner-creation-1');
+    assert.deepEqual(await create('memory-owner-creation-1'), current);
+    const groupSpeaker = authority(current.agentId);
+    const folder = groupSpeaker.personalFolder();
+    assert.ok(groupSpeaker.ownsDiary(folder));
+    await f.core.local.defineAgent(current.agentId, { version: 1, config: {
+        name: 'Edited name', model: 'synthetic', systemPrompt: 'New persona'
+    } }, () => {});
+    assert.equal(authority(current.agentId).personalFolder(), folder);
+    f.core.local.remove('agent', current.agentId, null, f.core.local.actor, 'retire-memory-owner', () => {});
+    assert.throws(() => groupSpeaker.assertCurrent(), { code: 'CORE_NATIVE_CAPABILITY_REVOKED' });
+    const recreated = await create('memory-owner-creation-2');
+    assert.notEqual(recreated.agentId, current.agentId);
+    const next = authority(recreated.agentId);
+    assert.notEqual(next.personalFolder(), folder);
+    assert.equal(next.allows('diaries', folder), false);
+});

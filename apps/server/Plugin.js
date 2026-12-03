@@ -1962,17 +1962,12 @@ class PluginManager extends EventEmitter {
         const directService = plugin.isDistributed ? null : this.serviceModules?.get(toolName)?.module;
         const resourceAuthority = nativeExecution.isCoreTurn() && typeof directService?.assertCoreAuthority === 'function'
             ? await directService.assertCoreAuthority(pluginSpecificArgs) : null;
-        const automaticDiaryAuthor = toolName === 'DailyNote' && pluginSpecificArgs.command === 'create' &&
-            plugin.communication?.protocol === 'direct' && this.toolApprovalManager.config?.enabled === true
-            ? resourceAuthority?.createAuthor : undefined;
-        if (automaticDiaryAuthor !== undefined) {
-            // Match ordinary rules against the same author and directory the native tool will use.
-            pluginSpecificArgs.maid = automaticDiaryAuthor;
-            pluginSpecificArgs.folder = resourceAuthority.folder;
-            Object.freeze(pluginSpecificArgs);
-        }
-        const approvalDecision = this.toolApprovalManager.getApprovalDecision(toolName, pluginSpecificArgs,
-            { autonomousDiaryCreate: automaticDiaryAuthor !== undefined });
+        const personalFolder = plugin.communication?.protocol === 'direct' && this.toolApprovalManager.config?.enabled &&
+            resourceAuthority?.folder && nativeExecution.currentCoreNativeAuthority()?.ownsDiary(resourceAuthority.folder)
+            ? resourceAuthority.folder : undefined;
+        if (personalFolder) Object.freeze(pluginSpecificArgs);
+        const decide = () => this.toolApprovalManager.getApprovalDecision(toolName, pluginSpecificArgs);
+        const approvalDecision = nativeExecution.withResource(personalFolder, decide);
         let assertSignedApproval;
         if (approvalDecision.requiresTrustedHumanAuthorization === true) {
             if (!owner?.workId || !this.hasTrustedHumanAuthority(owner.workspace) ||
@@ -2142,22 +2137,23 @@ class PluginManager extends EventEmitter {
                 getServiceModule: name => this.getServiceModule(name),
                 getDecryptedAuthCode: () => this._getDecryptedAuthCode(),
                 executeDirectWithTimeout: (...args) => invokeDirect(() => {
-                    const execute = () => {
-                        if (automaticDiaryAuthor !== undefined) {
-                            if (args[1] !== toolName || args[2] !== directService || args[3] !== pluginSpecificArgs) {
-                                throw require('./core/nativeCapabilityGrants').denied();
-                            }
-                            args[4].coreDiaryCreate = automaticDiaryAuthor;
+                    const execute = () => this._executeDirectToolCallWithTimeout(...args);
+                    if (personalFolder && !assertSignedApproval) {
+                        if (args[1] !== toolName || args[2] !== directService || args[3] !== pluginSpecificArgs ||
+                            !nativeExecution.currentCoreNativeAuthority().ownsDiary(personalFolder)) {
+                            throw require('./core/nativeCapabilityGrants').denied();
                         }
-                        return this._executeDirectToolCallWithTimeout(...args);
-                    };
+                        resourceAuthority.recheck?.();
+                        return nativeExecution.withResource(personalFolder, execute);
+                    }
                     if (!assertSignedApproval) return execute();
                     const assertDispatchApproval = () => {
                         if (args[4]?.signal?.aborted) throw args[4].signal.reason;
                         assertSignedApproval(args[3]);
                     };
                     assertDispatchApproval();
-                    if (typeof resourceAuthority === 'function') resourceAuthority();
+                    nativeExecution.assertDispatch();
+                    resourceAuthority?.recheck?.();
                     return nativeExecution.withTrustedToolApproval(assertDispatchApproval, execute);
                 }),
                 executeStdio: (...args) => this.executePlugin(...args),

@@ -62,9 +62,10 @@ test('native persona saves refresh the next Work while queued snapshots and diar
         assert.equal(receipt.authorizedDiaryRequests, 3);
         assert.equal(receipt.deniedDiaryRequests, 0);
         assert.equal(receipt.grantRevocationHonored, true);
-        assert.equal(receipt.workCount, 4);
-        assert.equal(receipt.userMessageCount, 4);
-        assert.equal(receipt.assistantMessageCount, 4);
+        assert.equal(receipt.workCount, 6);
+        assert.equal(receipt.personalCreateAndFreshRecall, true);
+        assert.equal(receipt.userMessageCount, 6);
+        assert.equal(receipt.assistantMessageCount, 6);
         assert.equal(receipt.unexpectedProviderRequests, 0);
         console.log(line);
     });

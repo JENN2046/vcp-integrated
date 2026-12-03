@@ -116,7 +116,7 @@ class CoreRunner {
         };
         const fence = () => {
             signal.throwIfAborted();
-            if (!this.resolveAcceptedTopic(work) || !['running', 'waiting_approval'].includes(this.store.work(id)?.status)) throw failure('WORK_FENCED');
+            if (!this.resolveAcceptedTopic(work, runtime.speaker?.speaker) || !['running', 'waiting_approval'].includes(this.store.work(id)?.status)) throw failure('WORK_FENCED');
         };
         let continuation;
         let previousTurn;
@@ -213,8 +213,8 @@ class CoreRunner {
                     const member = config.agents.find(agent => agent.id === memberId);
                     includedCount = step.steering_count;
                     runtime.text = '';
-                    fence();
                     runtime.speaker = { step: step.group_step, speaker: memberId, speakerName: member.name || member.id };
+                    fence();
                     observe('work_preview', { text: '', ...runtime.speaker });
                     const history = this.store.history(work).filter(message => message.id !== config.regenerateReply?.id);
                     const packet = await buildGroupPacket(topic, step, config, member, history, this.attachments, this.desktopContext);

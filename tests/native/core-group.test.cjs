@@ -115,7 +115,7 @@ test('an empty-topic invitation and redo use Core without placeholder messages',
     assert.equal(f.core.store.changes(key, 0, 10).find(event => event.action === 'delete').messageId, original);
 });
 
-for (const action of ['cancel', 'incomplete']) {
+for (const action of ['cancel', 'incomplete', 'retire']) {
     test('a late group observer sees the current member and no partial final on ' + action, async t => {
         const provider = await localProvider(t);
         const f = await coreFixture(t, host(provider).chat);
@@ -150,8 +150,11 @@ for (const action of ['cancel', 'incomplete']) {
                 workId:work.id, text:'second partial', speaker:ids[1], speakerName:members[1].name, step:1
             });
             if (action === 'cancel') await phone.call(route + '/works/' + work.id + '/cancel', { requestId:'preview-cancel-turn' });
-            else unfinished.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n');
-            const terminal = action === 'cancel' ? 'cancelled' : 'review_required';
+            else if (action === 'retire') {
+                f.core.local.remove('agent', ids[1], null, f.core.local.actor, 'retire-active-speaker', () => {});
+                unfinished.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+            } else unfinished.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n');
+            const terminal = { cancel: 'cancelled', retire: 'failed', incomplete: 'review_required' }[action];
             await wait(() => events.some(e=>e.type==='work_state' && e.payload.status===terminal), 'group stopped with '+terminal);
             const history = (await reader.call(route + '/messages')).messages;
             assert.deepEqual(history.map(row=>row.content), ['start','first final']);

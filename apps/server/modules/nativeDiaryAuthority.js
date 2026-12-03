@@ -33,17 +33,32 @@ function assertPath(root, file, diary) {
     if (!allowsPath(root, file, diary)) throw require('../core/nativeCapabilityGrants').denied();
 }
 
+function ownsDiary(folder) {
+    return execution.currentCoreNativeAuthority()?.ownsDiary(folder) === true;
+}
+
+function bindAuthor(args) {
+    const author = execution.currentCoreNativeAuthority().agentId;
+    const maid = args.maid ?? args.maidName ?? args.Maid ?? args.MAID;
+    const date = args.dateString || args.Date || args.date;
+    if ((maid !== undefined && maid !== author) ||
+        (date !== undefined && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)))) {
+        throw require('../core/nativeCapabilityGrants').denied();
+    }
+    args.maid = author;
+}
+
 function allowsWrite(names) {
-    return !execution.isCoreTurn() || execution.currentCoreNativeAuthority()?.allows('diaryWrites', names) === true;
+    return !execution.isCoreTurn() || ownsDiary(names) || execution.currentCoreNativeAuthority()?.allows('diaryWrites', names) === true;
 }
 
 function assertWrite(names) {
     if (!allowsWrite(names)) throw require('../core/nativeCapabilityGrants').denied();
 }
 
-function allowsWritePath(root, file, diary, capability = 'diaryWrites') {
+function allowsWritePath(root, file, diary) {
     if (!execution.isCoreTurn()) return true;
-    if (execution.currentCoreNativeAuthority()?.allows(capability, diary) !== true) return false;
+    if (!allowsWrite(diary)) return false;
     try {
         const realRoot = fs.realpathSync(root);
         const base = resolveSafePath(realRoot, diary, { singleSegment: true });
@@ -58,20 +73,16 @@ function allowsWritePath(root, file, diary, capability = 'diaryWrites') {
     }
 }
 
-function assertWritePath(root, file, diary, capability) {
-    if (!allowsWritePath(root, file, diary, capability)) throw require('../core/nativeCapabilityGrants').denied();
+function assertWritePath(root, file, diary) {
+    if (!allowsWritePath(root, file, diary)) throw require('../core/nativeCapabilityGrants').denied();
 }
 
-function assertWriteCurrent(root, file, diary, capability = 'diaryWrites') {
+function assertWriteCurrent(root, file, diary) {
     if (!execution.isCoreTurn()) return;
-    if (capability !== 'diaryCreates') execution.assertTrustedToolApproval();
+    if (!execution.isCurrentResource(diary) || !ownsDiary(diary)) execution.assertTrustedToolApproval();
     execution.throwIfCancelled();
     execution.assertDispatch();
-    assertWritePath(root, file, diary, capability);
-}
-
-function ownDiaryAuthor(diary) {
-    return execution.currentCoreNativeAuthority()?.ownDiaryAuthor?.(diary);
+    assertWritePath(root, file, diary);
 }
 
 const RAG_BLOCK = /<!--\s*VCP_RAG_BLOCK_START\b[\s\S]*?(?:<!--\s*VCP_RAG_BLOCK_END\s*-->|$)/g;
@@ -111,5 +122,5 @@ function canRefresh(block) {
 }
 
 module.exports = { allows, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, assertPath,
-    allowsWrite, assertWrite, allowsWritePath, assertWritePath, assertWriteCurrent, ownDiaryAuthor,
+    allowsWrite, assertWrite, allowsWritePath, assertWritePath, assertWriteCurrent, ownsDiary, bindAuthor,
     stripOldBlocks, isCoreTurn: execution.isCoreTurn };

@@ -315,7 +315,11 @@ async function assertCoreAuthority(args) {
     const folder = args.folder || args.Folder || args.folderName || args.FolderName || args.fold || args.Fold;
     const urls = args.urls || args.Urls || args.URL;
     const { sources } = await scopedOrganize(folder, urls);
-    return () => {
+    if (diaryAuthority.ownsDiary(folder)) {
+        args.folder = folder;
+        diaryAuthority.bindAuthor(args);
+    }
+    const recheck = () => {
         for (const [source, before] of sources) {
             diaryAuthority.assertWritePath(dailyNoteRootPath, source, folder);
             if (!sameSource(before, lstatSync(source, { throwIfNoEntry: false }))) {
@@ -323,6 +327,7 @@ async function assertCoreAuthority(args) {
             }
         }
     };
+    return { folder, recheck };
 }
 
 async function _handleOrganizeInternal(args) {

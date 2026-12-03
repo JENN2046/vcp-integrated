@@ -518,7 +518,7 @@ class ToolApprovalManager {
         return used.size > 0 ? { rawRule: Array.from(used).join(' + ') } : null;
     }
 
-    getApprovalDecision(toolName, toolArgs = {}, { autonomousDiaryCreate = false } = {}) {
+    getApprovalDecision(toolName, toolArgs = {}) {
         const defaultDecision = {
             requiresApproval: false,
             notifyAiOnReject: true,
@@ -543,12 +543,9 @@ class ToolApprovalManager {
 
         const name = String(toolName).toLowerCase();
         const command = toolArgs?.command;
-        // A host-authorized owner create still runs through the ordinary
-        // configured rules below. Historical mutations always keep the signed path.
-        const ownCreate = name === 'dailynote' && command === 'create' &&
-            this.config.enabled && autonomousDiaryCreate;
-        if (name === 'dailynote' && !ownCreate || name === 'dailynotemanager' &&
-            this.extractCommands(toolArgs).some(value => value.toLowerCase() === 'organize')) {
+        const diaryMutation = name === 'dailynote' || name === 'dailynotemanager' &&
+            this.extractCommands(toolArgs).some(value => value.toLowerCase() === 'organize');
+        if (diaryMutation && !require('./requestExecutionContext').isCurrentResource(toolArgs?.folder)) {
             const tool = name === 'dailynote' ? 'DailyNote' : 'DailyNoteManager';
             const exact = (tool === 'DailyNote' ? ['create', 'update'] : ['organize']).includes(command);
             return { ...defaultDecision, requiresApproval: true, requiresTrustedHumanAuthorization: true,

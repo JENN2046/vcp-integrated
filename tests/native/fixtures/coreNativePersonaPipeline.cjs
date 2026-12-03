@@ -20,6 +20,7 @@ const persona = version => 'NATIVE_PERSONA_VERSION_' + version.toUpperCase() + '
     '{{' + scope + '日记本}}\n{{' + otherScope + '日记本}}';
 const calls = [], unexpected = [], failures = [];
 let pm, core, api, provider, releaseFirst, passed = false;
+let issuedCreate = false;
 
 function put(file, text) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -55,14 +56,25 @@ async function closeServer(server) {
             for await (const chunk of req) chunks.push(chunk);
             const body = JSON.parse(Buffer.concat(chunks));
             assert.equal(body.model, 'native-persona-fixture');
-            const user = body.messages.findLast(message => message.role === 'user');
-            const label = ['ONE', 'TWO', 'THREE', 'FOUR'].find(value => JSON.stringify(user.content).includes('PIPELINE_' + value));
+            const userMessages = body.messages.filter(message => message.role === 'user').reverse();
+            const label = userMessages.map(message => /PIPELINE_(ONE|TWO|THREE|FOUR|CREATE|RECALL)/.exec(
+                JSON.stringify(message.content))?.[1]).find(Boolean);
             assert.ok(label, 'Synthetic Work marker is present');
             calls.push({ label, system: systemText(body) });
             if (label === 'ONE') await firstHeld;
+            let content = 'PIPELINE_COMPLETED_' + label;
+            if (label === 'CREATE' && !issuedCreate) {
+                issuedCreate = true;
+                assert.match(systemText(body), /个人日记使用 folder=/);
+                assert.match(systemText(body), /DailyNote/);
+                content = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」DailyNote「末」,',
+                    'command:「始」create「末」,', 'folder:「始」' + scope + '「末」,',
+                    'Content:「始」PERSONAL_RECALL_NATIVE_MARKER「末」,', 'Tag:「始」fixture「末」',
+                    '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+            }
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ choices: [{
-                message: { role: 'assistant', content: 'PIPELINE_COMPLETED_' + label }, finish_reason: 'stop'
+                message: { role: 'assistant', content }, finish_reason: 'stop'
             }] }));
         } catch (error) {
             failures.push(error.message);
@@ -86,13 +98,15 @@ async function closeServer(server) {
     const ragDir = path.join(box, 'Plugin/RAGDiaryPlugin');
     fs.renameSync(path.join(ragDir, 'plugin-manifest.json.block'), path.join(ragDir, 'plugin-manifest.json'));
 
+    const dailyDir = path.join(box, 'Plugin/DailyNote');
+    fs.renameSync(path.join(dailyDir, 'plugin-manifest.json.block'), path.join(dailyDir, 'plugin-manifest.json'));
     const manager = require(path.join(box, 'modules/agentManager'));
     manager.setAgentDir(agentDir);
     await manager.initialize(false);
     pm = require(path.join(box, 'Plugin'));
     pm.setProjectBasePath(box);
     await pm.loadPlugins();
-    assert.deepEqual([...pm.plugins.keys()], ['RAGDiaryPlugin']);
+    assert.deepEqual([...pm.plugins.keys()].sort(), ['DailyNote', 'RAGDiaryPlugin']);
     assert.ok(pm.messagePreprocessors.get('RAGDiaryPlugin')?.directDiaryTextProcessor,
         'The native RAG preprocessor was discovered');
     assert.ok(pm.preprocessorOrder.includes('RAGDiaryPlugin'));
@@ -201,11 +215,33 @@ async function closeServer(server) {
     assert.deepEqual(frozenPersonaSha256, ['one', 'one', 'two', 'two'].map(version => hash(persona(version))));
     const messages = core.store.db.prepare('SELECT role, count(*) AS n FROM messages GROUP BY role ORDER BY role').all();
     assert.deepEqual(messages.map(row => [row.role, row.n]), [['assistant', 4], ['user', 4]]);
+    // Same formal identity, now on an inline persona, with no AA binding or route-level grants.
+    put(path.join(coreDir, 'native-capability-grants.json'), JSON.stringify({
+        version: 3, workspace: 'personal', personalMemory: { [alias]: scope }, agents: {}
+    }));
+    const inline = { ...config, name: 'Changed name', systemPrompt: 'Use native memory. {{' + scope + '日记本}}' };
+    await core.local.defineAgent(alias, { version: 1, config: inline }, () => {});
+    const created = await send('CREATE');
+    await completed(created);
+    assert.equal(core.store.db.prepare("SELECT count(*) n FROM work_invocations WHERE work_id=? AND plugin_name='DailyNote' AND status='returned'").get(created.workId).n, 1);
+    const freshTopic = localTopicKey('agent', alias, 'fresh-recall');
+    await core.local.define(freshTopic, {
+        ownerType: 'agent', ownerId: alias, topicId: 'fresh-recall', name: 'Fresh recall', config: inline
+    }, value => core.supportsGroup(value));
+    const recall = await request('/api/core/personal/' + freshTopic + '/send',
+        { requestId: 'personal-native-recall', text: 'PIPELINE_RECALL' }, 202);
+    await completed(recall);
+    assert.match(calls.at(-1).system, /PERSONAL_RECALL_NATIVE_MARKER/);
+    assert.ok(!calls.at(-1).system.includes(deniedNote));
+    const finalCounts = Object.fromEntries(core.store.db.prepare('SELECT role, count(*) n FROM messages GROUP BY role').all()
+        .map(row => [row.role, row.n]));
+    assert.deepEqual(failures, []);
     passed = true;
     console.log('NATIVE_PERSONA_PIPELINE_RECEIPT ' + JSON.stringify({
-        status: 'PASS', nativeModules: ['AgentManager', 'ChatCompletionHandler', 'RAGDiaryPlugin', 'Core'],
+        status: 'PASS', nativeModules: ['AgentManager', 'ChatCompletionHandler', 'DailyNote', 'RAGDiaryPlugin', 'Core'],
         personaVersions: ['one', 'one', 'two', 'two'], frozenPersonaSha256, stableOwner: alias,
-        workCount: workIds.length, userMessageCount: 4, assistantMessageCount: 4, authorizedDiaryRequests: 3,
+        personalCreateAndFreshRecall: true, workCount: new Set([...workIds, created.workId, recall.workId]).size,
+        userMessageCount: finalCounts.user, assistantMessageCount: finalCounts.assistant, authorizedDiaryRequests: 3,
         deniedDiaryRequests: 0, grantRevocationHonored: true, unexpectedProviderRequests: unexpected.length,
         nativeSaveRoute: true, queuedSnapshotRetained: true, network: 'loopback guard',
         ragScope: 'native direct-text diary; no vector or cold retrieval', privateDataUsed: false

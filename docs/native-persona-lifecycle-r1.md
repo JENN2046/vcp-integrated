@@ -40,6 +40,34 @@
 
 正式 Work 的人格正文保存在既有 Core 执行快照中，可持久核对。AA 此处仅在活任务运行期间固定人格，任务身份、结果与状态仍由原生归档及既有账本追溯；原生 AA 归档不保存实际人格正文。本轮不增加 AA 人格侧车、持久化表或重启恢复机制，也不声称 AA 归档能够重现当时人格。
 
+## 个人记忆域候选（2026-12-03，待生产启用）
+
+一次性准入使用现有受保护的 `native-capability-grants.json`。版本 3 和顶层 `personalMemory` 对象共同启用政策，文件须为 0600。普通正式 Owner 的个人域由工作空间与稳定 ID 推导。首次写入由原生 DailyNote 建目录。例外对象只表达已有原生目录的归属或排除项。以下为合成配置片段。
+
+```json
+{
+  "version": 3,
+  "workspace": "fixture",
+  "agents": {},
+  "personalMemory": {
+    "formal-id-with-existing-notes": "Existing notes",
+    "fixture-qa-id": null
+  }
+}
+```
+
+授权依据是当前工作空间正式账本中活动的 Agent 记录。PWA 的正式创建事务直接生成该记录；桌面由既有的正式 Owner 配置提交登记。只在桌面本地创建或只登记话题时，尚无正式 Owner 权属。准入后，后续正式创建的活动 Owner 默认适用。生产验收身份按精确稳定 ID 排除；后续 QA 优先使用隔离空间，若进入正式空间，应在其首个 Work 前排除。显示名、提示文本和 AA 绑定均不用于识别 QA。新日记目录以 `owner-` 加工作空间与 Owner ID 的 SHA-256 命名，启用时须确认保留范围无旧目录。目录例外只能指向已明确核实的独占资源，既有目录后续转移仍须单独批准。
+
+个人域内允许原生读取、新建、精确修订及限定目录整理。原生声明由已装载工具提供，作者由服务端绑定。显式普通审批规则继续适用，跨域写入沿用外部写权和 C2 精确签名，未获资源授权直接拒绝。群聊按实际发言成员复核墓碑。个人域不包含共享者的写权、正式 History、回执、索引之外的权威事实或物理销毁。归档后的资料仍可能被原生索引检索。
+
+### 集中启用范围
+
+- 工程基线 `ec9a259`。现役 `apps/server` 相对路径共十项：`core/nativeCapabilityGrants.js`、`core/service.js`、`core/runner.js`、`modules/nativeDiaryAuthority.js`、`modules/requestExecutionContext.js`、`modules/chatCompletionHandler.js`、`modules/toolApprovalManager.js`、`Plugin.js`、`Plugin/DailyNote/dailynote.js`、`Plugin/DailyNoteManager/daily-note-manager.js`。本次只读核对十项均与基线一致。
+- 正式授权文件为 `/var/lib/vcp-integrated-core/core/native-capability-grants.json`。保留 `personal` 现有授权及显式 AA 共享，移除 Kerr 旧的创建项，批准后的目录例外为 Kerr 稳定 ID 对应原 `Kerr` 目录、现存 QA 稳定 ID 对应 `null`。Metis、NovaV2 和此后正式创建的日用 Owner 使用默认独占目录。Kerr 的知识与时间线目录继续沿用原读权。
+- 正式 `Plugin/DailyNoteManager/plugin-manifest.json` 现列 list、associate。启用时仅从已验收的原生清单恢复 organize 声明。DailyNote、DailyNoteSearcher 的声明已就绪。无需逐份编辑人格或修改 C2 配置。
+- 发布窗口重核活动 Owner、QA 稳定 ID、目录归属、保留名前缀、活动 Work 及实际加载文件。Kerr 目录本次只有 E71 回执对应的单链接普通文件，摘要吻合，旧保留名前缀碰撞为零。候选代码与批准的 v3 配置应在同一维护窗口生效。仅更新代码会中断 v2 的 E71 创建能力。
+- 经批准后用少量正式 Work 验证无 AA 的本人创建与跨话题召回，并核对一次域内修订或整理及 C2 边界。出现权限意外扩大、原生回执不符或 Kerr 回归时，停用新增权域，按当时的有效配置撤销本批差异并切回运行代码和原生清单。保留新日记、Work、索引源文件、信任库和锚；未知结果只查回执。
+
 ## 旧配置
 
 - version 1 的独立授权继续支持，无需为了本修改转换所有授权文件。

@@ -639,37 +639,29 @@ function parseLeadingDiaryTimePrefix(content) {
     };
 }
 
-function assertCoreAuthority(args, dispatchContext) {
+function assertCoreAuthority(args) {
     if (!diaryAuthority.isCoreTurn()) return;
     const folder = getArgumentValue(args, 'folder', 'folderName', 'fold');
     if (!['create', 'update'].includes(args?.command) || typeof folder !== 'string' || !folder ||
         sanitizePathComponent(folder) !== folder || IGNORED_FOLDERS.includes(folder)) throw denied();
-    const directory = path.join(dailyNoteRootPath, folder);
-    const expectedAuthor = dispatchContext?.coreDiaryCreate;
-    const createAuthor = args.command === 'create' && (!dispatchContext || expectedAuthor !== undefined)
-        ? diaryAuthority.ownDiaryAuthor(folder) : undefined;
-    if (expectedAuthor !== undefined && createAuthor !== expectedAuthor) throw denied();
-    if (createAuthor) {
-        const maid = args.maid ?? args.maidName ?? args.Maid ?? args.MAID;
-        const date = args.dateString || args.Date || args.date;
-        if ((maid !== undefined && maid !== createAuthor) ||
-            (date !== undefined && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)))) throw denied();
+    diaryAuthority.assertWritePath(dailyNoteRootPath, path.join(dailyNoteRootPath, folder), folder);
+    if (diaryAuthority.ownsDiary(folder)) {
+        args.folder = folder;
+        if (args.command === 'create') diaryAuthority.bindAuthor(args);
     }
-    diaryAuthority.assertWritePath(dailyNoteRootPath, directory, folder, createAuthor ? 'diaryCreates' : 'diaryWrites');
-    return { folder, createAuthor };
+    return { folder };
 }
 
 const writeDenied = err => isDeniedBeforeEffect(err) ||
     ['CORE_NATIVE_CAPABILITY_REVOKED', 'CORE_TRUSTED_APPROVAL_REVOKED', 'CORE_TRUSTED_APPROVAL_REQUIRED'].includes(err?.code);
 
-async function handleCreateCommand(args, dispatchContext = {}) {
-    const { folder: coreFolder, createAuthor } = assertCoreAuthority({ ...args, command: 'create' }, dispatchContext) ?? {};
-    const capability = createAuthor ? 'diaryCreates' : 'diaryWrites';
+async function handleCreateCommand(args) {
+    const { folder: coreFolder } = assertCoreAuthority({ ...args, command: 'create' }) ?? {};
     let createdDirectory = false;
     // 兼容 'Date'/'dateString', 'Content'/'contentText'/'content', 'maid'/'maidName' (case-insensitive for maid)
     // 新增 folder 字段：用于直接指定存储目录，避免必须把目录塞进 maid 的 [文件夹]署名格式。
     // 额外兼容 fold，降低模型误拼写导致目录未生效的概率。
-    const maid = createAuthor || args.maid || args.maidName || args.Maid || args.MAID;
+    const maid = args.maid || args.maidName || args.Maid || args.MAID;
     const folder = args.folder || args.Folder || args.folderName || args.FolderName || args.fold || args.Fold;
     let dateString = args.dateString || args.Date || args.date;
     const contentText = args.contentText || args.Content || args.content;
@@ -764,7 +756,7 @@ async function handleCreateCommand(args, dispatchContext = {}) {
         let filePath = path.join(dirPath, finalFileName);
         let counter = 1;
 
-        diaryAuthority.assertWriteCurrent(dailyNoteRootPath, dirPath, coreFolder, capability);
+        diaryAuthority.assertWriteCurrent(dailyNoteRootPath, dirPath, coreFolder);
         createdDirectory = Boolean(await fs.mkdir(dirPath, { recursive: true }));
 
         const timeStringForContent = `${runtimeHours}:${runtimeMinutes}`;
@@ -777,7 +769,7 @@ async function handleCreateCommand(args, dispatchContext = {}) {
         while (counter <= maxFileNameAttempts) {
             try {
                 debugLog(`Attempting atomic create: ${filePath}`);
-                diaryAuthority.assertWriteCurrent(dailyNoteRootPath, filePath, coreFolder, capability);
+                diaryAuthority.assertWriteCurrent(dailyNoteRootPath, filePath, coreFolder);
                 await fs.writeFile(filePath, fileContent, { encoding: 'utf-8', flag: 'wx' });
                 break;
             } catch (err) {
@@ -1247,7 +1239,7 @@ function findDiaryUpdateMatches(content, target) {
 }
 
 async function handleUpdateCommand(args) {
-    const { folder: coreFolder } = assertCoreAuthority({ ...args, command: 'update' }, {}) ?? {};
+    const { folder: coreFolder } = assertCoreAuthority({ ...args, command: 'update' }) ?? {};
     debugLog("Processing 'update' command with args:", args);
 
     // 参数键名大小写不敏感：兼容 target/replace、Target/Replace、TARGET/REPLACE 等写法。
@@ -1613,13 +1605,13 @@ async function handleUpdateCommand(args) {
 }
 
 // --- Shared Command Dispatcher ---
-async function dispatchCommand(args, dispatchContext = {}) {
+async function dispatchCommand(args) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
         return { status: 'error', error: 'DailyNote request must be a JSON object.' };
     }
 
     const { command, ...parameters } = args;
-    assertCoreAuthority(args, dispatchContext);
+    assertCoreAuthority({ ...args });
 
     // 鲁棒性兼容：AI 有时会遗漏 command，或把 command 拼错。
     const rawCommand = typeof command === 'string' ? command.trim().toLowerCase() : command;
@@ -1644,7 +1636,7 @@ async function dispatchCommand(args, dispatchContext = {}) {
 
     switch (normalizedCommand) {
         case 'create':
-            return handleCreateCommand(parameters, dispatchContext);
+            return handleCreateCommand(parameters);
         case 'update':
             return handleUpdateCommand(parameters);
         default:

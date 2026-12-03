@@ -291,7 +291,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
         });
         await context.bridge.onToolDispatch(identity);
         invocation = identity;
-        return local.run({ ...context, invocation }, async () => {
+        return local.run({ ...context, invocation, resourceFolder: undefined }, async () => {
             assertToolOutcomeKnown();
             throwIfCancelled();
             context.fence?.();
@@ -483,6 +483,8 @@ module.exports = {
         const scope = local.getStore();
         return scope?.core && ['desktop', 'mobile'].includes(scope.clientKind) ? scope.clientKind : undefined;
     },
+    withResource: (folder, execute) => local.run({ ...local.getStore(), resourceFolder: folder }, execute),
+    isCurrentResource: folder => typeof folder === 'string' && local.getStore()?.resourceFolder === folder,
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
     currentCoreMemory: () => local.getStore()?.coreMemory,
     currentCoreGame: () => local.getStore()?.coreGame,
