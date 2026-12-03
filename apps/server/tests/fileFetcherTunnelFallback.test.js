@@ -8,7 +8,22 @@ const { once } = require('node:events');
 const { fileURLToPath } = require('node:url');
 const WebSocket = require('ws');
 const webSocketServer = require('../WebSocketServer');
-const fileFetcherServer = require('../FileFetcherServer');
+// Simulate the Windows local-path conversion error while keeping the real tunnel and cache.
+const url = require('node:url');
+const fileFetcherPath = require.resolve('../FileFetcherServer');
+const originalFileURLToPath = url.fileURLToPath;
+let fileFetcherServer;
+try {
+    url.fileURLToPath = value => {
+        if (typeof value === 'string' && value.startsWith('file:///Users/')) {
+            throw Object.assign(Error('Windows expects a drive letter'), { code: 'ERR_INVALID_FILE_URL_PATH' });
+        }
+        return originalFileURLToPath(value);
+    };
+    fileFetcherServer = require(fileFetcherPath);
+} finally {
+    url.fileURLToPath = originalFileURLToPath;
+}
 
 async function startTunnelHarness(t) {
     const cacheDir = fileFetcherServer.__testing.CACHE_DIR;
@@ -159,7 +174,7 @@ test('2. single tunnel node enforces zero-trust SHA-256 verification on tunnel I
     assert.deepEqual(pctResult.buffer, percentPayload);
 
     // 2d. 单节点隧道下：64-hex SHA-256 附件自动走候选询盘 + 哈希校验落入 .file_cache
-    const tunnelAttachUrl = `file:///D:/VCPChat/attachments/${tunnelAttachSha}.png`;
+    const tunnelAttachUrl = `file:///Users/Fixture/VCPChat/attachments/${tunnelAttachSha}.png`;
     const cachedUrl = await fileFetcherServer.resolveFileUrl(tunnelAttachUrl, '127.0.0.1');
     assert.ok(cachedUrl.includes('.file_cache'));
     assert.deepEqual(fs.readFileSync(fileURLToPath(cachedUrl)), tunnelAttachPayload);

@@ -1031,7 +1031,25 @@ async function moveFile(sourcePath, destinationPath) {
 
     const { newPath, renamed } = getUniqueFilePath(destinationPath);
 
-    await fs.rename(sourcePath, newPath);
+    try {
+      await fs.rename(sourcePath, newPath);
+    } catch (renameError) {
+      if (renameError && renameError.code === 'EXDEV') {
+        await fs.copyFile(sourcePath, newPath, require('node:fs').constants.COPYFILE_EXCL);
+        try {
+          await fs.unlink(sourcePath);
+        } catch (unlinkError) {
+          try {
+            await fs.unlink(newPath);
+          } catch {
+            // ignore rollback cleanup error
+          }
+          throw unlinkError;
+        }
+      } else {
+        throw renameError;
+      }
+    }
     const stats = await fs.stat(newPath);
 
     const message = renamed

@@ -284,8 +284,9 @@ async function resolveFileUrl(fileUrl, requestIp) {
     try {
         filePath = fileURLToPath(fileUrl);
     } catch (e) {
-        console.warn(`[FileFetcherServer] Invalid local file URL: ${fileUrl}`);
-        return fileUrl;
+        // A valid remote file URL can be incompatible with the host OS.
+        if (e.code !== 'ERR_INVALID_FILE_URL_PATH') return fileUrl;
+        filePath = fileUrl;
     }
 
     try {
