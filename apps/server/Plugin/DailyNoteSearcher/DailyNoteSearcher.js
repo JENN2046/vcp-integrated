@@ -331,12 +331,20 @@ async function initialize(config = {}) {
     console.log(`[DailyNoteSearcher Service] Initialized on http://${serviceConfig.host}:${serviceConfig.port}`);
 }
 
-async function processToolCall(args) {
-    if (diaryAuthority.isCoreTurn()) {
-        const root = path.resolve(process.env.KNOWLEDGEBASE_ROOT_PATH || path.join(__dirname, '../../dailynote'));
-        diaryAuthority.assertPath(root, args?.folder, args?.folder);
-        args = { ...args, root_path: root };
+function assertCoreAuthority(args) {
+    if (!diaryAuthority.isCoreTurn()) return;
+    const root = path.resolve(process.env.KNOWLEDGEBASE_ROOT_PATH || path.join(__dirname, '../../dailynote'));
+    if (args.root_path !== undefined && path.resolve(args.root_path) !== root) {
+        throw require('../../core/nativeCapabilityGrants').denied();
     }
+    const folder = diaryAuthority.resolveFolder(args);
+    diaryAuthority.assertPath(root, folder, folder);
+    args.folder = folder;
+}
+
+async function processToolCall(args) {
+    args = { ...args };
+    assertCoreAuthority(args);
     await ensureServiceStarted();
     const result = await postJson(args || {});
     return result;
@@ -405,6 +413,7 @@ function getServiceEndpoint() {
 // before PluginManager reaches shutdown(), Rust observes EOF and exits itself.
 
 module.exports = {
+    assertCoreAuthority,
     initialize,
     processToolCall,
     shutdown,

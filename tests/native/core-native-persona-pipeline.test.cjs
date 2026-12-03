@@ -33,6 +33,9 @@ test('native persona saves refresh the next Work while queued snapshots and diar
                 fs.symlinkSync(fs.realpathSync(entry), path.join(box, rel));
             }
         }
+        const searchDir = 'Plugin/DailyNoteSearcher';
+        const binary = await require(path.join(source, searchDir, 'DailyNoteSearcher')).findExecutable();
+        fs.copyFileSync(binary, path.join(box, searchDir, path.basename(binary)));
         const home = path.join(run, 'home');
         fs.mkdirSync(home, { mode: 0o700 });
         const output = await new Promise((resolve, reject) => {
@@ -62,10 +65,11 @@ test('native persona saves refresh the next Work while queued snapshots and diar
         assert.equal(receipt.authorizedDiaryRequests, 3);
         assert.equal(receipt.deniedDiaryRequests, 0);
         assert.equal(receipt.grantRevocationHonored, true);
-        assert.equal(receipt.workCount, 6);
+        assert.equal(receipt.workCount, 7);
         assert.equal(receipt.personalCreateAndFreshRecall, true);
-        assert.equal(receipt.userMessageCount, 6);
-        assert.equal(receipt.assistantMessageCount, 6);
+        assert.equal(receipt.blankOwnerFreshTopicSearch, true);
+        assert.equal(receipt.userMessageCount, 7);
+        assert.equal(receipt.assistantMessageCount, 7);
         assert.equal(receipt.unexpectedProviderRequests, 0);
         console.log(line);
     });

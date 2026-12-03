@@ -922,18 +922,7 @@ class ChatCompletionHandler {
       const authority = nativeContext.currentCoreNativeAuthority();
       authority?.beginResourceRead();
       authority?.blocks.clear();
-      const messages = diaryAuthority.stripOldBlocks(originalBody.messages);
-      const folder = authority?.personalFolder?.();
-      if (folder && Array.isArray(messages)) {
-        const declarations = pluginManager.getIndividualPluginDescriptions();
-        const tools = ['VCPDailyNote', 'VCPDailyNoteSearcher', 'VCPDailyNoteManager']
-          .filter(key => declarations.has(key)).map(key => '{{' + key + '}}');
-        const hint = ['个人日记使用 folder=' + folder + '；新建和整理时可省略 maid，由宿主署名。', ...tools].join('\n');
-        const index = messages.findIndex(message => message.role === 'system' && typeof message.content === 'string');
-        if (index < 0) messages.push({ role: 'system', content: hint });
-        else messages[index] = { ...messages[index], content: messages[index].content + '\n' + hint };
-      }
-      originalBody = { ...originalBody, messages };
+      originalBody = { ...originalBody, messages: diaryAuthority.stripOldBlocks(originalBody.messages) };
     }
     const presence = residentPresence.takeIntent(originalBody);
     const vcpchatExtensions = originalBody && typeof originalBody === 'object'

@@ -33,6 +33,18 @@ function assertPath(root, file, diary) {
     if (!allowsPath(root, file, diary)) throw require('../core/nativeCapabilityGrants').denied();
 }
 
+// Only an omitted target selects the admitted personal domain. Reject conflicting aliases
+// before approval so the native writer and the rule matcher see one canonical folder.
+function resolveFolder(args) {
+    const names = Object.keys(args).filter(key => ['folder', 'foldername', 'fold'].includes(key.toLowerCase()));
+    if (!names.length) return execution.currentCoreNativeAuthority()?.personalFolder?.();
+    const folder = args[names[0]];
+    if (typeof folder !== 'string' || !folder || names.some(key => args[key] !== folder)) {
+        throw require('../core/nativeCapabilityGrants').denied();
+    }
+    return folder;
+}
+
 function ownsDiary(folder) {
     return execution.currentCoreNativeAuthority()?.ownsDiary(folder) === true;
 }
@@ -122,5 +134,5 @@ function canRefresh(block) {
 }
 
 module.exports = { allows, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, assertPath,
-    allowsWrite, assertWrite, allowsWritePath, assertWritePath, assertWriteCurrent, ownsDiary, bindAuthor,
+    allowsWrite, assertWrite, allowsWritePath, assertWritePath, assertWriteCurrent, resolveFolder, ownsDiary, bindAuthor,
     stripOldBlocks, isCoreTurn: execution.isCoreTurn };

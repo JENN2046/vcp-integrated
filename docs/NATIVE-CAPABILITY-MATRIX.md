@@ -105,10 +105,10 @@ OneRing 与 VCPTimeLine 已完成单写者交接。正式 Core 接管四份 SQLi
 | ContextFoldingV2 | 启用形态／messagePreprocessor/direct | 启用／messagePreprocessor/direct | — | 部分继承 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E30 |
 | CrossRefDailyPapers | 停用形态／static/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | DailyHot | 停用形态／static/nodejs/stdio | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
-| DailyNote | 原生 hybridservice/direct | 正式 create、update | E69–E71 | 已分范围验收 | Kerr 自主创建已验；无 AA 的完整个人域及本人精确修订已通过隔离候选。 | E69–E72 |
+| DailyNote | 原生 hybridservice/direct | 正式 create、update | E69–E71 | 已分范围验收 | Kerr 自主创建已验；无 AA 的本人精确修订、空白人格首次记录及省略目录均已通过隔离候选。 | E69–E73 |
 | DailyNoteManager | 原生 hybridservice/direct | 正式 list、associate | 签名 organize 经 E70 验收后撤回临时声明 | 部分继承 | 域内自主整理与跨域拒绝已在隔离候选验证，生产启用范围见[个人记忆域方案](native-persona-lifecycle-r1.md)。 | E30、E51、E70、E72 |
 | DailyNotePanel | 停用形态／service/direct | — | — | 部分继承 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
-| DailyNoteSearcher | 启用形态／hybridservice/direct | 启用形态／hybridservice/direct | — | 部分继承 | 原生记忆代际与独立状态；日记权限按执行主体 | E03、E07 |
+| DailyNoteSearcher | 启用形态／hybridservice/direct | 启用形态／hybridservice/direct | — | 部分继承 | 原生记忆代际与独立状态；空白正式 Owner 在全新话题省略目录主动检索已隔离验证 | E03、E07、E73 |
 | DeedPage | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | DeepMemo | — | — | 停用形态／hybridservice/nodejs/direct | 部分继承 | 依赖原生日记、状态与前处理配置；身份与落盘范围待证 | E07、E09 |
 | DeepWikiVCP | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |

@@ -589,7 +589,7 @@ function initialize(context) {
 
             const defaultConfig = {
                 name: agentName,
-                systemPrompt: `你是 ${agentName}。`,
+                systemPrompt: `你是 ${agentName}。\n{{toolbox:VCPDailyNoteGuide}}\n{{toolbox:VCPMemoToolBox}}\n在正式个人记忆域记录或检索自己的日记时，可省略 folder；新建和整理时可省略 maid。`,
                 model: 'gemini-2.5-flash-preview-05-20',
                 temperature: 0.7,
                 contextTokenLimit: 1000000,

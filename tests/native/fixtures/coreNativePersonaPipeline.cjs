@@ -20,7 +20,7 @@ const persona = version => 'NATIVE_PERSONA_VERSION_' + version.toUpperCase() + '
     '{{' + scope + '日记本}}\n{{' + otherScope + '日记本}}';
 const calls = [], unexpected = [], failures = [];
 let pm, core, api, provider, releaseFirst, passed = false;
-let issuedCreate = false;
+let issuedCreate = false, issuedSearch = false, closeMobile;
 
 function put(file, text) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -48,6 +48,14 @@ async function closeServer(server) {
     const firstHeld = new Promise(resolve => { releaseFirst = resolve; });
     provider = http.createServer(async (req, res) => {
         try {
+            if (req.url === '/v1/embeddings') {
+                const chunks = [];
+                for await (const chunk of req) chunks.push(chunk);
+                const { input } = JSON.parse(Buffer.concat(chunks));
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ data: input.map((_, index) => ({ index, embedding: [1, 0, 0, 0] })) }));
+                return;
+            }
             if (req.url !== '/v1/chat/completions') {
                 unexpected.push(req.url);
                 throw Error('Unexpected provider route');
@@ -57,7 +65,7 @@ async function closeServer(server) {
             const body = JSON.parse(Buffer.concat(chunks));
             assert.equal(body.model, 'native-persona-fixture');
             const userMessages = body.messages.filter(message => message.role === 'user').reverse();
-            const label = userMessages.map(message => /PIPELINE_(ONE|TWO|THREE|FOUR|CREATE|RECALL)/.exec(
+            const label = userMessages.map(message => /PIPELINE_(ONE|TWO|THREE|FOUR|CREATE|SEARCH|RECALL)/.exec(
                 JSON.stringify(message.content))?.[1]).find(Boolean);
             assert.ok(label, 'Synthetic Work marker is present');
             calls.push({ label, system: systemText(body) });
@@ -65,12 +73,26 @@ async function closeServer(server) {
             let content = 'PIPELINE_COMPLETED_' + label;
             if (label === 'CREATE' && !issuedCreate) {
                 issuedCreate = true;
-                assert.match(systemText(body), /个人日记使用 folder=/);
+                assert.match(systemText(body), /日记的品质/);
+                assert.match(systemText(body), /LightMemo/);
+                assert.doesNotMatch(systemText(body), /EXISTING_CUSTOM_GUIDE|\{\{toolbox:(?:VCPDailyNoteGuide|VCPMemoToolBox)\}\}/);
                 assert.match(systemText(body), /DailyNote/);
                 content = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」DailyNote「末」,',
-                    'command:「始」create「末」,', 'folder:「始」' + scope + '「末」,',
+                    'command:「始」create「末」,',
                     'Content:「始」PERSONAL_RECALL_NATIVE_MARKER「末」,', 'Tag:「始」fixture「末」',
                     '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+            }
+            if (label === 'SEARCH' && !issuedSearch) {
+                issuedSearch = true;
+                assert.doesNotMatch(JSON.stringify(body.messages), /PERSONAL_RECALL_NATIVE_MARKER/);
+                content = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」DailyNoteSearcher「末」,',
+                    'query:「始」PERSONAL_RECALL「末」', '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+            }
+            if (body.stream) {
+                res.writeHead(200, { 'content-type': 'text/event-stream' });
+                res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }) +
+                    '\n\ndata: [DONE]\n\n');
+                return;
             }
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ choices: [{
@@ -98,6 +120,14 @@ async function closeServer(server) {
     const ragDir = path.join(box, 'Plugin/RAGDiaryPlugin');
     fs.renameSync(path.join(ragDir, 'plugin-manifest.json.block'), path.join(ragDir, 'plugin-manifest.json'));
 
+    const searchPort = http.createServer().listen(0, '127.0.0.1');
+    await once(searchPort, 'listening');
+    process.env.DAILY_NOTE_SEARCHER_PORT = String(searchPort.address().port);
+    await closeServer(searchPort);
+    const searchDir = path.join(box, 'Plugin/DailyNoteSearcher');
+    fs.renameSync(path.join(searchDir, 'plugin-manifest.json.block'), path.join(searchDir, 'plugin-manifest.json'));
+    process.env.VarDailyNoteGuide = 'EXISTING_CUSTOM_GUIDE';
+    await require(path.join(box, 'modules/toolboxManager')).initialize(false);
     const dailyDir = path.join(box, 'Plugin/DailyNote');
     fs.renameSync(path.join(dailyDir, 'plugin-manifest.json.block'), path.join(dailyDir, 'plugin-manifest.json'));
     const manager = require(path.join(box, 'modules/agentManager'));
@@ -106,7 +136,7 @@ async function closeServer(server) {
     pm = require(path.join(box, 'Plugin'));
     pm.setProjectBasePath(box);
     await pm.loadPlugins();
-    assert.deepEqual([...pm.plugins.keys()].sort(), ['DailyNote', 'RAGDiaryPlugin']);
+    assert.deepEqual([...pm.plugins.keys()].sort(), ['DailyNote', 'DailyNoteSearcher', 'RAGDiaryPlugin']);
     assert.ok(pm.messagePreprocessors.get('RAGDiaryPlugin')?.directDiaryTextProcessor,
         'The native RAG preprocessor was discovered');
     assert.ok(pm.preprocessorOrder.includes('RAGDiaryPlugin'));
@@ -215,33 +245,58 @@ async function closeServer(server) {
     assert.deepEqual(frozenPersonaSha256, ['one', 'one', 'two', 'two'].map(version => hash(persona(version))));
     const messages = core.store.db.prepare('SELECT role, count(*) AS n FROM messages GROUP BY role ORDER BY role').all();
     assert.deepEqual(messages.map(row => [row.role, row.n]), [['assistant', 4], ['user', 4]]);
-    // Same formal identity, now on an inline persona, with no AA binding or route-level grants.
-    put(path.join(coreDir, 'native-capability-grants.json'), JSON.stringify({
-        version: 3, workspace: 'personal', personalMemory: { [alias]: scope }, agents: {}
+    process.env.VCP_TEST_SERVER = box;
+    const { coreFixture } = require('./coreSingleHarness.cjs');
+    const mobileHost = await coreFixture({ after(fn) { closeMobile = fn; } }, chat, {
+        modelCatalog: async () => ({ status: 200, data: { purpose: 'chat', data: [{ id: config.model }] } })
+    });
+    put(path.join(mobileHost.directory, 'native-capability-grants.json'), JSON.stringify({
+        version: 3, workspace: 'personal', personalMemory: {}, agents: {}
     }));
-    const inline = { ...config, name: 'Changed name', systemPrompt: 'Use native memory. {{' + scope + '日记本}}' };
-    await core.local.defineAgent(alias, { version: 1, config: inline }, () => {});
-    const created = await send('CREATE');
-    await completed(created);
-    assert.equal(core.store.db.prepare("SELECT count(*) n FROM work_invocations WHERE work_id=? AND plugin_name='DailyNote' AND status='returned'").get(created.workId).n, 1);
-    const freshTopic = localTopicKey('agent', alias, 'fresh-recall');
-    await core.local.define(freshTopic, {
-        ownerType: 'agent', ownerId: alias, topicId: 'fresh-recall', name: 'Fresh recall', config: inline
-    }, value => core.supportsGroup(value));
-    const recall = await request('/api/core/personal/' + freshTopic + '/send',
-        { requestId: 'personal-native-recall', text: 'PIPELINE_RECALL' }, 202);
-    await completed(recall);
+    const phone = await mobileHost.mobile(['read', 'execute', 'create-agent']);
+    const base = '/core/personal/';
+    const agent = await phone.call(base + 'agent-creation', { requestId: 'create-blank-owner',
+        name: 'New agent', model: config.model });
+    const blank = JSON.parse(mobileHost.core.local.ownerRecord('agent', agent.agentId).configuration);
+    assert.ok(!blank.agentAlias && !blank.systemPrompt.includes('日记本}}'));
+    const newTopic = label => phone.call(base + 'topic-creation', { requestId: 'topic-' + label,
+        sourceKey: agent.key, name: label });
+    async function mobileWork(key, label, plugin) {
+        const sent = await phone.call(base + key + '/send', { requestId: 'work-' + label, text: 'PIPELINE_' + label }, 202);
+        const row = () => mobileHost.core.store.work(sent.id);
+        await until(() => ['completed', 'failed', 'review_required'].includes(row()?.status), label);
+        assert.equal(row().status, 'completed', row().error_code);
+        if (plugin) {
+            const records = mobileHost.core.store.db.prepare('SELECT status,result_json FROM work_invocations WHERE work_id=? AND plugin_name=?').all(sent.id, plugin);
+            assert.equal(records.length, 1);
+            assert.equal(records[0].status, 'returned');
+            return JSON.parse(records[0].result_json);
+        }
+    }
+    await mobileWork(agent.key, 'CREATE', 'DailyNote');
+    const folders = fs.readdirSync(notes).filter(name => name.startsWith('owner-'));
+    assert.equal(folders.length, 1);
+    const folder = folders[0], files = fs.readdirSync(path.join(notes, folder));
+    assert.equal(files.length, 1);
+    assert.ok(fs.readFileSync(path.join(notes, folder, files[0]), 'utf8').includes(' - ' + agent.agentId));
+    const search = await mobileWork((await newTopic('search')).key, 'SEARCH', 'DailyNoteSearcher');
+    assert.match(JSON.stringify(search), /PERSONAL_RECALL_NATIVE_MARKER/);
+    await mobileHost.core.local.defineAgent(agent.agentId, { version: 1, config: {
+        ...config, systemPrompt: '{{' + folder + '日记本}}'
+    } }, () => {});
+    await mobileWork((await newTopic('recall')).key, 'RECALL');
     assert.match(calls.at(-1).system, /PERSONAL_RECALL_NATIVE_MARKER/);
     assert.ok(!calls.at(-1).system.includes(deniedNote));
-    const finalCounts = Object.fromEntries(core.store.db.prepare('SELECT role, count(*) n FROM messages GROUP BY role').all()
-        .map(row => [row.role, row.n]));
+    const workCount = mobileHost.core.store.db.prepare("SELECT count(*) n FROM works WHERE status='completed'").get().n;
+    const mobileCounts = Object.fromEntries(mobileHost.core.store.db.prepare(
+        'SELECT role, count(*) n FROM messages GROUP BY role').all().map(row => [row.role, row.n]));
     assert.deepEqual(failures, []);
     passed = true;
     console.log('NATIVE_PERSONA_PIPELINE_RECEIPT ' + JSON.stringify({
-        status: 'PASS', nativeModules: ['AgentManager', 'ChatCompletionHandler', 'DailyNote', 'RAGDiaryPlugin', 'Core'],
+        status: 'PASS', nativeModules: ['AgentManager', 'ChatCompletionHandler', 'DailyNote', 'DailyNoteSearcher', 'RAGDiaryPlugin', 'Core'],
         personaVersions: ['one', 'one', 'two', 'two'], frozenPersonaSha256, stableOwner: alias,
-        personalCreateAndFreshRecall: true, workCount: new Set([...workIds, created.workId, recall.workId]).size,
-        userMessageCount: finalCounts.user, assistantMessageCount: finalCounts.assistant, authorizedDiaryRequests: 3,
+        personalCreateAndFreshRecall: true, blankOwnerFreshTopicSearch: true, workCount: workIds.length + workCount,
+        userMessageCount: messages[1].n + mobileCounts.user, assistantMessageCount: messages[0].n + mobileCounts.assistant, authorizedDiaryRequests: 3,
         deniedDiaryRequests: 0, grantRevocationHonored: true, unexpectedProviderRequests: unexpected.length,
         nativeSaveRoute: true, queuedSnapshotRetained: true, network: 'loopback guard',
         ragScope: 'native direct-text diary; no vector or cold retrieval', privateDataUsed: false
@@ -251,6 +306,7 @@ async function closeServer(server) {
 }).finally(async () => {
     releaseFirst?.();
     try {
+        await closeMobile?.();
         await core?.close();
         await closeServer(api);
         await pm?.shutdownAllPlugins();

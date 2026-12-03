@@ -311,12 +311,14 @@ function sameSource(previous, current) {
 }
 
 async function assertCoreAuthority(args) {
-    if (!diaryAuthority.isCoreTurn() || args?.command !== 'organize') return;
-    const folder = args.folder || args.Folder || args.folderName || args.FolderName || args.fold || args.Fold;
+    if (!diaryAuthority.isCoreTurn()) return;
+    if (args.command === 'list') args.folder = diaryAuthority.resolveFolder(args);
+    if (args.command !== 'organize') return;
+    const folder = diaryAuthority.resolveFolder(args);
     const urls = args.urls || args.Urls || args.URL;
     const { sources } = await scopedOrganize(folder, urls);
+    args.folder = folder;
     if (diaryAuthority.ownsDiary(folder)) {
-        args.folder = folder;
         diaryAuthority.bindAuthor(args);
     }
     const recheck = () => {

@@ -58,15 +58,17 @@
 
 授权依据是当前工作空间正式账本中活动的 Agent 记录。PWA 的正式创建事务直接生成该记录；桌面由既有的正式 Owner 配置提交登记。只在桌面本地创建或只登记话题时，尚无正式 Owner 权属。准入后，后续正式创建的活动 Owner 默认适用。生产验收身份按精确稳定 ID 排除；后续 QA 优先使用隔离空间，若进入正式空间，应在其首个 Work 前排除。显示名、提示文本和 AA 绑定均不用于识别 QA。新日记目录以 `owner-` 加工作空间与 Owner ID 的 SHA-256 命名，启用时须确认保留范围无旧目录。目录例外只能指向已明确核实的独占资源，既有目录后续转移仍须单独批准。
 
-个人域内允许原生读取、新建、精确修订及限定目录整理。原生声明由已装载工具提供，作者由服务端绑定。显式普通审批规则继续适用，跨域写入沿用外部写权和 C2 精确签名，未获资源授权直接拒绝。群聊按实际发言成员复核墓碑。个人域不包含共享者的写权、正式 History、回执、索引之外的权威事实或物理销毁。归档后的资料仍可能被原生索引检索。
+个人域内允许原生读取、新建、精确修订及限定目录整理。新建空白人格保存可编辑的 {{toolbox:VCPDailyNoteGuide}} 与 {{toolbox:VCPMemoToolBox}}，由原生工具箱展开。显式人格沿用原配置。正式本人操作可以省略 folder，宿主在既有资源核验处解析；显式目标仍按实际资源核权。服务端绑定作者。自动召回方式由人格选择。显式普通审批规则继续适用，跨域写入沿用外部写权和 C2 精确签名，未获资源授权直接拒绝。群聊按实际发言成员复核墓碑。个人域不包含共享者的写权、正式 History、回执、索引之外的权威事实或物理销毁。归档后的资料仍可能被原生索引检索。
 
 ### 集中启用范围
 
-- 工程基线 `ec9a259`。现役 `apps/server` 相对路径共十项：`core/nativeCapabilityGrants.js`、`core/service.js`、`core/runner.js`、`modules/nativeDiaryAuthority.js`、`modules/requestExecutionContext.js`、`modules/chatCompletionHandler.js`、`modules/toolApprovalManager.js`、`Plugin.js`、`Plugin/DailyNote/dailynote.js`、`Plugin/DailyNoteManager/daily-note-manager.js`。本次只读核对十项均与基线一致。
+- 工程基线 `ec9a259`。现役 `apps/server` 相对路径共十项：`core/nativeCapabilityGrants.js`、`core/service.js`、`core/runner.js`、`modules/nativeDiaryAuthority.js`、`modules/requestExecutionContext.js`、`modules/toolApprovalManager.js`、`Plugin.js`、`Plugin/DailyNote/dailynote.js`、`Plugin/DailyNoteManager/daily-note-manager.js`、`Plugin/DailyNoteSearcher/DailyNoteSearcher.js`。聊天处理器与 E71 基线相同。
+- 在现役 `apps/server/toolbox_map.json` 只增补 `"VCPDailyNoteGuide": "Dailynote.txt"`，继续使用既有 VCPMemoToolBox、TVStxt 文件及当前 VarDailyNoteGuide。生产只读核对发现旧变量使用自定义内联值，映射新键尚未占用，两份原生指南存在。保留运营方文件及既有映射，勿整文件覆盖。
+- PWA 使用服务端普通创建入口，无前端资产增量。桌面新建默认模板由 `apps/desktop/modules/ipc/agentHandlers.js` 承载，随正式桌面发行包更新。源码及隔离 IPC 回调已验，正式桌面包构建、签名及安装另计。既有人格、原生 alias、日记根及索引均无迁移。
 - 正式授权文件为 `/var/lib/vcp-integrated-core/core/native-capability-grants.json`。保留 `personal` 现有授权及显式 AA 共享，移除 Kerr 旧的创建项，批准后的目录例外为 Kerr 稳定 ID 对应原 `Kerr` 目录、现存 QA 稳定 ID 对应 `null`。Metis、NovaV2 和此后正式创建的日用 Owner 使用默认独占目录。Kerr 的知识与时间线目录继续沿用原读权。
 - 正式 `Plugin/DailyNoteManager/plugin-manifest.json` 现列 list、associate。启用时仅从已验收的原生清单恢复 organize 声明。DailyNote、DailyNoteSearcher 的声明已就绪。无需逐份编辑人格或修改 C2 配置。
-- 发布窗口重核活动 Owner、QA 稳定 ID、目录归属、保留名前缀、活动 Work 及实际加载文件。Kerr 目录本次只有 E71 回执对应的单链接普通文件，摘要吻合，旧保留名前缀碰撞为零。候选代码与批准的 v3 配置应在同一维护窗口生效。仅更新代码会中断 v2 的 E71 创建能力。
-- 经批准后用少量正式 Work 验证无 AA 的本人创建与跨话题召回，并核对一次域内修订或整理及 C2 边界。出现权限意外扩大、原生回执不符或 Kerr 回归时，停用新增权域，按当时的有效配置撤销本批差异并切回运行代码和原生清单。保留新日记、Work、索引源文件、信任库和锚；未知结果只查回执。
+- 发布窗口重核活动 Owner、QA 稳定 ID、目录归属、保留名前缀、活动 Work 及实际加载文件。E72 只读盘点时 Kerr 目录只有 E71 回执对应的单链接普通文件，摘要吻合，旧保留名前缀碰撞为零。候选代码与批准的 v3 配置应在同一维护窗口生效。仅更新代码会中断 v2 的 E71 创建能力。
+- 经批准后用少量正式 Work 验证无 AA 的本人创建与跨话题召回，并核对一次域内修订或整理及 C2 边界。出现权限意外扩大、原生回执不符或 Kerr 回归时，停用新增权域，按当时的有效配置撤销本批差异并切回运行代码、授权和原生清单。桌面退回此前正式包。若窗口内已创建引用新增工具箱别名的人格，应保留该只读别名供已有配置展开，不能通过覆盖人格回退。保留新日记、Work、索引源文件、信任库和锚；未知结果只查回执。
 
 ## 旧配置
 

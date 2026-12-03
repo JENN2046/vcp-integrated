@@ -509,7 +509,7 @@ class CoreService {
         }
         const config = await this.local.configValidator.normalize(
             { ownerType: 'agent', imageModels: this.local.imageModels },
-            { name: input.name, systemPrompt: input.instructions || `你是 ${input.name}。`, model: input.model, streamOutput: true }
+            { name: input.name, systemPrompt: input.instructions || `你是 ${input.name}。\n{{toolbox:VCPDailyNoteGuide}}\n{{toolbox:VCPMemoToolBox}}\n在正式个人记忆域记录或检索自己的日记时，可省略 folder；新建和整理时可省略 maid。`, model: input.model, streamOutput: true }
         );
         reauthorize();
         return this.local.createMobileAgent(actor, requestId, input, config);

@@ -301,7 +301,8 @@ test('trusted diary writes use the ordinary plugin pipeline and a signed Work-bo
         assert.match(index.get(path.join(authorFolder, second.fileName)), /Second synthetic entry/);
         const existing = await fs.readdir(authorFolder);
         for (const args of [{ ...ownCreate, folder }, { ...ownCreate, maid: 'Impostor' },
-            { ...ownCreate, Date: '2026-12-03] - Impostor' }, { ...ownCreate, folder: author + '/other' }]) {
+            { ...ownCreate, Date: '2026-12-03] - Impostor' }, { ...ownCreate, folder: author + '/other' }, { ...ownCreate, folder: '' },
+            { ...ownCreate, Folder: folder }]) {
             await assert.rejects(runOwn('DailyNote', args), grants.isDeniedBeforeEffect);
         }
         for (const [persona, id] of [
@@ -317,7 +318,8 @@ test('trusted diary writes use the ordinary plugin pipeline and a signed Work-bo
     await t.test('personal revisions and organization use native tools while ordinary configured rules still apply', async () => {
         const config = manager.toolApprovalManager.config;
         const files = await fs.readdir(authorFolder);
-        const change = { ...ownCreate, command: 'update', fileName: files[0], target: 'New synthetic entry', replace: 'changed' };
+        const { folder: FolderName, ...rawCreate } = ownCreate;
+        const change = { ...rawCreate, command: 'update', fileName: files[0], target: 'New synthetic entry', replace: 'changed' };
         const latestPending = async () => {
             for (let i = 0; i < 40 && !manager.pendingApprovals.size; i++) await new Promise(resolve => setTimeout(resolve, 5));
             assert.equal(manager.pendingApprovals.size, 1);
@@ -330,19 +332,18 @@ test('trusted diary writes use the ordinary plugin pipeline and a signed Work-bo
             await runOwn('DailyNote', { ...change, fileName: targetFile });
             assert.match(await fs.readFile(path.join(authorFolder, targetFile), 'utf8'), /changed/);
             organizer.initialize({}, { knowledgeBaseManager: coordination });
-            await assert.rejects(runOwn('DailyNoteManager', { ...ownCreate, command: 'organize',
+            await assert.rejects(runOwn('DailyNoteManager', { ...rawCreate, command: 'organize',
                 urls: folder + '/' + sourceName, Content: 'Outside source' }), grants.isDeniedBeforeEffect);
-            const organized = await runOwn('DailyNoteManager', { ...ownCreate, command: 'organize',
+            const organized = await runOwn('DailyNoteManager', { ...rawCreate, command: 'organize',
                 urls: author + '/' + targetFile, fileName: 'merged', Content: 'Personal synthesis' });
             assert.equal(organized.status, 'success');
             assert.equal(sent.length, approvalCount);
-            assert.match(JSON.stringify(await runOwn('DailyNoteManager', { command: 'list', folder: author, startDate: ownCreate.Date, endDate: ownCreate.Date })), /merged/);
+            assert.match(JSON.stringify(await runOwn('DailyNoteManager', { command: 'list', startDate: ownCreate.Date, endDate: ownCreate.Date })), /merged/);
 
-            const { folder: FolderName, ...rawCreate } = ownCreate;
             for (const rule of ['DailyNote:create', 'DailyNote:maid:[=DiaryAuthor]', 'DailyNote:folder:[=DiaryAuthor]']) {
                 manager.toolApprovalManager.config = { ...config, approvalList: [rule] };
                 const before = await fs.readdir(authorFolder);
-                const attempt = runOwn('DailyNote', { ...rawCreate, FolderName });
+                const attempt = runOwn('DailyNote', rule.includes('folder:') ? rawCreate : { ...rawCreate, FolderName });
                 attempt.catch(() => {});
                 const ordinary = await latestPending();
                 assert.equal(ordinary.requiresTrustedHumanAuthorization, undefined);

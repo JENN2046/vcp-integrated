@@ -641,12 +641,12 @@ function parseLeadingDiaryTimePrefix(content) {
 
 function assertCoreAuthority(args) {
     if (!diaryAuthority.isCoreTurn()) return;
-    const folder = getArgumentValue(args, 'folder', 'folderName', 'fold');
+    const folder = diaryAuthority.resolveFolder(args);
     if (!['create', 'update'].includes(args?.command) || typeof folder !== 'string' || !folder ||
         sanitizePathComponent(folder) !== folder || IGNORED_FOLDERS.includes(folder)) throw denied();
     diaryAuthority.assertWritePath(dailyNoteRootPath, path.join(dailyNoteRootPath, folder), folder);
+    args.folder = folder;
     if (diaryAuthority.ownsDiary(folder)) {
-        args.folder = folder;
         if (args.command === 'create') diaryAuthority.bindAuthor(args);
     }
     return { folder };

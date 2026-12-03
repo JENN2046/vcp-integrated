@@ -3,6 +3,7 @@
     "file": "FileToolBox.txt",
     "description": "该收纳箱收纳了各种命令行控制，文件操作相关，插件生成，主题管理，UI交互，数据库管理，编程开发的工具，用于动态向 Agent 提供说明。"
   },
+  "VCPDailyNoteGuide": "Dailynote.txt",
   "VCPMemoToolBox": {
     "file": "MemoToolBox.txt",
     "description": "该收纳箱收纳了agent的记忆工具，用于agent日常记忆和回忆检索。"
