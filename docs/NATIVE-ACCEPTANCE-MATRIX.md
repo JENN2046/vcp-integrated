@@ -120,6 +120,8 @@
 | E67 | trusted-diary-write-isolated/desktop-candidate-605027e/c2-authorized-activation-inputs 的 ACTIVATION-MANIFEST.json、C2-PRODUCTION-ACTIVATION.json | 经 Jenn 明确授权，正式 C2 按固定清单激活。16 项文件校验，14 项原子替换。正式 HTTPS 登记入口拒绝非指定公钥，五项服务健康。双盘权威文件、审批配置、Kerr 授权和正式账本均一致。DailyNote 保持停用，QA 日记目录为空。 | 生产就绪，等待 Jenn 用指定 jenn-home 客户端实际登记。就绪时信任库 epoch 为 0、零客户端。账本和双盘状态不进入代码回退。 |
 
 | E68 | trusted-diary-write-isolated/desktop-candidate-605027e/c2-authorized-activation-inputs 的 C2-PRODUCTION-NATIVE-ENROLLMENT.json | Jenn 在 jenn-home 完成原生登记。正式登记库仅有一个 C2 客户端，状态 ENROLLED/ADMITTED，Ed25519 公钥指纹与批准值匹配。登记库和回滚锚 epoch 1、提交摘要一致，仍分属独立设备。五项服务正常。 | 只验收生产客户端登记。Kerr 授权原样，DailyNote 仍停用，独立日记验收目录为空。真正的高敏审批及日记写入另行授权和验收。 |
+| E69 | trusted-diary-write-isolated 的 diary-production/CREATE-DIARY-APPROVED.json、desktop-approval-ux-e7879bc/DIARY-WORK-STATUS.json | Jenn 在正式可信桌面实际批准创建，Work `fdf81f95…576c` 的原生 DailyNote 回执为 returned，文件仅位于 `QA-Diary-Approval-20261203`。此前更新 Work `a31993a4…9c68` 已结束，工具调用表没有记录。验收文件 SHA-256 与创建回执一致，未发现更新或整理。 | 正式高敏签名和日记创建已通过。待使用新的精确审批完成更新、目录内整理和索引回读，再撤回临时写权。旧 Work 不重放。 |
+| E70 | trusted-diary-write-isolated/desktop-approval-ux-e7879bc 的 TARGETED-REGRESSION.log、CANDIDATE-ACCEPTANCE.json、NATIVE-DIALOG-ACCEPTANCE.json、NATIVE-NOTIFICATION-ACCEPTANCE.json | e7879bc 在现有桌面 Work 观察流收到可信待审后，通过已登记身份读取精确参数。前台弹出原生确认，后台用系统通知。34 项定向回归、Linux x64 AppImage 冷启动和 142 项运行资产闭包校验均通过。隔离桌面实际显示前台弹窗及后台系统通知，模拟通知点击后打开同一原生确认；关窗未发签名决定。 | 候选通过隔离复验。生产待审推送及 Jenn 通过新界面签名的回执仍待 E69 后续的新审批。 |
 
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
@@ -129,8 +131,8 @@
 
 | 剩余能力 | 状态及解除条件 |
 | --- | --- |
-| 可信人类审批 | 正式 C2 已激活，仅允许指定 jenn-home 公钥发起登记。Jenn 的正式登记已验收，真实人工签名业务验收仍待独立授权。E65–E68 |
-| 日记创建、更新、整理与索引回读 | BLOCKED。沿用正式认可的原生审批、独立写授权及执行入口。Jenn 作真实审批后，仅在独立验收目录执行，归档留在目录内。读取、列表与联想保留 E30、E51 的通过状态。隔离写入路径已接通，生产验收仍受锚盘与正式准入约束。E53、E60、E64 |
+| 可信人类审批 | 正式 C2 已激活，仅允许指定 jenn-home 公钥发起登记。Jenn 的正式登记和原生日记创建签名已验收。桌面主动确认候选已通过隔离复验，正式更新签名待验。E65–E70 |
+| 日记创建、更新、整理与索引回读 | 部分正式验收。创建已通过，精确更新和目录内整理须由 Jenn 实际批准，随后核对索引回读并撤回临时写权。读取、列表与联想继承已有证据。E30、E51、E64、E69–E70 |
 | 通用异步 Provider | BLOCKED。旧 SiliconFlow 绑定的目录请求返回 401，缺适用模型。恢复获准的 Provider 后一次验清受理、后台任务、回调、结果读取与防重。E59、E61 |
 | 其他高敏、外部或独立领域能力 | 保留对应插件行的原范围和实际准入条件。UrlFetch 浏览器需要隔离运行时及安全资源出口，公开正文继续用已验收的 AnySearch。独立 Kerr 日记等待权威语料，图表外部数据源、其他定时工具及业务写入保持现有边界。E07、E22、E47、E49、E50、E57 |
 
