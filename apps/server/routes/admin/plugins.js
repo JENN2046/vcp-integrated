@@ -34,6 +34,16 @@ module.exports = function(options) {
     const managedRecords = () => discoverLegacyManifestRecordsFromRoot({ rootPath: localRoot, source: 'core' });
     let pendingMutation = Promise.resolve();
 
+    async function reloadManagedPlugins() {
+        const outcome = await pluginManager.loadPlugins();
+        if (!outcome?.ok) {
+            throw Object.assign(new Error('Native plugin reload failed.'), {
+                code: 'NATIVE_PLUGIN_RELOAD_FAILED',
+                failures: outcome?.failures || []
+            });
+        }
+    }
+
     function manage(update) {
         return (req, res, next) => {
             if (!nativePluginState.configured()) return next();
@@ -61,15 +71,22 @@ module.exports = function(options) {
                 }
                 await nativePluginState.write(record.folderName, { ...old, ...patch, name: pluginName, contract: nativePluginState.contract(record.manifest) });
                 try {
-                    if (record.enabled || patch.enabled === true) await pluginManager.loadPlugins();
+                    if (record.enabled || patch.enabled === true) await reloadManagedPlugins();
                     if (patch.enabled !== undefined) {
                         const active = pluginManager.plugins.get(pluginName);
                         const samePlugin = active?.basePath === record.pluginPath && !active.isDistributed;
                         if (samePlugin !== patch.enabled) throw new Error('Plugin reload did not reach the requested state.');
                     }
                 } catch (error) {
-                    await nativePluginState.write(record.folderName, old);
-                    await pluginManager.loadPlugins();
+                    try {
+                        await nativePluginState.write(record.folderName, old);
+                        await reloadManagedPlugins();
+                    } catch (restoreError) {
+                        throw Object.assign(new Error('Failed to restore the previous plugin runtime.'), {
+                            code: 'NATIVE_PLUGIN_RESTORE_FAILED',
+                            failures: restoreError.failures || []
+                        });
+                    }
                     throw error;
                 }
                 return res.json({ message: '插件设置已保存。' });
@@ -77,7 +94,12 @@ module.exports = function(options) {
             pendingMutation = mutation.catch(() => {});
             mutation.catch(error => {
                 console.error('[AdminPanelRoutes] Managed plugin update failed:', error.code || error.name);
-                res.status(500).json({ error: '无法应用插件设置，请检查服务端日志。' });
+                res.status(500).json({
+                    error: error.code === 'NATIVE_PLUGIN_RESTORE_FAILED'
+                        ? '插件设置更新失败，原运行状态未能确认恢复，请检查服务端日志。'
+                        : '无法应用插件设置，请检查服务端日志。',
+                    ...(error.code?.startsWith('NATIVE_PLUGIN_') && { code: error.code, failures: error.failures })
+                });
             });
         };
     }

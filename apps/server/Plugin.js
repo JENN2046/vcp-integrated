@@ -878,7 +878,7 @@ class PluginManager extends EventEmitter {
         return manifests;
     }
 
-    async _registerLocalPlugin(manifest, discoveredPreprocessors, modulesToInitialize) {
+    async _registerLocalPlugin(manifest, discoveredPreprocessors, modulesToInitialize, failures) {
         const registrationDecision = this._evaluateExternalPluginRuntimeRegistration(manifest);
         if (!registrationDecision.allowed) {
             this._warnExternalPluginRegistrationBlocked(registrationDecision);
@@ -905,6 +905,7 @@ class PluginManager extends EventEmitter {
                     this.serviceModules.set(manifest.name, { manifest, module });
                 }
             } catch (error) {
+                failures.push({ plugin: manifest.name, phase: 'module-load' });
                 console.error(`[PluginManager] Error loading module for ${manifest.name}:`, scrubPluginDiagnosticText(error.message));
             }
         }
@@ -1137,6 +1138,7 @@ class PluginManager extends EventEmitter {
         this.staticPluginsInitialized = true;
         console.log('[PluginManager] Initializing static plugins...');
 
+        const failures = [];
         const activeStaticPluginNames = new Set();
         const activeLocalPlaceholderKeys = new Set();
         for (const plugin of this.plugins.values()) {
@@ -1194,9 +1196,11 @@ class PluginManager extends EventEmitter {
                             console.error(`[PluginManager] Scheduled background update for ${plugin.name} failed: ${err.message}`);
                         });
                     });
+                    if (!job) throw new Error('Static plugin schedule could not be registered.');
                     this.scheduledJobs.set(plugin.name, job);
                     if (this.debugMode) console.log(`[PluginManager] Scheduled ${plugin.name} with cron: ${plugin.refreshIntervalCron}`);
                 } catch (error) {
+                    failures.push({ plugin: plugin.name, phase: 'schedule' });
                     console.error(`[PluginManager] Invalid cron string for ${plugin.name}: ${plugin.refreshIntervalCron}. Error: ${error.message}`);
                     this.scheduledJobs.delete(plugin.name);
                 }
@@ -1216,6 +1220,7 @@ class PluginManager extends EventEmitter {
         }
 
         console.log('[PluginManager] Static plugins initialization process has been started (updates will run in the background).');
+        return failures;
     }
 
     _cancelObsoleteStaticPluginJobs(activeStaticPluginNames = null) {
@@ -1430,12 +1435,12 @@ class PluginManager extends EventEmitter {
 
         if (!this.pluginLoadPromise) {
             this.pluginLoadPromise = (async () => {
-                let result;
+                const failures = [];
                 do {
                     this.pluginLoadRequested = false;
-                    result = await this._loadPluginsOnce();
+                    failures.push(...await this._loadPluginsOnce());
                 } while (this.pluginLoadRequested);
-                return result;
+                return { ok: failures.length === 0, failures };
             })().finally(() => {
                 this.pluginLoadPromise = null;
                 if (this.pluginLoadRequested) {
@@ -1461,8 +1466,9 @@ class PluginManager extends EventEmitter {
 
         // 1. 清理现有插件状态
         // 1.1 识别并关闭本地插件，保留分布式插件
+        const failures = [];
         const distributedPlugins = new Map();
-        const localModulesToShutdown = new Set();
+        const localModulesToShutdown = new Map();
 
         for (const [name, manifest] of this.plugins.entries()) {
             if (manifest.isDistributed) {
@@ -1470,20 +1476,21 @@ class PluginManager extends EventEmitter {
             } else {
                 // 收集本地插件模块以进行清理
                 const preprocessor = this.messagePreprocessors.get(name);
-                if (preprocessor) localModulesToShutdown.add(preprocessor);
+                if (preprocessor) localModulesToShutdown.set(preprocessor, name);
 
                 const service = this.serviceModules.get(name)?.module;
-                if (service) localModulesToShutdown.add(service);
+                if (service) localModulesToShutdown.set(service, name);
             }
         }
 
         // 执行清理：在重新加载前关闭旧的本地插件实例，释放资源
-        for (const module of localModulesToShutdown) {
+        for (const [module, plugin] of localModulesToShutdown) {
             if (typeof module.shutdown === 'function') {
                 try {
                     await module.shutdown();
                 } catch (e) {
-                    console.error(`[PluginManager] Error during hot-reload shutdown of a plugin:`, e.message);
+                    failures.push({ plugin, phase: 'shutdown' });
+                    console.error('[PluginManager] Error during hot-reload shutdown of a plugin:', scrubPluginDiagnosticText(e?.message));
                 }
             }
         }
@@ -1505,7 +1512,7 @@ class PluginManager extends EventEmitter {
                     this._warnDuplicateLocalPluginSkipped(manifest, this.plugins.get(manifest.name));
                     continue;
                 }
-                await this._registerLocalPlugin(manifest, discoveredPreprocessors, modulesToInitialize);
+                await this._registerLocalPlugin(manifest, discoveredPreprocessors, modulesToInitialize, failures);
             }
 
             // 3. 确定预处理器与虚拟管线阶段的加载顺序
@@ -1609,10 +1616,9 @@ class PluginManager extends EventEmitter {
                     }
                     await module.initialize(initialConfig, dependencies);
                 } catch (e) {
-                    console.error(`[PluginManager] Error initializing module for ${manifest.name}:`, e instanceof Error ? e.message : JSON.stringify(e));
-                    if (e instanceof Error && e.stack) {
-                        console.error(`[PluginManager] Stack trace for ${manifest.name}:`, e.stack);
-                    }
+                    failures.push({ plugin: manifest.name, phase: 'initialize' });
+                    console.error(`[PluginManager] Error initializing module for ${manifest.name}:`,
+                        scrubPluginDiagnosticText(e?.message || String(e)));
                 }
             }
 
@@ -1623,13 +1629,14 @@ class PluginManager extends EventEmitter {
             // 首次启动由 server.js 显式初始化静态插件；后续重载则在这里协调
             // 新增、删除、禁用及 cron 变更，避免遗留旧任务或漏掉新任务。
             if (this.staticPluginsInitialized) {
-                await this.initializeStaticPlugins();
+                failures.push(...await this.initializeStaticPlugins());
             } else {
                 this._cancelObsoleteStaticPluginJobs();
             }
 
             console.log(`[PluginManager] Plugin discovery finished. Loaded ${this.plugins.size} plugins.`);
         } catch (error) {
+            failures.push({ phase: 'discovery' });
             // Discovery can abort before buildJevPromptRegistry is reached.
             // Supersede in-flight rebuilds as well as revoking the old entries.
             ++this.jevRegistryGeneration;
@@ -1645,6 +1652,7 @@ class PluginManager extends EventEmitter {
             if (error.code === 'ENOENT') console.error(`[PluginManager] Plugin directory ${PLUGIN_DIR} not found.`);
             else console.error('[PluginManager] Plugin discovery failed; JEV entries cleared.');
         }
+        return failures;
     }
 
     buildVCPDescription() {
