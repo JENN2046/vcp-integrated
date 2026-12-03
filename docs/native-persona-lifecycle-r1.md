@@ -70,6 +70,18 @@
 - 发布窗口重核活动 Owner、QA 稳定 ID、目录归属、保留名前缀、活动 Work 及实际加载文件。E72 只读盘点时 Kerr 目录只有 E71 回执对应的单链接普通文件，摘要吻合，旧保留名前缀碰撞为零。候选代码与批准的 v3 配置应在同一维护窗口生效。仅更新代码会中断 v2 的 E71 创建能力。
 - 经批准后用少量正式 Work 验证无 AA 的本人创建与跨话题召回，并核对一次域内修订或整理及 C2 边界。出现权限意外扩大、原生回执不符或 Kerr 回归时，停用新增权域，按当时的有效配置撤销本批差异并切回运行代码、授权和原生清单。桌面退回此前正式包。若窗口内已创建引用新增工具箱别名的人格，应保留该只读别名供已有配置展开，不能通过覆盖人格回退。保留新日记、Work、索引源文件、信任库和锚；未知结果只查回执。
 
+### E73 后的上游增量与发布批次
+
+来源锁定在作者 `834ab0d2242e3c2c1f3760f729abaf3ff69c95a3`。沿用上列 E73 十项运行文件，其中 DailyNoteManager 使用最终合并版本。额外的服务端运行文件（相对于 `apps/server`）如下：
+
+- `Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js`、`Plugin/RAGDiaryPlugin/RAGConfigManager.js`
+- `Plugin/OneRing/OneRing.js`、`Plugin/OneRing/OneRingMemo.js`、`Plugin/VCPTimeLine/VCPTimeLine.js`
+- `modules/nativeColdKnowledge.js`、`routes/admin/finalContext.js`
+
+同批准备匹配的 `AdminPanel-Vue/dist`。在现役 OneRing 清单中仅更新 ONERING_USER_NAME 的默认值与说明，操作者已指定的名称继续优先；在日记管理清单中按现役启用形态合并声明，保留 E73 精确授权范围。JEV 二次筛选会发送日记正文，独立插件可按配置使用；正式个人域继续使用原有读取与主动检索，不授予此项外发。现场配置、RAG 标签、OneRing 热配置、时间线自定义提示、人格及 Rust 索引均不整文件替换。CLI 凭据保险库和无关插件不进入本批。
+
+桌面按本批 Git 版本构建 Linux x64 AppImage，核对包哈希、运行资产闭包和隔离冷启动后才列为待启用。生产启用使用原配对和可信桌面身份；不重置或重新登记。按前述窗口先排空 Work，在同一窗口激活代码、配置差异和管理前端，核验 E73 的三步真实 Work 以及原服务状态。回退只撤本批代码、包与配置差异，保留窗口内的新事实、信任库及锚。
+
 ## 旧配置
 
 - version 1 的独立授权继续支持，无需为了本修改转换所有授权文件。

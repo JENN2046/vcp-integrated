@@ -219,6 +219,24 @@
       "resolution": "Compare the fork merge base, initial integrated import, integrated baseline and fixed main separately. Retain Core execution identity, controlled batch and diary scopes. Inherit the native parser, marker matching, abort propagation, LightMemo admission, async file store and callback authentication. Keep ChannelHub event ingress reserved to its own authenticator."
     },
     "fixtureNotes": "Optional plugin sources use blocked or example manifests. The native host tests opt in using a separate test directory with fresh synthetic data.",
+    "preReleaseMemoryInheritance": {
+      "integratedBase": "16759b42bdfcca290c89124c6fdc10cc87eeb4a3",
+      "upstreamHead": "834ab0d2242e3c2c1f3760f729abaf3ff69c95a3",
+      "scope": [
+        "DailyNoteManager optional list filter in standalone mode",
+        "RAG tag watcher, weighted tags, modifier parsing and final refresh quota",
+        "OneRing user fallback and memo prompt",
+        "VCPTimeLine prompts, timeout editor and related native admin controls",
+        "cold migration child windowsHide"
+      ],
+      "alreadyPresent": [
+        "DailyNote public URL option",
+        "KBM shared chunk limits and resumable tag consistency",
+        "LightMemo readiness and TDB original query",
+        "991077a1 cold storage and Rust runtime"
+      ],
+      "boundaries": "Core list reads do not authorize sending diary bodies to a JEV provider. E73 owner, C2, dispatch, templates and lifecycle remain in place. Keep integrated provider configuration; no trust vault, standalone CLI credential migration, agent profile import, or native addon replacement."
+    },
     "nativeColdInheritance": {
       "upstreamCommit": "991077a16be412ac63a5497354c03d74173d0a8b",
       "baseUpstreamCommit": "699ed4b3a0c0b08124cb8f8cf14f7e154f00af24",

@@ -129,3 +129,11 @@ test('Core OneRing uses the bound persona for retrieval and terminal metadata', 
     const result = await accepted.processMessages(request, {});
     assert.equal(result.__oneRingMeta.agentName, '小克');
 });
+
+test('resolveDefaultUserName prefers ONERING_USER_NAME, then VarUser, then Ryan fallback', () => {
+    const ring = loadRing();
+    assert.equal(ring.resolveDefaultUserName({ ONERING_USER_NAME: 'Alice', VarUser: 'Bob' }, { VarUser: 'Charlie' }), 'Alice');
+    assert.equal(ring.resolveDefaultUserName({ ONERING_USER_NAME: '   ' }, { VarUser: 'Bob' }), 'Bob');
+    assert.equal(ring.resolveDefaultUserName({ VarUser: 'Carol' }, {}), 'Carol');
+    assert.equal(ring.resolveDefaultUserName({}, {}), 'Ryan');
+});

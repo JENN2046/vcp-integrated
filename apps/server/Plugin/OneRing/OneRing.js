@@ -1014,7 +1014,7 @@ class OneRingPreprocessor {
         if (onlyTriggerMatch) {
             systemMsg.content = replaceOnlyTriggerWithNotice(systemMsg.content, onlyTriggerMatch[0]);
         }
-        const defaultUserName = cfg.ONERING_USER_NAME || 'Ryan';
+        const defaultUserName = resolveDefaultUserName(cfg, process.env);
         const threshold = parseFloat(cfg.ONERING_DEDUP_SIMILARITY ?? '0.92');
         const maxUnknownRatio = parseFloat(cfg.ONERING_MAX_UNKNOWN_RATIO ?? '0.35');
         const allowPatch = String(cfg.ONERING_ALLOW_CONTEXT_PATCH ?? 'true').toLowerCase() !== 'false';
@@ -3092,7 +3092,7 @@ class OneRingPreprocessor {
         const frontendSourceFromTrigger = temporaryFrontendSource || attachedMeta?.frontendSource || (triggerMatch ? triggerMatch[2].trim() : null) || noticeMeta?.frontendSource || null;
         if (!agentName || !frontendSourceFromTrigger || !canUseAgentMemory(agentName)) return null;
 
-        const tailPostBatch = this._findTailPostBatch(messages, config.ONERING_USER_NAME || 'Ryan', agentName);
+        const tailPostBatch = this._findTailPostBatch(messages, resolveDefaultUserName(config, process.env), agentName);
         const tailMeta = tailPostBatch?.user ? getOneRingTailMeta(tailPostBatch.user.message.content) : null;
 
         return {
@@ -3490,6 +3490,17 @@ class OneRingPreprocessor {
         db.closeAll();
         console.log('[OneRing] Shutdown, all DB connections closed.');
     }
+    resolveDefaultUserName(cfg = {}, env = process.env) {
+        return resolveDefaultUserName(cfg, env);
+    }
+}
+
+function resolveDefaultUserName(cfg = {}, env = process.env) {
+    const explicit = String(cfg.ONERING_USER_NAME ?? '').trim();
+    if (explicit) return explicit;
+    const varUser = String(cfg.VarUser ?? env?.VarUser ?? '').trim();
+    if (varUser) return varUser;
+    return 'Ryan';
 }
 
 module.exports = new OneRingPreprocessor();
