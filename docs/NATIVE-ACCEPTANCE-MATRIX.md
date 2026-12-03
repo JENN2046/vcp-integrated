@@ -131,6 +131,9 @@
 | E77 | [历史迁移](../tests/native/core-history-import.test.cjs)、[AA 身份和归档](../tests/native/aa-tool-boundary.test.cjs)、[执行围栏与采集](../tests/native/tool-batch-preflight.test.cjs)、[工具箱](../apps/desktop/tests/human-toolbox-jrc.test.mjs) | 移除 Shared 请求注册、控制批次和任务恢复支线。独立工具箱使用专用入口。CapturePreprocessor 复用已注册分布式节点，ProjectForge 保留本地 TopicMemo。历史导入以只读方式读取旧数据库并验证投影。 | 未提供 ProjectForge 远端话题写入的正式身份和目标接线。正式 Work 的屏幕权限沿用原边界。 |
 | E78 | e78-production-preflight-801574d 的 FINAL-ACCEPTANCE.json、QLL6-E78-IDENTITY.json、PHONE-E78-READBACK.json、ADMIN-E78-READBACK.json、CORE-E78-ORDINARY-READBACK.json、C2-E78-SIGNED-TAGS-READBACK.json | `801574d` 发布清单的 86 项运行文件匹配。正式 storageId、独立信任库、C2 登记及锚保留。Linux 和 QLL-6 Windows 沿用原配对，手机 PWA 原会话与正式账本一致。Kerr 日记写入、修订、跨话题检索、索引落盘与 AA 子任务归档通过。后台登录直连通知、后台普通审批、正式 Core Work 普通审批及 jenn-home C2 真机签名创建分别通过。 | 已通过并关闭。Windows 补齐包仅增加构建证明。浏览器直连状态由应用的 WebSocket 打开状态确认，单独的 HTTP 状态码未采集。签名验收前两次参数校验失败，均未写入。补齐作者与独立 Tag 后仅创建一条合成记录。临时设备权限、审批规则与 QA 写许可均已撤回。 |
 
+| OPS-01 | 生产私有冷备的 CONVERGENCE-RECEIPT.json | 四层配置、稳定发行入口、现役 CDS 与天气资源接续通过。原手机 PWA 在正式 CDS 命中 E78 既有消息。 | 旧 ToolBox 与独立服务继续运行。 |
+| OPS-02 | final-release-4da3af9 的 PRODUCTION-CUTOVER-READBACK.json | `4da3af9` 已切换，80 个原生插件中 17 个原启用清单保持一致，模型目录 51 项。已验证原生后台登录、配置页读取和通知，以及 Linux 与 QLL-6 既有配对接续。独立状态与只读发行管理闭环在隔离环境通过。 | 生产代表插件启停、保存及真实调用另待授权。旧消费者归属、切换及停机观察另行裁决。 |
+
 原始运维证据位于 jenn-home 工作区的 ops/validation/native-production-convergence-r1。盘点保存的是清单元数据和脱敏状态。旧运行时日志未记录的每项执行结果保留未知。
 
 ## 封板范围和剩余条件

@@ -6,7 +6,7 @@ VCP Integrated 基于 [VCPToolBox](https://github.com/lioensky/VCPToolBox) 与 [
 
 当前 `main` 已转向 **VCP Core** 架构。Core 由 ToolBox 宿主直接管理，统一负责正式会话、上下文装配、Work（执行工作项）及历史提交。本机与远程部署复用同一内核；用户可以关闭桌面、在手机上观察或追问，再从另一台设备接回原有会话，而不是在客户端之间复制执行状态。
 
-> 当前阶段：**R2 个人日用试运行与原生能力收敛**。已具备正式会话权威与远程桌面 R2 通道，仍待配置、原生能力及真实日用验收收口，尚非 VCP Core 1.0 稳定发行版。
+> 当前阶段：**OPS-02 正式日用与旧实例退役准备**。现役生产源码为 `4da3af9`。原生插件中心继续负责启停和配置，独立持久状态与只读发行接合。旧 ToolBox 消费者仍在核对。参见[正式运维与回退](docs/ops-02-native-plugin-operations.md)。
 >
 > 历史固定候选：[vcp-core-v1-pilot-01-r](https://github.com/JENN2046/vcp-integrated/tree/vcp-core-v1-pilot-01-r)；开发审查版本、本地 main、生产观测版本与验收范围以 [版本口径及里程碑](docs/README.md) 为准，不将它们混称为同一已上线版本。
 
@@ -90,7 +90,7 @@ npm run build
 
 从 [文档导航：版本口径与里程碑](docs/README.md) 查看 Pilot 固定候选、稳定性修复、上游继承、桌面连接闭环、R2 通道接入及 NCC 配置恢复的各自证据。[现行架构](docs/ARCHITECTURE.md) 区分已实施接线与尚待落实的主权契约减法；[历史档案](docs/archive/README.md) 保留原有验收，不将旧测试计数当作本提交的新回归结果。
 
-当前服务端主要面向 Linux；各平台真实验收范围见对应阶段回执。实体移动端、完整日用历史与原生能力仍需生产使用验证，Windows 安装器签名及 macOS 实机验收不能由旧候选结果推定。
+当前服务端主要面向 Linux。E78 已完成 Linux、QLL-6 Windows 便携版和原手机 PWA 日用接续。OPS-02 已验证正式后台只读生产回执及隔离环境的管理闭环。Windows 安装器签名、macOS 实机和可选 Provider 仍按各自证据确认。
 
 ### 本地测试
 

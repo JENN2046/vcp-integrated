@@ -2,9 +2,13 @@
 
 盘点日期为 2026-12-02（新加坡时间）。[AGENTS.md 第 1–4 节](../AGENTS.md)约束施工，[真实验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)记录证据及剩余项。
 
-## E78 生产状态
+## OPS-02 现役生产状态
 
-`801574d` 已启用 86 项正式运行文件、v3 个人记忆域和独立宿主 Trust Vault。相同发行的私有管理服务已在回环 18082 运行。正式服务器、HTTPS、过渡旧 ToolBox 保持各自实例身份。HumanTool 与 JEV Review 保持停用。
+`4da3af9` 在 OPS-01 四层配置基础上运行，现有 80 份原生插件清单中启用 17 份。原生后台已验证登录、列出启用状态、读取配置页和通知在线。启停、配置保存、实际调用及状态接续的完整闭环在隔离环境通过，生产单插件写入验收另行授权。ServerFileOperator、DeedPage、ScheduleBriefing 维持停用。配置与源码分离、运行时依赖和回退见[正式运维说明](ops-02-native-plugin-operations.md)。
+
+## E78 验收与直接回退基线
+
+E78 `801574d` 启用了 86 项正式运行文件、v3 个人记忆域和独立宿主 Trust Vault。相同发行的私有管理服务已在回环 18082 运行。正式服务器、HTTPS、过渡旧 ToolBox 保持各自实例身份。HumanTool 与 JEV Review 保持停用。
 
 Linux 同版本正式客户端沿用原配对，Kerr 的 DailyNote 自主写入、精确修订、新话题 DailyNoteSearcher 检索、向量分块落盘和 AgentAssistant 真实归档已获 E78 证据。Windows x64 同修订便携包补齐原生历史服务的构建证明后，QLL-6 真机沿用原配对。手机 PWA 原会话接续通过。原生后台直连通知、后台普通审批、正式 Core Work 普通审批和可信客户端 C2 签名创建均有生产证据，临时权限已撤回。
 
