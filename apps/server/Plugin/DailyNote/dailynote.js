@@ -41,8 +41,8 @@ const TAG_MODEL = process.env.TagModel || 'gemini-2.5-flash-preview-09-2025-thin
 const TAG_MODEL_MAX_OUTPUT_TOKENS = parseInt(process.env.TagModelMaxOutPutTokens || '30000', 10);
 const TAG_MODEL_MAX_TOKENS = parseInt(process.env.TagModelMaxTokens || '40000', 10);
 const TAG_MODEL_PROMPT_FILE = process.env.TagModelPrompt || 'TagMaster.txt';
-const API_KEY = process.env.API_Key;
-const API_URL = process.env.API_URL;
+const API_KEY = require('../../modules/trustRuntime').upstream().apiKey;
+const API_URL = require('../../modules/trustRuntime').upstream().apiUrl;
 
 // Fuzzy Diff for Update Failures
 const FUZZY_DIFF_ENABLED = (process.env.DAILY_NOTE_FUZZY_DIFF || "false").toLowerCase() === "true";

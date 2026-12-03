@@ -8,13 +8,18 @@ const schedule = require('node-schedule');
 const { readExternalPluginHostConfig } = require('./modules/externalPluginHostConfig');
 const dotenv = require('dotenv'); // Ensures dotenv is available
 const FileFetcherServer = require('./FileFetcherServer.js');
+const trust = require('./modules/trustRuntime');
+const jevToolReview = require('./modules/jevToolReview');
+const { issueCallbackToken } = require('./modules/pluginCallbackCredential');
+const { referencesVault } = require('./modules/protectedToolArgs');
+const CORE_API_CONFIG_CONSUMERS = new Set(['AgentAssistant', 'CapturePreprocessor', 'OneRing', 'VCPBridgeServer', 'VCPTimeLine']);
 const express = require('express'); // For plugin API routing
 const chokidar = require('chokidar');
 const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的解码函数
 const ToolApprovalManager = require('./modules/toolApprovalManager');
 const nativeExecution = require('./modules/requestExecutionContext');
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
-const { sanitizeToolResult } = require('./modules/toolResultPrivacyGuard');
+const { sanitizeToolResult, containsProtectedCredentials } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
 const {
     attachNativeManifestAuthority,
@@ -264,6 +269,7 @@ class PluginManager extends EventEmitter {
     }
 
     _sanitizeToolResultForAi(result) {
+        if (trust.containsVaultMarker(result)) return { status: 'error', error: 'Protected tool result' };
         try {
             const privacyConfig = this.toolApprovalManager?.getPrivacyProtectionConfig
                 ? this.toolApprovalManager.getPrivacyProtectionConfig()
@@ -361,12 +367,14 @@ class PluginManager extends EventEmitter {
 
         if (pluginManifest.configSchema) {
             for (const key in pluginManifest.configSchema) {
+                if (trust.isReservedEnv(key) && !((key === 'API_KEY' || key === 'API_URL') && Object.hasOwn(pluginSpecificEnv, key) &&
+                    !trust.containsVaultMarker(pluginSpecificEnv[key]))) continue;
                 const schemaEntry = pluginManifest.configSchema[key];
                 // 兼容两种格式：对象格式 { type: "string", ... } 和简单字符串格式 "string"
                 const expectedType = (typeof schemaEntry === 'object' && schemaEntry !== null)
                     ? schemaEntry.type
                     : schemaEntry;
-                const resolved = this._resolvePluginEnvRawValue(key, pluginSpecificEnv, allowGlobalEnvFallback ? globalEnv : {});
+                const resolved = this._resolvePluginEnvRawValue(key, pluginSpecificEnv, allowGlobalEnvFallback && !trust.isReservedEnv(key) ? globalEnv : {});
                 if (!resolved.found) {
                     continue;
                 }
@@ -469,10 +477,10 @@ class PluginManager extends EventEmitter {
         }
 
         return {
-            ...process.env,
+            ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !trust.isReservedEnv(key))),
             ...Object.fromEntries(
                 Object.entries(pluginConfig || {})
-                    .filter(([, value]) => value !== undefined)
+                    .filter(([key, value]) => value !== undefined && (!trust.isReservedEnv(key) || (key === 'API_KEY' || key === 'API_URL') && !trust.containsVaultMarker(value)))
                     .map(([key, value]) => [key, String(value)])
             ),
             ...additionalEnv
@@ -1559,7 +1567,14 @@ class PluginManager extends EventEmitter {
                 try {
                     const initialConfig = this._getPluginConfig(manifest);
                     initialConfig.PORT = process.env.PORT;
-                    initialConfig.Key = process.env.Key;
+                    if (pluginName === 'ImageProcessor' && !this._isExternalPluginManifest(manifest)) {
+                        const { apiUrl, apiKey } = trust.upstream();
+                        initialConfig.API_URL ??= apiUrl;
+                        initialConfig.API_Key ??= apiKey;
+                    }
+                    if (!this._isExternalPluginManifest(manifest) && CORE_API_CONFIG_CONSUMERS.has(pluginName)) {
+                        initialConfig.Key = trust.apiKey();
+                    }
                     initialConfig.PROJECT_BASE_PATH = this.projectBasePath;
 
                     const dependencies = await this.dependencyBridgeRegistry.buildDependencies(
@@ -1578,6 +1593,12 @@ class PluginManager extends EventEmitter {
                         }
                     );
 
+                    if (['AgentAssistant', 'MagiAgent'].includes(pluginName) && !this._isExternalPluginManifest(manifest)) {
+                        const { asyncResultsRoot, publishPluginResult } = require('./modules/asyncResultStore');
+                        dependencies.publishResult = (taskId, payload) =>
+                            publishPluginResult(asyncResultsRoot(this.projectBasePath), manifest, pluginName, taskId, payload,
+                                (message, target) => this.webSocketServer?.broadcast(message, target));
+                    }
                     await module.initialize(initialConfig, dependencies);
                 } catch (e) {
                     console.error(`[PluginManager] Error initializing module for ${manifest.name}:`, e instanceof Error ? e.message : JSON.stringify(e));
@@ -1914,6 +1935,9 @@ class PluginManager extends EventEmitter {
     }
 
     async processToolCall(toolName, toolArgs, requestIp = null, sourceNode = null, executionOptions = {}) {
+        if (referencesVault(toolArgs) || trust.containsVaultMarker(toolArgs) || trust.shellInputReferencesVaultDirectory(toolName, toolArgs)) {
+            throw require('./core/nativeCapabilityGrants').denied();
+        }
         nativeExecution.assertToolsAllowed(toolName, toolArgs, { indirect: !!executionOptions?.archeryNoReply });
         nativeExecution.assertDelegationDispatch(toolName);
         const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
@@ -1996,6 +2020,19 @@ class PluginManager extends EventEmitter {
         if (personalFolder) Object.freeze(pluginSpecificArgs);
         const decide = () => this.toolApprovalManager.getApprovalDecision(toolName, pluginSpecificArgs);
         const approvalDecision = nativeExecution.withResource(personalFolder, decide);
+        // Resource grants do not authorize sending Work data to a separate model.
+        // Review only an exact native standalone action and its public command identifier.
+        const command = pluginSpecificArgs.command;
+        const declaredCommand = typeof command === 'string' &&
+            plugin.capabilities?.invocationCommands?.some(entry => entry.commandIdentifier === command);
+        const jevReview = !nativeExecution.isCoreTurn() && !plugin.isDistributed &&
+            !this._isExternalPluginManifest(plugin) && declaredCommand
+            ? await jevToolReview.review(toolName, { command })
+            : null;
+        if (jevReview && !approvalDecision.requiresApproval) {
+            approvalDecision.requiresApproval = true;
+        }
+        nativeExecution.throwIfCancelled();
         let assertSignedApproval;
         if (approvalDecision.requiresTrustedHumanAuthorization === true) {
             if (!owner?.workId || !this.hasTrustedHumanAuthority(owner.workspace) ||
@@ -2059,7 +2096,9 @@ class PluginManager extends EventEmitter {
                         ...(owner?.workspace && { workspace: owner.workspace }),
                         toolName,
                         maid: maidNameFromArgs,
-                        args: pluginSpecificArgs,
+                        args: jevReview && !approvalDecision.requiresTrustedHumanAuthorization
+                            ? jevToolReview.approvalArgs(pluginSpecificArgs) : pluginSpecificArgs,
+                        ...(jevReview && { jevReview }),
                         // 提供稳定的文件变更预览协议，前端无需了解各插件的新旧参数别名。
                         ...(changePreview ? { changePreview } : {}),
                         timestamp: getFormattedLocalTimestamp(),
@@ -2248,6 +2287,8 @@ class PluginManager extends EventEmitter {
                 return shortCircuitResult;
             }
 
+            if (trust.containsVaultMarker(executionResult) ||
+                containsProtectedCredentials(executionResult, [issueCallbackToken(toolName)])) throw Error('Protected tool result');
             let resultFromPlugin = executionResult.result;
 
             // --- 通用结果处理 ---
@@ -2321,6 +2362,9 @@ class PluginManager extends EventEmitter {
             return sanitizedResult;
 
         } catch (e) {
+            if (trust.containsVaultMarker(e) || containsProtectedCredentials(e, [issueCallbackToken(toolName)])) {
+                e = Error('Protected tool result');
+            }
             this.toolLifecycleVcpInfo.emit(lifecycleContext, 'error', { error: e });
             if (residentProposalCall) {
                 const fixedCode = residentProposalFailureCode(e);
@@ -2461,6 +2505,9 @@ class PluginManager extends EventEmitter {
         }
 
         // Force Python stdio encoding to UTF-8
+        const callbackToken = plugin.pluginType === 'asynchronous' && !this._isExternalPluginManifest(plugin)
+            ? issueCallbackToken(pluginName) : undefined;
+        if (callbackToken) additionalEnv.VCP_PLUGIN_CALLBACK_TOKEN = callbackToken;
         additionalEnv.PYTHONIOENCODING = 'utf-8';
         const nativeInvocation = await require('./modules/nativeConversationTransport').createStdioContext(plugin, pluginConfig, executionOptions.nativeConversationContext);
         if (nativeInvocation) Object.assign(additionalEnv, nativeInvocation.env);
@@ -2856,8 +2903,9 @@ class PluginManager extends EventEmitter {
         }
     }
 
-    handleApprovalResponse(requestId, approved, reason) {
+    handleApprovalResponse(requestId, approved, reason, { browserNotifications = false } = {}) {
         const approval = this.pendingApprovals.get(requestId);
+        if (browserNotifications && approval?.owner) return false;
         if (typeof approved !== 'boolean' || !this._canAnswerApproval(approval)) return false;
         if (!approval.trustedAuthorization) return this._settleApprovalResponse(requestId, approved, reason);
         return false;

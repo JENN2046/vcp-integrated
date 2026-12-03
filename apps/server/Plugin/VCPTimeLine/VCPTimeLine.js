@@ -719,7 +719,7 @@ class VCPTimeLine {
 
     async callModel(systemPrompt, userPrompt, maxTokens = this.config.maxOutputTokens) {
         const port = this.runtimeConfig.PORT || process.env.PORT || 3000;
-        const key = this.runtimeConfig.Key || process.env.Key || '';
+        const key = this.runtimeConfig.Key || require('../../modules/trustRuntime').apiKey() || '';
         if (!key) throw new Error('服务器 Key 未配置');
         if (!this.config.model) throw new Error('VCPTimeLine 模型未配置');
         const { default: fetch } = await import('node-fetch');

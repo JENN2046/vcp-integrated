@@ -169,7 +169,7 @@ function normalizeBridgeConfig(raw = {}, fallbackEnv = {}) {
     return {
         port: normalizePort(raw.port ?? raw.BRIDGE_PORT ?? fallbackEnv.BRIDGE_PORT),
         upstreamUrl: String(rawUpstreamUrl || defaultUpstream).trim().replace(/\/+$/, ''),
-        upstreamKey: String(raw.upstreamKey ?? raw.BRIDGE_UPSTREAM_KEY ?? fallbackEnv.BRIDGE_UPSTREAM_KEY ?? fallbackEnv.Key ?? process.env.Key ?? ''),
+        upstreamKey: String(raw.upstreamKey ?? raw.BRIDGE_UPSTREAM_KEY ?? fallbackEnv.BRIDGE_UPSTREAM_KEY ?? fallbackEnv.Key ?? require('../../modules/trustRuntime').apiKey() ?? ''),
         upstreamType: normalizeApiType(raw.upstreamType ?? raw.BRIDGE_UPSTREAM_TYPE ?? fallbackEnv.BRIDGE_UPSTREAM_TYPE),
         defaultModel: String(raw.defaultModel ?? raw.BRIDGE_MODEL ?? fallbackEnv.BRIDGE_MODEL ?? DEFAULT_BRIDGE_CONFIG.defaultModel).trim() || DEFAULT_BRIDGE_CONFIG.defaultModel,
         systemPrompt: String(raw.systemPrompt ?? raw.BRIDGE_SYSTEM_PROMPT ?? fallbackEnv.BRIDGE_SYSTEM_PROMPT ?? ''),

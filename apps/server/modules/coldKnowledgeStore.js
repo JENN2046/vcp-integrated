@@ -149,7 +149,7 @@ async function embed(texts, config) {
     const { getEmbeddingsBatch } = require('../EmbeddingUtils');
     // Use this host's existing native provider configuration. The upstream
     // trust vault is a separate integration, not a cold-store dependency.
-    const options = { apiUrl: process.env.API_URL, apiKey: process.env.API_Key, model: config.model };
+    const options = { apiUrl: require('./trustRuntime').upstream().apiUrl, apiKey: require('./trustRuntime').upstream().apiKey, model: config.model };
     const output = [];
     for (let offset = 0; offset < texts.length; offset += 16) {
         const batch = texts.slice(offset, offset + 16);

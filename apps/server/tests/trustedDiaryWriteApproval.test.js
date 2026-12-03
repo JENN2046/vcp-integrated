@@ -81,6 +81,9 @@ test('trusted diary writes use the ordinary plugin pipeline and a signed Work-bo
     const workId = 'work-fixture';
     const sent = [];
     let mutateAtDispatch = false;
+    t.mock.method(require('../modules/jevToolReview'), 'review', () => {
+        assert.fail('Formal diary Work must not send data to JEV review');
+    });
     const manager = Object.assign(Object.create(Object.getPrototypeOf(singleton)), {
         pendingApprovals: new Map(), trustedHumanAuthorities: new Map(),
         serviceModules: new Map([...modules].map(([key, module]) => [key, { module }])),

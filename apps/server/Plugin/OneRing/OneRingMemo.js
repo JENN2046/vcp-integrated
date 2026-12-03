@@ -303,7 +303,7 @@ function splitByTokenBudget(text, tokenBudget) {
 
 async function callSummaryModel(model, systemPrompt, input, memoConfig) {
     const port = runtimeConfig.PORT || process.env.PORT || 3000;
-    const key = runtimeConfig.Key || process.env.Key || '';
+    const key = runtimeConfig.Key || require('../../modules/trustRuntime').apiKey() || '';
     if (!key) throw new Error('服务器 Key 未配置，无法调用本机摘要模型');
     if (!model) throw new Error('OneRingMemo 摘要模型未配置');
 

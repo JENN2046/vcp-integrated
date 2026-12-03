@@ -104,7 +104,7 @@ class ContextFoldingV2 {
         }
 
         // 4. 验证摘要 API 配置
-        if (!process.env.API_URL || !process.env.API_Key) {
+        if (!require('../../modules/trustRuntime').upstream().apiUrl || !require('../../modules/trustRuntime').upstream().apiKey) {
             console.warn('[ContextFoldingV2] API_URL 或 API_Key 未配置，摘要生成将不可用');
         }
 
@@ -530,8 +530,8 @@ class ContextFoldingV2 {
      * 返回 { summary, retryable429 }，其中 summary 为完整格式摘要文本
      */
     async _generateSummary(text) {
-        const apiUrl = process.env.API_URL;
-        const apiKey = process.env.API_Key;
+        const apiUrl = require('../../modules/trustRuntime').upstream().apiUrl;
+        const apiKey = require('../../modules/trustRuntime').upstream().apiKey;
 
         if (!apiUrl || !apiKey) {
             console.error('[ContextFoldingV2] API_URL 或 API_Key 未配置');

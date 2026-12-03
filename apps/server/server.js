@@ -1,8 +1,8 @@
 // server.js
 const express = require('express');
 require('./modules/dotenvPatch.js'); // 应用 dotenv.parse 补丁以支持特殊字符
-const dotenv = require('dotenv');
-dotenv.config({ path: 'config.env' });
+const trust = require('./modules/trustRuntime');
+trust.bootstrapTrust(__dirname);
 const schedule = require('node-schedule');
 const lunarCalendar = require('chinese-lunar-calendar');
 const dayjs = require('dayjs');
@@ -138,7 +138,46 @@ const TEMP_BLOCK_DURATION = 30 * 60 * 1000; // 封禁30分钟（错误凭据触�
 const NO_CREDENTIAL_BLOCK_DURATION = 15 * 60 * 1000; // 封禁15分钟（无凭据DDoS触发）
 
 const ChatCompletionHandler = require('./modules/chatCompletionHandler.js');
-const { normalizeHumanToolRequest } = require('./modules/humanToolRequest.js');
+const { createLocalHumanTool } = require('./modules/localHumanTool');
+const { acceptsCallbackToken } = require('./modules/pluginCallbackCredential');
+let humanServer;
+
+async function startHumanTool() {
+    const settings = trust.humanToolConfig();
+    if (!settings) return;
+    const { HUMAN_TOOL_PORT, HUMAN_TOOL_TLS_KEY_PATH: keyPath, HUMAN_TOOL_TLS_CERT_PATH: certPath } =
+        trust.humanListenerConfig();
+    const listenPort = Number(HUMAN_TOOL_PORT || Number(port) + 2);
+    if (!Number.isInteger(listenPort) || listenPort <= 0 || listenPort > 65535) throw Error('Invalid HumanTool port');
+    let tls;
+    if (keyPath || certPath) {
+        if (!keyPath || !certPath || !path.isAbsolute(keyPath) || !path.isAbsolute(certPath)) {
+            throw Error('HumanTool TLS requires absolute key and certificate paths');
+        }
+        tls = { key: await fs.readFile(keyPath), cert: await fs.readFile(certPath) };
+    }
+    if ((tls ? settings.https : settings.http) === 'all') throw Error('HumanTool requires exact actions');
+    const listener = createLocalHumanTool({ ...settings, tls, dispatch(name, args) {
+        const manifest = pluginManager.getPlugin(name);
+        // Only the native reviewed local actions currently have a complete resource contract.
+        const validArtist = name === 'ArtistMatcher' && manifest?.name === name &&
+            !manifest.isDistributed && !manifest.requiresAdmin && !pluginManager._isExternalPluginManifest(manifest);
+        const validAction = args.command === 'FindArtist'
+            ? typeof args.artist_name === 'string' && args.artist_name.length <= 256 &&
+              Object.keys(args).every(key => key === 'command' || key === 'artist_name')
+            : args.command === 'GetRandomArtistString' && Object.keys(args).length === 1;
+        if (isServerDraining() || !validArtist || !validAction) {
+            throw Object.assign(Error('HumanTool action unavailable'), { code: 'HUMAN_TOOL_FORBIDDEN' });
+        }
+        return pluginManager.processToolCall(name, args, null, 'human/tool');
+    } });
+    if (!listener) return;
+    await new Promise((resolve, reject) => {
+        listener.server.once('error', reject);
+        listener.server.listen(listenPort, '127.0.0.1', resolve);
+    });
+    humanServer = listener.server;
+}
 
 const activeRequests = new Map(); // 新增：用于存储活动中的请求，以便中止
 
@@ -427,8 +466,6 @@ setInterval(() => {
     }
 }, 60 * 1000); // 每分钟检查一次
 
-const ADMIN_USERNAME = process.env.AdminUsername;
-const ADMIN_PASSWORD = process.env.AdminPassword;
 
 const DEBUG_MODE = (process.env.DebugMode || "False").toLowerCase() === "true";
 const CHAT_LOG_ENABLED = (process.env.CHAT_LOG_ENABLED || "false").toLowerCase() === "true";
@@ -726,14 +763,13 @@ app.use((req, res, next) => {
 const specialModelRouter = require('./routes/specialModelRouter');
 
 const port = process.env.PORT;
-const apiKey = process.env.API_Key;
-const apiUrl = process.env.API_URL;
-const serverKey = process.env.Key;
+const { apiKey, apiUrl } = trust.upstream();
+const serverKey = trust.apiKey();
 
 const cachedEmojiLists = new Map();
 
 // Authentication middleware for Admin Panel and Admin API
-const adminAuth = (req, res, next) => {
+const adminAuth = async (req, res, next) => {
     // This middleware protects both the Admin Panel static files and its API endpoints.
     const isAdminPath = req.path.startsWith('/admin_api') || req.path.startsWith('/AdminPanel');
 
@@ -770,21 +806,6 @@ const adminAuth = (req, res, next) => {
         let clientIp = req.ip;
         if (clientIp && clientIp.substr(0, 7) === "::ffff:") {
             clientIp = clientIp.substr(7);
-        }
-
-        // 1. 检查管理员凭据是否已配置 (这是最高优先级的安全检查)
-        if (!ADMIN_USERNAME || !ADMIN_PASSWORD) {
-            console.error('[AdminAuth] AdminUsername or AdminPassword not set in config.env. Admin panel is disabled.');
-            // 对API和页面请求返回不同的错误格式
-            if (req.path.startsWith('/admin_api') || (req.headers.accept && req.headers.accept.includes('application/json'))) {
-                res.status(503).json({
-                    error: 'Service Unavailable: Admin credentials not configured.',
-                    message: 'Please set AdminUsername and AdminPassword in the config.env file to enable the admin panel.'
-                });
-            } else {
-                res.status(503).send('<h1>503 Service Unavailable</h1><p>Admin credentials (AdminUsername, AdminPassword) are not configured in config.env. Please configure them to enable the admin panel.</p>');
-            }
-            return; // 停止进一步处理
         }
 
         // 2. 检查IP是否被临时封禁（仅对非只读接口生效）
@@ -829,7 +850,9 @@ const adminAuth = (req, res, next) => {
         }
 
         // 4. 验证凭据
-        if (!credentials || credentials.name !== ADMIN_USERNAME || credentials.pass !== ADMIN_PASSWORD) {
+        const verified = credentials ? await trust.checkAdmin(credentials.name, credentials.pass).catch(() => null) : false;
+        if (verified === null) return res.status(503).json({ error: 'Admin verifier unavailable' });
+        if (!verified) {
             // 认证失败，处理登录尝试计数
             // 🌟 关键修复：只有当用户主动提供了凭据（但凭据错误）时才计入失败次数
             // 当 credentials 为 null 时（如 cookie 过期、用户登出后面板后台轮询），
@@ -955,6 +978,9 @@ app.use((req, res, next) => {
     // ChannelHub authenticates its own event ingress. Ordinary async callbacks use the host key.
     if (req.method === 'POST' && /^\/plugin-callback\/ChannelHub\/events\/?$/i.test(req.path)) return next();
 
+    if (/^\/plugin-callback(?:\/|$)/i.test(req.path)) {
+        return acceptsCallbackToken(req) ? next() : res.sendStatus(401);
+    }
     const authHeader = req.headers.authorization;
     if (!serverKey || !authHeader || authHeader !== `Bearer ${serverKey}`) {
         return res.status(401).json({ error: 'Unauthorized (Bearer token required)' });
@@ -1235,45 +1261,8 @@ app.use(protocolBridge);
 // Generic native channel; existing Bearer authentication remains upstream.
 require('./modules/nativeConversationTransport').registerNativeConversationRoute(app, pluginManager);
 
-// 人类或外部 harness 直接调用工具：兼容原有文本块及 JSON 函数调用。
-app.post('/v1/human/tool', async (req, res) => {
-    try {
-        const { name: requestedToolName, args: parsedToolArgs, error } =
-            normalizeHumanToolRequest(req.body, req.is('application/json'));
-        if (error) {
-            return res.status(400).json({ error });
-        }
-
-        if (DEBUG_MODE) {
-            console.log(`[Human Tool Exec] Received tool call for: ${requestedToolName}`, parsedToolArgs);
-        }
-
-        // 直接调用插件管理器，并传递 requestIp 以支持分布式文件拉取
-        let clientIp = req.ip;
-        if (clientIp && clientIp.substr(0, 7) === "::ffff:") {
-            clientIp = clientIp.substr(7);
-        }
-        const result = await pluginManager.processToolCall(requestedToolName, parsedToolArgs, clientIp, 'human/tool');
-
-        // processToolCall 的结果已经是正确的对象格式
-        res.status(200).json(result);
-
-    } catch (error) {
-        console.error('[Human Tool Exec] Error processing direct tool call:', error.message);
-        handleApiError(req); // 新增：处理API错误计数
-
-        let errorObject;
-        try {
-            // processToolCall 抛出的错误是一个字符串化的JSON
-            errorObject = JSON.parse(error.message);
-        } catch (parseError) {
-            errorObject = { error: 'Internal Server Error', details: error.message };
-        }
-
-        res.status(500).json(errorObject);
-    }
-});
-
+// The legacy host bearer does not grant direct tool execution.
+app.post('/v1/human/tool', (_req, res) => res.sendStatus(410));
 
 // --- Admin API Router (Moved to routes/adminPanelRoutes.js) ---
 
@@ -1325,9 +1314,25 @@ const receiveAsyncResult = createCallbackHandler({
     broadcast: (message, target) => webSocketServer.broadcast(message, target),
     debug: DEBUG_MODE
 });
+async function settleOwnedCallback(req, res) {
+    const { pluginName, taskId } = req.params;
+    if (pluginName !== 'MimoDubbing' || !/^[a-f0-9-]{36}$/.test(taskId)) return res.sendStatus(403);
+    try {
+        const root = path.join(__dirname, 'Plugin', 'MimoDubbing', 'state');
+        const file = await require('./modules/safeFilePath').safeFilePath(root, taskId + '.json', { singleSegment: true });
+        const stat = await fs.lstat(file);
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16 * 1024 * 1024) return res.sendStatus(403);
+        const { updatedAt, callbackDelivered, ...settlement } = JSON.parse(await fs.readFile(file, 'utf8'));
+        if (settlement.requestId !== taskId || !['Succeed', 'Failed'].includes(settlement.status) ||
+            require('./modules/approvalReceiptAuthority').digest(settlement) !==
+                require('./modules/approvalReceiptAuthority').digest(req.body)) return res.sendStatus(403);
+    } catch { return res.sendStatus(403); }
+    return receiveAsyncResult(req, res);
+}
+
 app.post('/plugin-callback/:pluginName/:taskId', (req, res, next) => {
     if (/^ChannelHub$/i.test(req.params.pluginName) && /^events$/i.test(req.params.taskId)) return next();
-    return receiveAsyncResult(req, res);
+    return settleOwnedCallback(req, res);
 });
 
 async function initialize() {
@@ -1507,6 +1512,7 @@ async function startServer() {
 
     // 🌟 关键修复：在监听端口前完成所有初始化
     await initialize(); // This loads plugins and initializes services
+    await startHumanTool().catch(() => console.warn('[Server] Independent HumanTool listener unavailable.'));
 
     // 🌟 核心网络优化：100% 确保首请求的 node-fetch ESM 模块热启动，消除冷启动导致的延迟和上游挂断风险
     console.log('[Server] 正在预热 node-fetch ESM 模块...');
@@ -1517,7 +1523,6 @@ async function startServer() {
     const listenArgs = require('./modules/localListenOptions').localListenArguments(port, listenHost);
     server = app.listen(...listenArgs, () => {
         console.log(`中间层服务器正在监听端口 ${port}`);
-        console.log(`API 服务器地址: ${apiUrl}`);
 
         server.on('connection', (socket) => {
             trackedSockets.add(socket);
@@ -1542,7 +1547,7 @@ async function startServer() {
 
         // Initialize the new WebSocketServer
         if (DEBUG_MODE) console.log('[Server] Initializing WebSocketServer...');
-        const vcpKeyValue = pluginManager.getResolvedPluginConfigValue('VCPLog', 'VCP_Key') || process.env.VCP_Key;
+        const vcpKeyValue = trust.websocketKey();
         const distributedMusicPlaylistSyncEnabled = (process.env.DISTRIBUTED_MUSIC_PLAYLIST_SYNC_ENABLED || 'false').toLowerCase() === 'true';
         const webSocketHeartbeatEnabled = (process.env.WEBSOCKET_HEARTBEAT_ENABLED || 'false').toLowerCase() === 'true';
         webSocketServer.initialize(server, {
@@ -1603,6 +1608,8 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
                 console.log(`[Server][ShutdownTrace] Phase 1/10 - WebSocket drain skipped`);
             }
 
+            humanServer?.close();
+            humanServer?.closeAllConnections();
             console.log(`[Server][ShutdownTrace] Phase 2/10 - closing HTTP server listener`);
             await closeHttpServerGracefully();
             console.log(`[Server][ShutdownTrace] Phase 2/10 - HTTP server listener closed. trackedSockets=${trackedSockets.size}, activeHttpRequests=${activeHttpRequests.size}`);

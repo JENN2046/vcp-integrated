@@ -5,8 +5,8 @@ const dotenv = require('dotenv');
 dotenv.config({ path: 'config.env' });
 
 const router = express.Router();
-const API_URL = process.env.API_URL;
-const API_KEY = process.env.API_Key;
+const API_URL = require('../modules/trustRuntime').upstream().apiUrl;
+const API_KEY = require('../modules/trustRuntime').upstream().apiKey;
 const DEBUG_MODE = (process.env.DebugMode || "False").toLowerCase() === "true";
 const http = require('http');
 const https = require('https');

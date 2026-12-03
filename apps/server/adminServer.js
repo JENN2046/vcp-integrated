@@ -3,8 +3,8 @@
 // 目的：将 AdminPanel 与聊天主链解耦，避免主进程 SSE stall 时后台面板一起卡顿
 const express = require("express");
 require("./modules/dotenvPatch.js"); // 应用 dotenv.parse 补丁以支持特殊字符
-const dotenv = require("dotenv");
-dotenv.config({ path: "config.env" });
+const trust = require('./modules/trustRuntime');
+trust.bootstrapTrust(__dirname);
 
 const path = require("path");
 const { promises: fs, existsSync } = require("fs");
@@ -19,8 +19,6 @@ const listenHost = process.env.VCP_LOCAL_LISTEN_HOST || process.env.HOST || '127
 const MAIN_ORIGIN = localMainOrigin(MAIN_PORT, listenHost);
 const DEBUG_MODE = (process.env.DebugMode || "False").toLowerCase() === "true";
 
-const ADMIN_USERNAME = process.env.AdminUsername;
-const ADMIN_PASSWORD = process.env.AdminPassword;
 const VUE_ADMIN_PANEL_ROOT = path.join(__dirname, "AdminPanel-Vue", "dist");
 const LEGACY_ADMIN_PANEL_BACKUP_ROOT = path.join(
   __dirname,
@@ -152,7 +150,7 @@ app.use(express.text({ limit: "300mb", type: "text/plain" }));
 // ============================================================
 // Admin Authentication Middleware (从 server.js 复制并精简)
 // ============================================================
-const adminAuth = (req, res, next) => {
+const adminAuth = async (req, res, next) => {
   // 登录页和静态资源白名单
   const publicPaths = [
     "/AdminPanel/login.html",
@@ -183,24 +181,6 @@ const adminAuth = (req, res, next) => {
   let clientIp = req.ip;
   if (clientIp && clientIp.substr(0, 7) === "::ffff:") {
     clientIp = clientIp.substr(7);
-  }
-
-  // 检查管理员凭据是否已配置
-  if (!ADMIN_USERNAME || !ADMIN_PASSWORD) {
-    console.error(
-      "[AdminServer] AdminUsername or AdminPassword not set in config.env."
-    );
-    if (
-      req.path.startsWith("/admin_api") ||
-      (req.headers.accept && req.headers.accept.includes("application/json"))
-    ) {
-      return res
-        .status(503)
-        .json({ error: "Admin credentials not configured." });
-    }
-    return res
-      .status(503)
-      .send("<h1>503</h1><p>Admin credentials not configured.</p>");
   }
 
   // 检查 IP 是否被临时封禁
@@ -245,11 +225,9 @@ const adminAuth = (req, res, next) => {
   }
 
   // 验证凭据
-  if (
-    !credentials ||
-    credentials.name !== ADMIN_USERNAME ||
-    credentials.pass !== ADMIN_PASSWORD
-  ) {
+  const verified = credentials ? await trust.checkAdmin(credentials.name, credentials.pass).catch(() => null) : false;
+  if (verified === null) return res.status(503).json({ error: 'Admin verifier unavailable' });
+  if (!verified) {
     // 🌟 关键修复：只有当用户主动提供了凭据（但凭据错误）时才计入失败次数
     // 当 credentials 为 null 时（如 cookie 过期、用户登出后面板后台轮询），
     // 不计入失败次数，避免面板挂着时 cookie 过期导致立即封禁 IP
@@ -464,8 +442,7 @@ const localOptions = {
     );
     setTimeout(() => process.exit(code), 500);
   },
-  apiUrl: process.env.API_URL,
-  apiKey: process.env.API_Key,
+  ...trust.upstream(),
 };
 
 for (const moduleName of localModules) {

@@ -16,8 +16,8 @@ async function getSingleEmbedding(host, text, options = {}) {
         return null;
     }
 
-    const apiKey = process.env.API_Key;
-    const apiUrl = process.env.API_URL;
+    const apiKey = require('../../modules/trustRuntime').upstream().apiKey;
+    const apiUrl = require('../../modules/trustRuntime').upstream().apiUrl;
 
     if (!apiKey || !apiUrl) {
         console.error('[RAGDiaryPlugin] Embedding API credentials not configured (API_Key / API_URL).');
@@ -77,8 +77,8 @@ async function getBatchEmbeddings(host, texts, options = {}) {
     }
     if (!texts || !Array.isArray(texts) || texts.length === 0) return [];
 
-    const apiKey = process.env.API_Key;
-    const apiUrl = process.env.API_URL;
+    const apiKey = require('../../modules/trustRuntime').upstream().apiKey;
+    const apiUrl = require('../../modules/trustRuntime').upstream().apiUrl;
 
     if (!apiKey || !apiUrl) {
         console.error('[RAGDiaryPlugin] Embedding API credentials not configured (API_Key / API_URL).');
