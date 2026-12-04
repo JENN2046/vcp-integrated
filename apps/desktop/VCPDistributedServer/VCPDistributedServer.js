@@ -162,6 +162,7 @@ class DistributedServer {
         this.vcpKey = config.vcpKey;
         this.coreWsAccess = config.coreWsAccess || null;
         this.coreConnectPending = null;
+        this.cancelCoreConnect = null;
         this.serverName = config.serverName || 'Unnamed-Distributed-Server';
         this.nodeId = validateNodeId(config.nodeId !== undefined ? config.nodeId : process.env.DIST_NODE_ID);
         // A fresh install must not expose plugin HTTP routes on every network.
@@ -426,6 +427,7 @@ class DistributedServer {
     beginDrain() {
         if (this.draining) return;
         this.draining = true;
+        this.cancelCoreConnect?.();
         clearTimeout(this.reconnectTimeoutId);
         this.reconnectTimeoutId = null;
         this.clearStaticPlaceholderUpdates();
@@ -512,7 +514,8 @@ class DistributedServer {
             this.publishConnectionStatus('connecting');
             let boundSocket = null;
             const alive = () => !this.stopped && !this.draining && (boundSocket ? this.ws === boundSocket : this.coreConnectPending === pending);
-            const pending = Promise.resolve().then(async () => {
+            const cancelled = Promise.withResolvers();
+            const request = Promise.resolve().then(async () => {
                 if (!alive()) return;
                 const socket = await this.coreWsAccess.openSocket('distributed', {
                     maxPayload: maxPayloadBytes, isCurrent: alive
@@ -529,10 +532,17 @@ class DistributedServer {
                 const code = normalizeError(error);
                 if (paused(code)) this.publishConnectionStatus('error', code);
                 else this.scheduleReconnect(code);
-            }).finally(() => {
-                if (this.coreConnectPending === pending) this.coreConnectPending = null;
+            });
+            // OFF releases local startup without waiting for the ticket response.
+            // The same alive check still rejects a late response or retires its socket.
+            const pending = Promise.race([request, cancelled.promise]).finally(() => {
+                if (this.coreConnectPending === pending) {
+                    this.coreConnectPending = null;
+                    this.cancelCoreConnect = null;
+                }
             });
             this.coreConnectPending = pending;
+            this.cancelCoreConnect = cancelled.resolve;
             return pending;
         }
         const key = require('../modules/services/nativeWebSocketKey.cjs').encodeNativeWebSocketKey(this.vcpKey);

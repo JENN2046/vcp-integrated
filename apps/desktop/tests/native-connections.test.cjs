@@ -86,7 +86,10 @@ function nativeFactory(gate) {
             setupStaticPlaceholderUpdates() {}, clearStaticPlaceholderUpdates() {},
             async closeMusicPlaylistWatcher() {},
             crownEvidenceService: { revoke() {} },
-            initialize() { return this.connect(); }
+            initialize() {
+                this.initializePromise ??= Promise.resolve(this.connect());
+                return this.initializePromise;
+            }
         };
         instances.push(instance);
         return instance;
@@ -682,32 +685,55 @@ test('rapid ON/OFF/OFF/ON finishes both closes before a single new registration'
     assert.deepEqual(service.requests, ['/distributed']);
 });
 
-test('saving OFF fences a pending Core socket before the OFF apply is invoked', async t => {
+test('OFF cleans up locally while an obsolete Core ticket request is still pending', async t => {
     const service = await endpoint(t);
     const requested = Promise.withResolvers();
     const ticket = Promise.withResolvers();
+    const ticketFinished = Promise.withResolvers();
+    const { openCoreWs } = require('../modules/services/coreWsClient.cjs');
     const initial = settingsFor(service.url, { nativeWsAuthMode: 'core', enableVcpNotifications: false });
     const c = client(t, initial, { getCoreAccess: () => ({
         origin: 'https://core.example.invalid', version: 1, distributed: true,
         async openSocket(kind, { isCurrent }) {
-            requested.resolve(isCurrent);
-            await ticket.promise;
-            if (isCurrent()) return new WebSocket(service.url + '/' + kind);
-            throw Object.assign(Error('CORE_WS_CONNECTION_CHANGED'), { code: 'CORE_WS_CONNECTION_CHANGED' });
+            try {
+                return await openCoreWs({
+                    origin: this.origin, channel: kind, isCurrent,
+                    WebSocket: class extends WebSocket {
+                        constructor() { super(service.url + '/' + kind); }
+                    },
+                    async request() {
+                        requested.resolve(isCurrent);
+                        await ticket.promise;
+                        return { wsPath: '/core/ws/distributed', ticket: 'a'.repeat(43), expiresInSec: 10 };
+                    },
+                });
+            } finally { ticketFinished.resolve(); }
         },
     }) });
     const on = c.owner.apply(['distributed']);
     const current = await requested.promise;
+    const node = c.native.instances[0];
+    assert.equal(current(), true);
+    const disabled = { ...initial, enableDistributedServer: false };
+    c.save(disabled);
+    c.owner.noteSettingsSaved(disabled);
+    assert.equal(current(), false);
+    let result;
+    const off = c.owner.apply(['distributed']).then(value => { result = value; });
     try {
-        assert.equal(current(), true);
-        const disabled = { ...initial, enableDistributedServer: false };
-        c.save(disabled);
-        c.owner.noteSettingsSaved(disabled);
-        assert.equal(current(), false);
-    } finally { ticket.resolve(); }
-    assert.equal((await on).results.distributed.code, 'NATIVE_CONNECTION_APPLY_SUPERSEDED');
-    assert.equal((await c.owner.apply(['distributed'])).distributed.state, 'disabled');
-    assert.equal(c.native.instances[0].registrationCount, 0);
+        await until(() => result);
+        assert.equal(result.results.distributed.success, true);
+        assert.equal(result.distributed.state, 'disabled');
+        assert.equal(node.server.listening, false);
+        assert.equal(node.coreConnectPending, null);
+        assert.equal((await on).results.distributed.code, 'NATIVE_CONNECTION_APPLY_SUPERSEDED');
+    } finally {
+        ticket.resolve();
+        await Promise.all([on, off, ticketFinished.promise]);
+    }
+    assert.equal(node.ws, null);
+    assert.equal(node.registrationCount, 0);
+    assert.equal(node.reconnectTimeoutId, null);
     assert.deepEqual(service.requests, []);
 });
 
