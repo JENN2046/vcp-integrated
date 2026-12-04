@@ -17,7 +17,7 @@ function server(gate,plugins,extra={}){
  const s=fs.readFileSync(path.join(root,'VCPDistributedServer/VCPDistributedServer.js'),'utf8');
  const method=s.slice(s.indexOf('    async stop('),s.lastIndexOf('\n}'));
  const stop=vm.runInNewContext('({'+method+'}).stop',{quitAdmission:gate,pluginManager:plugins,console:{log(){},warn(){}},clearTimeout,WebSocket:{OPEN:1,CONNECTING:0}});
- const events=[];return {events,stopped:false,stop,stopPromise:null,initializePromise:null,crownEvidenceService:{ revoke:()=>events.push('evidence') },clearStaticPlaceholderUpdates:()=>events.push('timers'),closeMusicPlaylistWatcher:async()=>events.push('watcher'),...extra};
+ const events=[];return {events,stopped:false,stop,stopPromise:null,initializePromise:null,crownEvidenceService:{ revoke:()=>events.push('evidence') },clearStaticPlaceholderUpdates:()=>events.push('timers'),closeMusicPlaylistWatcher:async()=>events.push('watcher'),publishConnectionStatus() {},...extra};
 }
 function main(gate,distributed,gui={cleanupForQuit:async()=>{}},extra={}){
  const s=fs.readFileSync(path.join(root,'main.js'),'utf8');const events=[];
@@ -210,4 +210,23 @@ test('shutdown freezes admission and drains pending sync while the History autho
  await quitting;
  assert.deepEqual(order,['freeze','topic-admission-close','sync-drain-start','sync-drain-end','history-fence','cds-stop','queue-dispose']);
  assert.equal(app.events.at(-1),'quit');
+});
+
+
+test('app quit joining an in-progress toggle stop still cleans up the GUI owner', async () => {
+    const gate = createQuitAdmission();
+    const cleanup = deferred();
+    const d = server(gate, { shutdownAllPlugins: () => cleanup.promise });
+    const disabling = d.stop();
+    let guiCleaned = false;
+    const app = main(gate, d, { cleanupForQuit: () => {
+        assert.throws(() => gate.assertOpen(), /APPLICATION_SHUTTING_DOWN/);
+        guiCleaned = true;
+    } });
+    const quitting = app.quit();
+    await Promise.resolve();
+    cleanup.resolve();
+    await Promise.all([disabling, quitting]);
+    assert.equal(guiCleaned, true);
+    assert.equal(app.events.at(-1), 'quit');
 });

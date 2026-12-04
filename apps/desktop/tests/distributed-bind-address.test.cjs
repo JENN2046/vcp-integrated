@@ -145,11 +145,13 @@ for (const packaged of [true, false]) for (const present of [true, false]) {
         const chunk = main.slice(start, main.indexOf('function toggleDevToolsForWindow', start));
         let selected, loaded;
         const noop = {};
-        const ctx = { path, console, app:{isPackaged:packaged,isQuitting:false,getPath(name){assert.equal(name,'userData');return userData;}},
+        const ctx = { path, console, APP_DATA_ROOT_IN_PROJECT: userData, app:{isPackaged:packaged,isQuitting:false,getPath(name){assert.equal(name,'userData');return userData;}},
             distributedServerStartPromise:null,distributedServer:null,isFinalizingQuit:false,
             mainWindow:{isDestroyed:()=>false,webContents:{}},appSettingsManager:{readSettings:async()=>({enableDistributedServer:true})},
             musicHandlers:noop,diceHandlers:noop,desktopRemoteHandlers:noop,chatDataService:noop,loomManager:noop,scriptoriumAgentControl:noop,pluginAgentOperationService:noop,chartService:noop,gameService:noop,workspaceHandlers:noop,
             require(id) {
+                if (id.endsWith('topicSponsorDelivery')) return {};
+                if (id.endsWith('nativeSync/coreMemory')) return { createCoreMemory: () => ({}) };
                 if (id.endsWith('nativeConversationHandlers')) return {bindingFromEnvironment:()=>null};
                 if (id.endsWith('VCPDistributedServer.js')) return class {
                     constructor(options) { selected=options.configPath; loaded=fixture(t, null, options); }
@@ -159,8 +161,48 @@ for (const packaged of [true, false]) for (const present of [true, false]) {
             }
         };
         vm.createContext(ctx);vm.runInContext(chunk,ctx);
+        const { createNativeConnections } = require('../modules/services/nativeConnections.cjs');
+        ctx.nativeConnections = createNativeConnections({
+            readSettings: ctx.appSettingsManager.readSettings,
+            createDistributedServer: ctx.createNativeDistributedServer,
+        });
         await ctx.startDistributedServerAfterRenderer();
         assert.equal(selected, packaged ? configPath : undefined);
         assert.equal(loaded.bindAddress, packaged && present ? '127.0.0.2' : '127.0.0.1');
     });
 }
+
+test('an acknowledged async plugin keeps the native busy guard until its process finishes', async t => {
+    const manager = callbackManager();
+    const gate = realRequire('../modules/services/quitAdmission.cjs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'distributed-async-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(dir, 'ack.cjs'), `
+        const fs = require('node:fs');
+        console.log(JSON.stringify({ status: 'success', result: 'accepted' }));
+        const clock = setInterval(() => {
+            if (!fs.existsSync('release')) return;
+            fs.writeFileSync('completed', 'yes');
+            clearInterval(clock);
+        }, 10);
+        setTimeout(() => clearInterval(clock), 3000).unref();
+    `);
+    manager.plugins.set('SyntheticAsync', {
+        name: 'SyntheticAsync', pluginType: 'asynchronous', basePath: dir,
+        entryPoint: { command: 'node ack.cjs', timeout: 5000 },
+    });
+    const server = fixture(t, null, {}, manager);
+    const result = JSON.parse(await manager.processToolCall('SyntheticAsync', {}));
+    assert.equal(result.result, 'accepted');
+    try {
+        server.beginDrain();
+        await assert.rejects(server.stop(), { code: 'APPLICATION_BUSY', shutdownUnchanged: true });
+        assert.equal(fs.existsSync(path.join(dir, 'completed')), false);
+    } finally {
+        fs.writeFileSync(path.join(dir, 'release'), '');
+        await server.whenIdle();
+    }
+    assert.equal(fs.readFileSync(path.join(dir, 'completed'), 'utf8'), 'yes');
+    await server.stop();
+    assert.equal(server.stopped, true);
+});

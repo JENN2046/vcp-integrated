@@ -253,6 +253,12 @@ class PluginManager {
                 detached: process.platform !== 'win32'
             });
 
+            // An asynchronous plugin can acknowledge before its process finishes.
+            // Keep native shutdown admission busy until its callback can complete.
+            if (isAsyncPlugin) {
+                void quitAdmission.run(() => new Promise(resolve => pluginProcess.once('close', resolve)));
+            }
+
             const outputChunks = [];
             let errorOutput = '';
             let initialResponseSent = false;

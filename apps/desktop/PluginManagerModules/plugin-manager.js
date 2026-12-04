@@ -1,3 +1,5 @@
+import { getDesktopConnectionProjection, nativeConnectionPresentation } from '../modules/renderer/desktopConnectionStatus.js';
+
 const api = window.utilityAPI || window.electronAPI;
 
 const PLUGIN_TYPES = ['feature', 'renderer', 'static', 'messagePreprocessor', 'synchronous', 'asynchronous', 'service', 'hybridservice'];
@@ -14,7 +16,9 @@ const TYPE_LABELS = {
 };
 
 let allPlugins = [];
-let currentSettings = {};
+const projection = getDesktopConnectionProjection(window);
+let serverDraft = false;
+let savingServer = false;
 let currentEditingPlugin = null;
 let currentEditingManifest = null;
 let activeType = 'all';
@@ -113,6 +117,7 @@ function wireEvents() {
     els.typeTabs?.addEventListener('keydown', handleTabKeydown);
     els.pluginGroups?.addEventListener('click', handlePluginListClick);
 
+    els.serverToggle?.addEventListener('change', () => { serverDraft = true; });
     els.saveServerToggleBtn?.addEventListener('click', saveDistributedServerToggle);
     els.serverToggle?.addEventListener('change', updateServerStatusText);
 
@@ -148,15 +153,13 @@ function wireEvents() {
 }
 
 async function initializeThemeAndSettings() {
+    projection.subscribe(({ native }) => updateServerStatusText(native?.distributed));
     try {
-        currentSettings = await api?.loadSettings?.() || {};
-        applyTheme(currentSettings.currentThemeMode);
+        const settings = await api?.loadSettings?.();
+        applyTheme(settings?.currentThemeMode);
         api?.onThemeUpdated?.(applyTheme);
-        els.serverToggle.checked = Boolean(currentSettings.enableDistributedServer);
-        updateServerStatusText();
     } catch (error) {
         showToast(`读取主设置失败：${error.message}`, 'error');
-        updateServerStatusText();
     }
 }
 
@@ -164,32 +167,29 @@ function applyTheme(theme) {
     document.body.classList.toggle('light-theme', theme === 'light');
 }
 
-function updateServerStatusText() {
+function updateServerStatusText(channel) {
     if (!els.serverStatus || !els.serverToggle) return;
-    els.serverStatus.textContent = els.serverToggle.checked ? '已在主设置中开启' : '当前处于关闭状态';
+    if (!serverDraft) els.serverToggle.checked = channel?.requested === true;
+    els.serverStatus.textContent = nativeConnectionPresentation(channel).text;
+    els.serverToggle.disabled = savingServer || !channel;
+    els.saveServerToggleBtn.disabled = savingServer || !channel;
 }
 
 async function saveDistributedServerToggle() {
-    if (!api?.saveSettings) {
-        showToast('当前预加载 API 不支持保存设置', 'error');
-        return;
-    }
-
+    if (savingServer || !api?.setDistributedServerEnabled) return;
+    savingServer = true;
+    updateServerStatusText(projection.get().native?.distributed);
     try {
-        const latestSettings = await api.loadSettings();
-        const updatedSettings = {
-            ...(latestSettings || {}),
-            enableDistributedServer: Boolean(els.serverToggle.checked)
-        };
-        const result = await api.saveSettings(updatedSettings);
-        if (result?.success === false) {
-            throw new Error(result.error || '保存失败');
-        }
-        currentSettings = updatedSettings;
-        updateServerStatusText();
-        showToast('分布式服务器开关已保存。重启或重新启动相关服务后生效。', 'success');
-    } catch (error) {
-        showToast(`保存分布式服务器开关失败：${error.message}`, 'error');
+        const result = await api.setDistributedServerEnabled(els.serverToggle.checked);
+        if (!result?.saved) throw new Error('保存失败');
+        serverDraft = false;
+        projection.acceptNative(result);
+        showToast('本机工具设置已保存。', 'success');
+    } catch {
+        showToast('本机工具设置未能应用，请重试。', 'error');
+    } finally {
+        savingServer = false;
+        updateServerStatusText(projection.get().native?.distributed);
     }
 }
 
