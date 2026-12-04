@@ -24,8 +24,9 @@ async function endpoint(t, behavior = 'accept') {
     });
     server.on('upgrade', (request, socket, head) => {
         requests.push(request.url);
-        if (behavior === 'stall') return;
-        if (behavior === 'reject') {
+        const response = typeof behavior === 'function' ? behavior(request.url) : behavior;
+        if (response === 'stall') return;
+        if (response === 'reject') {
             socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
             return;
         }
@@ -587,4 +588,154 @@ test('failed Core discovery never falls back to unselected legacy credentials', 
     assert.equal((await c.owner.apply()).code, 'NETWORK_UNAVAILABLE');
     assert.equal(c.native.instances.length, 0);
     assert.deepEqual(service.requests, []);
+});
+
+test('an OFF saved while an older ON waits for Core access prevents creation and registration', async t => {
+    const service = await endpoint(t);
+    const access = Promise.withResolvers();
+    const requested = Promise.withResolvers();
+    const initial = settingsFor(service.url, { nativeWsAuthMode: 'core', enableVcpNotifications: false });
+    const c = client(t, initial, { getCoreAccess: () => {
+        requested.resolve();
+        return access.promise;
+    } });
+    const oldOn = c.owner.apply(['distributed']);
+    await requested.promise;
+    c.save({ ...initial, enableDistributedServer: false });
+    const off = c.owner.apply(['distributed']);
+    // Allow the OFF invocation to observe saved settings before Core resumes.
+    await new Promise(resolve => setImmediate(resolve));
+    access.resolve({
+        origin: 'https://core.example.invalid', version: 1, distributed: true,
+        openSocket: kind => new WebSocket(service.url + '/' + kind),
+    });
+    await oldOn;
+    assert.equal((await off).distributed.state, 'disabled');
+    assert.equal(c.native.instances.length, 0);
+    assert.deepEqual(service.requests, []);
+});
+
+test('distributed OFF completes while the notification half of a combined apply is still pending', async t => {
+    const service = await endpoint(t, url => url.startsWith('/VCPlog/') ? 'stall' : 'accept');
+    const initial = settingsFor(service.url);
+    const c = client(t, initial, { handshakeTimeoutMs: 3000 });
+    let combinedDone = false;
+    const combined = c.owner.apply().finally(() => { combinedDone = true; });
+    let disabled;
+    try {
+        await until(() => service.requests.some(url => url.startsWith('/VCPlog/'))
+            && c.native.instances[0]?.registrationCount === 1);
+        const socket = c.native.instances[0].ws;
+        c.save({ ...initial, enableDistributedServer: false });
+        const off = c.owner.apply(['distributed']).then(result => { disabled = result; });
+        try {
+            await until(() => disabled && socket.readyState === WebSocket.CLOSED);
+            assert.equal(disabled.results.distributed.success, true);
+            assert.equal(disabled.distributed.state, 'disabled');
+            assert.equal(combinedDone, false);
+        } finally {
+            c.owner.disconnectNotifications();
+            await off;
+        }
+    } finally {
+        c.owner.disconnectNotifications();
+        await combined;
+    }
+});
+
+test('rapid ON/OFF/OFF/ON finishes both closes before a single new registration', async t => {
+    const service = await endpoint(t);
+    const access = Promise.withResolvers();
+    const requested = Promise.withResolvers();
+    const initial = settingsFor(service.url, { nativeWsAuthMode: 'core', enableVcpNotifications: false });
+    const core = { origin: 'https://core.example.invalid', version: 1, distributed: true,
+        openSocket: kind => new WebSocket(service.url + '/' + kind) };
+    let lookups = 0;
+    const c = client(t, initial, { getCoreAccess: () => {
+        if (++lookups !== 1) return core;
+        requested.resolve();
+        return access.promise;
+    } });
+    const first = c.owner.apply(['distributed']);
+    await requested.promise;
+    const disabled = { ...initial, enableDistributedServer: false };
+    c.save(disabled);
+    c.owner.noteSettingsSaved(disabled);
+    const off = c.owner.apply(['distributed']);
+    const repeatedOff = c.owner.apply(['distributed']);
+    c.save(initial);
+    const last = c.owner.apply(['distributed']);
+    try {
+        let outcome;
+        const completion = Promise.all([first, off, repeatedOff, last]).then(value => { outcome = value; });
+        await until(() => outcome);
+        await completion;
+        const [stale, closed, again, enabled] = outcome;
+        assert.equal(stale.results.distributed.code, 'NATIVE_CONNECTION_APPLY_SUPERSEDED');
+        assert.equal(closed.results.distributed.success, true);
+        assert.equal(again.results.distributed.success, true);
+        assert.equal(enabled.distributed.connected, true);
+    } finally { access.resolve(core); }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(c.native.instances.length, 1);
+    assert.equal(c.native.instances[0].registrationCount, 1);
+    assert.deepEqual(service.requests, ['/distributed']);
+});
+
+test('saving OFF fences a pending Core socket before the OFF apply is invoked', async t => {
+    const service = await endpoint(t);
+    const requested = Promise.withResolvers();
+    const ticket = Promise.withResolvers();
+    const initial = settingsFor(service.url, { nativeWsAuthMode: 'core', enableVcpNotifications: false });
+    const c = client(t, initial, { getCoreAccess: () => ({
+        origin: 'https://core.example.invalid', version: 1, distributed: true,
+        async openSocket(kind, { isCurrent }) {
+            requested.resolve(isCurrent);
+            await ticket.promise;
+            if (isCurrent()) return new WebSocket(service.url + '/' + kind);
+            throw Object.assign(Error('CORE_WS_CONNECTION_CHANGED'), { code: 'CORE_WS_CONNECTION_CHANGED' });
+        },
+    }) });
+    const on = c.owner.apply(['distributed']);
+    const current = await requested.promise;
+    try {
+        assert.equal(current(), true);
+        const disabled = { ...initial, enableDistributedServer: false };
+        c.save(disabled);
+        c.owner.noteSettingsSaved(disabled);
+        assert.equal(current(), false);
+    } finally { ticket.resolve(); }
+    assert.equal((await on).results.distributed.code, 'NATIVE_CONNECTION_APPLY_SUPERSEDED');
+    assert.equal((await c.owner.apply(['distributed'])).distributed.state, 'disabled');
+    assert.equal(c.native.instances[0].registrationCount, 0);
+    assert.deepEqual(service.requests, []);
+});
+
+test('a combined apply still waits for pairing before opening either channel', async t => {
+    const service = await endpoint(t);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let paired = false;
+    const c = client(t, settingsFor(service.url, { nativeWsAuthMode: 'core' }), {
+        getCoreAccess: () => {
+            assert.equal(paired, true);
+            return { origin: 'https://core.example.invalid', version: 1, distributed: true, notifications: true,
+                openSocket: kind => new WebSocket(service.url + '/' + kind) };
+        },
+    });
+    const pairing = c.owner.withCorePairing(async () => {
+        entered.resolve();
+        await release.promise;
+        paired = true;
+    });
+    await entered.promise;
+    const apply = c.owner.apply();
+    try {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(service.requests, []);
+        assert.deepEqual(c.native.instances, []);
+    } finally { release.resolve(); }
+    await pairing;
+    assert.equal((await apply).success, true);
+    assert.deepEqual(service.requests.sort(), ['/distributed', '/vcplog']);
 });

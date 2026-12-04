@@ -2,6 +2,7 @@
 const { encodeNativeWebSocketKey } = require('./nativeWebSocketKey.cjs');
 const { paused, normalizeError } = require('./coreWsClient.cjs');
 const CHANNELS = ['notification', 'distributed'];
+const SUPERSEDED = 'NATIVE_CONNECTION_APPLY_SUPERSEDED';
 
 function connectionConfig(settings = {}, core = null) {
     // Remote profiles default to the Core transport, but only an explicit
@@ -95,6 +96,7 @@ function createNativeConnections({
     let distributedServer = null, distributedConfig = null, distributedError = null;
     let restartRequired = false, drainRetry = null, pairing = Promise.resolve();
     const channelTails = new Map();
+    let lastDistributedOff = 0, pendingDistributedCore = null;
     let savedConfig = null, settingsError = false, readSequence = 0, acceptedRead = 0;
     let statusRevision = 0, statusSignature = '', lastStatus = null;
 
@@ -299,7 +301,7 @@ function createNativeConnections({
         return notificationError;
     }
 
-    async function applyDistributed(config, settings) {
+    async function applyDistributed(config, settings, superseded) {
         if (distributedServer && !config.distributed) {
             distributedServer.beginDrain();
             publishStatus();
@@ -334,6 +336,7 @@ function createNativeConnections({
             publishStatus();
         }
         if (isStopping()) return 'APPLICATION_SHUTTING_DOWN';
+        if (config.distributed && superseded()) return SUPERSEDED;
         if (config.invalid && config.distributed) return 'NATIVE_WS_URL_INVALID';
         distributedConfig = config;
         distributedError = channelBlock(config, 'distributed');
@@ -363,101 +366,132 @@ function createNativeConnections({
             }
         }
 
+        if (config.distributed && superseded()) return SUPERSEDED;
         if (config.mode === 'core' && distributedServer && canRun(config, 'distributed') &&
             !distributedServer.coreConnectPending && !distributedServer.reconnectTimeoutId &&
             (!distributedServer.ws || distributedServer.ws.readyState > 1) && !distributedError) {
             await distributedServer.connect();
         }
+        if (config.distributed && superseded()) return SUPERSEDED;
         if (canRun(config, 'distributed') && !distributedError && distributedServer?.ws) {
             const error = await waitForOpen(distributedServer.ws, handshakeTimeoutMs);
+            if (superseded()) return SUPERSEDED;
             distributedError ||= error;
         }
         return distributedError;
     }
 
-    async function applySaved(channels) {
-        if (isStopping()) return { ...(await getStatus()), success: false, applied: false, code: 'APPLICATION_SHUTTING_DOWN' };
-        const sequence = ++readSequence;
-        let settings, core;
-        try { settings = await readSettings(); }
-        catch {
-            if (sequence >= acceptedRead) { acceptedRead = sequence; settingsError = true; }
-            return { ...publishStatus(), success: false, applied: false, code: 'NATIVE_SETTINGS_READ_FAILED' };
-        }
-        // A local disable never waits for Core access or refresh. Run it before
-        // starting any network-dependent work for the other channel.
-        const haveLocalConfig = Boolean(savedConfig || settings.nativeWsAuthMode);
-        let config = haveLocalConfig
-            ? acceptConfig(settings, sequence, savedConfig?.core)
-            : connectionConfig(settings);
-        const work = { notification: applyNotification, distributed: applyDistributed };
-        const localOperations = new Map();
-        for (const kind of channels) {
-            const setting = kind === 'notification' ? 'enableVcpNotifications' : 'enableDistributedServer';
-            if (settings[setting] === false) localOperations.set(kind, work[kind](config, settings));
-        }
-
-        if (!haveLocalConfig || localOperations.size < channels.length) {
-            if (settings.nativeWsAuthMode === 'legacy') core = savedConfig?.core;
-            else {
-                try { core = await getCoreAccess(); }
-                catch {
-                    if (config.mode !== 'core') {
-                        // If discovery failed, never infer that a legacy key is safe to use.
-                        await Promise.all(localOperations.values());
-                        return { ...publishStatus(), success: false, applied: false, code: 'NETWORK_UNAVAILABLE' };
-                    }
-                    core = { ...savedConfig?.core, openSocket: undefined, error: 'NETWORK_UNAVAILABLE' };
-                }
-            }
-            config = acceptConfig(settings, sequence, core);
-            publishStatus();
-            if (config.mode === 'core' && core?.refresh && channels.some(kind => config[kind])) {
-                try {
-                    await core.refresh();
-                    core = await getCoreAccess();
-                } catch {}
-                config = acceptConfig(settings, sequence, core);
-            }
-        }
+    function fenceDistributedOff(settings, sequence) {
+        if (sequence <= lastDistributedOff) return;
+        lastDistributedOff = sequence;
+        acceptConfig(settings, sequence, savedConfig?.core);
+        // Release only the old Core lookup; native startup and cleanup still own their lane.
+        if (pendingDistributedCore?.sequence < sequence) pendingDistributedCore.cancel();
+        distributedServer?.beginDrain();
         publishStatus();
-
-        const results = Object.fromEntries(await Promise.all(channels.map(async kind => {
-            const code = await (localOperations.get(kind) || work[kind](config, settings));
-            const current = snapshot(config)[kind];
-            const requested = current.requested;
-            const applied = !current.needsApply;
-            const failure = code || (!current.configured && requested ? 'NATIVE_CONNECTION_NOT_CONFIGURED'
-                : !applied || (requested && !current.connected) ? 'NATIVE_CONNECTION_NOT_APPLIED' : null);
-            return [kind, { success: !failure, applied, ...(failure && { code: failure }) }];
-        })));
-        const status = publishStatus();
-        if (!status?.notification || !status?.distributed) return { ...status, success: false, applied: false, code: 'NATIVE_SETTINGS_READ_FAILED' };
-        const code = channels.map(kind => results[kind].code).find(Boolean);
-        return { ...status, success: !code, applied: channels.every(kind => results[kind].applied),
-            results, ...(code && { code }) };
     }
 
-    function apply(channels = CHANNELS) {
-        const server = channels.includes('distributed') && distributedServer;
-        if (server && !server.draining && !isStopping()) {
-            // Fence intake even if an earlier apply is still waiting on a socket.
-            void Promise.resolve().then(readSettings).then(settings => {
-                if (settings.enableDistributedServer === false && distributedServer === server && !isStopping()) {
-                    server.beginDrain();
-                    publishStatus();
-                }
-            }).catch(() => {});
+    async function readCoreForApply(settings, local, channels) {
+        if (settings.nativeWsAuthMode === 'legacy') return local.core;
+        let core;
+        try { core = await getCoreAccess(); }
+        catch (error) {
+            // A discovery failure must never select legacy credentials.
+            if (local.mode !== 'core') throw error;
+            return { ...local.core, openSocket: undefined, error: 'NETWORK_UNAVAILABLE' };
         }
-        const prior = [pairing, ...channels.map(kind => channelTails.get(kind))];
-        const operation = Promise.allSettled(prior).then(() => applySaved(channels));
-        for (const kind of channels) channelTails.set(kind, operation);
-        return operation;
+        const config = connectionConfig(settings, core);
+        if (config.mode === 'core' && core?.refresh && channels.some(kind => config[kind])) {
+            try {
+                await core.refresh();
+                core = await getCoreAccess();
+            } catch {}
+        }
+        return core;
+    }
+
+    async function applySaved(kind, sequence, settingsRead, readCore) {
+        const failed = code => ({ success: false, applied: false, code });
+        if (isStopping()) return failed('APPLICATION_SHUTTING_DOWN');
+        const settings = await settingsRead;
+        if (!settings) return failed('NATIVE_SETTINGS_READ_FAILED');
+        if (isStopping()) return failed('APPLICATION_SHUTTING_DOWN');
+
+        const distributed = kind === 'distributed';
+        const superseded = () => distributed && sequence < lastDistributedOff;
+
+        const disabled = settings[distributed ? 'enableDistributedServer' : 'enableVcpNotifications'] === false;
+        if (!disabled && superseded()) return failed(SUPERSEDED);
+        let config = acceptConfig(settings, sequence, savedConfig?.core);
+        if (!disabled) {
+            let core;
+            try {
+                if (distributed) {
+                    const cancelled = Promise.withResolvers();
+                    pendingDistributedCore = { sequence, cancel: cancelled.resolve };
+                    try { core = await Promise.race([readCore(settings, config), cancelled.promise]); }
+                    finally { pendingDistributedCore = null; }
+                    if (superseded()) return failed(SUPERSEDED);
+                } else {
+                    core = await readCore(settings, config);
+                }
+            } catch {
+                return failed(superseded() ? SUPERSEDED : 'NETWORK_UNAVAILABLE');
+            }
+            if (isStopping()) return failed('APPLICATION_SHUTTING_DOWN');
+            config = acceptConfig(settings, sequence, core);
+        }
+        publishStatus();
+        const code = distributed
+            ? await applyDistributed(config, settings, superseded)
+            : await applyNotification(config);
+        if (code === SUPERSEDED) return failed(code);
+        const current = snapshot(config)[kind];
+        const applied = !current.needsApply;
+        const failure = code || (!current.configured && current.requested ? 'NATIVE_CONNECTION_NOT_CONFIGURED'
+            : !applied || (current.requested && !current.connected) ? 'NATIVE_CONNECTION_NOT_APPLIED' : null);
+        publishStatus();
+        return { success: !failure, applied, ...(failure && { code: failure }) };
+    }
+
+    async function apply(channels = CHANNELS) {
+        const sequence = ++readSequence;
+        const settingsRead = (async () => {
+            try {
+                const settings = await readSettings();
+                if (channels.includes('distributed') && settings.enableDistributedServer === false && !isStopping()) {
+                    fenceDistributedOff(settings, sequence);
+                }
+                return settings;
+            } catch {
+                if (sequence >= acceptedRead) {
+                    acceptedRead = sequence;
+                    settingsError = true;
+                }
+                return null;
+            }
+        })();
+        let coreRead;
+        const readCore = (settings, local) => coreRead ||= readCoreForApply(settings, local, channels);
+        const operations = channels.map(kind => {
+            const prior = [pairing, channelTails.get(kind)];
+            const operation = Promise.allSettled(prior).then(() => applySaved(kind, sequence, settingsRead, readCore));
+            // Pairing waits for both tails; each channel only waits for its own work.
+            channelTails.set(kind, operation);
+            return operation.then(result => [kind, result]);
+        });
+        const results = Object.fromEntries(await Promise.all(operations));
+        const code = channels.map(kind => results[kind].code).find(Boolean);
+        return { ...publishStatus(), success: !code, applied: channels.every(kind => results[kind].applied),
+            results, ...(code && { code }) };
     }
 
     return {
         getStatus,
         refreshStatus: getStatus,
+        noteSettingsSaved(settings) {
+            if (settings?.enableDistributedServer === false && !isStopping()) fenceDistributedOff(settings, ++readSequence);
+        },
         apply,
         // Serialize pairing with apply; retire old sockets before a new device
         // identity is accepted. Native stop preserves the busy refusal contract.

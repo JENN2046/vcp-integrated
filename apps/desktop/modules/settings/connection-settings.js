@@ -36,6 +36,7 @@ const errors = {
     CORE_WORKSPACE_FORBIDDEN: '当前设备没有这项权限，请在服务器确认设备授权。',
     NETWORK_UNAVAILABLE: '无法连接服务器，请检查地址和网络后重试。',
     SETTINGS_CONFLICT: '设置已被其他操作更新，请刷新后重新应用。',
+    NATIVE_CONNECTION_APPLY_SUPERSEDED: '已有更新的关闭设置。请查看当前状态。',
     NATIVE_CONNECTIONS_BUSY: '本机工具正在运行，暂未切换。请稍后再次应用。',
     CORE_WS_FORBIDDEN: '当前设备未获得此通道权限，请在服务器授权后重新应用。',
     WS_TICKET_UNSUPPORTED: '服务器版本尚不支持设备票据。不会自动使用共享 Key。',

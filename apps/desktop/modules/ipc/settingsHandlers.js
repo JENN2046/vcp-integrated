@@ -74,7 +74,10 @@ function initialize(paths) {
     });
     const refreshNativeStatus = () => Promise.resolve()
         .then(() => nativeConnections?.refreshStatus?.()).catch(() => {});
-    settingsManager?.on?.('settings-updated', () => { void refreshNativeStatus(); });
+    settingsManager?.on?.('settings-updated', settings => {
+        nativeConnections?.noteSettingsSaved(settings);
+        void refreshNativeStatus();
+    });
     settingsManager?.startExternalWatcher?.();
     settingsManager?.on?.('settings-external-updated', payload => {
         void refreshNativeStatus();

@@ -286,7 +286,8 @@ class DistributedServer {
     }
 
     async initializeInBackground() {
-        if (this.stopped) return;
+        const startupOptions = { shouldStop: () => this.stopped || this.draining };
+        if (startupOptions.shouldStop()) return;
         console.log(`[${this.serverName}] Initializing...`);
 
         this.loadServerConfig();
@@ -294,9 +295,8 @@ class DistributedServer {
         // The base path should be relative to this file's location.
         const basePath = path.dirname(require.resolve('./VCPDistributedServer.js'));
         pluginManager.setProjectBasePath(basePath);
-        const startupOptions = { shouldStop: () => this.stopped };
         await pluginManager.loadPlugins(startupOptions);
-        if (this.stopped) return;
+        if (startupOptions.shouldStop()) return;
 
         // 初始化服务类插件，并将主进程持有的共享服务依赖注入 direct 模块。
         await pluginManager.initializeServices(this.app, null, basePath, {
@@ -310,11 +310,11 @@ class DistributedServer {
             workspaceService: this.workspaceService,
             crownEvidenceReceiver: this.crownEvidenceService,
         }, startupOptions);
-        if (this.stopped) return;
+        if (startupOptions.shouldStop()) return;
         this.registerDiagnosticRoutes();
 
         await this.bindHttpServer(this.port);
-        if (this.stopped) return;
+        if (startupOptions.shouldStop()) return;
             this.port = this.server.address().port; // 获取实际监听的端口
             console.log(`[${this.serverName}] HTTP server listening on ${this.bindAddress}:${this.port}`);
 
@@ -429,6 +429,8 @@ class DistributedServer {
         clearTimeout(this.reconnectTimeoutId);
         this.reconnectTimeoutId = null;
         this.clearStaticPlaceholderUpdates();
+        // Only established sockets can carry replies from admitted work.
+        if (this.ws?.readyState === WebSocket.CONNECTING) this.ws.close();
     }
 
     whenIdle() { return quitAdmission.whenIdle(); }
@@ -458,30 +460,31 @@ class DistributedServer {
             this.nativeConversationClient ??= require('../modules/services/trustedConversation/webSocket.cjs').createNativeWebSocketClient();
             const nativeSocket = this.ws;
             this.nativeConversationClient.bind(nativeSocket);
-            this.publishConnectionStatus('connecting');
+            const current = () => !this.stopped && !this.draining && this.ws === nativeSocket;
 
-            this.ws.on('open', async () => {
-                if (this.stopped || this.draining || this.ws !== nativeSocket) return;
+            nativeSocket.on('open', async () => {
+                if (!current()) return;
                 this.publishConnectionStatus('open');
                 console.log(`[${this.serverName}] Successfully connected to main server.`);
                 this.reconnectInterval = 5000;
+                if (!current()) return;
                 this.registerTools();
                 await this.reportIPAddress(nativeSocket);
-                if (this.stopped || this.draining || this.ws !== nativeSocket) return;
+                if (!current()) return;
                 await this.pushMusicPlaylistUpdate('websocket_open', nativeSocket);
-                if (this.stopped || this.draining || this.ws !== nativeSocket) return;
+                if (!current()) return;
 
                 // 新增：设置静态占位符定期推送
                 this.setupStaticPlaceholderUpdates(nativeSocket);
             });
 
-            this.ws.on('message', (message) => {
+            nativeSocket.on('message', (message) => {
                 if (this.stopped || this.ws !== nativeSocket) return;
                 this.handleMainServerMessage(message, nativeSocket);
             });
 
-            this.ws.on('close', () => {
-                if (this.stopped || this.ws !== nativeSocket) return;
+            nativeSocket.on('close', () => {
+                if (!current()) return;
                 console.log(`[${this.serverName}] Disconnected from main server.`);
                 // 新增：清理静态占位符更新定时器
                 this.clearStaticPlaceholderUpdates();
@@ -493,12 +496,13 @@ class DistributedServer {
                 this.scheduleReconnect(code);
             });
 
-            this.ws.on('error', (error) => {
-                if (this.stopped || this.ws !== nativeSocket) return;
+            nativeSocket.on('error', () => {
+                if (!current()) return;
                 this.publishConnectionStatus('error', nativeSocket.coreWsError);
                 console.error('[DistributedServer] WEBSOCKET_CLIENT_ERROR');
                 // 'close' 事件会自动被触发，所以这里不需要额外的处理
             });
+            this.publishConnectionStatus('connecting');
         };
 
         if (this.coreWsAccess) {
@@ -508,9 +512,11 @@ class DistributedServer {
             this.publishConnectionStatus('connecting');
             let boundSocket = null;
             const alive = () => !this.stopped && !this.draining && (boundSocket ? this.ws === boundSocket : this.coreConnectPending === pending);
-            const pending = Promise.resolve().then(() => this.coreWsAccess.openSocket('distributed', {
-                maxPayload: maxPayloadBytes, isCurrent: alive
-            })).then(socket => {
+            const pending = Promise.resolve().then(async () => {
+                if (!alive()) return;
+                const socket = await this.coreWsAccess.openSocket('distributed', {
+                    maxPayload: maxPayloadBytes, isCurrent: alive
+                });
                 if (!alive()) {
                     socket.on('error', () => {});
                     socket.close();
