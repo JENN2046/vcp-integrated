@@ -347,3 +347,39 @@ test('offline or unauthorized Core cannot disable the local controls for enablin
     assert.equal(f.owner.get().enableDistributedServer, true);
     assert.equal(f.owner.get().enableVcpNotifications, false);
 });
+
+for (const { from, to, notifications, distributed } of [
+    { from: undefined, to: 'legacy', notifications: false, distributed: false },
+    { from: 'legacy', to: 'core', notifications: true, distributed: false },
+]) {
+    test(`switching to ${to} persists both visible channel switches without editing them`, async t => {
+        const enabled = requested => ({ requested, enabled: requested, connected: requested,
+            state: requested ? 'open' : 'disabled' });
+        const f = await fixture(t, {
+            settings: {
+                ...(from && { nativeWsAuthMode: from }),
+                enableVcpNotifications: true, enableDistributedServer: from === undefined,
+                vcpLogUrl: 'wss://legacy.example.invalid', vcpLogKey: 'synthetic-saved-key',
+            },
+            core: { origin: 'https://core.example.invalid', authenticated: true },
+            native: {
+                authMode: from || 'core', keyConfigured: true,
+                notification: enabled(notifications), distributed: enabled(distributed),
+            },
+        });
+        assert.equal(f.get('enableVcpNotifications').checked, notifications);
+        assert.equal(f.get('enableDistributedServer').checked, distributed);
+        f.input('nativeWsLegacyMode', to === 'legacy');
+        await f.click('nativeConnectionApply');
+
+        assert.deepEqual(f.calls.order, ['save', 'apply']);
+        const patch = Object.fromEntries(f.calls.save[0].__vcpSettingsOps.map(op => [op.path[0], op.value]));
+        assert.equal(patch.nativeWsAuthMode, to);
+        assert.equal(patch.enableVcpNotifications, notifications);
+        assert.equal(patch.enableDistributedServer, distributed);
+        assert.equal(f.owner.get().enableVcpNotifications, notifications);
+        assert.equal(f.owner.get().enableDistributedServer, distributed);
+        assert.equal(f.calls.channels, undefined);
+        assert.equal(f.nativeKeyIs('synthetic-saved-key'), true);
+    });
+}

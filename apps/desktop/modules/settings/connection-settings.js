@@ -360,20 +360,17 @@ export function buildNativeConnectionPanel(doc) {
             if (settings?.error) throw Error('SETTINGS_UNAVAILABLE');
             const useCore = usingCore() || (settings.nativeWsAuthMode === 'core' && !legacyMode.input.checked);
             const mode = useCore ? 'core' : settings.nativeWsAuthMode === 'legacy' || remoteCore() ? 'legacy' : '';
-            const switchingMode = drafts.has(legacyMode.input);
-            const optingIntoCore = useCore && settings.nativeWsAuthMode !== 'core';
+            const saveMode = drafts.has(legacyMode.input) || (useCore && settings.nativeWsAuthMode !== 'core');
             const transportEdited = [legacyMode.input, sameServer.input, address.input, key.input, nativeUrl.input]
                 .some(input => drafts.has(input));
             const changedChannels = Object.entries(channelInputs).filter(([, input]) => drafts.has(input));
             const channels = transportEdited || !changedChannels.length
                 ? undefined : changedChannels.map(([kind]) => kind);
             const patch = {};
-            for (const [kind, input] of Object.entries(channelInputs)) {
-                if (drafts.has(input) || optingIntoCore) {
-                    patch[input.id] = drafts.has(input) ? input.checked : nativeStatus?.[kind]?.requested === true;
-                }
+            for (const input of Object.values(channelInputs)) {
+                if (saveMode || drafts.has(input)) patch[input.id] = input.checked;
             }
-            if (switchingMode || optingIntoCore) patch.nativeWsAuthMode = mode;
+            if (saveMode) patch.nativeWsAuthMode = mode;
             const closing = changedChannels.some(([, input]) => !input.checked);
             let invalidAddress = false;
             if (!drafts.size || transportEdited || (!useCore && !settings.vcpLogUrl && changedChannels.some(([, input]) => input.checked))) {
