@@ -3040,5 +3040,6 @@ module.exports = {
     getDesktopWindow,
     generateCatalog,
     cleanupStandaloneAppProcesses,
+    isPluginManagerSenderAllowed,
     launchVchatApp,
 };

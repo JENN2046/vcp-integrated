@@ -82,13 +82,13 @@
                                 <article class="plugins-card">
                                     <div class="plugins-card-header">
                                         <span class="plugins-card-copy">
-                                            <strong class="plugins-card-title">启用分布式服务器</strong>
-                                            <span id="distributed-server-status" class="plugins-card-description">读取中...</span>
+                                            <strong class="plugins-card-title">允许这台电脑提供本机工具</strong>
+                                            <span id="distributed-server-status" class="plugins-card-description" role="status" aria-live="polite">读取中...</span>
                                         </span>
                                         <div class="plugins-card-tools">
                                             <button type="button" id="save-server-toggle-btn" class="plugins-button">保存开关</button>
                                             <label class="switch-container">
-                                                <input type="checkbox" id="distributed-server-toggle" role="switch" aria-label="启用分布式服务器">
+                                                <input type="checkbox" id="distributed-server-toggle" role="switch" aria-label="允许这台电脑提供本机工具">
                                                 <span class="switch-slider" aria-hidden="true"></span>
                                             </label>
                                         </div>
@@ -145,6 +145,6 @@
 
     <div id="toast-container"></div>
 
-    <script src="plugin-manager.js"></script>
+    <script type="module" src="plugin-manager.js"></script>
 </body>
 </html>

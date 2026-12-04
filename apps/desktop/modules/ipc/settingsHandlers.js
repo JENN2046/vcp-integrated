@@ -7,6 +7,8 @@ const themeHandlers = require('./themeHandlers');
 const { settingsForRenderer, settingsResultForRenderer } = require('./settingsProjection.cjs');
 const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
 
+let publishPluginManagerNativeStatus = () => {};
+
 /**
  * Initializes settings and theme related IPC handlers.
  * @param {object} paths - An object containing required paths.
@@ -23,19 +25,59 @@ function initialize(paths) {
         projectRoot: paths.projectRoot,
         getWebContents: () => resolveWindowWebContents(getMainWindow)
     });
+    const pluginManagerAllowed = paths.isPluginManagerSenderAllowed || (() => false);
+    const pluginManagers = new Set();
+    publishPluginManagerNativeStatus = status => {
+        for (const sender of pluginManagers) {
+            if (pluginManagerAllowed({ sender, senderFrame: sender.mainFrame })) sender.send('native-connections:status', status);
+        }
+    };
     ipcMain.handle('native-connections:get-status', async event => {
-        if (!nativeClientAllowed(event)) return { success: false, code: 'NATIVE_CONNECTION_TRUSTED_CLIENT_REQUIRED' };
+        if (pluginManagerAllowed(event)) {
+            const { sender } = event;
+            if (!pluginManagers.has(sender)) {
+                pluginManagers.add(sender);
+                sender.once('destroyed', () => pluginManagers.delete(sender));
+            }
+        } else if (!nativeClientAllowed(event)) return { success: false, code: 'NATIVE_CONNECTION_TRUSTED_CLIENT_REQUIRED' };
         return nativeConnections ? nativeConnections.getStatus()
             : { success: false, code: 'NATIVE_CONNECTIONS_UNAVAILABLE' };
     });
-    ipcMain.handle('native-connections:apply', async event => {
+    ipcMain.handle('native-connections:apply', async (event, channels) => {
         if (!nativeClientAllowed(event)) return { success: false, applied: false, code: 'NATIVE_CONNECTION_TRUSTED_CLIENT_REQUIRED' };
-        return nativeConnections ? nativeConnections.apply()
-            : { success: false, applied: false, code: 'NATIVE_CONNECTIONS_UNAVAILABLE' };
+        if (channels !== undefined && (!Array.isArray(channels) || !channels.length || channels.length > 2
+            || channels.some(kind => kind !== 'notification' && kind !== 'distributed')
+            || new Set(channels).size !== channels.length)) {
+            return { success: false, applied: false, code: 'NATIVE_CONNECTION_CHANNEL_INVALID' };
+        }
+        if (!nativeConnections) return { success: false, applied: false, code: 'NATIVE_CONNECTIONS_UNAVAILABLE' };
+        return channels === undefined ? nativeConnections.apply() : nativeConnections.apply(channels);
+    });
+    ipcMain.handle('native-connections:set-distributed', async (event, enabled) => {
+        if (!pluginManagerAllowed(event)) return { success: false, saved: false, code: 'NATIVE_CONNECTION_TRUSTED_CLIENT_REQUIRED' };
+        if (typeof enabled !== 'boolean' || !nativeConnections || !settingsManager) return { success: false, saved: false };
+        try {
+            const status = enabled ? await nativeConnections.getStatus() : null;
+            if (enabled && !status?.distributed) return { success: false, saved: false };
+            const result = await settingsManager.updateSettings(settings => {
+                if (enabled && status.authMode === 'core' && !['core', 'legacy'].includes(settings.nativeWsAuthMode)) {
+                    // A pre-Core default is not notification consent.
+                    return { ...settings, nativeWsAuthMode: 'core', enableVcpNotifications: false, enableDistributedServer: true };
+                }
+                return { ...settings, enableDistributedServer: enabled };
+            });
+            if (!result?.success) return { success: false, saved: false };
+        } catch {
+            return { success: false, saved: false };
+        }
+        return { ...await nativeConnections.apply(['distributed']), saved: true };
     });
     const refreshNativeStatus = () => Promise.resolve()
         .then(() => nativeConnections?.refreshStatus?.()).catch(() => {});
-    settingsManager?.on?.('settings-updated', () => { void refreshNativeStatus(); });
+    settingsManager?.on?.('settings-updated', settings => {
+        nativeConnections?.noteSettingsSaved(settings);
+        void refreshNativeStatus();
+    });
     settingsManager?.startExternalWatcher?.();
     settingsManager?.on?.('settings-external-updated', payload => {
         void refreshNativeStatus();
@@ -359,5 +401,5 @@ function initialize(paths) {
 }
 
 module.exports = {
-    initialize
+    initialize, publishNativeStatus: status => publishPluginManagerNativeStatus(status)
 };

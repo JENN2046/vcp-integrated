@@ -41,7 +41,8 @@ async function fixture(t, options = {}) {
             settings={...settings,...patch,__vcpSettingsRevision:'r2'};
             return {success:true,status:'success',currentRevision:'r2'};
         },
-        async applyNativeConnections(){
+        async applyNativeConnections(channels){
+            calls.channels = channels;
             calls.apply++;calls.order.push('apply');
             if(options.apply)return options.apply();
             native={success:true,applied:true,restartRequired:false,needsApply:false,keyConfigured:Boolean(settings.vcpLogKey),
@@ -196,7 +197,8 @@ test('undefined distributed setting stays disabled even with a saved native Key'
     assert.equal(f.get('enableDistributedServer').checked,false);
     await f.click('nativeConnectionApply');
     const patch=Object.fromEntries(f.calls.save[0].__vcpSettingsOps.map(op=>[op.path[0],op.value]));
-    assert.equal(patch.enableDistributedServer,false);
+    assert.equal(Object.hasOwn(patch, 'enableDistributedServer'), false);
+    assert.equal(f.get('enableDistributedServer').checked, false);
 });
 
 test('revoked device and expired pairing code show recovery instructions and never false success',async t=>{
@@ -221,12 +223,16 @@ test('apply transport exception remains explicitly saved without exposing the er
 
 
 test('saved native switches remain visible as enabled even when the Key is missing',async t=>{
-    const f=await fixture(t,{settings:{enableDistributedServer:true,enableVcpNotifications:true,vcpLogUrl:'wss://native.example.invalid'}});
+    const offline = { requested: true, enabled: true, configured: false, connected: false, state: 'unconfigured' };
+    const f=await fixture(t,{
+        settings:{enableDistributedServer:true,enableVcpNotifications:true,vcpLogUrl:'wss://native.example.invalid'},
+        apply: () => ({ success: false, code: 'NATIVE_CONNECTION_NOT_CONFIGURED', distributed: offline, notification: offline }),
+    });
     assert.equal(f.get('enableDistributedServer').checked,true);
     assert.equal(f.get('enableVcpNotifications').checked,true);
     await f.click('nativeConnectionApply');
-    assert.equal(f.calls.save.length,0);
-    assert.match(f.get('nativeConnectionStatus').textContent,/WebSocket Key/);
+    assert.equal(f.calls.save.length,1);
+    assert.match(f.get('nativeToolsStatus').textContent,/待配置/);
 });
 
 
@@ -302,3 +308,78 @@ test('status refresh and Core pairing preserve native drafts and never read back
     assert.equal(f.get('vcpLogKey').value,'');
     assert.equal(f.get('vcpLogUrl').value,'wss://draft.example.invalid');
 });
+
+for (const [scenario, authenticated, notifications] of [
+    ['healthy Core', true, true],
+    ['revoked notification grant', true, false],
+    ['invalid device authentication', false, true],
+]) {
+    test('can disable distributed tools and retain notification intent with ' + scenario, async t => {
+        const f = await fixture(t, {
+            settings: { nativeWsAuthMode: 'core', enableDistributedServer: true, enableVcpNotifications: true },
+            core: { origin: 'https://core.example.invalid', authenticated },
+            native: { authMode: 'core', coreAuthenticated: authenticated, coreTicketSupported: true,
+                permissions: { notifications, distributed: true } },
+        });
+        f.input('enableDistributedServer', false);
+        await f.click('nativeConnectionApply');
+        assert.equal(f.calls.save.length, 1);
+        assert.equal(f.calls.apply, 1);
+        assert.deepEqual(f.calls.channels, ['distributed']);
+        assert.equal(f.owner.get().enableDistributedServer, false);
+        assert.equal(f.owner.get().enableVcpNotifications, true);
+    });
+}
+
+
+test('offline or unauthorized Core cannot disable the local controls for enabling either channel', async t => {
+    const f = await fixture(t, {
+        settings: { nativeWsAuthMode: 'core' },
+        core: { origin: 'https://core.example.invalid', authenticated: false },
+        native: { authMode: 'core', coreAuthenticated: false, coreTicketSupported: false,
+            permissions: { notifications: false, distributed: false } },
+    });
+    assert.equal(f.get('enableDistributedServer').disabled, false);
+    assert.equal(f.get('enableVcpNotifications').disabled, false);
+    f.input('enableDistributedServer', true);
+    await f.click('nativeConnectionApply');
+    assert.deepEqual(f.calls.channels, ['distributed']);
+    assert.equal(f.owner.get().enableDistributedServer, true);
+    assert.equal(f.owner.get().enableVcpNotifications, false);
+});
+
+for (const { from, to, notifications, distributed } of [
+    { from: undefined, to: 'legacy', notifications: false, distributed: false },
+    { from: 'legacy', to: 'core', notifications: true, distributed: false },
+]) {
+    test(`switching to ${to} persists both visible channel switches without editing them`, async t => {
+        const enabled = requested => ({ requested, enabled: requested, connected: requested,
+            state: requested ? 'open' : 'disabled' });
+        const f = await fixture(t, {
+            settings: {
+                ...(from && { nativeWsAuthMode: from }),
+                enableVcpNotifications: true, enableDistributedServer: from === undefined,
+                vcpLogUrl: 'wss://legacy.example.invalid', vcpLogKey: 'synthetic-saved-key',
+            },
+            core: { origin: 'https://core.example.invalid', authenticated: true },
+            native: {
+                authMode: from || 'core', keyConfigured: true,
+                notification: enabled(notifications), distributed: enabled(distributed),
+            },
+        });
+        assert.equal(f.get('enableVcpNotifications').checked, notifications);
+        assert.equal(f.get('enableDistributedServer').checked, distributed);
+        f.input('nativeWsLegacyMode', to === 'legacy');
+        await f.click('nativeConnectionApply');
+
+        assert.deepEqual(f.calls.order, ['save', 'apply']);
+        const patch = Object.fromEntries(f.calls.save[0].__vcpSettingsOps.map(op => [op.path[0], op.value]));
+        assert.equal(patch.nativeWsAuthMode, to);
+        assert.equal(patch.enableVcpNotifications, notifications);
+        assert.equal(patch.enableDistributedServer, distributed);
+        assert.equal(f.owner.get().enableVcpNotifications, notifications);
+        assert.equal(f.owner.get().enableDistributedServer, distributed);
+        assert.equal(f.calls.channels, undefined);
+        assert.equal(f.nativeKeyIs('synthetic-saved-key'), true);
+    });
+}

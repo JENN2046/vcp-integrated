@@ -24,12 +24,14 @@ async function endpoint(t, behavior = 'accept') {
     });
     server.on('upgrade', (request, socket, head) => {
         requests.push(request.url);
-        if (behavior === 'stall') return;
-        if (behavior === 'reject') {
+        const response = typeof behavior === 'function' ? behavior(request.url) : behavior;
+        if (response === 'stall') return;
+        if (response === 'reject') {
             socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
             return;
         }
         wss.handleUpgrade(request, socket, head, ws => {
+            ws.requestPath = request.url;
             ws.on('error', () => {});
             wss.emit('connection', ws, request);
         });
@@ -41,14 +43,16 @@ async function endpoint(t, behavior = 'accept') {
         await new Promise(resolve => wss.close(resolve));
         await new Promise(resolve => server.close(resolve));
     });
-    return { url: 'ws://127.0.0.1:' + server.address().port, requests, disconnect() { for (const client of wss.clients) client.terminate(); } };
+    return { url: 'ws://127.0.0.1:' + server.address().port, requests, clients: wss.clients, disconnect() { for (const client of wss.clients) client.terminate(); } };
 }
 
 // Exercise the native connect/reconnect/stop methods, replacing only tools and
 // local plugin services with synthetic fixtures. No user profile is read.
 function nativeFactory(gate) {
     const source = fs.readFileSync(path.join(root, 'VCPDistributedServer/VCPDistributedServer.js'), 'utf8');
-    const methods = source.slice(source.indexOf('    connect() {'), source.indexOf('    registerTools() {'))
+    const methods = source.slice(source.indexOf('    beginDrain() {'), source.indexOf('    registerTools() {'))
+        + source.slice(source.indexOf('    async handleMainServerMessage('), source.indexOf('    async handleAdmittedToolExecutionRequest('))
+        + source.slice(source.indexOf('    sendMessage(payload,'), source.indexOf('    async stop('))
         + source.slice(source.indexOf('    async stop('), source.lastIndexOf('\n}'));
     const implementations = vm.runInNewContext('(class {' + methods + '}).prototype', {
         WebSocket, quitAdmission: gate,
@@ -57,26 +61,35 @@ function nativeFactory(gate) {
         console: { log() {}, warn() {}, error() {} },
         require(id) {
             if (id === '../modules/services/nativeWebSocketKey.cjs') return require(id);
+            if (id === '../modules/services/coreWsClient.cjs') return require(id);
             assert.equal(id, '../modules/services/trustedConversation/webSocket.cjs');
             return nativeClient;
         }
     });
     const instances = [];
-    const create = (settings, onConnectionStatus) => {
+    const create = (settings, onConnectionStatus, coreWsAccess) => {
         const instance = {
             connect: implementations.connect, scheduleReconnect: implementations.scheduleReconnect, stop: implementations.stop,
+            beginDrain: implementations.beginDrain, whenIdle: implementations.whenIdle, coreWsAccess,
+            handleMainServerMessage: implementations.handleMainServerMessage,
+            handleToolExecutionRequest: implementations.handleToolExecutionRequest,
+            sendMessage: implementations.sendMessage,
             publishConnectionStatus: implementations.publishConnectionStatus, onConnectionStatus,
             mainServerUrl: settings.vcpLogUrl, vcpKey: settings.vcpLogKey,
             serverName: 'Synthetic-native-node', nativeConversationWebSocket: false,
+            server: { listening: true, close(done) { this.listening = false; done(); } },
             ws: null, stopped: false, stopPromise: null, initializePromise: null,
             reconnectTimeoutId: null, reconnectInterval: 20, maxReconnectInterval: 30,
             registrationCount: 0,
             registerTools() { this.registrationCount++; },
             async reportIPAddress() {}, async pushMusicPlaylistUpdate() {},
             setupStaticPlaceholderUpdates() {}, clearStaticPlaceholderUpdates() {},
-            async closeMusicPlaylistWatcher() {}, handleMainServerMessage() {},
+            async closeMusicPlaylistWatcher() {},
             crownEvidenceService: { revoke() {} },
-            initialize() { this.connect(); return Promise.resolve(); }
+            initialize() {
+                this.initializePromise ??= Promise.resolve(this.connect());
+                return this.initializePromise;
+            }
         };
         instances.push(instance);
         return instance;
@@ -158,7 +171,7 @@ test('saved origin/key changes replace both real sockets; retired native callbac
     assert.ok(b.requests.every(request => request.includes('synthetic-key-b')));
 });
 
-test('busy native work refuses apply before either connection changes; retry uses saved values', async t => {
+test('busy native work keeps its original socket while notification applies independently', async t => {
     const a = await endpoint(t), b = await endpoint(t);
     const c = client(t, settingsFor(a.url));
     assert.equal((await c.owner.apply()).success, true);
@@ -172,11 +185,12 @@ test('busy native work refuses apply before either connection changes; retry use
     assert.equal(refused.applied, false);
     assert.equal(refused.restartRequired, false);
     assert.equal(refused.needsApply, true);
-    assert.equal(refused.notification.activeWsOrigin, a.url);
-    assert.equal(refused.notification.connected, false);
-    assert.equal(c.notification(), oldSocket);
+    assert.equal(refused.notification.activeWsOrigin, b.url);
+    assert.equal(refused.notification.connected, true);
+    assert.equal(refused.results.notification.success, true);
+    assert.notEqual(c.notification(), oldSocket);
     assert.equal(c.native.instances[0].ws, oldNative);
-    assert.equal(oldSocket.readyState, WebSocket.OPEN);
+    assert.equal(oldNative.readyState, WebSocket.OPEN);
     release(); await work;
     assert.equal((await c.owner.apply()).success, true);
     assert.equal(c.native.instances.length, 2);
@@ -245,18 +259,22 @@ test('connection IPC follows the main window created after handler initializatio
     const part = source.slice(source.indexOf('    const nativeConnections = paths.nativeConnections;'),
         source.indexOf('    settingsManager?.startExternalWatcher?.();'));
     const handlers = new Map();
-    let calls = 0, initializedPaths;
+    let initializedPaths;
+    const calls = [];
+    const plugin = { sender: { once() {} } };
     const nativeConnections = {
-        getStatus: async () => ({ success: true }),
-        apply: async (...args) => { assert.equal(args.length, 0); calls++; return { success: true }; }
+        getStatus: async () => ({ success: true, authMode: 'core', distributed: {} }),
+        apply: async (channels) => { calls.push(channels && [...channels]); return { success: true }; }
     };
     // Execute the real main.js wiring while its BrowserWindow does not exist.
     const initialization = fs.readFileSync(path.join(root, 'main.js'), 'utf8').split(/\r?\n/)
         .find(line => line.includes('settingsHandlers.initialize({'));
+    let saved = { nativeWsAuthMode: 'core', enableVcpNotifications: true, enableDistributedServer: true };
     const mainContext = {
         SETTINGS_FILE: '/isolated/settings.json', USER_AVATAR_FILE: '/isolated/avatar.png',
-        AGENT_DIR: '/isolated/agents', PROJECT_ROOT: root, appSettingsManager: {}, agentConfigManager: {},
-        mainWindow: undefined, nativeConnections,
+        AGENT_DIR: '/isolated/agents', PROJECT_ROOT: root, agentConfigManager: {},
+        appSettingsManager: { updateSettings: async update => { saved = update(saved); return { success: true }; } },
+        mainWindow: undefined, nativeConnections, desktopHandlers: { isPluginManagerSenderAllowed: event => event === plugin },
         settingsHandlers: { initialize: paths => { initializedPaths = paths; } }
     };
     vm.createContext(mainContext);
@@ -264,7 +282,7 @@ test('connection IPC follows the main window created after handler initializatio
     assert.equal(initializedPaths.mainWindow, undefined);
     vm.runInNewContext(part, {
         paths: initializedPaths, mainWindow: initializedPaths.mainWindow, settingsManager: initializedPaths.settingsManager,
-        createApplicationSenderGuard, resolveWindowWebContents,
+        createApplicationSenderGuard, resolveWindowWebContents, publishPluginManagerNativeStatus: null,
         ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }
     });
     const url = pathToFileURL(path.join(root, 'main.html')).href;
@@ -279,8 +297,9 @@ test('connection IPC follows the main window created after handler initializatio
     assert.equal((await status(first.event)).success, false);
     mainContext.mainWindow = first;
     assert.equal((await status(first.event)).success, true);
-    assert.equal((await apply(first.event, { vcpLogKey: 'ignored' })).success, true);
-    assert.equal(calls, 1);
+    assert.equal((await apply(first.event)).success, true);
+    assert.equal((await apply(first.event, { vcpLogKey: 'ignored' })).success, false);
+    assert.deepEqual(calls, [undefined]);
     assert.equal((await apply({ ...first.event, senderFrame: { ...first.event.senderFrame } })).success, false);
     first.event.senderFrame.url = 'https://example.invalid/main.html';
     assert.equal((await status(first.event)).success, false);
@@ -292,7 +311,17 @@ test('connection IPC follows the main window created after handler initializatio
     assert.equal((await apply(second.event)).success, false);
     mainContext.mainWindow = null;
     assert.equal((await status(first.event)).success, false);
-    assert.equal(calls, 1);
+    assert.deepEqual(calls, [undefined]);
+
+    const toggle = handlers.get('native-connections:set-distributed');
+    assert.equal((await status(plugin)).success, true);
+    assert.equal((await toggle(first.event, false)).saved, false);
+    assert.equal((await apply(plugin, ['distributed'])).success, false);
+    assert.equal((await toggle(plugin, 'false')).saved, false);
+    assert.equal((await toggle(plugin, false)).saved, true);
+    assert.equal(saved.enableDistributedServer, false);
+    assert.equal(saved.enableVcpNotifications, true);
+    assert.deepEqual(calls, [undefined, ['distributed']]);
 });
 
 test('enabled native local services still initialize without a remote WS key; status stays unconfigured', async t => {
@@ -413,4 +442,326 @@ test('notification and native distributed clients preserve mixed special key tex
         assert.equal(parsed.hash, '');
     }
     assert.doesNotMatch(JSON.stringify(c.states), /synthetic|%3F|VCP_Key=/);
+});
+
+async function until(predicate) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+        if (await predicate()) return;
+        await delay(10);
+    }
+    assert.fail('Native connection did not reach the expected state');
+}
+
+test('busy disable rejects new WS tools, lets an admitted tool reply, and stops without reconnecting', async t => {
+    const service = await endpoint(t);
+    const c = client(t, settingsFor(service.url));
+    await c.owner.apply();
+    const node = c.native.instances[0];
+    const remote = [...service.clients].find(socket => socket.requestPath.startsWith('/vcp-distributed-server'));
+    const replies = new Map();
+    remote.on('message', bytes => {
+        const frame = JSON.parse(bytes);
+        replies.set(frame.data.requestId, frame.data);
+    });
+    const hold = Promise.withResolvers();
+    let admitted = 0;
+    node.handleAdmittedToolExecutionRequest = async ({ requestId }) => {
+        admitted++;
+        await hold.promise;
+        node.sendMessage({ type: 'tool_result', data: { requestId, status: 'success' } });
+    };
+    const request = requestId => remote.send(JSON.stringify({
+        type: 'execute_tool', data: { requestId, toolName: 'SyntheticRead', toolArgs: {} }
+    }));
+    request('admitted');
+    await until(() => admitted === 1);
+    try {
+        c.save(settingsFor(service.url, { enableDistributedServer: false }));
+        const draining = await c.owner.apply(['distributed']);
+        assert.equal(draining.distributed.requested, false);
+        assert.equal(draining.distributed.state, 'draining');
+        assert.equal(draining.distributed.running, true);
+        assert.equal(draining.distributed.activeConnected, true);
+        assert.equal(draining.notification.connected, true);
+        request('late');
+        await until(() => replies.has('late'));
+        assert.equal(replies.get('late').error, 'APPLICATION_SHUTTING_DOWN');
+        assert.equal(admitted, 1);
+    } finally { hold.resolve(); }
+    await until(async () => (await c.owner.getStatus()).distributed.state === 'disabled');
+    assert.equal(replies.get('admitted').status, 'success');
+    assert.equal(c.states.at(-1).distributed.running, false);
+    await delay(70);
+    assert.equal(service.requests.length, 2);
+    c.save(settingsFor(service.url));
+    assert.equal((await c.owner.apply(['distributed'])).distributed.connected, true);
+    assert.equal(service.requests.length, 3);
+});
+
+test('Core scope failures are independent, and device revocation cannot prevent local disable', async t => {
+    const service = await endpoint(t);
+    const opened = [];
+    let core = {
+        origin: 'https://core.example.invalid', authenticated: true, deviceId: 'synthetic-device', version: 1,
+        notifications: false, distributed: true,
+        openSocket(kind) {
+            opened.push(kind);
+            return new WebSocket(service.url + '/' + kind);
+        },
+    };
+    const c = client(t, settingsFor(service.url, { nativeWsAuthMode: 'core' }), { getCoreAccess: async () => core });
+    const enabled = await c.owner.apply();
+    assert.deepEqual(enabled.results.notification, { success: false, applied: true, code: 'CORE_WS_FORBIDDEN' });
+    assert.equal(enabled.results.distributed.success, true);
+    assert.deepEqual(opened, ['distributed']);
+
+    core = { ...core, notifications: true, distributed: false };
+    const reversed = await c.owner.apply();
+    assert.equal(reversed.results.notification.success, true);
+    assert.equal(reversed.results.distributed.code, 'CORE_WS_FORBIDDEN');
+    assert.equal(reversed.distributed.requested, true);
+    assert.equal(reversed.distributed.connected, false);
+    assert.deepEqual(opened, ['distributed', 'vcplog']);
+
+    core = { ...core, distributed: true };
+    assert.equal((await c.owner.apply(['distributed'])).distributed.connected, true);
+    core = { ...core, authenticated: false, error: 'PAIR_REQUIRED' };
+    c.save(settingsFor(service.url, { nativeWsAuthMode: 'core', enableDistributedServer: false }));
+    const disabled = await c.owner.apply();
+    assert.equal(disabled.notification.requested, true);
+    assert.equal(disabled.results.notification.code, 'PAIR_REQUIRED');
+    assert.equal(disabled.results.distributed.success, true);
+    assert.equal(disabled.distributed.state, 'disabled');
+    assert.deepEqual(opened, ['distributed', 'vcplog', 'distributed']);
+});
+
+test('local disable closes the native socket while Core access is still unavailable', async t => {
+    const service = await endpoint(t);
+    const core = {
+        origin: 'https://core.example.invalid', authenticated: true, deviceId: 'synthetic-device', version: 1,
+        notifications: false, distributed: true,
+        openSocket: kind => new WebSocket(service.url + '/' + kind),
+    };
+    const access = Promise.withResolvers();
+    let unavailable = false;
+    const c = client(t, settingsFor(service.url, { nativeWsAuthMode: 'core' }),
+        { getCoreAccess: () => unavailable ? access.promise : core });
+    assert.equal((await c.owner.apply(['distributed'])).distributed.connected, true);
+    const socket = c.native.instances[0].ws;
+    unavailable = true;
+    c.save(settingsFor(service.url, { nativeWsAuthMode: 'core', enableDistributedServer: false }));
+    let result;
+    const stop = c.owner.apply(['distributed']).then(value => { result = value; });
+    try {
+        await until(() => result && socket.readyState === WebSocket.CLOSED);
+        assert.equal(result.distributed.state, 'disabled');
+        assert.equal(result.results.distributed.success, true);
+    } finally {
+        access.resolve({ ...core, authenticated: false, error: 'NETWORK_UNAVAILABLE' });
+        await stop;
+    }
+});
+
+test('a pending notification handshake does not hold the distributed apply queue', async t => {
+    const live = await endpoint(t), stalled = await endpoint(t, 'stall');
+    const c = client(t, settingsFor(live.url), { handshakeTimeoutMs: 1000 });
+    await c.owner.apply();
+    c.save(settingsFor(stalled.url));
+    let finished = false;
+    const notification = c.owner.apply(['notification']).finally(() => { finished = true; });
+    try {
+        await until(() => stalled.requests.length === 1);
+        c.save(settingsFor(stalled.url, { enableDistributedServer: false }));
+        const disabled = await c.owner.apply(['distributed']);
+        assert.equal(disabled.distributed.state, 'disabled');
+        assert.equal(disabled.results.distributed.success, true);
+        assert.equal(finished, false);
+    } finally {
+        c.owner.disconnectNotifications();
+        await notification;
+    }
+});
+
+
+test('failed Core discovery never falls back to unselected legacy credentials', async t => {
+    const service = await endpoint(t);
+    const c = client(t, settingsFor(service.url), {
+        getCoreAccess: async () => { throw Error('synthetic unavailable Core metadata'); },
+    });
+    assert.equal((await c.owner.apply()).code, 'NETWORK_UNAVAILABLE');
+    assert.equal(c.native.instances.length, 0);
+    assert.deepEqual(service.requests, []);
+});
+
+test('an OFF saved while an older ON waits for Core access prevents creation and registration', async t => {
+    const service = await endpoint(t);
+    const access = Promise.withResolvers();
+    const requested = Promise.withResolvers();
+    const initial = settingsFor(service.url, { nativeWsAuthMode: 'core', enableVcpNotifications: false });
+    const c = client(t, initial, { getCoreAccess: () => {
+        requested.resolve();
+        return access.promise;
+    } });
+    const oldOn = c.owner.apply(['distributed']);
+    await requested.promise;
+    c.save({ ...initial, enableDistributedServer: false });
+    const off = c.owner.apply(['distributed']);
+    // Allow the OFF invocation to observe saved settings before Core resumes.
+    await new Promise(resolve => setImmediate(resolve));
+    access.resolve({
+        origin: 'https://core.example.invalid', version: 1, distributed: true,
+        openSocket: kind => new WebSocket(service.url + '/' + kind),
+    });
+    await oldOn;
+    assert.equal((await off).distributed.state, 'disabled');
+    assert.equal(c.native.instances.length, 0);
+    assert.deepEqual(service.requests, []);
+});
+
+test('distributed OFF completes while the notification half of a combined apply is still pending', async t => {
+    const service = await endpoint(t, url => url.startsWith('/VCPlog/') ? 'stall' : 'accept');
+    const initial = settingsFor(service.url);
+    const c = client(t, initial, { handshakeTimeoutMs: 3000 });
+    let combinedDone = false;
+    const combined = c.owner.apply().finally(() => { combinedDone = true; });
+    let disabled;
+    try {
+        await until(() => service.requests.some(url => url.startsWith('/VCPlog/'))
+            && c.native.instances[0]?.registrationCount === 1);
+        const socket = c.native.instances[0].ws;
+        c.save({ ...initial, enableDistributedServer: false });
+        const off = c.owner.apply(['distributed']).then(result => { disabled = result; });
+        try {
+            await until(() => disabled && socket.readyState === WebSocket.CLOSED);
+            assert.equal(disabled.results.distributed.success, true);
+            assert.equal(disabled.distributed.state, 'disabled');
+            assert.equal(combinedDone, false);
+        } finally {
+            c.owner.disconnectNotifications();
+            await off;
+        }
+    } finally {
+        c.owner.disconnectNotifications();
+        await combined;
+    }
+});
+
+test('rapid ON/OFF/OFF/ON finishes both closes before a single new registration', async t => {
+    const service = await endpoint(t);
+    const access = Promise.withResolvers();
+    const requested = Promise.withResolvers();
+    const initial = settingsFor(service.url, { nativeWsAuthMode: 'core', enableVcpNotifications: false });
+    const core = { origin: 'https://core.example.invalid', version: 1, distributed: true,
+        openSocket: kind => new WebSocket(service.url + '/' + kind) };
+    let lookups = 0;
+    const c = client(t, initial, { getCoreAccess: () => {
+        if (++lookups !== 1) return core;
+        requested.resolve();
+        return access.promise;
+    } });
+    const first = c.owner.apply(['distributed']);
+    await requested.promise;
+    const disabled = { ...initial, enableDistributedServer: false };
+    c.save(disabled);
+    c.owner.noteSettingsSaved(disabled);
+    const off = c.owner.apply(['distributed']);
+    const repeatedOff = c.owner.apply(['distributed']);
+    c.save(initial);
+    const last = c.owner.apply(['distributed']);
+    try {
+        let outcome;
+        const completion = Promise.all([first, off, repeatedOff, last]).then(value => { outcome = value; });
+        await until(() => outcome);
+        await completion;
+        const [stale, closed, again, enabled] = outcome;
+        assert.equal(stale.results.distributed.code, 'NATIVE_CONNECTION_APPLY_SUPERSEDED');
+        assert.equal(closed.results.distributed.success, true);
+        assert.equal(again.results.distributed.success, true);
+        assert.equal(enabled.distributed.connected, true);
+    } finally { access.resolve(core); }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(c.native.instances.length, 1);
+    assert.equal(c.native.instances[0].registrationCount, 1);
+    assert.deepEqual(service.requests, ['/distributed']);
+});
+
+test('OFF cleans up locally while an obsolete Core ticket request is still pending', async t => {
+    const service = await endpoint(t);
+    const requested = Promise.withResolvers();
+    const ticket = Promise.withResolvers();
+    const ticketFinished = Promise.withResolvers();
+    const { openCoreWs } = require('../modules/services/coreWsClient.cjs');
+    const initial = settingsFor(service.url, { nativeWsAuthMode: 'core', enableVcpNotifications: false });
+    const c = client(t, initial, { getCoreAccess: () => ({
+        origin: 'https://core.example.invalid', version: 1, distributed: true,
+        async openSocket(kind, { isCurrent }) {
+            try {
+                return await openCoreWs({
+                    origin: this.origin, channel: kind, isCurrent,
+                    WebSocket: class extends WebSocket {
+                        constructor() { super(service.url + '/' + kind); }
+                    },
+                    async request() {
+                        requested.resolve(isCurrent);
+                        await ticket.promise;
+                        return { wsPath: '/core/ws/distributed', ticket: 'a'.repeat(43), expiresInSec: 10 };
+                    },
+                });
+            } finally { ticketFinished.resolve(); }
+        },
+    }) });
+    const on = c.owner.apply(['distributed']);
+    const current = await requested.promise;
+    const node = c.native.instances[0];
+    assert.equal(current(), true);
+    const disabled = { ...initial, enableDistributedServer: false };
+    c.save(disabled);
+    c.owner.noteSettingsSaved(disabled);
+    assert.equal(current(), false);
+    let result;
+    const off = c.owner.apply(['distributed']).then(value => { result = value; });
+    try {
+        await until(() => result);
+        assert.equal(result.results.distributed.success, true);
+        assert.equal(result.distributed.state, 'disabled');
+        assert.equal(node.server.listening, false);
+        assert.equal(node.coreConnectPending, null);
+        assert.equal((await on).results.distributed.code, 'NATIVE_CONNECTION_APPLY_SUPERSEDED');
+    } finally {
+        ticket.resolve();
+        await Promise.all([on, off, ticketFinished.promise]);
+    }
+    assert.equal(node.ws, null);
+    assert.equal(node.registrationCount, 0);
+    assert.equal(node.reconnectTimeoutId, null);
+    assert.deepEqual(service.requests, []);
+});
+
+test('a combined apply still waits for pairing before opening either channel', async t => {
+    const service = await endpoint(t);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let paired = false;
+    const c = client(t, settingsFor(service.url, { nativeWsAuthMode: 'core' }), {
+        getCoreAccess: () => {
+            assert.equal(paired, true);
+            return { origin: 'https://core.example.invalid', version: 1, distributed: true, notifications: true,
+                openSocket: kind => new WebSocket(service.url + '/' + kind) };
+        },
+    });
+    const pairing = c.owner.withCorePairing(async () => {
+        entered.resolve();
+        await release.promise;
+        paired = true;
+    });
+    await entered.promise;
+    const apply = c.owner.apply();
+    try {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(service.requests, []);
+        assert.deepEqual(c.native.instances, []);
+    } finally { release.resolve(); }
+    await pairing;
+    assert.equal((await apply).success, true);
+    assert.deepEqual(service.requests.sort(), ['/distributed', '/vcplog']);
 });

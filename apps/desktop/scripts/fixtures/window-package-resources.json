@@ -955,13 +955,13 @@
     },
     {
       "path": "PluginManagerModules/plugin-manager.html",
-      "size": 9869,
-      "sha256": "74644af16da989c0aca9927e779ad1275474fc9fe3fea0c78f1a1414926e0ef1"
+      "size": 9940,
+      "sha256": "2fdd9c47bee262d67806b70d53e8586a3931fe433df4a779cfa2036f0d54ae91"
     },
     {
       "path": "PluginManagerModules/plugin-manager.js",
-      "size": 30898,
-      "sha256": "0499bdf2d371bec47d6609a332067669df45e10d9cb73add23503a218368b2fb"
+      "size": 31113,
+      "sha256": "dcd626175d487f221d9b5fcf1d02971edfb69d88c1f97f7fbaa9b62b5d9136a6"
     },
     {
       "path": "RAGmodules/RAG_Observer.css",

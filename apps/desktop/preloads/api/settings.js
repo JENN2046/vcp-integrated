@@ -10,9 +10,10 @@ module.exports = {
     api: {
         loadSettings: invoke('load-settings'),
         saveSettings: invoke('save-settings', 'settings'),
-        getNativeConnectionStatus: invoke('native-connections:get-status').roles('chat'),
-        onNativeConnectionStatus: on('native-connections:status').roles('chat'),
-        applyNativeConnections: invoke('native-connections:apply').roles('chat'),
+        getNativeConnectionStatus: invoke('native-connections:get-status'),
+        onNativeConnectionStatus: on('native-connections:status'),
+        applyNativeConnections: invoke('native-connections:apply', 'channels').roles('chat'),
+        setDistributedServerEnabled: invoke('native-connections:set-distributed', 'enabled').roles('utility'),
         onSettingsExternalUpdated: on('settings-external-updated').roles('chat'),
         loadWebindexModels: invoke('load-webindex-models').roles('chat'),
 

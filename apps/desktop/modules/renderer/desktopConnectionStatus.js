@@ -9,7 +9,7 @@ import { requestSettingsSection } from '../settings/extensions.js';
 const projections = new WeakMap();
 export function getDesktopConnectionProjection(win) {
     if (projections.has(win)) return projections.get(win);
-    const api = win.chatAPI || win.electronAPI || {};
+    const api = win.chatAPI || win.utilityAPI || win.electronAPI || {};
     const Scope = win.VCPLifecycle?.LifecycleScope || globalThis.VCPLifecycle?.LifecycleScope;
     const scope = new Scope('desktop-connection-projection');
     const listeners = new Set();
@@ -94,14 +94,20 @@ export function coreConnectionPresentation(core) {
 
 export function nativeConnectionPresentation(channel) {
     if (!channel) return { health: 'unknown', text: '状态待确认' };
+    if (channel.state === 'draining') return {
+        health: 'attention', text: '正在关闭，等待已有任务结束',
+    };
+    if (channel.error === 'NATIVE_CONNECTION_STOP_FAILED') return {
+        health: 'attention', text: '停止失败，本机服务尚未确认关闭',
+    };
     if (channel.needsApply || channel.state === 'pending_apply') return {
         health: 'attention',
         text: (channel.enabled === false ? '关闭尚未应用' : '设置已保存，尚未应用')
             + (channel.activeConnected ? ' · 旧连接仍在运行' : ''),
     };
+    if (channel.connected) return { health: 'healthy', text: '已连接' };
     const requested = channel.requested ?? (channel.enabled && channel.configured);
     if (!requested || channel.state === 'disabled') return { health: 'neutral', text: '未启用' };
-    if (channel.connected) return { health: 'healthy', text: '已连接' };
     const labels = {
         unconfigured: '已启用，待配置', stopped: '尚未连接', connecting: '连接中',
         reconnecting: '正在重连', error: '连接失败',
@@ -109,8 +115,10 @@ export function nativeConnectionPresentation(channel) {
     const errors = { PAIR_REQUIRED: '需要重新配对', CORE_REMOTE_PAIR_REQUIRED: '需要配对',
         CORE_WS_FORBIDDEN: '未授权', WS_TICKET_UNSUPPORTED: '服务器版本不支持',
         CORE_DATABASE_IDENTITY_MISMATCH: '数据身份冲突', CORE_WS_CONNECTION_REPLACED: '连接已被接替', NETWORK_UNAVAILABLE: '暂时无法连接',
-        CORE_REMOTE_KEYRING_REQUIRED: '系统密钥环不可用' };
-    return { health: 'attention', text: errors[channel.error] || labels[channel.state] || '状态待确认' };
+        CORE_REMOTE_KEYRING_REQUIRED: '系统密钥环不可用',
+        NATIVE_WS_URL_INVALID: 'WebSocket 地址无效', NATIVE_CONNECTION_TIMEOUT: '连接超时',
+        NATIVE_DISTRIBUTED_START_FAILED: '本机服务启动失败' };
+    return { health: 'attention', text: (channel.error ? '未连接 · ' + (errors[channel.error] || labels[channel.state] || '连接失败') : labels[channel.state] || '状态待确认') + (channel.running ? ' · 本机服务运行中' : '') };
 }
 
 export function connectionPresentation(snapshot = {}) {

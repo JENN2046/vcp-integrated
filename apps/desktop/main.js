@@ -1507,6 +1507,7 @@ if (!gotTheLock) {
             },
             onDistributedServer: server => { distributedServer = server; },
             onStatusChanged: status => {
+                settingsHandlers.publishNativeStatus(status);
                 if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
                 mainWindow.webContents.send('native-connections:status', status);
             },
@@ -1527,7 +1528,7 @@ if (!gotTheLock) {
                 }
             }
         });
-        settingsHandlers.initialize({ SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager: appSettingsManager, agentConfigManager, mainWindow, getMainWindow: () => mainWindow, projectRoot: PROJECT_ROOT, nativeConnections }); // Initialize settings handlers
+        settingsHandlers.initialize({ SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager: appSettingsManager, agentConfigManager, mainWindow, getMainWindow: () => mainWindow, projectRoot: PROJECT_ROOT, nativeConnections, isPluginManagerSenderAllowed: desktopHandlers.isPluginManagerSenderAllowed }); // Initialize settings handlers
         for (const channel of ['jev:get-status', 'jev:decide']) {
             ipcMain.removeHandler(channel);
         }

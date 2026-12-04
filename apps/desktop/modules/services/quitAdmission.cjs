@@ -4,6 +4,7 @@
 function createQuitAdmission() {
     let active = 0;
     let closing = false;
+    let idle = null;
     return {
         assertOpen() {
             if (closing) throw Object.assign(new Error('APPLICATION_SHUTTING_DOWN'), { code: 'APPLICATION_SHUTTING_DOWN' });
@@ -11,7 +12,22 @@ function createQuitAdmission() {
         async run(callback) {
             if (closing) throw Object.assign(new Error('APPLICATION_SHUTTING_DOWN'), { code: 'APPLICATION_SHUTTING_DOWN' });
             active++;
-            try { return await callback(); } finally { active--; }
+            try { return await callback(); }
+            finally {
+                if (--active === 0 && idle) {
+                    idle.resolve();
+                    idle = null;
+                }
+            }
+        },
+        whenIdle() {
+            if (!active) return Promise.resolve();
+            if (!idle) {
+                let resolve;
+                const promise = new Promise(done => { resolve = done; });
+                idle = { promise, resolve };
+            }
+            return idle.promise;
         },
         begin() {
             if (active) throw Object.assign(new Error('APPLICATION_BUSY'), { code: 'APPLICATION_BUSY', shutdownUnchanged: true });
