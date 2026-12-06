@@ -1,6 +1,6 @@
 # VCP Integrated · 产品愿景与终局架构
 
-> 本文定义长期产品目标与终局架构。施工纪律见 [AGENTS.md](../AGENTS.md)，当前实现、过渡路径及验收边界见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+> 本文定义长期产品目标与终局架构。设计依据与长期裁决原则见 [PHILOSOPHY.md](PHILOSOPHY.md)，施工纪律见 [AGENTS.md](../AGENTS.md)，当前实现、过渡路径及验收边界见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 1. 我们要建设什么
 
@@ -93,6 +93,7 @@ flowchart TB
 
 ## 7. 文档与演进
 
+- [PHILOSOPHY.md](PHILOSOPHY.md)：长期架构哲学及原则冲突的裁决依据。
 - [VISION.md](VISION.md)：长期产品愿景、目标架构、领域权威及完成标准。
 - [AGENTS.md](../AGENTS.md)：施工纪律和不可破坏的工程边界。
 - [ARCHITECTURE.md](ARCHITECTURE.md)：当前实现、验收范围、过渡路径与纠偏路线。
