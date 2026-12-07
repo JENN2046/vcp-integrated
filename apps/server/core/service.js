@@ -161,7 +161,18 @@ class CoreService {
     }
 
     async buildPacket(topic, work, config, previousTurn) {
-        const history = this.store.history(work).filter(message => message.id !== config.regenerateReply?.id);
+        const rows = this.store.history(work);
+        const regeneration = config.regenerateReply;
+        let history = rows;
+        if (regeneration?.expectedTail) {
+            const targetIndex = rows.findIndex(message => message.id === regeneration.id);
+            if (targetIndex < 0 || this.store.head(work.conversation_id) !== work.admitted_seq) {
+                throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+            }
+            history = rows.slice(0, targetIndex);
+        } else if (regeneration) {
+            history = rows.filter(message => message.id !== regeneration.id);
+        }
         if (previousTurn) {
             const indices = history.flatMap((message, index) => message.sourceWorkId === work.id ? [index] : []);
             const insertAt = indices[previousTurn.includedCount];
@@ -882,9 +893,17 @@ class CoreService {
             if (!Number.isSafeInteger(revision) || revision < 1) throw failure('MESSAGE_REVISION_CONFLICT', 400);
             const target = { id: req.params.id, revision };
             if (topic.ownerType === 'agent') {
-                if (Object.keys(body).some(key => key !== 'requestId')) throw failure('INVALID_CORE_SUBMISSION', 400);
+                const { expectedTail } = body;
+                if (Object.keys(body).some(key => key !== 'requestId' && key !== 'expectedTail') ||
+                    (expectedTail !== undefined && (actor.kind !== 'desktop' || !Array.isArray(expectedTail) ||
+                        !expectedTail.length || expectedTail.some(row => typeof row?.id !== 'string' || !row.id ||
+                            !Number.isSafeInteger(row.revision) || row.revision < 1 ||
+                            Object.keys(row).some(key => key !== 'id' && key !== 'revision'))))) {
+                    throw failure('INVALID_CORE_SUBMISSION', 400);
+                }
                 if (actor.kind === 'mobile') this.remote.requireSubmissionContext(req);
-                await this.regenerate(topic, actor, body.requestId, target, () => scope(req, 'execute'));
+                await this.regenerate(topic, actor, body.requestId,
+                    { ...target, ...(expectedTail && { expectedTail }) }, () => scope(req, 'execute'));
             } else {
                 if (actor.kind === 'mobile') {
                     if (Object.keys(body).some(key => key !== 'requestId')) throw failure('INVALID_CORE_SUBMISSION', 400);

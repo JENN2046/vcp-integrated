@@ -461,11 +461,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             try { await operation; }
             finally { if (pending.get(sharedId) === operation) pending.delete(sharedId); }
         },
-        async prepareSharedSend({ descriptor, message, localOnly, kind, targetMessage, name }) {
+        async prepareSharedSend({ descriptor, message, localOnly, kind, targetMessage, expectedTail, name }) {
             if (localOnly) return { handled: false };
             if (kind !== 'regenerate' && kind !== 'branch') return runtime.coreSingle.send(descriptor, message);
             const client = runtime.coreSingle;
-            if (kind === 'regenerate') return client.regenerate(descriptor, targetMessage);
+            if (kind === 'regenerate') return client.regenerate(descriptor, targetMessage, expectedTail);
             await runtime.define(descriptor);
             const mapping = client.mapping(descriptor);
             const target = { messageId: targetMessage?.id, revision: targetMessage?.revision };

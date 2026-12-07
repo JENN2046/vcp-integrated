@@ -197,12 +197,23 @@ class CoreStore {
         ) AS value`).get(key, key).value + 1024;
     }
 
-    latestRegenerationTarget(key, { id, revision, speaker }) {
-        const latest = this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 ORDER BY ordinal DESC LIMIT 1').get(key);
+    regenerationAnchor(key, { id, revision, speaker, expectedTail }) {
+        const latest = expectedTail
+            ? this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0').get(key, id)
+            : this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 ORDER BY ordinal DESC LIMIT 1').get(key);
         if (!latest || latest.id !== id || latest.role !== 'assistant' || latest.checkpoint_json) {
-            throw failure('CORE_REGENERATION_LATEST_REPLY_REQUIRED');
+            throw failure(expectedTail ? 'CORE_REGENERATION_HISTORY_CHANGED' : 'CORE_REGENERATION_LATEST_REPLY_REQUIRED');
         }
         if (latest.rev !== revision) throw failure('MESSAGE_REVISION_CONFLICT');
+        if (expectedTail) {
+            const suffix = this.db.prepare(`SELECT id,rev,checkpoint_json FROM messages
+                WHERE conversation_id=? AND deleted=0 AND ordinal>? ORDER BY ordinal`).all(key, latest.ordinal);
+            if (suffix.some(row => row.checkpoint_json)) throw failure('CORE_CHECKPOINT_IMMUTABLE');
+            if (suffix.length !== expectedTail.length ||
+                suffix.some((row, index) => row.id !== expectedTail[index].id || row.rev !== expectedTail[index].revision)) {
+                throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+            }
+        }
         if (speaker && this.message(latest).agentId !== speaker) throw failure('GROUP_REDO_SPEAKER_MISMATCH');
         const work = latest.source_work_id && this.work(latest.source_work_id);
         if (work?.status !== 'completed' || work.reply_message_id !== id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
@@ -245,7 +256,7 @@ class CoreStore {
             const regeneration = config.regenerateReply;
             if (regeneration) this.requireIdleCompaction(topic.key);
             const invitation = Boolean(input.inviteAgentId);
-            const anchor = regeneration ? this.latestRegenerationTarget(topic.key, regeneration) : invitation && this.db.prepare(`SELECT id FROM messages
+            const anchor = regeneration ? this.regenerationAnchor(topic.key, regeneration) : invitation && this.db.prepare(`SELECT id FROM messages
                 WHERE conversation_id=? AND deleted=0 ORDER BY role='user' DESC,ordinal DESC LIMIT 1`).get(topic.key);
             const existingUser = invitation || Boolean(regeneration);
             const userId = existingUser ? anchor?.id ?? null : randomUUID();
@@ -452,10 +463,17 @@ class CoreStore {
             throw failure('WORK_FINAL_UNSETTLED');
         }
         if (config.regenerateReply) {
-            const { id: targetId, revision } = config.regenerateReply;
-            const anchor = this.latestRegenerationTarget(work.conversation_id, config.regenerateReply);
+            const { id: targetId, revision, expectedTail } = config.regenerateReply;
+            if (expectedTail && this.head(work.conversation_id) !== work.admitted_seq) {
+                this.db.prepare('UPDATE works SET pending_final_json=NULL WHERE id=?').run(id);
+                return this.setState(id, 'failed', 'CORE_REGENERATION_HISTORY_CHANGED');
+            }
+            const anchor = this.regenerationAnchor(work.conversation_id, config.regenerateReply);
             if ((anchor?.id ?? null) !== work.user_message_id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
             this.applyMessageMutation(work.conversation_id, targetId, { revision, delete: true }, true);
+            for (const row of expectedTail || []) {
+                this.applyMessageMutation(work.conversation_id, row.id, { revision: row.revision, delete: true }, true);
+            }
         }
         if (work.group_ordinal !== null) {
             const plan = work.group_plan_json && parse(work.group_plan_json);
@@ -498,7 +516,7 @@ class CoreStore {
                     try {
                         const result = this.finish(work.id);
                         if (result.status === 'running') this.setState(work.id, 'queued');
-                        else if (work.group_ordinal === null) onFinal?.(work, parse(work.pending_final_json).content);
+                        else if (result.status === 'completed' && work.group_ordinal === null) onFinal?.(work, parse(work.pending_final_json).content);
                         continue;
                     }
                     catch (error) { if (error.code !== 'WORK_FINAL_UNSETTLED') throw error; }

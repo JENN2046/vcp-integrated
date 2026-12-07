@@ -177,7 +177,7 @@ class CoreSingleClient {
         });
     }
 
-    async regenerate(descriptor, target) {
+    async regenerate(descriptor, target, expectedTail) {
         const mapping = this.mapping(descriptor);
         const r = this.runtime;
         const targetId = target?.id;
@@ -193,18 +193,18 @@ class CoreSingleClient {
                 const query = new URLSearchParams({ requestId: draft.requestId });
                 const { executions } = await r.send(this.route(mapping, 'receipt?' + query));
                 receipt = executions?.[0];
-                if (!receipt && (draft.targetId !== targetId || draft.revision !== revision)) {
+                if (!receipt && (draft.targetId !== targetId || draft.revision !== revision || stable(draft.expectedTail ?? null) !== stable(expectedTail ?? null))) {
                     throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
                 }
             } else {
                 await r.define(descriptor);
-                draft = { requestId: randomUUID(), targetId, revision };
+                draft = { requestId: randomUUID(), targetId, revision, ...(expectedTail && { expectedTail }) };
                 await durableJson(file, draft);
             }
             if (!receipt) {
                 try {
                     receipt = await r.send(this.route(mapping, 'messages/' + encodeURIComponent(draft.targetId) + '/redo'), {
-                        body: { requestId: draft.requestId, revision: draft.revision }
+                        body: { requestId: draft.requestId, revision: draft.revision, ...(draft.expectedTail && { expectedTail: draft.expectedTail }) }
                     });
                 } catch (error) {
                     if (error.status >= 400 && error.status < 500 && error.code !== 'REQUEST_ID_REUSED') {

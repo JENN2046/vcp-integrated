@@ -870,7 +870,7 @@ function describeLiveReferenceForContext(data) {
 
 function sharedRegenerationError(error) {
     const code = error?.code || error?.message;
-    if (code === 'SHARED_REGENERATION_TARGET_CHANGED' || code === 'HISTORY_MESSAGE_CONFLICT') {
+    if (['SHARED_REGENERATION_TARGET_CHANGED', 'HISTORY_MESSAGE_CONFLICT', 'CORE_REGENERATION_HISTORY_CHANGED'].includes(code)) {
         return `原回复已更新，请从当前消息重新操作。（${code}）`;
     }
     const statusCode = /^[A-Z][A-Z0-9_]{0,79}$/.test(code || '') ? `（${code}）` : '';

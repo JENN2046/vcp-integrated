@@ -747,7 +747,12 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
                     const isLastMessage = lastAssistantMessage && lastAssistantMessage.id === message.id;
 
                     // 如果不是最后一条消息，显示警告对话框
-                    if (!isLastMessage) {
+                    const authority = !isLastMessage && !message.isGroupMessage &&
+                        await electronAPI.getTopicExecutionAuthority?.({
+                            itemType: sourceItem.type, itemId: sourceItem.id, topicId: sourceTopicId
+                        }).catch(() => null);
+                    // The Core confirmation shows the exact suffix affected by the operation.
+                    if (!isLastMessage && authority?.core !== true) {
                         const confirmRegenerate = await uiHelper.showConfirmDialog(
                             `当前消息不是最后一条消息，确定要重新生成此消息的回复吗？`,
                             '重新生成确认',

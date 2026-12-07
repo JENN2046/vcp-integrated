@@ -1914,14 +1914,31 @@ export const chatManager = (() => {
                 throw failure('SHARED_REGENERATION_TARGET_UNAVAILABLE');
             }
             if (isContextCompacting(descriptor)) throw failure('SHARED_REGENERATION_COMPACTING');
+            const visibleHistory = currentChatHistoryRef.get();
+            const suffix = visibleHistory.slice(visibleHistory.indexOf(visibleTarget) + 1);
+            let expectedTail;
+            if (authority.core === true && suffix.length) {
+                expectedTail = suffix.map(({ id, revision }) => ({ id, revision }));
+                if (suffix.some(({ revision, isThinking, isPendingStream, contextCompaction }) =>
+                    !Number.isSafeInteger(revision) || isThinking || isPendingStream || contextCompaction)) {
+                    throw failure('SHARED_REGENERATION_TARGET_UNAVAILABLE');
+                }
+                const confirmed = await uiHelper.showConfirmDialog(
+                    `新回复保存后，将替换所选回复并删除其后的 ${suffix.length} 条消息。是否继续？`,
+                    '重新回复', '继续', '取消', true);
+                if (!confirmed || !isCurrent()) return { handled: true };
+                if (currentChatHistoryRef.get() !== visibleHistory) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+            }
             const settings = globalSettingsRef.get();
             if (authority.core !== true && !settings.vcpServerUrl) throw failure('VCP_SERVER_URL_REQUIRED');
             if (typeof electronAPI.prepareSharedSend !== 'function') throw failure('SHARED_SEND_UNAVAILABLE');
             const modelSaveRef = window.ComposerModelSaveBarrier?.capture(itemId);
             if (modelSaveRef) await window.ComposerModelSaveBarrier.wait(modelSaveRef);
             if (!isCurrent()) return { handled: true };
+            if (expectedTail && currentChatHistoryRef.get() !== visibleHistory) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
             const prepared = await electronAPI.prepareSharedSend({
                 descriptor, kind: 'regenerate', targetId: targetMessage.id, targetMessage,
+                ...(expectedTail && { expectedTail }),
                 message: { id: `regenerate_${crypto.randomUUID()}`, role: 'user', content: '' },
                 ...(modelSaveRef ? { modelSaveRef } : {}),
             });
