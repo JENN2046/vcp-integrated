@@ -896,7 +896,7 @@ function sharedRegenerationError(error) {
     return `${typeof reason === 'string' ? reason : '暂时无法确认重新回复，请查看任务状态。'}${statusCode}`;
 }
 
-async function handleRegenerateResponse(originalAssistantMessage, requestedScope = null) {
+async function handleRegenerateResponse(originalAssistantMessage, requestedScope = null, redoPreflight) {
     const { electronAPI, uiHelper } = mainRefs;
     if (contextMenuDependencies.isContextCompacting?.()) {
         uiHelper.showToastNotification('上下文正在压缩，请稍候', 'warning');
@@ -920,7 +920,7 @@ async function handleRegenerateResponse(originalAssistantMessage, requestedScope
     const regenerateSharedReply = mainRefs.messageCommands?.regenerateSharedReply;
     if (regenerateSharedReply) {
         try {
-            const result = await regenerateSharedReply(descriptor, originalAssistantMessage);
+            const result = await regenerateSharedReply(descriptor, originalAssistantMessage, redoPreflight);
             if (result?.handled !== false) return;
         } catch (error) {
             uiHelper.showToastNotification(sharedRegenerationError(error), 'warning');

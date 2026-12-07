@@ -177,7 +177,7 @@ class CoreSingleClient {
         });
     }
 
-    async regenerate(descriptor, target, expectedTail) {
+    async regenerate(descriptor, target, expectedTail, redoAuthorityStamp) {
         const mapping = this.mapping(descriptor);
         const r = this.runtime;
         const targetId = target?.id;
@@ -185,7 +185,7 @@ class CoreSingleClient {
         if (typeof targetId !== 'string' || !targetId || !Number.isSafeInteger(revision) || revision < 1) {
             throw fail('MESSAGE_REVISION_CONFLICT');
         }
-        const authority = r.captureRedoAuthority();
+        const authority = r.captureRedoAuthority(redoAuthorityStamp);
         return r.execution.run(mapping.sharedId, async () => {
             authority.assertCurrent();
             const file = this.file(mapping, 'redo-draft');

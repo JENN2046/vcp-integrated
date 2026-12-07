@@ -27,23 +27,34 @@ function createTopicExecutionAuthority({ appDataRoot, getQueue }) {
         try {
             const kind = scope?.itemType || 'agent';
             const normalized = { ...scope, itemType: kind };
+            // A redo preflight belongs to the binding at IPC entry, before reading the owner.
+            const forRedo = scope?.forRedo === true && !ownerOnly;
+            const coreAtEntry = forRedo ? getQueue()?.coreClient : undefined;
+            const redoAuthority = coreAtEntry?.runtime.captureRedoAuthority();
             const config = await nativeOwner(normalized, !ownerOnly);
+            redoAuthority?.assertCurrent();
             const localClassification = async () => {
                 if (!ownerOnly) await fs.access(path.join(root, 'UserData', scope.itemId, 'topics', scope.topicId, 'history.json'));
                 return { success: true, kind: 'local' };
             };
             const queue = getQueue();
             if (!queue || queue.disposed) throw failure('TOPIC_AUTHORITY_NOT_READY');
+            if (forRedo && (queue.coreClient || undefined) !== coreAtEntry) {
+                throw failure('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
+            }
             if (queue.coreClient) {
                 if (ownerOnly) return { success: true, kind: 'shared', core: true };
-                return { success: true, kind: 'shared', core: true, sharedId: queue.coreClient.mapping(normalized).sharedId };
+                return { success: true, kind: 'shared', core: true, sharedId: queue.coreClient.mapping(normalized).sharedId,
+                    ...(redoAuthority && { redoAuthorityStamp: redoAuthority.stamp }) };
             }
             if (queue.coreIdentityError) throw failure(queue.coreIdentityError);
             if (process.env.VCPCHAT_LOCAL_CORE_WORKSPACE || process.env.VCPCHAT_CORE_REMOTE_ORIGIN || await fs.access(path.join(root, '.vcp-core/profile.json')).then(
                 () => true, error => { if (error.code === 'ENOENT') return false; throw error; }
             )) throw failure('CORE_LOCAL_AUTHORITY_UNAVAILABLE');
             if (await configured() || config.__nativeSyncSharedBase) throw failure('SHARED_AUTHORITY_UNAVAILABLE');
-            return await localClassification();
+            const local = await localClassification();
+            if (forRedo && getQueue()?.coreClient) throw failure('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
+            return local;
         } catch (error) {
             return { success: false, kind: 'unknown', code: error.code || 'TOPIC_AUTHORITY_UNAVAILABLE', error: error.code || 'TOPIC_AUTHORITY_UNAVAILABLE' };
         }

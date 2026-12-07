@@ -2,7 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { filterChatModels } = require('./nativeSync/contracts.generated.cjs');
 const { CoreSingleClient } = require('./nativeSync/coreSingleClient');
 const { createCoreConnectionStatus } = require('../nativeSyncDesktopRuntime/coreConnectionStatus');
@@ -283,6 +283,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         await durableJson(remoteProjection, Object.fromEntries([...owners].map(([key, row]) => [key, row.topics.map(topic => topic.id)])));
         notifyDirectory?.();
     }
+    const redoAuthorityInstance = randomUUID();
     let redoAuthorityGeneration = 0, redoDraftWrites = 0, redoPairing = false;
     const redoIdentity = () => ({
         origin: endpoint.origin, workspace, storageId, deviceId: remote ? remoteSession?.deviceId : null
@@ -331,10 +332,14 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             finally { if (commands.get(key) === op) commands.delete(key); }
         } },
         close: null,
-        captureRedoAuthority() {
+        captureRedoAuthority(expectedStamp) {
             const identity = redoIdentity();
             const key = stable(identity);
             const generation = redoAuthorityGeneration;
+            const stamp = createHash('sha256').update(stable([redoAuthorityInstance, generation, identity])).digest('hex');
+            if (expectedStamp !== undefined && expectedStamp !== stamp) {
+                throw fail('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
+            }
             const assertCurrent = () => {
                 runtime.assertSharedAccess();
                 if (!identity.storageId || remote && !identity.deviceId || redoPairing ||
@@ -344,7 +349,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             };
             assertCurrent();
             return {
-                identity, assertCurrent,
+                identity, stamp, assertCurrent,
                 async send(route, options) {
                     assertCurrent();
                     try {
@@ -518,11 +523,16 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             try { await operation; }
             finally { if (pending.get(sharedId) === operation) pending.delete(sharedId); }
         },
-        async prepareSharedSend({ descriptor, message, localOnly, kind, targetMessage, expectedTail, name }) {
+        async prepareSharedSend({ descriptor, message, localOnly, kind, targetMessage, expectedTail, redoAuthorityStamp, name }) {
             if (localOnly) return { handled: false };
             if (kind !== 'regenerate' && kind !== 'branch') return runtime.coreSingle.send(descriptor, message);
             const client = runtime.coreSingle;
-            if (kind === 'regenerate') return client.regenerate(descriptor, targetMessage, expectedTail);
+            if (kind === 'regenerate') {
+                if (typeof redoAuthorityStamp !== 'string' || !redoAuthorityStamp) {
+                    throw fail('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
+                }
+                return client.regenerate(descriptor, targetMessage, expectedTail, redoAuthorityStamp);
+            }
             await runtime.define(descriptor);
             const mapping = client.mapping(descriptor);
             const target = { messageId: targetMessage?.id, revision: targetMessage?.revision };

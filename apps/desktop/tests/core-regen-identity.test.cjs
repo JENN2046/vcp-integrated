@@ -1,12 +1,13 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { openLocalCore } = require('../modules/services/localCoreRuntime');
+const { createTopicExecutionAuthority } = require('../modules/services/topicExecutionAuthority');
 
 const origin = 'https://core-fixture.invalid';
 const workspace = 'personal';
@@ -73,9 +74,13 @@ async function fixture(t) {
         return runtime;
     }
     await open(tokenA);
+    const ownerDirectory = path.join(root, 'Agents', descriptor.itemId);
+    await mkdir(ownerDirectory, { recursive: true });
+    await writeFile(path.join(ownerDirectory, 'config.json'), JSON.stringify({ topics: [{ id: descriptor.topicId }] }));
+    const topicAuthority = createTopicExecutionAuthority({ appDataRoot: root, getQueue: () => runtime.queue });
     t.after(async () => { await runtime.close(); await rm(root, { recursive: true, force: true }); });
-    async function submit(targetMessage = first) {
-        return runtime.prepareSharedSend({ descriptor, kind: 'regenerate', targetMessage });
+    async function submit(targetMessage = first, stamp = runtime.captureRedoAuthority().stamp) {
+        return runtime.prepareSharedSend({ descriptor, kind: 'regenerate', targetMessage, redoAuthorityStamp: stamp });
     }
     function file() {
         return runtime.coreSingle.file(runtime.coreSingle.mapping(descriptor), 'redo-draft');
@@ -91,7 +96,7 @@ async function fixture(t) {
         return JSON.parse(await readFile(file(), 'utf8'));
     }
     return {
-        open, submit, file, loseResponse, calls, definitions,
+        open, submit, file, loseResponse, calls, definitions, classify: topicAuthority.classify,
         queueOperation: run => runtime.execution.run(runtime.coreSingle.mapping(descriptor).sharedId, run),
         readOwner: callback => { readOwner = callback; },
         respondToDefinition: callback => { defineReply = callback; },
@@ -306,4 +311,87 @@ test('a definition response from A cannot update B’s definition cache or start
     });
     assert.equal((await f.submit()).workId, 'work-b');
     assert.deepEqual(f.definitions, [deviceA, deviceB], 'B must perform its own definition PUT');
+});
+
+function rendererRedo(f, waitForModel) {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const renderer = fs.readFileSync(path.join(__dirname, '../modules/chatManager.js'), 'utf8');
+    const start = renderer.indexOf('    async function executionAuthority(');
+    const end = renderer.indexOf('    async function handleSendMessage(', start);
+    assert.ok(start >= 0 && end > start);
+    const history = [{ ...first, role: 'assistant' }];
+    const run = vm.runInNewContext(renderer.slice(start, end) + ';regenerateSharedReply', {
+        structuredClone, disposed: false, itemSelectionGeneration: 0, topicSelectionGeneration: 0,
+        currentSelectedItemRef: { get: () => ({ id: descriptor.itemId, type: descriptor.itemType }) },
+        currentTopicIdRef: { get: () => descriptor.topicId },
+        currentChatHistoryRef: { get: () => history },
+        messagePreconditionValue: JSON.stringify, effectiveContextHistory: entries => entries,
+        isContextCompacting: () => false, globalSettingsRef: { get: () => ({}) },
+        electronAPI: {
+            getTopicExecutionAuthority: f.classify,
+            prepareSharedSend: input => f.submit(input.targetMessage, input.redoAuthorityStamp)
+        },
+        window: { ...(waitForModel && { ComposerModelSaveBarrier: { capture: () => ({}), wait: waitForModel } }) },
+        crypto: require('node:crypto'), uiHelper: { showToastNotification() {} }, notifySendStateChanged() {}
+    });
+    return preflight => run(descriptor, history[0], preflight);
+}
+
+for (const stage of ['owner', 'model']) {
+    for (const returnsToA of [false, true]) {
+        test(`renderer rejects ${returnsToA ? 'A → B → A' : 'A → B'} during ${stage} preflight`, async t => {
+            const f = await fixture(t);
+            const entered = Promise.withResolvers();
+            const release = Promise.withResolvers();
+            async function pause() { entered.resolve(); await release.promise; }
+            if (stage === 'owner') {
+                const fs = require('node:fs/promises');
+                const read = fs.readFile;
+                t.mock.method(fs, 'readFile', async (file, ...args) => {
+                    if (String(file).endsWith(path.join('Agents', descriptor.itemId, 'config.json'))) await pause();
+                    return read(file, ...args);
+                });
+            }
+            const run = rendererRedo(f, stage === 'model' ? pause : undefined);
+            const result = assert.rejects(run(), unconfirmed);
+            await Promise.race([entered.promise, result.then(() => assert.fail('did not reach preflight wait'))]);
+            try {
+                await f.pairB();
+                if (returnsToA) await f.pairA();
+            } finally {
+                release.resolve();
+            }
+            await result;
+            assert.deepEqual(f.definitions, []);
+            assert.deepEqual(f.calls, []);
+            await assert.rejects(readFile(f.file()), { code: 'ENOENT' });
+        });
+    }
+}
+
+test('an earlier renderer preflight cannot be refreshed silently after an asynchronous confirmation', async t => {
+    const f = await fixture(t);
+    const preflight = await f.classify({ ...descriptor, forRedo: true });
+    assert.equal(preflight.core, true);
+    await f.pairB();
+    const run = rendererRedo(f);
+    await assert.rejects(run(preflight), unconfirmed);
+    assert.deepEqual(f.calls, []);
+    assert.deepEqual(f.definitions, []);
+});
+
+test('same-binding renderer preflight reaches redo, and a missing IPC stamp cannot start work', async t => {
+    const f = await fixture(t);
+    await assert.rejects(f.submit(first, null), unconfirmed);
+    assert.deepEqual(f.calls, []);
+    assert.deepEqual(f.definitions, []);
+    f.respond(({ pathname, deviceId }) => {
+        assert.match(pathname, /\/redo$/);
+        assert.equal(deviceId, deviceA);
+        return Response.json({ id: 'work-a' }, { status: 202 });
+    });
+    assert.equal((await rendererRedo(f)()).handled, true);
+    assert.deepEqual(f.definitions, [deviceA]);
+    assert.equal(f.calls.length, 1);
 });

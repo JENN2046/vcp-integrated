@@ -1868,8 +1868,8 @@ export const chatManager = (() => {
             },
         };
     }
-    async function executionAuthority(scope) {
-        const result = await electronAPI.getTopicExecutionAuthority?.(scope);
+    async function executionAuthority(scope, preflight) {
+        const result = preflight ?? await electronAPI.getTopicExecutionAuthority?.(scope);
         if (!result?.success || !['local', 'shared'].includes(result.kind)) {
             throw Object.assign(new Error(result?.error || '话题执行归属尚未确认，草稿已保留'), {
                 code: result?.code || 'TOPIC_EXECUTION_AUTHORITY_UNKNOWN',
@@ -1884,7 +1884,7 @@ export const chatManager = (() => {
         return sharedRegenerations.get(regenerationKey(currentCompactionScope()))?.interruptTarget || null;
     }
 
-    async function regenerateSharedReply(descriptor, original) {
+    async function regenerateSharedReply(descriptor, original, preflight) {
         const { itemId, itemType, topicId } = descriptor;
         const targetMessage = structuredClone(original);
         const itemGeneration = itemSelectionGeneration;
@@ -1902,8 +1902,11 @@ export const chatManager = (() => {
         let replyId;
         let publicationStarted = false;
         try {
-            const authority = await executionAuthority(descriptor);
+            const authority = await executionAuthority({ ...descriptor, forRedo: true }, preflight);
             if (!isCurrent()) return { handled: true };
+            if (authority.core === true && !authority.redoAuthorityStamp) {
+                throw failure('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
+            }
             const visibleTarget = currentChatHistoryRef.get().find(message => message.id === targetMessage.id);
             if (!visibleTarget || messagePreconditionValue(visibleTarget) !== messagePreconditionValue(targetMessage)) {
                 throw failure('SHARED_REGENERATION_TARGET_CHANGED');
@@ -1938,6 +1941,7 @@ export const chatManager = (() => {
             if (expectedTail && currentChatHistoryRef.get() !== visibleHistory) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
             const prepared = await electronAPI.prepareSharedSend({
                 descriptor, kind: 'regenerate', targetId: targetMessage.id, targetMessage,
+                ...(authority.core === true && { redoAuthorityStamp: authority.redoAuthorityStamp }),
                 ...(expectedTail && { expectedTail }),
                 message: { id: `regenerate_${crypto.randomUUID()}`, role: 'user', content: '' },
                 ...(modelSaveRef ? { modelSaveRef } : {}),

@@ -26,7 +26,7 @@ function fixture(authority, error, { history = [target], confirmed = false } = {
         currentTopicIdRef: { get: () => descriptor.topicId },
         regenerationKey: value => JSON.stringify(value),
         sharedRegenerations: new Map(),
-        executionAuthority: async () => authority,
+        executionAuthority: async () => authority.core ? { ...authority, redoAuthorityStamp: 'bound-fixture' } : authority,
         currentChatHistoryRef: { get: () => history },
         messagePreconditionValue: JSON.stringify,
         effectiveContextHistory: messages => messages,
@@ -51,6 +51,7 @@ test('Core redo uses the topic authority and works without a legacy VCP URL', as
     assert.equal(probe.calls.length, 1);
     assert.equal(probe.calls[0].targetMessage.revision, 1);
     assert.equal(probe.calls[0].kind, 'regenerate');
+    assert.equal(probe.calls[0].redoAuthorityStamp, 'bound-fixture');
 });
 
 test('a non-Core shared route still requires its VCP URL', async () => {
