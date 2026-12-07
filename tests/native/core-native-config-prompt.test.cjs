@@ -63,7 +63,9 @@ test('managed public guidance reaches the provider using actual native variable 
     request=await send('native-config-guide-002');
     content=JSON.stringify(request.messages.filter(m=>m.role==='system'));
     assert.doesNotMatch(content,/SuperDice/);
-    assert.match(content,/没有可用的VCP工具描述信息/);
+    assert.match(content,/TopicSponsor/);
+    assert.match(content,/CreateFlowlockTopic/);
+    assert.match(content,/CheckTopicOwnership/);
     assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations').get().n,0);
 });
 

@@ -5,7 +5,7 @@ const { parse } = require('@vcp/native-history-window/flowlock-protocol');
 const { failure } = require('./store');
 
 const defaultPrompt = '请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]]。';
-const boundedDelay = seconds => Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= 3600 ? seconds : 5;
+const boundedDelay = seconds => Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= 86400 ? seconds : 5;
 
 // Group and agent IDs are independent native namespaces. Preserve existing
 // agent session keys and avoid collisions when a group has the same ID.

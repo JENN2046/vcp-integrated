@@ -1692,15 +1692,18 @@ class PluginManager extends EventEmitter {
     getIndividualPluginDescriptions() {
         if (!nativeExecution.currentCoreSponsor()) return this.individualPluginDescriptions;
         const descriptions = new Map(this.individualPluginDescriptions);
-        descriptions.set('VCPTopicSponsor', [
-            'TopicSponsor sends a message to an existing single-chat topic in the same shared workspace.',
-            '<<<[TOOL_REQUEST]>>>',
-            'tool_name:「始」TopicSponsor「末」,',
-            'command:「始」ReplyToTopic「末」,',
-            'topic_id:「始」Existing topic ID「末」,',
-            'message:「始」Message to deliver「末」',
-            '<<<[END_TOOL_REQUEST]>>>'
-        ].join('\n'));
+        const desktop = path.resolve(path.dirname(require.resolve('@vcp/native-history-window')), '../../..');
+        const manifest = require(path.join(desktop, 'VCPDistributedServer/Plugin/TopicSponsor/plugin-manifest.json'));
+        const commands = manifest.capabilities.invocationCommands;
+        const commandHelp = {
+            CreateTopic: 'CreateTopic: provide maid (target Agent ID or name), topic_name and initial_message.',
+            CreateFlowlockTopic: 'CreateFlowlockTopic: provide maid (target Agent ID or name), topic_name and initial_message. Core claims Flowlock after the source reply commits. Optional flowlock_heartbeat is 1-86400 seconds, default 5. Optional flowlock_prompt is the continuation prompt.',
+            ReplyToTopic: 'ReplyToTopic: provide topic_id and message to leave a message on an existing Agent topic. To dispatch to a new topic, provide mode=new_topic, target_agent and message. Optional topic_name names the new topic. Optional flowlock=true requests a continuation.',
+            CheckTopicOwnership: 'CheckTopicOwnership: provide topic_id and optional maid (owner ID or name). Core determines ownership from the current Work sender.'
+        };
+        descriptions.set('VCPTopicSponsor', commands.map(({ commandIdentifier, description }) =>
+            commandHelp[commandIdentifier] ? 'tool_name: TopicSponsor, command: ' + commandHelp[commandIdentifier] : description
+        ).join('\n\n'));
         return descriptions;
     }
 

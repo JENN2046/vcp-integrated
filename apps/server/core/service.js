@@ -155,9 +155,9 @@ class CoreService {
         return topic;
     }
 
-    liveActor(principal) {
+    liveActor(principal, permission = 'execute') {
         if (principal === this.local.actor.principal) return this.local.actor;
-        if (this.remote) return this.remote.live(principal, 'execute');
+        if (this.remote) return this.remote.live(principal, permission);
         throw failure('WORK_AUTHORITY_REVOKED', 403);
     }
 
@@ -467,18 +467,20 @@ class CoreService {
         }
         if (command === 'CreateTopic' || command === 'CreateFlowlockTopic' || command === 'ReplyToTopic' && args.mode === 'new_topic') {
             const selector = args.target_agent || args.maid;
-            const title = args.topic_name;
+            const dispatch = command === 'ReplyToTopic';
+            const title = args.topic_name ?? (dispatch ? senderName + '的留言' : undefined);
             const body = args.initial_message || args.message;
             if (typeof selector !== 'string' || !selector.trim() || selector.length > 200 ||
                 typeof title !== 'string' || !title.trim() || title.length > 100 ||
                 typeof body !== 'string' || !body.trim() || body.length > 12000 ||
                 args.sender_id !== undefined && args.sender_id !== senderId ||
                 args.sender_name !== undefined && args.sender_name !== senderName ||
-                args.flowlock !== undefined && ![false, 'false'].includes(args.flowlock)) {
+                args.flowlock !== undefined && ![false, 'false', ...(dispatch ? [true, 'true'] : [])].includes(args.flowlock)) {
                 throw failure('INVALID_TOPIC_SPONSOR_OPERATION', 400);
             }
-            const sponsoredFlowlock = command === 'CreateFlowlockTopic' ? {
-                delaySeconds: integer(args.flowlock_heartbeat === undefined ? undefined : Number(args.flowlock_heartbeat), 5, 1, 3600),
+            const requestFlowlock = command === 'CreateFlowlockTopic' || dispatch && [true, 'true'].includes(args.flowlock);
+            const sponsoredFlowlock = requestFlowlock ? {
+                delaySeconds: integer(args.flowlock_heartbeat === undefined ? undefined : Number(args.flowlock_heartbeat), 5, 1, 86400),
                 ...(typeof args.flowlock_prompt === 'string' && { prompt: args.flowlock_prompt.slice(0, 12000) })
             } : undefined;
             const requestId = 'sponsor_' + invocation.invocationId.replaceAll('-', '');
@@ -619,14 +621,14 @@ class CoreService {
         const query = request?.query;
         if (typeof query !== 'string' || !query.trim() || query.length > 4096) throw failure('INVALID_MEMORY_QUERY', 400);
         const readTopics = () => {
-            actor = this.liveActor(actor.principal);
+            actor = this.liveActor(actor.principal, 'read');
             this.local.authorize(actor, topic.workspace, 'read');
             return this.local.topicRows(topic.ownerType, topic.ownerId).flatMap(row => {
                 try { this.topic(actor, topic.workspace, row.id, 'read'); }
                 catch (error) { if (error.status === 403 || error.status === 404) return []; throw error; }
                 return [{ id: row.id, name: this.local.definition(row).name,
                     sequence: this.store.head(row.id), readMessages: () => {
-                        this.topic(this.liveActor(actor.principal), topic.workspace, row.id, 'read');
+                        this.topic(this.liveActor(actor.principal, 'read'), topic.workspace, row.id, 'read');
                         return this.store.cdsHistory(row.id);
                     } }];
             });
@@ -641,7 +643,7 @@ class CoreService {
             maxChars: integer(request.maxChars, 60000, 1, 1000000)
         };
         const result = await this.cds.search(topic, readTopics, params);
-        const currentActor = this.liveActor(actor.principal);
+        const currentActor = this.liveActor(actor.principal, 'read');
         for (const window of result.windows || []) {
             const owner = this.topic(currentActor, topic.workspace, window.topicId, 'read');
             if (owner.ownerId !== topic.ownerId || owner.ownerType !== topic.ownerType) {
