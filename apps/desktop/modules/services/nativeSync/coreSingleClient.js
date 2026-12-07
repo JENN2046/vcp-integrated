@@ -177,6 +177,54 @@ class CoreSingleClient {
         });
     }
 
+    async regenerate(descriptor, target) {
+        const mapping = this.mapping(descriptor);
+        const r = this.runtime;
+        const targetId = target?.id;
+        const revision = target?.revision;
+        if (typeof targetId !== 'string' || !targetId || !Number.isSafeInteger(revision) || revision < 1) {
+            throw fail('MESSAGE_REVISION_CONFLICT');
+        }
+        return r.execution.run(mapping.sharedId, async () => {
+            const file = this.file(mapping, 'redo-draft');
+            let draft = await ownedJson(r.root, file, { optional: true });
+            const retrying = Boolean(draft?.requestId);
+            let receipt;
+            if (retrying) {
+                const query = new URLSearchParams({ requestId: draft.requestId });
+                const { executions } = await r.send(this.route(mapping, 'receipt?' + query));
+                receipt = executions?.[0];
+                if (draft.targetId !== targetId || draft.revision !== revision) {
+                    if (!receipt?.id) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
+                    await durableJson(file, {});
+                    this.observe(mapping);
+                    throw fail('CORE_PREVIOUS_REGENERATION_RECOVERED');
+                }
+            } else {
+                await r.define(descriptor);
+                draft = { requestId: randomUUID(), targetId, revision };
+                await durableJson(file, draft);
+            }
+            if (!receipt) {
+                try {
+                    receipt = await r.send(this.route(mapping, 'messages/' + encodeURIComponent(draft.targetId) + '/redo'), {
+                        body: { requestId: draft.requestId, revision: draft.revision }
+                    });
+                } catch (error) {
+                    // Rejection of a retry cannot settle the original in-flight request.
+                    if (!retrying && error.status >= 400 && error.status < 500 && error.code !== 'REQUEST_ID_REUSED') {
+                        await durableJson(file, {});
+                    }
+                    throw error;
+                }
+            }
+            if (!receipt?.id) throw fail('SHARED_REGENERATION_RECEIPT_INVALID');
+            await durableJson(file, {});
+            this.observe(mapping);
+            return { handled: true, coreRegenerated: true, workId: receipt.id };
+        });
+    }
+
     async invite(descriptor, localAgentId, redo) {
         if (this.runtime.readOnly) throw fail('SHARED_READ_ONLY');
         const mapping = this.mapping(descriptor);

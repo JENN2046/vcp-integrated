@@ -1,0 +1,71 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+
+const source = fs.readFileSync(process.env.VCP_REGENERATE_RENDERER_SOURCE ||
+    path.join(__dirname, '../modules/chatManager.js'), 'utf8');
+const start = source.indexOf('    async function regenerateSharedReply(');
+const end = source.indexOf('    async function handleSendMessage(', start);
+assert.ok(start >= 0 && end > start);
+const descriptor = { itemType: 'agent', itemId: 'test-agent', topicId: 'test-topic' };
+const target = { id: 'test-reply', revision: 1, role: 'assistant' };
+
+function fixture(authority, error) {
+    const calls = [];
+    const regenerate = vm.runInNewContext('(' + source.slice(start, end) + ')', {
+        structuredClone,
+        itemSelectionGeneration: 0,
+        topicSelectionGeneration: 0,
+        disposed: false,
+        currentSelectedItemRef: { get: () => ({ type: 'agent', id: descriptor.itemId }) },
+        currentTopicIdRef: { get: () => descriptor.topicId },
+        regenerationKey: value => JSON.stringify(value),
+        sharedRegenerations: new Map(),
+        executionAuthority: async () => authority,
+        currentChatHistoryRef: { get: () => [target] },
+        messagePreconditionValue: JSON.stringify,
+        effectiveContextHistory: messages => messages,
+        isContextCompacting: () => false,
+        globalSettingsRef: { get: () => ({ vcpServerUrl: '' }) },
+        electronAPI: { async prepareSharedSend(input) {
+            calls.push(input);
+            return error ? { success: false, error } : { handled: true, coreRegenerated: true, workId: 'work-1' };
+        } },
+        window: {},
+        crypto: require('node:crypto'),
+        uiHelper: { showToastNotification() {} },
+        notifySendStateChanged() {}
+    });
+    return { run: () => regenerate(descriptor, target), calls };
+}
+
+test('Core redo uses the topic authority and works without a legacy VCP URL', async () => {
+    const probe = fixture({ kind: 'shared', core: true });
+    const result = await probe.run();
+    assert.equal(result.handled, true);
+    assert.equal(probe.calls.length, 1);
+    assert.equal(probe.calls[0].targetMessage.revision, 1);
+    assert.equal(probe.calls[0].kind, 'regenerate');
+});
+
+test('a non-Core shared route still requires its VCP URL', async () => {
+    const probe = fixture({ kind: 'shared', core: false });
+    await assert.rejects(probe.run(), { code: 'VCP_SERVER_URL_REQUIRED' });
+    assert.equal(probe.calls.length, 0);
+});
+
+test('a native local topic still falls back to the existing local handler', async () => {
+    const probe = fixture({ kind: 'local' });
+    assert.equal((await probe.run()).handled, false);
+    assert.equal(probe.calls.length, 0);
+});
+
+test('Core admission errors retain their actual error code', async () => {
+    const probe = fixture({ kind: 'shared', core: true }, 'MESSAGE_REVISION_CONFLICT');
+    await assert.rejects(probe.run(), { code: 'MESSAGE_REVISION_CONFLICT' });
+    assert.equal(probe.calls.length, 1);
+});
