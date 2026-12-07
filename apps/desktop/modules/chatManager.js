@@ -1868,8 +1868,8 @@ export const chatManager = (() => {
             },
         };
     }
-    async function executionAuthority(scope) {
-        const result = await electronAPI.getTopicExecutionAuthority?.(scope);
+    async function executionAuthority(scope, preflight) {
+        const result = preflight ?? await electronAPI.getTopicExecutionAuthority?.(scope);
         if (!result?.success || !['local', 'shared'].includes(result.kind)) {
             throw Object.assign(new Error(result?.error || '话题执行归属尚未确认，草稿已保留'), {
                 code: result?.code || 'TOPIC_EXECUTION_AUTHORITY_UNKNOWN',
@@ -1884,7 +1884,7 @@ export const chatManager = (() => {
         return sharedRegenerations.get(regenerationKey(currentCompactionScope()))?.interruptTarget || null;
     }
 
-    async function regenerateSharedReply(descriptor, original) {
+    async function regenerateSharedReply(descriptor, original, preflight) {
         const { itemId, itemType, topicId } = descriptor;
         const targetMessage = structuredClone(original);
         const itemGeneration = itemSelectionGeneration;
@@ -1902,8 +1902,11 @@ export const chatManager = (() => {
         let replyId;
         let publicationStarted = false;
         try {
-            const authority = await executionAuthority(descriptor);
+            const authority = await executionAuthority({ ...descriptor, forRedo: true }, preflight);
             if (!isCurrent()) return { handled: true };
+            if (authority.core === true && !authority.redoAuthorityStamp) {
+                throw failure('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
+            }
             const visibleTarget = currentChatHistoryRef.get().find(message => message.id === targetMessage.id);
             if (!visibleTarget || messagePreconditionValue(visibleTarget) !== messagePreconditionValue(targetMessage)) {
                 throw failure('SHARED_REGENERATION_TARGET_CHANGED');
@@ -1914,14 +1917,32 @@ export const chatManager = (() => {
                 throw failure('SHARED_REGENERATION_TARGET_UNAVAILABLE');
             }
             if (isContextCompacting(descriptor)) throw failure('SHARED_REGENERATION_COMPACTING');
+            const visibleHistory = currentChatHistoryRef.get();
+            const suffix = visibleHistory.slice(visibleHistory.indexOf(visibleTarget) + 1);
+            let expectedTail;
+            if (authority.core === true && suffix.length) {
+                expectedTail = suffix.map(({ id, revision }) => ({ id, revision }));
+                if (suffix.some(({ revision, isThinking, isPendingStream, contextCompaction }) =>
+                    !Number.isSafeInteger(revision) || isThinking || isPendingStream || contextCompaction)) {
+                    throw failure('SHARED_REGENERATION_TARGET_UNAVAILABLE');
+                }
+                const confirmed = await uiHelper.showConfirmDialog(
+                    `新回复保存后，将替换所选回复并删除其后的 ${suffix.length} 条消息。是否继续？`,
+                    '重新回复', '继续', '取消', true);
+                if (!confirmed || !isCurrent()) return { handled: true };
+                if (currentChatHistoryRef.get() !== visibleHistory) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+            }
             const settings = globalSettingsRef.get();
-            if (!settings.vcpServerUrl) throw failure('VCP_SERVER_URL_REQUIRED');
+            if (authority.core !== true && !settings.vcpServerUrl) throw failure('VCP_SERVER_URL_REQUIRED');
             if (typeof electronAPI.prepareSharedSend !== 'function') throw failure('SHARED_SEND_UNAVAILABLE');
             const modelSaveRef = window.ComposerModelSaveBarrier?.capture(itemId);
             if (modelSaveRef) await window.ComposerModelSaveBarrier.wait(modelSaveRef);
             if (!isCurrent()) return { handled: true };
+            if (expectedTail && currentChatHistoryRef.get() !== visibleHistory) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
             const prepared = await electronAPI.prepareSharedSend({
                 descriptor, kind: 'regenerate', targetId: targetMessage.id, targetMessage,
+                ...(authority.core === true && { redoAuthorityStamp: authority.redoAuthorityStamp }),
+                ...(expectedTail && { expectedTail }),
                 message: { id: `regenerate_${crypto.randomUUID()}`, role: 'user', content: '' },
                 ...(modelSaveRef ? { modelSaveRef } : {}),
             });

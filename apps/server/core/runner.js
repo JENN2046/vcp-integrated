@@ -142,11 +142,17 @@ class CoreRunner {
                 let flowlockChanged;
                 const result = this.store.transaction(() => {
                     const receipt = this.store.finish(id);
-                    if (!group) flowlockChanged = this.flowlock.afterFinal(work, content);
+                    if (!group) {
+                        if (receipt.status === 'completed') flowlockChanged = this.flowlock.afterFinal(work, content);
+                        else if (receipt.status === 'failed') {
+                            this.flowlock.endWork(work);
+                            flowlockChanged = true;
+                        }
+                    }
                     return receipt;
                 });
                 if (flowlockChanged) this.publish(key, 'flowlock_state', {});
-                this.publish(key, 'change_seq', { seq: result.seq });
+                if (Number.isSafeInteger(result.seq)) this.publish(key, 'change_seq', { seq: result.seq });
                 observe('work_state', result);
             }
         });
@@ -241,7 +247,7 @@ class CoreRunner {
         }
         errorCode ??= sink?.errorCode;
         const state = this.store.work(id);
-        if (state.status === 'completed') return;
+        if (state.status === 'completed' || (state.status === 'failed' && config.regenerateReply?.expectedTail)) return;
         if (state.pending_final_json && state.status === 'running') {
             this.publish(key, 'persistence_error', { workId: id });
             return;
