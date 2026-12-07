@@ -150,7 +150,7 @@ class TDBPlaceholderProcessor {
     // ────────────────────────────────────────────────────────────
 
     async _getLibraryVectors(libraryName) {
-        execution.currentCoreNativeAuthority()?.assertCurrent();
+        execution.assertWorkCurrent();
         if (this.libraryVectorCache.has(libraryName)) {
             return this.libraryVectorCache.get(libraryName);
         }
@@ -173,7 +173,7 @@ class TDBPlaceholderProcessor {
         let enhancedVector = null;
         try {
             nameVector = await this.host.getSingleEmbeddingCached(libraryName);
-            execution.currentCoreNativeAuthority()?.assertCurrent();
+            execution.assertWorkCurrent();
             if (enhancedText) {
                 enhancedVector = await this.host.getSingleEmbeddingCached(enhancedText);
             }
@@ -181,7 +181,7 @@ class TDBPlaceholderProcessor {
             console.warn(`[TDBPlaceholder] 库名向量化失败 "${libraryName}":`, e.message);
         }
 
-        execution.currentCoreNativeAuthority()?.assertCurrent();
+        execution.assertWorkCurrent();
         const entry = {
             nameVector,
             enhancedVector,
@@ -319,7 +319,7 @@ class TDBPlaceholderProcessor {
         });
 
         if (!hits || hits.length === 0) return [];
-        execution.currentCoreNativeAuthority()?.assertCurrent();
+        execution.assertWorkCurrent();
 
         // 复用 RAGDiaryPlugin 的 Rerank（含 RRF 融合）
         if (useRerank && hits.length > 0) {
@@ -344,7 +344,7 @@ class TDBPlaceholderProcessor {
             }
         }
 
-        execution.currentCoreNativeAuthority()?.assertCurrent();
+        execution.assertWorkCurrent();
         return hits;
     }
 
@@ -494,6 +494,7 @@ class TDBPlaceholderProcessor {
             this._broadcast(libraryNames, queryForDisplay, opts, hits);
             return this._format(libraryNames, queryForDisplay, hits);
         } catch (e) {
+            execution.assertWorkCurrent();
             console.error(`[TDBPlaceholder] [[${rawName}知识库]] 检索失败:`, e.message);
             return `[冷知识库检索失败: ${e.message}]`;
         }
@@ -520,12 +521,12 @@ class TDBPlaceholderProcessor {
         const opts = this._parseModifiers(modifiers, defaultK || 5);
 
         try {
-            // Authorize the requested libraries before reading their metadata or
-            // sending names/descriptions to the embedding provider.
-            if (execution.isCoreTurn() &&
-                !this.tdbKnowledgeManager.selectLibraries({ libraries: libraryNames }).length) return '';
+            execution.assertToolsAllowed();
+            const available = this.tdbKnowledgeManager.selectLibraries({ libraries: libraryNames });
+            if (!available.length) return '';
+            execution.assertWorkCurrent();
             // 门控：库名/增强向量相似度
-            const { maxSim, avgThreshold } = await this._computeGate(queryVector, libraryNames);
+            const { maxSim, avgThreshold } = await this._computeGate(queryVector, available);
 
             // Truncate 后缀也可抬高门控阈值
             const effectiveThreshold = Math.max(avgThreshold, opts.truncateThreshold || 0);
@@ -537,10 +538,11 @@ class TDBPlaceholderProcessor {
 
             console.log(`[TDBPlaceholder] 《《${rawName}知识库》》 门控通过: ${maxSim.toFixed(4)} >= ${effectiveThreshold.toFixed(4)}，开始检索...`);
 
-            const hits = await this._retrieve(queryVector, queryForDisplay, libraryNames, opts);
-            this._broadcast(libraryNames, queryForDisplay, opts, hits);
-            return this._format(libraryNames, queryForDisplay, hits);
+            const hits = await this._retrieve(queryVector, queryForDisplay, available, opts);
+            this._broadcast(available, queryForDisplay, opts, hits);
+            return this._format(available, queryForDisplay, hits);
         } catch (e) {
+            execution.assertWorkCurrent();
             console.error(`[TDBPlaceholder] 《《${rawName}知识库》》 检索失败:`, e.message);
             return `[冷知识库检索失败: ${e.message}]`;
         }

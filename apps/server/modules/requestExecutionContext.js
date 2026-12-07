@@ -50,8 +50,7 @@ function cancellation() {
 function throwIfCancelled() {
     if (local.getStore()?.signal?.aborted) throw cancellation();
 }
-function assertDispatch() {
-    assertToolOutcomeKnown();
+function assertWorkCurrent() {
     throwIfCancelled();
     const scope = local.getStore();
     if (!scope?.workId) return;
@@ -60,7 +59,12 @@ function assertDispatch() {
     }
     scope.fence();
     scope.coreNativeAuthority?.assertCurrent();
-    scope.phase?.('provider_attempt');
+}
+function assertDispatch() {
+    assertToolOutcomeKnown();
+    assertWorkCurrent();
+    const scope = local.getStore();
+    if (scope?.workId) scope.phase?.('provider_attempt');
 }
 async function waitForApproval(promise, onCancel) {
     const context = local.getStore();
@@ -226,7 +230,7 @@ module.exports = {
     isCoreTurn: () => local.getStore()?.core === true,
     waitForApproval, throwIfCancelled, agentPrompt, controlNativeTask,
     coreTaskLink: (pluginName, taskId) => local.getStore()?.coreAA?.link(pluginName, taskId) || null,
-    assertDispatch,
+    assertDispatch, assertWorkCurrent,
     currentSignal: () => local.getStore()?.signal, currentWork: () => local.getStore()?.workId || null,
     assertToolsAllowed, assertToolBatch, trackToolInvocation, approvalOwner,
     assertCoreAssistant(args, baseName) {

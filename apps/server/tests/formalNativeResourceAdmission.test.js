@@ -97,7 +97,7 @@ test('private native diary search and RAG share the actual authenticated Rust in
     assert.equal((await searcher.processToolCall(payload)).status, 'success');
 });
 
-test('actual Vexus cold store, LightMemo and RAG enforce independent exact cold library grants', { skip: !enabled }, async t => {
+test('actual Vexus cold store, LightMemo and RAG inherit native cold scope in a Core turn', { skip: !enabled }, async t => {
     const store = require('../modules/coldKnowledgeStore');
     const { digest } = require('../modules/coldLegacyReader');
     const { NativeColdKnowledge } = require('../modules/nativeColdKnowledge');
@@ -111,12 +111,16 @@ test('actual Vexus cold store, LightMemo and RAG enforce independent exact cold 
     const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ncc-cold-'));
     const root = path.join(base, 'source'), operator = path.join(base, 'operator');
     fs.mkdirSync(root); fs.mkdirSync(operator);
-    const writeGrant = cold => fs.writeFileSync(path.join(operator, 'native-capability-grants.json'), JSON.stringify({
-        version:2, workspace:'fixture', agents:{ Kerr:{ diaries:['Alpha'], ...(cold ? {coldLibraries:cold} : {}) } }
+    fs.writeFileSync(path.join(operator, 'native-capability-grants.json'), JSON.stringify({
+        version:2, workspace:'fixture', agents:{ Kerr:{ diaries:['Alpha'] } }
     }), {mode:0o600});
-    let embeds = 0, revoke = false;
+    const controller = new AbortController();
+    let embeds = 0;
+    let cancelDuringEmbed = false;
     const runtime = new NativeColdKnowledge({}, {binding:binding.exports, embed:async () => {
-        embeds++; if (revoke) writeGrant([]); return [vec];
+        embeds++;
+        if (cancelDuringEmbed) controller.abort();
+        return [vec];
     }});
     t.after(async () => { await runtime.shutdown(); fs.rmSync(base,{recursive:true,force:true}); });
     runtime.config = store.configuration({root, store:path.join(base,'store'), dimension:8, model:'fixture', modelSig:'fixture'});
@@ -128,39 +132,65 @@ test('actual Vexus cold store, LightMemo and RAG enforce independent exact cold 
         await runtime.db(name).replaceFile(name+'/test.txt', digest(body), [{text:body, vector:vec}]);
     }
     const reader = grants.createGrantReader(operator);
-    const run = fn => execution.runCoreTurn({
-        workId:'fixture', coreNativeAuthority:grants.createWorkAuthority(reader,'fixture','Kerr',()=>{})
+    const run = (fn, agentId = 'Kerr') => execution.runCoreTurn({
+        workId:'fixture', workspace:'fixture', fence:() => {}, signal:controller.signal,
+        coreNativeAuthority:grants.createWorkAuthority(reader,'fixture',agentId,()=>{})
     }, fn);
-    writeGrant(undefined);
-    for (const opts of [{},{libraries:['Alpha']},{libraries:['Beta']},{libraries:[]}]) {
-        await assert.rejects(run(() => runtime.search('probe', opts)), {code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    for (const [libraries, expected] of [[['Alpha'],['Alpha']], [['Alpha','Beta'],['Alpha','Beta']],
+        [undefined,['Alpha','Beta']], [[],['Alpha','Beta']], [['Beta','Missing'],['Beta']], [['Missing'],[]]]) {
+        for (const execute of [run, fn => fn()]) {
+            const hits = await execute(() => runtime.search('probe', {libraries}));
+            assert.deepEqual(hits.map(hit => hit.library).sort(), expected);
+        }
     }
-    assert.equal(embeds,0);
-    writeGrant(['Alpha']);
-    assert.deepEqual((await run(() => runtime.search('probe'))).map(x=>x.library), ['Alpha']);
-    assert.deepEqual((await run(() => runtime.searchBytes(vec,{libraries:[]}))).map(x=>x.library), ['Alpha']);
-    assert.deepEqual((await run(() => runtime.searchWithVector(one,'probe',{modelSig:'fixture',libraries:['Alpha'],expand:true}))).map(x=>x.text), ['alpha native fixture document']);
+    assert.deepEqual((await run(() => runtime.searchWithVector(one,'probe',{
+        modelSig:'fixture',libraries:['Alpha'],expand:true
+    }))).map(x=>x.text), ['alpha native fixture document']);
     const before = embeds;
-    for (const libraries of [['Alpha','Beta'],'Beta']) await assert.rejects(run(() => runtime.search('probe',{libraries})), {code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    assert.deepEqual(await run(() => runtime.search('probe',{libraries:['../Beta']})), []);
     assert.equal(embeds,before);
-    assert.deepEqual(new Set((await runtime.searchBytes(vec,{})).map(x=>x.library)), new Set(['Alpha','Beta']));
     light.tdbKnowledgeManager = runtime;
     applyLightMemoCompatibility(light);
-    const result = await run(() => light.processToolCall({query:'probe',knowledge_base:'Alpha',cold_result_mode:'structured',cold_text_mode:'legacy_full_body',rerank:false,k:3}));
-    assert.match(JSON.stringify(result), /alpha native fixture document/);
-    assert.doesNotMatch(JSON.stringify(result), /beta synthetic private fixture/);
-    await assert.rejects(run(() => light.processToolCall({query:'probe',knowledge_base:'Beta',cold_result_mode:'structured',cold_text_mode:'preview',rerank:false,k:3})), {code:'CORE_NATIVE_CAPABILITY_DENIED'});
-    let metadataEmbeds = 0;
-    const rag = new RAG({getSingleEmbeddingCached:async()=>{metadataEmbeds++;return one},cosineSimilarity:()=>1});
+    const lightSearch = knowledge_base => light.processToolCall({
+        query:knowledge_base ? 'probe' : '[知识库] probe', knowledge_base,
+        cold_result_mode:'structured', cold_text_mode:'legacy_full_body', rerank:false, k:3
+    });
+    const single = await run(() => lightSearch('Alpha'));
+    assert.match(JSON.stringify(single), /alpha native fixture document/);
+    assert.doesNotMatch(JSON.stringify(single), /beta synthetic private fixture/);
+    for (const selector of ['Alpha,Beta', undefined]) {
+        const result = await run(() => lightSearch(selector));
+        assert.match(JSON.stringify(result), /alpha native fixture document/);
+        assert.match(JSON.stringify(result), /beta synthetic private fixture/);
+    }
+    const assistant = await run(() => lightSearch('Beta'), 'aa:FixtureAssistant');
+    assert.match(JSON.stringify(assistant), /beta synthetic private fixture/);
+    const rag = new RAG({getSingleEmbeddingCached:async()=>one,cosineSimilarity:()=>1});
     rag.setTdbKnowledgeManager(runtime);
-    rag.libraryConfig.Beta = {description:'synthetic restricted metadata'};
-    assert.match(await run(() => rag.processHybrid('Beta','',one,'probe',3)), /CORE_NATIVE_CAPABILITY_DENIED/);
-    assert.equal(metadataEmbeds,0);
-    assert.match(await run(() => rag.processDirect('Beta','',one,'probe',3)), /CORE_NATIVE_CAPABILITY_DENIED/);
     assert.match(await run(() => rag.processDirect('Alpha','',one,'probe',3)), /alpha native fixture document/);
-    assert.match(await run(() => rag.processHybrid('Alpha','',one,'probe',3)), /alpha native fixture document/);
-    revoke = true;
-    await assert.rejects(run(() => runtime.search('probe',{libraries:['Alpha']})), {code:'CORE_NATIVE_CAPABILITY_REVOKED'});
+    const hybrid = await run(() => rag.processHybrid('Beta|Missing','',one,'probe',3));
+    assert.match(hybrid, /beta synthetic private fixture/);
+    assert.doesNotMatch(hybrid, /Missing/);
+    assert.equal(await run(() => rag.processHybrid('Missing','',one,'probe',3)), '');
+    assert.throws(() => run(() => execution.currentCoreNativeAuthority().assert('diaries','Beta')), {
+        code:'CORE_NATIVE_CAPABILITY_DENIED'
+    });
+    const textOnly = fn => execution.runCoreTurn({
+        workId:'compaction', textOnly:true, fence:() => {}, signal:controller.signal
+    }, fn);
+    const beforeCompaction = embeds;
+    await assert.rejects(textOnly(() => runtime.search('probe',{libraries:['Alpha']})), {
+        code:'CONTROLLED_TEXT_TOOLS_FORBIDDEN'
+    });
+    await assert.rejects(textOnly(() => runtime.searchBytes(vec,{libraries:['Alpha']})), {
+        code:'CONTROLLED_TEXT_TOOLS_FORBIDDEN'
+    });
+    assert.doesNotMatch(await textOnly(() => rag.processHybrid('Beta','',one,'probe',3)), /beta synthetic private fixture/);
+    assert.equal(embeds,beforeCompaction);
+    cancelDuringEmbed = true;
+    await assert.rejects(run(() => runtime.search('probe',{libraries:['Alpha']})), {
+        code:'NATIVE_EXECUTION_CANCELLED'
+    });
 });
 
 test('native diary manager lists only the already authorized diary and skips escaping links', async t => {
