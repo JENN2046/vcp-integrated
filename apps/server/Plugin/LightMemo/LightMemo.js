@@ -334,7 +334,7 @@ class LightMemoPlugin {
         const refinementEnabled = rerankOptions.enabled || jevOptions.enabled;
         const fetchK = refinementEnabled ? normalizedK * 2 : normalizedK;
 
-        console.log(`[LightMemo] 🧊 Cold knowledge search: query="${query}", libraries=[${libraries.join(', ') || (execution.isCoreTurn() ? 'AUTHORIZED' : 'ALL')}], k=${normalizedK}`);
+        console.log(`[LightMemo] 🧊 Cold knowledge search: query="${query}", libraries=[${libraries.join(', ') || 'ALL'}], k=${normalizedK}`);
 
         let hits = [];
         try {
@@ -347,12 +347,13 @@ class LightMemoPlugin {
             });
         } catch (error) {
             if (isDeniedBeforeEffect(error) || error.code === 'CORE_NATIVE_CAPABILITY_REVOKED') throw error;
+            execution.assertWorkCurrent();
             console.error('[LightMemo] Cold knowledge search failed:', error.message);
             return `冷知识库检索出错: ${error.message}`;
         }
 
         if (!hits || hits.length === 0) {
-            const scope = libraries.length > 0 ? libraries.join(', ') : (execution.isCoreTurn() ? '已授权知识库' : '全部知识库');
+            const scope = libraries.length > 0 ? libraries.join(', ') : '全部知识库';
             return `关于"${query}"，在冷知识库（${scope}）中没有找到相关内容。`;
         }
 
@@ -366,7 +367,7 @@ class LightMemoPlugin {
             hybridScore: typeof h.score === 'number' ? h.score : 0
         })).filter(d => d.text);
 
-        execution.currentCoreNativeAuthority()?.assertCurrent();
+        execution.assertWorkCurrent();
         if (refinementEnabled && docs.length > 0) {
             docs = docs.slice(0, fetchK);
             docs.forEach((doc, idx) => { doc.retrieval_rank = idx + 1; });
@@ -387,13 +388,13 @@ class LightMemoPlugin {
             docs = docs.slice(0, normalizedK);
         }
 
-        execution.currentCoreNativeAuthority()?.assertCurrent();
+        execution.assertWorkCurrent();
         return this._formatColdKnowledgeResults(docs, query, libraries);
     }
 
     _formatColdKnowledgeResults(results, query, libraries) {
         if (!results || results.length === 0) {
-            const scope = libraries.length > 0 ? libraries.join(', ') : (execution.isCoreTurn() ? '已授权知识库' : '全部知识库');
+            const scope = libraries.length > 0 ? libraries.join(', ') : '全部知识库';
             return `关于"${query}"，在冷知识库（${scope}）中没有找到相关内容。`;
         }
 

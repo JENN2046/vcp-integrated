@@ -241,35 +241,19 @@ class NativeColdKnowledge {
         await db.replaceFile(key, before.checksum, texts.map((text, i) => ({ text, vector: vectors[i] })));
     }
 
-    // Native cold retrieval is the common resource boundary for both
-    // LightMemo and RAG. Diary grants never authorize cold libraries.
-    selectLibraries(options = {}) {
-        const requested = Array.isArray(options.libraries) && options.libraries.length
-            ? options.libraries : null;
-        if (!execution.isCoreTurn()) {
-            const available = this.listLibraries();
-            return requested ? available.filter(name => requested.includes(name)) : available;
-        }
-        const authority = execution.currentCoreNativeAuthority();
-        const deny = () => { throw require('../core/nativeCapabilityGrants').denied(); };
-        if (!authority || (options.libraries != null && !Array.isArray(options.libraries))) deny();
-        if (requested) authority.assert('coldLibraries', requested);
+    selectLibraries({ libraries } = {}) {
         const available = this.listLibraries();
-        const libraries = requested
-            ? available.filter(name => requested.includes(name))
-            : available.filter(name => authority.allows('coldLibraries', name, { track: false }));
-        if (!requested && !libraries.length) deny();
-        if (!requested) authority.assert('coldLibraries', libraries);
-        authority.assertCurrent();
-        return libraries;
+        return Array.isArray(libraries) && libraries.length
+            ? available.filter(name => libraries.includes(name)) : available;
     }
 
     async search(queryText, options = {}) {
         if (!this.initialized || typeof queryText !== 'string' || !queryText.trim()) return [];
         const libraries = this.selectLibraries(options);
         if (!libraries.length) return [];
+        execution.assertToolsAllowed();
+        execution.assertWorkCurrent();
         const [vector] = await this.embed([queryText], this.config);
-        execution.currentCoreNativeAuthority()?.assertCurrent();
         return this.searchBytes(vector, { ...options, libraries });
     }
 
@@ -285,15 +269,15 @@ class NativeColdKnowledge {
 
     async searchBytes(bytes, options) {
         if (!this.initialized) return [];
+        execution.assertToolsAllowed();
         const libraries = this.selectLibraries(options);
-        const authority = execution.currentCoreNativeAuthority();
         const topK = Math.min(2000, Math.max(1, Math.floor(Number(options.topK) || 10)));
         const all = [];
         // Keep fan-out bounded; libraries have independent fitted geometry.
         for (const library of libraries) {
-            authority?.assertCurrent();
+            execution.assertWorkCurrent();
             const matches = await this.db(library).search(bytes, topK);
-            authority?.assertCurrent();
+            execution.assertWorkCurrent();
             for (const hit of matches) {
                 const score = 1 / (1 + Math.max(0, hit.distance));
                 if (score < (options.minScore || 0)) continue;

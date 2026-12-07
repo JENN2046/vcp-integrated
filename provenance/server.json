@@ -320,7 +320,6 @@
         "modules/coldLegacyArchive.js",
         "modules/coldLegacyReader.js",
         "modules/embeddingTokenBudget.js",
-        "modules/nativeColdKnowledge.js",
         "rust-vexus-lite/index.d.ts",
         "rust-vexus-lite/index.js",
         "rust-vexus-lite/src/chunk_metric.rs",
@@ -334,7 +333,8 @@
         "native host provider configuration (no separate trust vault)",
         "Rust watcher fallback and recursive option",
         "existing LightMemo response/body boundary",
-        "existing Core authority, RAG resource access and host lifecycle"
+        "Core Work and AgentAssistant execution fences in modules/nativeColdKnowledge.js and RAG, with upstream library selection",
+        "native host lifecycle and cold source path validation"
       ],
       "retiredRuntimeFiles": [
         "TDBKnowledge.js",

@@ -31,10 +31,6 @@ function personalFolder(doc, workspace, id, subject, activeOwner) {
     if (Object.hasOwn(exceptions, id)) return exceptions[id] ?? undefined;
     return 'owner-' + createHash('sha256').update(JSON.stringify([workspace, id])).digest('hex');
 }
-// Exact native cold library names, independent of diary/owner bindings.
-const coldLibrary = name => name !== '.' && name !== '..' && name !== '*' &&
-    name.length > 0 && Buffer.byteLength(name) <= 120 && !/[\\/:\u0000-\u001f\u007f]/u.test(name);
-
 // Optional operator-owned bindings share ONLY explicit diary grants. Formal history
 // ownership, AA task/attempt identity, and every other capability remain route-local.
 function diaryBinding(document, id) {
@@ -143,10 +139,9 @@ function createGrantReader(directory, activeOwner) {
 function targets(grants, capability) {
     if (capability === personalDomain) return grants[personalDomain] ? [grants[personalDomain]] : [];
     const list = Object.hasOwn(grants, capability) ? grants[capability] : null;
-    const valid = capability === 'coldLibraries' ? coldLibrary :
-        name => (['diaries', 'diaryWrites'].includes(capability) ? diaryId : identity).test(name);
+    const valid = ['diaries', 'diaryWrites'].includes(capability) ? diaryId : identity;
     return Array.isArray(list) && list.every(name =>
-        typeof name === 'string' && name === name.trim() && valid(name)) ? list : [];
+        typeof name === 'string' && name === name.trim() && valid.test(name)) ? list : [];
 }
 
 function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
