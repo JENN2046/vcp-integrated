@@ -185,8 +185,9 @@ class CoreSingleClient {
         if (typeof targetId !== 'string' || !targetId || !Number.isSafeInteger(revision) || revision < 1) {
             throw fail('MESSAGE_REVISION_CONFLICT');
         }
+        const authority = r.captureRedoAuthority();
         return r.execution.run(mapping.sharedId, async () => {
-            const authority = r.captureRedoAuthority();
+            authority.assertCurrent();
             const file = this.file(mapping, 'redo-draft');
             const writeDraft = value => authority.writeDraft(file, value);
             let draft = await ownedJson(r.root, file, { optional: true });
@@ -215,7 +216,8 @@ class CoreSingleClient {
                     }
                 }
             } else {
-                await r.define(descriptor);
+                await r.define(descriptor, authority);
+                authority.assertCurrent();
                 draft = { requestId: randomUUID(), authority: authority.identity, targetId, revision,
                     ...(expectedTail && { expectedTail }) };
                 await writeDraft(draft);
@@ -234,6 +236,7 @@ class CoreSingleClient {
                 if (settlement?.requestId !== draft.requestId) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
                 if (settlement.state === 'settled') {
                     await writeDraft({});
+                    authority.assertCurrent();
                     throw fail('CORE_PREVIOUS_REGENERATION_SETTLED');
                 }
                 if (settlement.state !== 'accepted' || !settlement.receipt?.id ||

@@ -32,20 +32,29 @@ async function fixture(t) {
     } : load.call(Module, name, ...args));
 
     const calls = [];
+    const definitions = [];
+    let readOwner = async () => ({ name: 'Fixture', model: 'fixture', topics: [{ id: descriptor.topicId }] });
+    let defineReply = () => Response.json({ version: 1 });
     let requestId;
     let reply = () => assert.fail('Unexpected redo request');
     t.mock.method(globalThis, 'fetch', async (input, options = {}) => {
         const { pathname, search } = new URL(input);
         const auth = options.headers?.Authorization;
         const deviceId = auth === 'Bearer ' + tokenA ? deviceA : deviceB;
-        if (pathname.endsWith('/pair')) return Response.json({ workspace, token: tokenB });
+        if (pathname.endsWith('/pair')) {
+            const { code } = JSON.parse(options.body);
+            return Response.json({ workspace, token: code === 'fixture-a' ? tokenA : tokenB });
+        }
         assert.ok([tokenA, tokenB].some(token => auth === 'Bearer ' + token));
         if (pathname.endsWith('/session')) {
             return Response.json({ workspace, permissions: ['read', 'execute', 'config'], wsTicketVersion: 1, deviceId });
         }
         if (pathname.endsWith('/identity')) return Response.json({ workspace, storageId });
         if (pathname.endsWith('/desktop-directory')) return Response.json({ agents: [], topics: [] });
-        if (pathname.endsWith('/definition')) return Response.json({ version: 1 });
+        if (pathname.endsWith('/definition')) {
+            definitions.push(deviceId);
+            return defineReply();
+        }
         const body = options.body && JSON.parse(options.body);
         calls.push({ pathname, search, deviceId, body });
         return reply({ pathname, query: new URLSearchParams(search), deviceId, body });
@@ -57,7 +66,7 @@ async function fixture(t) {
         runtime = await openLocalCore({
             queue: { configureSync() {}, async inspect() { return { history: [] }; } },
             appDataRoot: root, workspace, readSettings: async () => ({}),
-            readAgent: async () => ({ name: 'Fixture', model: 'fixture', topics: [{ id: descriptor.topicId }] }),
+            readAgent: () => readOwner(),
             writeOwner: () => assert.fail('Unexpected projection'), remoteOrigin: origin, remoteToken: token
         });
         runtime.coreSingle.observe = () => {};
@@ -82,7 +91,11 @@ async function fixture(t) {
         return JSON.parse(await readFile(file(), 'utf8'));
     }
     return {
-        open, submit, file, loseResponse, calls,
+        open, submit, file, loseResponse, calls, definitions,
+        queueOperation: run => runtime.execution.run(runtime.coreSingle.mapping(descriptor).sharedId, run),
+        readOwner: callback => { readOwner = callback; },
+        respondToDefinition: callback => { defineReply = callback; },
+        pairA: () => runtime.configureConnection({ origin, pairCode: 'fixture-a' }),
         pairB: () => runtime.configureConnection({ origin, pairCode: 'fixture' }),
         get requestId() { return requestId; },
         respond: callback => { reply = callback; }
@@ -192,4 +205,105 @@ test('a pairing cannot publish while an authoritative draft clear is committing'
     await resolution;
     assert.deepEqual(JSON.parse(await readFile(destination, 'utf8')), {});
     await f.pairB();
+});
+
+for (const returnsToA of [false, true]) {
+    test(`queued redo is fenced after ${returnsToA ? 'A → B → A' : 'A → B'}`, async t => {
+        const f = await fixture(t);
+        const entered = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const occupied = f.queueOperation(async () => {
+            entered.resolve();
+            await release.promise;
+        });
+        await entered.promise;
+        f.respond(() => Response.json({ id: 'unexpected-work' }, { status: 202 }));
+        const result = assert.rejects(f.submit(), unconfirmed);
+        try {
+            await f.pairB();
+            if (returnsToA) await f.pairA();
+            assert.deepEqual(f.definitions, []);
+        } finally {
+            release.resolve();
+        }
+        await occupied;
+        await result;
+        assert.deepEqual(f.definitions, [], 'obsolete redo must not define the topic');
+        assert.deepEqual(f.calls, [], 'obsolete redo must not perform network operations');
+        await assert.rejects(readFile(f.file()), { code: 'ENOENT' });
+    });
+}
+
+test('redo queued under the same authority still defines and submits normally', async t => {
+    const f = await fixture(t);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const occupied = f.queueOperation(async () => {
+        entered.resolve();
+        await release.promise;
+    });
+    await entered.promise;
+    f.respond(({ pathname, deviceId }) => {
+        assert.match(pathname, /\/redo$/);
+        assert.equal(deviceId, deviceA);
+        return Response.json({ id: 'work-a' }, { status: 202 });
+    });
+    const pending = f.submit();
+    assert.deepEqual(f.definitions, []);
+    release.resolve();
+    await occupied;
+    assert.equal((await pending).workId, 'work-a');
+    assert.deepEqual(f.definitions, [deviceA]);
+    assert.equal(f.calls.length, 1);
+});
+
+test('re-pairing while define reads the owner prevents a PUT and redo under B', async t => {
+    const f = await fixture(t);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.readOwner(async () => {
+        entered.resolve();
+        await release.promise;
+        return { name: 'Fixture', model: 'fixture', topics: [{ id: descriptor.topicId }] };
+    });
+    const result = assert.rejects(f.submit(), unconfirmed);
+    await entered.promise;
+    try {
+        await f.pairB();
+    } finally {
+        release.resolve();
+    }
+    await result;
+    assert.deepEqual(f.definitions, []);
+    assert.deepEqual(f.calls, []);
+    await assert.rejects(readFile(f.file()), { code: 'ENOENT' });
+});
+
+test('a definition response from A cannot update B’s definition cache or start a redo', async t => {
+    const f = await fixture(t);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.respondToDefinition(async () => {
+        entered.resolve();
+        await release.promise;
+        return Response.json({ version: 1 });
+    });
+    const result = assert.rejects(f.submit(), unconfirmed);
+    await entered.promise;
+    try {
+        await f.pairB();
+    } finally {
+        release.resolve();
+    }
+    await result;
+    assert.deepEqual(f.definitions, [deviceA]);
+    assert.deepEqual(f.calls, []);
+    await assert.rejects(readFile(f.file()), { code: 'ENOENT' });
+
+    f.respond(({ deviceId }) => {
+        assert.equal(deviceId, deviceB);
+        return Response.json({ id: 'work-b' }, { status: 202 });
+    });
+    assert.equal((await f.submit()).workId, 'work-b');
+    assert.deepEqual(f.definitions, [deviceA, deviceB], 'B must perform its own definition PUT');
 });

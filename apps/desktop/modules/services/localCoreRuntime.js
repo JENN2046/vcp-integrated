@@ -461,19 +461,23 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             try { return await operation; }
             finally { if (rulePublication === operation) rulePublication = null; }
         },
-        async define(descriptor) {
+        async define(descriptor, redoAuthority) {
             runtime.assertSharedAccess();
+            redoAuthority?.assertCurrent();
             const mapping = mapTopic(descriptor);
             const { local: { itemType, itemId, topicId }, sharedId } = mapping;
             const prior = pending.get(sharedId) || Promise.resolve();
             const operation = prior.catch(() => {}).then(async () => {
+                redoAuthority?.assertCurrent();
                 const owner = await (itemType === 'group' ? readGroup(itemId) : readAgent(itemId));
+                redoAuthority?.assertCurrent();
                 const topic = owner?.topics?.find(value => value.id === topicId);
                 if (!topic || owner.error || owner._historyDeleting) throw fail('CORE_TOPIC_NOT_FOUND');
                 if (remote && versions.has(sharedId) && (!permissions.has('config') ||
                     baseline.get(sharedId) === ownerFingerprint(itemType, owner, topic))) return;
                 if (remote && !permissions.has('config')) throw fail('CORE_WORKSPACE_FORBIDDEN');
                 const native = await queue.inspect(mapping.local);
+                redoAuthority?.assertCurrent();
                 if (native.history?.length) throw fail('CORE_OFFLINE_HISTORY_IMPORT_REQUIRED');
                 const s = await readSettings();
                 const executionPolicy = {
@@ -493,14 +497,17 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                         return member && !member.error && member.model ? { id, ...agentConfiguration(member) } : { id, unavailable: true };
                     }));
                     config = { group, agents, executionPolicy };
+                    redoAuthority?.assertCurrent();
                     runtime.groupModes.set(sharedId, group.mode);
                 }
                 const body = { ownerType: itemType, ownerId: itemId, topicId, name: topic.name || topicId,
                     createdAt: topic.createdAt ?? null, config };
                 const signature = JSON.stringify(body);
                 if (written.get(sharedId) !== signature) {
-                    const result = await runtime.send(runtime.coreSingle.route(mapping, 'definition'), { method: 'PUT',
+                    const send = redoAuthority ? redoAuthority.send : runtime.send;
+                    const result = await send(runtime.coreSingle.route(mapping, 'definition'), { method: 'PUT',
                         body: { ...body, ...(remote && { version: versions.get(sharedId) ?? 0 }) } });
+                    redoAuthority?.assertCurrent();
                     versions.set(sharedId, result.version);
                     baseline.set(sharedId, ownerFingerprint(itemType, owner, topic));
                     written.set(sharedId, signature);
