@@ -448,9 +448,8 @@ class CoreSingleClient {
         return { ...response, success: true };
     }
 
-    async timedTool(descriptor, { action, taskId, request }) {
+    async timedTool(descriptor, { action, taskId }) {
         const route = this.route(this.mapping(descriptor), 'timed-tools');
-        if (action === 'schedule' && !this.runtime.readOnly) return this.runtime.send(route, { body: request });
         if (!/^core-timed-[a-f0-9]{64}$/.test(taskId || '')) throw fail('INVALID_CORE_TIMED_TASK');
         if (action === 'status') return this.runtime.send(route + '/' + taskId);
         if (action === 'cancel' && !this.runtime.readOnly) return this.runtime.send(route + '/' + taskId + '/cancel', { body: {} });

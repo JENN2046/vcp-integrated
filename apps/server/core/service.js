@@ -388,6 +388,93 @@ class CoreService {
             return topic;
         };
         const source = liveSource(), senderName = JSON.parse(work.frozen_config_json).name;
+        const command = args.command || args.tool_name;
+        if (command === 'ListAgents' || command === 'ListGroups') {
+            const kind = command === 'ListAgents' ? 'agent' : 'group';
+            const found = this.local.allTopicRows().filter(row => row.owner_type === kind && !this.historyDeleted?.get(row.id));
+            const owners = new Map();
+            for (const row of found) {
+                try { this.topic(source.actor, source.workspace, row.id, 'read'); }
+                catch (error) { if ([403, 404].includes(error.status)) continue; throw error; }
+                owners.set(row.owner_id, { id: row.owner_id, name: this.local.definition(row).config.name, type: kind });
+            }
+            return { status: 'success', result: [...owners.values()] };
+        }
+        if (command === 'ListRecentTopics' || command === 'CheckNewTopics') {
+            const query = args.query || args.maid;
+            if (typeof query !== 'string' || !query.trim() || query.length > 200 ||
+                ![undefined,'agent','group'].includes(args.target_type)) throw failure('INVALID_TOPIC_SPONSOR_TARGET', 400);
+            const owners = new Map();
+            for (const row of this.local.allTopicRows()) {
+                if (args.target_type && row.owner_type !== args.target_type) continue;
+                try { this.topic(source.actor, source.workspace, row.id, 'read'); }
+                catch (error) { if ([403, 404].includes(error.status)) continue; throw error; }
+                const key = JSON.stringify([row.owner_type, row.owner_id]);
+                const def = this.local.definition(row);
+                const owner = owners.get(key) || { name: def.config.name, id: row.owner_id, type: row.owner_type, topics: [] };
+                owner.topics.push({ topic_id: row.id, title: def.name, created_at: row.created_at });
+                owners.set(key, owner);
+            }
+            const found = [...owners.values()];
+            const exact = found.filter(owner => owner.id === query);
+            const name = found.filter(owner => owner.name === query);
+            const matches = exact.length ? exact : name.length ? name :
+                found.filter(owner => owner.name.toLowerCase().includes(query.toLowerCase()));
+            if (matches.length !== 1) return { status: 'success', result: {
+                candidates: matches.map(({ id, name, type }) => ({ id, name, type })), total: matches.length
+            } };
+            const { topics, ...owner } = matches[0];
+            const visible = command === 'CheckNewTopics'
+                ? topics.filter(item => item.created_at >= Date.now() - integer(args.days, 3, 1, 30) * 86400000)
+                : topics;
+            visible.sort((left, right) => (right.created_at || 0) - (left.created_at || 0));
+            return { status: 'success', result: { owner, topics: visible.slice(0, 5), total: visible.length } };
+        }
+        if (command === 'CreateTopic' || command === 'ReplyToTopic' && args.mode === 'new_topic') {
+            const selector = args.target_agent || args.maid;
+            const title = args.topic_name;
+            const body = args.initial_message || args.message;
+            if (typeof selector !== 'string' || !selector.trim() || selector.length > 200 ||
+                typeof title !== 'string' || !title.trim() || title.length > 100 ||
+                typeof body !== 'string' || !body.trim() || body.length > 12000 ||
+                args.sender_id !== undefined && args.sender_id !== source.ownerId ||
+                args.sender_name !== undefined && args.sender_name !== senderName ||
+                args.flowlock !== undefined && ![false, 'false'].includes(args.flowlock)) {
+                throw failure('INVALID_TOPIC_SPONSOR_OPERATION', 400);
+            }
+            const requestId = 'sponsor_' + invocation.invocationId.replaceAll('-', '');
+            const select = actor => {
+                const found = this.local.findAgents(selector, this.historyDeleted);
+                const exact = found.find(agent => agent.uuid === selector);
+                const match = exact || (found.length === 1 ? found[0] : null);
+                if (!match?.topics.length) throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
+                const prior = this.store.commandReceipt(work.principal, requestId + '_topic');
+                const createdKey = prior && JSON.parse(prior.result_json).key;
+                const baseTopic = match.topics.find(item => item.id !== createdKey);
+                if (!baseTopic) throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
+                return this.topic(actor, this.workspace, baseTopic.id, 'execute');
+            };
+            const base = select(source.actor);
+            const prepared = await this.prepareAdmissionConfiguration(base);
+            const current = liveSource();
+            if (select(current.actor).key !== base.key) throw failure('TOPIC_SPONSOR_TARGET_CHANGED');
+            const result = this.store.batch(() => {
+                const created = this.local.createMobileTopic(current.actor, requestId + '_topic',
+                    { name: title.trim(), sourceKey: base.key },
+                    () => this.local.row(this.workspace, base.key));
+                const target = this.topic(current.actor, this.workspace, created.key, 'execute');
+                const text = '[' + senderName + '的发言]:\n' + body;
+                const receipt = this.store.admit(target, work.principal, requestId, { text, source: work.id }, () => {
+                    prepared.assertCurrent();
+                    return { config: { ...prepared.config, sponsoredByWorkId: work.id }, attachments: [],
+                        senderName, senderRole: 'assistant' };
+                });
+                return { ...receipt, ...created };
+            });
+            this.runner.publish(result.key, 'change_seq', { seq: result.seq });
+            this.runner.wake();
+            return { status: 'success', result };
+        }
         const resolve = topic => this.local.resolveSponsor(topic, senderName, args);
         const initial = resolve(source);
         const target = this.topic(source.actor, this.workspace, initial.target.id, 'execute');
@@ -821,18 +908,15 @@ class CoreService {
             res.json(this.runner.flowlock.control(topic, actor.principal, req.body || {}));
         }));
         if (this.timedTasks) {
-            router.post('/:workspace/:key/timed-tools', route(async (req, res) => {
-                const { actor, topic } = scope(req, 'execute');
-                if (this.runner.draining) throw failure('HOST_DRAINING', 503);
-                res.json(await this.timedTasks.schedule(topic, actor, req.body));
-            }));
             router.get('/:workspace/:key/timed-tools/:id', route(async (req, res) => {
                 const { actor, topic } = scope(req, 'read');
-                res.json(await this.timedTasks.status(topic, actor, req.params.id));
+                const result = await this.timedTasks.status(topic, actor, req.params.id);
+                scope(req, 'read');
+                res.json(result);
             }));
             router.post('/:workspace/:key/timed-tools/:id/cancel', route(async (req, res) => {
                 const { actor, topic } = scope(req, 'execute');
-                res.json(await this.timedTasks.cancel(topic, actor, req.params.id));
+                res.json(await this.timedTasks.cancel(topic, actor, req.params.id, () => scope(req, 'execute')));
             }));
         }
         router.get('/:workspace/:key/observe', route((req, res) => {
@@ -845,6 +929,10 @@ class CoreService {
                 scope(req, 'read');
                 if (!res.writableEnded && !res.write(`event: ${name}\ndata: ${JSON.stringify(value)}\n\n`)) res.end();
             };
+            for (const approval of this.timedTasks?.pendingApprovals(topic.key) || []) {
+                const projected = actor.kind === 'mobile' ? { workId: approval.workId, toolName: approval.toolName } : approval;
+                write('approval_requested', projected);
+            }
             let mobilePreview;
             const stop = this.runner.observe(topic.key, (name, value) => {
                 try {
@@ -1089,6 +1177,7 @@ class CoreService {
         await this.compaction.close();
         const jev = this.jev?.close();
         await this.runner.close();
+        await this.timedTasks?.close();
         await jev;
         await this.cds.close();
         await this.attachments.close();

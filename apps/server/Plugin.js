@@ -1951,8 +1951,14 @@ class PluginManager extends EventEmitter {
     }
 
     async _processToolCall(toolName, toolArgs, { requestIp, sourceNode, executionOptions, managedToolCallRecord, invokeDirect }) {
+        let authorizedRecordIds;
         if (nativeExecution.isCoreTurn() && toolName === 'ToolCallRecordQuery') {
-            throw require('./core/nativeCapabilityGrants').denied();
+            const aliases = ['id', 'recordId', 'record_id'].filter(key => Object.hasOwn(toolArgs || {}, key));
+            if (aliases.length !== 1) throw require('./core/nativeCapabilityGrants').denied();
+            authorizedRecordIds = Object.freeze(toolCallRecordStore.normalizeIdList(toolArgs[aliases[0]]));
+            if (authorizedRecordIds.length > 20) throw require('./core/nativeCapabilityGrants').denied();
+            nativeExecution.authorizeToolRecords(authorizedRecordIds);
+            toolArgs = { ...toolArgs, [aliases[0]]: authorizedRecordIds };
         }
         const residentProposalCall = toolName === RESIDENT_TOOL_NAME
             && typeof toolArgs?.operation === 'string'
@@ -2024,9 +2030,17 @@ class PluginManager extends EventEmitter {
         const command = pluginSpecificArgs.command;
         const declaredCommand = typeof command === 'string' &&
             plugin.capabilities?.invocationCommands?.some(entry => entry.commandIdentifier === command);
-        const jevReview = !nativeExecution.isCoreTurn() && !plugin.isDistributed &&
+        const coreReview = nativeExecution.isCoreTurn();
+        const authorizeReview = () => {
+            nativeExecution.assertWorkCurrent();
+            return require('./core/jevToolAdmission').permitsCoreJevReview(
+                require('./modules/jevToolCallExp').thirdPartyRegistry, toolName);
+        };
+        const mayReview = !coreReview || authorizeReview();
+        const jevReview = mayReview && !plugin.isDistributed &&
             !this._isExternalPluginManifest(plugin) && declaredCommand
-            ? await jevToolReview.review(toolName, { command })
+            ? await jevToolReview.review(toolName, { command }, undefined, coreReview
+                ? { authorize: authorizeReview, signal: nativeExecution.currentSignal() } : undefined)
             : null;
         if (jevReview && !approvalDecision.requiresApproval) {
             approvalDecision.requiresApproval = true;
@@ -2179,7 +2193,10 @@ class PluginManager extends EventEmitter {
                 pluginName: toolName,
                 executionOptions,
                 signal: nativeExecution.currentSignal(),
-                ...(nativeExecution.isCoreTurn() && { dispatchTransport: invokeDirect }),
+                ...(nativeExecution.isCoreTurn() && { dispatchTransport: dispatch => invokeDirect(invocation => {
+                    if (authorizedRecordIds) nativeExecution.authorizeToolRecords(authorizedRecordIds);
+                    return dispatch(invocation);
+                }) }),
                 webSocketServer: this.webSocketServer,
                 ...(['DeepMemo', 'TopicMemo'].includes(toolName) && nativeExecution.currentCoreMemory() && {
                     executeCoreMemory: args => invokeDirect(() => nativeExecution.currentCoreMemory()(

@@ -824,6 +824,7 @@ async function processToolCall(args) {
     // Handle future calls (timely_contact)
     // 如果存在 __vcp_timed_call，说明这是调度器到点触发的真实执行，不再二次调度。
     if (timely_contact && !__vcp_timed_call) {
+        if (nativeExecution.isCoreTurn()) throwToolError('Timed contact must enter the scoped native scheduler.');
         const targetDate = parseAndValidateDate(timely_contact);
         if (!targetDate) throwToolError(`无效的 'timely_contact' 时间格式: '${timely_contact}'。请使用 YYYY-MM-DD-HH:mm 格式。`);
         if (targetDate === 'past') throwToolError(`无效的 'timely_contact' 时间: '${timely_contact}'。不能设置为过去的时间。`);
@@ -909,7 +910,8 @@ async function processToolCall(args) {
 
     // Handle immediate chat
     const useContext = !temporary_contact; // Check if temporary_contact is provided and truthy
-    const userSessionId = args.session_id || `agent_${agentConfig.baseName}_default_user_session`;
+    const userSessionId = nativeExecution.inlineAssistantSession(
+        args.session_id || `agent_${agentConfig.baseName}_default_user_session`);
 
     // 占线检查：仅对持久对话生效
     if (useContext) {
@@ -980,7 +982,9 @@ async function processToolCall(args) {
 
         if (DEBUG_MODE) console.error(`[AgentAssistant Service] Sending request to VCP Server for agent ${agent_name}`);
 
-        const responseFromVCP = await axios.post(`${VCP_API_TARGET_URL}/chat/completions`, payloadForVCP, {
+        const responseFromVCP = nativeExecution.isCoreTurn()
+            ? await nativeExecution.contactCoreAssistant(payloadForVCP, agentConfig)
+            : await axios.post(`${VCP_API_TARGET_URL}/chat/completions`, payloadForVCP, {
             headers: { 'Authorization': `Bearer ${VCP_SERVER_ACCESS_KEY}`, 'Content-Type': 'application/json', ...delegationHeaders({ immediate: true }) },
             proxy: false, maxRedirects: 0,
             timeout: (parseInt(process.env.PLUGIN_COMMUNICATION_TIMEOUT) || DEFAULT_PLUGIN_COMMUNICATION_TIMEOUT_MS)

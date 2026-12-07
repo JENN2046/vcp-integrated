@@ -22,18 +22,42 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
     const core = new CoreService({ directory, workspace: configuredWorkspace || 'personal', chat, modelCatalog,
         defaultAgentModel: env.VCP_CORE_DEFAULT_AGENT_MODEL,
         ...(remote && { remoteConfig: { origin: remoteOrigin, hours, speech }, nativeStickers }) });
-    if (env.VCP_CORE_TIMED_CALCULATOR === '1') {
+    if (timedQueue && pluginManager) {
         const fs = require('node:fs');
         const path = require('node:path');
-        if (!timedQueue || !pluginManager) throw Error('CORE_TIMED_RUNTIME_REQUIRED');
-        const queue = fs.realpathSync(timedQueue);
         const state = fs.realpathSync(directory);
-        const relative = path.relative(path.dirname(state), queue);
-        if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw Error('CORE_TIMED_QUEUE_INVALID');
-        core.timedTasks = require('./timedTasks').createTimedTasks({
-            queue, results: path.join(state, 'timed-results'), pluginManager,
-            resolveTopic: work => core.resolveAcceptedTopic(work), canDispatch: () => !core.runner.draining
-        });
+        let queue;
+        try { queue = fs.realpathSync(timedQueue); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        const relative = queue && path.relative(path.dirname(state), queue);
+        const scoped = relative && !relative.startsWith('..') && !path.isAbsolute(relative);
+        if (scoped) {
+            core.timedTasks = require('./timedTasks').createTimedTasks({
+                queue, results: path.join(state, 'timed-results'), pluginManager,
+                resolveTopic: work => core.resolveAcceptedTopic(work), findWork: id => core.store.work(id),
+                findInvocation: (id, workId) => core.store.db.prepare(
+                    'SELECT plugin_name, status FROM work_invocations WHERE id=? AND work_id=?'
+                ).get(id, workId),
+                readNativeGrants: core.readNativeGrants,
+                nativeContext: (work, topic, signal, fence) => ({
+                    coreMemory: (name, args, config) => core.memoryTool(topic, name, args, config),
+                    coreAA: core.runner.assistantContext(work, topic, signal, fence)
+                }),
+                recordDispatch: (work, event) => core.store.db.prepare(
+                    "INSERT INTO work_invocations (id,work_id,plugin_name,record_id,status) VALUES(?,?,?,?,'dispatched')"
+                ).run(event.invocationId, work.id, event.pluginName, event.recordId),
+                settleDispatch: (work, event) => {
+                    const saved = core.store.db.prepare(
+                        "UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'"
+                    ).run(event.outcome, event.value === undefined ? null : JSON.stringify(event.value),
+                        event.errorCode, event.invocationId, work.id);
+                    if (saved.changes !== 1) throw require('./store').failure('TOOL_SETTLEMENT_FENCED');
+                },
+                observe: (key, type, value) => core.runner.publish(key, type, value),
+                canDispatch: () => !core.runner.draining
+            });
+            core.runner.scheduleTimed = (work, task, requestId) => core.timedTasks.scheduleNative(work, task, requestId);
+        }
     }
     if (remote) {
         try {

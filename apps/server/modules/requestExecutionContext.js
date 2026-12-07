@@ -96,7 +96,7 @@ function assertToolsAllowed(pluginName, args) {
     throwIfCancelled();
     const scope = local.getStore();
     if (scope?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
-    if (scope?.core && (pluginName === 'TopicSponsor' && !scope.coreSponsor || Object.hasOwn(args || {}, 'timely_contact'))) {
+    if (scope?.core && (pluginName === 'TopicSponsor' && !scope.coreSponsor || Object.hasOwn(args || {}, 'timely_contact') && !scope.scheduleTimed)) {
         throw toolError('CORE_TOOL_NOT_MIGRATED');
     }
 }
@@ -229,6 +229,38 @@ module.exports = {
     withTurnSignal, runCoreTurn, notifyCoreApproval, withTrustedToolApproval, assertTrustedToolApproval,
     isCoreTurn: () => local.getStore()?.core === true,
     waitForApproval, throwIfCancelled, agentPrompt, controlNativeTask,
+    inlineAssistantSession(sessionId) {
+        const scope = local.getStore();
+        if (!scope?.core) return sessionId;
+        if (!scope.coreAA?.session) throw toolError('CORE_AA_REQUEST_FENCED');
+        return scope.coreAA.session(sessionId);
+    },
+    isInlineAssistant: () => local.getStore()?.inlineAssistant === true,
+    async contactCoreAssistant(packet, agent) {
+        assertWorkCurrent();
+        const scope = local.getStore();
+        if (scope?.invocation?.pluginName !== 'AgentAssistant' || !scope.coreAA?.contact) {
+            throw toolError('CORE_AA_INVOCATION_REQUIRED');
+        }
+        return scope.coreAA.contact(scope.invocation, packet, agent);
+    },
+    runInlineAssistant(scope, execute) {
+        // Nested effects use the caller's existing receipt bridge. The child
+        // has its own bounded tool loop and its own native identity.
+        const parent = local.getStore();
+        return runCoreTurn({ ...scope, bridge: parent?.bridge, observe: parent?.observe,
+            phase: parent?.phase, coreMemory: parent?.coreMemory,
+            inlineAssistant: true }, async () => {
+            try {
+                return await execute();
+            } catch (error) {
+                if (local.getStore()?.toolRun?.unconfirmed && parent?.toolRun) {
+                    parent.toolRun.unconfirmed = error;
+                }
+                throw error;
+            }
+        });
+    },
     controlCoreAssistant(taskId, action) {
         assertWorkCurrent();
         const control = local.getStore()?.coreAA?.control;
@@ -236,6 +268,12 @@ module.exports = {
         return control(taskId, action);
     },
     assertDispatch, assertWorkCurrent,
+    scheduleTimedTool(task, recordId) {
+        const schedule = local.getStore()?.scheduleTimed;
+        if (!schedule) throw toolError('CORE_TIMED_RUNTIME_REQUIRED');
+        return trackToolInvocation({ pluginName: task.tool_call.tool_name, recordId },
+            dispatch => dispatch(invocation => schedule(task, invocation.invocationId)));
+    },
     currentSignal: () => local.getStore()?.signal, currentWork: () => local.getStore()?.workId || null,
     assertToolsAllowed, assertToolBatch, trackToolInvocation, approvalOwner,
     assertCoreAssistant(args, baseName) {
@@ -251,6 +289,10 @@ module.exports = {
     withResource: (folder, execute) => local.run({ ...local.getStore(), resourceFolder: folder }, execute),
     isCurrentResource: folder => typeof folder === 'string' && local.getStore()?.resourceFolder === folder,
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
+    authorizeToolRecords(ids) {
+        const authorize = local.getStore()?.authorizeToolRecords;
+        if (!authorize || !ids.length || !authorize(ids)) throw require('../core/nativeCapabilityGrants').denied();
+    },
     currentCoreMemory: () => local.getStore()?.coreMemory,
     currentCoreGame: () => local.getStore()?.coreGame,
     currentCoreSponsor: () => local.getStore()?.coreSponsor,

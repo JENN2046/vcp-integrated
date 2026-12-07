@@ -159,14 +159,13 @@ async function startHumanTool() {
     if ((tls ? settings.https : settings.http) === 'all') throw Error('HumanTool requires exact actions');
     const listener = createLocalHumanTool({ ...settings, tls, dispatch(name, args) {
         const manifest = pluginManager.getPlugin(name);
-        // Only the native reviewed local actions currently have a complete resource contract.
-        const validArtist = name === 'ArtistMatcher' && manifest?.name === name &&
-            !manifest.isDistributed && !manifest.requiresAdmin && !pluginManager._isExternalPluginManifest(manifest);
-        const validAction = args.command === 'FindArtist'
-            ? typeof args.artist_name === 'string' && args.artist_name.length <= 256 &&
-              Object.keys(args).every(key => key === 'command' || key === 'artist_name')
-            : args.command === 'GetRandomArtistString' && Object.keys(args).length === 1;
-        if (isServerDraining() || !validArtist || !validAction) {
+        // The native listener already matched the operator's exact tool/action
+        // policy. Resolve that action against the installed native manifest.
+        const declared = manifest?.capabilities?.invocationCommands;
+        const action = typeof args.command === 'string' && declared?.some(entry =>
+            (entry.commandIdentifier || entry.command) === args.command);
+        if (isServerDraining() || manifest?.name !== name || !action ||
+            manifest.isDistributed || manifest.requiresAdmin || pluginManager._isExternalPluginManifest(manifest)) {
             throw Object.assign(Error('HumanTool action unavailable'), { code: 'HUMAN_TOOL_FORBIDDEN' });
         }
         return pluginManager.processToolCall(name, args, null, 'human/tool');
@@ -1372,6 +1371,7 @@ async function initialize() {
 
     await pluginManager.initializeServices(app, adminPanelRoutes, __dirname);
     if (process.env.VCP_CORE_DATA_DIR || process.env.VCP_CORE_WORKSPACE || process.env.VCP_CORE_MODE) {
+        await fs.mkdir(VCP_TIMED_CONTACTS_DIR, { recursive: true });
         coreHost = require('./core/host').startCoreHost({
             app, chat: chatCompletionHandler, serverKey, modelCatalog: queryModelCatalog, pluginManager,
             timedQueue: VCP_TIMED_CONTACTS_DIR,

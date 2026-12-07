@@ -29,6 +29,16 @@ class CoreRunner {
         this.flowlock = new CoreFlowlock({ store, resolveTopic: resolveAcceptedTopic, send, publish, isCompacting });
     }
 
+    assistantContext(work, topic, signal, fence) {
+        return {
+            assertAllowed: (args, baseName) => this.agentAssistant.assertAllowed(args, baseName),
+            session: sessionId => JSON.stringify([topic.workspace, work.principal, sessionId]),
+            contact: (invocation, packet, agent) => this.agentAssistant.contact(work, invocation, packet, agent, signal, fence),
+            accept: (identity, alias) => this.agentAssistant.accept(work, identity, alias),
+            control: (taskId, action) => this.agentAssistant.controlOwnedTask(work, taskId, action)
+        };
+    }
+
     recover() {
         this.store.recover(work => Boolean(this.resolveAcceptedTopic(work)),
             (work, content) => this.flowlock.afterFinal(work, content));
@@ -177,14 +187,18 @@ class CoreRunner {
                 return native.runCoreTurn({
                     workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
                     coreNativeAuthority: createWorkAuthority(this.readNativeGrants, topic.workspace, group ? agent.id : topic.ownerId, fence, persona),
-                    ...(this.sponsor && !group && topic.actor?.kind === 'desktop' && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args) }),
+                    ...(this.sponsor && !group && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args) }),
+                    ...(this.scheduleTimed && { scheduleTimed: (task, requestId) => this.scheduleTimed(work, task, requestId) }),
                     coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
-                    ...(config.game && { coreGame: args => this.desktopContext.gameTool(topic, config.game, agent.name, args) }),
-                    coreAA: {
-                        assertAllowed: (args, baseName) => this.agentAssistant.assertAllowed(work, args, baseName),
-                        accept: (identity, alias) => this.agentAssistant.accept(work, identity, alias),
-                        control: (taskId, action) => this.agentAssistant.controlOwnedTask(work, taskId, action)
+                    authorizeToolRecords: ids => {
+                        fence();
+                        return ids.every(recordId => this.store.db.prepare(
+                            `SELECT 1 FROM work_invocations i JOIN works w ON w.id=i.work_id
+                            WHERE w.principal=? AND w.conversation_id=? AND i.record_id=?`
+                        ).get(work.principal, key, recordId));
                     },
+                    ...(config.game && { coreGame: args => this.desktopContext.gameTool(topic, config.game, agent.name, args) }),
+                    coreAA: this.assistantContext(work, topic, signal, fence),
                     agentAlias: agent.agentAlias, agentPrompt: agent.systemPrompt,
                     phase: () => this.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=? AND dispatched=0').run(id),
                     bridge: {

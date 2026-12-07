@@ -361,4 +361,29 @@ test('Core runs a native AgentAssistant child tool in the standalone task ledger
     assert.equal(core.store.db.prepare("SELECT count(*) AS n FROM work_invocations WHERE plugin_name=?").get(childTool).n, 0);
     assert.equal(core.store.db.prepare("SELECT count(*) AS n FROM core_aa_attempts WHERE task_id=? AND state='settled'").get(task.id).n, 2);
     assert.match((await f.call(route + '/works/' + work.workId + '/tasks/' + task.id)).content, /Standalone native task result/);
+
+    let inlineCalls = 0;
+    let parentTurns = 0;
+    provider.setReply((body, res) => {
+        if (body.model === childModel) {
+            inlineCalls++;
+            assert.match(JSON.stringify(body.messages), /Ask once, without history/);
+            return reply(res, 'Native immediate result.');
+        }
+        return reply(res, parentTurns++ ? 'Returned to parent.' : [
+            '<<<[TOOL_REQUEST]>>>', 'tool_name:「始」AgentAssistant「末」,',
+            'agent_name:「始」' + name + '「末」,', 'temporary_contact:「始」true「末」,',
+            'prompt:「始」Ask once, without history.「末」', '<<<[END_TOOL_REQUEST]>>>'
+        ].join('\n'));
+    });
+    const inline = await f.call(route + '/send', { requestId: 'native-inline-parent', text: 'Native temporary contact' }, 202);
+    await wait(() => core.store.work(inline.workId)?.status === 'completed', 'immediate parent completion');
+    assert.equal(inlineCalls, 1);
+    const invocation = core.store.db.prepare(
+        "SELECT status,result_json FROM work_invocations WHERE work_id=? AND plugin_name='AgentAssistant'"
+    ).get(inline.workId);
+    assert.equal(invocation.status, 'returned');
+    assert.match(invocation.result_json, /Native immediate result/);
+    assert.deepEqual((await f.call(route + '/works/' + inline.workId + '/tasks')).tasks, []);
+
 });

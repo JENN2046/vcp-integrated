@@ -38,4 +38,8 @@ function coreJevToolAdmission({ planner, pluginManager, assertCurrent }) {
     };
 }
 
-module.exports = { coreJevToolAdmission };
+function permitsCoreJevReview(registry, toolName, env = process.env) {
+    return registry?.getAllowlist(env, { requireSelected: true })?.includes(toolName) === true;
+}
+
+module.exports = { coreJevToolAdmission, permitsCoreJevReview };

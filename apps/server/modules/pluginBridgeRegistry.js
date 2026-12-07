@@ -50,8 +50,9 @@ class PluginExecutionBridgeRegistry {
             }
             if (plugin.name === 'TopicSponsor') {
                 const { _nativeSyncTopicSponsor: ignored, ...args } = toolArgs;
-                if (typeof context.deliverCoreTopic !== 'function' ||
-                    (args.command || args.tool_name) !== 'ReplyToTopic' || args.mode === 'new_topic') {
+                if (typeof context.deliverCoreTopic !== 'function' || ![
+                    'ReplyToTopic', 'CreateTopic', 'ListAgents', 'ListGroups', 'ListRecentTopics', 'CheckNewTopics'
+                ].includes(args.command || args.tool_name)) {
                     throw Object.assign(Error('CORE_TOPIC_SPONSOR_REPLY_REQUIRED'), { code: 'CORE_TOPIC_SPONSOR_REPLY_REQUIRED' });
                 }
                 return { result: await context.deliverCoreTopic(args) };

@@ -143,6 +143,17 @@ class CoreStore {
         }
     }
 
+    // Compose two existing Core commands in one durable operation. Nested
+    // commands run under a savepoint, keeping their own rollback boundaries.
+    batch(fn) {
+        if (this.batchActive) throw failure('CORE_NESTED_BATCH_UNSUPPORTED');
+        return this.transaction(() => {
+            this.batchActive = true;
+            try { return fn(); }
+            finally { this.batchActive = false; }
+        });
+    }
+
     commandReceipt(principal, requestId) {
         if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{8,100}$/.test(requestId)) {
             throw failure('INVALID_REQUEST_ID', 400);
@@ -158,13 +169,23 @@ class CoreStore {
     }
 
     command(principal, requestId, data, apply) {
-        return this.transaction(() => {
+        const execute = () => {
             const prior = this.replay(principal, requestId, data);
             if (prior) return prior;
             const result = apply();
             this.db.prepare('INSERT INTO idempotency_receipts VALUES(?,?,?,?)').run(principal, requestId, digest(data), json(result));
             return result;
-        });
+        };
+        if (!this.batchActive) return this.transaction(execute);
+        this.db.exec('SAVEPOINT core_command');
+        try {
+            const result = execute();
+            this.db.exec('RELEASE core_command');
+            return result;
+        } catch (error) {
+            this.db.exec('ROLLBACK TO core_command; RELEASE core_command');
+            throw error;
+        }
     }
 
     ensureConversation({ workspace, key, ownerId }) {

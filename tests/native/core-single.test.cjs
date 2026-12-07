@@ -693,6 +693,26 @@ test('Core TopicSponsor delivers a canonical peer message without a desktop reci
     assert.equal(messages[1].content, 'Peer reply.');
     assert.equal(provider.calls.length, 3);
 
+    const caller = core.store.work(accepted.serverSession.executionId);
+    core.store.db.prepare("UPDATE works SET status='running' WHERE id=?").run(caller.id);
+    const invocation = { invocationId: 'fixture-sponsor-create-id' };
+    core.store.db.prepare("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES(?,?,'TopicSponsor','dispatched')")
+        .run(invocation.invocationId, caller.id);
+    const newTopic = { command: 'CreateTopic', maid: 'peer-agent', topic_name: 'Atomic sponsor fixture', initial_message: 'Initial message.' };
+    const count = () => core.store.db.prepare("SELECT count(*) n FROM core_topics WHERE owner_id='peer-agent'").get().n;
+    const before = count();
+    const originalAdmit = core.store.admit.bind(core.store);
+    core.store.admit = () => { throw Error('simulated admission failure'); };
+    await assert.rejects(core.deliverSponsoredMessage(caller, invocation, newTopic), /simulated admission failure/);
+    assert.equal(count(), before);
+    core.store.admit = originalAdmit;
+    const created = await core.deliverSponsoredMessage(caller, invocation, newTopic);
+    assert.equal(count(), before + 1);
+    const replayed = await core.deliverSponsoredMessage(caller, invocation, newTopic);
+    assert.equal(replayed.result.key, created.result.key);
+    assert.equal(count(), before + 1);
+    core.store.db.prepare("UPDATE works SET status='completed' WHERE id=?").run(caller.id);
+
     provider.setReply((_body, response) => response.end(JSON.stringify({
         choices: [{ message: { role: 'assistant',
             content: block.replace(descriptor.topicId, 'other-source-topic') }, finish_reason: 'stop' }]

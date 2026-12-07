@@ -952,7 +952,7 @@ class ChatCompletionHandler {
     //    裁剪和预算检查都放在所有展开完成之后（见下方「出站前预算」），
     //    因为展开前的消息体积和真正发给模型的体积可以差出很多。
     const agentAssistantTurn = nativeContext.currentCoreNativeAuthority()?.agentId?.startsWith('aa:');
-    const agentDelegation = admittedDelegation || agentAssistantTurn === true;
+    const agentDelegation = admittedDelegation || agentAssistantTurn && !nativeContext.isInlineAssistant();
     const contextTokenLimit = agentDelegation ? delegationLimit(originalBody.contextTokenLimit) : originalBody.contextTokenLimit;
     if (contextTokenLimit !== undefined) {
       if (DEBUG_MODE) console.log(`[ContextControl] 检测到 contextTokenLimit: ${contextTokenLimit}`);
