@@ -51,7 +51,8 @@ class PluginExecutionBridgeRegistry {
             if (plugin.name === 'TopicSponsor') {
                 const { _nativeSyncTopicSponsor: ignored, ...args } = toolArgs;
                 if (typeof context.deliverCoreTopic !== 'function' || ![
-                    'ReplyToTopic', 'CreateTopic', 'ListAgents', 'ListGroups', 'ListRecentTopics', 'CheckNewTopics'
+                    'ReplyToTopic', 'CreateTopic', 'CreateFlowlockTopic', 'ListAgents', 'ListGroups',
+                    'ListRecentTopics', 'CheckNewTopics', 'CheckUnreadMessages', 'CheckTopicOwnership'
                 ].includes(args.command || args.tool_name)) {
                     throw Object.assign(Error('CORE_TOPIC_SPONSOR_REPLY_REQUIRED'), { code: 'CORE_TOPIC_SPONSOR_REPLY_REQUIRED' });
                 }

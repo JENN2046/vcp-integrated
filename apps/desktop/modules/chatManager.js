@@ -1450,7 +1450,10 @@ export const chatManager = (() => {
             return;
         }
     
-        const historyResult = await getHistory(itemId, itemType, topicId);
+        const repository = requireHistoryRepository();
+        const historySnapshot = await repository.getHistory(itemId, itemType, topicId);
+        const displaySequence = repository.displaySequenceOf?.(historySnapshot);
+        const historyResult = orderSharedHistory(historySnapshot);
 
         if (abortIfStale()) {
             if (messageRenderer) messageRenderer.removeMessageById('loading_history');
@@ -1556,6 +1559,10 @@ export const chatManager = (() => {
         await streamProjection?.reconcileConversation?.({ itemType, itemId, topicId });
         if (abortIfStale()) return;
 
+        if (messageRenderer && Number.isSafeInteger(displaySequence) && document.visibilityState !== 'hidden') {
+            void electronAPI.acknowledgeDisplayedHistory?.({ descriptor: { itemId, itemType, topicId }, seq: displaySequence })
+                ?.catch(() => {});
+        }
         if (itemId && topicId && !(historyResult && historyResult.error)) {
             localStorage.setItem(`lastActiveTopic_${itemId}_${itemType}`, topicId);
         }

@@ -7,6 +7,10 @@ const { failure } = require('./store');
 const defaultPrompt = '请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]]。';
 const boundedDelay = seconds => Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= 3600 ? seconds : 5;
 
+// Group and agent IDs are independent native namespaces. Preserve existing
+// agent session keys and avoid collisions when a group has the same ID.
+const sessionOwner = (kind, id) => kind === 'group' ? 'group:' + id : id;
+
 class CoreFlowlock {
     constructor({ store, resolveTopic, send, publish, isCompacting }) {
         Object.assign(this, { store, resolveTopic, send, publish, isCompacting });
@@ -19,14 +23,42 @@ class CoreFlowlock {
         `);
     }
 
+    activateSponsored(work) {
+        const topic = this.resolveTopic(work);
+        if (!topic) return;
+        const children = this.store.db.prepare(`SELECT * FROM works
+            WHERE json_extract(frozen_config_json, '$.sponsoredByWorkId')=?
+            AND json_type(frozen_config_json, '$.sponsoredFlowlock')='object'`).all(work.id);
+        for (const child of children) {
+            const target = this.resolveTopic(child);
+            if (!target || target.game || child.principal !== work.principal ||
+                ['cancelled','cancelling','failed','review_required','review_released'].includes(child.status)) continue;
+            const requestId = 'sponsor_flowlock_' + child.id;
+            if (this.store.commandReceipt(child.principal, requestId)) continue;
+            const options = JSON.parse(child.frozen_config_json).sponsoredFlowlock;
+            // Consume once even if a later manual session holds the owner.
+            const active = this.store.db.prepare('SELECT 1 FROM core_flowlock WHERE owner_id=?')
+                .get(sessionOwner(target.ownerType, target.ownerId));
+            if (active) {
+                this.store.command(child.principal, requestId, { key: target.key, command: 'sponsoredFlowlock' },
+                    () => ({ active: false, skipped: 'existing-session' }));
+                continue;
+            }
+            this.control(target, child.principal, { action: 'start', requestId,
+                delaySeconds: options.delaySeconds, prompt: options.prompt, immediate: child.status === 'completed' },
+            child.status === 'completed' ? Date.now() + boundedDelay(options.delaySeconds) * 1000 : null);
+        }
+    }
+
     state(key, principal) {
         const row = this.store.db.prepare('SELECT * FROM core_flowlock WHERE conversation_id=?').get(key);
         return row ? { active: true, owner: principal === row.principal, nextAt: row.due_at, round: row.round } : { active: false };
     }
 
-    control(topic, principal, body) {
+    control(topic, principal, body, initialDueAt) {
         const result = this.store.command(principal, body.requestId, { key: topic.key, command: body }, () => {
-            const row = this.store.db.prepare('SELECT * FROM core_flowlock WHERE owner_id=?').get(topic.ownerId);
+            const owner = sessionOwner(topic.ownerType, topic.ownerId);
+            const row = this.store.db.prepare('SELECT * FROM core_flowlock WHERE owner_id=?').get(owner);
             if (row && row.principal !== principal) throw failure('FLOWLOCK_CONTROL_FORBIDDEN', 403);
             if (body.action === 'stop') {
                 this.store.db.prepare('DELETE FROM core_flowlock WHERE conversation_id=? AND principal=?').run(topic.key, principal);
@@ -40,7 +72,7 @@ class CoreFlowlock {
             this.store.db.prepare(`INSERT INTO core_flowlock(owner_id,conversation_id,principal,epoch,due_at,delay_seconds,default_prompt)
                 VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET conversation_id=excluded.conversation_id,
                 epoch=excluded.epoch,round=0,due_at=excluded.due_at,delay_seconds=excluded.delay_seconds,default_prompt=excluded.default_prompt,next_prompt=NULL`)
-                .run(topic.ownerId, topic.key, principal, randomUUID(), body.immediate === true ? Date.now() : null,
+                .run(owner, topic.key, principal, randomUUID(), initialDueAt === undefined ? (body.immediate === true ? Date.now() : null) : initialDueAt,
                     seconds, body.prompt || null);
             return { active: true, ...(oldKey && oldKey !== topic.key && { previousTopic: oldKey }) };
         });
@@ -52,7 +84,8 @@ class CoreFlowlock {
 
     afterFinal(work, content) {
         const { shouldStart, terminalType, nextHeartbeatSeconds, nextPrompt } = parse(content);
-        const { owner_id: ownerId } = this.store.db.prepare('SELECT owner_id FROM conversations WHERE id=?').get(work.conversation_id);
+        const { owner_id: id } = this.store.db.prepare('SELECT owner_id FROM conversations WHERE id=?').get(work.conversation_id);
+        const ownerId = sessionOwner(work.group_ordinal == null ? 'agent' : 'group', id);
         const row = this.store.db.prepare('SELECT * FROM core_flowlock WHERE owner_id=?').get(ownerId);
         if (row && (row.conversation_id !== work.conversation_id || row.principal !== work.principal)) return false;
         if (terminalType || row?.round >= 64) return this.endWork(work);

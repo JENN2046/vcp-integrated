@@ -260,3 +260,50 @@ test('group steering continues the current native speaker and commits one reply 
     assert.equal(older.messages[0].content, 'Start group fixture.');
 
 });
+
+test('group Flowlock starts and settles one native group continuation', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const topic = await group(f, 'sequential');
+    const phone = await f.mobile();
+    provider.setReply((_body, res) => res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: 'Group heartbeat complete.\n[[Flowlock::Stop]]' }, finish_reason: 'stop' }]
+    })));
+    await phone.call(topic.route + '/flowlock', {
+        requestId: 'native-group-flowlock-start', action: 'start', immediate: true, prompt: 'Group heartbeat fixture.'
+    });
+    await wait(() => f.core.store.db.prepare(
+        "SELECT 1 FROM works WHERE conversation_id=? AND request_id LIKE 'flowlock_%' AND status='completed'"
+    ).get(topic.key), 'group Flowlock work settles');
+    assert.deepEqual(f.core.runner.flowlock.state(topic.key), { active: false });
+    const { messages } = await phone.call(topic.route + '/messages');
+    assert.equal(messages[0].name, 'Flowlock');
+    assert.deepEqual(messages.slice(1).map(message => message.agentId), ids);
+});
+
+test('group compaction keeps the visible history and uses its checkpoint for the next member', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const topic = await group(f, 'sequential');
+    const desktop = await f.desktop();
+    const phone = await f.mobile();
+    const result = await phone.call(topic.route + '/send', {
+        requestId: 'native-group-before-compaction', text: 'Old group history marker'
+    }, 202);
+    await wait(() => f.core.store.work(result.id)?.status === 'completed', 'initial group history');
+    const path = desktop.runtime.coreSingle.route(desktop.runtime.coreSingle.mapping(topic.descriptor), 'compact');
+    const receipt = await desktop.runtime.send(path, { body: {
+        requestId: 'group-compaction-fixture', model: 'synthetic'
+    } });
+    assert.equal(receipt.success, true);
+    const history = await phone.call(topic.route + '/messages');
+    assert(history.messages.some(message => message.content === 'Old group history marker'));
+    assert(history.messages.some(message => message.id === receipt.messageId && message.contextCompaction));
+    const next = await phone.call(topic.route + '/send', {
+        requestId: 'native-group-after-compaction', text: 'Continue from group checkpoint.'
+    }, 202);
+    await wait(() => f.core.store.work(next.id)?.status === 'completed', 'group consumes checkpoint');
+    const wire = JSON.stringify(provider.calls.at(-2).messages);
+    assert.doesNotMatch(wire, /Old group history marker/);
+    assert.match(wire, /Continue from group checkpoint/);
+});

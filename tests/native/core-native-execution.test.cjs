@@ -27,14 +27,14 @@ async function fixture(t) {
     return { root, t };
 }
 
-async function mountCore(f, chat) {
+async function mountCore(f, chat, { config } = {}) {
     const app = express();
     app.use(express.json());
     const key = 'isolated-core-key';
     const core = startCoreHost({ app, chat, listenHost: '127.0.0.1', serverKey: key,
         env: { VCP_CORE_DATA_DIR: path.join(f.root, 'core') } });
     const definition = { ownerType: 'agent', ownerId: 'fixture', topicId: 'default', name: 'Fixture',
-        config: { name: 'Fixture', model: 'synthetic', systemPrompt: 'Isolated fixture.', streamOutput: false } };
+        config: config || { name: 'Fixture', model: 'synthetic', systemPrompt: 'Isolated fixture.', streamOutput: false } };
     const topic = localTopicKey(definition.ownerType, definition.ownerId, definition.topicId);
     await core.local.define(topic, definition, config => core.supportsGroup(config));
     const server = app.listen(0, '127.0.0.1');
@@ -386,4 +386,40 @@ test('Core runs a native AgentAssistant child tool in the standalone task ledger
     assert.match(invocation.result_json, /Native immediate result/);
     assert.deepEqual((await f.call(route + '/works/' + inline.workId + '/tasks')).tasks, []);
 
+});
+
+test('Core owns native function calls on an ordinary configured Work', async t => {
+    const provider = await localProvider(t);
+    const f = await fixture(t);
+    const { chat, pluginManager } = host(provider);
+    const tool = 'CoreHostedNativeFixture';
+    pluginManager.plugins.set(tool, { name: tool, pluginType: 'hybridservice', communication: { protocol: 'direct' } });
+    let effects = 0;
+    pluginManager.serviceModules.set(tool, { module: { processToolCall() { effects++; return 'native function tool result'; } } });
+    t.after(() => {
+        pluginManager.plugins.delete(tool);
+        pluginManager.serviceModules.delete(tool);
+    });
+    const { core, route } = await mountCore(f, chat, { config: {
+        name: 'FC fixture', model: 'synthetic', systemPrompt: 'Only call the isolated fixture.',
+        executionPolicy: { enableVcpToolInjection: true }
+    } });
+    let calls = 0;
+    provider.setReply((body, res) => {
+        assert.equal(body.tools[0].function.name, 'vcptools');
+        if (calls++ === 0) return res.end(JSON.stringify({ choices: [{
+            message: { role: 'assistant', content: null, tool_calls: [{
+                id: 'native-fc-fixture', type: 'function',
+                function: { name: 'vcptools', arguments: JSON.stringify({ tool_name: tool }) }
+            }] }, finish_reason: 'tool_calls'
+        }] }));
+        assert.match(JSON.stringify(body.messages), /native function tool result/);
+        return reply(res, 'Native function completed.');
+    });
+    const work = await f.call(route + '/send', { requestId: 'native-fc-normal-parent', text: 'Invoke the fixture.' }, 202);
+    t.after(() => core.close());
+    await wait(() => core.store.work(work.workId)?.status === 'completed', 'native function settles');
+    assert.equal(effects, 1);
+    assert.equal(core.store.db.prepare('SELECT status FROM work_invocations WHERE work_id=? AND plugin_name=?')
+        .get(work.workId, tool).status, 'returned');
 });

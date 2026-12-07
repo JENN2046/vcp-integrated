@@ -1389,7 +1389,7 @@ class ChatCompletionHandler {
       });
 
       const willStreamResponse = isOriginalRequestStreaming;
-      const hostedExtension = admittedAgentAssistant || agentAssistantTurn ? vcpchatExtensions : undefined;
+      const hostedExtension = admittedAgentAssistant || agentAssistantTurn || nativeContext.isCoreTurn() ? vcpchatExtensions : undefined;
       const nativeTools = resolveNativeVcpTools(originalBody, hostedExtension, vcpToolUseForbidden);
       const ownsNativeVcpTools = nativeTools.owned;
       originalBody = nativeTools.body;

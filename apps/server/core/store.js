@@ -72,6 +72,10 @@ class CoreStore {
                 result_json TEXT, error_code TEXT
             );
             CREATE INDEX IF NOT EXISTS core_invocations_work ON work_invocations(work_id);
+            CREATE TABLE IF NOT EXISTS core_topic_reads (
+                topic_id TEXT NOT NULL, principal TEXT NOT NULL, read_seq INTEGER NOT NULL,
+                PRIMARY KEY(topic_id,principal)
+            );
             CREATE TABLE IF NOT EXISTS idempotency_receipts (
                 principal TEXT NOT NULL, op_id TEXT NOT NULL, request_hash TEXT NOT NULL,
                 result_json TEXT NOT NULL, PRIMARY KEY(principal, op_id)
@@ -269,7 +273,7 @@ class CoreStore {
             if (this.db.prepare('SELECT count(*) AS n FROM works WHERE principal=? AND created_at>?').get(principal, Date.now() - 60000).n >= 20) {
                 throw failure('SUBMISSION_RATE_LIMIT', 429);
             }
-            const { attachments, config, link, recovery, desktopReferences, senderName, senderRole } = prepare();
+            const { attachments, config, link, recovery, desktopReferences, senderName, senderRole, historyMetadata } = prepare();
             const group = topic.ownerType === 'group';
             const ordinal = group ? this.nextGroupOrdinal(topic.key) : null;
             if (input.redo && !config.regenerateReply) {
@@ -290,7 +294,7 @@ class CoreStore {
             const seq = existingUser ? this.head(topic.key) : this.insertMessage({
                 id: userId, key: topic.key, role: senderRole || 'user', content: input.text,
                 attachments, desktopReferences, senderName, after: ordinal,
-                historyMetadata: group ? { groupId: topic.ownerId, topicId: topic.topicId, isGroupMessage: true } : null
+                historyMetadata: group ? { groupId: topic.ownerId, topicId: topic.topicId, isGroupMessage: true, ...historyMetadata } : historyMetadata
             });
             if (!existingUser) link?.(userId);
             this.db.prepare(`INSERT INTO works
@@ -328,6 +332,12 @@ class CoreStore {
             AND status IN ('queued','running','waiting_approval','cancelling','review_required')`).get(key)) {
             throw failure('WORK_SAFE_BOUNDARY_PENDING');
         }
+    }
+
+    hasMediaHistory(key) {
+        return Boolean(this.db.prepare(`SELECT 1 FROM messages WHERE conversation_id=? AND deleted=0 AND
+            EXISTS (SELECT 1 FROM json_each(attachments_json) WHERE
+                json_extract(value, '$.type') LIKE 'image/%') LIMIT 1`).get(key));
     }
 
     compactionHistory(key) {
@@ -552,7 +562,7 @@ class CoreStore {
                     try {
                         const result = this.finish(work.id);
                         if (result.status === 'running') this.setState(work.id, 'queued');
-                        else if (result.status === 'completed' && work.group_ordinal === null) onFinal?.(work, parse(work.pending_final_json).content);
+                        else if (result.status === 'completed' && !parse(work.frozen_config_json).game) onFinal?.(work, parse(work.pending_final_json).content);
                         continue;
                     }
                     catch (error) { if (error.code !== 'WORK_FINAL_UNSETTLED') throw error; }

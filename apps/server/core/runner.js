@@ -42,7 +42,17 @@ class CoreRunner {
     recover() {
         this.store.recover(work => Boolean(this.resolveAcceptedTopic(work)),
             (work, content) => this.flowlock.afterFinal(work, content));
+        const parents = this.store.db.prepare(`SELECT p.* FROM works p
+            WHERE p.status='completed' AND EXISTS(SELECT 1 FROM works c
+                WHERE json_extract(c.frozen_config_json, '$.sponsoredByWorkId')=p.id
+                AND json_type(c.frozen_config_json, '$.sponsoredFlowlock')='object')`).all();
+        for (const parent of parents) this.activateSponsored(parent);
         this.wake();
+    }
+
+    activateSponsored(work) {
+        try { this.flowlock.activateSponsored?.(work); }
+        catch (error) { console.warn('[Core] Sponsored Flowlock:', error.code || error.name); }
     }
 
     publish(key, type, data) {
@@ -152,7 +162,7 @@ class CoreRunner {
                 let flowlockChanged;
                 const result = this.store.transaction(() => {
                     const receipt = this.store.finish(id);
-                    if (!group) {
+                    if (!config.game) {
                         if (receipt.status === 'completed') flowlockChanged = this.flowlock.afterFinal(work, content);
                         else if (receipt.status === 'failed') {
                             this.flowlock.endWork(work);
@@ -161,6 +171,7 @@ class CoreRunner {
                     }
                     return receipt;
                 });
+                if (result.status === 'completed') this.activateSponsored(work);
                 if (flowlockChanged) this.publish(key, 'flowlock_state', {});
                 if (Number.isSafeInteger(result.seq)) this.publish(key, 'change_seq', { seq: result.seq });
                 observe('work_state', result);
@@ -168,7 +179,12 @@ class CoreRunner {
         });
         let sink;
         let errorCode;
-        const runTurn = (body) => {
+        const runTurn = (body, policy = config.executionPolicy) => {
+            if (policy?.enableVcpToolInjection && !config.game) {
+                const { hostedNativeToolFields } = require('../modules/nativeToolDebug');
+                const fields = hostedNativeToolFields();
+                body = { ...body, ...fields, vcpchatExtensions: { ...body.vcpchatExtensions, ...fields.vcpchatExtensions } };
+            }
             sink = createSink();
             return this.chat.executeTurn({ body, signal, clientIp: null }, sink);
         };
@@ -177,7 +193,7 @@ class CoreRunner {
             const topic = this.resolveAcceptedTopic(work);
             if (!topic) throw failure('WORK_AUTHORITY_REVOKED');
             if (config.game) this.desktopContext.gameNode(topic);
-            if (!group && !config.regenerateReply) await this.automaticCompaction(topic, work, config, signal, fence);
+            if (!config.game && !config.regenerateReply) await this.automaticCompaction(topic, work, config, signal, fence);
             const execute = async (agent, turn) => {
                 // Admission fixed this Work's identity and prompt together. Native
                 // persona edits affect later Work, not this Work's stable authority.
@@ -187,7 +203,7 @@ class CoreRunner {
                 return native.runCoreTurn({
                     workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
                     coreNativeAuthority: createWorkAuthority(this.readNativeGrants, topic.workspace, group ? agent.id : topic.ownerId, fence, persona),
-                    ...(this.sponsor && !group && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args) }),
+                    ...(this.sponsor && !config.game && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args, agent) }),
                     ...(this.scheduleTimed && { scheduleTimed: (task, requestId) => this.scheduleTimed(work, task, requestId) }),
                     coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
                     authorizeToolRecords: ids => {
@@ -276,7 +292,7 @@ class CoreRunner {
             return;
         }
         const result = this.store.transaction(() => {
-            if (!group) this.flowlock.endWork(work);
+            if (!config.game) this.flowlock.endWork(work);
             if (this.store.unresolved(id)) return this.store.review(id, 'TOOL_EXECUTION_UNCONFIRMED');
             if (['CORE_PROVIDER_OUTCOME_UNKNOWN', 'CORE_COMPACTION_OUTCOME_UNKNOWN'].includes(errorCode)) return this.store.review(id, errorCode);
             if (state.status === 'cancelling' || signal.aborted) return this.store.setState(id, 'cancelled');

@@ -228,6 +228,7 @@ async function refreshCore(topic, readApi, context, current) {
  await displayHistory(rows,current);
  if(!current())return;
  cursor=seq;historyKey=topic.key;baselineReady=true;
+ if(Number.isSafeInteger(seq))void api(base+'/read-marker',{seq},{},undefined,true).catch(()=>{});
  attachmentStates.value=Object.fromEntries(rows.flatMap(message=>message.attachments.map(item=>[
   message.id+'/'+item.id,{state:'available',type:item.type}
  ])));

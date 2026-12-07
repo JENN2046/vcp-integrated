@@ -12,6 +12,7 @@ module.exports = {
         getNativeDeletionContext: invoke('native-sync:directory-context', 'scope'),
         getNativeExecutionStatus: invoke('native-sync:executions', 'itemId', 'itemType', 'topicId', 'refresh'),
         getNativeTaskResult: invoke('native-sync:task-result', 'itemId', 'itemType', 'topicId', 'executionId', 'nativeTaskId'),
+        acknowledgeDisplayedHistory: invoke('native-sync:read-marker', 'payload'),
         coreCompact: invoke('native-sync:core-compact', 'payload'),
         coreFlowlock: invoke('native-sync:core-flowlock', 'payload'),
         coreTimedTool: invoke('native-sync:core-timed-tool', 'payload'),

@@ -110,6 +110,11 @@ class CoreSingleClient {
         }
     }
 
+    async acknowledgeDisplayedHistory(descriptor, seq) {
+        if (!Number.isSafeInteger(seq) || seq < 0) throw fail('INVALID_CORE_CURSOR');
+        return this.runtime.send(this.route(this.mapping(descriptor), 'read-marker'), { body: { seq } });
+    }
+
     async upload(mapping, messageId, item) {
         const r = this.runtime;
         if (!r.attachments) throw fail('ATTACHMENTS_NOT_ENABLED');

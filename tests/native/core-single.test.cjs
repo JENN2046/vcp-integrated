@@ -710,8 +710,36 @@ test('Core TopicSponsor delivers a canonical peer message without a desktop reci
     assert.equal(count(), before + 1);
     const replayed = await core.deliverSponsoredMessage(caller, invocation, newTopic);
     assert.equal(replayed.result.key, created.result.key);
-    assert.equal(count(), before + 1);
+    const unread = await core.deliverSponsoredMessage(caller, invocation, {
+        command: 'CheckUnreadMessages', maid: 'peer-agent'
+    });
+    assert(unread.result.unread_topics.some(topic => topic.topic_id === created.result.key));
+    const owned = await core.deliverSponsoredMessage(caller, invocation, {
+        command: 'CheckTopicOwnership', maid: 'peer-agent', topic_id: created.result.key
+    });
+    assert.equal(owned.result.is_owner, true);
+    const failedFlowlock = await core.deliverSponsoredMessage(caller, invocation, {
+        ...newTopic, command: 'CreateFlowlockTopic', topic_name: 'Other operation'
+    }).catch(error => error);
+    assert.equal(failedFlowlock.code, 'REQUEST_ID_REUSED');
+    const flowlockInvocation = { invocationId: 'fixture-flowlock-create-id' };
+    core.store.db.prepare("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES(?,?,'TopicSponsor','dispatched')")
+        .run(flowlockInvocation.invocationId, caller.id);
+    const flowlock = await core.deliverSponsoredMessage(caller, flowlockInvocation, {
+        ...newTopic, command: 'CreateFlowlockTopic', topic_name: 'Sponsored Flowlock fixture',
+        flowlock_heartbeat: '60', flowlock_prompt: 'Continue later.'
+    });
+    assert.equal(core.runner.flowlock.state(flowlock.result.key).active, false);
+
+    assert.equal(count(), before + 2);
     core.store.db.prepare("UPDATE works SET status='completed' WHERE id=?").run(caller.id);
+    core.runner.activateSponsored(caller);
+    assert.equal(core.runner.flowlock.state(flowlock.result.key).active, true);
+    core.runner.flowlock.control(core.topic(core.liveActor(caller.principal), f.workspace, flowlock.result.key, 'execute'),
+        caller.principal, { action: 'stop', requestId: 'stop-sponsored-flowlock-fixture' });
+    core.runner.activateSponsored(caller);
+    assert.equal(core.runner.flowlock.state(flowlock.result.key).active, false);
+
 
     provider.setReply((_body, response) => response.end(JSON.stringify({
         choices: [{ message: { role: 'assistant',
