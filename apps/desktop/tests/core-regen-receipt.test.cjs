@@ -5,6 +5,21 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { CoreSingleClient } = require('../modules/services/nativeSync/coreSingleClient');
+const { durableJson } = require('../modules/services/nativeSync/durableJson');
+
+function createClient(runtime) {
+    return new CoreSingleClient({
+        ...runtime,
+        captureRedoAuthority: () => ({
+            identity: { origin: 'https://core.example.test', workspace: 'personal',
+                storageId: 'storage-fixture', deviceId: 'device-fixture' },
+            assertCurrent() {},
+            send: runtime.send,
+            writeDraft: durableJson
+        })
+    });
+}
+
 
 test('redo admission survives a lost reply and a restarted client', async t => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'vcp-redo-receipt-'));
@@ -30,7 +45,7 @@ test('redo admission survives a lost reply and a restarted client', async t => {
         }
     };
     function start() {
-        const client = new CoreSingleClient(runtime);
+        const client = createClient(runtime);
         client.mapping = () => ({ sharedId: 'topic' });
         client.route = (_mapping, route) => route;
         client.observe = () => {};
@@ -64,7 +79,7 @@ test('an empty receipt followed by a throttled retry must keep the original redo
         }
     };
     function start() {
-        const client = new CoreSingleClient(runtime);
+        const client = createClient(runtime);
         client.mapping = () => ({ sharedId: 'topic' });
         client.route = (_mapping, route) => route;
         client.observe = () => {};
@@ -93,7 +108,7 @@ test('recovering an earlier redo receipt cannot report a different target as sub
             return { id: 'work-2' };
         }
     };
-    const client = new CoreSingleClient(runtime);
+    const client = createClient(runtime);
     client.mapping = () => ({ sharedId: 'topic' });
     client.route = (_mapping, route) => route;
     client.observe = () => {};
@@ -125,7 +140,7 @@ test('a redo with a changed confirmed suffix is never confused with a pending or
             throw Object.assign(Error('response lost'), { code: 'NETWORK_UNAVAILABLE' });
         }
     };
-    const client = new CoreSingleClient(runtime);
+    const client = createClient(runtime);
     client.mapping = () => ({ sharedId: 'topic' });
     client.route = (_mapping, route) => route;
     client.observe = () => {};
@@ -165,7 +180,7 @@ test('settlement releases a changed P0 target only after an authoritative closur
             return { id: 'work-2' };
         }
     };
-    const client = new CoreSingleClient(runtime);
+    const client = createClient(runtime);
     client.mapping = () => ({ sharedId: 'topic' });
     client.route = (_mapping, route) => route;
     client.observe = () => {};
@@ -201,7 +216,7 @@ test('once settlement is pending, a restart cannot send the old redo even when s
         }
     };
     function open() {
-        const client = new CoreSingleClient(runtime);
+        const client = createClient(runtime);
         client.mapping = () => ({ sharedId: 'topic' });
         client.route = (_mapping, route) => route;
         client.observe = () => {};

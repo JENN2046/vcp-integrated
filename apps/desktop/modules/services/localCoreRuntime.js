@@ -10,7 +10,7 @@ const { openCoreWs, SCOPES } = require('./coreWsClient.cjs');
 const { registerNativeSyncQueries } = require('./nativeSync/queries');
 const { durableJson } = require('./nativeSync/durableJson');
 const { ownedJson } = require('./nativeSync/sharedLocal');
-const { fail } = require('./nativeSync/protocol');
+const { fail, stable } = require('./nativeSync/protocol');
 const { DesktopAttachments } = require('./nativeSync/attachments');
 const { extractAgentDTO } = require('../../VCPDistributedServer/Plugin/VCPMobileSync/dto/agent.dto');
 const { extractGroupDTO } = require('../../VCPDistributedServer/Plugin/VCPMobileSync/dto/group.dto');
@@ -283,6 +283,41 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         await durableJson(remoteProjection, Object.fromEntries([...owners].map(([key, row]) => [key, row.topics.map(topic => topic.id)])));
         notifyDirectory?.();
     }
+    let redoAuthorityGeneration = 0, redoDraftWrites = 0, redoPairing = false;
+    const redoIdentity = () => ({
+        origin: endpoint.origin, workspace, storageId, deviceId: remote ? remoteSession?.deviceId : null
+    });
+    async function configureConnection({ origin, pairCode }) {
+        runtime.assertSharedAccess();
+        if (rulePublication) throw fail('CORE_CONFIGURATION_BUSY');
+        if (!remote || origin !== endpoint.origin) throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
+        const candidate = pairCode ? await enroll(pairCode) : credential;
+        const ticket = pairCode ? null : status.startRequest();
+        let inspection;
+        try { inspection = await inspectCredential(candidate, ticket); }
+        catch (error) { if (ticket) status.sessionFailed(ticket, error); throw error; }
+        runtime.assertSharedAccess();
+        const device = pairCode ? { encrypted: storage.encryptString(candidate).toString('base64') } : null;
+        await persistConnection(device);
+        runtime.assertSharedAccess();
+        if (ticket && !status.verifySession(ticket, inspection.permissions, { identityVerified: true })) {
+            throw fail('CORE_CONNECTION_CHANGED');
+        }
+        credential = candidate;
+        permissions = inspection.permissions;
+        remoteSession = inspection;
+        status.activate(permissions);
+        // Reopen only the native observation stream; never replay a Work or command.
+        const observer = runtime.coreSingle.observer;
+        const mapping = observer && runtime.localTopics.get(observer.key);
+        if (observer) {
+            await runtime.coreSingle.close();
+            runtime.assertSharedAccess();
+            if (mapping) runtime.coreSingle.observe(mapping);
+        }
+        return { remote: true, authenticated: true, read: permissions.has('read'), config: permissions.has('config') };
+    }
+
     const runtime = {
         enabled: true, root, dir, workspace, base, queue, notify, notifyExecutionStatus, notifyGroupEvent, storeAttachment, readOnly: false,
         notifyTrustedApproval: remote ? (type, event) => notifyTrustedApproval?.(type, event, endpoint.origin, workspace) : undefined,
@@ -296,6 +331,40 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             finally { if (commands.get(key) === op) commands.delete(key); }
         } },
         close: null,
+        captureRedoAuthority() {
+            const identity = redoIdentity();
+            const key = stable(identity);
+            const generation = redoAuthorityGeneration;
+            const assertCurrent = () => {
+                runtime.assertSharedAccess();
+                if (!identity.storageId || remote && !identity.deviceId || redoPairing ||
+                    redoAuthorityGeneration !== generation || stable(redoIdentity()) !== key) {
+                    throw fail('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
+                }
+            };
+            assertCurrent();
+            return {
+                identity, assertCurrent,
+                async send(route, options) {
+                    assertCurrent();
+                    try {
+                        return await runtime.send(route, options);
+                    } finally {
+                        assertCurrent();
+                    }
+                },
+                async writeDraft(file, value) {
+                    assertCurrent();
+                    // A new pairing must not publish while a draft change is committing.
+                    redoDraftWrites++;
+                    try {
+                        await durableJson(file, value);
+                    } finally {
+                        redoDraftWrites--;
+                    }
+                }
+            };
+        },
         assertSharedAccess() { if (runtime.closed) throw fail('HOST_DRAINING'); assertActive(); },
         async getSessionStatus() {
             if (!remote) return null;
@@ -313,35 +382,16 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 throw error;
             }
         },
-        async configureConnection({ origin, pairCode }) {
-            runtime.assertSharedAccess();
-            if (rulePublication) throw fail('CORE_CONFIGURATION_BUSY');
-            if (!remote || origin !== endpoint.origin) throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
-            const candidate = pairCode ? await enroll(pairCode) : credential;
-            const ticket = pairCode ? null : status.startRequest();
-            let inspection;
-            try { inspection = await inspectCredential(candidate, ticket); }
-            catch (error) { if (ticket) status.sessionFailed(ticket, error); throw error; }
-            runtime.assertSharedAccess();
-            const device = pairCode ? { encrypted: storage.encryptString(candidate).toString('base64') } : null;
-            await persistConnection(device);
-            runtime.assertSharedAccess();
-            if (ticket && !status.verifySession(ticket, inspection.permissions, { identityVerified: true })) {
-                throw fail('CORE_CONNECTION_CHANGED');
+        async configureConnection(options) {
+            if (!options.pairCode) return configureConnection(options);
+            if (redoPairing || redoDraftWrites) throw fail('CORE_CONFIGURATION_BUSY');
+            redoPairing = true;
+            redoAuthorityGeneration++;
+            try {
+                return await configureConnection(options);
+            } finally {
+                redoPairing = false;
             }
-            credential = candidate;
-            permissions = inspection.permissions;
-            remoteSession = inspection;
-            status.activate(permissions);
-            // Reopen only the native observation stream; never replay a Work or command.
-            const observer = runtime.coreSingle.observer;
-            const mapping = observer && runtime.localTopics.get(observer.key);
-            if (observer) {
-                await runtime.coreSingle.close();
-                runtime.assertSharedAccess();
-                if (mapping) runtime.coreSingle.observe(mapping);
-            }
-            return { remote: true, authenticated: true, read: permissions.has('read'), config: permissions.has('config') };
         },
         getNativeWsAccess() {
             if (!remote) return null;
