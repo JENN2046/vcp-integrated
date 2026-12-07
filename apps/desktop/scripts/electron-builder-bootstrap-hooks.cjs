@@ -4,8 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { createRuntimeClosureManifest, validateRuntimePolicy } = require('../modules/bootstrap/runtime-closure');
-const { readPackagedFile } = require('../modules/bootstrap/packed-runtime');
-const { verifyAuthorityBinary } = require('../modules/services/chatDataService/authorityControl');
+const { readPackagedFile, verifyPackagedCdsAuthority } = require('../modules/bootstrap/packed-runtime');
 const { verifyWindowPackage } = require('./lib/window-package-contract.cjs');
 
 module.exports = async function afterPack(context) {
@@ -23,8 +22,7 @@ module.exports = async function afterPack(context) {
     const resourcesDirectory = context.electronPlatformName === 'darwin'
         ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
         : path.join(context.appOutDir, 'resources');
-    if (!manifest.rustRuntime) throw new Error('CDS runtime is required for packaging');
-    await verifyAuthorityBinary(path.join(resourcesDirectory, 'app.asar.unpacked', manifest.rustRuntime));
+    await verifyPackagedCdsAuthority({ resourcesDirectory, manifest });
     // A ready main renderer is not proof that auxiliary windows were shipped.
     // Fail the build on omissions or stale bytes before emitting a closure receipt.
     verifyWindowPackage({

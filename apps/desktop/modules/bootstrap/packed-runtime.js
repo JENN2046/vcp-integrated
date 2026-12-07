@@ -2,7 +2,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { sha256Buffer } = require('./runtime-closure');
+const { resolveContainedPath, runtimeExecutableRelative, sha256Buffer, verifyDirectoryAgainstManifest } = require('./runtime-closure');
+const { verifyAuthorityBinary } = require('../services/chatDataService/authorityControl');
 
 function readPackagedFile({ resourcesDirectory, relativePath, asar = null } = {}) {
     const unpacked = path.join(resourcesDirectory, 'app.asar.unpacked', relativePath);
@@ -36,4 +37,24 @@ function verifyPackagedRuntime({ resourcesDirectory, manifest, asar = null } = {
     return { ok: failures.length === 0, failures };
 }
 
-module.exports = { readPackagedFile, verifyPackagedRuntime };
+async function verifyPackagedCdsAuthority({ resourcesDirectory, manifest }) {
+    const binary = runtimeExecutableRelative(manifest.platform, manifest.arch);
+    const sidecar = binary + '.authority.json';
+    const files = (manifest.files || []).filter(entry => entry.path === binary || entry.path === sidecar);
+    if (manifest.rustRuntime !== binary || files.length !== 2 ||
+        !files.some(entry => entry.path === binary) || !files.some(entry => entry.path === sidecar)) {
+        throw Object.assign(new Error('CDS binary and authority manifest are required in the runtime closure'),
+            { code: 'HISTORY_AUTHORITY_BUILD_UNVERIFIED' });
+    }
+
+    // CDS opens these files directly from the filesystem at runtime.
+    const root = path.join(resourcesDirectory, 'app.asar.unpacked');
+    await verifyAuthorityBinary(resolveContainedPath(root, binary));
+    const result = verifyDirectoryAgainstManifest({ root, manifest: { files } });
+    if (!result.ok) {
+        throw Object.assign(new Error('CDS authority differs from the runtime closure'),
+            { code: 'HISTORY_AUTHORITY_BUILD_UNVERIFIED' });
+    }
+}
+
+module.exports = { readPackagedFile, verifyPackagedRuntime, verifyPackagedCdsAuthority };

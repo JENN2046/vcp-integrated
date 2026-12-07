@@ -106,7 +106,9 @@ function createRuntimeClosureManifest({ projectRoot, buildId = null, platform = 
         ...loadWebAwesomeFiles(root),
         ...NATIVE_MODULES.flatMap(moduleId => nativeBinaryFiles(root, moduleId)),
     ];
-    if (fs.existsSync(path.join(root, rustRuntime))) candidates.push(rustRuntime);
+    if (fs.existsSync(path.join(root, rustRuntime))) {
+        candidates.push(rustRuntime, rustRuntime + '.authority.json');
+    }
     if (fs.existsSync(path.join(root, voiceInputRuntime))) candidates.push(voiceInputRuntime);
     const files = [...new Set(candidates)].filter(relativePath => fs.existsSync(path.join(root, relativePath))).sort().map(relativePath => {
         const absolute = path.join(root, relativePath);
