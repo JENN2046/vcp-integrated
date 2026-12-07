@@ -398,6 +398,9 @@ class CoreStore {
         return this.command(principal, requestId, { key, id, action: 'steer', text }, () => {
             const work = this.work(id);
             if (!work || work.conversation_id !== key) throw failure('WORK_NOT_FOUND', 404);
+            if (work.group_ordinal === null && active.has(work.status) && parse(work.frozen_config_json).regenerateReply) {
+                throw failure('CORE_REGENERATION_STEERING_FORBIDDEN');
+            }
             if (!['queued', 'running', 'waiting_approval'].includes(work.status) || work.pending_final_json) {
                 throw failure('WORK_STEERING_WINDOW_CLOSED');
             }

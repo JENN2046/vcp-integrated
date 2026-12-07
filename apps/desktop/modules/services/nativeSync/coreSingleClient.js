@@ -188,13 +188,18 @@ class CoreSingleClient {
         return r.execution.run(mapping.sharedId, async () => {
             const file = this.file(mapping, 'redo-draft');
             let draft = await ownedJson(r.root, file, { optional: true });
+            const retrying = Boolean(draft?.requestId);
             let receipt;
-            if (draft?.requestId) {
+            if (retrying) {
                 const query = new URLSearchParams({ requestId: draft.requestId });
                 const { executions } = await r.send(this.route(mapping, 'receipt?' + query));
                 receipt = executions?.[0];
-                if (!receipt && (draft.targetId !== targetId || draft.revision !== revision || stable(draft.expectedTail ?? null) !== stable(expectedTail ?? null))) {
-                    throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
+                if (draft.targetId !== targetId || draft.revision !== revision ||
+                    stable(draft.expectedTail ?? null) !== stable(expectedTail ?? null)) {
+                    if (!receipt?.id) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
+                    await durableJson(file, {});
+                    this.observe(mapping);
+                    throw fail('CORE_PREVIOUS_REGENERATION_RECOVERED');
                 }
             } else {
                 await r.define(descriptor);
@@ -207,7 +212,8 @@ class CoreSingleClient {
                         body: { requestId: draft.requestId, revision: draft.revision, ...(draft.expectedTail && { expectedTail: draft.expectedTail }) }
                     });
                 } catch (error) {
-                    if (error.status >= 400 && error.status < 500 && error.code !== 'REQUEST_ID_REUSED') {
+                    // Rejection of a retry cannot settle the original in-flight request.
+                    if (!retrying && error.status >= 400 && error.status < 500 && error.code !== 'REQUEST_ID_REUSED') {
                         await durableJson(file, {});
                     }
                     throw error;

@@ -134,3 +134,44 @@ test('an older-redo Work supplies only the prefix to the native request builder'
         { revision: 1, delete: false, text: 'Concurrent edit' });
     await assert.rejects(service.buildPacket(topic, work, config), { code: 'CORE_REGENERATION_HISTORY_CHANGED' });
 });
+
+for (const variant of ['last', 'older']) {
+    test(`${variant} redo rejects steering before any history or receipt changes and can finish`, t => {
+        const f = fixture(t);
+        const target = variant === 'older' ? f.earlierTarget() : { id: f.original[3], revision: 1 };
+        const pending = f.redo(target);
+        f.store.setState(pending.workId, 'running');
+        const seq = f.store.head(topic.key);
+        const rejectedId = 'steer-during-' + variant;
+        assert.throws(() => f.store.steer(topic.key, principal, rejectedId, pending.workId, 'do not append'),
+            { code: 'CORE_REGENERATION_STEERING_FORBIDDEN', status: 409 });
+        assert.equal(f.store.head(topic.key), seq);
+        assert.equal(f.store.work(pending.workId).steering_count, 0);
+        assert.equal(f.store.steeringReceipt(topic.key, principal, rejectedId, pending.workId), null);
+        assert.deepEqual(ids(f.store), f.original);
+        const result = f.finish(pending.workId);
+        assert.equal(result.status, 'completed');
+        assert.deepEqual(ids(f.store), [...f.original.slice(0, variant === 'older' ? 1 : 3), result.replyId]);
+    });
+}
+
+test('ordinary steering keeps its receipt and accepted deliveries replay even when new steering is disabled', t => {
+    const f = fixture(t);
+    const pending = f.store.admit(topic, principal, 'ordinary-work', { text: 'start' }, () => ({ config: {} }));
+    f.store.setState(pending.workId, 'running');
+    const requestId = 'accepted-steering';
+    const accepted = f.store.steer(topic.key, principal, requestId, pending.workId, 'ordinary follow-up');
+    assert.equal(f.store.work(pending.workId).steering_count, 1);
+    assert.deepEqual(f.store.steeringReceipt(topic.key, principal, requestId, pending.workId), { ...accepted, requestId });
+    // Simulate a pre-upgrade receipt on a regeneration Work without resubmitting it.
+    f.store.db.prepare('UPDATE works SET frozen_config_json=? WHERE id=?')
+        .run(JSON.stringify({ regenerateReply: { id: f.original[3], revision: 1 } }), pending.workId);
+    f.reopen();
+    const seq = f.store.head(topic.key);
+    assert.deepEqual(f.store.steer(topic.key, principal, requestId, pending.workId, 'ordinary follow-up'), accepted);
+    assert.deepEqual(f.store.steeringReceipt(topic.key, principal, requestId, pending.workId), { ...accepted, requestId });
+    assert.throws(() => f.store.steer(topic.key, principal, 'another-steering', pending.workId, 'new follow-up'),
+        { code: 'CORE_REGENERATION_STEERING_FORBIDDEN' });
+    assert.equal(f.store.head(topic.key), seq);
+    assert.equal(f.store.work(pending.workId).steering_count, 1);
+});

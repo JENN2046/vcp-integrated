@@ -879,6 +879,7 @@ function sharedRegenerationError(error) {
         SHARED_REGENERATION_IN_PROGRESS: '此话题的回复正在重新生成。',
         CORE_REGENERATION_IN_PROGRESS: '此话题的回复正在重新生成。',
         CORE_PREVIOUS_SUBMISSION_UNCONFIRMED: '上次提交的结果尚未确认，请查看任务状态。',
+        CORE_PREVIOUS_REGENERATION_RECOVERED: '已找回上次重新回复的任务。本次选择的回复尚未提交，请重新操作。',
         SHARED_TOPIC_BUSY: '此话题还有执行正在处理，请查看任务状态。',
         SHARED_READ_ONLY: '此共享话题当前为只读。',
         SHARED_RESULT_REQUIRES_REVIEW: '原执行结果尚待核对，请查看任务状态。',
@@ -890,7 +891,7 @@ function sharedRegenerationError(error) {
         RESPONSE_ABORTED: '回复已中断，请查看任务状态。',
         STREAM_INCOMPLETE: '回复连接中断，请查看任务状态。',
     }[code];
-    return `${reason || '暂时无法确认重新回复，请查看任务状态。'}${statusCode}`;
+    return `${typeof reason === 'string' ? reason : '暂时无法确认重新回复，请查看任务状态。'}${statusCode}`;
 }
 
 async function handleRegenerateResponse(originalAssistantMessage, requestedScope = null) {

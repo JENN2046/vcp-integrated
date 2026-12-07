@@ -1714,7 +1714,8 @@ async function confirmSteering(context,intent,receipt){
  else settle();
 }
 async function rejectSteering(context,intent,error){
- const definite=error.status===409&&error.code==='WORK_STEERING_WINDOW_CLOSED'||
+ const regenerating=error.status===409&&error.code==='CORE_REGENERATION_STEERING_FORBIDDEN';
+ const definite=regenerating||error.status===409&&error.code==='WORK_STEERING_WINDOW_CLOSED'||
   error.status===404&&error.code==='WORK_NOT_FOUND'||
   error.status===429&&error.code==='WORK_STEERING_LIMIT';
  if(!definite)return;
@@ -1733,7 +1734,8 @@ async function rejectSteering(context,intent,error){
    if(saved)localStorage.removeItem(key);
    delete draft.coreSteering;
    if(draft.taskQuote?.id===intent.workId)draft.taskQuote.rejected=true;
-   draft.steeringDelivery='服务端已拒绝追加，草稿已保留。';
+   draft.steeringDelivery=regenerating?'重新回复期间不能追加指令。草稿已保留，请等重新回复结束后取消任务引用，再发送。'
+    :'服务端已拒绝追加，草稿已保留。';
    steeringStorageError.value='';
   }catch{steeringStorageError.value='服务端已拒绝追加，浏览器暂无法更新本机记录。';}
  });
