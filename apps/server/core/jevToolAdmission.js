@@ -5,14 +5,9 @@
 // This fence never grants execution or replaces native approval.
 const deny = code => { throw Object.assign(Error(code), { code }); };
 
-function coreJevToolAdmission({ planner, pluginManager, env = process.env, assertCurrent }) {
+function coreJevToolAdmission({ planner, pluginManager, assertCurrent }) {
     const registry = planner.thirdPartyRegistry;
     const allowed = () => {
-        // Do not silently reinterpret a prior, nonempty Core selection as
-        // consent to a different native policy. Review and remove it first.
-        if (String(env.VCP_CORE_JEV_TOOL_ALLOWLIST || '').trim()) {
-            deny('CORE_JEV_TOOL_POLICY_MIGRATION_REQUIRED');
-        }
         const names = registry?.getAllowlist(planner.env, { requireSelected: true });
         if (!Array.isArray(names) || !names.length) deny('CORE_JEV_TOOL_NOT_ADMITTED');
         return new Set(names);

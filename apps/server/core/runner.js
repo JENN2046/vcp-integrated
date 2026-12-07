@@ -8,7 +8,7 @@ const { failure } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
 
 class CoreRunner {
-    constructor({ store, chat, resolveAcceptedTopic, buildPacket, allowedAgents, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias }) {
+    constructor({ store, chat, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias }) {
         this.store = store;
         this.chat = chat;
         this.attachments = attachments;
@@ -24,7 +24,7 @@ class CoreRunner {
         this.observers = new Map();
         const { CoreAgentAssistant } = require('./agentAssistant');
         const publish = (key, type, value) => this.publish(key, type, value);
-        this.agentAssistant = new CoreAgentAssistant({ store, chat, resolveAcceptedTopic, allowedAgents, publish, readNativeGrants, resolveAgentAlias });
+        this.agentAssistant = new CoreAgentAssistant({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias });
         const { CoreFlowlock } = require('./flowlock');
         this.flowlock = new CoreFlowlock({ store, resolveTopic: resolveAcceptedTopic, send, publish, isCompacting });
     }
@@ -182,8 +182,8 @@ class CoreRunner {
                     ...(config.game && { coreGame: args => this.desktopContext.gameTool(topic, config.game, agent.name, args) }),
                     coreAA: {
                         assertAllowed: (args, baseName) => this.agentAssistant.assertAllowed(work, args, baseName),
-                        link: (plugin, taskId) => this.agentAssistant.link(work, plugin, taskId),
-                        accept: (identity, alias) => this.agentAssistant.accept(work, identity, alias)
+                        accept: (identity, alias) => this.agentAssistant.accept(work, identity, alias),
+                        control: (taskId, action) => this.agentAssistant.controlOwnedTask(work, taskId, action)
                     },
                     agentAlias: agent.agentAlias, agentPrompt: agent.systemPrompt,
                     phase: () => this.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=? AND dispatched=0').run(id),

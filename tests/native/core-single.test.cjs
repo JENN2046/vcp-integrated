@@ -553,7 +553,6 @@ test('Core associates the actual AgentAssistant child and reads its verified nat
     const { core } = f;
     const { route, descriptor } = await f.define({ config: fixtureConfig });
     assistant.initialize({ PORT: new URL(f.endpoint).port, Key: 'fixture-only' }, {});
-    core.local.delegationAgents.add(name);
     t.after(() => fs.rm(path.join(aaDir, 'config.json'), { force: true }));
     const block = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」AgentAssistant「末」,',
         'agent_name:「始」' + name + '「末」,', 'task_delegation:「始」true「末」,',
@@ -586,6 +585,14 @@ test('Core associates the actual AgentAssistant child and reads its verified nat
         await wait(() => core.store.work(next.id)?.status === 'completed', 'report in subsequent Core context');
         assert.match(JSON.stringify(provider.calls.at(-1).messages), /Verified child report/);
         await phone.call(route + '/works/' + next.id + '/tasks/' + task.id, undefined, 404);
+        const laterWork = core.store.work(next.id);
+        const standalone = args => assistant.processToolCall(args);
+        await assert.rejects(standalone({ query_delegation: task.id }), /正式 Work/);
+        const owned = await core.runner.agentAssistant.controlOwnedTask(laterWork, task.id, 'query');
+        assert.equal(owned.state, 'completed');
+        await assert.rejects(core.runner.agentAssistant.controlOwnedTask({
+            ...laterWork, principal: 'other-device'
+        }, task.id, 'stop'), { code: 'NATIVE_TASK_NOT_FOUND' });
 
         let parentResponse;
         let childResponse;
@@ -607,6 +614,7 @@ test('Core associates the actual AgentAssistant child and reads its verified nat
         const interruptedTasks = route + '/works/' + interrupted.id + '/tasks';
         const { tasks: running } = await phone.call(interruptedTasks);
         assert.equal(running[0].state, 'running');
+        await assert.rejects(standalone({ cancel_delegation: running[0].id }), /正式 Work/);
         await phone.call(route + '/works/' + interrupted.id + '/cancel', { requestId: 'cancel-aa-parent-only' });
         await wait(() => core.store.work(interrupted.id)?.status === 'cancelled', 'only the parent was cancelled');
         assert.equal(childResponse.res.destroyed, false);
@@ -629,7 +637,9 @@ test('Core associates the actual AgentAssistant child and reads its verified nat
             requestId: 'core-native-aa-revoked', text: 'Start a revocable delegation.'
         }, 202);
         await wait(() => activeChild, 'authorized child round reached the provider');
-        core.local.delegationAgents.delete(name);
+        const executeTopic = core.resolveAcceptedTopic.bind(core);
+        core.resolveAcceptedTopic = (work, speaker) =>
+            work.id === revoking.id ? null : executeTopic(work, speaker);
         complete(activeChild.body, activeChild.res, '[[Flowlock::Start]]\n[[Flowlock::NextHeartbeat::1]]');
         await wait(async () => {
             const { tasks } = await phone.call(route + '/works/' + revoking.id + '/tasks');
@@ -808,6 +818,7 @@ test('single reply regeneration and desktop branching use the Core ledger and ex
     provider.setReply((_body, res) => { upstream = res; });
     const prep = await desktop.runtime.prepareSharedSend({
         descriptor, kind: 'regenerate', targetMessage: target,
+        redoAuthorityStamp: desktop.runtime.captureRedoAuthority().stamp,
         message: { id: 'fixture-desktop-regen' }
     });
     assert.equal(prep.coreRegenerated, true);

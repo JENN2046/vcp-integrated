@@ -174,7 +174,6 @@ test('read-only native AA writes report, identity receipt and score outside rele
         const { core } = f;
         const { route } = await f.define({});
         assistant.initialize({ PORT: new URL(f.endpoint).port, Key: 'fixture-only' }, {});
-        core.local.delegationAgents.add(name);
         const block = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」AgentAssistant「末」,',
             'agent_name:「始」' + name + '「末」,', 'task_delegation:「始」true「末」,',
             'prompt:「始」Return the isolated readonly report.「末」', '<<<[END_TOOL_REQUEST]>>>'].join('\n');

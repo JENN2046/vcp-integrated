@@ -96,7 +96,7 @@ class CoreService {
             return Boolean(owner && !owner.deleted);
         });
         this.runner = new CoreRunner({
-            store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext, allowedAgents: this.local.delegationAgents,
+            store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext,
             resolveAcceptedTopic: (work, speaker) => this.resolveAcceptedTopic(work, speaker),
             buildPacket: (...args) => this.buildPacket(...args),
             sponsor: (...args) => this.deliverSponsoredMessage(...args),
@@ -430,7 +430,7 @@ class CoreService {
         return createHash('sha256').update(JSON.stringify([principal, topic.workspace, topic.key, id, head, hash])).digest('hex');
     }
 
-    memoryAgent(query, authority, capability) {
+    memoryAgent(query, authority, capability, actor) {
         if (typeof query !== 'string' || !query.trim() || query.length > 200) throw failure('INVALID_MEMORY_QUERY', 400);
         const agents = this.local.findAgents(query, this.historyDeleted);
         const matches = agents.filter(agent => authority.allows(capability, agent.uuid, { track: false }));
@@ -440,7 +440,10 @@ class CoreService {
         }
         const agent = exact || matches[0];
         authority.assert(capability, agent.uuid);
-        return agent;
+        return { ...agent, topics: agent.topics.filter(({ id }) => {
+            try { this.topic(actor, authority.workspace, id, 'read'); return true; }
+            catch (error) { if (error.status === 403 || error.status === 404) return false; throw error; }
+        }) };
     }
 
     async memoryTool(topic, name, args, config) {
@@ -456,10 +459,11 @@ class CoreService {
             const { processToolCall } = require(path.join(plugins, 'DeepMemo/DeepMemoService'));
             const query = args?.owner?.id ?? args?.owner?.ownerId ?? args?.agentId ?? args?.maid;
             const selected = query === undefined ? authorized : {
-                ...authorized, ownerType: 'agent', ownerId: this.memoryAgent(query, authority, name).uuid
+                ...authorized, ownerType: 'agent', ownerId: this.memoryAgent(query, authority, name, actor).uuid
             };
             if (selected.ownerType !== 'group') authority.assert(name, selected.ownerId);
-            const result = await processToolCall(args, { vcpContext: {
+            const sharedHistory = selected.ownerType === 'agent' && authority.usesWorkspaceHistory(name, selected.ownerId);
+            const result = await processToolCall(sharedHistory ? { ...args, rerank: false } : args, { vcpContext: {
                 agentId: selected.ownerId, ownerType: selected.ownerType, topicId: topic.key
             } }, { config, search: request => {
                 const currentActor = caller();
@@ -473,7 +477,7 @@ class CoreService {
         const { processToolCall } = require(path.join(plugins, 'TopicMemo/TopicMemo'));
         const result = await processToolCall(args, null, {
             userName: '用户',
-            findAgent: query => this.memoryAgent(query, authority, name),
+            findAgent: query => this.memoryAgent(query, authority, name, caller()),
             history: ({ agentId, topicId }) => {
                 authority.assert(name, agentId);
                 const owner = this.topic(caller(), topic.workspace, topicId, 'read');
@@ -485,14 +489,20 @@ class CoreService {
         return result;
     }
 
-    searchMemories(topic, actor, request) {
+    async searchMemories(topic, actor, request) {
         const query = request?.query;
         if (typeof query !== 'string' || !query.trim() || query.length > 4096) throw failure('INVALID_MEMORY_QUERY', 400);
         const readTopics = () => {
+            actor = this.liveActor(actor.principal);
             this.local.authorize(actor, topic.workspace, 'read');
-            return this.local.topicRows(topic.ownerType, topic.ownerId).filter(row => !this.historyDeleted?.get(row.id)).map(row => {
-                return { id: row.id, name: this.local.definition(row).name,
-                    sequence: this.store.head(row.id), readMessages: () => this.store.cdsHistory(row.id) };
+            return this.local.topicRows(topic.ownerType, topic.ownerId).flatMap(row => {
+                try { this.topic(actor, topic.workspace, row.id, 'read'); }
+                catch (error) { if (error.status === 403 || error.status === 404) return []; throw error; }
+                return [{ id: row.id, name: this.local.definition(row).name,
+                    sequence: this.store.head(row.id), readMessages: () => {
+                        this.topic(this.liveActor(actor.principal), topic.workspace, row.id, 'read');
+                        return this.store.cdsHistory(row.id);
+                    } }];
             });
         };
         const params = {
@@ -504,7 +514,15 @@ class CoreService {
             resultLimit: integer(request.resultLimit, 8, 1, 100),
             maxChars: integer(request.maxChars, 60000, 1, 1000000)
         };
-        return this.cds.search(topic, readTopics, params);
+        const result = await this.cds.search(topic, readTopics, params);
+        const currentActor = this.liveActor(actor.principal);
+        for (const window of result.windows || []) {
+            const owner = this.topic(currentActor, topic.workspace, window.topicId, 'read');
+            if (owner.ownerId !== topic.ownerId || owner.ownerType !== topic.ownerType) {
+                throw failure('CORE_TOPIC_OWNER_MISMATCH', 403);
+            }
+        }
+        return result;
     }
 
     async availableChatModelIds() {

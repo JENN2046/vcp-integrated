@@ -75,11 +75,6 @@ test('Core native planner denies missing, wildcard, unselected, offline and unre
         assert.equal(calls.length,0,'denied planning must never contact provider');
     };
     await reject('CORE_JEV_TOOL_NOT_ADMITTED');
-    process.env.VCP_CORE_JEV_TOOL_ALLOWLIST='*';
-    await reject('CORE_JEV_TOOL_POLICY_MIGRATION_REQUIRED');
-    process.env.VCP_CORE_JEV_TOOL_ALLOWLIST=name;
-    await reject('CORE_JEV_TOOL_POLICY_MIGRATION_REQUIRED');
-    delete process.env.VCP_CORE_JEV_TOOL_ALLOWLIST;
     process.env.JEV_THIRD_PARTY_ALLOWLIST=name;
     assert.deepEqual(registry.getAllowlist(process.env),[name]);
     // A legacy environment fallback is not the explicit selected document.

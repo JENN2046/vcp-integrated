@@ -229,7 +229,12 @@ module.exports = {
     withTurnSignal, runCoreTurn, notifyCoreApproval, withTrustedToolApproval, assertTrustedToolApproval,
     isCoreTurn: () => local.getStore()?.core === true,
     waitForApproval, throwIfCancelled, agentPrompt, controlNativeTask,
-    coreTaskLink: (pluginName, taskId) => local.getStore()?.coreAA?.link(pluginName, taskId) || null,
+    controlCoreAssistant(taskId, action) {
+        assertWorkCurrent();
+        const control = local.getStore()?.coreAA?.control;
+        if (!control) throw toolError('CORE_NATIVE_CAPABILITY_DENIED');
+        return control(taskId, action);
+    },
     assertDispatch, assertWorkCurrent,
     currentSignal: () => local.getStore()?.signal, currentWork: () => local.getStore()?.workId || null,
     assertToolsAllowed, assertToolBatch, trackToolInvocation, approvalOwner,

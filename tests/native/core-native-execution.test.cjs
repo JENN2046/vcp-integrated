@@ -337,7 +337,6 @@ test('Core runs a native AgentAssistant child tool in the standalone task ledger
     } } });
     const { core, route } = await mountCore(f, chat);
     t.after(() => core.close());
-    core.local.delegationAgents.add(name);
     let parentCalls = 0;
     provider.setReply((body, res) => {
         if (body.model === childModel) {

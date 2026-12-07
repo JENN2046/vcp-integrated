@@ -734,21 +734,22 @@ async function processToolCall(args) {
 
     // A model-supplied ID does not carry authority over a shared child task.
     const targetId = cancel_delegation || query_delegation;
-    if (targetId) nativeExecution.assertCoreAssistant(args);
-
-    if (targetId) {
-        const workId = nativeExecution.currentWork();
-        const target = nativeExecution.coreTaskLink('AgentAssistant', targetId);
-        if (workId || target) {
-            if (!target || cancel_delegation || workId !== target.workId) {
-                throwToolError('请通过原共享 Work 查看或停止该委托。');
-            }
-            // A shared query needs the same evidence as the shared Work view.
-            // The legacy Markdown archive alone does not prove a task finished.
-            const observed = readNativeDelegation(target.identity);
-            return createTextResult(`委托任务 ${targetId} · ${observed.state}` +
-                (observed.summary ? '\n' + observed.summary : ''));
+    if (targetId && nativeExecution.isCoreTurn()) {
+        if (query_delegation !== undefined && cancel_delegation !== undefined) {
+            throwToolError('Specify one native delegation operation.');
         }
+        const observed = await nativeExecution.controlCoreAssistant(targetId, cancel_delegation ? 'stop' : 'query');
+        return createTextResult(`委托任务 ${targetId} · ${observed.state}` +
+            (observed.summary ? '\n' + observed.summary : ''));
+    }
+
+    if (targetId && !/^aa-delegation-\d+-[a-f0-9]+$/.test(targetId)) {
+        throwToolError('Invalid delegation identifier.');
+    }
+    if (targetId && (nativeExecution.currentWork() || activeDelegations.get(targetId)?.link ||
+        /^aa-delegation-\d+-[a-f0-9]{8}$/.test(targetId) &&
+            fs.existsSync(path.join(AA_ARCHIVE_DIR, targetId + '.native.json')))) {
+        throwToolError('请从已有授权的正式 Work 查询或停止委托。');
     }
 
     // Handle cancelling a delegation

@@ -2208,10 +2208,6 @@
       "source": "candidate",
       "sha256": "c6244b099f9c17ad1c9a6844f73b6f383a38ce86785f462864145a84448c47ef"
     },
-    "Plugin/NativeSync/sync/sharedControlledText.js": {
-      "source": "candidate",
-      "sha256": "e3ca678524e50118db253fd63dae5274a60a3d77f4cc11e54428887362700ac8"
-    },
     "Plugin/NativeSync/sync/sharedEventHttp.js": {
       "source": "candidate",
       "sha256": "cfe9679d31214c4d0acabf5d4be21710378008f1f9d99d2a70b537d6846f143b"

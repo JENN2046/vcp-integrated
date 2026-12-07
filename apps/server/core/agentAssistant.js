@@ -10,8 +10,8 @@ const active = new Set(['accepted', 'waiting', 'running', 'cancelling']);
 const terminal = new Set(['completed', 'failed', 'cancelled', 'stopped']);
 
 class CoreAgentAssistant {
-    constructor({ store, chat, allowedAgents, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias }) {
-        Object.assign(this, { store, chat, allowedAgents, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias });
+    constructor({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias }) {
+        Object.assign(this, { store, chat, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias });
         this.attempts = new Map();
         this.closed = false;
         store.db.exec(`
@@ -29,15 +29,10 @@ class CoreAgentAssistant {
 
     assertAllowed(work, args, baseName) {
         if (!args || args.timely_contact !== undefined || args.inject_tools !== undefined ||
-            args.cancel_delegation !== undefined || args.temporary_contact !== undefined || args.__vcp_timed_call !== undefined) {
+            args.temporary_contact !== undefined || args.__vcp_timed_call !== undefined) {
             throw failure('CORE_AA_DELEGATION_REQUIRED');
         }
-        if (args.query_delegation) {
-            const link = this.link(work, plugin, args.query_delegation);
-            if (!link) throw failure('CORE_AA_TASK_SCOPE_REQUIRED', 403);
-            return;
-        }
-        if (String(args.task_delegation).toLowerCase() !== 'true' || !this.allowedAgents.has(args.agent_name) ||
+        if (String(args.task_delegation).toLowerCase() !== 'true' ||
             !baseName || !native.hasNativeTaskProvider(plugin)) throw failure('CORE_AA_DELEGATION_REQUIRED');
     }
 
@@ -49,6 +44,25 @@ class CoreAgentAssistant {
         if (pluginName !== plugin) return null;
         const row = this.row(id);
         return row?.work_id === work.id ? { workId: work.id, identity: JSON.parse(row.identity_json) } : null;
+    }
+
+    ownedTask(work, taskId) {
+        const row = this.row(taskId);
+        const source = row && this.store.work(row.work_id);
+        if (!source || source.principal !== work.principal ||
+            !this.resolveAcceptedTopic(work) ||
+            (source.id !== work.id && !this.resolveAcceptedTopic(source))) return null;
+        return { work: source, identity: JSON.parse(row.identity_json) };
+    }
+
+    async controlOwnedTask(work, taskId, action) {
+        const target = this.ownedTask(work, taskId);
+        if (!target) throw failure('NATIVE_TASK_NOT_FOUND', 404);
+        if (action === 'stop') return this.stop(target.work, taskId);
+        const result = await native.queryNativeTask(plugin, target.identity);
+        if (!this.ownedTask(work, taskId)) throw failure('NATIVE_TASK_NOT_FOUND', 404);
+        this.update(target.work, target.identity, result);
+        return result;
     }
 
     async accept(work, identity, alias) {
@@ -67,7 +81,7 @@ class CoreAgentAssistant {
         Object.freeze(persona);
         native.currentSignal()?.throwIfAborted();
         const topic = this.resolveAcceptedTopic(work);
-        if (this.closed || !topic || !this.allowedAgents.has(identity.agentName)) {
+        if (this.closed || !topic) {
             throw failure('CORE_AA_REQUEST_FENCED');
         }
         // Pin the binding selection for the entire accepted task, including later rounds.
@@ -114,8 +128,7 @@ class CoreAgentAssistant {
             signal.throwIfAborted();
             // Once accepted, the native task has its own lifecycle and stop command.
             topic = this.resolveAcceptedTopic(work);
-            if (this.closed || !topic || !active.has(this.row(taskId)?.state) ||
-                !this.allowedAgents.has(identity.agentName)) {
+            if (this.closed || !topic || !active.has(this.row(taskId)?.state)) {
                 throw failure('CORE_AA_REQUEST_FENCED');
             }
         };

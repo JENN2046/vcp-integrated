@@ -49,7 +49,7 @@ async function check(name,fn){const x=await fn();steps[name]={status:'PASS',...x
   return answer(res,x.model,n===1?'[[Flowlock::Start]]\n[[Flowlock::NextHeartbeat::1]]\nHISTORY_'+label:'[[Flowlock::Complete]]\nCORE_RESULT_'+label);
  }catch(e){errors.push(e.message);res.statusCode=500;res.end('{}')}});
  await new Promise(a=>provider.listen(0,'127.0.0.1',a));const url='http://127.0.0.1:'+provider.address().port;
- Object.assign(process.env,{PROJECT_BASE_PATH:s,API_URL:url,API_Key:'fixture-only',Key:'fixture-only',PORT:String(provider.address().port),VCP_CORE_DELEGATION_AGENTS:'["Kerr"]',VCP_AA_DELEGATION_CONCURRENCY:'2'});
+ Object.assign(process.env,{PROJECT_BASE_PATH:s,API_URL:url,API_Key:'fixture-only',Key:'fixture-only',PORT:String(provider.address().port),VCP_AA_DELEGATION_CONCURRENCY:'2'});
  put(p.join(s,'Agent/Kerr.txt'),prompt);
  fs.writeFileSync(p.join(s,'agent_map.json'),txt({Kerr:'Kerr.txt'}));
  put(p.join(aaDir,'config.json'),txt({delegationMaxRounds:2,delegationTimeout:45000,nativeFcEnabled:true,nativeFcDescription:'Fixture native AA tools',agents:[{baseName:'Kerr',chineseName:'Kerr',modelId:childModel,systemPrompt:'{{Kerr}}',temperature:.4}]}));
@@ -67,7 +67,7 @@ async function check(name,fn){const x=await fn();steps[name]={status:'PASS',...x
   return execute(packet,sink);
  };
  const app=express();app.use(express.json());const dir=p.join(b,'core-probe-v2/core'),key='fixture-core-key';
- core=startCoreHost({app,chat,listenHost:'127.0.0.1',serverKey:key,env:{VCP_CORE_DATA_DIR:dir}});core.local.delegationAgents.add('Kerr');
+ core=startCoreHost({app,chat,listenHost:'127.0.0.1',serverKey:key,env:{VCP_CORE_DATA_DIR:dir}});
  put(p.join(dir,'native-capability-grants.json'),txt({version:2,workspace:'personal',agents:{Kerr:{diaries:[scope]}},diaryBindings:[{ownerId:'Kerr',aaBaseName:'Kerr',aaName:'Kerr',agentAlias:'Kerr'}]}));
  const config={name:'Kerr',model:parentModel,systemPrompt:'{{Kerr}}',streamOutput:false};
  await core.local.defineAgent('Kerr',{config},()=>{});

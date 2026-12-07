@@ -30,7 +30,6 @@ class LocalWorkspace {
         this.actor = actor;
         this.store = store;
         this.grants = new Set([workspace]);
-        this.delegationAgents = require('../Plugin/NativeSync/sync/sharedControlledText').allowedAgents(process.env.VCP_CORE_DELEGATION_AGENTS);
         const imageModels = JSON.parse(process.env.VCP_CORE_IMAGE_MODELS || '[]');
         if (!Array.isArray(imageModels) || imageModels.some(model => typeof model !== 'string')) throw failure('INVALID_CORE_IMAGE_MODELS');
         this.imageModels = imageModels;
