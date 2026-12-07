@@ -9,6 +9,7 @@ const {
 
 class ChatDataServiceFacade {
     #lifecycle;
+    #shadowStartError;
     constructor(options) {
         this.#lifecycle = new ChatDataServiceLifecycle(options);
         this.logger = options?.logger || console;
@@ -19,8 +20,11 @@ class ChatDataServiceFacade {
 
     async startShadowMode() {
         try {
-            return await this.#lifecycle.start();
+            const client = await this.#lifecycle.start();
+            this.#shadowStartError = null;
+            return client;
         } catch (error) {
+            this.#shadowStartError = error;
             this.logger.error?.(
                 '[VCP-CDS] Shadow service failed to start; existing chat features remain active:',
                 error
@@ -38,7 +42,7 @@ class ChatDataServiceFacade {
     }
 
     get lastStartError() {
-        return this.#lifecycle.lastStartError;
+        return this.#lifecycle.lastStartError || (!this.isAvailable && this.#shadowStartError) || null;
     }
 
     async withClient(operation, fallback = null) {
