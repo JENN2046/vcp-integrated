@@ -737,6 +737,7 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
                 const globalSettings = mainRendererReferences.globalSettingsRef.get();
                 const enableConfirmation = globalSettings.enableRegenerateConfirmation !== false;
 
+                let redoPreflight;
                 if (enableConfirmation) {
                     // 检查当前消息是否是最后一条消息
                     const currentChatHistoryArray = mainRendererReferences.currentChatHistoryRef.get();
@@ -747,7 +748,14 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
                     const isLastMessage = lastAssistantMessage && lastAssistantMessage.id === message.id;
 
                     // 如果不是最后一条消息，显示警告对话框
-                    if (!isLastMessage) {
+                    if (!isLastMessage && !message.isGroupMessage) {
+                        redoPreflight = await electronAPI.getTopicExecutionAuthority?.({
+                            itemType: sourceItem.type, itemId: sourceItem.id, topicId: sourceTopicId, forRedo: true
+                        }).catch(error => ({ success: false, code: error?.code }));
+                        redoPreflight ??= { success: false, code: 'TOPIC_EXECUTION_AUTHORITY_UNKNOWN' };
+                    }
+                    // The Core confirmation shows the exact suffix affected by the operation.
+                    if (!isLastMessage && redoPreflight?.core !== true && redoPreflight?.success !== false) {
                         const confirmRegenerate = await uiHelper.showConfirmDialog(
                             `当前消息不是最后一条消息，确定要重新生成此消息的回复吗？`,
                             '重新生成确认',
@@ -825,7 +833,7 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
                     if (typeof callbacks.handleRegenerateResponse === 'function') {
                         await callbacks.handleRegenerateResponse(sourceMessage, {
                             itemId: sourceItem?.id, itemType: sourceItem?.type, topicId: sourceTopicId,
-                        });
+                        }, redoPreflight);
                     } else {
                         uiHelper.showToastNotification("重新回复功能暂时不可用", "warning");
                     }

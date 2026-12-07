@@ -36,6 +36,19 @@ const integer = (value, defaultValue, min, max) => {
     return result;
 };
 
+function agentRegenerationTarget(id, revision, body, actor) {
+    if (!Number.isSafeInteger(revision) || revision < 1) throw failure('MESSAGE_REVISION_CONFLICT', 400);
+    const { expectedTail } = body;
+    if (Object.keys(body).some(key => key !== 'requestId' && key !== 'expectedTail') ||
+        (expectedTail !== undefined && (actor.kind !== 'desktop' || !Array.isArray(expectedTail) ||
+            !expectedTail.length || expectedTail.some(row => typeof row?.id !== 'string' || !row.id ||
+                !Number.isSafeInteger(row.revision) || row.revision < 1 ||
+                Object.keys(row).some(key => key !== 'id' && key !== 'revision'))))) {
+        throw failure('INVALID_CORE_SUBMISSION', 400);
+    }
+    return { id, revision, ...(expectedTail && { expectedTail }) };
+}
+
 class CoreService {
     constructor({ directory, workspace, chat, agentManager, remoteConfig, modelCatalog, defaultAgentModel, nativeStickers, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
         if (!path.isAbsolute(directory) || directory === path.parse(directory).root) throw failure('CORE_DATA_DIRECTORY_REQUIRED');
@@ -161,7 +174,18 @@ class CoreService {
     }
 
     async buildPacket(topic, work, config, previousTurn) {
-        const history = this.store.history(work).filter(message => message.id !== config.regenerateReply?.id);
+        const rows = this.store.history(work);
+        const regeneration = config.regenerateReply;
+        let history = rows;
+        if (regeneration?.expectedTail) {
+            const targetIndex = rows.findIndex(message => message.id === regeneration.id);
+            if (targetIndex < 0 || this.store.head(work.conversation_id) !== work.admitted_seq) {
+                throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+            }
+            history = rows.slice(0, targetIndex);
+        } else if (regeneration) {
+            history = rows.filter(message => message.id !== regeneration.id);
+        }
         if (previousTurn) {
             const indices = history.flatMap((message, index) => message.sourceWorkId === work.id ? [index] : []);
             const insertAt = indices[previousTurn.includedCount];
@@ -266,6 +290,7 @@ class CoreService {
         if (this.runner.draining) throw failure('HOST_DRAINING', 503);
         const input = { regenerateReply: target };
         const prior = this.store.replay(actor.principal, requestId, { key: topic.key, op: 'send', input });
+        if (prior?.redoSettled) throw failure('CORE_REGENERATION_REQUEST_SETTLED');
         if (prior) return prior;
         const prepared = await this.prepareAdmissionConfiguration(topic);
         reauthorize();
@@ -273,8 +298,18 @@ class CoreService {
             prepared.assertCurrent();
             return { config: { ...prepared.config, regenerateReply: target } };
         });
+        // Admission and settlement share one serialized receipt reservation.
+        if (receipt.redoSettled) throw failure('CORE_REGENERATION_REQUEST_SETTLED');
         this.runner.wake();
         return receipt;
+    }
+
+    settleRegeneration(topic, actor, requestId, target) {
+        const result = this.store.settleRegeneration(topic, actor.principal, requestId, target);
+        if (result.redoSettled) return { state: 'settled', requestId };
+        const receipt = this.receipt(topic, actor.principal, requestId);
+        if (!receipt?.id || receipt.id !== result.workId) throw failure('CORE_REGENERATION_RECEIPT_UNAVAILABLE', 503);
+        return { state: 'accepted', requestId, receipt };
     }
 
     async invite(topic, actor, body, reauthorize, redo, { internal = false, game } = {}) {
@@ -876,15 +911,24 @@ class CoreService {
             await this.invite(topic, actor, req.body || {}, () => scope(req, 'execute'));
             res.status(202).json(this.receipt(topic, actor.principal, req.body.requestId));
         }));
+        router.post('/:workspace/:key/messages/:id/redo/settle', route((req, res) => {
+            const { actor, topic } = scope(req, 'execute');
+            if (actor.kind !== 'desktop' || topic.ownerType !== 'agent') {
+                throw failure('CORE_REGENERATION_SETTLEMENT_FORBIDDEN', 403);
+            }
+            const { revision, ...body } = req.body || {};
+            const target = agentRegenerationTarget(req.params.id, revision, body, actor);
+            res.json(this.settleRegeneration(topic, actor, body.requestId, target));
+        }));
         router.post('/:workspace/:key/messages/:id/redo', route(async (req, res) => {
             const { actor, topic } = scope(req, 'execute');
             const { revision, ...body } = req.body || {};
             if (!Number.isSafeInteger(revision) || revision < 1) throw failure('MESSAGE_REVISION_CONFLICT', 400);
             const target = { id: req.params.id, revision };
             if (topic.ownerType === 'agent') {
-                if (Object.keys(body).some(key => key !== 'requestId')) throw failure('INVALID_CORE_SUBMISSION', 400);
+                const agentTarget = agentRegenerationTarget(req.params.id, revision, body, actor);
                 if (actor.kind === 'mobile') this.remote.requireSubmissionContext(req);
-                await this.regenerate(topic, actor, body.requestId, target, () => scope(req, 'execute'));
+                await this.regenerate(topic, actor, body.requestId, agentTarget, () => scope(req, 'execute'));
             } else {
                 if (actor.kind === 'mobile') {
                     if (Object.keys(body).some(key => key !== 'requestId')) throw failure('INVALID_CORE_SUBMISSION', 400);

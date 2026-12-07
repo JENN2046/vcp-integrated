@@ -14,8 +14,9 @@ assert.ok(start >= 0 && end > start);
 const descriptor = { itemType: 'agent', itemId: 'test-agent', topicId: 'test-topic' };
 const target = { id: 'test-reply', revision: 1, role: 'assistant' };
 
-function fixture(authority, error) {
+function fixture(authority, error, { history = [target], confirmed = false } = {}) {
     const calls = [];
+    const confirmations = [];
     const regenerate = vm.runInNewContext('(' + source.slice(start, end) + ')', {
         structuredClone,
         itemSelectionGeneration: 0,
@@ -25,8 +26,8 @@ function fixture(authority, error) {
         currentTopicIdRef: { get: () => descriptor.topicId },
         regenerationKey: value => JSON.stringify(value),
         sharedRegenerations: new Map(),
-        executionAuthority: async () => authority,
-        currentChatHistoryRef: { get: () => [target] },
+        executionAuthority: async () => authority.core ? { ...authority, redoAuthorityStamp: 'bound-fixture' } : authority,
+        currentChatHistoryRef: { get: () => history },
         messagePreconditionValue: JSON.stringify,
         effectiveContextHistory: messages => messages,
         isContextCompacting: () => false,
@@ -37,10 +38,10 @@ function fixture(authority, error) {
         } },
         window: {},
         crypto: require('node:crypto'),
-        uiHelper: { showToastNotification() {} },
+        uiHelper: { showToastNotification() {}, async showConfirmDialog(prompt) { confirmations.push(prompt); return confirmed; } },
         notifySendStateChanged() {}
     });
-    return { run: () => regenerate(descriptor, target), calls };
+    return { run: () => regenerate(descriptor, target), calls, confirmations };
 }
 
 test('Core redo uses the topic authority and works without a legacy VCP URL', async () => {
@@ -50,6 +51,7 @@ test('Core redo uses the topic authority and works without a legacy VCP URL', as
     assert.equal(probe.calls.length, 1);
     assert.equal(probe.calls[0].targetMessage.revision, 1);
     assert.equal(probe.calls[0].kind, 'regenerate');
+    assert.equal(probe.calls[0].redoAuthorityStamp, 'bound-fixture');
 });
 
 test('a non-Core shared route still requires its VCP URL', async () => {
@@ -68,4 +70,19 @@ test('Core admission errors retain their actual error code', async () => {
     const probe = fixture({ kind: 'shared', core: true }, 'MESSAGE_REVISION_CONFLICT');
     await assert.rejects(probe.run(), { code: 'MESSAGE_REVISION_CONFLICT' });
     assert.equal(probe.calls.length, 1);
+});
+
+test('an older Core reply sends the exact confirmed suffix, and cancellation sends nothing', async () => {
+    const history = [target, { id: 'later-user', revision: 2, role: 'user' }, { id: 'later-assistant', revision: 1, role: 'assistant' }];
+    const authority = { kind: 'shared', core: true };
+    const cancelled = fixture(authority, undefined, { history });
+    await cancelled.run();
+    assert.match(cancelled.confirmations[0], /2 条/);
+    assert.equal(cancelled.calls.length, 0);
+
+    const accepted = fixture(authority, undefined, { history, confirmed: true });
+    await accepted.run();
+    assert.equal(JSON.stringify(accepted.calls[0].expectedTail), JSON.stringify([
+        { id: 'later-user', revision: 2 }, { id: 'later-assistant', revision: 1 }
+    ]));
 });
