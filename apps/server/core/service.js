@@ -849,7 +849,7 @@ class CoreService {
             const limit = integer(req.query.limit, 100, 1, 500);
             const before = req.query.before === undefined ? Number.MAX_SAFE_INTEGER : Number(req.query.before);
             if (!Number.isFinite(before) || before < 1 || before > Number.MAX_SAFE_INTEGER ||
-                !Number.isInteger(before) && before % 1 !== 0.5) throw failure('INVALID_CORE_CURSOR', 400);
+                !Number.isInteger((before % 1) * 16)) throw failure('INVALID_CORE_CURSOR', 400);
             const rows = this.store.snapshot(topic.key, before, limit);
             const messages = actor.kind === 'mobile' ? rows.map(message => projectMessage(message, this.nativeStickers))
                 : actor.kind === 'desktop' && this.nativeStickers?.root ? rows.map(desktopStickerReferences) : rows;
@@ -1070,7 +1070,6 @@ class CoreService {
             const { actor, topic } = scope(req, 'execute');
             const { id, action } = req.params;
             if (action === 'steer') {
-                if (topic.ownerType !== 'agent') throw failure('CORE_GROUP_STEERING_NOT_MIGRATED');
                 if (this.runner.draining) throw failure('HOST_DRAINING', 503);
                 const text = requireText(req.body?.text);
                 if (!text.trim()) throw failure('INVALID_MESSAGE_TEXT', 400);

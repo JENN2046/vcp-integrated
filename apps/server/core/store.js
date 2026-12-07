@@ -424,17 +424,24 @@ class CoreStore {
         return this.command(principal, requestId, { key, id, action: 'steer', text }, () => {
             const work = this.work(id);
             if (!work || work.conversation_id !== key) throw failure('WORK_NOT_FOUND', 404);
-            if (work.group_ordinal === null && active.has(work.status) && parse(work.frozen_config_json).regenerateReply) {
+            const config = parse(work.frozen_config_json);
+            if (active.has(work.status) && config.regenerateReply) {
                 throw failure('CORE_REGENERATION_STEERING_FORBIDDEN');
             }
             if (!['queued', 'running', 'waiting_approval'].includes(work.status) || work.pending_final_json) {
                 throw failure('WORK_STEERING_WINDOW_CLOSED');
             }
+            if (config.game || !work.user_message_id) throw failure('WORK_STEERING_WINDOW_CLOSED');
             if (work.steering_count >= 8) throw failure('WORK_STEERING_LIMIT', 429);
             const { ordinal } = this.db.prepare('SELECT ordinal FROM messages WHERE id=?').get(work.user_message_id);
             const messageId = randomUUID();
+            // Group replies occupy integer speaker slots. Insert steering
+            // before the current speaker without shifting committed messages.
+            const position = work.group_ordinal === null
+                ? ordinal + work.steering_count + 1
+                : work.group_ordinal + work.group_step + (work.steering_count + 1) / 16;
             const seq = this.insertMessage({ id: messageId, key, content: text, role: 'user',
-                after: ordinal + work.steering_count + 1, sourceWorkId: id });
+                after: position, sourceWorkId: id });
             this.db.prepare('UPDATE works SET steering_count=steering_count+1 WHERE id=?').run(id);
             return { workId: id, messageId, seq };
         });

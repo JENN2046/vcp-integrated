@@ -1239,7 +1239,7 @@ function draftImageError(event){
 }
 function downloadAttachment(){const item=attachmentPreview.value;if(item?.blob)saveAttachment(item.blob,item.name);}
 const steerableStates=['running','waiting_approval'];
-const coreSteeringWork=computed(()=>currentTopic.value?.coreSingle && currentTopic.value.ownerType==='agent'
+const coreSteeringWork=computed(()=>currentTopic.value?.coreSingle && currentTopic.value.groupMode!=='game'
  ? jobs.value.find(work=>!terminalCoreWorks.has(work.id)&&steerableStates.includes(work.state)) : null);
 const taskQuote=computed(()=>composerDraft.value.taskQuote||null);
 const quotedWork=computed(()=>jobs.value.find(work=>work.id===taskQuote.value?.id));

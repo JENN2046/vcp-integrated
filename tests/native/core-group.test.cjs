@@ -222,3 +222,41 @@ test('mobile regenerates the last group reply with its original speaker and keep
     assert.deepEqual(visible.map(m => m.id), [replacement.id, f.core.store.work(laterRedo.id).reply_message_id]);
     assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM messages WHERE conversation_id=? AND role='user'").get(key).n, 0);
 });
+
+test('group steering continues the current native speaker and commits one reply per member', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const topic = await group(f, 'sequential');
+    const phone = await f.mobile();
+    let upstream;
+    const answer = (res, content) => res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }]
+    }));
+    provider.setReply((_body, res) => {
+        if (!upstream) upstream = res;
+        else answer(res, 'Steered group member reply.');
+    });
+    const accepted = await phone.call(topic.route + '/send', {
+        requestId: 'group-steering-source', text: 'Start group fixture.'
+    }, 202);
+    await wait(() => upstream, 'first speaker dispatched');
+    const request = { requestId: 'group-steering-message', text: 'Use the updated group constraint.' };
+    const route = topic.route + '/works/' + accepted.id + '/steer';
+    const steered = await phone.call(route, request, 202);
+    assert.deepEqual(await phone.call(route, request, 202), steered);
+    answer(upstream, 'Superseded member draft.');
+    await wait(() => f.core.store.work(accepted.id)?.status === 'completed', 'group finishes after steer');
+    assert.equal(provider.calls.length, 3);
+    assert.match(JSON.stringify(provider.calls[1].messages), /updated group constraint/);
+    const history = await phone.call(topic.route + '/messages');
+    assert.deepEqual(history.messages.filter(message => message.role === 'assistant').map(message => message.agentId), ids);
+    assert.equal(history.messages.filter(message => message.id === steered.messageId).length, 1);
+    assert.deepEqual(history.messages.map(message => message.role), ['user', 'user', 'assistant', 'assistant']);
+    assert.doesNotMatch(JSON.stringify(history), /Superseded member draft/);
+    const page = await phone.call(topic.route + '/messages?limit=3');
+    assert.equal(page.messages[0].id, steered.messageId);
+    const older = await phone.call(topic.route + '/messages?before=' + page.nextBefore);
+    assert.equal(older.messages.length, 1);
+    assert.equal(older.messages[0].content, 'Start group fixture.');
+
+});

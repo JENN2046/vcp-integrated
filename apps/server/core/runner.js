@@ -231,15 +231,24 @@ class CoreRunner {
                 for (const memberId of plan.slice(step.group_step)) {
                     step = this.store.work(id);
                     const member = config.agents.find(agent => agent.id === memberId);
-                    includedCount = step.steering_count;
                     runtime.text = '';
                     runtime.speaker = { step: step.group_step, speaker: memberId, speakerName: member.name || member.id };
                     fence();
                     observe('work_preview', { text: '', ...runtime.speaker });
-                    const history = this.store.history(work).filter(message => message.id !== config.regenerateReply?.id);
-                    const packet = await buildGroupPacket(topic, step, config, member, history, this.attachments, this.desktopContext);
-                    fence();
-                    await execute(member, () => runTurn(packet.body));
+                    await execute(member, async () => {
+                        do {
+                            continuation = null;
+                            includedCount = this.store.work(id).steering_count;
+                            const history = this.store.history(work).filter(message => message.id !== config.regenerateReply?.id);
+                            const packet = await buildGroupPacket(topic, step, config, member, history, this.attachments, this.desktopContext);
+                            fence();
+                            await runTurn(packet.body);
+                            if (continuation) {
+                                runtime.text = '';
+                                observe('work_preview', { text: '', ...runtime.speaker });
+                            }
+                        } while (continuation);
+                    });
                     if (this.store.work(id).group_step === step.group_step) break;
                 }
             } else await execute(config, async () => {
