@@ -464,17 +464,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         async prepareSharedSend({ descriptor, message, localOnly, kind, targetMessage, name }) {
             if (localOnly) return { handled: false };
             if (kind !== 'regenerate' && kind !== 'branch') return runtime.coreSingle.send(descriptor, message);
-            await runtime.define(descriptor);
             const client = runtime.coreSingle;
+            if (kind === 'regenerate') return client.regenerate(descriptor, targetMessage);
+            await runtime.define(descriptor);
             const mapping = client.mapping(descriptor);
             const target = { messageId: targetMessage?.id, revision: targetMessage?.revision };
-            if (kind === 'regenerate') {
-                const receipt = await runtime.send(client.route(mapping, 'messages/' + encodeURIComponent(target.messageId) + '/redo'), {
-                    body: { requestId: message.id, revision: target.revision }
-                });
-                client.observe(mapping);
-                return { handled: true, coreRegenerated: true, workId: receipt.id };
-            }
             const branch = await runtime.send(workspaceRoute + '/topic-creation', {
                 body: { requestId: message.id, name, sourceKey: mapping.sharedId, branchFrom: target }
             });

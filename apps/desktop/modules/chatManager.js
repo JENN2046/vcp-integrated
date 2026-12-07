@@ -1915,7 +1915,7 @@ export const chatManager = (() => {
             }
             if (isContextCompacting(descriptor)) throw failure('SHARED_REGENERATION_COMPACTING');
             const settings = globalSettingsRef.get();
-            if (!settings.vcpServerUrl) throw failure('VCP_SERVER_URL_REQUIRED');
+            if (authority.core !== true && !settings.vcpServerUrl) throw failure('VCP_SERVER_URL_REQUIRED');
             if (typeof electronAPI.prepareSharedSend !== 'function') throw failure('SHARED_SEND_UNAVAILABLE');
             const modelSaveRef = window.ComposerModelSaveBarrier?.capture(itemId);
             if (modelSaveRef) await window.ComposerModelSaveBarrier.wait(modelSaveRef);
