@@ -880,6 +880,7 @@ function sharedRegenerationError(error) {
         CORE_REGENERATION_IN_PROGRESS: '此话题的回复正在重新生成。',
         CORE_PREVIOUS_SUBMISSION_UNCONFIRMED: '上次提交的结果尚未确认，请查看任务状态。',
         CORE_PREVIOUS_REGENERATION_RECOVERED: '已找回上次重新回复的任务。本次选择的回复尚未提交，请重新操作。',
+        CORE_PREVIOUS_REGENERATION_SETTLED: '上次重新回复未被接纳，已结清。本次未提交，请重新选择并确认。',
         SHARED_TOPIC_BUSY: '此话题还有执行正在处理，请查看任务状态。',
         SHARED_READ_ONLY: '此共享话题当前为只读。',
         SHARED_RESULT_REQUIRES_REVIEW: '原执行结果尚待核对，请查看任务状态。',

@@ -229,6 +229,11 @@ class CoreStore {
         return anchor;
     }
 
+    settleRegeneration(topic, principal, requestId, target) {
+        return this.command(principal, requestId, { key: topic.key, op: 'send', input: { regenerateReply: target } },
+            () => ({ redoSettled: true }));
+    }
+
     admit(topic, principal, requestId, input, prepare) {
         return this.command(principal, requestId, { key: topic.key, op: 'send', input }, () => {
             this.ensureConversation(topic);

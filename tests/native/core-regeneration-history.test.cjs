@@ -175,3 +175,93 @@ test('ordinary steering keeps its receipt and accepted deliveries replay even wh
     assert.equal(f.store.head(topic.key), seq);
     assert.equal(f.store.work(pending.workId).steering_count, 1);
 });
+
+function regenerationService(store, prepare = async () => ({ assertCurrent() {}, config: {} })) {
+    const { runInNewContext } = require('node:vm');
+    const start = testSource.indexOf('    async regenerate(');
+    const end = testSource.indexOf('    async invite(', start);
+    const receiptStart = testSource.indexOf('    receipt(topic, principal, requestId)');
+    const receiptEnd = testSource.indexOf('    compactionSource(', receiptStart);
+    assert.ok(start >= 0 && end > start && receiptStart >= 0 && receiptEnd > receiptStart);
+    const Fixture = runInNewContext('(class Fixture {' + testSource.slice(start, end) +
+        testSource.slice(receiptStart, receiptEnd) + '})', {
+        failure: (code, status = 409) => Object.assign(Error(code), { code, status })
+    });
+    return Object.assign(new Fixture(), { store, runner: { wake() {} }, prepareAdmissionConfiguration: prepare });
+}
+
+test('settlement wins against an in-flight redo and prevents its admission after restart', async t => {
+    const f = fixture(t);
+    const old = f.earlierTarget();
+    const actor = { kind: 'desktop', principal };
+    const requestId = 'late-regeneration';
+    const counts = () => f.store.db.prepare('SELECT count(*) AS count FROM works').get().count;
+    const before = counts();
+    const started = Promise.withResolvers();
+    const continueAdmission = Promise.withResolvers();
+    const service = regenerationService(f.store, async () => {
+        started.resolve();
+        await continueAdmission.promise;
+        return { assertCurrent() {}, config: {} };
+    });
+
+    const delayed = service.regenerate(topic, actor, requestId, old, () => {});
+    await started.promise;
+    // This edit makes the original confirmed tail stale without touching the target.
+    f.store.mutateMessage(topic.key, principal, 'change-confirmed-tail', old.expectedTail[0].id,
+        { revision: 1, text: 'new tail', delete: false });
+    assert.equal(service.receipt(topic, principal, requestId), null);
+    assert.equal(service.settleRegeneration(topic, actor, requestId, old).state, 'settled');
+    continueAdmission.resolve();
+    await assert.rejects(delayed, { code: 'CORE_REGENERATION_REQUEST_SETTLED' });
+    assert.equal(counts(), before);
+    assert.deepEqual(ids(f.store), f.original);
+
+    f.reopen();
+    const restarted = regenerationService(f.store);
+    assert.equal(restarted.settleRegeneration(topic, actor, requestId, old).state, 'settled');
+    await assert.rejects(restarted.regenerate(topic, actor, requestId, old, () => {}),
+        { code: 'CORE_REGENERATION_REQUEST_SETTLED' });
+    assert.equal(counts(), before);
+    const confirmedAfterEdit = structuredClone(old);
+    confirmedAfterEdit.expectedTail[0].revision = 2;
+    await assert.rejects(restarted.regenerate(topic, actor, requestId, confirmedAfterEdit, () => {}),
+        { code: 'REQUEST_ID_REUSED' });
+    const next = await restarted.regenerate(topic, actor, 'confirmed-again', confirmedAfterEdit, () => {});
+    assert.ok(next.workId);
+    assert.equal(counts(), before + 1);
+});
+
+test('settlement of an already accepted redo returns its original Work before and after restart', async t => {
+    const f = fixture(t);
+    const actor = { kind: 'desktop', principal };
+    const old = f.earlierTarget();
+    const requestId = 'accepted-regeneration';
+    const service = regenerationService(f.store);
+    const work = await service.regenerate(topic, actor, requestId, old, () => {});
+    const first = service.settleRegeneration(topic, actor, requestId, old);
+    assert.equal(first.state, 'accepted');
+    assert.equal(first.receipt.id, work.workId);
+    assert.equal(first.receipt.requestId, requestId);
+    f.reopen();
+    const restarted = regenerationService(f.store);
+    const second = restarted.settleRegeneration(topic, actor, requestId, old);
+    assert.equal(second.state, 'accepted');
+    assert.equal(second.receipt.id, work.workId);
+    assert.equal((await restarted.regenerate(topic, actor, requestId, old, () => {})).workId, work.workId);
+    assert.equal(f.store.db.prepare('SELECT count(*) AS count FROM works WHERE request_id=?').get(requestId).count, 1);
+});
+
+test('settlement is bound to the authenticated principal, topic and exact redo payload', async t => {
+    const f = fixture(t);
+    const service = regenerationService(f.store);
+    const actor = { kind: 'desktop', principal };
+    const old = f.earlierTarget();
+    const requestId = 'scoped-regeneration';
+    assert.equal(service.settleRegeneration(topic, { kind: 'desktop', principal: 'other-device' }, requestId, old).state, 'settled');
+    const accepted = await service.regenerate(topic, actor, requestId, old, () => {});
+    const otherTopic = { ...topic, key: 'another-topic' };
+    assert.throws(() => service.settleRegeneration(otherTopic, actor, requestId, old), { code: 'REQUEST_ID_REUSED' });
+    assert.throws(() => service.settleRegeneration(topic, actor, requestId, { ...old, revision: 2 }), { code: 'REQUEST_ID_REUSED' });
+    assert.equal(service.settleRegeneration(topic, actor, requestId, old).receipt.id, accepted.workId);
+});

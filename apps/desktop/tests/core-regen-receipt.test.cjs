@@ -115,6 +115,12 @@ test('a redo with a changed confirmed suffix is never confused with a pending or
         async define() {},
         async send(route, options) {
             if (route.startsWith('receipt?')) return { executions: accepted ? [{ id: 'work-1' }] : [] };
+            if (route.endsWith('/redo/settle')) {
+                const { requestId } = options.body;
+                assert.equal(requestId, posts[0].requestId);
+                if (!accepted) throw Object.assign(Error('settlement unavailable'), { code: 'NETWORK_UNAVAILABLE' });
+                return { state: 'accepted', requestId, receipt: { id: 'work-1', requestId } };
+            }
             posts.push(options.body);
             throw Object.assign(Error('response lost'), { code: 'NETWORK_UNAVAILABLE' });
         }
@@ -132,4 +138,82 @@ test('a redo with a changed confirmed suffix is never confused with a pending or
     await assert.rejects(client.regenerate({}, target, changed), { code: 'CORE_PREVIOUS_REGENERATION_RECOVERED' });
     assert.equal(posts.length, 1);
     assert.deepEqual(posts[0].expectedTail, confirmed);
+});
+
+test('settlement releases a changed P0 target only after an authoritative closure', async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'vcp-redo-settled-target-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const calls = [];
+    let original;
+    const runtime = {
+        root: dir, dir, execution: { run: (_key, run) => run() },
+        async define() {},
+        async send(route, { body } = {}) {
+            calls.push(route);
+            if (route.startsWith('receipt?')) return { executions: [] };
+            if (route.endsWith('/redo/settle')) {
+                assert.equal(route, 'messages/first/redo/settle');
+                assert.deepEqual(body, original);
+                return { state: 'settled', requestId: body.requestId };
+            }
+            if (route === 'messages/first/redo') {
+                original = body;
+                throw Object.assign(Error('proxy throttled'), { status: 429, code: 'SUBMISSION_RATE_LIMIT' });
+            }
+            assert.equal(route, 'messages/second/redo');
+            assert.notEqual(body.requestId, original.requestId);
+            return { id: 'work-2' };
+        }
+    };
+    const client = new CoreSingleClient(runtime);
+    client.mapping = () => ({ sharedId: 'topic' });
+    client.route = (_mapping, route) => route;
+    client.observe = () => {};
+    const next = { id: 'second', revision: 2 };
+    await assert.rejects(client.regenerate({}, { id: 'first', revision: 1 }), { code: 'SUBMISSION_RATE_LIMIT' });
+    await assert.rejects(client.regenerate({}, next), { code: 'CORE_PREVIOUS_REGENERATION_SETTLED' });
+    assert.deepEqual(calls, ['messages/first/redo', 'receipt?requestId=' + original.requestId,
+        'messages/first/redo/settle']);
+    assert.equal((await client.regenerate({}, next)).workId, 'work-2');
+});
+
+test('once settlement is pending, a restart cannot send the old redo even when selection changes back', async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'vcp-redo-settled-restart-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const calls = [];
+    let original;
+    let attempts = 0;
+    const runtime = {
+        root: dir, dir, execution: { run: (_key, run) => run() },
+        async define() {},
+        async send(route, { body } = {}) {
+            calls.push(route);
+            if (route.startsWith('receipt?')) return { executions: [] };
+            if (route.endsWith('/redo/settle')) {
+                assert.deepEqual(body, original);
+                if (++attempts === 1) throw Object.assign(Error('settlement reply lost'), { code: 'NETWORK_UNAVAILABLE' });
+                if (attempts === 2) return { state: 'settled', requestId: 'different-id' };
+                return { state: 'settled', requestId: body.requestId };
+            }
+            assert.equal(calls.length, 1, 'do not send an old or a new redo while settling');
+            original = body;
+            throw Object.assign(Error('redo reply lost'), { code: 'NETWORK_UNAVAILABLE' });
+        }
+    };
+    function open() {
+        const client = new CoreSingleClient(runtime);
+        client.mapping = () => ({ sharedId: 'topic' });
+        client.route = (_mapping, route) => route;
+        client.observe = () => {};
+        return client;
+    }
+    const target = { id: 'old', revision: 1 };
+    const before = [{ id: 'later', revision: 1 }];
+    const after = [{ id: 'later', revision: 2 }];
+    await assert.rejects(open().regenerate({}, target, before), { code: 'NETWORK_UNAVAILABLE' });
+    await assert.rejects(open().regenerate({}, target, after), { code: 'CORE_PREVIOUS_SUBMISSION_UNCONFIRMED' });
+    await assert.rejects(open().regenerate({}, target, before), { code: 'CORE_PREVIOUS_SUBMISSION_UNCONFIRMED' });
+    await assert.rejects(open().regenerate({}, target, before), { code: 'CORE_PREVIOUS_REGENERATION_SETTLED' });
+    assert.equal(calls.filter(route => route === 'messages/old/redo').length, 1);
+    assert.equal(calls.filter(route => route.endsWith('/settle')).length, 3);
 });

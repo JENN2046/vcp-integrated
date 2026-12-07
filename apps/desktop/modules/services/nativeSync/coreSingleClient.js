@@ -188,37 +188,52 @@ class CoreSingleClient {
         return r.execution.run(mapping.sharedId, async () => {
             const file = this.file(mapping, 'redo-draft');
             let draft = await ownedJson(r.root, file, { optional: true });
-            const retrying = Boolean(draft?.requestId);
             let receipt;
-            if (retrying) {
-                const query = new URLSearchParams({ requestId: draft.requestId });
-                const { executions } = await r.send(this.route(mapping, 'receipt?' + query));
-                receipt = executions?.[0];
-                if (draft.targetId !== targetId || draft.revision !== revision ||
-                    stable(draft.expectedTail ?? null) !== stable(expectedTail ?? null)) {
-                    if (!receipt?.id) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
-                    await durableJson(file, {});
-                    this.observe(mapping);
-                    throw fail('CORE_PREVIOUS_REGENERATION_RECOVERED');
+            if (draft?.requestId) {
+                const changed = draft.targetId !== targetId || draft.revision !== revision ||
+                    stable(draft.expectedTail ?? null) !== stable(expectedTail ?? null);
+                if (!draft.settling) {
+                    const query = new URLSearchParams({ requestId: draft.requestId });
+                    const { executions } = await r.send(this.route(mapping, 'receipt?' + query));
+                    receipt = executions?.[0];
+                    if (changed && receipt?.id) {
+                        await durableJson(file, {});
+                        this.observe(mapping);
+                        throw fail('CORE_PREVIOUS_REGENERATION_RECOVERED');
+                    }
+                    if (changed) {
+                        // Never resume the old POST once settlement has been attempted.
+                        draft = { ...draft, settling: true };
+                        await durableJson(file, draft);
+                    }
                 }
             } else {
                 await r.define(descriptor);
                 draft = { requestId: randomUUID(), targetId, revision, ...(expectedTail && { expectedTail }) };
                 await durableJson(file, draft);
             }
-            if (!receipt) {
+            const route = 'messages/' + encodeURIComponent(draft.targetId) + '/redo';
+            const body = { requestId: draft.requestId, revision: draft.revision,
+                ...(draft.expectedTail && { expectedTail: draft.expectedTail }) };
+            if (draft.settling) {
+                let settlement;
                 try {
-                    receipt = await r.send(this.route(mapping, 'messages/' + encodeURIComponent(draft.targetId) + '/redo'), {
-                        body: { requestId: draft.requestId, revision: draft.revision, ...(draft.expectedTail && { expectedTail: draft.expectedTail }) }
-                    });
+                    settlement = await r.send(this.route(mapping, route + '/settle'), { body });
                 } catch (error) {
-                    // Rejection of a retry cannot settle the original in-flight request.
-                    if (!retrying && error.status >= 400 && error.status < 500 && error.code !== 'REQUEST_ID_REUSED') {
-                        await durableJson(file, {});
-                    }
-                    throw error;
+                    throw Object.assign(fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED'), { cause: error });
                 }
+                if (settlement?.requestId !== draft.requestId) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
+                if (settlement.state === 'settled') {
+                    await durableJson(file, {});
+                    throw fail('CORE_PREVIOUS_REGENERATION_SETTLED');
+                }
+                if (settlement.state !== 'accepted' || !settlement.receipt?.id ||
+                    settlement.receipt.requestId !== draft.requestId) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
+                await durableJson(file, {});
+                this.observe(mapping);
+                throw fail('CORE_PREVIOUS_REGENERATION_RECOVERED');
             }
+            if (!receipt) receipt = await r.send(this.route(mapping, route), { body });
             if (!receipt?.id) throw fail('SHARED_REGENERATION_RECEIPT_INVALID');
             await durableJson(file, {});
             this.observe(mapping);
