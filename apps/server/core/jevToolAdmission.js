@@ -5,21 +5,19 @@
 // This fence never grants execution or replaces native approval.
 const deny = code => { throw Object.assign(Error(code), { code }); };
 
-function coreJevToolAdmission({ planner, pluginManager, assertCurrent }) {
+function coreJevToolAdmission({ planner, pluginManager, assertCurrent, assertExternalDispatch }) {
     const registry = planner.thirdPartyRegistry;
     const allowed = () => {
         const names = registry?.getAllowlist(planner.env, { requireSelected: true });
         if (!Array.isArray(names) || !names.length) deny('CORE_JEV_TOOL_NOT_ADMITTED');
         return new Set(names);
     };
-    allowed();
     if (typeof assertCurrent !== 'function') deny('CORE_JEV_TOOL_AUTHORITY_REQUIRED');
     assertCurrent();
-    if (!planner.jevClient?.isConfigured?.()) deny('CORE_JEV_PROVIDER_NOT_CONFIGURED');
-    return (targets, { thirdParty = false } = {}) => {
+    return (targets, { thirdParty = false, localOnly = false } = {}) => {
         assertCurrent();
-        const selection = allowed();
-        if (!Array.isArray(targets) || !targets.length || targets.some(name => !selection.has(name))) {
+        const selection = localOnly ? null : allowed();
+        if (!Array.isArray(targets) || !targets.length || selection && targets.some(name => !selection.has(name))) {
             deny('CORE_JEV_TOOL_NOT_ADMITTED');
         }
         for (const name of targets) {
@@ -34,7 +32,10 @@ function coreJevToolAdmission({ planner, pluginManager, assertCurrent }) {
                 }
             }
         }
-        if (!planner.jevClient?.isConfigured?.()) deny('CORE_JEV_PROVIDER_NOT_CONFIGURED');
+        if (!localOnly) {
+            if (!planner.jevClient?.isConfigured?.()) deny('CORE_JEV_PROVIDER_NOT_CONFIGURED');
+            assertExternalDispatch?.();
+        }
     };
 }
 

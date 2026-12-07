@@ -167,7 +167,7 @@ function observeCore(topic) {
     await consumeSharedEvents(response,(data,type)=>{
      if(!isCurrent())return;
      if(type==='change_seq'&&data.seq!==entry.seq){entry.seq=data.seq;scheduleRefresh();}
-     if(type==='native_task'){scheduleRefresh();return;}
+     if(type==='native_task'||type==='flowlock_state'){scheduleRefresh();return;}
      if(!data.workId)return;
      if(type==='work_state'){
       scheduleRefresh();
@@ -220,7 +220,7 @@ async function refreshCore(topic, readApi, context, current) {
   if(seq!==undefined&&seq!==page.seq)throw Object.assign(Error('会话正在更新，请重试'),{code:'CORE_SNAPSHOT_CHANGED'});
   seq=page.seq;rows.unshift(...page.messages);before=page.hasMore?page.nextBefore:undefined;
  }while(before);
- const {works}=await readApi(base+'/works');
+ const {works,flowlock}=await readApi(base+'/works');
  if(!current())return;
  for(const {id,status,replyId} of works)rememberTerminalCoreWork(id,status,replyId);
  if(corePreviews.value.some(work=>terminalCoreWorks.has(work.id)))
@@ -228,6 +228,7 @@ async function refreshCore(topic, readApi, context, current) {
  await displayHistory(rows,current);
  if(!current())return;
  cursor=seq;historyKey=topic.key;baselineReady=true;
+ topicFlowlock.value=flowlock||{active:false};
  if(Number.isSafeInteger(seq))void api(base+'/read-marker',{seq},{},undefined,true).catch(()=>{});
  attachmentStates.value=Object.fromEntries(rows.flatMap(message=>message.attachments.map(item=>[
   message.id+'/'+item.id,{state:'available',type:item.type}
@@ -741,7 +742,7 @@ async function api(route,body,requestHeaders={},signal,suppressPairRequired=fals
  }
  return result;
 }
-const coreAgentWorkspace=ref(''), canCreateAgent=ref(false), canCreateTopic=ref(false);
+const coreAgentWorkspace=ref(''), canCreateAgent=ref(false), canCreateTopic=ref(false), canCompact=ref(false);
 const agentCreationDialog=ref(null), creatingAgent=ref(false), agentCreationError=ref(''), agentCreationModels=ref([]);
 const agentCreationStorageBlocked=ref(false), agentCreationDefaultModel=ref(null), agentCreationModelsLoading=ref(false);
 const agentCreationDraft=ref({name:'', model:'', instructions:''}), pendingAgentCreation=ref(null);
@@ -753,6 +754,7 @@ function readCreationPermissions(snapshot){
  coreAgentWorkspace.value=snapshot.server?.mode==='core'&&typeof snapshot.workspace==='string'?snapshot.workspace:'';
  canCreateAgent.value=Boolean(coreAgentWorkspace.value&&snapshot.canCreateAgent===true);
  canCreateTopic.value=Boolean(coreAgentWorkspace.value&&snapshot.canCreateTopic===true);
+ canCompact.value=Boolean(coreAgentWorkspace.value&&snapshot.canCompact===true);
 }
 watch(agentCreationKey,key=>{
  agentCreationDialog.value?.close();
@@ -972,7 +974,7 @@ async function createCoreTopic(){
  }finally{creatingTopic.value=false;}
 }
 
-function resetHistory(){closeMessageEditor(true);regenerateDialog.value?.close();regeneration.value=null;stopCoreObservation();terminalCoreWorks.clear();refreshing?.abort();refreshing=null;historyStart.value=0;historyProgress.value=null;expandedAttachmentText.value=new Set();historyContextReady.value=false;expandedLongText.value=new Set();jobsError.value='';baselineReady=false;switchDraft();closeNativeResult();closeAttachment();invitedAgent.value='';reviewChecks.value={};attachmentStates.value={};generation++;submissionNoticeHeld=false;historyKey='';cursor=0;messages.value=[];jobs.value=[];recoveryDetail.value='';acceptedReceipt.value=null;loadRecovery();}
+function resetHistory(){topicFlowlock.value={active:false};topicControlDialog.value?.close();topicControl.value=null;closeMessageEditor(true);regenerateDialog.value?.close();regeneration.value=null;stopCoreObservation();terminalCoreWorks.clear();refreshing?.abort();refreshing=null;historyStart.value=0;historyProgress.value=null;expandedAttachmentText.value=new Set();historyContextReady.value=false;expandedLongText.value=new Set();jobsError.value='';baselineReady=false;switchDraft();closeNativeResult();closeAttachment();invitedAgent.value='';reviewChecks.value={};attachmentStates.value={};generation++;submissionNoticeHeld=false;historyKey='';cursor=0;messages.value=[];jobs.value=[];recoveryDetail.value='';acceptedReceipt.value=null;loadRecovery();}
 async function setDirectory(result,{initial=false,selectedTopic=null,adjustSelection=true}={}){
  const previous=selected.value,previousAgent=agentId.value;
  topics.value=result.topics;
@@ -1802,6 +1804,42 @@ async function quoteMessage(message){
  composer.value?.setSelectionRange(draft.length,draft.length);
 }
 
+const topicFlowlock=ref({active:false}), topicControl=ref(null), topicControlDialog=ref(null);
+const canControlFlowlock=computed(()=>currentTopic.value?.coreSingle&&currentTopic.value.executable&&currentTopic.value.groupMode!=='game');
+async function openTopicControl(kind){
+ if(!currentTopic.value||!validSessionRecovery(recoveryContext.value))return;
+ const context=captureContext(), topic=currentTopic.value;
+ topicControl.value={kind,context,path:corePath(topic),requestId:crypto.randomUUID(),model:topic.model||'',delaySeconds:5,prompt:'',busy:false,error:''};
+ await nextTick();
+ if(sameView(context))topicControlDialog.value?.showModal();
+}
+async function runTopicControl(){
+ const control=topicControl.value;
+ if(!control||control.busy||!sameView(control.context))return;
+ const compact=control.kind==='compact';
+ const body=control.body??{requestId:control.requestId,...(compact?{model:control.model.trim()}:
+  {action:control.kind,...(control.kind==='start'&&{immediate:true,delaySeconds:control.delaySeconds,prompt:control.prompt})})};
+ control.body=body;
+ control.busy=true;
+ control.error='';
+ try{
+  const result=await api(control.path+(compact?'/compact':'/flowlock'),body);
+  if(!sameView(control.context))return;
+  if(!compact)topicFlowlock.value={active:result.active,owner:result.active};
+  topicControlDialog.value?.close();
+  topicControl.value=null;
+  await refresh();
+ }catch(error){
+  if(sameView(control.context))control.error=error.code||'请求结果未确认，可重试同一请求。';
+ }finally{control.busy=false;}
+}
+async function cancelTopicCompaction(){
+ const control=topicControl.value;
+ if(!control?.busy||control.kind!=='compact'||!sameView(control.context))return;
+ try{await api(control.path+'/compact/cancel',{requestId:control.requestId});}
+ catch(error){if(sameView(control.context))control.error=error.code||'取消尚未确认。';}
+}
+
 const regenerateDialog=ref(null), regeneration=ref(null), regenerationBusy=ref(false), regenerationError=ref('');
 function canRegenerate(message){
  const topic=currentTopic.value;
@@ -1809,13 +1847,22 @@ function canRegenerate(message){
  const group=topic?.ownerType==='group'&&server.value?.regenerateGroup&&!['game','jev'].includes(topic.groupMode)&&
   message.agentId&&/^reply_[a-f0-9-]{36}_\d+$/.test(message.id);
  return Boolean((single||group)&&topic.coreSingle&&topic.executable===true&&historyContextReady.value&&
-  message.role==='assistant'&&!message.contextCompaction&&Number.isSafeInteger(message.revision)&&messages.value.at(-1)===message);
+  message.role==='assistant'&&!message.contextCompaction&&Number.isSafeInteger(message.revision)&&
+  (messages.value.at(-1)===message||group&&!messages.value.slice(messages.value.indexOf(message)+1).some(row=>row.contextCompaction)));
 }
 function openRegeneration(message){
  if(!canRegenerate(message)||busy.value||regenerationBusy.value)return;
  const context=captureContext();
  const storageKey='vcp.mobile.regenerate.v1:'+JSON.stringify([context.recovery.entryId,context.recovery.sessionMarker,context.topicKey,message.id,message.revision]);
- regeneration.value={context,id:message.id,revision:message.revision,storageKey};
+ const expectedTail=messages.value.slice(messages.value.indexOf(message)+1).map(({id,revision})=>({id,revision}));
+ let pending;
+ try{
+  const stored=sessionStorage.getItem(storageKey);
+  if(stored)pending=stored.startsWith('{')?JSON.parse(stored):{requestId:stored};
+  // The previous client could only submit the last reply.
+  if(pending&&!Object.hasOwn(pending,'expectedTail'))pending.expectedTail=[];
+ }catch{notice.value='无法读取原重生成请求。';return;}
+ regeneration.value={context,id:message.id,revision:message.revision,storageKey,expectedTail:pending?.expectedTail??expectedTail,pending};
  regenerationError.value='';
  regenerateDialog.value.showModal();
 }
@@ -1825,10 +1872,13 @@ async function regenerateMessage(){
  regenerationBusy.value=true;
  regenerationError.value='';
  try{
-  const requestId=sessionStorage.getItem(attempt.storageKey)||crypto.randomUUID();
-  sessionStorage.setItem(attempt.storageKey,requestId);
+  const requestId=attempt.pending?.requestId||crypto.randomUUID();
+  const body={requestId,revision:attempt.revision,...(attempt.expectedTail.length&&{expectedTail:attempt.expectedTail})};
+  const pending={requestId,expectedTail:attempt.expectedTail};
+  sessionStorage.setItem(attempt.storageKey,JSON.stringify(pending));
+  attempt.pending=pending;
   const {entryId,sessionMarker}=attempt.context.recovery;
-  const receipt=await api(corePath(currentTopic.value)+'/messages/'+encodeURIComponent(attempt.id)+'/redo',{requestId,revision:attempt.revision},
+  const receipt=await api(corePath(currentTopic.value)+'/messages/'+encodeURIComponent(attempt.id)+'/redo',body,
    {'X-NativeSync-Entry-Id':entryId,'X-NativeSync-Session-Marker':sessionMarker},AbortSignal.timeout(20000));
   if(receipt.requestId!==requestId||receipt.topicKey!==attempt.context.topicKey||!receipt.id)throw Error();
   sessionStorage.removeItem(attempt.storageKey);
@@ -1838,8 +1888,17 @@ async function regenerateMessage(){
   notice.value='已提交重新生成，保存新回复后会替换原回复。';
   await refresh();
  }catch(e){
-  if(sameView(attempt.context))regenerationError.value=['MESSAGE_REVISION_CONFLICT','CORE_REGENERATION_LATEST_REPLY_REQUIRED',
-   'CORE_REGENERATION_SOURCE_REQUIRED'].includes(e.code)?'原回复已改变或无法重新生成，请刷新后核对。':'提交尚未确认，可重试原请求。';
+  const rejected=['MESSAGE_REVISION_CONFLICT','CORE_REGENERATION_LATEST_REPLY_REQUIRED',
+   'CORE_REGENERATION_SOURCE_REQUIRED','CORE_REGENERATION_HISTORY_CHANGED','CORE_CHECKPOINT_IMMUTABLE'].includes(e.code);
+  if(rejected){
+   if(sessionStorage.getItem(attempt.storageKey)===JSON.stringify(attempt.pending))sessionStorage.removeItem(attempt.storageKey);
+   if(sameView(attempt.context)){
+    regenerateDialog.value.close();
+    regeneration.value=null;
+    notice.value='原回复或后续消息已改变。请刷新后重新核对。';
+    await refresh();
+   }
+  }else if(sameView(attempt.context))regenerationError.value='提交尚未确认，可重试原请求。';
  }finally{regenerationBusy.value=false;}
 }
 
@@ -2096,10 +2155,27 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
    </div>
   </form>
  </dialog>
+ <dialog ref="topicControlDialog" class="agent-creation-dialog" aria-labelledby="topic-control-title" @cancel="topicControl?.busy && $event.preventDefault()">
+  <form v-if="topicControl" @submit.prevent="runTopicControl">
+   <h2 id="topic-control-title">{{{compact:'压缩上下文',start:'启动 Flowlock',stop:'停止 Flowlock'}[topicControl.kind]}}</h2>
+   <label v-if="topicControl.kind==='compact'">压缩模型 <input v-model="topicControl.model" required maxlength="200" :readonly="Boolean(topicControl.body)"></label>
+   <template v-if="topicControl.kind==='start'">
+    <label>续接间隔（秒） <input v-model.number="topicControl.delaySeconds" type="number" min="1" max="86400" required :readonly="Boolean(topicControl.body)"></label>
+    <label>续接提示词 <textarea v-model="topicControl.prompt" maxlength="12000" :readonly="Boolean(topicControl.body)"></textarea></label>
+   </template>
+   <p v-if="topicControl.error" role="alert">{{topicControl.error}}</p>
+   <div class="agent-creation-actions">
+    <button type="button" class="quiet-button" :disabled="topicControl.busy" @click="topicControlDialog.close()">关闭</button>
+    <button v-if="topicControl.busy&&topicControl.kind==='compact'" type="button" @click="cancelTopicCompaction">请求取消压缩</button>
+    <button type="submit" :disabled="topicControl.busy">{{topicControl.busy?'处理中…':'确认'}}</button>
+   </div>
+  </form>
+ </dialog>
  <dialog ref="regenerateDialog" class="agent-creation-dialog" aria-labelledby="regenerate-title" @cancel="regenerationBusy && $event.preventDefault()">
   <form @submit.prevent="regenerateMessage">
    <h2 id="regenerate-title">重新生成回复</h2>
    <p>新回复保存后会替换原回复。生成失败时保留原回复。</p>
+   <p v-if="regeneration?.expectedTail.length">新回复保存后也会移除其后的 {{regeneration.expectedTail.length}} 条消息。</p>
    <p v-if="regenerationError" role="alert">{{regenerationError}}</p>
    <div class="agent-creation-actions">
     <button class="quiet-button" type="button" :disabled="regenerationBusy" @click="regenerateDialog.close()">取消</button>
@@ -2307,6 +2383,11 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
     id="return-latest" class="return-latest" type="button" @click="returnToLatest">回到最新</button>
    <section v-show="conversationPanel==='work'" id="conversation-work" aria-label="任务状态">
     <div class="panel-heading"><h1 id="work-heading" tabindex="-1">任务状态</h1><button class="icon-button" type="button" aria-label="返回聊天" @click="closePanel"><MobileIcon name="close"/></button></div>
+    <div v-if="canControlFlowlock" class="work-meta">
+     <span>{{topicFlowlock.active?'Flowlock 已启动':'Flowlock 已停止'}}</span>
+     <button v-if="!topicFlowlock.active||topicFlowlock.owner" type="button" @click="openTopicControl(topicFlowlock.active?'stop':'start')">{{topicFlowlock.active?'停止 Flowlock':'启动 Flowlock'}}</button>
+     <button v-if="canCompact" type="button" @click="openTopicControl('compact')">压缩上下文</button>
+    </div>
     <p v-if="!jobs.length && !jobsError && !pendingSubmission && !recoveryBlocker && !acceptedReceipt" class="empty">暂无任务记录</p>
    <section v-if="recoveryBlocker||pendingSubmission||acceptedReceipt||recoveryRecords.length" id="submission-recovery" class="submission-recovery" :class="{'is-receipt':acceptedReceipt&&!pendingSubmission&&!recoveryBlocker}" aria-label="提交确认状态" aria-live="polite"><p v-if="recoveryBlocker" role="alert">{{recoveryBlocker}}</p><div v-if="pendingSubmission" id="pending-submission" :data-request-id="pendingSubmission.requestId"><strong>本地已保存 · 云端接受尚待确认</strong><p>{{pendingSubmission.kind==='invitation'?'邀请成员：'+pendingSubmission.payload.agentId:pendingSubmission.payload.text.slice(0,120)||'附件消息'}}</p><small>提交 {{pendingSubmission.requestId}}<template v-if="pendingSubmission.payload.attachments?.length"> · {{pendingSubmission.payload.attachments.length}} 个附件</template></small><p id="submission-recovery-detail">{{recoveryDetail||'原提交已保留。刷新或重连只核对云端记录，不会自动发送。'}}</p></div><details v-else-if="acceptedReceipt" id="accepted-submission" :data-request-id="acceptedReceipt.requestId"><summary>查看提交回执</summary><p>服务端已接受 · {{acceptedReceipt.requestId}}</p></details><small v-if="recoveryRecords.length>(pendingSubmission?1:0)">此设备另有 {{recoveryRecords.length-(pendingSubmission?1:0)}} 条待确认提交，返回对应入口和话题可核对。</small></section>
    <section class="executions" aria-label="原生执行状态">

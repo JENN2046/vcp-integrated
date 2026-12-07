@@ -12,7 +12,6 @@ const trust = require('./modules/trustRuntime');
 const jevToolReview = require('./modules/jevToolReview');
 const { issueCallbackToken } = require('./modules/pluginCallbackCredential');
 const { referencesVault } = require('./modules/protectedToolArgs');
-const CORE_API_CONFIG_CONSUMERS = new Set(['AgentAssistant', 'OneRing', 'VCPBridgeServer', 'VCPTimeLine']);
 const express = require('express'); // For plugin API routing
 const chokidar = require('chokidar');
 const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的解码函数
@@ -1582,9 +1581,6 @@ class PluginManager extends EventEmitter {
                         const { apiUrl, apiKey } = trust.upstream();
                         initialConfig.API_URL ??= apiUrl;
                         initialConfig.API_Key ??= apiKey;
-                    }
-                    if (!this._isExternalPluginManifest(manifest) && CORE_API_CONFIG_CONSUMERS.has(pluginName)) {
-                        initialConfig.Key = trust.apiKey();
                     }
                     initialConfig.PROJECT_BASE_PATH = this.projectBasePath;
 

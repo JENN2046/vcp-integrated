@@ -162,8 +162,9 @@ async function startHumanTool() {
         // The native listener already matched the operator's exact tool/action
         // policy. Resolve that action against the installed native manifest.
         const declared = manifest?.capabilities?.invocationCommands;
-        const action = typeof args.command === 'string' && declared?.some(entry =>
-            (entry.commandIdentifier || entry.command) === args.command);
+        const action = Object.hasOwn(args, 'command')
+            ? typeof args.command === 'string' && declared?.some(entry => (entry.commandIdentifier || entry.command) === args.command)
+            : !declared?.length;
         if (isServerDraining() || manifest?.name !== name || !action ||
             manifest.isDistributed || manifest.requiresAdmin || pluginManager._isExternalPluginManifest(manifest)) {
             throw Object.assign(Error('HumanTool action unavailable'), { code: 'HUMAN_TOOL_FORBIDDEN' });

@@ -265,8 +265,9 @@ class ToolExecutor {
             nativeExecution.assertToolsAllowed(call.name, call.args, {
               indirect: true, allowToolPassword: Boolean(this.vcpToolCode)
             });
-            nativeExecution.assertDispatch();
-          }
+            nativeExecution.assertWorkCurrent();
+          },
+          assertExternalDispatch: nativeExecution.assertDispatch
         }) : undefined;
         const planned = await jevToolCallExp.plan(call.args?.expression, call, admitTargets);
         if (planned.length > 0 && call[NATIVE_CALL_ID]) {
@@ -596,7 +597,7 @@ class ToolExecutor {
     if (result && typeof result === 'object' && result.__vcpArcheryNoReplySilent) {
       try {
         const vcpLogFunctions = this.pluginManager?.getVCPLogFunctions?.();
-        if (vcpLogFunctions && typeof vcpLogFunctions.pushVcpInfo === 'function') {
+        if (!nativeExecution.isInlineAssistant() && typeof vcpLogFunctions?.pushVcpInfo === 'function') {
           vcpLogFunctions.pushVcpInfo({
             type: 'TOOL_NO_REPLY_ACCEPTED',
             toolName,
@@ -774,6 +775,8 @@ class ToolExecutor {
   }
 
   _broadcast(toolName, status, content) {
+    if (nativeExecution.isInlineAssistant()) return;
+    if (nativeExecution.isCoreTurn() && toolName === 'AgentAssistant') content = undefined;
     this.webSocketServer?.broadcast?.({
       type: 'vcp_log',
       data: { tool_name: toolName, status, content }

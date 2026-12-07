@@ -241,7 +241,8 @@ class CoreStore {
         }
         if (speaker && this.message(latest).agentId !== speaker) throw failure('GROUP_REDO_SPEAKER_MISMATCH');
         const work = latest.source_work_id && this.work(latest.source_work_id);
-        if (work?.status !== 'completed' || work.reply_message_id !== id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        if (work?.status !== 'completed' || work.reply_message_id !== id &&
+            !(speaker && work.group_ordinal !== null)) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
         if (!work.user_message_id && speaker && work.group_ordinal !== null) return null;
         const anchor = this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0 AND ordinal<?')
             .get(key, work.user_message_id, latest.ordinal);

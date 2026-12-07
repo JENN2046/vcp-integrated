@@ -36,11 +36,11 @@ const integer = (value, defaultValue, min, max) => {
     return result;
 };
 
-function agentRegenerationTarget(id, revision, body, actor) {
+function regenerationTarget(id, revision, body) {
     if (!Number.isSafeInteger(revision) || revision < 1) throw failure('MESSAGE_REVISION_CONFLICT', 400);
     const { expectedTail } = body;
     if (Object.keys(body).some(key => key !== 'requestId' && key !== 'expectedTail') ||
-        (expectedTail !== undefined && (actor.kind !== 'desktop' || !Array.isArray(expectedTail) ||
+        (expectedTail !== undefined && (!Array.isArray(expectedTail) ||
             !expectedTail.length || expectedTail.some(row => typeof row?.id !== 'string' || !row.id ||
                 !Number.isSafeInteger(row.revision) || row.revision < 1 ||
                 Object.keys(row).some(key => key !== 'id' && key !== 'revision'))))) {
@@ -335,7 +335,7 @@ class CoreService {
             prepared.assertCurrent();
             return {
                 config: { ...config, inviteAgentId: body.agentId, groupId: topic.ownerId, topicId: topic.topicId,
-                    ...(redo?.deferred && { regenerateReply: { id: redo.id, revision: redo.revision, speaker: body.agentId } }),
+                    ...(redo?.deferred && { regenerateReply: { id: redo.id, revision: redo.revision, speaker: body.agentId, expectedTail: redo.expectedTail } }),
                     ...(game && { game }) },
                 ...(actor.kind === 'mobile' && !internal && { recovery: {
                     version: 1, kind: 'invitation', sessionMarker: sessionMarker(actor.principal.slice(7)),
@@ -802,7 +802,6 @@ class CoreService {
         router.get('/:workspace/rule-authoring', route((req, res) => {
             const actor = resolveActor(req, req.params.workspace, 'read');
             this.local.authorize(actor, req.params.workspace, 'read');
-            if (actor.kind !== 'desktop') throw failure('CORE_DESKTOP_REQUIRED', 403);
             let canConfigure = true;
             try { this.local.authorize(actor, req.params.workspace, 'config'); }
             catch (error) {
@@ -812,7 +811,7 @@ class CoreService {
             res.set('Cache-Control', 'no-store').json(this.local.ruleAuthoring.snapshot(canConfigure));
         }));
         router.post('/:workspace/rule-authoring', route((req, res) => {
-            if (mutationActor(req).kind !== 'desktop') throw failure('CORE_DESKTOP_REQUIRED', 403);
+            mutationActor(req);
             res.json(this.local.ruleAuthoring.apply(req.body, () => mutationActor(req), this.historyDeleted));
         }));
         router.post('/:workspace/execution-rules', route((req, res) => {
@@ -1096,21 +1095,20 @@ class CoreService {
                 throw failure('CORE_REGENERATION_SETTLEMENT_FORBIDDEN', 403);
             }
             const { revision, ...body } = req.body || {};
-            const target = agentRegenerationTarget(req.params.id, revision, body, actor);
+            const target = regenerationTarget(req.params.id, revision, body);
             res.json(this.settleRegeneration(topic, actor, body.requestId, target));
         }));
         router.post('/:workspace/:key/messages/:id/redo', route(async (req, res) => {
             const { actor, topic } = scope(req, 'execute');
             const { revision, ...body } = req.body || {};
             if (!Number.isSafeInteger(revision) || revision < 1) throw failure('MESSAGE_REVISION_CONFLICT', 400);
-            const target = { id: req.params.id, revision };
             if (topic.ownerType === 'agent') {
-                const agentTarget = agentRegenerationTarget(req.params.id, revision, body, actor);
+                const agentTarget = regenerationTarget(req.params.id, revision, body);
                 if (actor.kind === 'mobile') this.remote.requireSubmissionContext(req);
                 await this.regenerate(topic, actor, body.requestId, agentTarget, () => scope(req, 'execute'));
             } else {
                 if (actor.kind === 'mobile') {
-                    if (Object.keys(body).some(key => key !== 'requestId')) throw failure('INVALID_CORE_SUBMISSION', 400);
+                    const target = regenerationTarget(req.params.id, revision, body);
                     this.remote.requireSubmissionContext(req);
                     const row = this.store.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=?').get(topic.key, target.id);
                     const agentId = row && this.store.message(row).agentId;
@@ -1119,7 +1117,7 @@ class CoreService {
                         { ...target, deferred: true });
                 } else {
                     if (actor.kind !== 'desktop') throw failure('CORE_GROUP_REDO_DESKTOP_REQUIRED', 403);
-                    await this.invite(topic, actor, body, () => scope(req, 'execute'), target);
+                    await this.invite(topic, actor, body, () => scope(req, 'execute'), { id: req.params.id, revision });
                 }
             }
             res.status(202).json(this.receipt(topic, actor.principal, body.requestId));

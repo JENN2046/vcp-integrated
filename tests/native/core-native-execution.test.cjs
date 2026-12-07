@@ -88,7 +88,10 @@ test('Core records native distributed WebSocket receipts and holds a disconnecte
     });
     chat.config.webSocketServer = hub;
     pluginManager.setWebSocketServer(hub);
-    const { core, route } = await mountCore(f, chat);
+    const { core, route } = await mountCore(f, chat, { config: {
+        name: 'Distributed FC', model: 'synthetic', systemPrompt: 'Isolated.',
+        executionPolicy: { enableVcpToolInjection: true }
+    } });
     t.after(() => core.close());
     await once(ws, 'open');
     const tool = 'CoreExecutionWireFixture';
@@ -122,8 +125,19 @@ test('Core records native distributed WebSocket receipts and holds a disconnecte
     abort.abort();
     await rejected;
     await wait(() => acknowledgedCancelId === pendingCancelId, 'native node receives cancellation message');
-    provider.setReply((body, res) => reply(res, JSON.stringify(body.messages).includes('distributed wire receipt') &&
-        !JSON.stringify(body.messages.at(-1)).includes('second work') ? 'completed fixture reply' : command(tool)));
+    provider.setReply((body, res) => {
+        if (body.messages.at(-1)?.role === 'tool') {
+            assert.equal(body.messages.at(-1).tool_call_id, 'distributed-fc-1');
+            assert.match(JSON.stringify(body.messages.at(-1)), /distributed wire receipt/);
+            return reply(res, 'completed fixture reply');
+        }
+        assert.equal(body.tools[0].function.name, 'vcptools');
+        return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{
+            id: 'distributed-fc-1', type: 'function', function: {
+                name: 'vcptools', arguments: JSON.stringify({ tool_name: tool })
+            }
+        }] }, finish_reason: 'tool_calls' }] }));
+    });
     const first = await f.call(route + '/send', { requestId: 'wire-first', text: 'first work' }, 202);
     await wait(() => core.store.work(first.workId)?.status === 'completed', 'distributed Work completes');
     assert.equal(core.store.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').get(first.workId).status, 'returned');
@@ -362,13 +376,16 @@ test('Core runs a native AgentAssistant child tool in the standalone task ledger
     assert.equal(core.store.db.prepare("SELECT count(*) AS n FROM core_aa_attempts WHERE task_id=? AND state='settled'").get(task.id).n, 2);
     assert.match((await f.call(route + '/works/' + work.workId + '/tasks/' + task.id)).content, /Standalone native task result/);
 
+    const globalEvents = [];
+    t.mock.method(pluginManager, 'getVCPLogFunctions', () => ({ pushVcpInfo: event => globalEvents.push(event) }));
+    chat.config.webSocketServer.broadcast = event => globalEvents.push(event);
     let inlineCalls = 0;
     let parentTurns = 0;
     provider.setReply((body, res) => {
         if (body.model === childModel) {
             inlineCalls++;
             assert.match(JSON.stringify(body.messages), /Ask once, without history/);
-            return reply(res, 'Native immediate result.');
+            return reply(res, inlineCalls === 1 ? command(childTool) : 'Native immediate result.');
         }
         return reply(res, parentTurns++ ? 'Returned to parent.' : [
             '<<<[TOOL_REQUEST]>>>', 'tool_name:「始」AgentAssistant「末」,',
@@ -378,12 +395,14 @@ test('Core runs a native AgentAssistant child tool in the standalone task ledger
     });
     const inline = await f.call(route + '/send', { requestId: 'native-inline-parent', text: 'Native temporary contact' }, 202);
     await wait(() => core.store.work(inline.workId)?.status === 'completed', 'immediate parent completion');
-    assert.equal(inlineCalls, 1);
+    assert.equal(inlineCalls, 2);
+    assert.equal(childInvocations, 2);
     const invocation = core.store.db.prepare(
         "SELECT status,result_json FROM work_invocations WHERE work_id=? AND plugin_name='AgentAssistant'"
     ).get(inline.workId);
     assert.equal(invocation.status, 'returned');
     assert.match(invocation.result_json, /Native immediate result/);
+    assert.doesNotMatch(JSON.stringify(globalEvents), /Native immediate result|AGENT_PRIVATE_CHAT_PREVIEW|Ask once, without history|standalone child tool result/);
     assert.deepEqual((await f.call(route + '/works/' + inline.workId + '/tasks')).tasks, []);
 
 });

@@ -255,7 +255,12 @@ class CoreRunner {
                         do {
                             continuation = null;
                             includedCount = this.store.work(id).steering_count;
-                            const history = this.store.history(work).filter(message => message.id !== config.regenerateReply?.id);
+                            let history = this.store.history(work);
+                            if (config.regenerateReply) {
+                                const index = history.findIndex(message => message.id === config.regenerateReply.id);
+                                if (index < 0 || this.store.head(key) !== work.admitted_seq) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+                                history = history.slice(0, index);
+                            }
                             const packet = await buildGroupPacket(topic, step, config, member, history, this.attachments, this.desktopContext);
                             fence();
                             await runTurn(packet.body);

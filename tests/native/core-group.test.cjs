@@ -307,3 +307,33 @@ test('group compaction keeps the visible history and uses its checkpoint for the
     assert.doesNotMatch(wire, /Old group history marker/);
     assert.match(wire, /Continue from group checkpoint/);
 });
+
+test('mobile can regenerate an earlier group member using the exact acknowledged suffix', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const { route } = await group(f, 'sequential');
+    const phone = await f.mobile();
+    provider.setReply((_body, response) => {
+        const content = ['Original A', 'Original B', 'Replacement A'][provider.calls.length - 1];
+        response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+    });
+    const initial = await phone.call(route + '/send', { requestId: 'mobile-group-before', text: 'Group seed' }, 202);
+    await wait(() => f.core.store.work(initial.id)?.status === 'completed', 'both members respond');
+    const original = (await phone.call(route + '/messages')).messages;
+    const [, target, suffix] = original;
+    assert.equal(target.agentId, ids[0]);
+    assert.equal(suffix.agentId, ids[1]);
+    const redo = route + '/messages/' + target.id + '/redo';
+    const request = { requestId: 'mobile-group-older', revision: target.revision,
+        expectedTail: [{ id: suffix.id, revision: suffix.revision }] };
+    const stale = await phone.call(redo, { ...request, expectedTail: [{ id: suffix.id, revision: suffix.revision + 1 }] }, 409);
+    assert.equal(stale.error.code, 'CORE_REGENERATION_HISTORY_CHANGED');
+    assert.deepEqual((await phone.call(route + '/messages')).messages.map(row => row.id), original.map(row => row.id));
+    const accepted = await phone.call(redo, request, 202);
+    await wait(() => f.core.store.work(accepted.id)?.status === 'completed', 'older reply is committed');
+    const final = (await phone.call(route + '/messages')).messages;
+    assert.deepEqual(final.map(row => row.content), ['Group seed', 'Replacement A']);
+    assert.equal(final.at(-1).agentId, ids[0]);
+    assert.doesNotMatch(JSON.stringify(provider.calls.at(-1).messages), /Original A|Original B/);
+    assert.equal((await phone.call(redo, request, 202)).id, accepted.id);
+});

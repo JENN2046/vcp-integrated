@@ -87,7 +87,7 @@ test('Core native planner denies missing, wildcard, unselected, offline and unre
     await fs.writeFile(policyPath,JSON.stringify({mode:'selected',allowlist:[]}));
     await reject('CORE_JEV_TOOL_NOT_ADMITTED');
     await fs.writeFile(policyPath,JSON.stringify({mode:'selected',allowlist:['OtherTool']}));
-    await reject('JEV_THIRD_PARTY_ALLOWLIST');
+    await reject('CORE_JEV_TOOL_NOT_ADMITTED');
     await fs.writeFile(policyPath,JSON.stringify({mode:'selected',allowlist:[name]}));
     pluginManager.plugins.delete(name);
     await reject('CORE_JEV_TOOL_UNAVAILABLE');
@@ -135,7 +135,21 @@ test('admission requires the complete builtin target set before any argument dec
     plugins.delete('UrlFetch');
     assert.throws(()=>admit(['VSearch','UrlFetch']),{code:'CORE_JEV_TOOL_UNAVAILABLE'});
     const unconfigured={jevClient:{isConfigured:()=>false},thirdPartyRegistry:registry};
-    assert.throws(()=>coreJevToolAdmission({planner:unconfigured,pluginManager:{plugins},env,assertCurrent(){}}),{code:'CORE_JEV_PROVIDER_NOT_CONFIGURED'});
+    const unconfiguredAdmission=coreJevToolAdmission({planner:unconfigured,pluginManager:{plugins},env,assertCurrent(){}});
+    assert.throws(()=>unconfiguredAdmission(['VSearch']),{code:'CORE_JEV_PROVIDER_NOT_CONFIGURED'});
+    assert.doesNotThrow(()=>unconfiguredAdmission(['VSearch'],{localOnly:true}));
+});
+
+test('built-in local JEV planning needs no Provider or selected policy', async () => {
+    const {JevToolCallExp}=require(BOX+'/modules/jevToolCallExp');
+    const nativePlanner=new JevToolCallExp({jevClient:{isConfigured:()=>false}});
+    nativePlanner.thirdPartyRegistry={getAllowlist(){throw Error('Local planning accessed Provider policy');}};
+    const plugins=new Map([['LightMemo',{name:'LightMemo'}]]);
+    const admit=coreJevToolAdmission({planner:nativePlanner,pluginManager:{plugins},assertCurrent(){},
+        assertExternalDispatch(){throw Error('Local planning attempted external dispatch');}});
+    const [planned]=await nativePlanner.plan('请使用 {日用工具} 中的 `LightMemo` 检索【隔离检索标记】。',{},admit);
+    assert.equal(planned.name,'LightMemo');
+    assert.equal(planned.args.query,'隔离检索标记');
 });
 
 test('pinned SuperDice semantic declaration remains rejected by native registry; direct description is unchanged',async()=>{
@@ -155,7 +169,7 @@ test('real Core Work receives a denied semantic receipt with no actual invocatio
     const provider=await localProvider(t),{chat}=host(provider);
     const f=await coreFixture(t,chat,{jevService:null});
     const a=await f.define({config:{name:'Synthetic',model:'synthetic',systemPrompt:'Isolated fixture.'}});
-    const text=['<<<[TOOL_REQUEST]>>>','JEV:「始」'+expr+'「末」','<<<[END_TOOL_REQUEST]>>>'].join('\n');
+    const text=['<<<[TOOL_REQUEST]>>>','JEV:「始」'+'请使用 {联网搜索} 中的 `VSearch` 检索【NCC05-SYNTHETIC】。'+'「末」','<<<[END_TOOL_REQUEST]>>>'].join('\n');
     provider.setReply((body,res)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:JSON.stringify(body.messages).includes('CORE_JEV_TOOL_NOT_ADMITTED')?'Semantic planning was denied.':text},finish_reason:'stop'}]})));
     const phone=await f.mobile();
     const result=await phone.call(a.route+'/send',{requestId:'ncc05-denied-001',text:'Synthetic planning test'},202);
@@ -193,5 +207,6 @@ test('Core group decision credential and actual native client transport are inde
     assert.equal(calls.length,1);
     assert(calls[0].groupCredential);
     assert.equal(calls[0].body.model,'group-fixture');
-    assert.throws(()=>coreJevToolAdmission({planner,pluginManager:{plugins:new Map()},assertCurrent(){}}),{code:'CORE_JEV_TOOL_NOT_ADMITTED'});
+    const admit=coreJevToolAdmission({planner,pluginManager:{plugins:new Map()},assertCurrent(){}});
+    assert.throws(()=>admit([name]),{code:'CORE_JEV_TOOL_NOT_ADMITTED'});
 });

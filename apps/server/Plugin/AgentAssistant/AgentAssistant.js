@@ -74,7 +74,7 @@ function initialize(config, dependencies) {
     DELEGATION_MAX_CONCURRENT_PER_AGENT = Number.isSafeInteger(requestedConcurrency) && requestedConcurrency >= 1 && requestedConcurrency <= 2
         ? requestedConcurrency : 1;
     VCP_SERVER_PORT = config.PORT;
-    VCP_SERVER_ACCESS_KEY = config.Key;
+    VCP_SERVER_ACCESS_KEY = config.Key || require('../../modules/trustRuntime').apiKey();
     DEBUG_MODE = String(config.DebugMode || 'false').toLowerCase() === 'true';
     REASONING_TO_CONTENT_ENABLED = String(config.ReasoningToContentEnabled || 'false').toLowerCase() === 'true';
     REASONING_TO_CONTENT_TAG = normalizeReasoningTag(config.ReasoningToContentTag);
@@ -724,7 +724,7 @@ function throwToolError(message) {
  */
 async function processToolCall(args) {
     nativeExecution.assertToolsAllowed('AgentAssistant', args);
-    if (!VCP_SERVER_PORT || !VCP_SERVER_ACCESS_KEY) {
+    if (!nativeExecution.isCoreTurn() && (!VCP_SERVER_PORT || !VCP_SERVER_ACCESS_KEY)) {
         const errorMsg = "AgentAssistant Critical Error: VCP Server PORT or Access Key is not configured.";
         if (DEBUG_MODE) console.error(`[AgentAssistant Service] ${errorMsg}`);
         throwToolError(errorMsg);
@@ -1008,27 +1008,29 @@ async function processToolCall(args) {
             console.error(`[AgentAssistant Service] Temporary contact requested for ${agent_name}. Skipping context update.`);
         }
 
-        // VCP Info Broadcast - 使用清理后的内容
-        const broadcastData = {
-            type: 'AGENT_PRIVATE_CHAT_PREVIEW',
-            agentName: agent_name,
-            sessionId: userSessionId,
-            query: sanitizeTextForLog(processedUserPrompt),
-            response: sanitizeTextForLog(safeAssistantResponseForReturn),
-            timestamp: new Date().toISOString()
-        };
-        try {
-            // 关键修复：在调用时动态获取最新的 PluginManager 实例和 VCPLog 函数，以避免初始化阶段的陈旧引用。
-            const pluginManager = require('../../Plugin.js');
-            const freshVcpLogFunctions = pluginManager.getVCPLogFunctions();
-            if (freshVcpLogFunctions && typeof freshVcpLogFunctions.pushVcpInfo === 'function') {
-                freshVcpLogFunctions.pushVcpInfo(broadcastData);
-                if (DEBUG_MODE) console.error(`[AgentAssistant Service] VCP Info broadcasted for chat with ${agent_name}.`);
-            } else {
-                if (DEBUG_MODE) console.error(`[AgentAssistant Service] Could not get fresh pushVcpInfo function.`);
+        if (!nativeExecution.isCoreTurn()) {
+            // VCP Info Broadcast - 使用清理后的内容
+            const broadcastData = {
+                type: 'AGENT_PRIVATE_CHAT_PREVIEW',
+                agentName: agent_name,
+                sessionId: userSessionId,
+                query: sanitizeTextForLog(processedUserPrompt),
+                response: sanitizeTextForLog(safeAssistantResponseForReturn),
+                timestamp: new Date().toISOString()
+            };
+            try {
+                // 关键修复：在调用时动态获取最新的 PluginManager 实例和 VCPLog 函数，以避免初始化阶段的陈旧引用。
+                const pluginManager = require('../../Plugin.js');
+                const freshVcpLogFunctions = pluginManager.getVCPLogFunctions();
+                if (freshVcpLogFunctions && typeof freshVcpLogFunctions.pushVcpInfo === 'function') {
+                    freshVcpLogFunctions.pushVcpInfo(broadcastData);
+                    if (DEBUG_MODE) console.error(`[AgentAssistant Service] VCP Info broadcasted for chat with ${agent_name}.`);
+                } else {
+                    if (DEBUG_MODE) console.error(`[AgentAssistant Service] Could not get fresh pushVcpInfo function.`);
+                }
+            } catch (e) {
+                console.error('[AgentAssistant Service] Error broadcasting VCP Info:', e.message);
             }
-        } catch (e) {
-            console.error('[AgentAssistant Service] Error broadcasting VCP Info:', e.message);
         }
 
         return createTextResult(safeAssistantResponseForReturn);
