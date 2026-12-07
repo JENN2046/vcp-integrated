@@ -302,6 +302,7 @@ let distributedServer = null; // To hold the distributed server instance
 let distributedServerStartPromise = null;
 let chatDataService = null; // Optional VCP-CDS shadow service.
 let chatDataServiceStartPromise = null;
+let historyAuthorityStartupError;
 let historyMutationQueue = null;
 let nativeSyncLifecycle = null;
 let startupTeardownStarted = false;
@@ -1487,6 +1488,7 @@ if (!gotTheLock) {
                 await historyAuthority.refresh();
             }
         } catch (error) {
+            historyAuthorityStartupError = error;
             chatDataService = null;
             console.error('[Main] VCP-CDS shadow initialization failed; continuing without it:', error);
         }
@@ -2235,7 +2237,16 @@ if (!gotTheLock) {
         const runtimeServices = {
             ipcMain, getMainWindow: () => mainWindow, BrowserWindow, nativeImage: require('electron').nativeImage,
             agentConfigManager, groupChat, tavernHandlers, fileManager, settingsManager: appSettingsManager,
-            historyAuthority, waitForHistory: () => chatDataServiceStartPromise,
+            historyAuthority,
+            waitForHistory: async () => {
+                await chatDataServiceStartPromise;
+                try {
+                    historyAuthority.assertNativeAdmission();
+                } catch (error) {
+                    throw chatDataService?.lastStartError || historyAuthorityStartupError || error;
+                }
+            },
+            recordStartupFailure: failure => stabilityLog.note('core-startup-failed', failure),
             isolated: Boolean(isolatedAppDataRoot),
             notifyTrustedApproval: trustedApprovalDelivery.onEvent,
             withCorePairing: configure => nativeConnections.withCorePairing(configure),

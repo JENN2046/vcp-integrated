@@ -30,7 +30,7 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
     const {
         ipcMain, getMainWindow = () => mainWindow, BrowserWindow, agentConfigManager,
         groupChat, fileManager, waitForHistory, tavernHandlers,
-        isolated, invalidateAgentCaches, connectionStatus, notifyTrustedApproval,
+        isolated, invalidateAgentCaches, connectionStatus, notifyTrustedApproval, recordStartupFailure,
     } = dependencies;
     function broadcast(channel, change) {
         let sent = false;
@@ -41,15 +41,17 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
         }
         return sent;
     }
+    let stage = 'profile-binding';
     return createDesktopRuntimeLifecycle({
         waitForHistory,
         onShutdown: () => connectionStatus?.close(),
         onStartupError: error => {
-            connectionStatus?.startupFailed(error);
+            const code = typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{0,95}$/.test(error.code) ? error.code : 'SYNC_STARTUP_FAILED';
+            connectionStatus?.startupFailed({ code, status: error.status });
+            recordStartupFailure?.({ stage, code });
             if (['CORE_DATABASE_IDENTITY_REQUIRED','CORE_DATABASE_IDENTITY_MISMATCH'].includes(error.code)) {
                 historyQueue().coreIdentityError = error.code;
             }
-            const code = typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{0,95}$/.test(error.code) ? error.code : 'SYNC_STARTUP_FAILED';
             console.error('[NativeSync] Desktop runtime startup failed:', code);
         },
         onRuntimeRecovered: () => {
@@ -57,18 +59,21 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
             broadcast('native-sync:executions-changed', { sharedRuntimeRecovered: true });
         },
         start: async startup => {
+            stage = 'profile-binding';
             const marker = await readCoreBinding(appDataRoot);
             const remoteOrigin = startup.connection?.origin || process.env.VCPCHAT_CORE_REMOTE_ORIGIN || (marker?.remote && marker.origin) || undefined;
             const localWorkspace = process.env.VCPCHAT_LOCAL_CORE_WORKSPACE || marker?.workspace || (remoteOrigin && 'personal');
             if (localWorkspace) {
                 if (!isolated) throw Object.assign(new Error('CORE_LOCAL_REQUIRES_SEPARATE_PROFILE'), { code: 'CORE_LOCAL_REQUIRES_SEPARATE_PROFILE' });
                 // Remote directory projection writes through native History authority.
+                stage = 'history-authority';
                 await startup.waitForHistoryAuthority();
-                const instance = await require('../services/localCoreRuntime').openLocalCore({
+                stage = 'core-binding';
+                return require('../services/localCoreRuntime').openLocalCore({
                     queue: historyQueue(), appDataRoot, workspace: localWorkspace, readSettings, ipcMain, getMainWindow,
                     remoteOrigin, remoteToken: startup.connection ? undefined : process.env.VCPCHAT_CORE_DEVICE_TOKEN,
                     remotePairCode: startup.connection ? startup.connection.pairCode : process.env.VCPCHAT_CORE_PAIR_CODE,
-                    assertActive: startup.assertActive, connectionStatus,
+                    assertActive: startup.assertActive, connectionStatus, onStartupStage: value => { stage = value; },
                     writeOwner: (kind, id, value, exists) => kind === 'agent'
                         ? exists ? agentConfigManager.updateAgentConfig(id, () => value) : agentConfigManager.writeAgentConfig(id, value)
                         : exists ? groupChat.mutateGroupConfig(id, () => value) : groupChat.initializeAgentGroupConfig(id, value),
@@ -82,25 +87,16 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                     notify: change => broadcast('history-file-updated', change),
                     notifyExecutionStatus: change => broadcast('native-sync:executions-changed', change),
                     notifyTrustedApproval,
-                    notifyGroupEvent: event => broadcast('vcp-stream-event', event)
-                });
-                if (tavernHandlers) {
-                    const provider = require('../services/nativeSync/coreRuleAuthoringProvider')
-                        .createCoreRuleAuthoringProvider(instance, require('../services/conversationContext'));
-                    try {
+                    notifyGroupEvent: event => broadcast('vcp-stream-event', event),
+                    registerRuleProvider: tavernHandlers && (instance => {
+                        stage = 'tavern-rule-provider';
+                        const provider = require('../services/nativeSync/coreRuleAuthoringProvider')
+                            .createCoreRuleAuthoringProvider(instance, require('../services/conversationContext'));
                         startup.assertActive();
                         tavernHandlers.setRuleProvider(appDataRoot, provider);
-                    } catch (error) {
-                        await instance.close();
-                        throw error;
-                    }
-                    const close = instance.close;
-                    instance.close = async () => {
-                        tavernHandlers.clearRuleProvider(appDataRoot, provider);
-                        await close();
-                    };
-                }
-                return instance;
+                        return () => tavernHandlers.clearRuleProvider(appDataRoot, provider);
+                    })
+                });
             }
             return null;
         },

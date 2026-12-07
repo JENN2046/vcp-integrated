@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const { createOperationId, readReadyRecord, removeReadyRecord } = require('../modules/bootstrap/launch-protocol');
 const { resolveCommandInvocation } = require('../modules/bootstrap/command-invocation');
-const { verifyPackagedRuntime } = require('../modules/bootstrap/packed-runtime');
+const { verifyPackagedRuntime, verifyPackagedCdsAuthority } = require('../modules/bootstrap/packed-runtime');
 
 function findPackagedExecutable(distRoot, platform = process.platform) {
     const entries = fs.existsSync(distRoot)
@@ -68,6 +68,7 @@ export async function run(argv = process.argv.slice(2), io = process) {
         : path.join(path.dirname(executable), 'resources');
     const manifestPath = path.join(resourcesDirectory, 'vcp-runtime-closure.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    await verifyPackagedCdsAuthority({ resourcesDirectory, manifest });
     const closure = verifyPackagedRuntime({ resourcesDirectory, manifest });
     if (!closure.ok) throw new Error(`Packaged runtime closure failed: ${JSON.stringify(closure.failures.slice(0, 10))}`);
 
@@ -98,7 +99,7 @@ export async function run(argv = process.argv.slice(2), io = process) {
     } finally {
         terminateProcessTree(child);
         removeReadyRecord({ stateRoot, operationId });
-        fs.rmSync(isolatedRoot, { recursive: true, force: true });
+        fs.rmSync(isolatedRoot, { recursive: true, force: true, maxRetries: 5 });
     }
 }
 

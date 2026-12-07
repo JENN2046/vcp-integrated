@@ -79,7 +79,7 @@ class LocalCoreClient extends CoreSingleClient {
 async function openLocalCore({ queue, appDataRoot, workspace, readSettings, readAgent, readGroup,
     ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, notifyTrustedApproval, storeAttachment, writeOwner, notifyDirectory,
     remoteOrigin, remoteToken, remotePairCode, expectedStorageId = process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID,
-    assertActive = () => {}, connectionStatus }) {
+    assertActive = () => {}, connectionStatus, onStartupStage = () => {}, registerRuleProvider }) {
     assertActive();
     const settings = await readSettings();
     const remote = Boolean(remoteOrigin);
@@ -142,8 +142,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     const workspaceRoute = base + '/' + encodeURIComponent(workspace);
     const readRemotePermissions = async (candidate = credential, connectionTicket = null) => {
         const session = await (await request(base + '/session', { credential: candidate, connectionTicket })).json();
-        if (session.workspace !== workspace || !Array.isArray(session.permissions) || !session.permissions.includes('read')) {
-            throw fail('CORE_REMOTE_DEVICE_INVALID');
+        if (!Array.isArray(session.permissions)) throw fail('CORE_REMOTE_DEVICE_INVALID');
+        if (session.workspace !== workspace || !session.permissions.includes('read')) {
+            throw Object.assign(fail('CORE_WORKSPACE_FORBIDDEN'), { status: 403 });
         }
         if (session.wsTicketVersion === 1 && !/^[0-9a-f-]{36}$/.test(session.deviceId || '')) throw fail('CORE_REMOTE_DEVICE_INVALID');
         return { permissions: new Set(session.permissions), wsTicketVersion: session.wsTicketVersion === 1 ? 1 : 0,
@@ -164,8 +165,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         if (enrollment.workspace !== workspace || !/^[A-Za-z0-9_-]{43}$/.test(enrollment.token)) throw fail('CORE_REMOTE_DEVICE_INVALID');
         return enrollment.token;
     };
-    const inspectCredential = async (candidate, connectionTicket = null) => {
+    const inspectCredential = async (candidate, connectionTicket = null, reportStage = () => {}) => {
         const current = await readRemotePermissions(candidate, connectionTicket);
+        reportStage('storage-identity');
         const identity = await (await request(workspaceRoute + '/identity', { credential: candidate, connectionTicket })).json();
         return { ...current, storageId: validateIdentity(identity) };
     };
@@ -198,6 +200,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         if (device) stored = device;
     }
     if (remote) {
+        onStartupStage('device-authentication');
         storage = require('electron').safeStorage;
         stored = await ownedJson(root, secretFile, { optional: true });
         if (!credential && remotePairCode) {
@@ -214,11 +217,12 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             }
         }
         if (!/^[A-Za-z0-9_-]{43}$/.test(credential || '')) throw fail('CORE_REMOTE_PAIR_REQUIRED');
-        const inspection = await inspectCredential(credential);
+        const inspection = await inspectCredential(credential, null, onStartupStage);
         permissions = inspection.permissions;
         remoteSession = inspection;
         storageId = inspection.storageId;
     } else {
+        onStartupStage('storage-identity');
         const identity = await request(workspaceRoute + '/identity').then(response => response.json()).catch(error => {
             if (previous?.storageId && error.code === 'NETWORK_UNAVAILABLE') return null;
             throw error;
@@ -240,8 +244,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     const ownerFingerprint = (kind, owner, topic) => JSON.stringify([coreProjection(kind, owner), topic?.name]);
     const baseline = new Map();
     const remoteProjection = path.join(dir, 'catalog.json');
-    async function loadRemoteDirectory() {
+    async function loadRemoteDirectory(reportStage = () => {}) {
         const snapshot = await (await request(workspaceRoute + '/desktop-directory')).json();
+        reportStage('directory-projection');
         const owners = new Map();
         for (const item of snapshot.agents) {
             owners.set('agent:' + item.id, { kind: 'agent', id: item.id, config: item.config, topics: [] });
@@ -605,7 +610,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         }
     };
     runtime.coreSingle = new LocalCoreClient(runtime);
-    if (remote) await loadRemoteDirectory();
+    if (remote) {
+        onStartupStage('desktop-directory');
+        await loadRemoteDirectory(onStartupStage);
+    }
+    onStartupStage('core-runtime');
     assertActive();
     const previousPolicy = queue.syncPolicy;
     const reject = () => { throw fail('CORE_ROUTE_REQUIRED'); };
@@ -627,13 +636,16 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         beforeInitialize: (_descriptor, { history }) => { if (history.length) reject(); },
         diagnostics: () => ({ enabled: true, core: true })
     });
-    let queries;
+    let queries, unregisterRuleProvider;
     try {
         queries = ipcMain && registerNativeSyncQueries({ ipcMain, getRuntime: () => runtime, getMainWindow });
+        unregisterRuleProvider = registerRuleProvider?.(runtime);
+        onStartupStage('core-runtime');
         if (remote) await persistConnection(pendingDevice);
         assertActive();
         status?.activate(permissions);
     } catch (error) {
+        unregisterRuleProvider?.();
         await queries?.close();
         await runtime.coreSingle.close();
         delete queue.coreClient;
@@ -642,6 +654,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     }
     runtime.beginShutdown = () => { runtime.closed = true; status?.close(); };
     runtime.close = async () => {
+        unregisterRuleProvider?.();
         runtime.beginShutdown();
         await rulePublication?.catch(() => {});
         await runtime.coreSingle.close();

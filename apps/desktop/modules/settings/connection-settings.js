@@ -34,6 +34,11 @@ const errors = {
     CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED: '当前客户端已绑定另一台服务器。原连接已保留；连接其他服务器需要独立的客户端资料。',
     CORE_DATABASE_IDENTITY_MISMATCH: '服务器数据身份与原连接不同，原连接资料已保留。',
     CORE_WORKSPACE_FORBIDDEN: '当前设备没有这项权限，请在服务器确认设备授权。',
+    HISTORY_AUTHORITY_BUILD_UNVERIFIED: '客户端历史服务的构建清单缺失或校验失败。请使用完整的同版本修复包更新客户端，再重启。',
+    BINARY_NOT_FOUND: '客户端缺少历史服务组件。请使用完整的修复包更新客户端，再重启。',
+    HISTORY_AUTHORITY_PENDING: '本机历史服务尚未就绪。请退出客户端后重新打开，若仍失败请提供错误码。',
+    HISTORY_SINGLE_INSTANCE_REQUIRED: '请完全退出其他客户端实例，再从正式入口启动。',
+    SYNC_STARTUP_FAILED: '客户端内部初始化失败。请重启客户端，若仍失败请提供错误码。',
     NETWORK_UNAVAILABLE: '无法连接服务器，请检查地址和网络后重试。',
     SETTINGS_CONFLICT: '设置已被其他操作更新，请刷新后重新应用。',
     NATIVE_CONNECTION_APPLY_SUPERSEDED: '已有更新的关闭设置。请查看当前状态。',
@@ -44,7 +49,9 @@ const errors = {
     CORE_WS_CONNECTION_REPLACED: '该设备通道已被另一连接接替，请重新应用。',
 };
 function failureText(result, fallback = '操作未完成，请检查连接后重试。') {
-    return errors[result?.code || result?.error] || fallback;
+    const code = result?.code || result?.error;
+    const hint = Object.hasOwn(errors, code) ? errors[code] : fallback;
+    return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,95}$/.test(code) ? `${hint}（${code}）` : hint;
 }
 function apiFor(doc) { return doc.defaultView?.chatAPI || doc.defaultView?.electronAPI; }
 function panelFor(doc, id) {
@@ -156,7 +163,8 @@ export function buildCoreConnectionPanel(doc) {
         const view = coreConnectionPresentation(value);
         panel.dataset.connectionState = view.state;
         status.textContent = view.text + (value.origin ? ' · ' + value.origin : '');
-        if (value.error && view.state !== 'pair_required') status.textContent += ' ' + failureText(value);
+        if (value.error) status.textContent += ' ' + failureText(value,
+            view.state === 'forbidden' ? '请在服务器核对当前设备的权限。' : '请重启客户端，若仍失败请提供错误码。');
         permissions.textContent = value.authenticated
             ? value.config ? '可以查看会话，并修改会话配置。'
                 : value.read ? '可以查看会话；当前设备没有配置修改权限。' : '当前设备权限未确认。'
