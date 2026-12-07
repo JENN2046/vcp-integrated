@@ -147,9 +147,10 @@ test('PWA inherits native compiler rich presentation without granting model cont
         await page.$eval(chart+' button',e=>e.click());
         await page.waitForSelector(chart+' iframe');
         const sandbox=await (await page.$(chart+' iframe')).contentFrame();
-        await sandbox.waitForFunction(()=>document.querySelector('#result')?.textContent==='true:3');
+        // An offscreen iframe can have animation frames paused in headless Chrome.
+        await sandbox.waitForFunction(()=>document.querySelector('#result')?.textContent==='true:3', { polling: 50 });
         await sandbox.click('#raise');
-        await sandbox.waitForFunction(()=>document.querySelector('#result')?.textContent==='true:4');
+        await sandbox.waitForFunction(()=>document.querySelector('#result')?.textContent==='true:4', { polling: 50 });
         assert.equal(await page.$eval(chart+' iframe',e=>e.getAttribute('sandbox')),'allow-scripts');
         const pathPrefix='/mobile/api'+topic.route+'/messages/';
         const blocked=await page.evaluate(async (prefix,id)=>[
