@@ -183,6 +183,7 @@ class DistributedServer {
         this.chatDataService = config.chatDataService || null; // Shared VCP-CDS facade owned by Electron.
         this.loomManager = config.loomManager || null; // Shared VCP Loom manager owned by Electron.
         this.scriptoriumAgentControl = config.scriptoriumAgentControl || null;
+        this.scholarAgent = config.scholarAgent || null;
         this.pluginAgentOperationService = config.pluginAgentOperationService || null;
         this.chartService = config.chartService || null;
         this.gameService = config.gameService || null;
@@ -306,6 +307,7 @@ class DistributedServer {
             coreMemory: this.coreMemory,
             loomManager: this.loomManager,
             scriptoriumAgentControl: this.scriptoriumAgentControl,
+            scholarAgent: this.scholarAgent,
             pluginAgentOperationService: this.pluginAgentOperationService,
             chartService: this.chartService,
             gameService: this.gameService,

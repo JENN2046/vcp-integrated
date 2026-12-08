@@ -756,7 +756,7 @@ async function renderMermaidDiagrams(container) {
         } catch (error) {
             console.error("Error rendering diagram with Pele:", error);
             el.classList.add('mermaid-error');
-            el.innerHTML = `<div class="mermaid-error">Pele 图表渲染失败: ${error.message}</div><pre>${escapeHtml(originalCode)}</pre>`;
+            el.innerHTML = `<div class="mermaid-error">Pele 图表渲染失败: ${escapeHtml(error.message)}</div><pre>${escapeHtml(originalCode)}</pre>`;
         }
     }
 }

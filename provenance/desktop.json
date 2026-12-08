@@ -262,7 +262,15 @@
     "comparisonTarget": "8a7d665547f50abf318986636e917c7dee57cede",
     "scope": "partial",
     "inherited": {
-      "0461b04f": "Native pattern highlighting skips SVG, Mermaid and MathML subtrees."
-    }
+      "0461b04f": "Native pattern highlighting skips SVG, Mermaid and MathML subtrees.",
+      "ScholarController": "Inherit the native Scholar service and dedicated sandboxed window. Background tasks reuse the existing chat transport and authority checks. Semantic indexing uses the existing independent HumanTool endpoint; the distributed manifest ships blocked.",
+      "sandboxPreload": "Expose only fixed packaged animation vendors through the existing IPC role registry and trusted document guard. Keep the opaque preview and Electron-only preload bundle.",
+      "manualContinuation": "Preserve the original native History and Work routes. Release a standalone continuation lease after proven local cancellation before provider dispatch; keep unknown dispatches in the existing recovery path."
+    },
+    "pending": [
+      "Topic Library and native History queue changes",
+      "remaining renderer, Music and ProjectForge changes",
+      "remaining transfer and lifecycle overlaps"
+    ]
   }
 }

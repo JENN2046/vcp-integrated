@@ -24,6 +24,7 @@ module.exports = {
         setImageViewerOcrOpen: invoke('image-viewer:set-ocr-open', 'open').roles('utility'),
         copyGifToClipboard: invoke('image-viewer:copy-gif', 'gifBytes').roles('utility'),
         openTextInNewWindow: invoke('display-text-content-in-viewer', 'textContent', 'windowTitle', 'theme'),
+        readDocumentAnimationLibrary: invoke('document-preview:animation-library', 'name').roles('chat', 'utility'),
 
         sendOpenExternalLink: send('open-external-link', 'url').roles('chat', 'utility', 'desktop'),
 

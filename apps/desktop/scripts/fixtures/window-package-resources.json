@@ -75,6 +75,11 @@
       "id": "dice",
       "page": "Dicemodules/dice.html",
       "preload": "preloads/bundled/dist/utility.cjs"
+    },
+    {
+      "id": "scholar",
+      "page": "modules/scholar/index.html",
+      "preload": "preloads/scholar.js"
     }
   ],
   "resources": [
@@ -1072,6 +1077,31 @@
       "path": "preloads/loom.js",
       "size": 2513,
       "sha256": "597d024ca84e1ec5bec590aca5614267c0e1b6fa70f267f3a89b25c58174a8de"
+    },
+    {
+      "path": "modules/scholar/index.html",
+      "size": 18119,
+      "sha256": "566159724f2f8721b0dc31b8c381ccc72cbbeb12519eea6d0a1cf39d0914d77b"
+    },
+    {
+      "path": "modules/scholar/scholar.mjs",
+      "size": 137981,
+      "sha256": "64778c6d1c233f21466e8f64457afa111790d89f9d6764610a1edad1d4f70d82"
+    },
+    {
+      "path": "modules/scholar/scholar.css",
+      "size": 61562,
+      "sha256": "e86b1d81f47ee52775f78024f1a8de3e31c809abf7be8dd45ffbd327d44ad48e"
+    },
+    {
+      "path": "preloads/scholar.js",
+      "size": 1526,
+      "sha256": "3d4375bce856f15dbee9a80c45f5ee292376282389b420989e667d2ea04b52c7"
+    },
+    {
+      "path": "modules/trayManager.js",
+      "size": 30796,
+      "sha256": "19ddffbb4d96c1282ee18b806a5ec2affe79d35a2d326f258966b6cc8ff44620"
     }
   ],
   "sourceBaseline": "20268e79fe62718fcc14dd3ac2748abbec574515",
