@@ -473,6 +473,14 @@ function cutAtAnchor(messages, anchor) {
     return textAfter ? { reason: 'anchor_inline' } : { work, B: at + 1 };
 }
 
+function carryFingerprint({ role, content, tool_calls, tool_call_id }) {
+    return createHash('sha256').update(JSON.stringify([role, content, tool_calls, tool_call_id])).digest('hex');
+}
+
+function archivedTail(cut) {
+    return cut.work.slice(cut.B).map(carryFingerprint);
+}
+
 function coveredAnchor(messages, anchor, cut = cutAtAnchor(messages, anchor)) {
     const at = anchorIndex(messages, anchor);
     if (at < 0 || cut.B === undefined) return null;
@@ -561,10 +569,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             }
             if (job) {
                 job.result = { k, sentB: B, content }; // 回复结束后才回来的存档，由下一句接着用
-                for (const { anchor, prefix, prefixLen, covered } of job.contracts ?? []) {
+                for (const { anchor, prefix, prefixLen, covered, tail } of job.contracts ?? []) {
                     try {
                         carryWrite(env, carryKey(anchor), {
-                            anchor, prefix, prefixLen, covered, k, content, time: now(), requestId: id,
+                            anchor, prefix, prefixLen, covered, tail, k, content, time: now(), requestId: id,
                         }, now());
                     } catch (error) {
                         console.warn('[BreakpointCompaction] 写入接续记录失败:', error.message);
@@ -635,9 +643,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             const id = toolCallIds(messages.findLast(message => toolCallIds(message).length)).at(-1);
             const anchors = [lastBatch.anchor, ...(id ? [CALL_ANCHOR + id] : [])];
             const contracts = anchors.flatMap(anchor => {
-                const covered = coveredAnchor(archivedMessages, anchor);
+                const cut = cutAtAnchor(archivedMessages, anchor);
+                const covered = coveredAnchor(archivedMessages, anchor, cut);
                 if (!covered || covered !== coveredAnchor(messages, anchor)) return [];
-                return [{ anchor, covered, prefix: prefixKey(carryHistory), prefixLen: incoming.length }];
+                return [{ anchor, covered, tail: archivedTail(cut), prefix: prefixKey(carryHistory), prefixLen: incoming.length }];
             });
             if (contracts.length) return contracts;
         }
@@ -659,9 +668,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         const furthest = Math.max(-1, ...cuts.map(cut => cut.B));
         return cuts.filter(cut => cut.B === furthest && cut.B >= 0).flatMap(({ anchor }) => {
             const at = anchorIndex(incomingMessages, anchor);
-            const covered = coveredAnchor(window, anchor);
+            const cut = cutAtAnchor(window, anchor);
+            const covered = coveredAnchor(window, anchor, cut);
             return at < 0 || !covered || covered !== coveredAnchor(incomingMessages, anchor) ? [] :
-                [{ anchor, covered, prefix: prefixKey(carryHistory.slice(0, at)), prefixLen: at }];
+                [{ anchor, covered, tail: archivedTail(cut), prefix: prefixKey(carryHistory.slice(0, at)), prefixLen: at }];
         });
     }
 
@@ -875,7 +885,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             if (!splices) return;
             const others = input.filter(message => message?.role !== 'system');
             incoming = others.map(fingerprint);
-            carryHistory = others.map(({ role, content, tool_calls, tool_call_id }) => JSON.stringify([role, content, tool_calls, tool_call_id]));
+            carryHistory = others.map(carryFingerprint);
             incomingMessages = others;
             // 从后往前找契约点（批次结束标记、原生调用 id）：第一个有记录（或存档还在路上）、它之前的历史也没改过的就是。
             let scanned = 0;
@@ -893,8 +903,14 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                         const length = Number.isInteger(contract?.prefixLen) ? contract.prefixLen : i;
                         const cut = cutAtAnchor(others, anchor);
                         if (cut.reason) reason = cut.reason;
-                        else if (length !== i || contract?.prefix !== prefixKey(carryHistory.slice(0, length)) ||
-                            !contract.covered || contract.covered !== coveredAnchor(others, anchor, cut)) reason = 'history_changed';
+                        else {
+                            const following = archivedTail(cut);
+                            if (length !== i || contract?.prefix !== prefixKey(carryHistory.slice(0, length)) ||
+                                !contract.covered || contract.covered !== coveredAnchor(others, anchor, cut) ||
+                                !Array.isArray(contract.tail) || contract.tail.some((hash, index) => hash !== following[index])) {
+                                reason = 'history_changed';
+                            }
+                        }
                     }
                     if (reason) {
                         emit('carry_skipped', { reason, anchor, count: incoming.length });
