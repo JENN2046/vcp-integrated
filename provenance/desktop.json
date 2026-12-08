@@ -256,5 +256,24 @@
       "evidence": "tests/topic-sponsor-task-dispatch.test.cjs failed five isolated native cases: dispatch from single source, dispatch from group source, repeat after target creation before entry, invalid or ambiguous destination, and idle-only Flowlock task dispatch. tests/topic-sponsor-delivery.test.cjs and tests/topic-sponsor-service-routing.test.cjs passed 22 existing cases.",
       "followUp": "STABILITY-R1 should keep source and destination authorization, tombstones and idempotent identity in view when assessing new-task ownership. No formal new-topic support is claimed. A separately isolated native-only Profile may use a future host-native implementation once writer ownership and replay are verified."
     }
+  },
+  "upstreamUpdateR2": {
+    "integratedBase": "57e32b3c57eac807461963489f7aee40df0662a2",
+    "comparisonTarget": "8a7d665547f50abf318986636e917c7dee57cede",
+    "scope": "partial",
+    "inherited": {
+      "0461b04f": "Native pattern highlighting skips SVG, Mermaid and MathML subtrees.",
+      "ScholarController": "Inherit the native Scholar service and dedicated sandboxed window. Background tasks reuse the existing chat transport and authority checks. Semantic indexing uses the existing independent HumanTool endpoint; the distributed manifest ships blocked.",
+      "sandboxPreload": "Expose only fixed packaged animation vendors through the existing IPC role registry and trusted document guard. Keep the opaque preview and Electron-only preload bundle.",
+      "manualContinuation": "Preserve the original native History and Work routes. Release a standalone continuation lease after proven local cancellation before provider dispatch; keep unknown dispatches in the existing recovery path.",
+      "topicLibrary": "Inherit the native window, publisher assets, browsing, filtering and preview. The host reads only through the existing Core client or serialized local History after existing authority classification. No archive or category mutations are exposed.",
+      "historyComparison": "Inherit structural JSON equality in the renderer refresh path, preserving the current attachment refresh and durable metadata reconciliation.",
+      "standaloneWindows": "Inherit native Notes and Scriptorium window changes with the common document renderer; direct PDF range rendering, window pin lifecycle and Mermaid CRLF compatibility are also carried."
+    },
+    "pending": [
+      "Topic Library archive, restore, permanent purge, category edits and archive recovery are deferred. The upstream transaction moves standalone files and mutates local owner config, while Integrated Core owns topics, tombstones, and formal History. Recent-conversation sorting is deferred until topic activity is available from the existing authority.",
+      "Music has a coupled new Rust audio/runtime IPC contract. Canvas adds directory selection and new save/write IPC; the existing Integrated preview and resource boundaries remain in use. ProjectForge/CDS retain current native host and protocol contracts.",
+      "Additional renderer, transport and lifecycle differences require focused reconciliation before the inherited baseline advances."
+    ]
   }
 }

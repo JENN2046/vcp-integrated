@@ -10,7 +10,7 @@ function fixture(mode) {
     assert.ok(start > 0 && end > start);
     const calls = [];
     const history = [{ id: 'original', role: 'user', content: 'question' }];
-    let selected = { id: 'agent-1', type: 'agent', name: 'Kerr', config: { streamOutput: mode === 'stream-failed' } };
+    let selected = { id: 'agent-1', type: 'agent', name: 'Kerr', config: { streamOutput: ['stream-failed', 'aborted-before-dispatch'].includes(mode) } };
     let topic = 'topic-1';
     const api = {
         topicAdmissionAcquire: async () => { calls.push('acquire'); return { success: true }; },
@@ -34,6 +34,7 @@ function fixture(mode) {
                 topic = 'other-topic';
             }
             if (mode === 'send-failed') throw new Error('send failed');
+            if (mode === 'aborted-before-dispatch') return { streamError: true, abortedBeforeDispatch: true };
             if (mode === 'stream-failed') return { streamError: true, error: 'stream failed' };
             if (mode === 'response-error') return { response: { error: 'remote failed' } };
             return {
@@ -118,4 +119,11 @@ test('manual continuation releases preparation failure without uncertain or hist
     await assert.rejects(run(), /prepare failed/);
     assert.deepEqual(calls, ['acquire', 'release']);
     assert.deepEqual(history.map(value => value.id), ['original']);
+});
+
+test('manual continuation releases a locally aborted pre-dispatch lease', async () => {
+    const { run, calls, history } = fixture('aborted-before-dispatch');
+    await run();
+    assert.deepEqual(calls, ['acquire', 'send', 'release']);
+    assert.deepEqual(history.map(row => row.id), ['original', 'plugin']);
 });

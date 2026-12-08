@@ -1,3 +1,4 @@
+import { equalHistoryJson } from './chat/historyJsonEquality.js';
 import { submitTopicAdmissionWithRecovery } from './chat/recoverTopicAdmission.mjs';
 import {prepareNativeDeletion,nativeDeletionOptions} from './chat/nativeDirectoryActions.mjs';
 import {orderSharedHistory} from './chat/sharedHistoryOrder.mjs';
@@ -3341,7 +3342,7 @@ export const chatManager = (() => {
                     groupRenderer?.acknowledgePendingUserMessage?.(oldMsg.id);
                 }
                 // Message exists, check for MODIFICATION
-                if (JSON.stringify(oldMsg.content) !== JSON.stringify(newMsgData.content)) {
+                if (!equalHistoryJson(oldMsg.content, newMsgData.content)) {
                     if (typeof messageRenderer.updateMessageContent === 'function') {
                         messageRenderer.updateMessageContent(oldMsg.id, newMsgData.content); // Update UI
                     }

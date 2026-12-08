@@ -4,9 +4,9 @@ const { denied, isDeniedBeforeEffect } = require('../../core/nativeCapabilityGra
 // hybridservice 混合插件：list（列出日记）+ organize（整理日记）+ associate（联想关联日记）
 
 const fs = require('fs').promises;
-const { lstatSync } = require('node:fs');
+const { lstatSync, constants: fsConstants } = require('node:fs');
 const path = require('path');
-const { safeFilePath, assertSafePath } = require('../../modules/safeFilePath');
+const { safeFilePath, assertSafePath, resolveSafePath } = require('../../modules/safeFilePath');
 const { askNouls, probabilityOf } = require('../../modules/jevScorer');
 
 // --- Runtime State ---
@@ -346,6 +346,68 @@ async function handleOrganizeCommand(args) {
         }
         return operation();
     });
+}
+
+async function archiveFiles(urlList) {
+    const archiveDir = path.join(dailyNoteRootPath, ARCHIVE_FOLDER);
+    await assertSafePath(dailyNoteRootPath, archiveDir);
+    await fs.mkdir(archiveDir, { recursive: true });
+    const moveResults = [];
+    for (const url of new Set(urlList)) {
+        try {
+            const parts = url.split('/');
+            if (parts.length !== 2 || url.includes('\\') || [ARCHIVE_FOLDER, ...IGNORED_FOLDERS].some(f => f.toLowerCase() === parts[0].toLowerCase()) || !/\.(md|txt)$/i.test(parts[1])) throw Error('需要可归档的 文件夹/日记文件 相对路径');
+            const sourcePath = resolveSafePath(dailyNoteRootPath, url);
+            await assertSafePath(dailyNoteRootPath, sourcePath);
+            const source = await fs.lstat(sourcePath);
+            if (!source.isFile() || source.nlink !== 1) throw Error('不是独立的普通文件');
+            const { name, ext } = path.parse(parts[1]);
+            for (let i = 1; ; i++) {
+                const destName = i === 1 ? parts[1] : `${name}(${i})${ext}`;
+                const destPath = path.join(archiveDir, destName);
+                try { await fs.copyFile(sourcePath, destPath, fsConstants.COPYFILE_EXCL); }
+                catch (err) { if (err.code === 'EEXIST' && i < 1000) continue; throw err; }
+                try {
+                    await assertSafePath(dailyNoteRootPath, sourcePath);
+                    if (!sameSource(source, await fs.lstat(sourcePath))) throw Error('待归档文件已变化');
+                    await fs.unlink(sourcePath);
+                }
+                catch (err) { await fs.unlink(destPath); throw err; }
+                moveResults.push({ url, status: 'success', sourcePath, archivedUrl: `${ARCHIVE_FOLDER}/${destName}` });
+                break;
+            }
+        } catch (err) { moveResults.push({ url, status: 'error', message: err.message }); }
+    }
+    const successCount = moveResults.filter(r => r.status === 'success').length;
+    const failCount = moveResults.filter(r => r.status === 'error').length;
+    const deletedSourcePaths = moveResults
+        .filter(result => result.status === 'success' && result.sourcePath)
+        .map(result => result.sourcePath);
+
+    let summaryMessage = `日记整理完成！\n`;
+    summaryMessage += `📦 归档结果: ${successCount} 个文件成功归档到「${ARCHIVE_FOLDER}」`;
+    if (failCount > 0) {
+        summaryMessage += `，${failCount} 个文件处理失败`;
+        const failDetails = moveResults
+            .filter(r => r.status === 'error')
+            .map(r => `  - ${r.url}: ${r.message}`)
+            .join('\n');
+        summaryMessage += `\n失败详情:\n${failDetails}`;
+    }
+
+    summaryMessage += `\n🧠 知识库索引将在后台更新。`;
+
+    if (!successCount) return { status: 'error', error: summaryMessage, items: moveResults };
+    return {
+        items: moveResults,
+        status: failCount > 0 ? "partial" : "success",
+        result: summaryMessage,
+        indexStatus: "queued",
+        mutationPaths: {
+            upserts: [],
+            deletes: deletedSourcePaths
+        }
+    };
 }
 
 async function scopedOrganize(folder, urls) {
@@ -844,12 +906,26 @@ async function processToolCall(args, context = {}) {
         case 'organize':
             await assertCoreAuthority({ ...params, command });
             return await handleOrganizeCommand(params);
+        case 'archive': {
+            if (diaryAuthority.isCoreTurn()) throw denied();
+            const urls = typeof params.urls === 'string' ? params.urls.split('\n').map(value => value.trim()).filter(Boolean) : [];
+            if (!urls.length) return { status: 'error', error: '需要 urls（文件夹/日记文件，每行一个）。' };
+            return withWriteLock(() => {
+                const operation = () => archiveFiles(urls);
+                if (knowledgeBaseManager && typeof knowledgeBaseManager.runExternalFileMutation === 'function') {
+                    return knowledgeBaseManager.runExternalFileMutation(
+                        `DailyNoteManager:archive:${Date.now()}`, operation, { waitForIndex: false },
+                    );
+                }
+                return operation();
+            });
+        }
         case 'associate':
             return await handleAssociateCommand(params);
         default:
             return {
                 status: "error",
-                error: `未知命令: '${command}'。可用命令: 'list'（列出日记）, 'organize'（整理日记）, 'associate'（联想关联日记）。`
+                error: `未知命令: '${command}'。可用命令: 'list'（列出日记）, 'organize'（整理日记）, 'archive'（原生归档）, 'associate'（联想关联日记）。`
             };
     }
 }

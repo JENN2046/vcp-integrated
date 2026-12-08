@@ -202,6 +202,57 @@ test('inspectTextToolCalls: 检测角色名与插件名填反、等号/全角冒
   assert.equal(protocolCorrection.inspectTextToolCalls(unclosedEscape, { ToolCallParser }).protocolErrors[0].errorCode, 'UNCLOSED_ESCAPE');
 });
 
+test('工具块起止标记：严格和模糊模式都能诊断单尖括号及缺失方括号', () => {
+  const cases = [
+    ['标准', label => `<<<[${label}]>>>`, true, true],
+    ['单尖括号', label => `<[${label}]>`, false, false],
+    ['双尖括号', label => `<<[${label}]>>`, false, true],
+    ['缺方括号', label => `<<<${label}>>>`, false, false],
+    ['缺左方括号', label => `<<<${label}]>>>`, false, false],
+    ['缺右方括号', label => `<<<[${label}>>>`, false, false],
+    ['四尖括号', label => `<<<<[${label}]>>>>`, false, true],
+    ['一侧单尖括号', label => `<<<[${label}]>`, false, false],
+  ];
+  const body = 'tool_name:「始」DemoPlugin「末」';
+  for (const [label, wrap, strictAccepts, fuzzyAccepts] of cases) {
+    for (const fuzzyToolMatching of [false, true]) {
+      const accepts = fuzzyToolMatching ? fuzzyAccepts : strictAccepts;
+      const start = wrap('TOOL_REQUEST');
+      const end = wrap('END_TOOL_REQUEST');
+      for (const [open, close] of [
+        [start, end],
+        [start, '<<<[END_TOOL_REQUEST]>>>'],
+        ['<<<[TOOL_REQUEST]>>>', end],
+      ]) {
+        const input = [open, body, close].join('\n');
+        const res = protocolCorrection.inspectTextToolCalls(input, { ToolCallParser, fuzzyToolMatching });
+        const reason = `${label}：fuzzy=${fuzzyToolMatching}，${open} / ${close}`;
+        assert.deepEqual(res.validCalls.map(call => call.name), accepts ? ['DemoPlugin'] : [], reason);
+        assert.deepEqual(res.protocolErrors.map(err => err.errorCode), accepts ? [] : ['SYNTAX_DISTORTION'], reason);
+        assert.equal(res.hasUnclosedBlock, false, reason);
+      }
+    }
+  }
+});
+
+test('畸变闭标记在 ESCAPE 内仍是字面量，坏块后的标准块仍可解析', () => {
+  const input = [
+    '<[TOOL_REQUEST]>',
+    'tool_name:「始」DemoPlugin「末」',
+    '<[END_TOOL_REQUEST]>',
+    '<<<[TOOL_REQUEST]>>>',
+    'tool_name:「始」DemoPlugin「末」,',
+    'content:「始ESCAPE」<END_TOOL_REQUEST>「末ESCAPE」',
+    '<<<[END_TOOL_REQUEST]>>>',
+  ].join('\n');
+  for (const fuzzyToolMatching of [false, true]) {
+    const res = protocolCorrection.inspectTextToolCalls(input, { ToolCallParser, fuzzyToolMatching });
+    assert.deepEqual(res.protocolErrors.map(err => [err.blockIndex, err.errorCode]), [[1, 'SYNTAX_DISTORTION']]);
+    assert.equal(res.validCalls.length, 1);
+    assert.equal(res.validCalls[0].args.content, '<END_TOOL_REQUEST>');
+  }
+});
+
 test('inspectTextToolCalls: 跳过代码块、行内代码、思考块、工具结果汇总和 ROLE_DIVIDE_USER 内的字面量', () => {
   const input = [
     '<think>',
@@ -705,4 +756,20 @@ test('StreamHandler: 纯 archery 合法块与坏块混杂时，坏块诊断随�
   assert.equal(requests.length, 1);
   assert.match(requests[0].messages.at(-1).content, /MISSING_TOOL_NAME/);
   assert.match(res.output, /收到错误并完成/);
+});
+
+test('VCPSleep manifest advertises arguments accepted by the native text tool protocol', () => {
+  const { readFileSync } = require('node:fs');
+  const { join } = require('node:path');
+  const manifest = JSON.parse(readFileSync(join(__dirname, '../Plugin/VCPSleep/plugin-manifest.json.block'), 'utf-8'));
+  const { example } = manifest.capabilities.invocationCommands[0];
+  const examples = [...example.matchAll(/<<<\[TOOL_REQUEST\]>>>[\s\S]*?<<<\[END_TOOL_REQUEST\]>>>/g)];
+  assert.ok(examples.length > 0);
+  const result = protocolCorrection.inspectTextToolCalls(examples.map(([block]) => block).join('\n'), { ToolCallParser });
+  assert.deepEqual(result.protocolErrors, []);
+  assert.equal(result.validCalls.length, examples.length);
+  for (const { name, args } of result.validCalls) {
+    assert.equal(name, 'VCPSleep');
+    assert.ok(args.sleepTime);
+  }
 });

@@ -298,6 +298,7 @@ let tray = null;
 let vcpLogWebSocket;
 let nativeConnections = null;
 let openChildWindows = [];
+let scholarAgent = null;
 let distributedServer = null; // To hold the distributed server instance
 let distributedServerStartPromise = null;
 let chatDataService = null; // Optional VCP-CDS shadow service.
@@ -526,6 +527,7 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
         chatDataService,
         loomManager,
         scriptoriumAgentControl,
+        scholarAgent,
         pluginAgentOperationService,
         chartService,
         gameService,
@@ -1967,6 +1969,17 @@ if (!gotTheLock) {
             agentConfigManager,
             settingsManager: appSettingsManager,
             historyMutationQueue
+        });
+        require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({
+            getMainWindow: () => mainWindow, historyQueue: historyMutationQueue, topicAuthority, openChildWindows
+        });
+        scholarAgent ??= require('./modules/ipc/scholarHandlers').initializeScholar({
+            listAgents: () => agentHandlers.getAgentsInternal({ AGENT_DIR }),
+            readAgent: id => agentConfigManager.readAgentConfig(id),
+            appDataRoot: app.isPackaged ? app.getPath('userData') : APP_DATA_ROOT_IN_PROJECT,
+            getMainWindow: () => mainWindow,
+            openChildWindows,
+            readSettings: () => appSettingsManager.readSettings(),
         });
         domainActivator.register('sideChat', {
             allowSender: sidePaneGuard('sideChat'),

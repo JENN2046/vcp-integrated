@@ -3508,5 +3508,26 @@
       "source": "candidate",
       "sha256": "ba0cc73bb6c4b8821e372da52646bf65a9a407ac3023e8869d83aa6f8e3c0466"
     }
+  },
+  "upstreamUpdateR2": {
+    "releaseScope": "R2 Partial Convergence + Native Plugin Delivery",
+    "integratedBase": "57e32b3c57eac807461963489f7aee40df0662a2",
+    "comparisonTarget": "b4afaaadd40455005665ddfac01a65e183fe67cd",
+    "scope": "partial",
+    "inherited": {
+      "WeatherReporter": "Native retry and partial-cache behavior plus the QWeather weatheralert/v1 endpoint. Retains the Integrated external cache directory.",
+      "AdminPanel-Vue": "Native grouped configuration fields, retaining the existing plugin state and configuration save path.",
+      "VideoGenerator": "Native MiniMax-H3 support and template changes. The existing blocked manifest remains blocked.",
+      "protocolCorrection": "Inherit strict and fuzzy malformed wrapper diagnostics. Retain Integrated tool authority and TurnSink.",
+      "VCPSleep": "Advertise the existing sleepTime and sleepTips aliases accepted by the text protocol; retain the native invocation and configuration contract.",
+      "breakpointCompaction": "Inherit the native archive and tool-loop hooks for operator-enabled standalone HTTP turns. Formal Core and delegated turns keep existing admission, provider tracking and canonical history.",
+      "geminiContextImages": "Native byte-preserving Gemini context limit on the selected request after model fallback. The existing Work provider fence, source media, and canonical history remain authoritative; checkpoint archives capture the same provider-visible body.",
+      "memoryThread": "Native admin backend, per-admin ownership, archive/replay, and River/Jev retrieval with additive chunk metadata from existing SQL columns. Relative archives resolve under the existing persistent knowledge store. Unconfigured retrieval modes produce partial results. Earlier archives remain readable by ID and their completion status is excluded from result reuse. Native retrieval acceptance requires compatible Warped index coverage."
+    },
+    "pending": [
+      "LightMemo investigation registration and other independent plugin changes are deferred under the frozen plugin release scope. Turning on an added native invocation also needs the existing plugin contract upgrade path.",
+      "TDB startup-format migration is deferred because the current cold/hot runtime owns startup and existing data, and this release keeps its storage format and indexes.",
+      "Other upstream trust, execution and remaining source differences still need comparison across the mixed-origin baseline."
+    ]
   }
 }

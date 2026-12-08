@@ -141,6 +141,12 @@ function sanitizeFlowlockRequest(request) {
     };
 }
 
+let backgroundTransport;
+function getBackgroundChatTransport() {
+    if (!backgroundTransport) throw new Error('中央聊天管线未初始化');
+    return backgroundTransport;
+}
+
 function initialize(mainWindow, context) {
     const topicExecutionAuthority = context.topicExecutionAuthority;
     const {
@@ -1062,13 +1068,14 @@ function initialize(mainWindow, context) {
         }
     });
 
-    ipcMain.handle('send-to-vcp', async (event, vcpUrl, vcpApiKey, messages, modelConfig, messageId, isGroupCall = false, context = null) => {
+    const sendToVCP = async (event, vcpUrl, vcpApiKey, messages, modelConfig, messageId, isGroupCall = false, context = null) => {
         console.log(`[Main - sendToVCP] ***** sendToVCP HANDLER EXECUTED for messageId: ${messageId}, isGroupCall: ${isGroupCall} *****`, context);
         const streamChannel = 'vcp-stream-event'; // Use a single, unified channel for all stream events.
         const streamOperationId = `${messageId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
 
         let streamTask = null;
         let streamTaskDetached = false;
+        let providerDispatched = false;
         let trajectoryCall = null; // 侧栏「调用轨迹」的记录句柄；记录器自己吞掉一切异常
         const finishStreamTask = () => {
             if (!streamTask) return;
@@ -1078,10 +1085,10 @@ function initialize(mainWindow, context) {
         const sendStreamPayload = payload => {
             const aborted = streamTask?.controller.signal.aborted === true;
             // 挂钩的功能只看事件不看窗口；用户中止时把收尾当作正常结束。
-            if (!isGroupCall && !(aborted && payload.type === 'data')) {
+            if (!event.backgroundSignal && !isGroupCall && !(aborted && payload.type === 'data')) {
                 hostHooks.emit('chat:stream-payload', aborted ? { ...payload, type: 'end', aborted: true } : payload);
             }
-            if (aborted || event.sender.isDestroyed()) return false;
+            if (aborted || event.backgroundSignal || event.sender.isDestroyed()) return false;
             try {
                 event.sender.send(streamChannel, { ...payload, streamOperationId });
                 return true;
@@ -1155,7 +1162,7 @@ function initialize(mainWindow, context) {
         // 单聊请求：挂钩的功能可以追加系统提示（例如情绪标记协议），并得知请求开始。
         if (!isGroupCall && context?.agentId) {
             messages = hostHooks.pipe('chat:request-messages', messages, context);
-            hostHooks.emit('chat:request-start', messageId, context);
+            if (!event.backgroundSignal) hostHooks.emit('chat:request-start', messageId, context);
         }
 
         let finalVcpUrl = vcpUrl;
@@ -1359,13 +1366,24 @@ function initialize(mainWindow, context) {
                 return { error: `请求体序列化失败: ${serializeError.message}` };
             }
 
+            const authorityScope = buildRequestContext(context, messageId);
+            // The native Scholar transport is an owner-scoped auxiliary task.
+            // Its correlation ID is not a chat topic, and Core-bound owners
+            // still fail the existing standalone dispatch check.
+            if (event.backgroundSignal) {
+                if (!authorityScope.agentId) throw new Error('后台任务缺少原生 Agent 身份');
+                delete authorityScope.topicId;
+            }
             await require('../services/topicExecutionAuthority').prepareNativeRequest({
-                authority: topicExecutionAuthority, context: buildRequestContext(context, messageId)
+                authority: topicExecutionAuthority, context: authorityScope
             });
             if (context?.sharedRegeneration === true) {
                 throw Object.assign(new Error('SHARED_REGENERATION_ADMISSION_REQUIRED'), { code: 'SHARED_REGENERATION_ADMISSION_REQUIRED' });
             }
+            const requestSignal = event.backgroundSignal ?? streamTask?.controller.signal;
+            requestSignal?.throwIfAborted();
             const requestBodyDeadline=Date.now()+900000;
+            providerDispatched = true;
             const responsePromise = fetch(finalVcpUrl, {
                 method: 'POST',
                 headers: {
@@ -1373,7 +1391,7 @@ function initialize(mainWindow, context) {
                     'Authorization': `Bearer ${vcpApiKey}`
                 },
                 body: serializedBody,
-                signal: streamTask?.controller.signal,
+                signal: requestSignal,
             });
 
             // Usage statistics are auxiliary. Start the network request first;
@@ -1391,7 +1409,7 @@ function initialize(mainWindow, context) {
 
             if (!response.ok) {
                 const errorText = redactResidentPresentationDiagnostic(
-                    await (await import('../chat/boundedResponse.mjs')).readResponseText(response,{maxBytes:64*1024,deadline:Date.now()+15000,signal:streamTask?.controller.signal})
+                    await (await import('../chat/boundedResponse.mjs')).readResponseText(response,{maxBytes:64*1024,deadline:Date.now()+15000,signal:requestSignal})
                 );
                 console.error(`[Main - sendToVCP] VCP请求失败. Status: ${response.status}, Response Text:`, errorText);
                 let errorData = { message: `服务器返回状态 ${response.status}`, details: errorText };
@@ -1521,7 +1539,7 @@ function initialize(mainWindow, context) {
                 return { streamingStarted: true };
             } else { // Non-streaming
                 console.log('VCP响应: 非流式处理');
-                let vcpResponse=JSON.parse(await (await import('../chat/boundedResponse.mjs')).readResponseText(response,{deadline:requestBodyDeadline,signal:streamTask?.controller.signal}));
+                let vcpResponse=JSON.parse(await (await import('../chat/boundedResponse.mjs')).readResponseText(response,{deadline:requestBodyDeadline,signal:requestSignal}));
                 try{(await import('../chat/boundedResponse.mjs')).validateCompletion(vcpResponse);}catch(error){if(error.partialText){trajectoryCall.finish({error:{code:error.code}});return {response:{choices:[{message:{role:'assistant',content:error.partialText},finish_reason:'error'}],nativeFailure:{code:error.code,kind:'interrupted'}},context};}throw error;}
                 const residentPresentations =
                     takeResidentPresentationsFromResponse(
@@ -1539,7 +1557,7 @@ function initialize(mainWindow, context) {
                     });
                 }
                 trajectoryCall.finish({ response: vcpResponse });
-                if (!isGroupCall) hostHooks.emit('chat:full-response', messageId, context, vcpResponse);
+                if (!event.backgroundSignal && !isGroupCall) hostHooks.emit('chat:full-response', messageId, context, vcpResponse);
                 // For non-streaming, wrap the response with the original context
                 // so the renderer knows where to save the history.
                 return { response: vcpResponse, context };
@@ -1548,9 +1566,12 @@ function initialize(mainWindow, context) {
         } catch (error) {
             console.error('VCP请求错误 (catch block):', error);
             trajectoryCall?.finish({ error, aborted: error?.name === 'AbortError' || streamTask?.controller.signal.aborted === true });
-            if (!isGroupCall && modelConfig.stream !== true) {
+            if (!event.backgroundSignal && !isGroupCall && modelConfig.stream !== true) {
                 const aborted = error?.name === 'AbortError' || streamTask?.controller.signal.aborted === true;
                 hostHooks.emit('chat:stream-payload', { type: aborted ? 'end' : 'error', messageId, context, aborted });
+            }
+            if (modelConfig.stream === true && !providerDispatched && streamTask?.controller.signal.aborted) {
+                return { streamError: true, abortedBeforeDispatch: true };
             }
             if (modelConfig.stream === true && event && event.sender && !event.sender.isDestroyed()) {
                 const catchErrorPayload = { type: 'error', error: `VCP请求错误: ${error.message}`, messageId: messageId, context };
@@ -1561,10 +1582,10 @@ function initialize(mainWindow, context) {
         } finally {
             if (!streamTaskDetached) finishStreamTask();
         }
-    });
+    };
+    ipcMain.handle('send-to-vcp', sendToVCP);
 
-
-    ipcMain.handle('interrupt-vcp-request', async (event, { messageId }) => {
+    const interruptVcpRequest = async (event, { messageId }) => {
         let upstreamAccepted = false;
         try {
             const settingsPath = path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json');
@@ -1617,7 +1638,16 @@ function initialize(mainWindow, context) {
             // HTTP 读取。成功中止仍由上游发送终态，保留已接收内容的正常收尾路径。
             if (!upstreamAccepted) vcpStreamTasks.cancel(event.sender, messageId, 'interrupt-local-fallback');
         }
-    });
+    };
+    ipcMain.handle('interrupt-vcp-request', interruptVcpRequest);
+    backgroundTransport = {
+        async send(signal, url, key, messages, config, id, group, scope) {
+            if (config.stream !== false || group) throw new Error('后台任务仅支持非流式单聊');
+            signal.throwIfAborted();
+            return sendToVCP({ sender: mainWindow.webContents, backgroundSignal: signal }, url, key, messages, config, id, false, scope);
+        },
+        interrupt: id => interruptVcpRequest({ sender: mainWindow.webContents }, { messageId: id }),
+    };
 
     /**
      * 统计完全由 Agent 主动发起、尚无用户参与的话题消息数。
@@ -1825,4 +1855,5 @@ function initialize(mainWindow, context) {
 module.exports = {
     initialize,
     getVcpStreamTaskSnapshot,
+    getBackgroundChatTransport,
 };

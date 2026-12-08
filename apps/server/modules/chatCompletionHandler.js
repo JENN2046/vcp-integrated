@@ -11,12 +11,14 @@ const { isAgentDelegation, delegationLimit } = require('./agentDelegationBudget'
 const { resolveNativeVcpTools } = require('./nativeToolDebug.js');
 
 const { createHandoffGate } = require('./vcpLoop/handoffGate.js');
+const { createLoopCompaction, consumeLoopCompactionPrompt, gateBusyAt } = require('./vcpLoop/breakpointCompaction.js');
 const fs = require('fs').promises;
 const path = require('path');
 const http = require('http');
 const https = require('https');
 const finalContextStore = require('./finalContextStore.js');
 const { withStreamUsage } = require('./streamUsageOption.js');
+const { geminiImageLimitEnabled, normalizeChatOptions } = require('./geminiContextImages.js');
 
 // 多模态配置真相源（JSON 优先 + 热更新），用于在请求时动态拉取 MultiModalForceTranslateModels
 let multiModalConfigStore = null;
@@ -468,7 +470,7 @@ async function fetchWithRetry(
     onRetry = null,
     connectionTimeout = 900000,
     modelFallbackCandidates = null,
-    beforeProviderAttempt = null, timelineTrace, trajectory
+    beforeProviderAttempt = null, timelineTrace, trajectory, noteLoopDispatch
   } = {},
 ) {
   const { default: fetch } = await import('node-fetch');
@@ -501,23 +503,21 @@ async function fetchWithRetry(
       if (removeExternalListener) removeExternalListener();
     };
 
-    const attemptOptions = applyModelFallbackForAttempt(
-      options,
-      modelFallbackCandidates,
-      i,
-      debugMode
-    );
-    if (beforeProviderAttempt) {
-      try {
+    let attemptOptions, bodyBeforeImageNormalization;
+    try {
+      const selected = applyModelFallbackForAttempt(options, modelFallbackCandidates, i, debugMode);
+      // Transform only the actual outbound model body, before admitting a provider attempt.
+      attemptOptions = geminiImageLimitEnabled() ? await normalizeChatOptions(selected) : selected;
+      if (attemptOptions !== selected) bodyBeforeImageNormalization = selected.body;
+      if (beforeProviderAttempt) {
         await beforeProviderAttempt(url, attemptOptions, { controller: attemptController, connectionTimeout });
-      } catch (error) {
-        cleanup();
-        throw error;
       }
+      // Every model turn, including a tool follow-up, uses the original Work fence.
+      nativeContext.assertDispatch();
+    } catch (error) {
+      cleanup();
+      throw error;
     }
-    // Every model turn, including a tool follow-up, uses the original Work fence.
-    try { nativeContext.assertDispatch(); }
-    catch (error) { cleanup(); throw error; }
     if (diaryAuthority.isCoreTurn() && typeof attemptOptions.body === 'string' && attemptOptions.body.includes('VCP_RAG_BLOCK_START')) {
       const payload = JSON.parse(attemptOptions.body);
       attemptOptions.body = JSON.stringify({ ...payload, messages: diaryAuthority.stripOldBlocks(payload.messages, { keepCurrent: true }) });
@@ -538,6 +538,8 @@ async function fetchWithRetry(
     try {
       attempt = timelineTrace?.nextAttempt();
       timelineTrace?.emit('upstream_fetch_started', { attempt });
+      noteLoopDispatch?.(modelFallbackCandidates?.[Math.min(i, modelFallbackCandidates.length - 1)],
+        attemptOptions.body, bodyBeforeImageNormalization);
       const response = await fetch(url, {
         ...attemptOptions,
         agent: getFetchAgent, // 注入防御性长连接池
@@ -950,6 +952,18 @@ class ChatCompletionHandler {
     requestPreprocessorConfig.tavernInteraction = {};
     const isOriginalRequestStreaming = originalBody.stream === true;
     const abortController = { signal };
+    // The upstream archive is owned by the native HTTP history contract. A
+    // formal Work has its own admission, provider-attempt and history boundary.
+    const loopCompaction = sink instanceof HttpTurnSink && !nativeContext.isCoreTurn() && !admittedDelegation &&
+        ['observe', 'request', 'on'].includes(String(process.env.LoopCompaction ?? '').trim())
+      ? createLoopCompaction({
+          model: originalBody.model,
+          requestId: body.requestId || body.messageId,
+          chat: vcpchatExtensions?.loopCompaction,
+          prompt: consumeLoopCompactionPrompt(originalBody.messages)
+        })
+      : null;
+    loopCompaction?.noteRequestIn(originalBody.messages);
     const throwIfRequestAborted = () => signal?.throwIfAborted();
     let interactionCompletion;
     let interactionOutcomeAccepted = false;
@@ -1400,7 +1414,15 @@ class ChatCompletionHandler {
       const nativeTools = resolveNativeVcpTools(originalBody, hostedExtension, vcpToolUseForbidden);
       const ownsNativeVcpTools = nativeTools.owned;
       originalBody = nativeTools.body;
-      const finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
+      loopCompaction?.carryInto(originalBody.messages);
+      let finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
+      if (loopCompaction && !gateBusyAt({ handoffGate }) && await loopCompaction.atRequestStart({
+        body: finalUpstreamBody, messages: originalBody.messages,
+        upstream: { apiUrl, apiKey, signal },
+      })) {
+        finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
+      }
+      throwIfRequestAborted();
 
       // --- 出站前预算：检查 ---
       const budgetCheck = budgetGuard.check(finalUpstreamBody, 'outbound');
@@ -1452,6 +1474,10 @@ class ChatCompletionHandler {
           connectionTimeout: apiConnectionTimeoutMs,
           modelFallbackCandidates: semanticModelFallbackCandidates,
           timelineTrace,
+          noteLoopDispatch: loopCompaction?.noteSent({
+            round: 1, sentCount: finalUpstreamBody.messages?.length ?? 0,
+            loopCount: originalBody.messages?.length ?? 0, body: finalUpstreamBody
+          }),
           onRetry: attempt => sink.onUpstreamRetry?.({ stream: isOriginalRequestStreaming, debug: DEBUG_MODE, attempt }),
         },
       );
@@ -1464,9 +1490,10 @@ class ChatCompletionHandler {
       })) return { completed: false };
 
 
+      loopCompaction?.bindUpstream({ apiUrl, apiKey, signal });
       const context = {
         ...this.config,
-        touchRequestActivity, handoffGate,
+        touchRequestActivity, handoffGate, loopCompaction,
         toolExecutor: this.toolExecutor,
         ownsNativeVcpTools,
         ToolCallParser,
@@ -1495,6 +1522,7 @@ class ChatCompletionHandler {
         ? await new StreamHandler(context).execute(sink, firstAiAPIResponse)
         : await new NonStreamHandler(context).execute(sink, firstAiAPIResponse);
       if (outcome?.completed && !signal.aborted) sink.onModelFinal?.(outcome);
+      if (outcome?.completed && !signal.aborted) loopCompaction?.atBreakpoint({ kind: 'reply_end', gateBusy: gateBusyAt({ handoffGate }) });
       interactionCompletion.accept(outcome);
       interactionOutcomeAccepted = true;
       return outcome;
@@ -1509,7 +1537,8 @@ class ChatCompletionHandler {
       for (const attempt of trajectory?.pending || []) {
         modelTrajectory.finish(attempt, 'UPSTREAM_RESPONSE_UNCONSUMED', signal.aborted);
       }
-      if (!interactionOutcomeAccepted) interactionCompletion?.fail();
+      try { loopCompaction?.noteReplyEnd(); }
+      finally { if (!interactionOutcomeAccepted) interactionCompletion?.fail(); }
     }
   }
 }
