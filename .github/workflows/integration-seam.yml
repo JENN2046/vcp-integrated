@@ -78,15 +78,6 @@ jobs:
           npm run test:integration -- core-local
           npm run test:integration -- core-remote
 
-      - name: Verify the packaged Core release
-        run: |
-          scripts/package-core-native-memory.sh full "$RUNNER_TEMP/vcp-core.tar.gz"
-          mkdir "$RUNNER_TEMP/vcp-core"
-          tar -xzf "$RUNNER_TEMP/vcp-core.tar.gz" -C "$RUNNER_TEMP/vcp-core"
-          cd "$RUNNER_TEMP/vcp-core"
-          sha256sum --strict --quiet -c SHA256SUMS
-          grep -Fx "commit=$GITHUB_SHA" RELEASE
-
       - name: Verify packaged desktop assets
         working-directory: apps/desktop
         run: |
@@ -96,3 +87,16 @@ jobs:
           sudo chown root:root "$RUNNER_TEMP/vcp-desktop/linux-unpacked/chrome-sandbox"
           sudo chmod 4755 "$RUNNER_TEMP/vcp-desktop/linux-unpacked/chrome-sandbox"
           xvfb-run -a npm run test:packed-install -- --dist "$RUNNER_TEMP/vcp-desktop"
+
+      - name: Verify the packaged Core release
+        run: |
+          # The rebuilt voice sidecar has already been checked in the desktop
+          # package. Core archives the committed tree with its own built assets.
+          git restore --source="$GITHUB_SHA" -- apps/desktop/rust_voice_input_engine/runtime/linux-x64/vcp_voice_input_engine
+          git diff --exit-code "$GITHUB_SHA" -- apps packages scripts
+          scripts/package-core-native-memory.sh full "$RUNNER_TEMP/vcp-core.tar.gz"
+          mkdir "$RUNNER_TEMP/vcp-core"
+          tar -xzf "$RUNNER_TEMP/vcp-core.tar.gz" -C "$RUNNER_TEMP/vcp-core"
+          cd "$RUNNER_TEMP/vcp-core"
+          sha256sum --strict --quiet -c SHA256SUMS
+          grep -Fx "commit=$GITHUB_SHA" RELEASE
