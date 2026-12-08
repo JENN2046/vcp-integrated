@@ -198,7 +198,14 @@ async function frameDocument(html, ownerDocument, config) {
     if(/three\b/.test(text))needed.push('three');if(/pixi\b/.test(text))needed.push('pixi','pixiUnsafe');if(/anime\b/.test(text))needed.push('anime');
     // Only immutable known package vendors are fetched/inlined. Unknown src
     // remains an ordinary child resource, never read by the privileged host.
-    for(const name of needed)doc.head.appendChild(script(doc,await asset(VENDORS[name])));
+    const win = ownerDocument.defaultView;
+    const preload = win.utilityAPI || win.chatAPI || win.electronAPI;
+    for (const name of needed) {
+        // Electron's sandbox delegates the fixed package assets to its main
+        // process. Ordinary browser surfaces retain the original static fetch.
+        const bundled = await preload?.readDocumentAnimationLibrary?.(name);
+        doc.head.appendChild(script(doc, typeof bundled === 'string' ? bundled : await asset(VENDORS[name])));
+    }
     for(const node of [...template.content.querySelectorAll('script[src]')])if(knownVendor(node.getAttribute('src'))!==null){node.removeAttribute('src');node.type='application/vnd.vcp-public-vendor';node.textContent='';}
     if(config.wrapScripts)for(const node of template.content.querySelectorAll('script:not([src])'))if(!node.type||/^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:jscript|livescript))$/i.test(node.type)){
         // Keep only the old currentScript convenience across await/callbacks.

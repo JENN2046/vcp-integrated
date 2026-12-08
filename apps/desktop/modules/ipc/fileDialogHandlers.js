@@ -7,6 +7,11 @@ const path = require('path');
 const fileManager = require('../fileManager');
 const { PRELOAD_ROLES, resolveAppPreload } = require('../services/preloadPaths');
 const { attachmentImages } = require('@vcp/core-rules/attachment-images');
+const { createApplicationSenderGuard } = require('./applicationSender');
+
+const animationLibraryFiles = Object.freeze({
+    anime: 'anime.min.js', pixi: 'pixi.min.js', pixiUnsafe: 'pixi-unsafe-eval.min.js', three: 'three.min.js',
+});
 
 /**
  * Initializes file and dialog related IPC handlers.
@@ -301,6 +306,15 @@ function initialize(mainWindow, context) {
             context.openChildWindows = openChildWindows.filter(win => win !== imageViewerWindow);
             if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
         });
+    });
+
+    const canReadAnimationLibrary = createApplicationSenderGuard({
+        pages: ['main.html', 'modules/text-viewer.html'],
+    });
+    ipcMain.handle('document-preview:animation-library', (event, name) => {
+        if (!canReadAnimationLibrary(event) || typeof name !== 'string' ||
+            !Object.hasOwn(animationLibraryFiles, name)) return null;
+        return fs.readFile(path.join(app.getAppPath(), 'vendor', animationLibraryFiles[name]), 'utf8');
     });
 
     ipcMain.handle('display-text-content-in-viewer', async (event, textContent, windowTitle, theme) => {

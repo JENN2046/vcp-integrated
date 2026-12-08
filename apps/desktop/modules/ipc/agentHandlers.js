@@ -771,6 +771,7 @@ function getAgentConfigManager() {
 
 module.exports = {
     initialize,
+    getAgentsInternal,
     getAgentConfigById,
     getAgentConfigManager,
     invalidateCaches

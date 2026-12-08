@@ -2,12 +2,14 @@
 
 // 单聊：话题、聊天记录、发送与流式事件、附件（粘贴/拖拽/选择）、聊天记录文件监听。
 // 主进程：modules/ipc/chatHandlers.js、main.js（export-topic-as-markdown、watcher:*）、modules/ipc/musicHandlers.js（add-file-to-input）
-const { invoke, on, onSignal } = require('../core/define');
+const { invoke, on, onSignal, send } = require('../core/define');
 
 module.exports = {
-    handlers: ['modules/ipc/chatHandlers.js', 'modules/ipc/nativeHistoryHandlers.js', 'main.js'],
+    handlers: ['modules/ipc/chatHandlers.js', 'modules/ipc/scholarHandlers.js', 'modules/ipc/nativeHistoryHandlers.js', 'main.js'],
     roles: ['chat'],
     api: {
+        openScholar: send('open-scholar'),
+
         // 话题
         getAgentTopics: invoke('get-agent-topics', 'agentId'),
         createNewTopicForAgent: invoke('create-new-topic-for-agent', 'agentId', 'topicName', 'isBranch', 'locked'),

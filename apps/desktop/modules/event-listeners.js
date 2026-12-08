@@ -144,9 +144,11 @@ export function setupEventListeners(deps) {
         }
         let dispatched = false;
         let saved = false;
+        let abortedBeforeDispatch = false;
         try {
             const result = await handleContinueWritingOwned(additionalPrompt, token, () => { dispatched = true; });
             saved = result?.nonStreamingSaved === true;
+            abortedBeforeDispatch = result?.abortedBeforeDispatch === true;
         } catch (error) {
             if (dispatched && !saved && typeof chatAPI.topicAdmissionUncertain === 'function') {
                 try {
@@ -158,9 +160,9 @@ export function setupEventListeners(deps) {
             }
             throw error;
         } finally {
-            if (!dispatched || saved) {
+            if (!dispatched || saved || abortedBeforeDispatch) {
                 const released = await chatAPI.topicAdmissionRelease(scope, token, { saved: true });
-                if (!released?.success) console.error('[ContinueWriting] lease release failed', released);
+                if (!released?.success && released?.code !== 'STALE_LEASE') console.error('[ContinueWriting] lease release failed', released);
             }
         }
     }
@@ -239,7 +241,10 @@ export function setupEventListeners(deps) {
             id: thinkingMessageId,
             isThinking: true,
             avatarUrl: currentSelectedItem.avatarUrl,
-            avatarColor: (currentSelectedItem.config || currentSelectedItem)?.avatarCalculatedColor
+            avatarColor: (currentSelectedItem.config || currentSelectedItem)?.avatarCalculatedColor,
+            ...(admissionToken ? { admissionToken, context: {
+                agentId: currentSelectedItem.id, topicId: currentTopicId, isGroupMessage: false, admissionToken,
+            } } : {}),
         };
 
         currentChatHistory.push(thinkingMessage);
@@ -345,6 +350,17 @@ export function setupEventListeners(deps) {
                 return { nonStreamingSaved: true };
             }
             if (vcpResponse?.streamError) {
+                if (vcpResponse.abortedBeforeDispatch === true) {
+                    const placeholder = currentChatHistory.findIndex(msg => msg.id === thinkingMessage.id && msg.isThinking === true);
+                    if (placeholder >= 0) {
+                        currentChatHistory.splice(placeholder, 1);
+                        if (refs.currentSelectedItem.get()?.id === currentSelectedItem.id && refs.currentTopicId.get() === currentTopicId) {
+                            messageRenderer?.removeMessageById(thinkingMessage.id);
+                        }
+                    }
+                    try { notifySendStateChanged?.(); } catch {}
+                    return { abortedBeforeDispatch: true };
+                }
                 throw new Error(vcpResponse.error || '续写流式请求启动失败');
             }
         } catch (error) {
