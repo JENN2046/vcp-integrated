@@ -164,7 +164,7 @@ Node 24 下使用现有入口重跑关键接缝。先生成本次受影响的桌
 
 ```sh
 npm run test:native -- -- core-local.test.cjs core-rule-authoring.test.cjs core-effective-rules.test.cjs core-native-execution.test.cjs core-single.test.cjs core-group.test.cjs attachment-image-encoding.test.cjs core-model-trajectory.test.cjs core-memory.test.cjs core-ws-transport-final.test.cjs
-npm run test:collaboration -- -- core-native-stickers.test.cjs core-ordinary-image-retention.test.cjs
+npm run test:collaboration -- -- core-native-stickers.test.cjs core-ordinary-image-retention.test.cjs core-mobile-daily-pwa.test.cjs core-single-pwa.test.cjs
 npm run test:integration -- core-local
 npm run test:integration -- core-remote
 ```
@@ -172,6 +172,8 @@ npm run test:integration -- core-remote
 再按受影响范围运行矩阵所列原生专项及现有发行脚本，核对最终包运行闭包。在真实宿主、Provider、设备或原生资源上验证受变更影响的路径，记录实际结果和范围。合成回归用于验证边界及错误语义。合并与发布以前完成对应验收。发生退化时继续使用已验现役版本并保留合法回退入口。
 
 原生多模态回归覆盖单聊、群聊图片到达 ToolBox、原生转译分支和 Provider 拒绝状态。Core 校验附件格式、容量、完整性和归属。模型图片能力由 ToolBox 的原生路由及多模态配置处理。
+
+[Integration Seam Gate](.github/workflows/integration-seam.yml) 在 GitHub 的待合并结果上运行上述固定回归、原生专项以及实际构建和打包完整性检查。发布前仍按[验收矩阵](docs/NATIVE-ACCEPTANCE-MATRIX.md)核对受影响能力的真实 Provider 和实机证据。
 
 ### 每次提交 / 交付必须附带「三句话回执」
 
