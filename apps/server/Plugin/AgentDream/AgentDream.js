@@ -3,6 +3,11 @@
 const fs = require('fs');
 const fsPromises = require('fs').promises;
 const path = require('path');
+const { fileURLToPath, pathToFileURL } = require('node:url');
+const { assertSafePath } = require('../../modules/safeFilePath');
+const diaryAuthority = require('../../modules/nativeDiaryAuthority');
+const { denied } = require('../../core/nativeCapabilityGrants');
+const trust = require('../../modules/trustRuntime');
 const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
 
@@ -51,7 +56,7 @@ let isDreamingInProgress = false; // 防止并发做梦
  */
 function initialize(config, dependencies) {
     VCP_SERVER_PORT = config.PORT;
-    VCP_SERVER_ACCESS_KEY = config.Key;
+    VCP_SERVER_ACCESS_KEY = config.Key || trust.apiKey();
     DEBUG_MODE = String(config.DebugMode || 'false').toLowerCase() === 'true';
     VCP_API_TARGET_URL = `http://127.0.0.1:${VCP_SERVER_PORT}/v1`;
 
@@ -118,15 +123,15 @@ function shutdown() {
 function loadDreamConfig(envConfig) {
     // 解析梦调度配置
     DREAM_CONFIG.frequencyHours = parseInt(envConfig.DREAM_FREQUENCY_HOURS || '8', 10);
-    DREAM_CONFIG.timeWindowStart = parseInt(envConfig.DREAM_TIME_WINDOW_START || '1', 10);
-    DREAM_CONFIG.timeWindowEnd = parseInt(envConfig.DREAM_TIME_WINDOW_END || '6', 10);
+    DREAM_CONFIG.timeWindowStart = parseInt(envConfig.DREAM_TIME_WINDOW_START ?? '1', 10);
+    DREAM_CONFIG.timeWindowEnd = parseInt(envConfig.DREAM_TIME_WINDOW_END ?? '6', 10);
     DREAM_CONFIG.probability = parseFloat(envConfig.DREAM_PROBABILITY ?? '0.6');
     DREAM_CONFIG.associationMaxRangeDays = parseInt(envConfig.DREAM_ASSOCIATION_MAX_RANGE_DAYS || '180', 10);
     DREAM_CONFIG.seedCountMin = parseInt(envConfig.DREAM_SEED_COUNT_MIN || '1', 10);
     DREAM_CONFIG.seedCountMax = parseInt(envConfig.DREAM_SEED_COUNT_MAX || '5', 10);
     DREAM_CONFIG.recallK = parseInt(envConfig.DREAM_RECALL_K || '12', 10);
     DREAM_CONFIG.personalPublicRatio = parseInt(envConfig.DREAM_PERSONAL_PUBLIC_RATIO || '3', 10);
-    DREAM_CONFIG.tagBoost = parseFloat(envConfig.DREAM_TAG_BOOST || '0.15');
+    DREAM_CONFIG.tagBoost = parseFloat(envConfig.DREAM_TAG_BOOST ?? '0.15');
     DREAM_CONFIG.contextTTLHours = parseInt(envConfig.DREAM_CONTEXT_TTL_HOURS || '4', 10);
 
     // 解析 agent 列表
@@ -178,7 +183,11 @@ function loadDreamConfig(envConfig) {
  * @returns {Promise<object>} 梦境结果
  */
 async function triggerDream(agentName) {
+    // The standalone dream uses the native HTTP pipeline and a separate
+    // lifecycle. A formal Work must not escape its execution boundary.
+    if (diaryAuthority.isCoreTurn()) throw denied();
     const agentConfig = DREAM_AGENTS[agentName];
+    if (!VCP_SERVER_ACCESS_KEY) return { status: 'error', error: '梦系统的原生 VCP 认证凭据未配置。' };
     if (!agentConfig) {
         return { status: 'error', error: `梦Agent '${agentName}' 未找到。可用: ${Object.keys(DREAM_AGENTS).join(', ')}` };
     }
@@ -371,7 +380,7 @@ async function _assembleDreamPrompt(agentName, dreamTree) {
     if (dreamTree.recent && dreamTree.recent.seeds.length > 0) {
         diarySegments.push('=== 你今天脑海中闪过的微小片段（近期） ===');
         for (const item of dreamTree.recent.seeds) {
-            const fileUrl = `file:///${(item.filePath||item.fullPath||'').replace(/\\/g, '/')}`;
+            const fileUrl = pathToFileURL(item.filePath || item.fullPath).href;
             diarySegments.push(`[LocalURL: ${fileUrl}]\n${item._safeText}\n`);
         }
     }
@@ -380,11 +389,11 @@ async function _assembleDreamPrompt(agentName, dreamTree) {
     if (dreamTree.recent && (dreamTree.recent.resonanceL1.length > 0 || dreamTree.recent.cascadeL2.length > 0)) {
         diarySegments.push('=== 这些片段不知为何，唤醒了你记忆中的某些关联脉络（共振桥梁） ===');
         for (const item of dreamTree.recent.resonanceL1) {
-            const fileUrl = `file:///${(item.filePath||item.fullPath||'').replace(/\\/g, '/')}`;
+            const fileUrl = pathToFileURL(item.filePath || item.fullPath).href;
             diarySegments.push(`[核心共振记忆] [LocalURL: ${fileUrl}]\n${item._safeText}\n`);
         }
         for (const item of dreamTree.recent.cascadeL2) {
-            const fileUrl = `file:///${(item.filePath||item.fullPath||'').replace(/\\/g, '/')}`;
+            const fileUrl = pathToFileURL(item.filePath || item.fullPath).href;
             diarySegments.push(`[顺藤摸瓜的延展] [LocalURL: ${fileUrl}]\n${item._safeText}\n`);
         }
     }
@@ -393,11 +402,11 @@ async function _assembleDreamPrompt(agentName, dreamTree) {
     if (dreamTree.mid && (dreamTree.mid.seeds.length > 0 || dreamTree.mid.cascadeL1.length > 0)) {
         diarySegments.push('=== 恍惚间，几个月前的一些记忆也浮现了出来（中期） ===');
         for (const item of dreamTree.mid.seeds) {
-            const fileUrl = `file:///${(item.filePath||item.fullPath||'').replace(/\\/g, '/')}`;
+            const fileUrl = pathToFileURL(item.filePath || item.fullPath).href;
             diarySegments.push(`[中期记忆] [LocalURL: ${fileUrl}]\n${item._safeText}\n`);
         }
         for (const item of dreamTree.mid.cascadeL1) {
-            const fileUrl = `file:///${(item.filePath||item.fullPath||'').replace(/\\/g, '/')}`;
+            const fileUrl = pathToFileURL(item.filePath || item.fullPath).href;
             diarySegments.push(`[中期记忆的涟漪] [LocalURL: ${fileUrl}]\n${item._safeText}\n`);
         }
     }
@@ -406,7 +415,7 @@ async function _assembleDreamPrompt(agentName, dreamTree) {
     if (dreamTree.deep && dreamTree.deep.recalls.length > 0) {
         diarySegments.push('=== 在梦的最深处，这些所有思绪的交汇，指向了被你遗忘在深处的记忆（长远） ===');
         for (const item of dreamTree.deep.recalls) {
-            const fileUrl = `file:///${(item.filePath||item.fullPath||'').replace(/\\/g, '/')}`;
+            const fileUrl = pathToFileURL(item.filePath || item.fullPath).href;
             diarySegments.push(`[深渊中的召唤] [LocalURL: ${fileUrl}]\n${item._safeText}\n`);
         }
     }
@@ -497,7 +506,7 @@ async function processToolCall(args) {
     };
 
     // 保存到 dream_logs
-    const logFileName = `${agentName}_${_getDateStr()}_${uuidv4().substring(0, 8)}.json`;
+    const logFileName = `${encodeURIComponent(agentName)}_${_getDateStr()}_${uuidv4().substring(0, 8)}.json`;
     const logFilePath = path.join(__dirname, 'dream_logs', logFileName);
 
     try {
@@ -556,9 +565,8 @@ async function _parseOperation(command, index, args) {
             // 自动读取每篇源日记的原始内容，供管理员对比审阅
             const sourceContents = {};
             for (const diaryUrl of sourceDiaries) {
-                const filePath = _urlToFilePath(diaryUrl);
                 try {
-                    sourceContents[diaryUrl] = await fsPromises.readFile(filePath, 'utf-8');
+                    sourceContents[diaryUrl] = await readDreamDiary(diaryUrl);
                 } catch (e) {
                     sourceContents[diaryUrl] = `[读取失败: ${e.message}]`;
                 }
@@ -577,9 +585,8 @@ async function _parseOperation(command, index, args) {
             const targetDiary = args[`targetDiary${suffix}`] || '';
             // 自动读取待删除日记的完整内容，供管理员审阅
             let targetContent = '';
-            const filePath = _urlToFilePath(targetDiary);
             try {
-                targetContent = await fsPromises.readFile(filePath, 'utf-8');
+                targetContent = await readDreamDiary(targetDiary);
             } catch (e) {
                 targetContent = `[读取失败: ${e.message}]`;
             }
@@ -618,14 +625,15 @@ async function _parseOperation(command, index, args) {
     }
 }
 
-/**
- * 将 file:/// URL 转换为本地文件路径
- */
-function _urlToFilePath(fileUrl) {
-    if (fileUrl.startsWith('file:///')) {
-        return fileUrl.replace('file:///', '').replace(/\//g, path.sep);
-    }
-    return fileUrl; // 如果不是 file:// URL，直接当路径用
+async function readDreamDiary(value) {
+    const root = path.resolve(dailyNoteRootPath);
+    const target = path.resolve(root, value.startsWith('file:') ? fileURLToPath(value) : value);
+    const diary = path.relative(root, target).split(path.sep)[0];
+    if (!/\.(?:md|txt)$/i.test(target)) throw new Error('仅可读取原生日记文件');
+    await assertSafePath(root, target);
+    diaryAuthority.assertPath(root, target, diary);
+    if (!(await fsPromises.lstat(target)).isFile()) throw new Error('日记路径不是普通文件');
+    return fsPromises.readFile(target, 'utf-8');
 }
 
 // =========================================================================
