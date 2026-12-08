@@ -76,6 +76,18 @@ async function run([archive, profile, phase]) {
             assert.ok(response.content.some(row => row.text?.includes('浏览器操作指南')));
         } finally { loom._test.resetForTests(); }
 
+        await state.update('PluginSourceViewer', { enabled: true });
+        await manager.loadPlugins({ pluginState: state });
+        const source = name => manager.processToolCall('PluginSourceViewer', { targettool: name });
+        assert.equal((await source('LoomController')).details.found, false);
+        await state.update('LoomController', { enabled: true });
+        await state.update(folder, { enabled: false });
+        await manager.loadPlugins({ pluginState: state });
+        const enabledSource = await source('LoomController');
+        assert.equal(enabledSource.details.found, true);
+        assert.match(enabledSource.details.manifestPath, /plugin-manifest\.json\.block$/);
+        assert.equal((await source(folder)).details.found, false);
+        console.log('Packaged PluginSourceViewer follows the selected Profile activation state.');
         return;
     }
 

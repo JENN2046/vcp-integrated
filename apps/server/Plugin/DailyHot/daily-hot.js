@@ -27,8 +27,8 @@ async function fetchSource(source) {
     }
 
     try {
-        // 传递一个空对象而不是 null，以避免在下游模块中出现 'reading req of null' 的错误
-        const resultData = await routeHandler.handleRoute({}, true);
+        // 没有 HTTP 查询参数，沿用各个原生路由的默认值。
+        const resultData = await routeHandler.handleRoute({ req: { query: () => undefined } }, true);
         if (!resultData || !Array.isArray(resultData.data)) {
             return { source, error: `返回的数据格式不正确` };
         }

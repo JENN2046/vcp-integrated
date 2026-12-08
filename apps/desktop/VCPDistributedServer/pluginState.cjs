@@ -135,6 +135,7 @@ function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profil
         return {
             folderName: folder, pluginDir, baseManifest, state, enabled, manifest, parseError,
             manifestFileName: enabled ? manifestFileName : blockedManifestFileName,
+            releaseManifestFileName: enabledText !== undefined ? manifestFileName : blockedManifestFileName,
             hasConfigEnv: configText !== undefined, configEnvContent: configText ?? '',
             rawManifest: state?.metadata ? JSON.stringify(manifest, null, 2) : raw,
             pluginType: manifest.pluginType || 'unknown',
@@ -160,7 +161,7 @@ function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profil
         finally { if (pending.get(folder) === operation) pending.delete(folder); }
     }
 
-    return { read, update };
+    return { read, update, profileRoot };
 }
 
 module.exports = { createPluginState, bindPackagedProfile, readPluginConfigSync, readReleaseManifestSync, packagedPluginReports };

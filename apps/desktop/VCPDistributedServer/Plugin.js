@@ -113,6 +113,7 @@ class PluginManager {
     async loadPlugins({ shouldStop = () => false, pluginState = defaultPluginState } = {}) {
         console.log('[DistPluginManager] Starting plugin discovery...');
         this.plugins.clear();
+        this.pluginProfileRoot = pluginState.profileRoot;
 
         try {
             const pluginFolders = (await fs.readdir(PLUGIN_DIR, { withFileTypes: true }))
@@ -213,9 +214,11 @@ class PluginManager {
         const physicalPath = plugin.basePath.replace(/([\\/])app\.asar([\\/]|$)/, '$1app.asar.unpacked$2');
         const packaged = physicalPath !== plugin.basePath;
         const bundledNode = packaged && command === 'node';
+        delete env.VCP_DESKTOP_PLUGIN_PROFILE;
         if (bundledNode) {
             args[0] = path.resolve(plugin.basePath, args[0]);
             env.ELECTRON_RUN_AS_NODE = '1';
+            if (this.pluginProfileRoot) env.VCP_DESKTOP_PLUGIN_PROFILE = this.pluginProfileRoot;
         }
         return spawn(bundledNode ? process.execPath : command, args, {
             cwd: physicalPath,

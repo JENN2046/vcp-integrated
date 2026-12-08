@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdtemp, mkdir, readFile, rm } = require('node:fs/promises');
+const { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -84,4 +84,34 @@ test('restored FileTreeGenerator and PluginSourceViewer use managed native state
         else process.env.VCP_NATIVE_PLUGIN_STATE_DIR = old;
         await rm(root, { recursive:true, force:true });
     }
+});
+
+test('DailyHot passes default query parameters to its bundled source', async t => {
+    const server = process.env.VCP_TEST_SERVER;
+    assert.ok(server, 'Run inside the isolated native host suite');
+    const root = await mkdtemp(path.join(os.tmpdir(), 'dailyhot-default-route-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const plugin = path.join(server, 'Plugin', 'DailyHot');
+    const routes = path.join(root, 'dist', 'routes');
+    const utils = path.join(root, 'dist', 'utils');
+    await mkdir(routes, { recursive: true });
+    await mkdir(utils);
+    const entry = path.join(root, 'daily-hot.js');
+    await copyFile(path.join(plugin, 'daily-hot.js'), entry);
+    await copyFile(path.join(plugin, 'dist', 'routes', 'baidu.js'), path.join(routes, 'baidu.js'));
+    const response = '<!--s-data:' + JSON.stringify({
+        cards: [{ content: [{ word: 'VCP DailyHot verified headline', query: 'fixture', index: 1 }] }],
+    }) + '-->';
+    await writeFile(path.join(utils, 'getData.js'), `
+        const assert = require('node:assert/strict');
+        exports.get = async ({ url }) => {
+            assert.equal(new URL(url).searchParams.get('tab'), 'realtime');
+            return { data: ${JSON.stringify(response)} };
+        };
+    `);
+    const result = spawnSync(process.execPath, [entry], { cwd: root, encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.status, 0, result.stderr);
+    const fold = JSON.parse(result.stdout);
+    assert.equal(fold.vcp_dynamic_fold, true);
+    assert.match(fold.fold_blocks[0].content, /VCP DailyHot verified headline/);
 });
