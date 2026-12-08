@@ -34,7 +34,7 @@ function ownerView(snapshot, context) {
 // Core owns the acknowledged authoring document. The native rule JSON files
 // remain native/local state; remote writes never pretend a local write is an
 // accepted shared edit.
-async function readNativeRuleProfile(profile) {
+async function readNativeRuleProfile(profile, importAgentIds) {
     if (typeof profile !== 'string' || !path.isAbsolute(profile)) throw Error('NATIVE_RULE_PROFILE_PATH_INVALID');
     const file = name => ownedJson(profile, path.join(profile, name));
     const [official, user] = await Promise.all([
@@ -42,7 +42,7 @@ async function readNativeRuleProfile(profile) {
     ]);
     if (!Array.isArray(official?.rules) || !Array.isArray(user?.rules)) throw Error('NATIVE_RULE_PROFILE_INVALID');
     const store = combineRuleStores(official, user);
-    const overrides = [];
+    const overrides = [], agents = [];
     for (const [type, directory] of [['agent', 'Agents'], ['group', 'AgentGroups']]) {
         const root = path.join(profile, directory);
         const stat = await fs.lstat(root);
@@ -53,10 +53,12 @@ async function readNativeRuleProfile(profile) {
             const rules = config?.conversationOverrides?.rules;
             if (rules == null) continue;
             if (typeof rules !== 'object' || Array.isArray(rules)) throw Error('NATIVE_RULE_OVERRIDES_INVALID');
-            if (Object.keys(rules).length) overrides.push({ type, id: entry.name, rules });
+            if (!Object.keys(rules).length) continue;
+            overrides.push({ type, id: entry.name, rules });
+            if (type === 'agent' && importAgentIds.includes(entry.name)) agents.push({ id: entry.name, config });
         }
     }
-    return { store, overrides };
+    return { store, overrides, agents };
 }
 
 function createCoreRuleAuthoringProvider(runtime, conversationContext) {
@@ -84,11 +86,13 @@ function createCoreRuleAuthoringProvider(runtime, conversationContext) {
     }
     return {
         managedCore: true,
-        async initializeFromNativeProfile(profile, { globalOnly = false } = {}) {
+        async initializeFromNativeProfile(profile, { globalOnly = false, importAgentIds = [] } = {}) {
             runtime.assertCanConfigure();
             const current = await runtime.readRuleAuthoring();
             if (current.initialized) throw Error('CORE_RULE_AUTHORING_ALREADY_INITIALIZED');
-            const { store, overrides } = await readNativeRuleProfile(profile);
+            const { store, overrides, agents } = await readNativeRuleProfile(profile, importAgentIds);
+            if (agents.length !== importAgentIds.length || globalOnly && agents.length) throw Error('NATIVE_RULE_OWNER_IMPORT_INVALID');
+            if (agents.length) await runtime.defineNativeRuleOwners(agents);
             const snapshot = await runtime.editRuleAuthoring({
                 action: 'initialize', base: current.base, store, overrides: globalOnly ? [] : overrides
             });

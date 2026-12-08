@@ -100,6 +100,7 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                                 if (mode && mode !== 'global' && mode !== 'all') throw Error('NATIVE_RULE_IMPORT_SCOPE_INVALID');
                                 const { snapshot, retainedLocally } = await provider.initializeFromNativeProfile(sourceProfile, {
                                     globalOnly: mode === 'global',
+                                    importAgentIds: process.env.VCPCHAT_IMPORT_NATIVE_TAVERN_AGENTS?.split(',').filter(Boolean) || [],
                                 });
                                 console.info('[NativeSync] Native rule profile imported', {
                                     revision: snapshot.base.revision, rules: snapshot.store.rules.length,
