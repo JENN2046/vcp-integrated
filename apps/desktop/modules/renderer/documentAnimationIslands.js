@@ -34,17 +34,17 @@ export function mountDocumentAnimationIsland(placeholder, source, sanitize) {
     original.innerHTML = source;
     const root = original.content.firstElementChild;
     if (root?.localName !== 'div') return () => {};
-    const code = [...root.querySelectorAll('script')].filter(node =>
-        /^(?:|text\/javascript|application\/javascript)$/i.test(node.type)).flatMap(node => {
-        if (!node.hasAttribute('src')) return [node.textContent];
+    const scripts = [...root.querySelectorAll('script')].filter(node =>
+        /^(?:|text\/javascript|application\/javascript)$/i.test(node.type)).map(async node => {
+        if (!node.hasAttribute('src')) return node.textContent;
         const src = node.getAttribute('src');
         const name = /^https:\/\/cdn\.jsdelivr\.net\/npm\/(animejs|pixi\.js|three)@[^/]+\/(?:lib|dist|build)\/[^/]+\.js$/.exec(src)?.[1];
-        if (!name) return [];
+        if (!name) return null;
         try {
             const api = win.utilityAPI || win.electronAPI;
-            const local = api?.readDocumentAnimationLibrary?.({ animejs: 'anime', 'pixi.js': 'pixi', three: 'three' }[name]);
-            return local ? [local] : [];
-        } catch (error) { console.warn('[VCP animation] Local library unavailable', error); return []; }
+            const local = await api?.readDocumentAnimationLibrary?.({ animejs: 'anime', 'pixi.js': 'pixi', three: 'three' }[name]);
+            return typeof local === 'string' ? local : null;
+        } catch (error) { console.warn('[VCP animation] Local library unavailable', error); return null; }
     });
     const css = [...root.querySelectorAll('style')].map(node => node.textContent).join('\n');
     const scopedCss = css.trim() ? scopeCss(css, 'vcp-island-body') : '';
@@ -89,8 +89,10 @@ export function mountDocumentAnimationIsland(placeholder, source, sanitize) {
         const height = event.data.height;
         if (typeof height === 'number' && Number.isFinite(height)) frame.style.height = `${Math.min(4096, Math.max(24, Math.ceil(height)))}px`;
     };
-    win.addEventListener('message', receive);
-    frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'"><style>html{overflow:hidden;color-scheme:${frameColorScheme}}html,body{margin:0;background:transparent;color:var(--primary-text)}#vcp-island-body{display:flow-root}</style><div id="vcp-island-body"></div><script>
+    let disposed = false;
+    void Promise.all(scripts).then(code => {
+        if (disposed || !placeholder.isConnected) return;
+        frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'"><style>html{overflow:hidden;color-scheme:${frameColorScheme}}html,body{margin:0;background:transparent;color:var(--primary-text)}#vcp-island-body{display:flow-root}</style><div id="vcp-island-body"></div><script>
         (async () => {
             const body = document.getElementById('vcp-island-body');
             const isLight = ${serialize(isLightTheme)};
@@ -107,7 +109,7 @@ export function mountDocumentAnimationIsland(placeholder, source, sanitize) {
             window.container = body;
             const report = () => parent.postMessage({ type: 'vcp-document-island-height', height: body.getBoundingClientRect().height }, '*');
             new ResizeObserver(report).observe(body);
-            for (const script of ${serialize(code)}) {
+            for (const script of ${serialize(code.filter(value => value !== null))}) {
                 try {
                     const node = document.createElement('script');
                     node.textContent = script;
@@ -119,6 +121,8 @@ export function mountDocumentAnimationIsland(placeholder, source, sanitize) {
             report();
         })();
     </script>`;
-    placeholder.replaceChildren(frame);
-    return () => { win.removeEventListener('message', receive); frame.remove(); };
+        win.addEventListener('message', receive);
+        placeholder.replaceChildren(frame);
+    });
+    return () => { disposed = true; win.removeEventListener('message', receive); frame.remove(); };
 }

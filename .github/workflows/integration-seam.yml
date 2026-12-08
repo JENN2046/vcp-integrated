@@ -37,7 +37,7 @@ jobs:
       - name: Prepare runner prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 libnss3 libasound2 libgbm1
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 libnss3 libasound2 libgbm1 poppler-utils
           rustup toolchain install 1.89.0 --profile minimal
           test -x "$CHROME_BIN"
 
@@ -84,7 +84,7 @@ jobs:
           node --test apps/server/tests/{adminNotificationOrigin,coreWsTicket,imageFileServerShutdown,nativeToolResultMedia}.test.js
           node --test apps/server/tests/{geminiContextImages,memoryThread,memoryThreadArchive,memoryThreadConfig,memoryThreadsRoute,breakpointCompactionCarry}.test.js
           node --test apps/desktop/tests/{cds-packaged-closure,model-trajectory-handlers,model-trajectory-recorder,vcpchat-platform-boundary}.test.*
-          node --test apps/desktop/tests/{history-json-equality.test.mjs,topic-library-authority.test.cjs,pdf-rasterizer-range.test.mjs,peleRepair.test.mjs}
+          node --test apps/desktop/tests/{history-json-equality.test.mjs,topic-library-authority.test.cjs,pdf-rasterizer-range.test.mjs,peleRepair.test.mjs,document-animation-islands.test.mjs}
 
       - name: Run Core local and remote integration
         run: |

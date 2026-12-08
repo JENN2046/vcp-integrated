@@ -271,7 +271,7 @@
       "standaloneWindows": "Inherit native Notes and Scriptorium window changes with the common document renderer; direct PDF range rendering, window pin lifecycle and Mermaid CRLF compatibility are also carried."
     },
     "pending": [
-      "Topic Library archive, restore, permanent purge, category edits and archive recovery are deferred. The upstream transaction moves standalone files and mutates local owner config, while Integrated Core owns topics, tombstones, and formal History.",
+      "Topic Library archive, restore, permanent purge, category edits and archive recovery are deferred. The upstream transaction moves standalone files and mutates local owner config, while Integrated Core owns topics, tombstones, and formal History. Recent-conversation sorting is deferred until topic activity is available from the existing authority.",
       "Music has a coupled new Rust audio/runtime IPC contract. Canvas adds directory selection and new save/write IPC; the existing Integrated preview and resource boundaries remain in use. ProjectForge/CDS retain current native host and protocol contracts.",
       "Additional renderer, transport and lifecycle differences require focused reconciliation before the inherited baseline advances."
     ]
