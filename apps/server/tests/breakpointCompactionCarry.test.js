@@ -397,3 +397,30 @@ test('carry rejects changed multimodal data in the archived prefix', async () =>
     assert.equal(second.carryInto(changed), false);
     assert.equal(changed[1].content[1].image_url.url, secondImage);
 });
+
+test('carry rejects edits and deletions after the anchor when the archive consumed them', async () => {
+    const t = setup();
+    const prior = history();
+    const anchored = { role: 'assistant', content: 'Archived reply.' + batch('covered-tail', '很长的归档证据。'.repeat(12000)) };
+    const requirement = { role: 'user', content: 'Archive fixture requirement: keep the original.' };
+    const raw = [...prior, anchored, requirement];
+    const loop = t.make();
+    loop.noteRequestIn(raw);
+    const observed = structuredClone(raw);
+    await loop.atRequestStart({ body: { model:'m', messages:observed }, messages:observed });
+    await settle(t.rows, 'checkpoint');
+    const next = { role:'user', content:'Continue' };
+
+    const same = [...raw, next];
+    const accepted = t.make();
+    accepted.noteRequestIn(same);
+    assert.equal(accepted.carryInto(same), true);
+
+    for (const tail of [[{ ...requirement, content:'Archive fixture requirement: replace the original.' }], []]) {
+        const changed = [...prior, anchored, ...tail, next];
+        const rejected = t.make();
+        rejected.noteRequestIn(changed);
+        assert.equal(rejected.carryInto(changed), false);
+        assert.ok(!changed.some(message => String(message.content).includes(ARCHIVE_PREFIX)));
+    }
+});
