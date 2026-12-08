@@ -374,3 +374,26 @@ test('carry rejects edits to the anchored text and permits edits after the marke
     assert.equal(second.carryInto(later), true);
     assert.match(later.at(-2).content, /新结论/);
 });
+
+test('carry rejects changed multimodal data in the archived prefix', async () => {
+    const t = setup();
+    const firstImage = 'data:image/png;base64,AAAA';
+    const secondImage = 'data:image/png;base64,BBBB';
+    const raw = history();
+    raw[1] = { role: 'user', content: [
+        { type: 'text', text: '先前的问题' },
+        { type: 'image_url', image_url: {url:firstImage} },
+    ] };
+    const stored = await compactedReply(t, raw);
+    const next = {role:'user', content:'下一句'};
+    const same = [...raw, stored, next];
+    const first = t.make();
+    first.noteRequestIn(same);
+    assert.equal(first.carryInto(same), true);
+    const changed = structuredClone([...raw, stored, next]);
+    changed[1].content[1].image_url.url = secondImage;
+    const second = t.make();
+    second.noteRequestIn(changed);
+    assert.equal(second.carryInto(changed), false);
+    assert.equal(changed[1].content[1].image_url.url, secondImage);
+});
