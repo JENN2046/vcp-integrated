@@ -28,6 +28,10 @@ function bindPackagedProfile(profileRoot) {
     packagedProfileRoot = profileRoot;
 }
 
+function packagedPluginReports(folder) {
+    return packagedProfileRoot && path.join(packagedProfileRoot, 'VCPDistributedServer', 'plugin-reports', safeFolder(folder));
+}
+
 function profileFile(profileRoot, folder) {
     return path.join(profileRoot, 'VCPDistributedServer', 'plugin-state', safeFolder(folder) + '.json');
 }
@@ -159,4 +163,4 @@ function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profil
     return { read, update };
 }
 
-module.exports = { createPluginState, bindPackagedProfile, readPluginConfigSync, readReleaseManifestSync };
+module.exports = { createPluginState, bindPackagedProfile, readPluginConfigSync, readReleaseManifestSync, packagedPluginReports };

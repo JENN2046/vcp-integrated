@@ -74,7 +74,7 @@ async function run([archive, profile, phase]) {
             const response = await loom.processToolCall({ command: 'OpenVCPChatBrowser', url: 'about:blank' });
             assert.equal(response.details.targetId, 'fixture-tab');
             assert.ok(response.content.some(row => row.text?.includes('浏览器操作指南')));
-        } finally { await loom.shutdown?.(); }
+        } finally { loom._test.resetForTests(); }
 
         return;
     }
@@ -83,8 +83,10 @@ async function run([archive, profile, phase]) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-packed-plugins-'));
     try {
         for (const test of ['prepare', 'enable', 'execute']) {
+            const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+            if (test === 'execute') delete env.ELECTRON_RUN_AS_NODE;
             execFileSync(process.execPath, [__filename, archive, directory, test], {
-                env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit',
+                env, stdio: 'inherit', timeout: 25000,
             });
         }
     } finally { await fs.rm(directory, { force: true, recursive: true }); }
@@ -92,4 +94,13 @@ async function run([archive, profile, phase]) {
 
 const [archive, ...args] = process.argv.slice(2);
 assert.ok(archive, 'Provide an actual packaged app.asar');
-run([path.resolve(archive), ...args]).catch(error => { console.error(error); process.exitCode = 1; });
+const execution = [path.resolve(archive), ...args];
+if (args[1] === 'execute') {
+    const { app } = require('electron');
+    app.setPath('userData', path.resolve(args[0]));
+    app.whenReady().then(() => run(execution)).then(
+        () => app.exit(0), error => { console.error(error); app.exit(1); },
+    );
+} else {
+    run(execution).catch(error => { console.error(error); process.exitCode = 1; });
+}

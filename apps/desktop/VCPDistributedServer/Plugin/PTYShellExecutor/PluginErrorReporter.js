@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { packagedPluginReports } = require('../../pluginState.cjs');
 
 /**
  * PluginErrorReporter - 插件统一错误报告器
@@ -9,8 +10,7 @@ const os = require('os');
 class PluginErrorReporter {
     constructor(pluginName, options = {}) {
         this.pluginName = pluginName;
-        // P0: 报告目录改为插件内 reports/
-        this.reportDir = options.reportDir || path.join(__dirname, 'reports');
+        this.reportDir = options.reportDir || packagedPluginReports(pluginName) || path.join(__dirname, 'reports');
         this.maxReports = options.maxReports || 50;
         this.maxAgeDays = options.maxAgeDays || 7;
         this.includeCommand = process.env.ERROR_REPORT_INCLUDE_COMMAND === 'true';
