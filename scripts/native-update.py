@@ -35,7 +35,8 @@ DEFAULTS = {"rag_params.json", "SemanticModelRouter.json", "toolbox_map.json",
 EXCLUDES = ("node_modules", "node_modules/", "target/",
             "/apps/server/AdminPanel-Vue/dist/", "/apps/server/Plugin/NativeSync/mobile-dist/",
             "/apps/mobile/dist/", "/apps/server/rust-vexus-lite/*.node",
-            "/apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-*")
+            "/apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-*",
+            "/apps/server/Plugin/CodeSearcher/CodeSearcher-x86_64-unknown-linux-gnu")
 MANIFEST = re.compile(r"apps/server/Plugin/([^/]+)/plugin-manifest\.json(?:\.block)?$")
 LOG = None
 LIFECYCLE = None
