@@ -1,0 +1,96 @@
+name: Integration Seam
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-seam-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  seam:
+    name: Integration Seam Gate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      CHROME_BIN: /usr/bin/google-chrome
+      npm_config_replace_registry_host: always
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/*/package-lock.json
+
+      - name: Prepare runner prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 libnss3 libasound2 libgbm1
+          rustup toolchain install 1.89.0 --profile minimal
+          test -x "$CHROME_BIN"
+
+      - name: Install locked dependencies
+        run: npm run deps
+
+      - name: Build Core and desktop runtime assets
+        run: |
+          npm run build
+          test -x apps/desktop/modules/services/chatDataService/bin/linux-x64/vcp_chat_data_service
+          test -f apps/desktop/modules/services/chatDataService/bin/linux-x64/vcp_chat_data_service.authority.json
+          test -f apps/server/rust-vexus-lite/vexus-lite.linux-x64-gnu.node
+
+      - name: Run fixed native regression
+        run: >-
+          npm run test:native -- --
+          core-local.test.cjs core-rule-authoring.test.cjs core-effective-rules.test.cjs
+          core-native-execution.test.cjs core-single.test.cjs core-group.test.cjs
+          attachment-image-encoding.test.cjs core-model-trajectory.test.cjs core-memory.test.cjs
+          core-ws-transport-final.test.cjs
+
+      - name: Run browser and cross-device regression
+        run: >-
+          npm run test:collaboration -- --
+          core-native-stickers.test.cjs core-ordinary-image-retention.test.cjs
+          core-mobile-daily-pwa.test.cjs core-single-pwa.test.cjs
+
+      - name: Run native boundary and package regression
+        run: |
+          node --test apps/server/tests/{adminNotificationOrigin,coreWsTicket,imageFileServerShutdown,nativeToolResultMedia}.test.js
+          node --test apps/desktop/tests/{cds-packaged-closure,model-trajectory-handlers,model-trajectory-recorder}.test.*
+
+      - name: Run Core local and remote integration
+        run: |
+          sandbox=apps/desktop/node_modules/electron/dist/chrome-sandbox
+          sudo chown root:root "$sandbox"
+          sudo chmod 4755 "$sandbox"
+          npm run test:integration -- core-local
+          npm run test:integration -- core-remote
+
+      - name: Verify the packaged Core release
+        run: |
+          scripts/package-core-native-memory.sh full "$RUNNER_TEMP/vcp-core.tar.gz"
+          mkdir "$RUNNER_TEMP/vcp-core"
+          tar -xzf "$RUNNER_TEMP/vcp-core.tar.gz" -C "$RUNNER_TEMP/vcp-core"
+          cd "$RUNNER_TEMP/vcp-core"
+          sha256sum --strict --quiet -c SHA256SUMS
+          grep -Fx "commit=$GITHUB_SHA" RELEASE
+
+      - name: Verify packaged desktop assets
+        working-directory: apps/desktop
+        run: |
+          node scripts/app-features.cjs package
+          ./node_modules/.bin/electron-builder --linux dir --x64 --publish never \
+            -c.electronDist=node_modules/electron/dist -c.directories.output="$RUNNER_TEMP/vcp-desktop"
+          sudo chown root:root "$RUNNER_TEMP/vcp-desktop/linux-unpacked/chrome-sandbox"
+          sudo chmod 4755 "$RUNNER_TEMP/vcp-desktop/linux-unpacked/chrome-sandbox"
+          xvfb-run -a npm run test:packed-install -- --dist "$RUNNER_TEMP/vcp-desktop"
