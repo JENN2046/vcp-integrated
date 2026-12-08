@@ -918,7 +918,7 @@ function openNativeAdminPanel() {
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     const stayOnAdmin = (event, target) => {
         try {
-            if (new URL(target).origin === ADMIN_PANEL_ORIGIN) return;
+            if (new URL(event.url ?? target).origin === ADMIN_PANEL_ORIGIN) return;
         } catch { /* Reject invalid navigation. */ }
         event.preventDefault();
     };
@@ -926,7 +926,7 @@ function openNativeAdminPanel() {
     win.webContents.on('will-redirect', stayOnAdmin);
     win.once('closed', () => { nativeAdminWindow = null; });
     win.once('ready-to-show', () => win.show());
-    return win.loadURL(ADMIN_PANEL_ORIGIN).catch(error => {
+    return win.loadURL(ADMIN_PANEL_ORIGIN + '/AdminPanel/login.html').catch(error => {
         if (!win.isDestroyed()) win.destroy();
         throw error;
     });
