@@ -8,18 +8,20 @@ const { join } = require('node:path');
 const { once } = require('node:events');
 const { setTimeout: sleep } = require('node:timers/promises');
 const express = require('express');
-const { createMemoryThreadArchive } = require('../modules/memoryThreadArchive');
+const { createMemoryThreadArchive, threadCacheKey } = require('../modules/memoryThreadArchive');
+const { createMemoryThreadBackend } = require('../modules/memoryThreadBackend');
+const { loadMemoryThreadConfig } = require('../modules/memoryThreadConfig');
 const { mountMemoryThreads } = require('../routes/memoryThreads');
 
 const input = { query: '索引换代', diaries: ['b', 'a'] };
 const base = '/v1/memory/threads';
 
-async function serve(dir, service, scope = new Set(['a', 'b'])) {
+async function serve(dir, service, scope = new Set(['a', 'b']), cacheNamespace) {
     const archive = createMemoryThreadArchive(dir);
     await archive.ready;
     const app = express();
     app.use(express.json());
-    mountMemoryThreads(app, { archive, service, listDiaries: async () => [...scope], authorize(req) {
+    mountMemoryThreads(app, { archive, service, cacheNamespace, listDiaries: async () => [...scope], authorize(req) {
         const owner = req.get('x-test-owner') || 'owner1';
         return { owner };
     } });
@@ -89,6 +91,62 @@ test('deduplicates inflight work, reuses archived raw output and replays after r
     const fresh = await refreshed.json();
     assert.notEqual(fresh.jobId, one.jobId);
     await finished(api, fresh.jobId);
+    assert.equal(runs, 2);
+});
+
+test('unconfigured native retrieval stays partial and is never reused as complete', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'memory-thread-unconfigured-'));
+    let api;
+    t.after(async () => { if (api) await api.close(); await rm(dir, { recursive: true, force: true }); });
+    const { policy, cacheNamespace } = loadMemoryThreadConfig(join(__dirname, '..'));
+    const legacyNamespace = cacheNamespace.replace(/^memory-thread-admin-v[\d.]+:/, 'memory-thread-admin-v4.2:');
+    const legacyId = '00000000-0000-0000-0000-000000000002';
+    const archive = createMemoryThreadArchive(dir);
+    const legacyInput = { ...input, scope: 'selected', subqueries: [] };
+    await archive.save({ version: 1, id: legacyId, owner: 'owner1', input: legacyInput,
+        key: threadCacheKey('owner1', legacyNamespace, legacyInput), started: Date.now(),
+        ended: Date.now(), status: 'complete', seq: 1, events: [],
+        result: { status: 'complete', reasons: [], chunks: [] },
+    });
+
+    let runs = 0;
+    const service = createMemoryThreadBackend({
+        policy,
+        getRagPlugin: () => ({
+            getBatchEmbeddings: async () => [[1, 0]],
+            _getBM25FileCandidates: async () => ({ files: [] }),
+        }),
+        getJevClient: () => assert.fail('No review is allowed for an unconfigured retrieval mode'),
+        kbm: {
+            async executeNativeRiverQuery() {
+                runs++;
+                const results = runs === 1 ? [{ chunkId: 1, score: 0.9 }] : [];
+                return { results, diagnostics: { degraded: true } };
+            },
+            async hydrateChunksByIds() {
+                return [{ id: 1, diaryName: 'a', fileId: 2, chunkOrdinal: 0, revision: 'fixture', text: 'raw' }];
+            },
+        },
+    });
+    const scope = new Set(['a', 'b']);
+    api = await serve(dir, service, scope, cacheNamespace);
+    const first = await post(api, input);
+    assert.equal(first.status, 202);
+    const firstId = (await first.json()).jobId;
+    const assertPartial = async id => {
+        const snapshot = await finished(api, id);
+        assert.equal(snapshot.status, 'partial');
+        assert.deepEqual(snapshot.result.reasons, ['unconfigured-retrieval-mode:query:warped_ann']);
+    };
+    await assertPartial(firstId);
+    assert.equal((await api.request('/' + legacyId)).status, 200);
+    await api.close();
+    api = await serve(dir, service, scope, cacheNamespace);
+    const second = await post(api, input);
+    assert.equal(second.status, 202);
+    const secondId = (await second.json()).jobId;
+    assert.notEqual(secondId, firstId);
+    await assertPartial(secondId);
     assert.equal(runs, 2);
 });
 

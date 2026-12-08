@@ -3510,6 +3510,7 @@
     }
   },
   "upstreamUpdateR2": {
+    "releaseScope": "R2 Partial Convergence + Native Plugin Delivery",
     "integratedBase": "57e32b3c57eac807461963489f7aee40df0662a2",
     "comparisonTarget": "b4afaaadd40455005665ddfac01a65e183fe67cd",
     "scope": "partial",
@@ -3521,7 +3522,7 @@
       "VCPSleep": "Advertise the existing sleepTime and sleepTips aliases accepted by the text protocol; retain the native invocation and configuration contract.",
       "breakpointCompaction": "Inherit the native archive and tool-loop hooks for operator-enabled standalone HTTP turns. Formal Core and delegated turns keep existing admission, provider tracking and canonical history.",
       "geminiContextImages": "Native byte-preserving Gemini context limit on the selected request after model fallback. The existing Work provider fence, source media, and canonical history remain authoritative; checkpoint archives capture the same provider-visible body.",
-      "memoryThread": "Native admin backend, per-admin ownership, archive/replay, and River/Jev retrieval with additive chunk metadata from existing SQL columns. Relative archives resolve under the existing persistent knowledge store; no schema or index migration is introduced."
+      "memoryThread": "Native admin backend, per-admin ownership, archive/replay, and River/Jev retrieval with additive chunk metadata from existing SQL columns. Relative archives resolve under the existing persistent knowledge store. Unconfigured retrieval modes produce partial results. Earlier archives remain readable by ID and their completion status is excluded from result reuse. Native retrieval acceptance requires compatible Warped index coverage."
     },
     "pending": [
       "LightMemo investigation registration and other independent plugin changes are deferred under the frozen plugin release scope. Turning on an added native invocation also needs the existing plugin contract upgrade path.",
