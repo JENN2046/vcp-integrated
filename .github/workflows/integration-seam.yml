@@ -30,7 +30,9 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: apps/*/package-lock.json
+          cache-dependency-path: |
+            apps/*/package-lock.json
+            apps/server/AdminPanel-Vue/package-lock.json
 
       - name: Prepare runner prerequisites
         run: |
@@ -41,6 +43,17 @@ jobs:
 
       - name: Install locked dependencies
         run: npm run deps
+
+      - name: Verify native plugin source and upstream inventory
+        run: |
+          for component in server desktop; do
+            upstream=$(node -p "require('./provenance/native-plugin-deployment.json').$component.upstream")
+            revision=$(node -p "require('./provenance/native-plugin-deployment.json').$component.revision")
+            git init --bare "$RUNNER_TEMP/vcp-upstream-$component"
+            git -C "$RUNNER_TEMP/vcp-upstream-$component" fetch --no-tags --depth 1 --filter=blob:none "$upstream" "$revision"
+            node scripts/verify-native-plugin-deployment.cjs --upstream "$component" "$RUNNER_TEMP/vcp-upstream-$component"
+            node scripts/verify-native-plugin-deployment.cjs "$component" "apps/$component"
+          done
 
       - name: Build Core and desktop runtime assets
         run: |
@@ -90,6 +103,9 @@ jobs:
           sudo chown root:root "$RUNNER_TEMP/vcp-desktop/linux-unpacked/chrome-sandbox"
           sudo chmod 4755 "$RUNNER_TEMP/vcp-desktop/linux-unpacked/chrome-sandbox"
           xvfb-run -a npm run test:packed-install -- --dist "$RUNNER_TEMP/vcp-desktop"
+          ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron \
+            ../../scripts/verify-native-plugin-deployment.cjs desktop \
+            "$RUNNER_TEMP/vcp-desktop/linux-unpacked/resources/app.asar" linux-x64
 
       - name: Verify the packaged Core release
         run: |
@@ -100,6 +116,10 @@ jobs:
           scripts/package-core-native-memory.sh full "$RUNNER_TEMP/vcp-core.tar.gz"
           mkdir "$RUNNER_TEMP/vcp-core"
           tar -xzf "$RUNNER_TEMP/vcp-core.tar.gz" -C "$RUNNER_TEMP/vcp-core"
-          cd "$RUNNER_TEMP/vcp-core"
-          sha256sum --strict --quiet -c SHA256SUMS
-          grep -Fx "commit=$GITHUB_SHA" RELEASE
+          (
+            cd "$RUNNER_TEMP/vcp-core"
+            sha256sum --strict --quiet -c SHA256SUMS
+            grep -Fx "commit=$GITHUB_SHA" RELEASE
+          )
+          PUPPETEER_SKIP_DOWNLOAD=1 npm --prefix "$RUNNER_TEMP/vcp-core/apps/server" ci --no-audit --no-fund
+          node scripts/verify-native-plugin-deployment.cjs server "$RUNNER_TEMP/vcp-core/apps/server" linux-x64 --negative-tests

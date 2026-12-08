@@ -19,3 +19,5 @@ apps/server/Plugin/NativeSync/mobile-dist/
 *.sqlite3-*
 /apps/server/rust-vexus-lite/vexus-lite.*.node
 **/target/
+
+/apps/server/Plugin/CodeSearcher/CodeSearcher-x86_64-unknown-linux-gnu

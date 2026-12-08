@@ -254,3 +254,9 @@ OneRing 与 VCPTimeLine 已完成单写者交接。正式 Core 接管四份 SQLi
 | YouSearch | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 依赖该插件清单及原生宿主配置；具体 Provider、数据归属和成功回执待核 | E09 |
 | ZImageGen2 | 停用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
 | ZImageTurboGen | 启用形态／synchronous/nodejs/stdio | 停用形态／synchronous/nodejs/stdio | — | 已实现但未启用 | 业务系统或媒体 Provider 持有对象；核本机、数据出境与费用范围 | E09、E10 |
+
+## Issue #25 原生插件交付
+
+[固定上游清单](../provenance/native-plugin-deployment.json)以两个上游 Git 树中的原生清单为依据。Linux 服务端应交付 95 个目录，桌面应交付 40 个目录。数字包含原生可发现的停用清单。Linux 服务端按上游依据排除已废弃的两个日志监视器、仅随 Windows CLI 发布的 PaperReader 和 River 测试插件。ScholarController 等待桌面原生 scholarAgent 服务接续，仍是桌面待补项。
+
+服务端恢复 16 个缺失目录，保留独立插件状态目录；CodeSearcher 走已有 Rust 搜索器构建入口。桌面 Electron 打包纳入受 Git 跟踪的分布式插件资源和现有原生构建产物。此前发行规则未包含的启用清单在新包内使用原生 `.block` 形态，新加的 VCPLeonidaMotion 及配对主题同批交付。

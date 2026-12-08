@@ -533,6 +533,7 @@
     "directories": {
       "buildResources": "assets"
     },
+    "beforePack": "scripts/electron-builder-plugin-files.cjs",
     "afterPack": "scripts/electron-builder-bootstrap-hooks.cjs",
     "mac": {
       "category": "public.app-category.productivity",

@@ -45,6 +45,8 @@ assets=(
   apps/server/rust-vexus-lite/vexus-lite.linux-x64-gnu.node
   apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-x86_64-unknown-linux-gnu
   apps/server/Plugin/NativeSync/mobile-dist
+  apps/server/Plugin/CodeSearcher/CodeSearcher-x86_64-unknown-linux-gnu
+  apps/server/AdminPanel-Vue/dist
   apps/desktop/modules/services/chatDataService/bin/linux-x64
 )
 for asset in "${assets[@]}"; do
