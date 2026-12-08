@@ -61,6 +61,26 @@ async function readNativeRuleProfile(profile, importAgentIds) {
     return { store, overrides, agents };
 }
 
+function remapNativeAgentAliases(agents, aliases) {
+    if (aliases == null || typeof aliases !== 'object' || Array.isArray(aliases) ||
+        Object.keys(aliases).some(id => !agents.some(agent => agent.id === id))) {
+        throw Error('NATIVE_RULE_AGENT_ALIAS_INVALID');
+    }
+    return agents.map(({ id, config }) => {
+        if (!Object.hasOwn(aliases, id)) return { id, config };
+        const { from, to } = aliases[id] || {};
+        const alias = /^[\p{L}\p{N}_-]{1,100}$/u;
+        if (typeof from !== 'string' || typeof to !== 'string' || !alias.test(from) || !alias.test(to)) {
+            throw Error('NATIVE_RULE_AGENT_ALIAS_INVALID');
+        }
+        const original = `{{agent:${from}}}`;
+        if (typeof config.systemPrompt !== 'string' || !config.systemPrompt.includes(original)) {
+            throw Error('NATIVE_RULE_AGENT_ALIAS_INVALID');
+        }
+        return { id, config: { ...config, systemPrompt: config.systemPrompt.replaceAll(original, `{{agent:${to}}}`) } };
+    });
+}
+
 function createCoreRuleAuthoringProvider(runtime, conversationContext) {
     const contextFor = owner => conversationContext.resolve(normalizeOwner(owner), { rules: [], overrides: {} });
     const rejected = error => ({ success: false, error: error.code === 'NETWORK_UNAVAILABLE' ||
@@ -86,13 +106,14 @@ function createCoreRuleAuthoringProvider(runtime, conversationContext) {
     }
     return {
         managedCore: true,
-        async initializeFromNativeProfile(profile, { globalOnly = false, importAgentIds = [] } = {}) {
+        async initializeFromNativeProfile(profile, { globalOnly = false, importAgentIds = [], agentAliases = {} } = {}) {
             runtime.assertCanConfigure();
             const current = await runtime.readRuleAuthoring();
             if (current.initialized) throw Error('CORE_RULE_AUTHORING_ALREADY_INITIALIZED');
             const { store, overrides, agents } = await readNativeRuleProfile(profile, importAgentIds);
             if (agents.length !== importAgentIds.length || globalOnly && agents.length) throw Error('NATIVE_RULE_OWNER_IMPORT_INVALID');
-            if (agents.length) await runtime.defineNativeRuleOwners(agents);
+            const definitions = remapNativeAgentAliases(agents, agentAliases);
+            if (definitions.length) await runtime.defineNativeRuleOwners(definitions);
             const snapshot = await runtime.editRuleAuthoring({
                 action: 'initialize', base: current.base, store, overrides: globalOnly ? [] : overrides
             });

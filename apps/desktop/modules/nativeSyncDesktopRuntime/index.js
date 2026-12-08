@@ -101,6 +101,7 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                                 const { snapshot, retainedLocally } = await provider.initializeFromNativeProfile(sourceProfile, {
                                     globalOnly: mode === 'global',
                                     importAgentIds: process.env.VCPCHAT_IMPORT_NATIVE_TAVERN_AGENTS?.split(',').filter(Boolean) || [],
+                                    agentAliases: JSON.parse(process.env.VCPCHAT_IMPORT_NATIVE_TAVERN_AGENT_ALIASES || '{}'),
                                 });
                                 console.info('[NativeSync] Native rule profile imported', {
                                     revision: snapshot.base.revision, rules: snapshot.store.rules.length,
