@@ -25,7 +25,7 @@ async function fixture(t, beforeRemove) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'core-exec-fixture-'));
     t.after(async () => {
         await beforeRemove?.();
-        await fs.rm(root, { recursive: true, force: true });
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 30 });
     });
     return { root, t };
 }
