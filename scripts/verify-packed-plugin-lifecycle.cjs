@@ -78,7 +78,11 @@ async function run([archive, profile, phase]) {
 
         await state.update('PluginSourceViewer', { enabled: true });
         await manager.loadPlugins({ pluginState: state });
-        const source = name => manager.processToolCall('PluginSourceViewer', { targettool: name });
+        const source = async name => {
+            const result = JSON.parse(await manager.processToolCall('PluginSourceViewer', { targettool: name }));
+            assert.equal(result.status, 'success', result.error);
+            return result.result;
+        };
         assert.equal((await source('LoomController')).details.found, false);
         await state.update('LoomController', { enabled: true });
         await state.update(folder, { enabled: false });
