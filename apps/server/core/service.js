@@ -14,6 +14,7 @@ const native = require('../modules/requestExecutionContext');
 const { isCoreGroupMode } = require('./group');
 const { DesktopContext } = require('./desktopContext');
 const { CoreCompaction } = require('./compaction');
+const { openTrajectory } = require('../modules/nativeModelTrajectory');
 const { fieldsFrom } = require('../Plugin/NativeSync/sync/metadata');
 const { filterChatModels } = require('../Plugin/NativeSync/sync/contracts.generated.cjs');
 const { AttachmentStore, isPlaybackMedia } = require('../Plugin/NativeSync/mobile/attachments');
@@ -95,7 +96,10 @@ class CoreService {
             const owner = this.local.ownerRecord('agent', id);
             return Boolean(owner && !owner.deleted);
         });
+        try { this.trajectory = openTrajectory(directory, this.store.storageId); }
+        catch { console.warn('[Core] Native model trajectory storage unavailable'); }
         this.runner = new CoreRunner({
+            trajectory: this.trajectory,
             store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext,
             resolveAcceptedTopic: (work, speaker) => this.resolveAcceptedTopic(work, speaker),
             buildPacket: (...args) => this.buildPacket(...args),
@@ -109,7 +113,7 @@ class CoreService {
             this.historyDeleted = db.prepare(`SELECT 1 FROM history_import_deletions
                 WHERE conversation_id=? AND kind IN ('owner','topic') LIMIT 1`);
         }
-        this.compaction = new CoreCompaction({ store: this.store, chat,
+        this.compaction = new CoreCompaction({ store: this.store, chat, trajectory: this.trajectory,
             sourceHash: (...args) => this.compactionSource(...args),
             publish: (key, type, event) => this.runner.publish(key, type, event),
             onBusy: () => this.runner.flowlock.schedule() });
@@ -918,6 +922,26 @@ class CoreService {
             this.store.db.prepare(`INSERT INTO core_topic_reads(topic_id,principal,read_seq) VALUES(?,?,?)
                 ON CONFLICT(topic_id,principal) DO UPDATE SET read_seq=max(read_seq,excluded.read_seq)`).run(topic.key, actor.principal, seq);
             res.json({ success: true });
+        }));
+        router.get('/:workspace/:key/model-trajectory', route(async (req, res) => {
+            const { actor, topic } = scope(req, 'read');
+            if (actor.kind !== 'desktop') throw failure('CORE_TRAJECTORY_DESKTOP_REQUIRED', 403);
+            if (!this.trajectory) throw failure('CORE_TRAJECTORY_STORAGE_UNAVAILABLE', 503);
+            const limit = integer(req.query.limit, 200, 1, 200);
+            const replyId = req.query.replyId;
+            if (replyId !== undefined && (typeof replyId !== 'string' || !replyId || replyId.length > 300)) {
+                throw failure('INVALID_CORE_TRAJECTORY_REPLY', 400);
+            }
+            const { earliestAt, ...page } = await this.trajectory.list(topic, actor, limit, replyId);
+            scope(req, 'read');
+            const missingHistoricalTraces = Boolean(this.store.db.prepare(`
+                SELECT 1 FROM messages m LEFT JOIN works w ON w.id=m.source_work_id
+                WHERE m.conversation_id=? AND m.role='assistant' AND m.deleted=0
+                  AND (m.source_work_id IS NULL OR w.principal=?)
+                  AND (? IS NULL OR m.id=?)
+                  AND m.created_at < ? LIMIT 1`)
+                .get(topic.key, actor.principal, replyId ?? null, replyId ?? null, earliestAt ?? Number.MAX_SAFE_INTEGER));
+            res.set('Cache-Control', 'no-store').json({ ...page, missingHistoricalTraces });
         }));
         router.get('/:workspace/:key/messages', route((req, res) => {
             const { actor, topic } = scope(req, 'read');

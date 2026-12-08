@@ -43,6 +43,10 @@ test('Core regular groups share native scheduling, context and official history 
         assert.deepEqual(snapshot.messages.map(row => row.role), ['user','assistant','assistant']);
         assert.deepEqual(snapshot.messages.slice(1).map(row => row.agentId), ids);
         assert.equal(snapshot.messages[1].sourceWorkId, id);
+        const traces = (await desktop.runtime.coreSingle.modelTrajectory(sequential.descriptor, 10)).records;
+        assert.deepEqual(traces.map(call => [call.source.workId, call.source.kind, call.source.agentId, call.replyMessageId]),
+            snapshot.messages.slice(1).map(row => [id, 'group', row.agentId, row.id]));
+        assert.match(traces[1].request.messages.map(message => message.parts.map(part => part.text).join('')).join(' '), /Second speaker/);
         assert.match(JSON.stringify(provider.calls[1].messages), /core reply/);
         await wait(() => events.some(row => row.type === 'work_state' && row.payload.status === 'completed'), 'group observation final');
         await t.test('nonstream group previews carry both speaker identities', () => {

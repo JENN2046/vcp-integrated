@@ -53,7 +53,7 @@ export function finishReasonLabel(reason) {
     return FINISH_LABELS[key] || String(reason || '');
 }
 
-const SOURCE_LABELS = { main: '主会话', group: '群聊', title: '标题生成', compact: '上下文压缩', sidecar: '辅助请求' };
+const SOURCE_LABELS = { main: '主会话', group: '群聊', title: '标题生成', compact: '上下文压缩', sidecar: '辅助请求', agentAssistant: 'AgentAssistant' };
 export function sourceLabel(source) {
     return source?.displayLabel || SOURCE_LABELS[source?.kind] || SOURCE_LABELS.main;
 }
@@ -222,15 +222,28 @@ const usesConversationDelta = record => {
  */
 export function buildTimeline(records) {
     let previousCount = 0;
+    let previousFormal = null;
     return (records || []).map((record, index) => {
         const messages = record.request?.messages || [];
         let inputs = messages;
-        if (usesConversationDelta(record)) {
+        if (record.source?.topicKey) {
+            const sameTurn = previousFormal?.source.workId === record.source.workId &&
+                previousFormal?.source.kind === record.source.kind && previousFormal?.source.agentId === record.source.agentId &&
+                previousFormal?.source.replyMessageId === record.source.replyMessageId &&
+                previousFormal?.source.nativeTaskId === record.source.nativeTaskId;
+            const previous = sameTurn ? previousFormal.request?.messages || [] : [];
+            let common = 0;
+            while (common < previous.length && common < messages.length &&
+                JSON.stringify(previous[common]) === JSON.stringify(messages[common])) common += 1;
+            inputs = messages.slice(common);
+            previousFormal = record;
+        } else if (usesConversationDelta(record)) {
             if (index === 0) inputs = messages;
             else if (messages.length > previousCount) inputs = messages.slice(previousCount).filter(message => message.role !== 'assistant');
             else if (messages.length < previousCount) inputs = messages.filter(message => message.role !== 'assistant');
             else inputs = [];
             previousCount = messages.length;
+            previousFormal = null;
         }
         const inputMessages = inputs.flatMap(expandMessage);
         return {

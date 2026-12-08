@@ -318,13 +318,14 @@ function createModelTrajectoryRecorder({
         if (state.records) return;
         const tail = await readFileTail(file, maxReadBytes);
         const raw = parseLines(tail.text);
-        const records = expandRecords(raw);
+        const decoded = expandRecords(raw);
+        const records = recordPending ? [...new Map(decoded.map(row => [row.id, row])).values()] : decoded;
         let sinceBaseline = 0;
         for (let i = raw.length - 1; i >= 0 && raw[i]?.request?.messagesKind === 'delta'; i -= 1) sinceBaseline += 1;
-        const last = records.at(-1);
+        const last = decoded.at(-1);
         state.records = records.slice(-maxRecords);
         state.truncated = tail.truncated || records.length > maxRecords;
-        state.count = records.length;
+        state.count = raw.length;
         state.size = tail.size;
         state.lastMessages = last && !last.request.omittedMessages ? last.request.messages : null;
         state.sinceBaseline = state.lastMessages ? sinceBaseline : 0;
@@ -336,7 +337,9 @@ function createModelTrajectoryRecorder({
      */
     async function compact(file, state) {
         const tail = await readFileTail(file, maxReadBytes);
-        const records = expandRecords(parseLines(tail.text)).slice(-maxRecords);
+        const decoded = expandRecords(parseLines(tail.text));
+        const unique = recordPending ? [...new Map(decoded.map(row => [row.id, row])).values()] : decoded;
+        const records = unique.slice(-maxRecords);
         const encode = (list) => {
             let previous = null;
             return list.map((record, index) => {
@@ -359,7 +362,7 @@ function createModelTrajectoryRecorder({
         if (start > 0) lines = encode(kept);
         const text = lines.join('');
         const temp = `${file}.${process.pid}.tmp`;
-        await fs.promises.writeFile(temp, text, 'utf8');
+        await fs.promises.writeFile(temp, text, { encoding: 'utf8', mode: 0o600 });
         await fs.promises.rename(temp, file);
         const size = Buffer.byteLength(text);
         const last = kept.at(-1);
@@ -385,7 +388,7 @@ function createModelTrajectoryRecorder({
             const messages = record.request.messages;
             const baseline = !state.lastMessages || state.sinceBaseline >= baselineEvery - 1;
             const line = `${JSON.stringify(encodeRecord(record, state.lastMessages, baseline))}\n`;
-            await fs.promises.appendFile(file, line, 'utf8');
+            await fs.promises.appendFile(file, line, { encoding: 'utf8', mode: 0o600 });
             // 内存里也和上一条共享相同的消息对象，缓存的最近记录不会各自持有一份完整上下文
             const offset = state.lastMessages ? commonPrefixLength(state.lastMessages, messages) : 0;
             const shared = offset > 0 ? [...state.lastMessages.slice(0, offset), ...messages.slice(offset)] : messages;
@@ -394,7 +397,10 @@ function createModelTrajectoryRecorder({
             state.size += Buffer.byteLength(line);
             if (state.count !== null) state.count += 1;
             if (state.records) {
-                state.records.push({ ...record, request: { ...record.request, messages: shared } });
+                const existing = recordPending ? state.records.findIndex(row => row.id === record.id) : -1;
+                const saved = { ...record, request: { ...record.request, messages: shared } };
+                if (existing < 0) state.records.push(saved);
+                else state.records[existing] = saved;
                 if (state.records.length > maxRecords) {
                     state.records.splice(0, state.records.length - maxRecords);
                     state.truncated = true;
@@ -415,18 +421,18 @@ function createModelTrajectoryRecorder({
             source: call.source,
             model: { modelId: call.modelId, params: call.params },
             request: { messages: call.messages },
-            response: call.buildResponse(),
+            response: status === 'running' && !call.showPendingResponse ? null : call.buildResponse(),
             ...(call.error ? { error: call.error } : {})
         };
     }
 
-    function begin({ sessionKey, requestId = null, source = {}, model = '', params = {}, messages = [] } = {}) {
+    function begin({ sessionKey, requestId = null, source = {}, model = '', params = {}, messages = [], redactText = value => value, showPendingResponse = true } = {}) {
         const noop = { id: null, chunk() {}, finish() {} };
         try {
             const normalized = (Array.isArray(messages) ? messages : []).map(message => normalizeMessage(message, maxFieldChars));
             counter += 1;
             const call = {
-                id: `call_${now().toString(36)}_${counter}`,
+                id: `call_${now().toString(36)}_${counter}_${crypto.randomUUID()}`,
                 requestId: requestId ? String(requestId) : null,
                 sessionKey: sessionKey || 'unscoped',
                 startedAt: now(),
@@ -442,20 +448,21 @@ function createModelTrajectoryRecorder({
                 usage: null,
                 responseModel: null,
                 error: null,
-                done: false
+                done: false,
+                showPendingResponse
             };
             call.buildResponse = () => {
                 const toolCalls = [...call.toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, entry]) => ({
-                    kind: 'tool-call', toolCallId: entry.id || undefined, toolName: entry.name, input: entry.args
+                    kind: 'tool-call', toolCallId: redactText(entry.id) || undefined, toolName: redactText(entry.name), input: truncateText(redactText(entry.args), maxFieldChars)
                 }));
                 if (!call.text && !call.reasoning && toolCalls.length === 0 && !call.finishReason && !call.usage) return null;
                 return {
-                    text: truncateText(call.text, maxFieldChars),
-                    reasoningText: truncateText(call.reasoning, maxFieldChars),
+                    text: truncateText(redactText(call.text), maxFieldChars),
+                    reasoningText: truncateText(redactText(call.reasoning), maxFieldChars),
                     toolCalls,
-                    finishReason: call.finishReason || undefined,
+                    finishReason: redactText(call.finishReason) || undefined,
                     usage: call.usage || undefined,
-                    modelId: call.responseModel || undefined
+                    modelId: redactText(call.responseModel) || undefined
                 };
             };
             if (!pending.has(call.sessionKey)) pending.set(call.sessionKey, new Map());
@@ -555,7 +562,7 @@ function createModelTrajectoryRecorder({
         const combined = [...snapshot.records, ...running];
         const records = recordPending ? [...new Map(combined.map(record => [record.id, record])).values()] : combined;
         const all = records.sort((a, b) => a.startedAt - b.startedAt);
-        const total = Math.max(snapshot.count, snapshot.records.length) + running.length;
+        const total = recordPending ? all.length : Math.max(snapshot.count, snapshot.records.length) + running.length;
         return { records: all.slice(-cap), truncated: snapshot.truncated || all.length > cap, total };
     }
 
@@ -598,7 +605,8 @@ function createModelTrajectoryRecorder({
         return () => listeners.delete(listener);
     }
 
-    return { begin, list, clear, clearOwner, subscribe, getDirectory: () => rootDir, fileOf };
+    return { begin, list, clear, clearOwner, subscribe, getDirectory: () => rootDir, fileOf,
+        isPending: (sessionKey, id) => pending.get(sessionKey)?.has(id) === true };
 }
 
 /** 话题的轨迹键：群聊按 群组 + 话题，单聊按 Agent + 话题；上下文不全时归到 unscoped。 */

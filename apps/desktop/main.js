@@ -1846,7 +1846,7 @@ if (!gotTheLock) {
             allowSender: sidePaneGuard('modelTrajectory'),
             channels: channelsForDomain(preloadApis, 'modelTrajectory'),
             load: () => require('./modules/ipc/modelTrajectoryHandlers'), // 侧栏调用轨迹（模型请求 / 响应记录）
-            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, getMainWindow: () => mainWindow, getTrajectorySource: () => nativeSyncLifecycle?.getRuntime()?.trajectorySource }),
+            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, getMainWindow: () => mainWindow, getCoreClient: () => nativeSyncLifecycle?.getRuntime()?.coreSingle }),
             dispose: mod => mod.disposeAll(),
         });
         // 浏览器访客会话的权限和协议限制要在任何 <webview> 出现之前就位，所以登记时就激活

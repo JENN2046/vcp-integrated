@@ -228,6 +228,7 @@ async function controlNativeTask(pluginName, identity, request) {
 module.exports = {
     withTurnSignal, runCoreTurn, notifyCoreApproval, withTrustedToolApproval, assertTrustedToolApproval,
     isCoreTurn: () => local.getStore()?.core === true,
+    currentTrajectory: () => local.getStore()?.trajectory,
     waitForApproval, throwIfCancelled, agentPrompt, controlNativeTask,
     inlineAssistantSession(sessionId) {
         const scope = local.getStore();

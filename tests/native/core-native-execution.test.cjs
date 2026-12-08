@@ -375,6 +375,14 @@ test('Core runs a native AgentAssistant child tool in the standalone task ledger
     assert.equal(core.store.db.prepare("SELECT count(*) AS n FROM work_invocations WHERE plugin_name=?").get(childTool).n, 0);
     assert.equal(core.store.db.prepare("SELECT count(*) AS n FROM core_aa_attempts WHERE task_id=? AND state='settled'").get(task.id).n, 2);
     assert.match((await f.call(route + '/works/' + work.workId + '/tasks/' + task.id)).content, /Standalone native task result/);
+    const traces = (await f.call(route + '/model-trajectory')).records;
+    const child = traces.filter(row => row.source.nativeTaskId === task.id);
+    assert.ok(child.length >= 2);
+    assert.ok(child.every(row => row.source.kind === 'agentAssistant' && row.source.workId === work.workId &&
+        row.source.agentId === 'aa:FIXTURE' && row.source.invocationId === task.invocationId));
+    assert.match(JSON.stringify(child.at(-1).request.messages), /standalone child tool result/);
+    assert.ok(traces.some(row => row.source.kind === 'main' && row.replyMessageId === 'reply_' + work.workId));
+
 
     const globalEvents = [];
     t.mock.method(pluginManager, 'getVCPLogFunctions', () => ({ pushVcpInfo: event => globalEvents.push(event) }));

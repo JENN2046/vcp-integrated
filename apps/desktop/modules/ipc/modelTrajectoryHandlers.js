@@ -90,7 +90,7 @@ function releaseWatcher(sender) {
     if (watcher.refs <= 0) stopWatcher(sender);
 }
 
-function initialize({ rootDir, getMainWindow: getWindow = null, ipcMain: injectedIpcMain = null, getTrajectorySource = () => null } = {}) {
+function initialize({ rootDir, getMainWindow: getWindow = null, ipcMain: injectedIpcMain = null, getCoreClient = () => null } = {}) {
     ipcMain = injectedIpcMain || defaultIpcMain;
     getMainWindow = typeof getWindow === 'function' ? getWindow : () => null;
     CHANNELS.forEach((channel) => ipcMain.removeHandler(channel));
@@ -112,8 +112,31 @@ function initialize({ rootDir, getMainWindow: getWindow = null, ipcMain: injecte
             const limit = Math.min(MAX_LIST_LIMIT, Math.max(1, Math.floor(Number(options?.limit)) || 200));
             const recorder = requireRecorder();
             const local = await recorder.list(sessionKey, { limit });
-            const source = getTrajectorySource();
-            return { success: true, data: source ? await source.list(sessionKey, options, recorder, local, limit) : local };
+            const scope = options?.scope;
+            if (scope && sessionKey !== `${scope.itemId}__${scope.topicId}`) throw Error('TRACE_SCOPE_MISMATCH');
+            const client = scope && getCoreClient();
+            if (!scope) return { success: true, data: local };
+            const presentation = { refreshWhileVisible: true, localCount: local.records.length,
+                clearMessage: '清空这个话题的本机调用轨迹？正式 Core 记录将保留。' };
+            if (!client?.owns(scope)) return { success: true, data: { ...local, presentation } };
+            let remote;
+            try { remote = await client.modelTrajectory(scope, limit, options?.replyId); }
+            catch (error) {
+                if (error.code === 'CORE_TOPIC_NOT_FOUND') return { success: true, data: { ...local, presentation } };
+                return { success: true, data: { ...local, presentation,
+                    remoteUnavailable: true } };
+            }
+            const records = [...local.records, ...remote.records.map(row => ({ ...row, sessionKey }))]
+                .sort((a, b) => a.startedAt - b.startedAt);
+            if (remote.missingHistoricalTraces) presentation.emptyMessage = '此话题的既往回复未找到原始调用轨迹。';
+            const visible = records.slice(-limit);
+            if (options?.replyId && !visible.some(row => row.replyMessageId === options.replyId || row.requestId === options.replyId)) {
+                const match = records.findLast(row => row.replyMessageId === options.replyId || row.requestId === options.replyId);
+                if (match) visible.unshift(match);
+            }
+            return { success: true, data: { records: visible, total: records.length,
+                truncated: local.truncated || remote.truncated || records.length > limit,
+                missingHistoricalTraces: remote.missingHistoricalTraces, presentation } };
         } catch (error) {
             return failure(error);
         }
@@ -124,7 +147,7 @@ function initialize({ rootDir, getMainWindow: getWindow = null, ipcMain: injecte
         if (!validKey(sessionKey)) return { success: false, error: '会话参数无效。' };
         try {
             const recorder = requireRecorder();
-            await getTrajectorySource()?.beforeClear(sessionKey, options, recorder);
+            if (options?.scope && sessionKey !== `${options.scope.itemId}__${options.scope.topicId}`) throw Error('TRACE_SCOPE_MISMATCH');
             await recorder.clear(sessionKey);
             return { success: true };
         } catch (error) {

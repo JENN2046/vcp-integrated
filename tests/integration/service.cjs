@@ -113,7 +113,16 @@ async function start({ out, candidate, cert, key, trace, waitUntil, mode, httpsP
             res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(payload));
         } catch(e) { calls.push({case:'fixtureError',error:e.message}); if(!res.headersSent)res.writeHead(500);res.end(); }
     });
+    // The packaged host always probes the EmojiListGenerator output at startup.
+    // An empty isolated output directory represents a fixture with no installed sets.
+    fs.mkdirSync(path.join(box, 'Plugin/EmojiListGenerator/generated_lists'), { recursive: true });
     const providerPort = await listen(provider);
+    // Let the native trust bootstrap migrate fixture-only values on first start.
+    fs.writeFileSync(path.join(box, 'config.env'), [
+        'API_URL=http://127.0.0.1:' + providerPort,
+        'API_Key=synthetic-provider', 'Key=' + auth, 'VCP_Key=synthetic-sponsor-ws',
+        'AdminUsername=integration-fixture', 'AdminPassword=synthetic-admin-password', ''
+    ].join('\n'), { mode: 0o600 });
     const dummy = net.createServer();
     const backendPort = await listen(dummy);
     await closeServer(dummy);

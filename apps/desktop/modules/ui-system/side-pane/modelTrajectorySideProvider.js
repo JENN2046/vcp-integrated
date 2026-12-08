@@ -138,6 +138,7 @@ export function createModelTrajectorySideProvider({
             let cancelSearch = null;
             let followsConversation = false;
             let focusRequestId = requestedRequestId;
+            let focusedReplyId = requestedRequestId;
             let searchOpen = false;
             let searchQuery = '';
             let searchIndex = { query: '', matches: [] };
@@ -201,7 +202,9 @@ export function createModelTrajectorySideProvider({
             const timeline = h('ol', 'side-traj-timeline');
             const truncatedNotice = h('p', 'side-traj-truncated', '记录过多，仅展示最近的调用');
             truncatedNotice.hidden = true;
-            scroller.append(state, timeline, truncatedNotice);
+            const historyNotice = h('p', 'side-traj-truncated');
+            historyNotice.hidden = true;
+            scroller.append(state, timeline, truncatedNotice, historyNotice);
             scope.append(header, menu, scroller);
             viewElement.appendChild(scope);
 
@@ -434,6 +437,8 @@ export function createModelTrajectorySideProvider({
                     sourceWrap.appendChild(chip);
                 } else if (status === 'aborted') {
                     sourceWrap.appendChild(h('span', 'side-traj-pill aborted', '已中断'));
+                } else if (status === 'error') {
+                    sourceWrap.appendChild(h('span', 'side-traj-pill', '调用失败'));
                 } else if (record.response?.finishReason) {
                     const finishReason = effectiveFinishReason(record.response);
                     const pill = h('span', 'side-traj-pill', finishReasonLabel(finishReason));
@@ -478,7 +483,7 @@ export function createModelTrajectorySideProvider({
 
             function buildBody(item, record, status, body, rows) {
                 const omitted = record.request?.omittedMessages;
-                if (omitted) body.appendChild(h('div', 'side-traj-call-note', `记录文件只读到了尾部，这次调用更早的 ${omitted} 条上下文没能还原`));
+                if (omitted) body.appendChild(h('div', 'side-traj-call-note', `这次调用有 ${omitted} 条上下文未能显示`));
                 if (item.inputMessages.length) {
                     const box = section('输入', 'input');
                     item.inputMessages.forEach((message, i) => {
@@ -537,7 +542,8 @@ export function createModelTrajectorySideProvider({
                 subtitle.title = sessionKey || '';
                 const records = data.records;
                 const has = records.length > 0;
-                for (const btn of [searchBtn, menuBtn, toggleAllBtn, clearBtn]) btn.hidden = !has;
+                for (const btn of [searchBtn, menuBtn, toggleAllBtn]) btn.hidden = !has;
+                clearBtn.hidden = !(data.presentation?.localCount ?? records.length);
                 if (!has) { closeMenu(); closeSearch(); }
                 summaryLine.hidden = !has;
                 summaryLine.textContent = '';
@@ -580,6 +586,10 @@ export function createModelTrajectorySideProvider({
                     stateKey = 'no-conversation';
                     state.hidden = false;
                     state.textContent = '请先在主聊天里选择一个智能体和话题。';
+                } else if (records.length === 0 && data.remoteUnavailable) {
+                    stateKey = 'error';
+                    state.hidden = false;
+                    state.textContent = '暂时无法读取正式 Core 调用轨迹。';
                 } else if (records.length === 0) {
                     stateKey = 'empty';
                     state.hidden = false;
@@ -588,6 +598,10 @@ export function createModelTrajectorySideProvider({
                 if (stateKey) state.dataset.state = stateKey;
                 else delete state.dataset.state;
                 truncatedNotice.hidden = !data.truncated;
+                historyNotice.hidden = !records.length || !(data.missingHistoricalTraces || data.remoteUnavailable);
+                historyNotice.textContent = data.remoteUnavailable
+                    ? '暂时无法读取正式 Core 调用轨迹。'
+                    : '部分既往回复未找到原始调用轨迹。';
             }
 
             function renderTimeline() {
@@ -860,6 +874,7 @@ export function createModelTrajectorySideProvider({
             };
 
             function currentScope() {
+                if (pinnedConversation && !pinnedConversation.item?.type) return null;
                 const conversation = pinnedConversation || getConversation?.();
                 if (!conversation?.item?.id || !conversation.topicId) return null;
                 return { itemType: conversation.item.type || 'agent', itemId: conversation.item.id, topicId: conversation.topicId };
@@ -897,7 +912,7 @@ export function createModelTrajectorySideProvider({
                 if (!data.records.length) renderState();
                 let res;
                 try {
-                    res = await api?.modelTrajectoryList?.(sessionKey, { limit: 200, scope: currentScope() });
+                    res = await api?.modelTrajectoryList?.(sessionKey, { limit: 200, scope: currentScope(), replyId: focusedReplyId });
                 } catch (error) {
                     // 主进程没有这组接口（只刷新了页面、主进程还是旧的）时 invoke 会直接抛错，
                     // 不能让它冒出 mountTab，否则整页被移除、只剩空白
@@ -969,9 +984,10 @@ export function createModelTrajectorySideProvider({
 
             const instance = {
                 show: requestId => {
-                    if (requestId) focusRequestId = requestId;
+                    focusRequestId = requestId;
+                    focusedReplyId = requestId;
                     // 换了要看的会话（比如从辅助对话打开）先读那个会话，读完再定位
-                    if (currentKey() !== sessionKey) void load();
+                    if (currentKey() !== sessionKey || requestId) void load();
                     else if (!loading) renderAll();
                 }
             };
@@ -1001,7 +1017,11 @@ export function createModelTrajectorySideProvider({
             own.subscribe(() => {
                 const off = onConversationChange?.(() => {
                     pinnedConversation = null;
-                    if (!disposed() && currentKey() !== sessionKey) reloadWhenShown(() => void load());
+                    if (!disposed() && currentKey() !== sessionKey) {
+                        focusRequestId = null;
+                        focusedReplyId = null;
+                        reloadWhenShown(() => void load());
+                    }
                 });
                 followsConversation = typeof off === 'function';
                 return followsConversation ? off : null;

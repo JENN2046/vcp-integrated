@@ -33,6 +33,10 @@ module.exports = async ({ clients: { A }, out, result, service, click, evalJs, w
     await waitUntil(() => evalJs(A, "!document.querySelector('#sendMessageBtn').disabled"), 'enabled Core composer');
     await click(A, '#sendMessageBtn');
     await waitUntil(() => service.calls.some(call => call.case === 'coreRC'), 'real ToolBox dispatched Core Work');
+    await evalJs(A, "window.VCPContributions.commands.execute('sidepane.open-trajectory').then(() => true)");
+    await waitUntil(() => evalJs(A, `[...document.querySelectorAll('.side-traj-call')].some(card =>
+        card.innerText.includes('进行中') && card.innerText.includes(${JSON.stringify(coreInput)}))`),
+    'native sidebar reads the nonempty running Provider attempt');
 
     await waitUntil(() => A.events.some(({event,data}) => event === 'ipc-result' &&
         data?.channel === 'native-sync:prepare-send' && data.success === true), 'desktop admission receipt returned');
@@ -80,5 +84,17 @@ module.exports = async ({ clients: { A }, out, result, service, click, evalJs, w
     }, 'cold desktop renders the persisted Core history');
     assert.equal(service.calls.filter(call => call.case === 'coreRC').length, 1);
     result.core.coldReadback = true;
+    const replyId = result.core.messages.find(message => message.role === 'assistant').id;
+    const point = await evalJs(reopened, `(() => {
+        const reply = document.querySelector('.message-item[data-message-id="' + CSS.escape(${JSON.stringify(replyId)}) + '"]');
+        const box = reply.getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    })()`);
+    await reopened.command('mouse-right', point);
+    await click(reopened, '.context-menu-item', '调用轨迹');
+    await waitUntil(() => evalJs(reopened, `[...document.querySelectorAll('.side-traj-call.flash')].some(card =>
+        card.innerText.includes(${JSON.stringify(completeText)}) && card.innerText.includes('IN 1'))`),
+    'message context menu locates the original nonempty Provider response after restart');
+    result.core.modelTrajectory = { runningReadback: true, coldReadback: true, replyLocated: true };
     await picture(reopened, 'core-cold-readback');
 };
