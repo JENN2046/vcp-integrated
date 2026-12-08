@@ -926,7 +926,7 @@ function openNativeAdminPanel() {
     win.webContents.on('will-redirect', stayOnAdmin);
     win.once('closed', () => { nativeAdminWindow = null; });
     win.once('ready-to-show', () => win.show());
-    return win.loadURL(ADMIN_PANEL_ORIGIN + '/AdminPanel/login.html').catch(error => {
+    return win.loadURL(ADMIN_PANEL_ORIGIN).catch(error => {
         if (!win.isDestroyed()) win.destroy();
         throw error;
     });
@@ -3088,5 +3088,6 @@ module.exports = {
     generateCatalog,
     cleanupStandaloneAppProcesses,
     isPluginManagerSenderAllowed,
+    ownsNativeAdminWindow: contents => nativeAdminWindow?.webContents === contents,
     launchVchatApp,
 };
