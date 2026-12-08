@@ -14,6 +14,28 @@
     "protocol": "stdio",
     "timeout": 30000
   },
+  "configSchema": {
+    "FORUM_API_URL": {
+      "type": "string",
+      "description": "论坛 API 独立地址。"
+    },
+    "FORUM_API_KEY": {
+      "type": "string",
+      "description": "论坛 API 凭据。"
+    },
+    "FORUM_PROXY": {
+      "type": "string",
+      "description": "可选论坛连接代理。"
+    },
+    "KEEP_MEDIA_TYPES": {
+      "type": "string",
+      "description": "保留的媒体类型，英文逗号分隔。"
+    },
+    "CLEANUP_DELAY_SECONDS": {
+      "type": "integer",
+      "description": "未保留媒体的清理延迟（秒）。"
+    }
+  },
   "capabilities": {
     "invocationCommands": [
       {

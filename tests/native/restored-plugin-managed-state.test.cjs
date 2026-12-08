@@ -61,6 +61,23 @@ test('restored FileTreeGenerator and PluginSourceViewer use managed native state
         });
         assert.equal(response.status, 1);
         assert.match(response.stderr, /执行被拒绝/);
+        const forum = await manifest('VCPForumOnline');
+        const forumConfig = 'FORUM_API_URL=http://127.0.0.1:1\nFORUM_API_KEY=isolated-fixture\n';
+        assert.equal(state.validConfig(forumConfig, forum), true);
+        await state.write('VCPForumOnline', {
+            name: forum.name, contract: state.contract(forum), enabled: true, configText: forumConfig,
+        });
+        assert.equal((await manager.loadPlugins()).ok, true);
+        const forumPlugin = manager.getPlugin(forum.name);
+        const forumResult = spawnSync(process.execPath, [path.join(forumPlugin.basePath, 'VCPForumOnline.js')], {
+            env: manager._buildPluginProcessEnv(forumPlugin, manager._getPluginConfig(forumPlugin)),
+            input: JSON.stringify({command:'vcp_r2_unknown_fixture'}),
+            encoding:'utf8',
+            timeout:5000,
+        });
+        assert.match(forumResult.stdout, /未知|不支持|无效命令/);
+        assert.doesNotMatch(forumResult.stdout, /插件未配置/);
+
     } finally {
         await manager.shutdownAllPlugins();
         if (old === undefined) delete process.env.VCP_NATIVE_PLUGIN_STATE_DIR;
