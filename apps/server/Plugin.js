@@ -394,6 +394,14 @@ class PluginManager extends EventEmitter {
             }
         }
 
+        // AgentDream's native per-agent settings belong to the plugin, not
+        // to the shell environment or another plugin's config.
+        if (allowGlobalEnvFallback && pluginManifest.name === 'AgentDream') {
+            for (const [key, value] of Object.entries(pluginSpecificEnv)) {
+                if (nativePluginState.isAgentDreamSetting(key, pluginManifest)) config[key] = value;
+            }
+        }
+
         const resolvedDebugMode = this._resolvePluginEnvRawValue('DebugMode', pluginSpecificEnv, allowGlobalEnvFallback ? globalEnv : {});
         if (resolvedDebugMode.found) {
             config.DebugMode = String(resolvedDebugMode.value).trim().toLowerCase() === 'true';

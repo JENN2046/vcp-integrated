@@ -3,7 +3,6 @@
 const fs = require('fs');
 const fsPromises = require('fs').promises;
 const path = require('path');
-const dotenv = require('dotenv');
 const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
 
@@ -81,7 +80,7 @@ function initialize(config, dependencies) {
     }
 
     // 加载梦配置
-    loadDreamConfig();
+    loadDreamConfig(config);
 
     // 确保 dream_logs 目录存在
     const dreamLogsDir = path.join(__dirname, 'dream_logs');
@@ -114,31 +113,14 @@ function shutdown() {
 }
 
 /**
- * 从 config.env 加载梦系统配置和 Agent 定义
+ * 使用原生 PluginManager 交付的有效配置与 Agent 定义。
  */
-function loadDreamConfig() {
-    const configEnvPath = path.join(__dirname, 'config.env');
-    let envConfig = {};
-
-    if (fs.existsSync(configEnvPath)) {
-        try {
-            const content = fs.readFileSync(configEnvPath, { encoding: 'utf8' });
-            envConfig = dotenv.parse(content);
-        } catch (e) {
-            console.error(`[AgentDream] Error parsing config.env: ${e.message}`);
-            return;
-        }
-    } else {
-        if (DEBUG_MODE) console.error('[AgentDream] config.env not found, using defaults.');
-        console.warn('[AgentDream] ⚠️ config.env 未找到，梦系统处于休眠状态。请复制 config.env.example 为 config.env 以启用。');
-        return;
-    }
-
+function loadDreamConfig(envConfig) {
     // 解析梦调度配置
     DREAM_CONFIG.frequencyHours = parseInt(envConfig.DREAM_FREQUENCY_HOURS || '8', 10);
     DREAM_CONFIG.timeWindowStart = parseInt(envConfig.DREAM_TIME_WINDOW_START || '1', 10);
     DREAM_CONFIG.timeWindowEnd = parseInt(envConfig.DREAM_TIME_WINDOW_END || '6', 10);
-    DREAM_CONFIG.probability = parseFloat(envConfig.DREAM_PROBABILITY || '0.6');
+    DREAM_CONFIG.probability = parseFloat(envConfig.DREAM_PROBABILITY ?? '0.6');
     DREAM_CONFIG.associationMaxRangeDays = parseInt(envConfig.DREAM_ASSOCIATION_MAX_RANGE_DAYS || '180', 10);
     DREAM_CONFIG.seedCountMin = parseInt(envConfig.DREAM_SEED_COUNT_MIN || '1', 10);
     DREAM_CONFIG.seedCountMax = parseInt(envConfig.DREAM_SEED_COUNT_MAX || '5', 10);
