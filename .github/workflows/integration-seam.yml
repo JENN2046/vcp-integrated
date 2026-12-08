@@ -2,7 +2,7 @@ name: Integration Seam
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/upstream-update-r2]
     types: [opened, synchronize, reopened]
   push:
     branches: [main]
@@ -106,6 +106,9 @@ jobs:
           ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron \
             ../../scripts/verify-native-plugin-deployment.cjs desktop \
             "$RUNNER_TEMP/vcp-desktop/linux-unpacked/resources/app.asar" linux-x64
+          ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron \
+            ../../scripts/verify-packed-plugin-lifecycle.cjs \
+            "$RUNNER_TEMP/vcp-desktop/linux-unpacked/resources/app.asar"
 
       - name: Verify the packaged Core release
         run: |

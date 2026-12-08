@@ -960,8 +960,8 @@
     },
     {
       "path": "PluginManagerModules/plugin-manager.js",
-      "size": 31113,
-      "sha256": "dcd626175d487f221d9b5fcf1d02971edfb69d88c1f97f7fbaa9b62b5d9136a6"
+      "size": 31251,
+      "sha256": "27fd149d5f15d650b3e652296db3766938feb37b2f8df040419729c101f5fd4b"
     },
     {
       "path": "RAGmodules/RAG_Observer.css",
