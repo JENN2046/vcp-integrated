@@ -612,20 +612,34 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         };
     }
 
-    // 存档覆盖到的契约点（可以有两个：批次时间戳、这批的调用 id，指同一个切点）。
-    // 工具断点上是这一轮刚发给 Chat 的批次和这一轮的调用；新的一句进来时是切点之前最后一批。
-    // prefix 是契约点所在回复之前（新的一句时是契约点那条之前）的历史指纹哈希，prefixLen 是它覆盖的条数，
-    // 下一句用它确认前面没改过。同一条回复里的前几段由 Chat 怎么拆（角色拆分、原生调用展开）决定，不计入。
-    function anchorAt(k, messages, B) {
-        if (!incoming) return [];
-        if (k > 0) {
-            const prefix = prefixKey(incoming);
-            const anchors = [];
-            if (lastBatch?.k === k) anchors.push(lastBatch.anchor);
-            const call = Array.isArray(messages) ? messages.findLast(message => toolCallIds(message).length) : null;
-            if (call && lastBatch?.k === k) anchors.push(CALL_ANCHOR + toolCallIds(call).at(-1));
-            return anchors.map(anchor => ({ anchor, prefix, prefixLen: incoming.length }));
+    function archivedContracts(messages, sent, k) {
+        const archived = sent.serializedBody === undefined ? sent.body : JSON.parse(sent.serializedBody);
+        const archivedMessages = archived.messages;
+        // The observed response and its tool results can arrive after the
+        // request copied into the checkpoint. An emitted timestamp alone
+        // cannot prove those results were included.
+        if (incoming && lastBatch?.k === k && Array.isArray(messages)) {
+            const lastCall = messages.findLast(message => toolCallIds(message).length);
+            const id = toolCallIds(lastCall).at(-1);
+            if (id) {
+                const anchor = CALL_ANCHOR + id;
+                const before = cutAtAnchor(archivedMessages, anchor);
+                const after = cutAtAnchor(messages, anchor);
+                if (before.B !== undefined && after.B !== undefined) {
+                    const window = ({ work, B }) => work.slice(anchorIndex(work, anchor), B).map(fingerprint);
+                    if (JSON.stringify(window(before)) === JSON.stringify(window(after))) {
+                        const prefix = prefixKey(incoming);
+                        return [lastBatch.anchor, anchor].map(anchor => ({ anchor, prefix, prefixLen: incoming.length }));
+                    }
+                }
+            }
         }
+        return anchorAt(archivedMessages, archivedMessages.length);
+    }
+
+    // 只以实际进入存档的历史边界为契约点。
+    function anchorAt(messages, B) {
+        if (!incoming) return [];
         const window = messages.slice(0, Math.min(B, messages.length));
         let batch = null;
         let call = null;
@@ -736,7 +750,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             // 回复结束不发存档（用户可能不再说话）；下一句进来时再按线判断。
             if (shouldRequest && decision === candidate && kind !== 'reply_end') {
                 headAtStart = Array.isArray(messages) ? leadingSystems(messages).map(fingerprint) : null;
-                launch(k, candidate.B, lastSent, lastSent.loopCount, anchorAt(k, messages));
+                launch(k, candidate.B, lastSent, lastSent.loopCount, archivedContracts(messages, lastSent, k));
             }
             if (kind === 'reply_end') endDecision = decision;
             return decision;
@@ -810,7 +824,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             emit('breakpoint', { kind: 'request_in', k: 0, used, H, W, maxPerReply, completed: state.completed, gateBusy: false,
                 ...decision });
             if (decision !== candidate || candidate.decision !== 'would_start') return changed;
-            launch(0, messages.length, { body, loopCount: messages.length }, messages.length, anchorAt(0, messages, messages.length));
+            launch(0, messages.length, { body, loopCount: messages.length }, messages.length, anchorAt(messages, messages.length));
             if (used >= W) {
                 const startedAt = now();
                 await pending;
