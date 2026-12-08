@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { mkdtemp, mkdir, readFile, rm } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -39,6 +40,27 @@ test('restored FileTreeGenerator and PluginSourceViewer use managed native state
         await setEnabled(false);
         source = await query();
         assert.equal(source.details.found, false);
+        const shell = await manifest('PowerShellExecutor');
+        const shellConfig = 'FORBIDDEN_COMMANDS=vcp_r2_policy_fixture\nAUTH_REQUIRED_COMMANDS=vcp_r2_auth_fixture\n';
+        assert.equal(state.validConfig(shellConfig, shell), true);
+        await state.write('PowerShellExecutor', {
+            name: shell.name, contract: state.contract(shell), enabled: true, configText: shellConfig,
+        });
+        assert.equal((await manager.loadPlugins()).ok, true);
+        const shellPlugin = manager.getPlugin(shell.name);
+        const effective = manager._getPluginConfig(shellPlugin);
+        assert.equal(effective.FORBIDDEN_COMMANDS, 'vcp_r2_policy_fixture');
+        assert.equal(effective.AUTH_REQUIRED_COMMANDS, 'vcp_r2_auth_fixture');
+        // Check the subprocess policy without changing the native human
+        // approval requirement on the actual plugin entry point.
+        const response = spawnSync(process.execPath, [path.join(shellPlugin.basePath, 'PowerShellExecutor.js')], {
+            env: manager._buildPluginProcessEnv(shellPlugin, effective),
+            input: JSON.stringify({command:'vcp_r2_policy_fixture'}),
+            encoding:'utf8',
+            timeout:5000,
+        });
+        assert.equal(response.status, 1);
+        assert.match(response.stderr, /执行被拒绝/);
     } finally {
         await manager.shutdownAllPlugins();
         if (old === undefined) delete process.env.VCP_NATIVE_PLUGIN_STATE_DIR;

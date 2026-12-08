@@ -36,36 +36,17 @@ if (os.platform() === 'win32') {
 
 console.error(`[ServerPowerShellExecutor] Using shell: ${resolvedShell}`);
 
-// --- 配置加载 ---
-const defaultConfig = {
-    returnMode: 'delta',
-    forbiddenCommands: [],
-    authRequiredCommands: []
-};
-
-try {
-    const configPath = path.join(__dirname, 'config.env');
-    if (fs.existsSync(configPath)) {
-        const configContent = fs.readFileSync(configPath, 'utf-8');
-
-        const returnModeMatch = configContent.match(/^POWERSHELL_RETURN_MODE\s*=\s*(delta|full)/m);
-        if (returnModeMatch) {
-            defaultConfig.returnMode = returnModeMatch[1];
-        }
-
-        const forbiddenMatch = configContent.match(/^FORBIDDEN_COMMANDS\s*=\s*(.*)/m);
-        if (forbiddenMatch && forbiddenMatch[1]) {
-            defaultConfig.forbiddenCommands = forbiddenMatch[1].split(',').map(c => c.trim().toLowerCase()).filter(c => c);
-        }
-
-        const authRequiredMatch = configContent.match(/^AUTH_REQUIRED_COMMANDS\s*=\s*(.*)/m);
-        if (authRequiredMatch && authRequiredMatch[1]) {
-            defaultConfig.authRequiredCommands = authRequiredMatch[1].split(',').map(c => c.trim().toLowerCase()).filter(c => c);
-        }
-    }
-} catch (error) {
-    console.error('[ServerPowerShellExecutor] Error reading config.env:', error);
+// Managed config arrives via the original native process environment.
+// The dotenv call above only supplies missing values in standalone use.
+function configuredCommands(value) {
+    return (value || '').split(',').map(command => command.trim().toLowerCase()).filter(Boolean);
 }
+
+const defaultConfig = {
+    returnMode: process.env.POWERSHELL_RETURN_MODE === 'full' ? 'full' : 'delta',
+    forbiddenCommands: configuredCommands(process.env.FORBIDDEN_COMMANDS),
+    authRequiredCommands: configuredCommands(process.env.AUTH_REQUIRED_COMMANDS)
+};
 
 // --- 智能安全检查（移植自前端 v1.1.0） ---
 /**

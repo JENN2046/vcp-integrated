@@ -23,5 +23,19 @@
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerPowerShellExecutor「末」,\ncommand:「始」Get-ChildItem「末」,\nexecutionType:「始」blocking「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerPowerShellExecutor「末」,\ncommand:「始」ls -R「末」,\nexecutionType:「始」background「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerPowerShellExecutor「末」,\ncommand:「始」net user test /add「末」,\nexecutionType:「始」blocking「末」,\ntool_password:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>"
       }
     ]
+  },
+  "configSchema": {
+    "POWERSHELL_RETURN_MODE": {
+      "type": "string",
+      "description": "命令输出模式：delta 或 full。"
+    },
+    "FORBIDDEN_COMMANDS": {
+      "type": "string",
+      "description": "禁止执行的独立命令关键字，逗号分隔。"
+    },
+    "AUTH_REQUIRED_COMMANDS": {
+      "type": "string",
+      "description": "需要管理员授权的独立命令关键字，逗号分隔。"
+    }
   }
 }
