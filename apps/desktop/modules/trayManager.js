@@ -43,6 +43,7 @@ const trayManager = (function () {
         { id: 'vchat-app-dbmanager', name: '数据', icon: 'database', action: 'launch-vchat-manager' },
         { id: 'vchat-app-task', name: '任务', icon: 'task', action: 'open-task-window' },
         { id: 'vchat-app-plugin-manager', name: '插件', icon: 'plugin', action: 'open-plugin-manager-window' },
+        { id: 'vchat-app-native-admin', name: '后台管理', icon: 'toolbox', action: 'open-native-admin-panel' },
         { id: 'vchat-app-project-forge', name: '工程', icon: 'forge', action: 'open-project-forge-window' },
         { id: 'vchat-app-terminal', name: '终端', icon: 'terminal', action: 'open-powershell-executor-terminal' },
         { id: 'vchat-app-desktop', name: '桌面', icon: 'desktop', action: 'open-desktop-window' }

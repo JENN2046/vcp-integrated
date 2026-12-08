@@ -51,7 +51,7 @@ async function fixture(t) {
     const certPath = path.join(root, 'fixture.crt');
     const keyPath = path.join(root, 'fixture.key');
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-        '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+        '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:core.example.test',
         '-keyout', keyPath, '-out', certPath], { stdio: 'ignore' });
     const ca = fs.readFileSync(certPath);
     const app = express();
@@ -64,14 +64,15 @@ async function fixture(t) {
     const insert = store.db.prepare('INSERT INTO core_metadata(key,value) VALUES(?,?)');
     for (const [key, value] of [['authority', 'local'], ['local_workspace', 'personal'], ['remote_origin', origin]]) insert.run(key, value);
     const core = {
-        store, workspace: 'personal', runner: { draining: false }, router: () => express.Router(),
+        store, cds: {}, workspace: 'personal', runner: { draining: false }, router: () => express.Router(),
         checkStorage(req) {
             const expected = req.get('x-vcp-core-storage-id');
             if (expected !== undefined && expected !== store.storageId) throw failure('CORE_DATABASE_IDENTITY_MISMATCH');
         }
     };
-    const remote = new RemoteAccess(core, { origin, hours: 1 });
+    const remote = new RemoteAccess(core, { origin, publicOrigin: 'https://core.example.test', hours: 1 });
     app.use('/core/api', remote.router('desktop'));
+    app.use('/mobile', remote.router('mobile'));
     const env = { VCP_CORE_DATA_DIR: root, VCP_CORE_REMOTE_ORIGIN: origin };
     const admin = (...args) => administer(env, args);
     // Use real registration, unregistration and approval methods, with only
@@ -504,4 +505,23 @@ test('Core device ticket: live HTTPS, native WS lifecycle and approval boundarie
         const output = logs.join('\n');
         for (const secret of f.secrets) assert.equal(output.includes(secret), false);
     });
+});
+
+test('the public origin reuses device identity and fences browser Origin and WebSocket tickets', async t => {
+    const f = await fixture(t);
+    const device = await f.pair('--notifications');
+    const publicOrigin = 'https://core.example.test';
+    const alias = { Host: 'core.example.test', Origin: publicOrigin };
+    const session = await f.call('/core/api/session', { token: device.token, headers: alias });
+    assert.equal(session.status, 200);
+    assert.equal(session.body.deviceId, device.id);
+    const pwa = await f.call('/mobile/api/connection', { headers: alias });
+    assert.equal(pwa.status, 200);
+    assert.equal(pwa.body.serverUrl, publicOrigin);
+    assert.equal((await f.call('/mobile/api/session', { headers: alias })).status, 401);
+    const crossed = await f.call('/core/api/session', { token: device.token, headers: { ...alias, Origin: f.origin } });
+    assert.equal(crossed.status, 403);
+    const ticket = await f.issue(device, 'vcplog', { headers: alias });
+    assert.equal(ticket.status, 200);
+    assert.throws(() => f.remote.wsTickets.consume(ticket.body.ticket, 'vcplog', f.origin), { code: 'WS_TICKET_INVALID' });
 });

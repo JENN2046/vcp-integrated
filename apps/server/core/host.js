@@ -21,7 +21,7 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
     const speech = remote ? require('../modules/speech/localSpeech').localSpeechConfig(env) : null;
     const core = new CoreService({ directory, workspace: configuredWorkspace || 'personal', chat, modelCatalog,
         defaultAgentModel: env.VCP_CORE_DEFAULT_AGENT_MODEL,
-        ...(remote && { remoteConfig: { origin: remoteOrigin, hours, speech }, nativeStickers }) });
+        ...(remote && { remoteConfig: { origin: remoteOrigin, publicOrigin: env.VCP_CORE_PUBLIC_ORIGIN, hours, speech }, nativeStickers }) });
     if (timedQueue && pluginManager) {
         const fs = require('node:fs');
         const path = require('node:path');

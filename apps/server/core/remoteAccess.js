@@ -15,11 +15,18 @@ function remoteOrigin(value) {
 }
 
 class RemoteAccess {
-    constructor(core, { origin, hours, speech }) {
+    constructor(core, { origin, publicOrigin, hours, speech }) {
         this.core = core;
         this.url = remoteOrigin(origin);
         this.db = core.store.db;
         this.sessions = new PairedSessions(this.db, origin, hours, { recoverExpired: true });
+        this.origins = new Map([[this.url.host, this.url]]);
+        this.sessionOrigins = new Map([[origin, this.sessions]]);
+        if (publicOrigin && publicOrigin !== origin) {
+            const url = remoteOrigin(publicOrigin);
+            this.origins.set(url.host, url);
+            this.sessionOrigins.set(url.origin, new PairedSessions(this.db, url.origin, hours, { recoverExpired: true }));
+        }
         this.wsTickets = new WsTickets(this);
         this.speech = speech && createLocalSpeech(speech, actor => {
             try { return Boolean(this.live(actor.principal, 'read')); }
@@ -35,12 +42,13 @@ class RemoteAccess {
         }
         const secure = req.socket.encrypted || (['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) &&
             req.headers['x-forwarded-proto'] === 'https');
-        if (!secure || req.headers.host !== this.url.host || req.headers.origin !== this.url.origin) {
+        const url = this.origins.get(req.headers.host);
+        if (!secure || !url || req.headers.origin !== url.origin) {
             denySpeechUpgrade(socket, '403 Forbidden');
             return true;
         }
         try {
-            const actor = this.actor(this.sessions.currentSession(req), 'mobile', this.core.workspace, 'read');
+            const actor = this.actor(this.sessionOrigins.get(url.origin).currentSession(req), 'mobile', this.core.workspace, 'read');
             this.speech.upgrade(req, socket, head, actor);
         } catch {
             denySpeechUpgrade(socket, '401 Unauthorized');
@@ -80,22 +88,23 @@ class RemoteAccess {
         // or its actual colocated proxy transport may reach the ticket seam.
         const secure = req.socket?.encrypted || (['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress) &&
             req.headers['x-forwarded-proto'] === 'https');
-        if (!secure || req.headers.host !== this.url.host || req.headers.origin !== this.url.origin) {
+        const url = this.origins.get(req.headers.host);
+        if (!secure || !url || req.headers.origin !== url.origin) {
             throw failure('WS_ORIGIN_REJECTED', 403);
         }
         if (req.url !== WS_PATHS[channel]) throw failure('WS_PATH_INVALID', 404);
-        return this.wsTickets.consume(req.headers['x-vcp-ws-ticket'], channel);
+        return this.wsTickets.consume(req.headers['x-vcp-ws-ticket'], channel, url.origin);
     }
 
-    recovery(session) {
-        return { version: 1, entryId: entryId(this.url.origin, this.url.origin), sessionMarker: sessionMarker(session.id) };
+    recovery(session, origin = this.url.origin) {
+        return { version: 1, entryId: entryId(origin, origin), sessionMarker: sessionMarker(session.id) };
     }
 
     requireSubmissionContext(req) {
         const entries = [req.get('x-nativesync-entry-id'), req.get('x-nativesync-session-marker')];
         const session = this.sessions.currentSession(req);
         if (!session) throw failure('PAIR_REQUIRED', 401);
-        const expected = this.recovery(session);
+        const expected = this.recovery(session, this.origins.get(req.get('host'))?.origin);
         if (entries[0] !== expected.entryId || entries[1] !== expected.sessionMarker) {
             throw failure('SUBMISSION_CONTEXT_CHANGED');
         }
@@ -108,16 +117,19 @@ class RemoteAccess {
             req => this.sessions.sessionForToken(/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.get('authorization') || '')?.[1]);
         const workspace = this.core.workspace;
         const authorize = (req, space, permission) => this.actor(find(req), kind, space, permission);
-        const server = { serverUrl: this.url.origin, credentialExchangeAllowed: false, mode: 'core',
+        const server = { credentialExchangeAllowed: false, mode: 'core',
             modelSelection: Boolean(this.core.modelCatalog),
             ...(mobile && { historySearch: Boolean(this.core.cds.binaryPath), regenerateSingle: true, regenerateGroup: true }),
             ...(mobile && this.speech && { localSpeech: true }) };
+        const origin = req => this.origins.get(req.get('host'))?.origin;
+        const sessions = req => this.sessionOrigins.get(origin(req));
+        const advertised = req => ({ ...server, serverUrl: origin(req) });
         router.use((req, res, next) => {
             // The only proxy trusted for this surface is the colocated TLS terminator.
             if (!protectedHttps(req) || (!req.socket.encrypted && req.get('x-forwarded-proto') !== 'https') ||
-                req.get('host') !== this.url.host) return next(failure('HTTPS_REQUIRED', 403));
-            if (req.get('origin') && req.get('origin') !== this.url.origin ||
-                mobile && !['GET', 'HEAD'].includes(req.method) && req.get('origin') !== this.url.origin) {
+                !origin(req)) return next(failure('HTTPS_REQUIRED', 403));
+            if (req.get('origin') && req.get('origin') !== origin(req) ||
+                mobile && !['GET', 'HEAD'].includes(req.method) && req.get('origin') !== origin(req)) {
                 return next(failure('ORIGIN_REJECTED', 403));
             }
             this.core.checkStorage(req);
@@ -138,7 +150,10 @@ class RemoteAccess {
             next();
         }, express.json({ limit: mobile ? '128kb' : '16mb', strict: true }), this.core.router(authorize));
         if (!mobile) {
-            if (this.trustedHuman) router.use(this.trustedHuman.mountPath, this.trustedHuman.router);
+            if (this.trustedHuman) router.use(this.trustedHuman.mountPath, (req, res, next) => {
+                if (origin(req) !== this.url.origin) return next(failure('TRUSTED_CLIENT_ORIGIN_MISMATCH', 403));
+                this.trustedHuman.router(req, res, next);
+            });
             router.post('/pair', exchange, (req, res) => {
                 if (this.core.runner.draining) throw failure('HOST_DRAINING', 503);
                 const { token, id } = this.sessions.redeem(req.body, null, kind);
@@ -155,17 +170,17 @@ class RemoteAccess {
                 if (req.get('x-vcp-core-storage-id') !== this.core.store.storageId) {
                     throw failure('CORE_DATABASE_IDENTITY_MISMATCH');
                 }
-                res.json(this.wsTickets.issue(find(req), req.params.workspace, req.get('x-vcp-core-storage-id'), req.body));
+                res.json(this.wsTickets.issue(find(req), req.params.workspace, req.get('x-vcp-core-storage-id'), req.body, origin(req)));
             });
             router.use(service, core);
         } else {
-            router.get('/api/connection', (_req, res) => res.json(server));
+            router.get('/api/connection', (_req, res) => res.json(advertised(_req)));
             router.post('/api/pair', exchange, (req, res) => {
                 if (this.core.runner.draining) throw failure('HOST_DRAINING', 503);
-                this.sessions.pair(req, res);
+                sessions(req).pair(req, res);
             });
-            router.post('/api/pair/challenge', exchange, (req, res) => res.json(this.sessions.challenge(req)));
-            router.post('/api/pair/recover', exchange, (req, res) => this.sessions.recover(req, res));
+            router.post('/api/pair/challenge', exchange, (req, res) => res.json(sessions(req).challenge(req)));
+            router.post('/api/pair/recover', exchange, (req, res) => sessions(req).recover(req, res));
             const agentCreator = req => {
                 authorize(req, req.params.workspace, 'read');
                 const actor = authorize(req, req.params.workspace, 'create-agent');
@@ -201,7 +216,7 @@ class RemoteAccess {
                 const permissions = JSON.parse(session.scopes);
                 const execute = permissions.includes('shared:' + workspace + ':execute');
                 const directory = this.core.local.mobileDirectory(actor, execute, this.core.historyDeleted);
-                res.json({ authenticated: true, storageId: this.core.store.storageId, server, recovery: this.recovery(session), selectedTopic: session.last_topic_key,
+                res.json({ authenticated: true, storageId: this.core.store.storageId, server: advertised(req), recovery: this.recovery(session, origin(req)), selectedTopic: session.last_topic_key,
                     workspace, canCompact: execute && permissions.includes('shared:' + workspace + ':config'),
                     canCreateTopic: execute, canCreateAgent: execute && permissions.includes('shared:' + workspace + ':create-agent'),
                     ...directory, directory: { paged: false }, sharedFeatures: [], sharedPermissions: [] });

@@ -95,9 +95,16 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     const dir = path.join(root, '.vcp-core');
     const marker = path.join(dir, 'profile.json');
     const previous = await ownedJson(root, marker, { optional: true });
-    if (previous && (previous.workspace !== workspace || previous.origin !== endpoint.origin || Boolean(previous.remote) !== remote)) {
+    // This migration is explicit and limited to the two known addresses of
+    // the same deployment. A profile never sends its device token elsewhere.
+    const allowedMigration = previous?.remote && remote && previous.storageId &&
+        new Set([previous.origin, endpoint.origin]).size === 2 &&
+        [previous.origin, endpoint.origin].every(value =>
+            ['https://core.skmt617.top:18443', 'https://vcp.skmt617.top'].includes(value));
+    if (previous && (previous.workspace !== workspace || previous.origin !== endpoint.origin && !allowedMigration || Boolean(previous.remote) !== remote)) {
         throw fail('CORE_LOCAL_PROFILE_CHANGED');
     }
+    if (allowedMigration && (remotePairCode || remoteToken)) throw fail('CORE_MIGRATION_REQUIRES_EXISTING_DEVICE');
     if (queue.syncPolicy?.isRecoveryFence || queue.syncPolicy?.sharedSpaceId ||
         await ownedJson(root, path.join(root, '.native-sync', 'connection.json'), { optional: true })) {
         throw fail('CORE_LOCAL_REQUIRES_SEPARATE_PROFILE');
@@ -180,7 +187,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 changedDevice = true;
                 await durableJson(secretFile, device);
             }
-            if (currentMarker?.storageId !== storageId) {
+            if (currentMarker?.storageId !== storageId || currentMarker?.origin !== binding.origin) {
                 changedMarker = true;
                 await durableJson(marker, nextMarker);
             }

@@ -26,7 +26,7 @@ class WsTickets {
 
     clear() { this.pending.clear(); }
 
-    issue(row, workspace, storageId, body) {
+    issue(row, workspace, storageId, body, origin) {
         const { core } = this.remote;
         if (core.runner.draining) throw failure('HOST_DRAINING', 503);
         if (storageId !== core.store.storageId) throw failure('CORE_DATABASE_IDENTITY_MISMATCH');
@@ -47,13 +47,13 @@ class WsTickets {
         if (count >= 4 || this.pending.size >= this.globalLimit) throw failure('WS_TICKET_LIMIT', 429);
         const ticket = randomBytes(32).toString('base64url');
         this.pending.set(hash(ticket), Object.freeze({
-            deviceId: actor.deviceId, workspace, storageId, channel, expiresAt,
+            deviceId: actor.deviceId, workspace, storageId, channel, expiresAt, origin,
             deviceName: deviceName ?? null
         }));
         return { ticket, expiresInSec: Math.min(30, Math.ceil((expiresAt - now) / 1000)), wsPath: WS_PATHS[channel] };
     }
 
-    consume(ticket, channel) {
+    consume(ticket, channel, origin) {
         if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
             throw failure('WS_TICKET_INVALID', 410);
         }
@@ -62,7 +62,7 @@ class WsTickets {
         if (!entry) throw failure('WS_TICKET_INVALID', 410);
         // Synchronous and single-use even if later checks or the upgrade fail.
         this.pending.delete(key);
-        if (entry.channel !== channel) throw failure('WS_TICKET_INVALID', 410);
+        if (entry.channel !== channel || entry.origin !== origin) throw failure('WS_TICKET_INVALID', 410);
         this.remote.nativeWsAuthority(entry);
         if (entry.expiresAt <= this.now()) throw failure('WS_TICKET_EXPIRED', 410);
         if (this.remote.core.runner.draining) throw failure('HOST_DRAINING', 503);
