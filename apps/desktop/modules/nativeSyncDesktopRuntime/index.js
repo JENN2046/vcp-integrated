@@ -88,10 +88,30 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                     notifyExecutionStatus: change => broadcast('native-sync:executions-changed', change),
                     notifyTrustedApproval,
                     notifyGroupEvent: event => broadcast('vcp-stream-event', event),
-                    registerRuleProvider: tavernHandlers && (instance => {
+                    registerRuleProvider: tavernHandlers && (async instance => {
                         stage = 'tavern-rule-provider';
                         const provider = require('../services/nativeSync/coreRuleAuthoringProvider')
                             .createCoreRuleAuthoringProvider(instance, require('../services/conversationContext'));
+                        startup.assertActive();
+                        const sourceProfile = process.env.VCPCHAT_IMPORT_NATIVE_TAVERN_ROOT;
+                        if (sourceProfile) {
+                            try {
+                                const mode = process.env.VCPCHAT_IMPORT_NATIVE_TAVERN_SCOPE;
+                                if (mode && mode !== 'global' && mode !== 'all') throw Error('NATIVE_RULE_IMPORT_SCOPE_INVALID');
+                                const { snapshot, retainedLocally } = await provider.initializeFromNativeProfile(sourceProfile, {
+                                    globalOnly: mode === 'global',
+                                    importAgentIds: process.env.VCPCHAT_IMPORT_NATIVE_TAVERN_AGENTS?.split(',').filter(Boolean) || [],
+                                    agentAliases: JSON.parse(process.env.VCPCHAT_IMPORT_NATIVE_TAVERN_AGENT_ALIASES || '{}'),
+                                });
+                                console.info('[NativeSync] Native rule profile imported', {
+                                    revision: snapshot.base.revision, rules: snapshot.store.rules.length,
+                                    overrideOwners: snapshot.overrides.length, retainedLocally
+                                });
+                            } catch (error) {
+                                const code = error.code || error.message;
+                                console.warn('[NativeSync] Native rule import', /^[A-Z0-9_]+$/.test(code) ? code : 'NATIVE_RULE_IMPORT_UNCONFIRMED');
+                            }
+                        }
                         startup.assertActive();
                         tavernHandlers.setRuleProvider(appDataRoot, provider);
                         return () => tavernHandlers.clearRuleProvider(appDataRoot, provider);

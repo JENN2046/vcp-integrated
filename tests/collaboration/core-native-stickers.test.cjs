@@ -11,7 +11,28 @@ const {setTimeout: delay} = require('node:timers/promises');
 const {execFileSync} = require('node:child_process');
 const {BOX,wait} = require('../native/fixtures/coreSingleHarness.cjs');
 const {localProvider,host} = require('../native/fixtures/coreSingleHarness.cjs');
-const {projectPreview} = require(BOX+'/modules/nativeStickers');
+const {projectMessage,projectPreview,readSticker} = require(BOX+'/modules/nativeStickers');
+
+test('native stickers accept the approved public and legacy Origins without widening asset scope', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'core-sticker-origins-'));
+    t.after(() => fs.rm(root, {recursive:true,force:true}));
+    const pack='验收表情包';
+    const legacy='https://legacy.invalid:18443';
+    const publicOrigin='https://public.invalid';
+    const imageKey='fixture-image-key';
+    const asset=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
+    const directory=path.join(root,pack);
+    await fs.mkdir(directory);
+    await fs.writeFile(path.join(directory,'sticker.gif'),asset);
+    const source={root,origin:legacy,publicOrigin,imageKey:()=>imageKey};
+    const tag=(host,key=imageKey)=>'<img src="'+host+'/pw='+key+'/images/'+pack+'/sticker.gif">';
+    const content=[tag(legacy),tag(publicOrigin),tag(publicOrigin+':16005'),tag('https://other.invalid'),tag(publicOrigin,'wrong-key')].join(' ');
+    const projected=projectMessage({role:'assistant',content},source);
+    assert.deepEqual(projected.nativeStickerParts.filter(x=>Object.hasOwn(x,'sticker')),
+        [{sticker:0},{sticker:1},{sticker:null},{sticker:null},{sticker:null}]);
+    for(const index of [0,1]) assert.deepEqual(readSticker(content,index,source,'assistant').bytes,asset);
+    for(const index of [2,3,4]) assert.equal(readSticker(content,index,source,'assistant'),null);
+});
 
 test('Core mobile only displays scoped native sticker assets from the original message', {timeout:35000}, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(),'core-stickers-'));
@@ -21,6 +42,7 @@ test('Core mobile only displays scoped native sticker assets from the original m
     const category = path.join(image,pack);
     const imageKey = 'fixture-native-image-key';
     const imageOrigin = 'https://native-images.invalid';
+    const publicOrigin = 'https://public-core.invalid';
     const tag = (file, origin=imageOrigin) => '<img src="'+origin+'/pw='+imageKey+'/images/'+pack+'/'+file+'" width="80">';
     const png = await require(BOX+'/node_modules/sharp')({create:{width:4,height:4,channels:3,background:'#44ba77'}}).png().toBuffer();
     const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
@@ -34,11 +56,11 @@ test('Core mobile only displays scoped native sticker assets from the original m
     const manual='桌面正文 '+tag('动图.gif')+' 结束。';
     const native='模型正文 <img src="/images/'+pack+'/静态.png" width="80"> 结束。';
     const hostPath=category+'/静态.png';
-    const nativeUrl=imageOrigin+'/pw='+imageKey+'/images/'+pack+'/静态.png';
+    const nativeUrl=publicOrigin+'/pw='+imageKey+'/images/'+pack+'/静态.png';
     const foreignSticker='https://foreign-sticker.invalid/images/'+encodeURIComponent(pack)+'/静态.png';
     const streamed=['流式正文。 <','im','g src="',nativeUrl.slice(0,20),nativeUrl.slice(20),'" width="80"> ',
         'ht',foreignSticker.slice(2,32),foreignSticker.slice(32),' ',hostPath.slice(0,18),hostPath.slice(18),' 结束。'];
-    const sentinels=[imageKey,imageOrigin,'foreign-sticker.invalid',root];
+    const sentinels=[imageKey,imageOrigin,publicOrigin,'foreign-sticker.invalid',root];
     const missing='缺图正文 '+tag('已移除.png')+tag('符号链接.png')+tag('静态.png','https://untrusted.invalid')+' 结束。';
     provider.setReply(async (body,res)=>{
         const value=JSON.stringify(body.messages.at(-1).content);
@@ -67,7 +89,7 @@ test('Core mobile only displays scoped native sticker assets from the original m
     const server=https.createServer({cert:certificate,key:await fs.readFile(keyFile)},app);
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const origin='https://127.0.0.1:'+server.address().port;
-    const config={origin,hours:2};
+    const config={origin,publicOrigin,hours:2};
     const core=new CoreService({directory,workspace:'personal',chat,remoteConfig:config,
         nativeStickers:{root:image,origin:imageOrigin,imageKey:()=>imageKey}});
     const env={VCP_CORE_DATA_DIR:directory,VCP_CORE_REMOTE_ORIGIN:origin};

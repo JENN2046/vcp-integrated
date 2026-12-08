@@ -63,7 +63,7 @@ class CoreService {
         this.workspace = workspace;
         this.gameEnabled = gameEnabled;
         this.modelCatalog = modelCatalog;
-        this.nativeStickers = nativeStickers;
+        this.nativeStickers = nativeStickers && { ...nativeStickers, publicOrigin: remoteConfig?.publicOrigin };
         this.defaultAgentModel = defaultAgentModel?.trim() || null;
         this.observers = new Set();
         this.store = new CoreStore(filename, workspace);

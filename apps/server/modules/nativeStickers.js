@@ -71,16 +71,16 @@ function cleanSegment(part) {
     }
 }
 
-function nativePath(src, { origin, imageKey, allowKeyless } = {}) {
+function nativePath(src, { origin, publicOrigin, imageKey, allowKeyless } = {}) {
     if (!src) return null;
     if (allowKeyless) {
         const relative = /^\/images\/([^/?#]+)\/([^/?#]+)$/.exec(src);
         if (relative) return stickerPath(relative[1], relative[2]);
     }
-    if (!origin || !imageKey) return null;
+    if ((!origin && !publicOrigin) || !imageKey) return null;
     try {
         const url = new URL(src);
-        if (url.origin !== origin || url.username || url.password || url.search || url.hash) return null;
+        if (![origin, publicOrigin].includes(url.origin) || url.username || url.password || url.search || url.hash) return null;
         const matched = /^\/pw=([^/]+)\/images\/([^/]+)\/([^/]+)$/.exec(url.pathname);
         if (!matched || decodeURIComponent(matched[1]) !== imageKey) return null;
         return stickerPath(matched[2], matched[3]);
@@ -114,7 +114,7 @@ function matchesImage(type, bytes) {
 
 function sourceOptions(source) {
     try {
-        return { origin: source?.origin, imageKey: source?.imageKey?.() };
+        return { origin: source?.origin, publicOrigin: source?.publicOrigin, imageKey: source?.imageKey?.() };
     } catch {
         return {};
     }

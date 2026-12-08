@@ -264,7 +264,10 @@ function createPathSecurityMiddleware(serviceType) {
         }
 
         // 验证文件扩展名
-        const ext = path.extname(requestedPath).toLowerCase();
+        let decodedPath;
+        try { decodedPath = decodeURIComponent(requestedPath); }
+        catch { return res.sendStatus(400); }
+        const ext = path.extname(decodedPath).toLowerCase();
         const allowedExtensions = serviceType === 'Image' 
             ? SECURITY_CONFIG.ALLOWED_IMAGE_EXTENSIONS 
             : SECURITY_CONFIG.ALLOWED_FILE_EXTENSIONS;
@@ -329,7 +332,6 @@ function createAuthMiddleware(getKey, serviceType) {
         }
 
         const pathSegmentWithKey = req.params.pathSegmentWithKey;
-        if (pluginDebugMode) console.log(`[${serviceType}AuthMiddleware] req.params.pathSegmentWithKey: '${pathSegmentWithKey}'`);
 
         if (pathSegmentWithKey && pathSegmentWithKey.startsWith('pw=')) {
             const requestKey = pathSegmentWithKey.substring(3);
@@ -359,44 +361,36 @@ function createSecureStaticMiddleware(rootDir, serviceType) {
     const staticMiddleware = express.static(rootDir, {
         dotfiles: 'deny',
         index: false,
-        redirect: false,
-        follow: false // 禁止跟随软链接，防止软链接攻击
+        redirect: false
     });
 
     return (req, res, next) => {
-        const requestedFile = req.path;
-        const fullPath = path.join(rootDir, requestedFile);
-        
-        // 确保请求的文件在允许的目录内。使用 path.relative 做目录边界判断，
-        // 避免字符串 startsWith 将 "image-evil" 误认为 "image" 的子目录。
-        const normalizedRoot = path.resolve(rootDir);
-        const normalizedPath = path.resolve(fullPath);
-        const relativePath = path.relative(normalizedRoot, normalizedPath);
-        const isOutsideRoot = relativePath === '..'
-            || relativePath.startsWith(`..${path.sep}`)
-            || path.isAbsolute(relativePath);
-        
-        if (isOutsideRoot) {
-            console.warn(`[SecureStatic] 🚨 路径遍历攻击被阻止: ${requestedFile} -> ${normalizedPath} from IP: ${req.ip}`);
-            return res.status(403).type('text/plain').send('Forbidden: Access denied.');
-        }
+        const deny = () => res.status(403).type('text/plain').send('Forbidden: Access denied.');
+        let decodedPath;
+        try { decodedPath = decodeURIComponent(req.path); }
+        catch { return res.sendStatus(400); }
 
-        if (pluginDebugMode) {
-            console.log(`[SecureStatic] 安全检查通过，请求文件: ${requestedFile}`);
-        }
+        let root;
+        try { root = fs.realpathSync(rootDir); }
+        catch (error) { return error.code === 'ENOENT' ? next() : deny(); }
 
-        // 先尝试 express.static 精确匹配
-        staticMiddleware(req, res, () => {
-            // 精确匹配失败 → 尝试图片格式回退（仅限 Image 服务）
+        const verifiedPath = name => {
+            const resolved = path.resolve(root, '.' + name);
+            const relative = path.relative(root, resolved);
+            if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null;
+            try { return fs.realpathSync(resolved) === resolved ? resolved : null; }
+            catch (error) { return error.code === 'ENOENT' ? undefined : null; }
+        };
+
+        // The persistent resource root may be a deployment symlink. Every
+        // path below that root must stay on its canonical storage path.
+        const file = verifiedPath(decodedPath);
+        if (file === null) return deny();
+        res.set('Content-Security-Policy', "sandbox; default-src 'none'");
+        res.set('Referrer-Policy', 'no-referrer');
+        res.set('X-Content-Type-Options', 'nosniff');
+        return staticMiddleware(req, res, () => {
             if (serviceType !== 'Image') return next();
-
-            // 关键：req.path 是 URL 编码的，必须解码后才能匹配文件系统路径
-            let decodedPath;
-            try {
-                decodedPath = decodeURIComponent(req.path);
-            } catch (e) {
-                return next(); // URL 解码失败，跳过回退
-            }
 
             const ext = path.extname(decodedPath).toLowerCase();
             if (!ext) return next(); // 无扩展名，跳过
@@ -405,20 +399,8 @@ function createSecureStaticMiddleware(rootDir, serviceType) {
             const fallbackExts = ['.png', '.jpg', '.jpeg', '.webp', '.gif'].filter(e => e !== ext);
 
             for (const tryExt of fallbackExts) {
-                const tryPath = path.join(rootDir, baseName + tryExt);
-                const normalizedTry = path.resolve(tryPath);
-                // 安全检查：确保回退路径仍在允许目录内
-                const relativeTryPath = path.relative(normalizedRoot, normalizedTry);
-                const isTryOutsideRoot = relativeTryPath === '..'
-                    || relativeTryPath.startsWith(`..${path.sep}`)
-                    || path.isAbsolute(relativeTryPath);
-                if (isTryOutsideRoot) continue;
-                if (fs.existsSync(tryPath)) {
-                    if (pluginDebugMode) {
-                        console.log(`[SecureStatic] 🔄 格式回退: ${decodedPath} -> ${baseName + tryExt}`);
-                    }
-                    return res.sendFile(normalizedTry);
-                }
+                const candidate = verifiedPath(baseName + tryExt);
+                if (candidate) return res.sendFile(candidate);
             }
             next(); // 所有回退格式都找不到 → 404
         });
@@ -489,14 +471,6 @@ function registerRoutes(app, pluginConfig, projectBasePath) {
     const imagePathSecurity = createPathSecurityMiddleware('Image');
     const filePathSecurity = createPathSecurityMiddleware('File');
 
-    // Helper for logging
-    const maskKey = (key) => {
-        if (!key) return "NOT_CONFIGURED";
-        if (key.length > 6) return key.substring(0, 3) + "***" + key.slice(-3);
-        if (key.length > 1) return key[0] + "***" + key.slice(-1);
-        return "*";
-    };
-
     // Register image service with enhanced security
     if (serverImageKeyForAuth) {
         const globalImageDir = path.join(projectBasePath, 'image');
@@ -515,7 +489,7 @@ function registerRoutes(app, pluginConfig, projectBasePath) {
             secureImageStatic
         );
         
-        console.log(`[ImageServerPlugin] 🔒 安全图片服务已注册. 访问路径: /pw=${maskKey(serverImageKeyForAuth)}/images/... 服务目录: ${globalImageDir}`);
+        console.log(`[ImageServerPlugin] 🔒 安全图片服务已注册. 访问路径: /pw=<Image_Key>/images/... 服务目录: ${globalImageDir}`);
         console.log(`[ImageServerPlugin] 🛡️ 安全功能: 路径遍历防护、IP监控、异常检测、自动锁定`);
     } else {
         console.warn(`[ImageServerPlugin] Image service NOT registered due to missing Image_Key.`);
@@ -539,7 +513,7 @@ function registerRoutes(app, pluginConfig, projectBasePath) {
             secureFileStatic
         );
         
-        console.log(`[ImageServerPlugin] 🔒 安全文件服务已注册. 访问路径: /pw=${maskKey(serverFileKeyForAuth)}/files/... 服务目录: ${globalFileDir}`);
+        console.log(`[ImageServerPlugin] 🔒 安全文件服务已注册. 访问路径: /pw=<File_Key>/files/... 服务目录: ${globalFileDir}`);
         console.log(`[ImageServerPlugin] 🛡️ 安全功能: 路径遍历防护、IP监控、异常检测、自动锁定`);
     } else {
         console.warn(`[ImageServerPlugin] File service NOT registered due to missing File_Key.`);

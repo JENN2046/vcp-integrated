@@ -90,6 +90,22 @@ OneRing 与 VCPTimeLine 已完成单写者交接。正式 Core 接管四份 SQLi
 4. 确认旧 OneRing 和旧时间线写入已停用并验证无句柄后，恢复旧入口其他服务。核对 Kerr 的原生触发声明及托盘来源，使用正式绑定用户验证已有 OneRing 数据可读、一次授权的新轮只在正式代际落盘、时间线展开、上下文折叠、记忆托盘、日记读取与拒绝越权。没有正式权限的日记写入保留待验。
 5. 开放写入前失败，停止已启动的候选写入方并恢复旧入口和配置。新代际产生正式状态后，保留当前正式数据，先判断向前修复或以当前状态受控迁回的可行性。E26、E27
 
+## 集成接线基线 · 6e3bc36
+
+| 能力 | 源码入口与配置 | 运行数据源 | 可复跑入口 |
+| --- | --- | --- | --- |
+| 正式会话 | [Core 服务](../apps/server/core/service.js)、[执行调度](../apps/server/core/runner.js)。工作区、设备权限和历史投影 | Core Work、消息、取消与恢复状态，接纳后保留原快照 | [Core 本地](../tests/native/core-local.test.cjs)、[桌面到 Core 联验](../tests/integration/run.cjs) |
+| 原生模型执行 | [ToolBox 聊天处理器](../apps/server/modules/chatCompletionHandler.js)、[Core 执行配置](../apps/server/core/executionConfiguration.js)。Provider、模型目录、资源授权 | 原生 Provider 尝试、工具循环及受授权回执 | [原生执行](../tests/native/core-native-execution.test.cjs)、[轨迹](../tests/native/core-model-trajectory.test.cjs) |
+| 高级规则 | [TavernAuthoring](../apps/server/core/tavernAuthoring.js)、[桌面提供器](../apps/desktop/modules/services/nativeSync/coreRuleAuthoringProvider.js)、[规则引擎](../packages/core-rules/tavernRulesEngine.cjs)、[桌面资源读取](../apps/server/core/desktopContext.js) | Core 唯一规则文档、对象三态覆盖、接纳时有效规则。QLL-6 原生 Profile 已导入 14 条官方规则、8 条启用及三个原生 Agent 的 26 条覆盖 | [规则编排](../tests/native/core-rule-authoring.test.cjs)、[有效规则与默认工作区](../tests/native/core-effective-rules.test.cjs) |
+| 调用轨迹 | [原生记录器接线](../apps/server/modules/nativeModelTrajectory.js)、[桌面轨迹 IPC](../apps/desktop/modules/ipc/modelTrajectoryHandlers.js)。设备、Origin 和 Work 归属 | Core 实际模型尝试、工具续轮与回复关联，本机记录沿原生目录 | [模型轨迹](../tests/native/core-model-trajectory.test.cjs) |
+| 原生协作 | [AgentAssistant](../apps/server/core/agentAssistant.js)、[群聊](../apps/server/core/group.js)、[Flowlock](../apps/server/core/flowlock.js)、[压缩](../apps/server/core/compaction.js)。对象、话题与资源许可 | 父／子 Work、群聊发言者、定时意图、压缩检查点 | [AA](../tests/native/core-native-execution.test.cjs)、[群聊](../tests/native/core-group.test.cjs)、[Sponsor](../apps/server/tests/topic-sponsor-river.test.cjs) |
+| 原生记忆 | [资源准入](../apps/server/core/nativeCapabilityGrants.js)、[Core 记忆调用](../apps/server/core/service.js)。人格、记忆所有权、热记忆及 Vexus 冷库授予 | 原生领域索引、TopicMemo、DeepMemo 和正式身份绑定 | [Core 记忆](../tests/native/core-memory.test.cjs)、[Agent 身份](../tests/native/core-native-agent-identity.test.cjs) |
+| 原生工具 | [原生插件管理器](../apps/server/Plugin.js)、[Core 执行接线](../apps/server/core/runner.js)。插件清单、分布式设备、签名审批资格 | 本地与分布式插件、异步回调、Archery 与 Work 回执 | [原生执行](../tests/native/core-native-execution.test.cjs)、[设备 WS](../apps/server/tests/coreWsTicket.test.js) |
+| 设备与认证 | [设备访问和 WS](../apps/server/core/remoteAccess.js)、[签名审批](../apps/server/core/trustedHuman.js)。Origin、设备配对、信任锚 | Core 设备会话、短期票据、可信身份登记与审批收据 | [Core WS Ticket](../apps/server/tests/coreWsTicket.test.js)、[可信传输](../apps/server/tests/trustedHumanTransport.test.js) |
+| 管理面板 | [原生管理进程](../apps/server/adminServer.js)、[插件管理](../apps/server/routes/admin/plugins.js)。管理员身份与插件运行状态目录 | 原生配置保存、有效运行清单与热加载 | [后台通知来源](../apps/server/tests/adminNotificationOrigin.test.js)及[公网验收](public-endpoint-convergence-r1.md) |
+| 正式发行 | [公网反代](../scripts/ops/vcp-public-endpoints.conf)、[Core 打包](../scripts/package-core-native-memory.sh)、[桌面闭包](../apps/desktop/modules/bootstrap/runtime-closure.js) | 正式 443、Linux／Windows 包、Android PWA 和回退 Origin | [Core 联验](../tests/integration/run.cjs)、[桌面闭包](../apps/desktop/tests/cds-packaged-closure.test.cjs) |
+| 图片与文件 | [原生资源服务](../apps/server/Plugin/ImageFileServer/image-file-server.js)、[表情投影](../apps/server/modules/nativeStickers.js)、[私有插件配置](../apps/server/modules/nativePluginState.js)。HTTPS 正式域名、两把独立密钥 | 持久 ToolBox 数据代的 `image` 和 `file`，Core 按话题授权的历史资源。后续发行沿用现有插件状态、数据目录链接与人设映射 | [资源服务约束](../apps/server/tests/imageFileServerShutdown.test.js)、[原生表情和 Chromium 回读](../tests/collaboration/core-native-stickers.test.cjs) |
+
 ## 剩余条件
 
 已正式验收的日用路径进入正常使用与持续维护，按实际缺陷和授权需求定向修复。[封板范围和剩余条件](NATIVE-ACCEPTANCE-MATRIX.md#封板范围和剩余条件)记录待准入项，[历史依赖与稳定观察](NATIVE-ACCEPTANCE-MATRIX.md#历史依赖与稳定观察)记录留档技术债。

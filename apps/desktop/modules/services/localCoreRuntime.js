@@ -453,6 +453,19 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         observeRequest: (route, signal) => request(route, { signal, observation: true }),
         nativeObject: (_kind, id) => ({ id }),
         localFor: id => ({ localId: id }),
+        async defineNativeRuleOwners(agents) {
+            runtime.assertCanConfigure();
+            const definitions = agents.map(({id, config}) => ({
+                id, config: agentConfiguration(config)
+            }));
+            for (const {id, config} of definitions) {
+                if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw fail('INVALID_CORE_OWNER');
+                const accepted = await runtime.send(workspaceRoute + '/agents/' + encodeURIComponent(id), {
+                    method: 'PUT', body: { config, version: 0 }
+                });
+                if (accepted?.id !== id || accepted.version !== 1) throw fail('CORE_OWNER_IMPORT_UNCONFIRMED');
+            }
+        },
         async readRuleAuthoring() {
             runtime.assertSharedAccess();
             const snapshot = await runtime.send(workspaceRoute + '/rule-authoring');
@@ -646,7 +659,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     let queries, unregisterRuleProvider;
     try {
         queries = ipcMain && registerNativeSyncQueries({ ipcMain, getRuntime: () => runtime, getMainWindow });
-        unregisterRuleProvider = registerRuleProvider?.(runtime);
+        unregisterRuleProvider = await registerRuleProvider?.(runtime);
         onStartupStage('core-runtime');
         if (remote) await persistConnection(pendingDevice);
         assertActive();

@@ -16,10 +16,12 @@ test('formal desktop reads real Provider attempts, tool rounds and usage from th
     const reader = await fixture.pair('desktop', ['read']);
     const phone = await fixture.mobile(['read']);
     const tool = 'CoreTrajectoryFixture';
+    const image = 'https://vcp.example.invalid/pw=synthetic-image-key/images/fixture.png';
+    const file = 'https://vcp.example.invalid/pw=synthetic-file-key/files/sample-output.txt';
     pluginManager.plugins.set(tool, { name: tool, pluginType: 'hybridservice', communication: { protocol: 'direct' } });
     let executions = 0;
     pluginManager.serviceModules.set(tool, { module: { async processToolCall() {
-        return { content: 'Native tool result ' + (++executions), password: 'isolated-tool-result-secret' };
+        return { content: 'Native tool result ' + (++executions) + ' ' + image, password: 'isolated-tool-result-secret' };
     } } });
     t.after(() => {
         pluginManager.serviceModules.delete(tool);
@@ -46,7 +48,7 @@ test('formal desktop reads real Provider attempts, tool rounds and usage from th
             return finish(res, 'tool_calls');
         }
         frame(res, { reasoning_content: 'Provider reasoning. ' });
-        releaseFinal = () => { frame(res, { content: 'Actual completed reply.' }); finish(res, 'stop'); };
+        releaseFinal = () => { frame(res, { content: 'Actual completed reply. ' + file }); finish(res, 'stop'); };
     });
 
     const sent = await desktop.runtime.coreSingle.send(descriptor,
@@ -71,7 +73,8 @@ test('formal desktop reads real Provider attempts, tool rounds and usage from th
     assert.match(JSON.stringify(records[2].request.messages), /Native tool result 2/);
     assert.equal(records[0].response.toolCalls[0].toolName, 'vcptools');
     assert.equal(records[2].response.reasoningText.trim(), 'Provider reasoning.');
-    assert.equal(records[2].response.text, 'Actual completed reply.');
+    assert.equal(records[2].response.text, 'Actual completed reply. ' + file.replace('synthetic-file-key', '[REDACTED]'));
+    assert.doesNotMatch(JSON.stringify(records), /synthetic-(?:image|file)-key/);
     assert.doesNotMatch(JSON.stringify(records), /isolated-tool-(?:argument|result)-secret/);
 
     assert.deepEqual((await desktop.runtime.coreSingle.modelTrajectory(other.descriptor, 20)).records, []);

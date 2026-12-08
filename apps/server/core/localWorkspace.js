@@ -221,17 +221,21 @@ class LocalWorkspace {
     }
 
     desktopDirectory(historyDeleted, canConfigure) {
-        const ruleState = this.ruleAuthoring.state();
         const displayConfig = config => canConfigure ? config : {
             name: config.name, model: config.model, ...(config.group && {
                 group: { name: config.group.name, mode: config.group.mode, members: config.group.members }
             })
         };
-        const topics = this.allTopicRows().filter(row => !historyDeleted?.get(row.id)).map(row => ({
-            key: row.id, ownerType: row.owner_type, ownerId: row.owner_id, topicId: row.native_topic,
-            name: this.definition(row).name, createdAt: row.created_at,
-            config: displayConfig(this.configuration({ workspace: this.workspace, key: row.id }, ruleState)), version: row.version
-        }));
+        const topics = this.allTopicRows().filter(row => !historyDeleted?.get(row.id)).map(row => {
+            // The native rule provider reads its own document. Projecting a
+            // full copy per topic makes cold starts grow with the rule catalog.
+            const { tavernRules, ...config } = this.configuration({ workspace: this.workspace, key: row.id }, null);
+            return {
+                key: row.id, ownerType: row.owner_type, ownerId: row.owner_id, topicId: row.native_topic,
+                name: this.definition(row).name, createdAt: row.created_at,
+                config: displayConfig(config), version: row.version
+            };
+        });
         const agents = this.db.prepare("SELECT id,configuration,version FROM core_owners WHERE owner_type='agent' AND deleted=0 ORDER BY id")
             .all().map(row => ({ id: row.id, config: displayConfig(JSON.parse(row.configuration)), version: row.version }));
         return { topics, agents };

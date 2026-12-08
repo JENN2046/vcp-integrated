@@ -156,6 +156,21 @@ VCP_TEST_CORE_RISK=1 npm run test:integration -- core-remote
 
 旧 Shared 测试和命令在归档基线 `032ad5f` 复现。默认套件测试当前入口，已知基线断言如实显示结果。
 
+### 上游更新前的集成回归
+
+每次先对照作者提交与本项目四道接缝，标出实际加载的差异。按[能力矩阵](docs/NATIVE-CAPABILITY-MATRIX.md)核对配置、原生数据源、构建依赖和发布资产，沿用[验收矩阵](docs/NATIVE-ACCEPTANCE-MATRIX.md)已有证据。
+
+Node 24 下使用现有入口重跑关键接缝。先生成本次受影响的桌面预加载与移动资产，再运行：
+
+```sh
+npm run test:native -- -- core-local.test.cjs core-rule-authoring.test.cjs core-effective-rules.test.cjs core-native-execution.test.cjs core-group.test.cjs core-model-trajectory.test.cjs core-memory.test.cjs core-ws-transport-final.test.cjs
+npm run test:collaboration -- -- core-native-stickers.test.cjs
+npm run test:integration -- core-local
+npm run test:integration -- core-remote
+```
+
+再按受影响范围运行矩阵所列原生专项及现有发行脚本，核对最终包运行闭包。在真实宿主、Provider、设备或原生资源上验证受变更影响的路径，记录实际结果和范围。合成回归用于验证边界及错误语义。合并与发布以前完成对应验收。发生退化时继续使用已验现役版本并保留合法回退入口。
+
 ### 每次提交 / 交付必须附带「三句话回执」
 
 1. **变更与减法：** 明确恢复了哪项原生能力或删除了哪段旧路径/冗余实现；若新增限制，附真实风险举证。
