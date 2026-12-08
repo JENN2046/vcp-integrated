@@ -380,13 +380,15 @@ class CoreService {
         return this.invite(topic, actor, { requestId, agentId }, authorize, null, { internal: true, game });
     }
 
-    async deliverSponsoredMessage(work, invocation, args, agent) {
+    async deliverSponsoredMessage(work, invocation, args, agent, timedFence) {
         const { formatTopicRiverQuote } = require('../Plugin/NativeSync/sync/topicRiverQuote');
         const liveSource = () => {
-            const topic = this.resolveAcceptedTopic(work);
+            timedFence?.();
+            const topic = this.resolveAcceptedTopic(work, agent?.id);
             const invocationRow = this.store.db.prepare("SELECT 1 FROM work_invocations WHERE id=? AND work_id=? AND plugin_name='TopicSponsor' AND status='dispatched'")
                 .get(invocation?.invocationId, work.id);
-            if (!topic || !invocationRow || this.store.work(work.id)?.status !== 'running' || this.runner.draining) {
+            const status = this.store.work(work.id)?.status;
+            if (!topic || !invocationRow || status !== 'running' && !(timedFence && status === 'completed') || this.runner.draining) {
                 throw failure('TOPIC_SPONSOR_SOURCE_REQUIRED', 403);
             }
             return topic;
@@ -512,6 +514,7 @@ class CoreService {
                 });
                 return { ...receipt, ...created };
             });
+            if (sponsoredFlowlock && this.store.work(work.id)?.status === 'completed') this.runner.activateSponsored(work);
             this.runner.publish(result.key, 'change_seq', { seq: result.seq });
             this.runner.wake();
             return { status: 'success', result };

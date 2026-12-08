@@ -27,11 +27,11 @@ async function fixture(t) {
     return { root, t };
 }
 
-async function mountCore(f, chat, { config } = {}) {
+async function mountCore(f, chat, { config, timedQueue, pluginManager } = {}) {
     const app = express();
     app.use(express.json());
     const key = 'isolated-core-key';
-    const core = startCoreHost({ app, chat, listenHost: '127.0.0.1', serverKey: key,
+    const core = startCoreHost({ app, chat, timedQueue, pluginManager, listenHost: '127.0.0.1', serverKey: key,
         env: { VCP_CORE_DATA_DIR: path.join(f.root, 'core') } });
     const definition = { ownerType: 'agent', ownerId: 'fixture', topicId: 'default', name: 'Fixture',
         config: config || { name: 'Fixture', model: 'synthetic', systemPrompt: 'Isolated fixture.', streamOutput: false } };
@@ -441,4 +441,64 @@ test('Core owns native function calls on an ordinary configured Work', async t =
     assert.equal(effects, 1);
     assert.equal(core.store.db.prepare('SELECT status FROM work_invocations WHERE work_id=? AND plugin_name=?')
         .get(work.workId, tool).status, 'returned');
+});
+
+test('native timed TopicSponsor resumes the original group speaker after Core restart', async t => {
+    const f = await fixture(t);
+    const provider = await localProvider(t);
+    const { chat, pluginManager } = host(provider);
+    const timedQueue = path.join(f.root, 'timed');
+    await fs.mkdir(timedQueue);
+    const options = { pluginManager, timedQueue };
+    const first = await mountCore(f, chat, options);
+    let active = first.core;
+    t.after(() => active.close());
+    const source = localTopicKey('group', 'timed-group', 'source');
+    await active.local.define(source, {
+        ownerType: 'group', ownerId: 'timed-group', topicId: 'source', name: 'Timed group',
+        config: { group: { name: 'Timed group', mode: 'sequential', members: ['first', 'second'] },
+            agents: [
+                { id: 'first', name: 'Original Speaker', model: 'first-model', systemPrompt: 'First.' },
+                { id: 'second', name: 'Later Speaker', model: 'second-model', systemPrompt: 'Second.' }
+            ] }
+    }, config => active.supportsGroup(config));
+    const due = new Date(Date.now() + 4500).toISOString();
+    const request = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」TopicSponsor「末」,',
+        'command:「始」ReplyToTopic「末」,', 'topic_id:「始」default「末」,', 'sender_id:「始」first「末」,',
+        'message:「始」Timed peer message.「末」,', 'timely_contact:「始」' + due + '「末」,',
+        '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+    let scheduled = false, secondReply;
+    provider.setReply((body, res) => {
+        if (body.model === 'first-model' && !scheduled) { scheduled = true; return reply(res, request); }
+        if (body.model === 'second-model') { secondReply = res; return; }
+        return reply(res, 'Native turn completed.');
+    });
+    const admitted = await f.call('/personal/' + source + '/send', { requestId: 'group-timed-sponsor', text: 'Schedule a peer message.' }, 202);
+    await wait(() => secondReply, 'second group speaker is still running');
+    const [file] = await fs.readdir(timedQueue);
+    assert.ok(file);
+    const task = JSON.parse(await fs.readFile(path.join(timedQueue, file), 'utf8'));
+    assert.equal(task.workId, admitted.id);
+    assert.equal(task.speakerStep, 0);
+    assert.equal(active.store.work(admitted.id).group_step, 1);
+    const destination = localTopicKey('agent', 'fixture', 'default');
+    assert.equal(active.store.snapshot(destination, Number.MAX_SAFE_INTEGER, 20).length, 0);
+    const delay = Date.parse(task.scheduledLocalTime) - Date.now();
+    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay + 10));
+    assert.ok((await active.timedTasks.execute(task.taskId)).retryAt > Date.now());
+    assert.equal((await active.timedTasks.status({ key: source }, active.local.actor, task.taskId)).state, 'scheduled');
+    assert.equal(active.store.snapshot(destination, Number.MAX_SAFE_INTEGER, 20).length, 0);
+    reply(secondReply, 'Second turn completed.');
+    await wait(() => active.store.work(admitted.id)?.status === 'completed', 'both group turns completed');
+    await active.close();
+    active = (await mountCore(f, chat, options)).core;
+    await Promise.all([active.timedTasks.execute(task.taskId), active.timedTasks.execute(task.taskId)]);
+    const status = await active.timedTasks.status({ key: source }, active.local.actor, task.taskId);
+    assert.equal(status.state, 'returned');
+    assert.match(JSON.stringify(status.result), new RegExp(destination));
+    await wait(() => active.store.snapshot(destination, Number.MAX_SAFE_INTEGER, 20).length === 2, 'peer message settles');
+    const [delivered] = active.store.snapshot(destination, Number.MAX_SAFE_INTEGER, 20);
+    assert.equal(delivered.name, 'Original Speaker');
+    assert.match(delivered.content, /Timed peer message/);
+    assert.equal(active.store.db.prepare("SELECT count(*) AS n FROM work_invocations WHERE work_id=? AND plugin_name='TopicSponsor' AND status='returned'").get(admitted.id).n, 2);
 });

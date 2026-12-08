@@ -34,12 +34,15 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
         if (scoped) {
             core.timedTasks = require('./timedTasks').createTimedTasks({
                 queue, results: path.join(state, 'timed-results'), pluginManager,
-                resolveTopic: work => core.resolveAcceptedTopic(work), findWork: id => core.store.work(id),
+                resolveTopic: (work, speaker) => core.resolveAcceptedTopic(work, speaker), findWork: id => core.store.work(id),
                 findInvocation: (id, workId) => core.store.db.prepare(
                     'SELECT plugin_name, status FROM work_invocations WHERE id=? AND work_id=?'
                 ).get(id, workId),
                 readNativeGrants: core.readNativeGrants,
-                nativeContext: (work, topic, signal, fence) => ({
+                nativeContext: (work, topic, signal, fence, { config, agent }) => ({
+                    ...(!config.game && !config.sponsoredByWorkId && {
+                        coreSponsor: (invocation, args) => core.deliverSponsoredMessage(work, invocation, args, agent, fence)
+                    }),
                     coreMemory: (name, args, config) => core.memoryTool(topic, name, args, config),
                     coreAA: core.runner.assistantContext(work, topic, signal, fence)
                 }),

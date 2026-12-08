@@ -50,9 +50,25 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
         }
         return task;
     }
+    function nativeIdentity(work, speakerStep) {
+        const config = JSON.parse(work.frozen_config_json);
+        if (!config.group) return { config, agent: config };
+        const speaker = Number.isSafeInteger(speakerStep) && speakerStep >= 0 &&
+            JSON.parse(work.group_plan_json || '[]')[speakerStep];
+        const agent = speaker && config.agents.find(entry => entry.id === speaker && !entry.unavailable);
+        if (!agent || config.game) throw failure('CORE_TIMED_SPEAKER_UNAVAILABLE', 403);
+        return { config, agent, speaker };
+    }
+
     async function executeNative(task, signal) {
         const work = findWork(task.workId);
-        const topic = work && resolveTopic(work);
+        let identity;
+        try {
+            if (work) identity = nativeIdentity(work, task.speakerStep);
+        } catch (error) {
+            return { state: 'rejected', code: error.code || 'CORE_TIMED_SPEAKER_UNAVAILABLE' };
+        }
+        const topic = work && resolveTopic(work, identity.speaker);
         if (!topic || work.principal !== task.principal || work.conversation_id !== task.conversation) {
             return { state: 'rejected', code: 'WORK_AUTHORITY_REVOKED' };
         }
@@ -60,11 +76,11 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
         if (invocation?.status !== 'returned' || invocation.plugin_name !== task.tool_call.tool_name) {
             return { state: 'unknown', code: 'CORE_TIMED_ADMISSION_UNCONFIRMED' };
         }
-        const config = JSON.parse(work.frozen_config_json);
+        const { agent, speaker } = identity;
         const fence = () => {
             const fresh = findWork(work.id);
             if (!canDispatch() || !fresh || ['cancelled','cancelling','failed','review_required','review_released'].includes(fresh.status) ||
-                !resolveTopic(fresh)) throw failure('WORK_AUTHORITY_REVOKED', 403);
+                !resolveTopic(fresh, speaker)) throw failure('WORK_AUTHORITY_REVOKED', 403);
         };
         let attempted = false;
         let settled;
@@ -75,9 +91,10 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
         try {
             fence();
             const result = await execution.runCoreTurn({
-                ...nativeContext?.(work, topic, signal, fence),
+                ...nativeContext?.(work, topic, signal, fence, identity),
                 workId: work.id, requestId: task.taskId, workspace: topic.workspace,
                 clientKind: topic.actor?.kind, signal, fence,
+                agentAlias: agent.agentAlias, agentPrompt: agent.systemPrompt,
                 bridge: {
                     onToolDispatch(identity) {
                         fence();
@@ -96,7 +113,7 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
                     observe?.(topic.key, type, event);
                 },
                 coreNativeAuthority: createWorkAuthority(readNativeGrants, topic.workspace,
-                    topic.ownerId, fence, { kind: 'owner', alias: config.agentAlias })
+                    speaker || topic.ownerId, fence, { kind: 'owner', ...(agent.promptPolicy === 'native-alias-snapshot' && agent.agentAlias && { alias: agent.agentAlias }) })
             }, () => pluginManager.processToolCall(task.tool_call.tool_name, args, null, 'scheduler'));
             if (!settled || settled.outcome !== 'returned') {
                 return { state: 'rejected', code: settled?.errorCode || 'NATIVE_TOOL_REJECTED' };
@@ -131,14 +148,17 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
 
     return {
         async scheduleNative(work, input, requestId) {
-            const topic = findWork && canDispatch() && resolveTopic(work);
+            const current = findWork && canDispatch() && findWork(work.id);
+            if (!current) throw failure('WORK_AUTHORITY_REVOKED', 403);
+            const { speaker } = nativeIdentity(current, current.group_step);
+            const topic = resolveTopic(current, speaker);
             if (!topic) throw failure('WORK_AUTHORITY_REVOKED', 403);
             const due = Date.parse(input.scheduledLocalTime);
             if (!requestPattern.test(requestId) || !Number.isFinite(due) || due <= now() ||
                 !pluginManager.getPlugin(input.tool_call?.tool_name)) throw failure('INVALID_CORE_TIMED_TASK', 400);
-            if (topic.ownerType !== 'agent') throw failure('CORE_GROUP_TIMED_TOOL_UNCONFIRMED', 409);
             const task = { ...input, taskId: identify(work.conversation_id, work.principal, requestId),
-                principal: work.principal, conversation: work.conversation_id, requestId, workId: work.id };
+                principal: work.principal, conversation: work.conversation_id, requestId, workId: work.id,
+                ...(speaker && { speakerStep: current.group_step }) };
             if (await writeJson(queue, taskPath(queue, task.taskId), task, { publishOnce: true, durable: true }) === 'conflict') {
                 throw failure('CORE_TIMED_REQUEST_CONFLICT', 409);
             }
@@ -166,6 +186,11 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
                 typeof task.tool_call.arguments?.expression !== 'string' ||
                 !arithmetic.test(task.tool_call.arguments.expression))) return;
             const resultPath = taskPath(results, id);
+            if (task.workId && ['queued','running','waiting_approval','cancelling'].includes(findWork(task.workId)?.status)) {
+                // The original turn still owns the Work's unresolved invocation set.
+                if (!await load(results, id) && canDispatch()) return { retryAt: now() + 1000 };
+                return;
+            }
             if (await writeJson(results, resultPath, { state: 'executing' }, { publishOnce: true, durable: true }) !== 'published') return;
             const controller = new AbortController();
             const operation = (async () => {
