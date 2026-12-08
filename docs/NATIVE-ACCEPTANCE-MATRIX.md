@@ -147,14 +147,14 @@
 
 ## 原生模型调用轨迹
 
-[PR #18](https://github.com/JENN2046/vcp-integrated/pull/18) 已合入 main，发布代码为 `b7f6739`。正式 Core 与两台桌面的启动入口已切换。QLL-6 已完成正式 Kerr Work 和非空轨迹的后台核对，重开后的侧栏回读与消息定位待确认。
+[PR #18](https://github.com/JENN2046/vcp-integrated/pull/18) 已合入 main，发布代码为 `b7f6739`。正式 Core 与两台桌面的启动入口已切换。QLL-6 已完成正式 Kerr Work 和非空轨迹的后台核对。Jenn 按重开后从回复右键查看的验收请求回传了界面截图，与正式 Work 和回复一致。状态为 `NATIVE_MODEL_TRAJECTORY_RESTORED`。
 
 
 | 验收项 | 当前证据 | 正式状态 |
 | --- | --- | --- |
 | 单 Agent、实时状态与完整模型输入输出 | [正式 Core 执行链回归](../tests/native/core-model-trajectory.test.cjs)使用隔离 HTTPS 和回环 Provider。卡住最后一轮时可读到正在执行和非空请求，结束后可读实际输入、逐轮工具结果、思考、精确 Token 用量及耗时。 | jenn-home 已用正式 Provider 读到非空输入、响应、思考、真实 Token 和耗时。两次 SciCalculator 均已返回，侧栏显示 323 和 217。QLL-6 恢复连接后，从既有日用配对实际发起 Kerr Work。已核实发起设备、完成状态、模型回复、思考、Token 和回复 ID，原生记录为非空。 |
 | 群聊与 AgentAssistant 归属 | [群聊](../tests/native/core-group.test.cjs)按正式回复核验实际发言者。[AA](../tests/native/core-native-execution.test.cjs)核验独立任务、父 Work、原生调用和工具结果。 | jenn-home 已证实两名正式发言者各自的轨迹和回复绑定，Kerr 的 AA 任务独立完成并关联父 Work。 |
-| 话题切换、重启与消息定位 | 隔离 Core 与同一桌面身份重启后读取相同记录。其他话题和其他设备不读取发起设备的完整轨迹。[Linux Electron 联验](../tests/integration/core-rc.cjs)已读到非空运行卡片，并从重启后回复的右键菜单定位到原始记录。 | jenn-home 在原日用 Profile 验证话题切换、重开回读与实际消息右键定位。 |
+| 话题切换、重启与消息定位 | 隔离 Core 与同一桌面身份重启后读取相同记录。其他话题和其他设备不读取发起设备的完整轨迹。[Linux Electron 联验](../tests/integration/core-rc.cjs)已读到非空运行卡片，并从重启后回复的右键菜单定位到原始记录。 | jenn-home 在原日用 Profile 验证话题切换、重开回读与实际消息右键定位。QLL-6 的回执显示匹配的 Kerr 回复和非空卡片，输入 84,367、输出 23 Token，耗时 11.0 秒。 |
 | 历史与发行闭包 | 保留桌面原生 JSONL 和退役 Shared 的 `execution-traces`。原生桌面记录继续回读。退役后端档案只有在文件存在、旧会话与现役话题及发起设备可核实时具备恢复条件。中断、未采集或保留窗口之外的既往轨迹按界面状态如实显示。重建的 Linux ASAR 闭包校验轨迹代码、样式、preload 与原生记录器。 | 正式 Core 与两个日用 Profile 的轨迹目录已核对。该范围内未发现升级前可回读的轨迹文件，其他历史备份及绑定仍待核。Linux 增量 163 项，Windows 增量 180 项，两端各含 10 项轨迹相关资产。 |
 
 ## 封板范围和剩余条件
