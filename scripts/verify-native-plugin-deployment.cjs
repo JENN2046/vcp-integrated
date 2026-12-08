@@ -24,7 +24,10 @@ const nativeAssets = {
             'VCPDistributedServer/Plugin/ProjectForge/bin/linux-x64/projectforge_indexer',
         ],
         'win32-x64': [
-            'VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-x86_64-pc-windows-msvc.exe',
+            [
+                'VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-x86_64-pc-windows-msvc.exe',
+                'VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-x86_64-pc-windows-gnu.exe',
+            ],
             'VCPDistributedServer/Plugin/ProjectForge/bin/win32-x64/projectforge_indexer.exe',
         ],
     },
@@ -69,7 +72,13 @@ function verifyFiles(app, root, target, read) {
     if (target !== 'source') {
         const assets = nativeAssets[app][target];
         assert.ok(assets, 'Unsupported build target ' + app + '/' + target);
-        for (const asset of assets) requireFile(asset, 'MISSING_BUILD_ASSET');
+        for (const asset of assets) {
+            if (Array.isArray(asset)) {
+                if (!asset.some(file => read(file)?.length)) {
+                    failures.push({ file: asset.join(' or '), reason: 'MISSING_BUILD_ASSET' });
+                }
+            } else requireFile(asset, 'MISSING_BUILD_ASSET');
+        }
     }
     if (app === 'server') requireFile('Plugin/DailyHot/dist/config.js', 'MISSING_PLUGIN_RESOURCE');
     if (app === 'desktop') {

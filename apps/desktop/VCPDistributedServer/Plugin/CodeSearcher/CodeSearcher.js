@@ -6,7 +6,7 @@ const { spawn } = require('child_process');
 
 function getTarget() {
     const targets = {
-        'win32:x64': { triple: 'x86_64-pc-windows-msvc', extension: '.exe', legacy: ['CodeSearcher.exe'] },
+        'win32:x64': { triple: 'x86_64-pc-windows-msvc', extension: '.exe', legacy: ['CodeSearcher-x86_64-pc-windows-gnu.exe', 'CodeSearcher.exe'] },
         'win32:arm64': { triple: 'aarch64-pc-windows-msvc', extension: '.exe', legacy: [] },
         'linux:x64': { triple: 'x86_64-unknown-linux-gnu', extension: '', legacy: ['CodeSearcher-linux-x64-musl'] },
         'linux:arm64': { triple: 'aarch64-unknown-linux-musl', extension: '', legacy: ['CodeSearcher-linux-arm64'] },
