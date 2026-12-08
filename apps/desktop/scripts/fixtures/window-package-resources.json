@@ -80,6 +80,11 @@
       "id": "scholar",
       "page": "modules/scholar/index.html",
       "preload": "preloads/scholar.js"
+    },
+    {
+      "id": "topic-library",
+      "page": "TopicLibrarymodules/index.html",
+      "preload": "preloads/topic-library.js"
     }
   ],
   "resources": [
@@ -1102,6 +1107,31 @@
       "path": "modules/trayManager.js",
       "size": 30796,
       "sha256": "19ddffbb4d96c1282ee18b806a5ec2affe79d35a2d326f258966b6cc8ff44620"
+    },
+    {
+      "path": "TopicLibrarymodules/index.html",
+      "size": 17174,
+      "sha256": "e1cd2c8e002b72b1a9a63bf08e6ea6dd7bfa9a6d95ccf96ce34298433140120f"
+    },
+    {
+      "path": "TopicLibrarymodules/library.css",
+      "size": 29401,
+      "sha256": "a245cae5d7d59a2a47c728f2033152ba8c225f8ca2489222b90ab03d4dd202f5"
+    },
+    {
+      "path": "TopicLibrarymodules/library.js",
+      "size": 35555,
+      "sha256": "3c40d367f2ae34d70481c0a0d6aa460023ee1df22b8a8f0bd5225b24873e6724"
+    },
+    {
+      "path": "TopicLibrarymodules/calendar.js",
+      "size": 3934,
+      "sha256": "2ae3bf310c07a631a7f06906fc79d9a4705171d37858a967677a1dc3f4e02d8c"
+    },
+    {
+      "path": "preloads/topic-library.js",
+      "size": 1118,
+      "sha256": "4a62bbaf19d2cea5ccb71a1fc19a682f3365808e7399e4f76574a80417981daa"
     }
   ],
   "sourceBaseline": "20268e79fe62718fcc14dd3ac2748abbec574515",

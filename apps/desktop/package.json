@@ -295,6 +295,7 @@
       "Flowlockmodules/**/*",
       "Promptmodules/**/*",
       "ProjectForgemodules/**/*",
+      "TopicLibrarymodules/**/*",
       "ScriptoriumModules/**/*",
       "Tavernmodules/**/*",
       "rust_assistant_engine/ui/**/*",

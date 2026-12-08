@@ -82,7 +82,9 @@ jobs:
       - name: Run native boundary and package regression
         run: |
           node --test apps/server/tests/{adminNotificationOrigin,coreWsTicket,imageFileServerShutdown,nativeToolResultMedia}.test.js
+          node --test apps/server/tests/{geminiContextImages,memoryThread,memoryThreadArchive,memoryThreadConfig,memoryThreadsRoute,breakpointCompactionCarry}.test.js
           node --test apps/desktop/tests/{cds-packaged-closure,model-trajectory-handlers,model-trajectory-recorder,vcpchat-platform-boundary}.test.*
+          node --test apps/desktop/tests/{history-json-equality.test.mjs,topic-library-authority.test.cjs,pdf-rasterizer-range.test.mjs,peleRepair.test.mjs}
 
       - name: Run Core local and remote integration
         run: |

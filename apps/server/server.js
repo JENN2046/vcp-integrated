@@ -924,6 +924,7 @@ const adminAuth = async (req, res, next) => {
         if (clientIp) {
             loginAttempts.delete(clientIp); // 成功后清除尝试记录
         }
+        res.locals.vcpAdminName = credentials.name;
         return next();
     }
 
@@ -1371,6 +1372,33 @@ async function initialize() {
     pluginManager.setWebSocketServer(webSocketServer);
 
     await pluginManager.initializeServices(app, adminPanelRoutes, __dirname);
+    const { createHash } = require('node:crypto');
+    const { loadMemoryThreadConfig } = require('./modules/memoryThreadConfig');
+    const { createMemoryThreadBackend } = require('./modules/memoryThreadBackend');
+    const { createMemoryThreadArchive } = require('./modules/memoryThreadArchive');
+    const { mountMemoryThreads } = require('./routes/memoryThreads');
+    const { policy, concurrency, archiveDir, cacheNamespace } = loadMemoryThreadConfig(__dirname, {
+        archiveRoot: knowledgeBaseManager.config.storePath,
+    });
+    const memoryThread = createMemoryThreadBackend({
+        kbm: knowledgeBaseManager,
+        getRagPlugin: () => pluginManager.messagePreprocessors.get('RAGDiaryPlugin'),
+        getJevClient: () => require('./modules/jevClient'),
+        policy,
+        concurrency,
+    });
+    mountMemoryThreads(adminPanelRoutes, {
+        base: '/memory/threads',
+        service: memoryThread,
+        listDiaries: () => knowledgeBaseManager.listDistinctDiaries(),
+        authorize: (_req, res) => {
+            const name = res.locals.vcpAdminName;
+            return name ? { owner: 'admin:' + createHash('sha256').update(name).digest('hex') } : null;
+        },
+        archive: createMemoryThreadArchive(archiveDir),
+        cacheNamespace,
+    });
+
     if (process.env.VCP_CORE_DATA_DIR || process.env.VCP_CORE_WORKSPACE || process.env.VCP_CORE_MODE) {
         await fs.mkdir(VCP_TIMED_CONTACTS_DIR, { recursive: true });
         coreHost = require('./core/host').startCoreHost({

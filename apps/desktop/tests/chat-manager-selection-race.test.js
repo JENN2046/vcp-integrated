@@ -8,6 +8,7 @@ test.before(async () => {
     chatDependencies = {
         ...await import('../modules/chat/contextCompactionService.js'),
         ...await import('../modules/chat/contextCompactionState.js'),
+        ...await import('../modules/chat/historyJsonEquality.js'),
         ...await import('../modules/chat/sharedHistoryOrder.mjs'),
         ...await import('../modules/chat/historyMessageIntent.mjs'),
         ...await import('../modules/chat/composerDrafts.mjs'),
