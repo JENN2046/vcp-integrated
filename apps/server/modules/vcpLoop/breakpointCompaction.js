@@ -445,7 +445,7 @@ function buildSplice(messages, { B, headFingerprints, content }, blocks = new Se
 
 // 契约点在这份消息里的切点：契约点所在那条及之前都换成存档。关了角色拆分时批次嵌在消息中间，
 // 从标记后面切开，后半段留在存档之后。多段内容切不开，批次之后又还有文字，就不接（免得压掉没进存档的文字）。
-// 调用 id 契约点：切在这批调用的工具结果之后；紧跟着的回执（带批次标记的那条）也属于这一批，按批次切。
+// 调用 id 契约点只覆盖已归档的调用和工具结果；后续显示回执保留。
 function cutAtAnchor(messages, anchor) {
     if (anchor.startsWith(CALL_ANCHOR)) {
         const at = anchorIndex(messages, anchor);
@@ -453,8 +453,6 @@ function cutAtAnchor(messages, anchor) {
         const ids = toolCallIds(messages[at]);
         let end = at + 1;
         while (messages[end]?.role === 'tool' && ids.includes(messages[end].tool_call_id)) end++;
-        const receipt = batchAnchors(normalizedContent(messages[end]?.content)).at(-1);
-        if (receipt && anchorIndex(messages, receipt) === end) return cutAtAnchor(messages, receipt);
         return { work: [...messages], B: end };
     }
     const marker = batchEndMarker(anchor);
@@ -473,6 +471,20 @@ function cutAtAnchor(messages, anchor) {
     const textAfter = parts.slice(last + 1).some(part => part?.type === 'text' && String(part.text ?? '').trim())
         || String(parts[last]?.text ?? '').slice(String(parts[last]?.text ?? '').lastIndexOf(marker) + marker.length).trim();
     return textAfter ? { reason: 'anchor_inline' } : { work, B: at + 1 };
+}
+
+function coveredAnchor(messages, anchor, cut = cutAtAnchor(messages, anchor)) {
+    const at = anchorIndex(messages, anchor);
+    if (at < 0 || cut.B === undefined) return null;
+    const covered = cut.work.slice(at, cut.B).map(({ role, content, tool_calls, tool_call_id }) => ({
+        role, content, tool_calls, tool_call_id,
+    }));
+    if (!anchor.startsWith(CALL_ANCHOR) && typeof covered[0]?.content === 'string') {
+        const marker = batchEndMarker(anchor);
+        const end = covered[0].content.lastIndexOf(marker) + marker.length;
+        covered[0].content = covered[0].content.slice(0, end);
+    }
+    return createHash('sha256').update(JSON.stringify(covered)).digest('hex');
 }
 
 function createLoopCompaction({ env = process.env, model = null, requestId, chat = null, prompt = null,
@@ -548,10 +560,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             }
             if (job) {
                 job.result = { k, sentB: B, content }; // 回复结束后才回来的存档，由下一句接着用
-                for (const { anchor, prefix, prefixLen } of job.contracts ?? []) {
+                for (const { anchor, prefix, prefixLen, covered } of job.contracts ?? []) {
                     try {
                         carryWrite(env, carryKey(anchor), {
-                            anchor, prefix, prefixLen, k, content, time: now(), requestId: id,
+                            anchor, prefix, prefixLen, covered, k, content, time: now(), requestId: id,
                         }, now());
                     } catch (error) {
                         console.warn('[BreakpointCompaction] 写入接续记录失败:', error.message);
@@ -619,20 +631,14 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         // request copied into the checkpoint. An emitted timestamp alone
         // cannot prove those results were included.
         if (incoming && lastBatch?.k === k && Array.isArray(messages)) {
-            const lastCall = messages.findLast(message => toolCallIds(message).length);
-            const id = toolCallIds(lastCall).at(-1);
-            if (id) {
-                const anchor = CALL_ANCHOR + id;
-                const before = cutAtAnchor(archivedMessages, anchor);
-                const after = cutAtAnchor(messages, anchor);
-                if (before.B !== undefined && after.B !== undefined) {
-                    const window = ({ work, B }) => work.slice(anchorIndex(work, anchor), B).map(fingerprint);
-                    if (JSON.stringify(window(before)) === JSON.stringify(window(after))) {
-                        const prefix = prefixKey(incoming);
-                        return [lastBatch.anchor, anchor].map(anchor => ({ anchor, prefix, prefixLen: incoming.length }));
-                    }
-                }
-            }
+            const id = toolCallIds(messages.findLast(message => toolCallIds(message).length)).at(-1);
+            const anchors = [lastBatch.anchor, ...(id ? [CALL_ANCHOR + id] : [])];
+            const contracts = anchors.flatMap(anchor => {
+                const covered = coveredAnchor(archivedMessages, anchor);
+                if (!covered || covered !== coveredAnchor(messages, anchor)) return [];
+                return [{ anchor, covered, prefix: prefixKey(incoming), prefixLen: incoming.length }];
+            });
+            if (contracts.length) return contracts;
         }
         return anchorAt(archivedMessages, archivedMessages.length);
     }
@@ -652,7 +658,9 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         const furthest = Math.max(-1, ...cuts.map(cut => cut.B));
         return cuts.filter(cut => cut.B === furthest && cut.B >= 0).flatMap(({ anchor }) => {
             const at = anchorIndex(incomingMessages, anchor);
-            return at < 0 ? [] : [{ anchor, prefix: prefixKey(incoming.slice(0, at)), prefixLen: at }];
+            const covered = coveredAnchor(window, anchor);
+            return at < 0 || !covered || covered !== coveredAnchor(incomingMessages, anchor) ? [] :
+                [{ anchor, covered, prefix: prefixKey(incoming.slice(0, at)), prefixLen: at }];
         });
     }
 
@@ -881,7 +889,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                     else {
                         const contract = record ?? waiting.contracts.find(entry => entry.anchor === anchor);
                         const length = Number.isInteger(contract?.prefixLen) ? contract.prefixLen : i;
-                        if (length > i || contract?.prefix !== prefixKey(incoming.slice(0, length))) reason = 'history_changed';
+                        const cut = cutAtAnchor(others, anchor);
+                        if (cut.reason) reason = cut.reason;
+                        else if (length > i || contract?.prefix !== prefixKey(incoming.slice(0, length)) ||
+                            !contract.covered || contract.covered !== coveredAnchor(others, anchor, cut)) reason = 'history_changed';
                     }
                     if (reason) {
                         emit('carry_skipped', { reason, anchor, count: incoming.length });

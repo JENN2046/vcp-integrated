@@ -74,13 +74,14 @@ const history = () => [
 
 // 一条回复：第 1 轮工具结果作为批次 A1 发给 Chat，过压缩线发存档（契约点 A1）；第 2 轮批次 A2；第 3 轮正常结束。
 // 返回 Chat 存下的这条回复（各轮文字和批次原样拼成一条）。
-async function compactedReply(t, raw, { anchors = ['A1', 'A2'], tail = '汇总完毕。', wait = true } = {}) {
+async function compactedReply(t, raw, { anchors = ['A1', 'A2'], tail = '汇总完毕。', wait = true, native = false } = {}) {
     const loop = t.make();
     loop.noteRequestIn(raw);
     const messages = structuredClone(raw);
     loop.carryInto(messages);
     await loop.atRequestStart({ body: { model: 'm', messages }, messages });
-    messages.push(...tool('c1'));
+    if (native) messages.push(...nativeStored({ receipts:false }).slice(0, 2));
+    else messages.push({ role:'assistant', content:'我先读第一个。' + batch(anchors[0]) });
     round(loop, messages, 1, 16000);
     loop.noteBatch(batch(anchors[0]));
     loop.atBreakpoint({ kind: 'tool', gateBusy: false, messages });
@@ -304,10 +305,10 @@ function nativeStored({ receipts = true } = {}) {
     return [...turn('我先读第一个。', 'c1', 'A1'), ...turn('再读第二个。', 'c2', 'A2'), { role: 'assistant', content: '汇总完毕。' }];
 }
 
-test('原生调用：按回执里的批次接上，切在这一批的回执之后', async () => {
+test('原生调用：切在已归档的工具结果之后，保留显示回执', async () => {
     const t = setup();
     const raw = history();
-    await compactedReply(t, raw);
+    await compactedReply(t, raw, { native:true });
     assert.ok(fs.existsSync(path.join(t.root, 'loop-compaction', 'carry', carryKey('call:c1') + '.json')), '调用 id 也记下');
     const loop = t.make();
     const raw2 = [...raw, ...nativeStored(), { role: 'user', content: '下一句' }];
@@ -315,14 +316,14 @@ test('原生调用：按回执里的批次接上，切在这一批的回执之�
     const messages = structuredClone(raw2);
     assert.equal(loop.carryInto(messages), true);
     assert.ok(messages[1].content.includes(CHECKPOINT));
-    assert.deepEqual(messages.slice(2), [{ role: 'user', content: '请逐个读这些文件并汇总' }, ...nativeStored().slice(3), { role: 'user', content: '下一句' }]);
-    assert.equal(t.rows.findLast(row => row.type === 'carry').anchor, 'A1');
+    assert.deepEqual(messages.slice(2), [{ role: 'user', content: '请逐个读这些文件并汇总' }, ...nativeStored().slice(2), { role: 'user', content: '下一句' }]);
+    assert.equal(t.rows.findLast(row => row.type === 'carry').anchor, 'call:c1');
 });
 
 test('原生调用：回执被客户端去掉了，按调用 id 接上，切在这批工具结果之后', async () => {
     const t = setup();
     const raw = history();
-    await compactedReply(t, raw);
+    await compactedReply(t, raw, { native:true });
     const loop = t.make();
     const stored = nativeStored({ receipts: false });
     const raw2 = [...raw, ...stored, { role: 'user', content: '下一句' }];
@@ -336,11 +337,28 @@ test('原生调用：回执被客户端去掉了，按调用 id 接上，切在�
 test('原生调用：契约点所在回复之前的历史改过，不接', async () => {
     const t = setup();
     const raw = history();
-    await compactedReply(t, raw);
+    await compactedReply(t, raw, { native:true });
     const loop = t.make();
     const edited = raw.map((message, i) => i === 1 ? { ...message, content: '改过的问题' } : message);
     const raw2 = [...edited, ...nativeStored(), { role: 'user', content: '下一句' }];
     loop.noteRequestIn(raw2);
     assert.equal(loop.carryInto(structuredClone(raw2)), false);
     assert.equal(t.rows.findLast(row => row.type === 'carry_skipped').reason, 'history_changed');
+});
+
+test('carry rejects edits to the anchored text and permits edits after the marker', async () => {
+    const t = setup();
+    const raw = history();
+    const stored = await compactedReply(t, raw);
+    const next = {role:'user', content:'下一句'};
+    const changed = [...raw, {...stored,content:stored.content.replace('我先读第一个。','已校订。')}, next];
+    const first = t.make();
+    first.noteRequestIn(changed);
+    assert.equal(first.carryInto(changed), false);
+    assert.match(changed.at(-2).content, /已校订/);
+    const later = [...raw, {...stored,content:stored.content.replace('汇总完毕。','新结论。')}, next];
+    const second = t.make();
+    second.noteRequestIn(later);
+    assert.equal(second.carryInto(later), true);
+    assert.match(later.at(-2).content, /新结论/);
 });
