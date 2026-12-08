@@ -25,6 +25,9 @@ test('H4 packaged executable discovery handles Windows and Linux bundle layouts'
     const root = tempDir();
     const win = path.join(root, 'win-unpacked', 'VCP Chat 长路径.exe');
     const linux = path.join(root, 'linux-unpacked', 'vcp-chat');
+    for (const helper of ['chrome-sandbox', 'chrome_crashpad_handler', 'version']) {
+        touch(path.join(root, 'linux-unpacked', helper));
+    }
     touch(win); touch(linux);
     assert.equal(findPackagedExecutable(root, 'win32'), win);
     assert.equal(findPackagedExecutable(root, 'linux'), linux);
