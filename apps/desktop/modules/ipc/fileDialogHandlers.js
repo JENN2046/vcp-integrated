@@ -309,7 +309,7 @@ function initialize(mainWindow, context) {
     });
 
     const canReadAnimationLibrary = createApplicationSenderGuard({
-        pages: ['main.html', 'modules/text-viewer.html'],
+        pages: ['main.html', 'modules/text-viewer.html', 'Notemodules/notes.html'],
     });
     ipcMain.handle('document-preview:animation-library', (event, name) => {
         if (!canReadAnimationLibrary(event) || typeof name !== 'string' ||
