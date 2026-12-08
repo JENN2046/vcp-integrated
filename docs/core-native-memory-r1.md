@@ -44,7 +44,7 @@ Integrated 在冷库管理器中额外筛选逐 Agent 冷库授权，LightMemo �
 ## 构建与回滚
 
 1. 使用干净检出、Node 24 和锁定依赖，执行 `npm run deps`、`npm run build`。Linux x64 的 Vexus-Lite 由仓库 Cargo 锁和 Rust 1.89 构建；日记目录、个人 Agent 和真实 Key 不进入产物。
-2. 运行 `scripts/package-core-native-memory.sh full /absolute/candidate.tar.gz` 或 `scripts/package-core-native-memory.sh readonly /absolute/readonly.tar.gz`。归档由 Git 确定源码和时间戳，附所列构建资产及 SHA-256 清单。安装依赖仍用仓库锁。
+2. 运行 `scripts/package-core-native-memory.sh full /absolute/candidate.tar.gz` 或 `scripts/package-core-native-memory.sh readonly /absolute/readonly.tar.gz`。归档由 Git 确定源码和时间戳，附所列构建资产及 SHA-256 清单。发行包内含四个原生 renderer 生成文件，以及从桌面模块到服务端锁定版本 axios、cheerio、turndown 的相对链接。解包后在 `apps/server` 使用原有仓库锁安装依赖，保留包内链接。验证原生 TopicMemo、DeepMemo 与压缩模块可从解包位置加载。
 3. 发行包的 RAGDiaryPlugin 以 `plugin-manifest.json.block` 交付。隔离验证可通过原生插件管理入口启用，或把隔离目录里的清单改为 `plugin-manifest.json`；同时配置独立 `KNOWLEDGEBASE_ROOT_PATH` 和 `KNOWLEDGEBASE_STORE_PATH`。Core Agent 在原生 system prompt 使用对应日记占位符。部署启用由运营者另行批准。
 4. 若需回退，先正常停止候选进程，确认在途 Work 状态并保留 Core、History、Journal、会话和索引资料。先通过原生机制禁用 RAG，切回原已验证产物或从基线构建，再保留相同数据目录重开。旧专用代码和暂存脚本在 `906e066` 的 Git 历史中；回退默认也保持旧试点关闭。不得把运行数据复制进发行树，或通过恢复陈旧数据库替代代码回滚。
 
