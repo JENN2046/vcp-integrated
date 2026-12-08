@@ -4,6 +4,8 @@ const { failure } = require('./store');
 
 const workspacePattern = /\{\{VCPChatWorkSpace(?::[^{}\r\n]{1,200})?\}\}/g;
 const canvasPlaceholder = '{{VCPChatCanvas}}';
+const activeWorkspacePlaceholder = '{{VCPChatWorkSpace}}';
+const activeWorkspaceUnavailable = '[VCPChat 当前没有可用的桌面工作区目录]';
 
 class DesktopContext {
     constructor(directory, workspace, toolHost) {
@@ -100,8 +102,26 @@ class DesktopContext {
             if (!workspaces.length && !canvases) continue;
             const binding = this.directory.resourceBinding(topic);
             if (!binding.length || binding.length > 8) throw failure('CORE_RESOURCE_UNAVAILABLE', 409);
-            const result = await this.read(topic.originSource, { canvases, workspaces, references: [], topics: topic.ownerType === 'group' ? binding.map(item => ({ ...item, itemType: 'group' })) : binding });
-            const values = new Map(workspaces.map((name, index) => [name, result.workspaces[index]]));
+            const topics = topic.ownerType === 'group' ? binding.map(item => ({ ...item, itemType: 'group' })) : binding;
+            const named = workspaces.filter(name => name !== activeWorkspacePlaceholder);
+            const result = named.length || canvases
+                ? await this.read(topic.originSource, { canvases, workspaces: named, references: [], topics })
+                : { workspaces: [] };
+            const values = new Map(named.map((name, index) => [name, result.workspaces[index]]));
+            if (workspaces.includes(activeWorkspacePlaceholder)) {
+                // The native global rule describes a workspace only when the
+                // enrolled desktop has one available. Named resources, Canvas,
+                // live references, and authorization still fail closed.
+                try {
+                    const active = await this.read(topic.originSource, {
+                        canvases: false, workspaces: [activeWorkspacePlaceholder], references: [], topics
+                    });
+                    values.set(activeWorkspacePlaceholder, active.workspaces[0]);
+                } catch (error) {
+                    if (!['CORE_RESOURCE_UNAVAILABLE', 'CORE_RESOURCE_NODE_OFFLINE'].includes(error.code)) throw error;
+                    values.set(activeWorkspacePlaceholder, activeWorkspaceUnavailable);
+                }
+            }
             message.content = message.content.replace(/\{\{VCPChat(?:Canvas|WorkSpace(?::[^{}\r\n]{1,200})?)\}\}/g,
                 name => name === canvasPlaceholder ? result.canvas : values.get(name));
         }

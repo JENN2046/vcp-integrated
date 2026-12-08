@@ -12,6 +12,30 @@ const headers = grant => ({Authorization:'Bearer '+grant.token});
 const facts = f => f.core.store.db.prepare('SELECT * FROM core_topics ORDER BY id').all();
 const oldRoute='/core/api/personal/execution-rules';
 
+test('the global workspace rule allows an unavailable active workspace without suppressing explicit resource failures', async () => {
+    const { DesktopContext } = require('../../apps/server/core/desktopContext');
+    const { failure } = require('../../apps/server/core/store');
+    const context = new DesktopContext({ resourceBinding: () => [{ itemId: 'agent', topicId: 'topic' }] });
+    const topic = { originSource: 'desktop:fixture' };
+    const prompt = content => [{ role: 'system', content }];
+    const active = '{{VCPChatWorkSpace}}';
+    const named = '{{VCPChatWorkSpace:fixture}}';
+    context.read = async (_source, request) => {
+        if (request.workspaces.includes(named)) return { workspaces: ['[VCPChat 工作区: fixture]'] };
+        throw failure('CORE_RESOURCE_NODE_OFFLINE', 503);
+    };
+    const messages = prompt(active + '\n' + named);
+    await context.prompt(topic, messages);
+    assert.match(messages[0].content, /当前没有可用的桌面工作区目录/);
+    assert.match(messages[0].content, /VCPChat 工作区: fixture/);
+    context.read = async () => { throw failure('CORE_RESOURCE_UNAVAILABLE', 409); };
+    await assert.rejects(context.prompt(topic, prompt(named)), { code: 'CORE_RESOURCE_UNAVAILABLE' });
+    await assert.rejects(context.prompt(topic, prompt('{{VCPChatCanvas}}')), { code: 'CORE_RESOURCE_UNAVAILABLE' });
+    await context.prompt(topic, prompt(active));
+    context.read = async () => { throw failure('CORE_WORKSPACE_FORBIDDEN', 403); };
+    await assert.rejects(context.prompt(topic, prompt(active)), { code: 'CORE_WORKSPACE_FORBIDDEN' });
+});
+
 test('retired per-topic rule writer rejects before and after initialization; legacy snapshots are not editable',async t=>{
     const f=await coreFixture(t,{config:{},executeTurn(){throw Error('Unexpected model call');}},{jevService:null});
     const a=await f.define({ownerId:'RuleOwner',topicId:'alpha',config});
