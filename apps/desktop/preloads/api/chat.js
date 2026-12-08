@@ -5,10 +5,11 @@
 const { invoke, on, onSignal, send } = require('../core/define');
 
 module.exports = {
-    handlers: ['modules/ipc/chatHandlers.js', 'modules/ipc/scholarHandlers.js', 'modules/ipc/nativeHistoryHandlers.js', 'main.js'],
+    handlers: ['modules/ipc/chatHandlers.js', 'modules/ipc/scholarHandlers.js', 'modules/ipc/nativeHistoryHandlers.js', 'modules/ipc/topicLibraryHandlers.js', 'main.js'],
     roles: ['chat'],
     api: {
         openScholar: send('open-scholar'),
+        openTopicLibrary: send('open-topic-library', 'scope'),
 
         // 话题
         getAgentTopics: invoke('get-agent-topics', 'agentId'),

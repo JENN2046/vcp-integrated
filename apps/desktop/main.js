@@ -1970,6 +1970,9 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             historyMutationQueue
         });
+        require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({
+            getMainWindow: () => mainWindow, historyQueue: historyMutationQueue, topicAuthority, openChildWindows
+        });
         scholarAgent ??= require('./modules/ipc/scholarHandlers').initializeScholar({
             listAgents: () => agentHandlers.getAgentsInternal({ AGENT_DIR }),
             readAgent: id => agentConfigManager.readAgentConfig(id),

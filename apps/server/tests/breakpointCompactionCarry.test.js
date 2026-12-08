@@ -8,6 +8,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { createLoopCompaction, carryKey } = require('../modules/vcpLoop/breakpointCompaction');
 const { projectToolBatchForUpstream } = require('../modules/toolResultBatch');
+const { normalizeChatOptions } = require('../modules/geminiContextImages');
 
 const CHECKPOINT = '<context_checkpoint>\n### 1. 目标\n- 继续读文件\n</context_checkpoint>';
 const ARCHIVE_PREFIX = '[系统提示:][VCHAT上下文智能压缩块]';
@@ -460,4 +461,41 @@ test('carry retains the history anchor of an archived provider-projected tool ba
             assert.equal(revised.carryInto(edited), false);
         }
     }
+});
+
+test('archives the resized Gemini request and retains the original image in carry validation', async t => {
+    const originalFlag = process.env.GeminiContextImageLimit;
+    process.env.GeminiContextImageLimit = 'true';
+    t.after(() => {
+        if (originalFlag === undefined) delete process.env.GeminiContextImageLimit;
+        else process.env.GeminiContextImageLimit = originalFlag;
+    });
+    const { default: sharp } = await import('sharp');
+    const image = async background => 'data:image/png;base64,' + (await sharp({
+        create: { width: 4000, height: 100, channels: 3, background },
+    }).png().toBuffer()).toString('base64');
+    const toMessage = url => ({ role: 'user', content: [{ type: 'image_url', image_url: { url } }] });
+    const receipt = { role: 'user', content: batch('2026-12-08T12:01:00.000Z') };
+    const raw = [...history(), toMessage(await image('red')), receipt];
+    const projected = projectToolBatchForUpstream({ model: 'gemini-fixture', messages: raw });
+    const original = JSON.stringify(projected);
+    const sent = (await normalizeChatOptions({ body: original })).body;
+    assert.notEqual(sent, original);
+    const fixture = setup();
+    const loop = fixture.make();
+    loop.noteRequestIn(raw);
+    loop.noteSent({ round: 1, sentCount: raw.length, loopCount: raw.length, body: projected })('gemini-fixture', sent, original);
+    loop.noteUsage({ prompt_tokens: 16000, completion_tokens: 10 });
+    loop.atBreakpoint({ kind: 'tool', gateBusy: false, messages: raw });
+    await settle(fixture.rows, 'checkpoint');
+    assert.deepEqual(fixture.calls[0].messages.slice(0, -1), JSON.parse(sent).messages);
+
+    const next = { role: 'user', content: 'Continue' };
+    const accepted = fixture.make();
+    accepted.noteRequestIn([...raw, next]);
+    assert.equal(accepted.carryInto([...raw, next]), true);
+    const edited = [...raw.slice(0, -2), toMessage(await image('blue')), receipt, next];
+    const rejected = fixture.make();
+    rejected.noteRequestIn(edited);
+    assert.equal(rejected.carryInto(edited), false);
 });

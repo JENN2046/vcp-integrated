@@ -8,6 +8,7 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { estimateBodyTokens, isRealUserMessage, promptTokensFromUsage } = require('../contextBudget');
 const { projectToolBatchForUpstream } = require('../toolResultBatch');
+const { geminiImageLimitEnabled, normalizeChatOptions } = require('../geminiContextImages');
 const { CHECKPOINT_PROMPT, validateCheckpoint, continuationMessage } = require('./breakpointCompactionPrompt');
 
 const CHAT_CHECKPOINT = '[系统提示:][VCHAT上下文智能压缩块]';
@@ -538,7 +539,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
 
     async function startCheckpoint({ k, B, sent, upstream: target, observedModel, headFingerprints, job }) {
         const startedAt = now();
-        const body = sent.serializedBody === undefined ? sent.body : JSON.parse(sent.serializedBody);
+        let body = sent.serializedBody === undefined ? sent.body : JSON.parse(sent.serializedBody);
+        if (sent.serializedBody === undefined && geminiImageLimitEnabled()) {
+            body = JSON.parse((await normalizeChatOptions({ body: JSON.stringify(body), signal: target.signal })).body);
+        }
         const serialized = JSON.stringify({
             ...body,
             messages: [...body.messages, { role: 'user', content: CHECKPOINT_PROMPT }],
@@ -626,17 +630,21 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
 
         // 传输层可能在同一次 handler 发送内重试，包括去掉 stream_options 后重发。
         let dispatched = false;
-        return (attemptModel, serializedBody) => {
+        return (attemptModel, serializedBody, bodyBeforeImageNormalization) => {
             if (dispatched) noteSent({ round, sentCount, loopCount, retry: true, body, model: sentModel });
             model = typeof attemptModel === 'string' && attemptModel ? attemptModel : sentModel;
-            if (requestsCheckpoints) lastSent.serializedBody = serializedBody;
+            if (requestsCheckpoints) {
+                lastSent.serializedBody = serializedBody;
+                lastSent.bodyBeforeImageNormalization = bodyBeforeImageNormalization;
+            }
             dispatched = true;
         };
     }
 
     function archivedContracts(messages, sent, k) {
         if (!incoming) return [];
-        const archived = sent.serializedBody === undefined ? sent.body : JSON.parse(sent.serializedBody);
+        const serializedHistory = sent.bodyBeforeImageNormalization ?? sent.serializedBody;
+        const archived = serializedHistory === undefined ? sent.body : JSON.parse(serializedHistory);
         let archivedMessages = archived.messages;
         if (Array.isArray(messages) && sent.loopCount <= messages.length) {
             const source = messages.slice(0, sent.loopCount);

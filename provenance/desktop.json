@@ -265,12 +265,15 @@
       "0461b04f": "Native pattern highlighting skips SVG, Mermaid and MathML subtrees.",
       "ScholarController": "Inherit the native Scholar service and dedicated sandboxed window. Background tasks reuse the existing chat transport and authority checks. Semantic indexing uses the existing independent HumanTool endpoint; the distributed manifest ships blocked.",
       "sandboxPreload": "Expose only fixed packaged animation vendors through the existing IPC role registry and trusted document guard. Keep the opaque preview and Electron-only preload bundle.",
-      "manualContinuation": "Preserve the original native History and Work routes. Release a standalone continuation lease after proven local cancellation before provider dispatch; keep unknown dispatches in the existing recovery path."
+      "manualContinuation": "Preserve the original native History and Work routes. Release a standalone continuation lease after proven local cancellation before provider dispatch; keep unknown dispatches in the existing recovery path.",
+      "topicLibrary": "Inherit the native window, publisher assets, browsing, filtering and preview. The host reads only through the existing Core client or serialized local History after existing authority classification. No archive or category mutations are exposed.",
+      "historyComparison": "Inherit structural JSON equality in the renderer refresh path, preserving the current attachment refresh and durable metadata reconciliation.",
+      "standaloneWindows": "Inherit native Notes and Scriptorium window changes with the common document renderer; direct PDF range rendering, window pin lifecycle and Mermaid CRLF compatibility are also carried."
     },
     "pending": [
-      "Topic Library and native History queue changes",
-      "remaining renderer, Music and ProjectForge changes",
-      "remaining transfer and lifecycle overlaps"
+      "Topic Library archive, restore, permanent purge, category edits and archive recovery are deferred. The upstream transaction moves standalone files and mutates local owner config, while Integrated Core owns topics, tombstones, and formal History.",
+      "Music has a coupled new Rust audio/runtime IPC contract. Canvas adds directory selection and new save/write IPC; the existing Integrated preview and resource boundaries remain in use. ProjectForge/CDS retain current native host and protocol contracts.",
+      "Additional renderer, transport and lifecycle differences require focused reconciliation before the inherited baseline advances."
     ]
   }
 }

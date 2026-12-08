@@ -125,6 +125,11 @@ window.topicListManager = (() => {
         uiManager = config.uiManager || null;
         itemListManager = config.itemListManager || null;
 
+        addListener(document.getElementById('nextUiTopicLibrary'), 'click', () => {
+            const item = currentSelectedItemRef.get();
+            electronAPI.openTopicLibrary?.(item && { itemId: item.id, itemType: item.type });
+        });
+
         surfaceActive = isTopicSurfaceVisible();
         surfaceObserver = new MutationObserver(() => syncSurfaceVisibility());
         surfaceObserver.observe(topicListContainer, { attributes: true, attributeFilter: ['class'] });

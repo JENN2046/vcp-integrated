@@ -18,6 +18,7 @@ const http = require('http');
 const https = require('https');
 const finalContextStore = require('./finalContextStore.js');
 const { withStreamUsage } = require('./streamUsageOption.js');
+const { geminiImageLimitEnabled, normalizeChatOptions } = require('./geminiContextImages.js');
 
 // 多模态配置真相源（JSON 优先 + 热更新），用于在请求时动态拉取 MultiModalForceTranslateModels
 let multiModalConfigStore = null;
@@ -502,23 +503,21 @@ async function fetchWithRetry(
       if (removeExternalListener) removeExternalListener();
     };
 
-    const attemptOptions = applyModelFallbackForAttempt(
-      options,
-      modelFallbackCandidates,
-      i,
-      debugMode
-    );
-    if (beforeProviderAttempt) {
-      try {
+    let attemptOptions, bodyBeforeImageNormalization;
+    try {
+      const selected = applyModelFallbackForAttempt(options, modelFallbackCandidates, i, debugMode);
+      // Transform only the actual outbound model body, before admitting a provider attempt.
+      attemptOptions = geminiImageLimitEnabled() ? await normalizeChatOptions(selected) : selected;
+      if (attemptOptions !== selected) bodyBeforeImageNormalization = selected.body;
+      if (beforeProviderAttempt) {
         await beforeProviderAttempt(url, attemptOptions, { controller: attemptController, connectionTimeout });
-      } catch (error) {
-        cleanup();
-        throw error;
       }
+      // Every model turn, including a tool follow-up, uses the original Work fence.
+      nativeContext.assertDispatch();
+    } catch (error) {
+      cleanup();
+      throw error;
     }
-    // Every model turn, including a tool follow-up, uses the original Work fence.
-    try { nativeContext.assertDispatch(); }
-    catch (error) { cleanup(); throw error; }
     if (diaryAuthority.isCoreTurn() && typeof attemptOptions.body === 'string' && attemptOptions.body.includes('VCP_RAG_BLOCK_START')) {
       const payload = JSON.parse(attemptOptions.body);
       attemptOptions.body = JSON.stringify({ ...payload, messages: diaryAuthority.stripOldBlocks(payload.messages, { keepCurrent: true }) });
@@ -539,7 +538,8 @@ async function fetchWithRetry(
     try {
       attempt = timelineTrace?.nextAttempt();
       timelineTrace?.emit('upstream_fetch_started', { attempt });
-      noteLoopDispatch?.(modelFallbackCandidates?.[Math.min(i, modelFallbackCandidates.length - 1)], attemptOptions.body);
+      noteLoopDispatch?.(modelFallbackCandidates?.[Math.min(i, modelFallbackCandidates.length - 1)],
+        attemptOptions.body, bodyBeforeImageNormalization);
       const response = await fetch(url, {
         ...attemptOptions,
         agent: getFetchAgent, // 注入防御性长连接池
