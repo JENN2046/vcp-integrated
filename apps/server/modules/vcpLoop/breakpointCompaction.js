@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { estimateBodyTokens, isRealUserMessage, promptTokensFromUsage } = require('../contextBudget');
+const { projectToolBatchForUpstream } = require('../toolResultBatch');
 const { CHECKPOINT_PROMPT, validateCheckpoint, continuationMessage } = require('./breakpointCompactionPrompt');
 
 const CHAT_CHECKPOINT = '[系统提示:][VCHAT上下文智能压缩块]';
@@ -634,12 +635,23 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
     }
 
     function archivedContracts(messages, sent, k) {
+        if (!incoming) return [];
         const archived = sent.serializedBody === undefined ? sent.body : JSON.parse(sent.serializedBody);
-        const archivedMessages = archived.messages;
+        let archivedMessages = archived.messages;
+        if (Array.isArray(messages) && sent.loopCount <= messages.length) {
+            const source = messages.slice(0, sent.loopCount);
+            const projected = projectToolBatchForUpstream({ ...archived, messages: source }).messages;
+            // The transport removes batch delimiters. Use original History only
+            // when projecting these exact messages reproduces what was archived.
+            if (projected.length === archivedMessages.length && projected.every((message, index) =>
+                JSON.stringify(message) === JSON.stringify(archivedMessages[index]))) {
+                archivedMessages = source;
+            }
+        }
         // The observed response and its tool results can arrive after the
         // request copied into the checkpoint. An emitted timestamp alone
         // cannot prove those results were included.
-        if (incoming && lastBatch?.k === k && Array.isArray(messages)) {
+        if (lastBatch?.k === k && Array.isArray(messages)) {
             const id = toolCallIds(messages.findLast(message => toolCallIds(message).length)).at(-1);
             const anchors = [lastBatch.anchor, ...(id ? [CALL_ANCHOR + id] : [])];
             const contracts = anchors.flatMap(anchor => {
