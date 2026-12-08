@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { schemaSurfaceSections } from '../modules/settings/schema-surface.js';
 import { renderSchemaSection } from '../modules/settings/render/field-renderer.js';
-import { collectSettings, clampBubbleWidthPercent } from '../modules/settings/value-semantics.js';
+import { applySettings, collectSettings, clampBubbleWidthPercent } from '../modules/settings/value-semantics.js';
 
 // —— 黄金参照：旧保存链载荷构造（逐行转写，勿"顺手修正"任何怪癖） —//
 function legacyCollect({ doc, currentSettings, settingsManager, getAppearance, normalizeChatPresentationMode }) {
@@ -327,6 +327,8 @@ function historicalPayload(payload) {
     delete profile.toolExpansion;
     delete profile.toolBubbleMotion;
     const historical = {...payload, appearanceProfile: profile};
+    delete historical.showTopbarWeather;
+    delete historical.showComposerContextPressure;
     for (const key of ['enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt',
         'suveiHumanAuthorizationBaseUrl', 'suveiHumanAuthorizationOwnerEmail',
         'suveiHumanAuthorizationExpectedOwnerUserId', 'suveiHumanAuthorizationExpectedOrganizationId']) {
@@ -334,6 +336,32 @@ function historicalPayload(payload) {
     }
     return withoutExplicitConnections(historical);
 }
+
+test('界面功能组件使用标准开关，天气和压力计默认开启且可独立回填和保存', () => {
+    const isolated = new JSDOM('<form></form>').window.document;
+    const form = isolated.querySelector('form');
+    const sections = schemaSurfaceSections().filter(section => section.key === 'appearance-settings');
+    form.append(...renderSchemaSection(sections[0], isolated));
+    const group = form.querySelector('details#interfaceWidgetsSettings');
+    assert.match(group.querySelector('summary').textContent, /界面功能组件/);
+    assert.equal(group.open, true);
+    const weather = group.querySelector('.vcp-uiux-toggle > #showTopbarWeather');
+    const pressure = group.querySelector('.vcp-uiux-toggle > #showComposerContextPressure');
+    assert.equal(weather.checked, true);
+    assert.equal(pressure.checked, true);
+    const collect = () => collectSettings(sections, { ...makeScope(baseCurrentSettings()), doc: isolated, form });
+    for (const settings of [
+        { showTopbarWeather: false, showComposerContextPressure: true },
+        { showTopbarWeather: true, showComposerContextPressure: false },
+    ]) {
+        applySettings(sections, form, settings);
+        assert.equal(weather.checked, settings.showTopbarWeather);
+        assert.equal(pressure.checked, settings.showComposerContextPressure);
+        const saved = collect();
+        assert.equal(saved.showTopbarWeather, settings.showTopbarWeather);
+        assert.equal(saved.showComposerContextPressure, settings.showComposerContextPressure);
+    }
+});
 
 test('金测：随机灌值五轮，新收集器与旧收集器载荷逐键等价', () => {
     for (const seed of [11, 2024, 33333, 777777, 909090909]) {

@@ -276,6 +276,8 @@ class SettingsManager extends EventEmitter {
             // Keep the settings-page default aligned with both topic-summary
             // request paths and the model picker placeholder.
             topicSummaryModel: 'gemini-2.5-flash-preview-05-20',
+            showTopbarWeather: true,
+            showComposerContextPressure: true,
             enableContextCompaction: false,
             contextCompactionModel: '',
             contextCompactionFallbackModel: '',

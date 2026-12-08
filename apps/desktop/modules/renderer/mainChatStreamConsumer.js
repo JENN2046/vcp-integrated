@@ -33,6 +33,11 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
     let preparedType = null;
     const projection = capabilities.resolveProjection?.(messageId) || null;
     let accumulatedText = '';
+    let pressureCalls = [];
+    function publishPressure(active = true) {
+        try { capabilities.onLiveStreamPressure?.({ messageId, context, active, text: accumulatedText, tool_calls: pressureCalls }); }
+        catch (error) { capabilities.reportError?.('[ContextPressure] projection failed', error); }
+    }
     let budgetInterruptRequested = false;
     const reportError = (...args) => { try { capabilities.reportError?.(...args); } catch { /* diagnostics cannot own persistence */ } };
     const setPersistenceState = (...args) => {
@@ -104,17 +109,20 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
         },
         consume(event) {
             const terminal = terminalTypes.has(event.type);
-            if (terminal) deactivate();
+            if (terminal) { deactivate(); publishPressure(false); }
             if (projection?.suppressed) {
                 if (terminal) projection.settle?.({ event, finalized: event.outcome?.persistence?.value, context, messageId });
                 return;
             }
             if (event.type === 'hosted_tool_calls') {
+                pressureCalls = [...pressureCalls, ...(event.tool_calls || [])];
+                publishPressure();
                 (projection?.append || capabilities.append)(messageId, { vcpHostedToolCalls: event.tool_calls }, context, operationId);
             }
             if (event.type === 'chunk') {
                 (projection?.append || capabilities.append)(messageId, event.text, context, operationId);
                 accumulatedText += event.text;
+                publishPressure();
                 demandVersion += 1;
                 checkDemand();
                 if (!context.isGroupMessage && !context.groupId) {
@@ -223,6 +231,6 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
             }
             return finalized;
         },
-        dispose() { deactivate(); projection?.release?.(); },
+        dispose() { deactivate(); publishPressure(false); projection?.release?.(); },
     });
 }

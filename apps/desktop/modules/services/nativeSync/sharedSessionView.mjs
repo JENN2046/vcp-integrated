@@ -2,11 +2,12 @@ import { renderResidentEphemeralPresentation } from '../../renderer/residentEphe
 import { createSharedStopTarget } from './sharedStopTarget.mjs';
 const scopeKey = value => JSON.stringify([value?.ownerType, value?.ownerId, value?.topicId]);
 const labels = {accepted:'已受理，等待执行',queued:'已受理，等待执行',preparing:'正在准备原生请求',dispatched:'原生执行中',running:'原生执行中',waiting_approval:'等待原生审批',publishing:'结果提交中',completed:'已完成',review_required:'结果需要核对',failed:'执行失败',cancelled:'已取消',abandoned:'已结清'};
+const pressureActiveStates = new Set(['running', 'waiting_approval', 'cancelling']);
 const activityLabels = {tool:{started:'原生工具执行中',accepted:'原生任务已接收',settled:'原生工具已返回',observed:'原生任务状态已更新'},approval:{waiting_approval:'等待原生审批',running:'原生审批等待已结束'}};
 
 // Text-only observation, including verified previews retained by the existing
 // session record. The normal History renderer alone owns committed messages.
-export function createSharedSessionView(container, createObservedFrame, { api, setInterruptTarget } = {}) {
+export function createSharedSessionView(container, createObservedFrame, { api, setInterruptTarget, onLiveStreamPressure } = {}) {
     const stopTarget = createSharedStopTarget(api, setInterruptTarget);
     const document = container.ownerDocument, views = new Map(), retiredScopes = new Map(); let scope = null, retired = new Set();
     const remove = id => {
@@ -18,6 +19,29 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
             views.delete(key);
         }
     };
+    const pressureMessages = new Set();
+    function clearPressure(messageId) {
+        if (pressureMessages.delete(messageId)) onLiveStreamPressure?.({ messageId, active: false });
+    }
+    function updatePressure(change, sessions) {
+        if (!onLiveStreamPressure) return;
+        for (const work of change.executions || []) {
+            if (!pressureActiveStates.has(work.state)) clearPressure('reply_' + work.id);
+        }
+        for (const session of sessions) {
+            if (session.native?.kind !== 'shared_session' || !session.executionId) continue;
+            const messageId = 'reply_' + session.executionId;
+            if (session.projectionSynced || !pressureActiveStates.has(session.native.state)) {
+                clearPressure(messageId);
+                continue;
+            }
+            pressureMessages.add(messageId);
+            onLiveStreamPressure({
+                messageId, itemType: scope.ownerType, itemId: scope.ownerId, topicId: scope.topicId,
+                text: session.text,
+            });
+        }
+    }
     const cards = new Map();
     const historyMessages = container.querySelector('#chatMessages');
     const messages = createObservedFrame && historyMessages;
@@ -76,6 +100,7 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
         select(next) {
             if (scopeKey(next) === scopeKey(scope)) return;
             stopTarget.select(next);
+            for (const id of pressureMessages) clearPressure(id);
             for (const { element, timer } of cards.values()) { clearTimeout(timer); element.remove(); }
             cards.clear();
             scope = next;const key=scopeKey(scope);retired=retiredScopes.get(key)||new Set();retiredScopes.set(key,retired);for (const id of views.keys()) remove(id);
@@ -101,6 +126,7 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
                 if (groupNeedsReview || ['completed','abandoned','failed','cancelled'].some(state=>execution.phase===state||execution.state===state)){retired.add(execution.id);remove(execution.id);}
             }
             const sessions = change.serverSession ? [change.serverSession] : change.serverSessions || [];
+            updatePressure(change, sessions);
             const reviewed = new Map();
             if (scope.ownerType === 'group' && change.executions) {
                 for (const execution of change.executions) for (const part of execution.interruptedGroupReplies || []) {
@@ -175,6 +201,7 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
             }
         },
         dispose() {
+            for (const id of pressureMessages) clearPressure(id);
             for (const { element, timer } of cards.values()) { clearTimeout(timer); element.remove(); }
             cards.clear(); stopTarget.select(null); for (const id of views.keys()) remove(id); retiredScopes.clear();retired.clear(); scope=null; },
     };
