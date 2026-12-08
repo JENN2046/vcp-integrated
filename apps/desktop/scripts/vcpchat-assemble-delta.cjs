@@ -71,14 +71,14 @@ async function assembleDelta({ baseResources, outputResources, deltaPath, asar =
         const start = headerSize + Number(original.offset);
         return {
             path: relative, type: 'file', unpacked: original.unpacked,
-            stat: { size, mode: original.executable ? 0o755 : 0o644 },
+            stat: { size, mode: file && original.unpacked ? fs.statSync(resolveContainedPath(baseArchive + '.unpacked', relative)).mode
+                : original.executable ? 0o755 : 0o644 },
             streamGenerator: () => file ? fs.createReadStream(file)
                 : size ? fs.createReadStream(baseArchive, { start, end: start + size - 1 }) : Readable.from([])
         };
     });
     await asar.createPackageFromStreams(outputArchive, entries);
     assert.deepEqual(asar.listPackage(outputArchive).map(portable).sort(), names.sort());
-
     // A recovered baseline can ship this required sidecar outside the old ASAR index.
     if (!names.includes(sidecar)) {
         const destination = resolveContainedPath(outputArchive + '.unpacked', sidecar);
@@ -110,6 +110,13 @@ async function assembleDelta({ baseResources, outputResources, deltaPath, asar =
     };
     await verifyPackagedCdsAuthority({ resourcesDirectory: output, manifest });
     verifyInventory(output, manifest.files);
+    if (process.platform !== 'win32') {
+        // ASAR's streaming writer does not preserve mode bits on unpacked files.
+        for (const entry of entries.filter(item => item.type === 'file' && item.unpacked)) {
+            fs.chmodSync(resolveContainedPath(outputArchive + '.unpacked', entry.path), entry.stat.mode & 0o777);
+        }
+    }
+
     fs.writeFileSync(outputClosure, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
     return { buildId: manifest.buildId, entries: entries.length, verifiedFiles: manifest.files.length };
 }
