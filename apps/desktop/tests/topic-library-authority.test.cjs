@@ -32,6 +32,7 @@ test('Topic Library reads the native queue for local topics and hides tombstones
     assert.deepEqual(calls, [scope, scope]);
     await assert.rejects(service.preview({ ...scope, topicId: 'deleted' }), /不属于/);
     await assert.rejects(service.query({ ...owner, location: 'archive' }), /活跃话题/);
+    await assert.rejects(service.query({ ...owner, sortMode: 'activity' }), /无效的话题库查询/);
 });
 
 test('Topic Library uses Core History and never substitutes native history on failure', async () => {
