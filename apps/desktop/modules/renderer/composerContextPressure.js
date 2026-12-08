@@ -180,7 +180,7 @@ export function computeContextPressureSnapshot({
     const hasConversation = Boolean(itemId && topicId && (itemType === 'agent' || itemType === 'group'));
     const compactionEnabled = Boolean(settings?.enableContextCompaction)
         && (!authority || authority.success === true)
-        && (!authority?.core || Boolean(settings.contextCompactionModel?.trim()));
+        && (!authority?.core || (typeof settings.contextCompactionModel === 'string' && Boolean(settings.contextCompactionModel.trim())));
 
     if (!hasConversation) {
         return {
@@ -305,6 +305,10 @@ export function computeContextPressureSnapshot({
     let compactDisabledReason = '';
     if (itemType !== 'agent') {
         compactDisabledReason = '当前为群聊，手动压缩仅支持单聊话题';
+    } else if (authority && !authority.success) {
+        compactDisabledReason = authority.pending ? '正在确认话题执行归属' : '暂时无法确认话题执行归属';
+    } else if (authority?.core && settings?.enableContextCompaction && !compactionEnabled) {
+        compactDisabledReason = '请先在设置中配置上下文压缩模型';
     } else if (!compactionEnabled) {
         compactDisabledReason = '请先在设置中开启上下文智能压缩';
     } else if (isCompacting) {
@@ -580,7 +584,10 @@ export function mountComposerContextPressure({
         const cpHint = snapshot.checkpointCount > 0 ? ` · ${snapshot.checkpointCount} 压缩点` : '';
         popover.historyVal.textContent = `${formatTokenCount(snapshot.historyTokens)} (${snapshot.effectiveMessageCount}条${cpHint})`;
 
-        if (getAuthority()?.core) {
+        const authority = getAuthority();
+        if (authority && !authority.success) {
+            popover.thresholdVal.textContent = '待确认话题执行归属';
+        } else if (authority?.core) {
             popover.thresholdVal.textContent = '由 Core 执行策略决定';
         } else if (!snapshot.compactionEnabled) {
             popover.thresholdVal.textContent = '已关闭';
@@ -591,6 +598,9 @@ export function mountComposerContextPressure({
         }
 
         const notes = [];
+        if (authority?.core && snapshot.limit !== null) {
+            notes.push('窗口上限取自当前 Agent 配置');
+        }
         if (snapshot.isStreaming) {
             notes.push(`流式生成中（本轮约 +${formatTokenCount(snapshot.liveStreamTokens)}）`);
         }

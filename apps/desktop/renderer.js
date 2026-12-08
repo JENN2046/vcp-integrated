@@ -727,7 +727,7 @@ mainChatSettingsPresentationOwner.configureStartup({
         conversationTurnNavigator?.dispose();
         conversationTurnNavigator = null;
     } });
-    let pressureAuthority = { success: false };
+    let pressureAuthority = { pending: true };
     let pressureScope;
     let pressureGeneration = 0;
     const refreshPressure = () => {
@@ -736,14 +736,19 @@ mainChatSettingsPresentationOwner.configureStartup({
         const scope = item?.id && topicId ? JSON.stringify([item.type, item.id, topicId]) : null;
         if (scope !== pressureScope) {
             pressureScope = scope;
-            pressureAuthority = { success: false };
+            pressureAuthority = { pending: true };
             const generation = ++pressureGeneration;
             if (scope) Promise.resolve(chatAPI.getTopicExecutionAuthority?.({ itemType: item.type, itemId: item.id, topicId }))
                 .then(authority => {
                     if (generation !== pressureGeneration) return;
                     pressureAuthority = authority || { success: false };
                     contextPressure?.refresh();
-                }).catch(error => console.warn('[ContextPressure] Topic authority unavailable', error));
+                }).catch(error => {
+                    if (generation !== pressureGeneration) return;
+                    pressureAuthority = { success: false };
+                    console.warn('[ContextPressure] Topic authority unavailable', error);
+                    contextPressure?.refresh();
+                });
         }
         contextPressure?.refresh();
     };
@@ -758,7 +763,7 @@ mainChatSettingsPresentationOwner.configureStartup({
         getAuthority: () => pressureAuthority,
         getAttachments: mainChatAttachmentOwner.get,
         isCompactionBusy: () => chatManager?.isContextCompacting?.() === true,
-        getCompactionBlockReason: () => !pressureAuthority.success ? '正在确认话题执行归属' : '',
+
         onCompact: () => chatManager.compactContext(),
         watchConversationCurrent: () => watchConversationHistory(refreshPressure),
         followConversationSelection: () => followConversationSelection(chatManager, refreshPressure),
@@ -766,7 +771,16 @@ mainChatSettingsPresentationOwner.configureStartup({
         notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
     });
     refreshPressure();
-    ownedRendererSubscriptions.add(contextPressure);
+    const stopPressureConnection = chatAPI.onCoreConnectionStatus?.(() => {
+        pressureScope = undefined;
+        refreshPressure();
+    });
+    ownedRendererSubscriptions.add({ dispose: () => {
+        pressureGeneration += 1;
+        stopPressureConnection?.();
+        contextPressure?.dispose();
+        contextPressure = null;
+    } });
     const chatBackToBottom = createChatBackToBottom({ document, uiHelper: uiHelperFunctions, messagesRoot: chatMessagesDiv });
     chatBackToBottom.mount();
     ownedRendererSubscriptions.add({ dispose: () => chatBackToBottom.dispose() });
@@ -1322,6 +1336,7 @@ mainChatSettingsPresentationOwner.configureStartup({
     ownedRendererSubscriptions.add(createNativeExecutionStatus({
         container: chatMessagesDiv.parentElement, api: chatAPI, ownerWindow: window,
         createObservedFrame: streamManager.createObservedFrame,
+        onLiveStreamPressure: payload => contextPressure?.setLiveStream(payload),
         setInterruptTarget: mainChatSendOwner.setInterruptTarget,
         executePreparedShared: payload => chatManager.executePreparedShared(payload),
         onRetryInput:payload=>chatManager.retryLocalInput(payload),

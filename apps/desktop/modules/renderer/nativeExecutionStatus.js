@@ -64,10 +64,10 @@ function localDeliveryText(delivery) {
 
 // Status stays outside the message list. Explicit local recovery retries only
 // an already accepted projection through the existing snapshot capability.
-export function createNativeExecutionStatus({ container, api, getSelection, getTopicId, subscribeSelection, subscribeHistory, ownerWindow, createObservedFrame, setInterruptTarget, onSharedProjectionSettled, onSharedRuntimeRecovered, onRetryInput, executePreparedShared }) {
+export function createNativeExecutionStatus({ container, api, getSelection, getTopicId, subscribeSelection, subscribeHistory, ownerWindow, createObservedFrame, setInterruptTarget, onSharedProjectionSettled, onSharedRuntimeRecovered, onRetryInput, executePreparedShared, onLiveStreamPressure }) {
     if (!container || typeof api?.getNativeExecutionStatus !== 'function') return { dispose() {} };
     const document = container.ownerDocument;
-    const sharedSessionView = createSharedSessionView(container, createObservedFrame, { api, setInterruptTarget });
+    const sharedSessionView = createSharedSessionView(container, createObservedFrame, { api, setInterruptTarget, onLiveStreamPressure });
     const panel = document.createElement('details'); panel.className = 'native-sync-execution-status'; panel.hidden = true;
     const summary = document.createElement('summary'); summary.setAttribute('aria-live', 'polite');
     const local = document.createElement('p'), observed = document.createElement('p'), jobs = document.createElement('ul');
