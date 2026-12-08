@@ -82,8 +82,11 @@ jobs:
         working-directory: apps/desktop
         run: |
           node scripts/app-features.cjs package
+          # Build the Linux runtime's native modules against the locked Electron
+          # ABI. The optional LibreHardwareMonitor CLR bridge runs on Windows.
+          node node_modules/@electron/rebuild/lib/cli.js -f --only better-sqlite3,node-pty,sharp,hnswlib-node
           ./node_modules/.bin/electron-builder --linux dir --x64 --publish never \
-            -c.electronDist=node_modules/electron/dist -c.directories.output="$RUNNER_TEMP/vcp-desktop"
+            -c.npmRebuild=false -c.electronDist=node_modules/electron/dist -c.directories.output="$RUNNER_TEMP/vcp-desktop"
           sudo chown root:root "$RUNNER_TEMP/vcp-desktop/linux-unpacked/chrome-sandbox"
           sudo chmod 4755 "$RUNNER_TEMP/vcp-desktop/linux-unpacked/chrome-sandbox"
           xvfb-run -a npm run test:packed-install -- --dist "$RUNNER_TEMP/vcp-desktop"
