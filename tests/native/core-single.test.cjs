@@ -15,7 +15,6 @@ test('Core single chat uses native execution without Resident and separates obse
     const { chat, events } = host(provider);
     const f = await coreFixture(t, chat);
     const { core } = f;
-    f.core.local.imageModels.push('synthetic');
     const { route, descriptor } = await f.define({ config: { ...fixtureConfig, streamOutput: true } });
     let upstream;
     const release = text => upstream.end('data: ' + JSON.stringify({
@@ -80,11 +79,12 @@ test('Core single chat uses native execution without Resident and separates obse
         await wait(() => core.store.work(workId).status === 'completed', 'formal Core completion');
         assert.deepEqual(await phone.call(readSteering), receipt);
         await wait(() => observed.some(event => event.type === 'work_state' && event.status === 'completed'), 'remote terminal event');
-        observer.abort();
         const snapshot = await phone.call(route + '/messages');
         assert.deepEqual(snapshot.messages.map(m => m.content), ['What is in the image?', 'Please be concise', 'prefix final']);
         const image = snapshot.messages[0].attachments[0];
         assert.deepEqual(await phone.download(route + '/blob/' + image.hash), png);
+        const unrelated = await f.define({ topicId: 'unrelated', config: fixtureConfig });
+        assert.equal((await phone.observe(unrelated.route + '/blob/' + image.hash)).status, 404);
         const reopen = await f.desktop('B');
         const readback = await reopen.runtime.coreSingle.history(descriptor);
         assert.deepEqual(readback.history.map(m => m.id), snapshot.messages.map(m => m.id));
@@ -92,16 +92,83 @@ test('Core single chat uses native execution without Resident and separates obse
         assert.deepEqual(await reopen.queue.read(reopen.descriptor).catch(() => []), []);
         assert.deepEqual(events.slice(-2), [['one-ring', 'prefix final'], ['tavern']]);
 
-        provider.setReply((_body, res) => { res.statusCode = 502; res.end('fixture-upstream-error'); });
+        provider.setReply((_body, res) => {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+                .end(JSON.stringify({ error: { message: 'This fixture model rejected image input.' } }));
+        });
         const failed = await phone.call(route + '/send', { requestId: 'known-upstream-error', text: 'another turn' }, 202);
         await wait(() => core.store.work(failed.id).status === 'failed', 'known upstream error');
+        await wait(() => observed.some(event => event.type === 'upstream_error' && event.workId === failed.id &&
+            event.status === 400 && event.phase === 'initial'), 'actual provider rejection status');
         assert.equal(core.store.work(failed.id).error_code, 'UPSTREAM_ERROR');
+        assert.ok(provider.calls.at(-1).messages.some(message =>
+            Array.isArray(message.content) && message.content.some(part => part.type === 'image_url')));
         assert.equal((await phone.call(route + '/messages')).messages.filter(m => m.role === 'assistant').length, 1);
         assert.deepEqual(events.at(-1), ['aborted']);
     } finally {
         observer.abort();
         await observedDone;
     }
+});
+
+test('Core lets ToolBox translate a text-only model input through its native media preprocessor', async t => {
+    const provider = await localProvider(t);
+    const { chat, pluginManager } = host(provider);
+    const model = 'fixture-text-only';
+    const description = 'native media preprocessor described the fixture image';
+    t.mock.method(require(BOX + '/modules/multiModalConfigStore'), 'getForceTranslateModels', () => [model]);
+    const order = pluginManager.preprocessorOrder;
+    const previous = pluginManager.messagePreprocessors.get('ImageProcessor');
+    const translate = pluginManager.executeMessagePreprocessor;
+    let translated = 0;
+    pluginManager.messagePreprocessors.set('ImageProcessor', {});
+    pluginManager.preprocessorOrder = [...order, 'ImageProcessor'];
+    pluginManager.executeMessagePreprocessor = (name, messages, config) => {
+        if (name !== 'ImageProcessor') return translate(name, messages, config);
+        return messages.map(message => {
+            if (!Array.isArray(message.content)) return message;
+            return { ...message, content: message.content.map(part => {
+                if (part.type !== 'image_url') return part;
+                assert.match(part.image_url.url, /^data:image\/jpeg;base64,/);
+                translated++;
+                return { type: 'text', text: description };
+            }) };
+        });
+    };
+    t.after(() => {
+        pluginManager.executeMessagePreprocessor = translate;
+        pluginManager.preprocessorOrder = order;
+        if (previous) pluginManager.messagePreprocessors.set('ImageProcessor', previous);
+        else pluginManager.messagePreprocessors.delete('ImageProcessor');
+    });
+    const f = await coreFixture(t, chat, {
+        modelCatalog: async () => ({ status: 200, data: { data: [{ id: model, input_modalities: ['text'] }] } })
+    });
+    const { descriptor } = await f.define({ config: { ...fixtureConfig, model } });
+    const desktop = await f.desktop();
+    const png = await require(BOX + '/node_modules/sharp')({
+        create: { width: 16, height: 16, channels: 3, background: '#443322' }
+    }).png().toBuffer();
+    const file = path.join(desktop.data, 'UserData', 'attachments', 'translate.png');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, png);
+    const accepted = await desktop.runtime.coreSingle.send(descriptor, {
+        id: 'native-image-translation', role: 'user', content: 'Please describe this image.',
+        attachments: [{ id: 'translate-image', name: 'translate.png', type: 'image/png', size: png.length, internalPath: file }]
+    });
+    const id = accepted.serverSession.executionId;
+    await wait(() => {
+        const work = f.core.store.work(id);
+        if (work.error_code) throw Error(work.error_code);
+        return work.status === 'completed';
+    }, 'native translated turn completed');
+    assert.equal(translated, 1);
+    assert.equal(provider.calls.length, 1);
+    assert.equal(provider.calls[0].model, model);
+    assert.ok(provider.calls[0].messages.some(message => Array.isArray(message.content) &&
+        message.content.some(part => part.type === 'text' && part.text === description)));
+    assert.ok(!provider.calls[0].messages.some(message => Array.isArray(message.content) &&
+        message.content.some(part => part.type === 'image_url')));
 });
 
 test('Core only requeues undispatched Work and commits a matching pending final after process death', async () => {

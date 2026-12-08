@@ -30,9 +30,6 @@ class LocalWorkspace {
         this.actor = actor;
         this.store = store;
         this.grants = new Set([workspace]);
-        const imageModels = JSON.parse(process.env.VCP_CORE_IMAGE_MODELS || '[]');
-        if (!Array.isArray(imageModels) || imageModels.some(model => typeof model !== 'string')) throw failure('INVALID_CORE_IMAGE_MODELS');
-        this.imageModels = imageModels;
         this.configValidator = new ExecutionConfiguration(agentManager || require('../modules/agentManager'));
         db.exec(`CREATE TABLE IF NOT EXISTS core_topics (
             id TEXT PRIMARY KEY, owner_type TEXT NOT NULL, owner_id TEXT NOT NULL, native_topic TEXT NOT NULL,
@@ -77,7 +74,7 @@ class LocalWorkspace {
             key !== localTopicKey(ownerType, ownerId, topicId) ||
             typeof name !== 'string' || !name.trim() || name.length > 200) throw failure('INVALID_CORE_TOPIC', 400);
         if (ownerType === 'group' && !supportsGroup(config?.group)) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
-        const value = await this.configValidator.normalize({ ownerType, imageModels: this.imageModels }, config);
+        const value = await this.configValidator.normalize({ ownerType }, config);
         reauthorize();
         if (this.ownerRecord(ownerType, ownerId)?.deleted) throw failure('CORE_OWNER_DELETED', 404);
         const previous = this.db.prepare('SELECT * FROM core_topics WHERE id=?').get(key);
@@ -188,7 +185,7 @@ class LocalWorkspace {
 
     async defineAgent(id, body, reauthorize) {
         if (!localId(id)) throw failure('INVALID_CORE_OWNER', 400);
-        const config = await this.configValidator.normalize({ ownerType: 'agent', imageModels: this.imageModels }, body?.config);
+        const config = await this.configValidator.normalize({ ownerType: 'agent' }, body?.config);
         const { tavernRules, executionPolicy, ...agent } = config;
         reauthorize();
         const prior = this.ownerRecord('agent', id);

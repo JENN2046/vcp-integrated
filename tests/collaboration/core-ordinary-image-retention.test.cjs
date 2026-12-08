@@ -51,7 +51,7 @@ test('ordinary Core PWA image send commits its links with admission and never re
     let core,mobile,browser,clock,mainSend,postReceipt,holdLookup=false,admissionClock,associationClock;
     const install=()=>{
         core=new CoreService({directory,workspace:'personal',chat,remoteConfig:{origin,hours:720}});
-        core.local.imageModels.push('synthetic');mobile=core.remote.router('mobile');
+        mobile=core.remote.router('mobile');
     };
     app.use(express.json());
     app.use((req,res,next)=>{

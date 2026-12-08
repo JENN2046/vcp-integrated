@@ -2,7 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { CHAT, coreFixture, host, localProvider, wait } = require('./fixtures/coreSingleHarness.cjs');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { BOX, CHAT, coreFixture, host, localProvider, wait } = require('./fixtures/coreSingleHarness.cjs');
 
 const members = [
     { id: 'memberA', name: 'Member A', model: 'synthetic', systemPrompt: 'First speaker' },
@@ -35,8 +37,15 @@ test('Core regular groups share native scheduling, context and official history 
         (payload, type) => events.push({ payload, type }), { signal: observer.signal, envelope: true }).catch(error => { if (!observer.signal.aborted) throw error; });
     const settled = id => wait(() => f.core.store.work(id)?.status === 'completed', 'group completion');
     try {
+        const png = await require(BOX + '/node_modules/sharp')({
+            create: { width: 16, height: 16, channels: 3, background: '#ff5500' }
+        }).png().toBuffer();
+        const file = path.join(desktop.data, 'UserData', 'attachments', 'group-image.png');
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, png);
         const sent = await desktop.runtime.coreSingle.send(sequential.descriptor,
-            { id: 'native-group-user', role: 'user', content: 'Group fixture prompt' });
+            { id: 'native-group-user', role: 'user', content: 'Group fixture prompt',
+                attachments: [{ id: 'group-image', name: 'group-image.png', type: 'image/png', size: png.length, internalPath: file }] });
         const id = sent.serverSession.executionId;
         await settled(id);
         const snapshot = await reader.call(sequential.route + '/messages');
@@ -48,6 +57,8 @@ test('Core regular groups share native scheduling, context and official history 
             snapshot.messages.slice(1).map(row => [id, 'group', row.agentId, row.id]));
         assert.match(traces[1].request.messages.map(message => message.parts.map(part => part.text).join('')).join(' '), /Second speaker/);
         assert.match(JSON.stringify(provider.calls[1].messages), /core reply/);
+        assert.equal(provider.calls.slice(0, 2).filter(call => call.messages.some(message =>
+            Array.isArray(message.content) && message.content.some(part => part.type === 'image_url'))).length, 2);
         await wait(() => events.some(row => row.type === 'work_state' && row.payload.status === 'completed'), 'group observation final');
         await t.test('nonstream group previews carry both speaker identities', () => {
             const previews = events.filter(row => row.type === 'work_preview' && row.payload.speaker);

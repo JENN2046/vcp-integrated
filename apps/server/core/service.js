@@ -202,7 +202,7 @@ class CoreService {
         const budget = { bytes: 0 };
         const messages = await effectiveRequest(history, config, latest, async message => {
             const parts = message.attachments?.length
-                ? await this.attachments.content(topic.key, message, config.imageSupported, budget, { nativeImages: true })
+                ? await this.attachments.content(topic.key, message, budget)
                 : [{ type: 'text', text: message.content }];
             return this.desktopContext.appendReferences(message, parts);
         });
@@ -247,14 +247,10 @@ class CoreService {
             if (!ids.includes(model)) throw failure('CORE_MODEL_NOT_ALLOWED', 409);
         }
         const prepared = await this.prepareAdmissionConfiguration(topic);
-        let config = prepared.config;
-        if (hasModel) config = { ...config, model, imageSupported: this.local.imageModels.includes(model) };
+        const config = hasModel ? { ...prepared.config, model } : prepared.config;
         if (topic.ownerType === 'group') {
             if (!this.supportsGroup(config.group) || topic.game) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
             Object.assign(config, { groupId: topic.ownerId, topicId: topic.topicId });
-        }
-        if (attachments.length || this.store.hasMediaHistory(topic.key)) {
-            config = await this.visualCapabilities(config);
         }
         reauthorize();
         let admitted = false;
@@ -265,9 +261,7 @@ class CoreService {
             const files = this.attachments.claim(principal, topic.key, attachments, admittedAt);
             const imageSend = admittedAt !== undefined && files.some(file => file.type.startsWith('image/'));
             for (const file of files) {
-                if (file.type.startsWith('image/')) {
-                    if (!(config.group ? config.imageModels?.length : config.imageSupported)) throw failure('MODEL_IMAGE_UNSUPPORTED');
-                } else if (!isPlaybackMedia(file.type) && !file.extractedText?.trim()) {
+                if (!file.type.startsWith('image/') && !isPlaybackMedia(file.type) && !file.extractedText?.trim()) {
                     throw failure('ATTACHMENT_TEXT_UNAVAILABLE', 422);
                 }
             }
@@ -300,7 +294,7 @@ class CoreService {
         if (prior?.redoSettled) throw failure('CORE_REGENERATION_REQUEST_SETTLED');
         if (prior) return prior;
         const prepared = await this.prepareAdmissionConfiguration(topic);
-        const config = this.store.hasMediaHistory(topic.key) ? await this.visualCapabilities(prepared.config) : prepared.config;
+        const config = prepared.config;
         reauthorize();
         const receipt = this.store.admit(topic, actor.principal, requestId, input, () => {
             prepared.assertCurrent();
@@ -328,7 +322,7 @@ class CoreService {
         const prior = this.store.replay(actor.principal, body.requestId, { key: topic.key, op: 'send', input });
         if (prior) return prior;
         const prepared = await this.prepareAdmissionConfiguration(topic);
-        const config = this.store.hasMediaHistory(topic.key) ? await this.visualCapabilities(prepared.config) : prepared.config;
+        const config = prepared.config;
         if (!this.supportsGroup(config.group) || topic.game && !game) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
         if (config.group.mode === 'jev' && !internal) throw failure('CORE_JEV_USE_SESSION_COMMAND');
         if (!config.group.members.includes(body.agentId) || !config.agents.some(agent => agent.id === body.agentId && !agent.unavailable)) {
@@ -660,29 +654,6 @@ class CoreService {
         return result;
     }
 
-    async visualCapabilities(config) {
-        if (!this.modelCatalog) return config;
-        const { resolveEffectiveModel } = require('@vcp/core-rules/group/modelSelection');
-        const models = config.group
-            ? [...new Set(config.agents.filter(agent => !agent.unavailable)
-                .map(agent => resolveEffectiveModel(config.group, agent).effectiveModel))]
-            : [config.model];
-        // A catalog row can describe real modalities. If it only exposes an
-        // ID, retain the host's explicit compatibility setting for that model.
-        let catalog;
-        try { catalog = await this.modelCatalog({ signal: AbortSignal.timeout(5000), chatOnly: true }); }
-        catch { return config; }
-        if (catalog?.status < 200 || catalog?.status >= 300 || !Array.isArray(catalog?.data?.data)) return config;
-        const supports = id => {
-            const row = catalog.data.data.find(model => model?.id === id);
-            const modalities = row?.input_modalities ?? row?.architecture?.input_modalities;
-            if (Array.isArray(modalities)) return modalities.includes('image');
-            return this.local.imageModels.includes(id);
-        };
-        return config.group ? { ...config, imageModels: models.filter(supports) }
-            : { ...config, imageSupported: supports(config.model) };
-    }
-
     async availableChatModelIds() {
         if (!this.modelCatalog) throw failure('CORE_MODEL_CATALOG_UNAVAILABLE', 503);
         let result;
@@ -719,7 +690,7 @@ class CoreService {
             throw failure('CORE_MODEL_NOT_ALLOWED', 409);
         }
         const config = await this.local.configValidator.normalize(
-            { ownerType: 'agent', imageModels: this.local.imageModels },
+            { ownerType: 'agent' },
             { name: input.name, systemPrompt: input.instructions || `你是 ${input.name}。\n{{toolbox:VCPDailyNoteGuide}}\n{{toolbox:VCPMemoToolBox}}\n在正式个人记忆域记录或检索自己的日记时，可省略 folder；新建和整理时可省略 maid。`, model: input.model, streamOutput: true }
         );
         reauthorize();

@@ -239,28 +239,19 @@ class AttachmentStore{
   }return result;
   });
  }
- async content(key,message,imageSupported,budget={bytes:0},{nativeImages=false,omitUnsupportedImages=false}={}){
+ async content(key,message,budget={bytes:0}){
   const imagePart=(type,base64)=>({type:'image_url',image_url:{url:`data:${type};base64,${base64}`}});
   const parts=[{type:'text',text:message.content||''}];
   for(const a of message.attachments||[]){
    const metadata=this.locate(key,message.id,a.id,false);
-   // The shared worker selected this attachment from a frozen Journal window.
-   if(nativeImages&&(a.type?.startsWith('image/')||metadata.blob.type.startsWith('image/'))&&metadata.blob.hash!==(a.blobHash||a.hash))throw fail('ATTACHMENT_BLOB_MISSING',404);
+   // The Work selected this attachment from its frozen history.
+   if((a.type?.startsWith('image/')||metadata.blob.type.startsWith('image/'))&&metadata.blob.hash!==(a.blobHash||a.hash))throw fail('ATTACHMENT_BLOB_MISSING',404);
    const type=metadata.blob.type;
    if(isPlaybackMedia(type)){parts[0].text+=`\n\n[附件：${a.name}，仅供客户端播放]`;continue;}
-   if(omitUnsupportedImages&&!imageSupported&&(type.startsWith('image/')||a.frameHashes?.length||a.imageFrames?.length)){
-    if(a.extractedText?.trim())parts[0].text+=`\n\n[附加文件: ${a.name}]\n${a.extractedText}`;
-    else parts[0].text+=`\n\n[附件：${a.name}，当前模型不支持查看图像]`;
-    continue;
-   }
    budget.bytes+=metadata.blob.size;if(budget.bytes>MAX_FILE)throw fail('ATTACHMENT_REQUEST_BUDGET',413);
    const bytes=this.readBlob(metadata.blob.hash);
    if(type.startsWith('image/')){
-    if(!imageSupported)throw fail('MODEL_IMAGE_UNSUPPORTED');
-    if(!nativeImages){
-     parts.push(imagePart(type,bytes.toString('base64')));
-     continue;
-    }
+    // ToolBox owns media translation after native model selection.
     const {frames}=await attachmentImages(require('sharp'),bytes,{
      gif:type==='image/gif',
      limitInputPixels:MAX_IMAGE_PIXELS,
@@ -276,8 +267,23 @@ class AttachmentStore{
      parts.push(imagePart('image/jpeg',frame.toString('base64')));
     }
    }
-   else if(a.frameHashes?.length){if(!imageSupported)throw fail('MODEL_IMAGE_UNSUPPORTED');if(a.extractedText)parts[0].text+=`\n\n[附加文件: ${a.name}]\n${a.extractedText}`;for(let i=0;i<a.frameHashes.length;i++){const frame=this.frame(key,message.id,a.id,i);budget.bytes+=frame.bytes.length;if(budget.bytes>MAX_FILE)throw fail('ATTACHMENT_REQUEST_BUDGET',413);parts.push({type:'image_url',image_url:{url:`data:${frame.blob.type};base64,${frame.bytes.toString('base64')}`}});}}
-   else if(a.imageFrames?.length){if(!imageSupported)throw fail('MODEL_IMAGE_UNSUPPORTED');for(const frame of a.imageFrames){const binary=Buffer.from(frame,'base64'),type=detect(binary,binary[0]===137?'frame.png':'frame.jpg');if(!type.startsWith('image/'))throw fail('ATTACHMENT_TYPE_REJECTED');budget.bytes+=binary.length;if(budget.bytes>MAX_FILE)throw fail('ATTACHMENT_REQUEST_BUDGET',413);parts.push({type:'image_url',image_url:{url:`data:${type};base64,${frame}`}});}}
+   else if(a.frameHashes?.length){
+    if(a.extractedText)parts[0].text+=`\n\n[附加文件: ${a.name}]\n${a.extractedText}`;
+    for(let index=0;index<a.frameHashes.length;index++){
+     const frame=this.frame(key,message.id,a.id,index);
+     budget.bytes+=frame.bytes.length;if(budget.bytes>MAX_FILE)throw fail('ATTACHMENT_REQUEST_BUDGET',413);
+     parts.push(imagePart(frame.blob.type,frame.bytes.toString('base64')));
+    }
+   }
+   else if(a.imageFrames?.length){
+    for(const frame of a.imageFrames){
+     const binary=Buffer.from(frame,'base64');
+     const type=detect(binary,binary[0]===137?'frame.png':'frame.jpg');
+     if(!type.startsWith('image/'))throw fail('ATTACHMENT_TYPE_REJECTED');
+     budget.bytes+=binary.length;if(budget.bytes>MAX_FILE)throw fail('ATTACHMENT_REQUEST_BUDGET',413);
+     parts.push(imagePart(type,frame));
+    }
+   }
    else if(typeof a.extractedText==='string'&&a.extractedText.trim())parts[0].text+=`\n\n[附加文件: ${a.name}]\n${a.extractedText}\n[/附加文件结束: ${a.name}]`;
    else throw fail('ATTACHMENT_TEXT_UNAVAILABLE');
   }return parts;
