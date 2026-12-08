@@ -60,7 +60,7 @@ export interface PluginManifest {
   displayName?: string;
   description?: string;
   version?: string;
-  configSchema?: Record<string, string>;
+  configSchema?: Record<string, string | { type?: string; group?: string }>;
   configSchemaDescriptions?: Record<string, string>;
   defaults?: Record<string, string>;
   icon?: string;

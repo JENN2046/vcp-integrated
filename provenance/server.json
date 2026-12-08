@@ -3508,5 +3508,15 @@
       "source": "candidate",
       "sha256": "ba0cc73bb6c4b8821e372da52646bf65a9a407ac3023e8869d83aa6f8e3c0466"
     }
+  },
+  "upstreamUpdateR2": {
+    "integratedBase": "57e32b3c57eac807461963489f7aee40df0662a2",
+    "comparisonTarget": "b4afaaadd40455005665ddfac01a65e183fe67cd",
+    "scope": "partial",
+    "inherited": {
+      "WeatherReporter": "Native retry and partial-cache behavior plus the QWeather weatheralert/v1 endpoint. Retains the Integrated external cache directory.",
+      "AdminPanel-Vue": "Native grouped configuration fields, retaining the existing plugin state and configuration save path.",
+      "VideoGenerator": "Native MiniMax-H3 support and template changes. The existing blocked manifest remains blocked."
+    }
   }
 }

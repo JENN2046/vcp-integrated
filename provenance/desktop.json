@@ -256,5 +256,13 @@
       "evidence": "tests/topic-sponsor-task-dispatch.test.cjs failed five isolated native cases: dispatch from single source, dispatch from group source, repeat after target creation before entry, invalid or ambiguous destination, and idle-only Flowlock task dispatch. tests/topic-sponsor-delivery.test.cjs and tests/topic-sponsor-service-routing.test.cjs passed 22 existing cases.",
       "followUp": "STABILITY-R1 should keep source and destination authorization, tombstones and idempotent identity in view when assessing new-task ownership. No formal new-topic support is claimed. A separately isolated native-only Profile may use a future host-native implementation once writer ownership and replay are verified."
     }
+  },
+  "upstreamUpdateR2": {
+    "integratedBase": "57e32b3c57eac807461963489f7aee40df0662a2",
+    "comparisonTarget": "8a7d665547f50abf318986636e917c7dee57cede",
+    "scope": "partial",
+    "inherited": {
+      "0461b04f": "Native pattern highlighting skips SVG, Mermaid and MathML subtrees."
+    }
   }
 }

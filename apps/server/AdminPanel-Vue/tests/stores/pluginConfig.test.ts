@@ -51,8 +51,8 @@ describe("plugin config store", () => {
         manifest: {
           name: "calendar",
           configSchema: {
-            ENABLED: "boolean",
-            RETRIES: "integer",
+            ENABLED: { type: "boolean", group: " Schedule " },
+            RETRIES: { type: "integer", group: "Schedule" },
             TITLE: "string",
           },
           defaults: {
@@ -97,9 +97,13 @@ describe("plugin config store", () => {
 
     expect(store.pluginData?.manifest.name).toBe("calendar");
     expect(store.hasConfigSchema).toBe(true);
+    expect(store.schemaGroups.map(({ name, entries }) => [name, entries.map(({ key, type, value }) => [key, type, value])])).toEqual([
+      ["Schedule", [["ENABLED", "boolean", true], ["RETRIES", "integer", 3]]],
+      ["Schema 定义的配置", [["TITLE", "string", "DefaultTitle"]]],
+    ]);
 
-    const enabledEntry = store.configEntries.find((entry) => entry.key === "ENABLED");
-    const retriesEntry = store.configEntries.find((entry) => entry.key === "RETRIES");
+    const enabledEntry = store.schemaEntries.find((entry) => entry.key === "ENABLED");
+    const retriesEntry = store.schemaEntries.find((entry) => entry.key === "RETRIES");
     const customEntry = store.configEntries.find((entry) => entry.key === "CUSTOM_KEY");
 
     expect(enabledEntry?.type).toBe("boolean");
