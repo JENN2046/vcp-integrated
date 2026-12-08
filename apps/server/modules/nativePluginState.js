@@ -100,9 +100,22 @@ function contract(manifest) {
     }))).digest('hex');
 }
 
+function stateMatchesContract(manifest, previous) {
+    if (contract(manifest) === previous) return true;
+    // DailyNoteManager's archive command only extends the native action
+    // catalog. Core still denies it, and HumanTool separately requires an
+    // exact action grant. Existing enablement and config remain compatible.
+    const commands = manifest.capabilities?.invocationCommands;
+    if (manifest.name !== 'DailyNoteManager' || !Array.isArray(commands)) return false;
+    const beforeArchive = commands.filter(entry => entry.commandIdentifier !== 'archive');
+    return beforeArchive.length === commands.length - 1 && contract({
+        ...manifest, capabilities: { ...manifest.capabilities, invocationCommands: beforeArchive },
+    }) === previous;
+}
+
 function apply(record, state) {
     if (!state) return record;
-    if (state.name !== record.name || state.contract !== contract(record.manifest)) {
+    if (state.name !== record.name || !stateMatchesContract(record.manifest, state.contract)) {
         return { ...record, staleState: true };
     }
     const manifest = { ...record.manifest };

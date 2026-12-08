@@ -26,3 +26,15 @@ test('archive does not create a merged note or enqueue an upsert', async t => {
   const merged = await manager.processToolCall({ command:'organize', urls:url, maid:'V学术', folder:'V学术论文库', Date:'2026-12-07', Content:'合并正文', Tag:'测试' });
   assert.equal(merged.status,'success'); assert.equal(merged.mutationPaths.upserts.length,1); assert.match(await fs.readFile(merged.mutationPaths.upserts[0],'utf8'),/合并正文/);
 });
+test('the additive archive action preserves an existing native plugin state', async () => {
+  const state = require('../modules/nativePluginState');
+  const manifest = JSON.parse(await fs.readFile(path.join(__dirname, '../Plugin/DailyNoteManager/plugin-manifest.json.block'), 'utf8'));
+  const original = { ...manifest, capabilities: { ...manifest.capabilities,
+    invocationCommands: manifest.capabilities.invocationCommands.filter(command => command.commandIdentifier !== 'archive'),
+  } };
+  const settings = { name:manifest.name, enabled:true, configText:'DebugMode=false\n', contract:state.contract(original) };
+  const record = state.apply({ manifest, enabled:false }, settings);
+  assert.equal(record.enabled, true);
+  assert.equal(record.managedState.configText, settings.configText);
+  assert.equal(state.apply({ manifest:{...manifest, entryPoint:{ script:'other.js' }}, enabled:false }, settings).staleState, true);
+});
