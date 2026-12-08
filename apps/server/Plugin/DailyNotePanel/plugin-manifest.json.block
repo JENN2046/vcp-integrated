@@ -6,6 +6,7 @@
   "description": "通过 PluginManager 在主服务上注册 DailyNotePanel 的静态页面端点和 dailynote API 端点。第一阶段使用测试前缀 /DailyNotePanel2 与 /dailynote_api2，验证通过后可切换为正式前缀。",
   "author": "B3000Kcn & DBL1F7E5",
   "pluginType": "service",
+  "requiresKnowledgeBaseManager": true,
   "entryPoint": {
     "script": "index.js"
   },

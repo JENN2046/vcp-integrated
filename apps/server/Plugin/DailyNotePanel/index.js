@@ -1,6 +1,12 @@
 const path = require("path");
 const express = require("express");
 
+let runExternalFileMutation;
+
+function initialize(_config, { knowledgeBaseManager } = {}) {
+  runExternalFileMutation = knowledgeBaseManager?.runExternalFileMutation?.bind(knowledgeBaseManager);
+}
+
 /**
  * DailyNotePanel 路由胶水插件
  *
@@ -166,6 +172,7 @@ function hoistDailyNoteRoutesBeforeAdminPanelCatchAll(
  * @param {string} projectBasePath VCP 主项目根目录（即包含 server.js 的那个目录）
  */
 function registerRoutes(app, adminApiRouter, pluginConfig, projectBasePath) {
+  if (!runExternalFileMutation) throw new Error("DailyNotePanel requires the native file mutation coordinator");
   const debug = !!pluginConfig.DebugMode;
 
   const panelPrefix =
@@ -208,7 +215,8 @@ function registerRoutes(app, adminApiRouter, pluginConfig, projectBasePath) {
   ));
   const dailyNotesRoutes = dailyNotesRoutesFactory(
     dailyNoteRootPath,
-    !!pluginConfig.DebugMode
+    debug,
+    { runExternalFileMutation }
   );
 
   if (debug) {
@@ -233,5 +241,6 @@ function registerRoutes(app, adminApiRouter, pluginConfig, projectBasePath) {
 }
 
 module.exports = {
+  initialize,
   registerRoutes,
 };

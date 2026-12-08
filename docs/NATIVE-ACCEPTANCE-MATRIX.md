@@ -209,6 +209,8 @@
 
 ## Issue #25 插件交付验收
 
+本次发行范围为 R2 Partial Convergence + Native Plugin Delivery。DailyNotePanel 的文件写入使用现有 KnowledgeBaseManager 协调回调，VCPEverything 的有效 HTTP 端口由原生配置传递。
+
 使用 [Integration Seam](../.github/workflows/integration-seam.yml) 对固定上游清单、集成源码、解包后的 Core、桌面 ASAR 和原生清单发现分别检查。Core 解包检查实际安装锁定依赖，删除清单和二进制的反向用例必须失败。通过的发现检查仅表明原生宿主识别清单，插件启用、可选 Python 环境、Provider 和实机业务调用分别验收。
 
 Windows x64 实机、原有桌面启停和配置接续、包含有效正式凭据的日用验证以及统一上游 R2 全跨度升级仍需取得独立证据。Issue #25 由正式日用验收结案。

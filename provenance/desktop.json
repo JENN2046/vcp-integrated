@@ -258,6 +258,7 @@
     }
   },
   "upstreamUpdateR2": {
+    "releaseScope": "R2 Partial Convergence + Native Plugin Delivery",
     "integratedBase": "57e32b3c57eac807461963489f7aee40df0662a2",
     "comparisonTarget": "8a7d665547f50abf318986636e917c7dee57cede",
     "scope": "partial",
