@@ -1,0 +1,407 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { JSDOM } from 'jsdom';
+
+import {
+    AUTO_COMPACT_RATIO,
+    PRESSURE_RING_CIRCUMFERENCE,
+    REMIND_RATIO,
+    computeContextPressureSnapshot,
+    estimateDraftTokens,
+    formatPressurePercent,
+    formatTokenCount,
+    mountComposerContextPressure,
+    resolvePressureLevel,
+} from '../modules/renderer/composerContextPressure.js';
+import { preflightContextSend } from '../modules/chat/contextCompactionService.js';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..');
+const tick = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms));
+
+test('formatTokenCount / formatPressurePercent / estimateDraftTokens 纯函数契约', () => {
+    assert.equal(formatTokenCount(0), '0');
+    assert.equal(formatTokenCount(-12), '0');
+    assert.equal(formatTokenCount(842), '842');
+    assert.equal(formatTokenCount(12400), '12.4K');
+    assert.equal(formatTokenCount(10000), '10K');
+    assert.equal(formatTokenCount(370400), '370K');
+    assert.equal(formatTokenCount(1_000_000), '1M');
+    assert.equal(formatTokenCount(1_250_000), '1.25M');
+
+    assert.equal(formatPressurePercent(0), '0%');
+    assert.equal(formatPressurePercent(0.004), '<1%');
+    assert.equal(formatPressurePercent(0.004, { precise: true }), '0.4%');
+    assert.equal(formatPressurePercent(0.376), '38%');
+    assert.equal(formatPressurePercent(1.2), '120%');
+    assert.equal(formatPressurePercent(1.2, { precise: true }), '120%');
+
+    assert.equal(estimateDraftTokens({ text: '', attachments: [] }), 0);
+    const withImage = estimateDraftTokens({
+        text: '请帮我分析这张图',
+        attachments: [{ type: 'image/png', name: 'shot.png' }],
+    });
+    assert.ok(withImage >= 765, '图片附件应计入图像 token 估算');
+});
+
+test('草稿恢复格式中的图片名称、MIME 和帧都参与估算', () => {
+    const restoredImage = {
+        originalName: 'shot.png',
+        localPath: 'attachments/shot.png',
+        file: { name: 'shot.png', type: 'image/png', size: 1024 },
+        _fileManagerData: {},
+    };
+    const count = attachment => estimateDraftTokens({ attachments: [attachment] });
+    const nameTokens = count({ name: 'shot.png' });
+    assert.ok(nameTokens > 0);
+    assert.equal(count(restoredImage), nameTokens + 765);
+    assert.equal(count({
+        ...restoredImage, file: undefined, _fileManagerData: { fileType: 'image/png' },
+    }), nameTokens + 765);
+    assert.equal(count({
+        ...restoredImage, _fileManagerData: { imageFrames: [] }, imageFrames: ['frame-1', 'frame-2'],
+    }), nameTokens + 2 * 765, '空的元数据帧列表不应遮蔽真实帧，也不应额外叠加 MIME 估算');
+});
+
+test('resolvePressureLevel 覆盖待命 / 无上限 / 四级水位与自动压缩阈值', () => {
+    assert.equal(resolvePressureLevel({ hasConversation: false, totalTokens: 50000, limit: 100000 }), 'idle');
+    assert.equal(resolvePressureLevel({ hasConversation: true, totalTokens: 0, limit: null }), 'idle');
+    assert.equal(resolvePressureLevel({ hasConversation: true, totalTokens: 12000, limit: null }), 'unbounded');
+    assert.equal(resolvePressureLevel({ hasConversation: true, totalTokens: 20000, limit: 100000 }), 'cool');
+    assert.equal(resolvePressureLevel({ hasConversation: true, totalTokens: 52000, limit: 100000 }), 'warm');
+    assert.equal(resolvePressureLevel({ hasConversation: true, totalTokens: 75000, limit: 100000 }), 'high');
+    assert.equal(resolvePressureLevel({ hasConversation: true, totalTokens: 90000, limit: 100000 }), 'critical');
+    assert.equal(resolvePressureLevel({ hasConversation: true, totalTokens: 105000, limit: 100000 }), 'critical');
+});
+
+test('computeContextPressureSnapshot 锚定上游实报 usage 并对齐 limit * 0.85 自动压缩线', () => {
+    const history = [
+        { id: 'u1', role: 'user', content: 'hello' },
+        {
+            id: 'a1',
+            role: 'assistant',
+            content: 'world',
+            contextUsage: {
+                inputTokens: 100_000,
+                prefixEstimate: 2,
+            },
+        },
+        { id: 'u2', role: 'user', content: '后续追加的一段对话内容' },
+    ];
+    const snap = computeContextPressureSnapshot({
+        selectedItem: {
+            id: 'agent-1',
+            type: 'agent',
+            config: { contextTokenLimit: 200_000, systemPrompt: 'sys' },
+        },
+        topicId: 'topic-1',
+        history,
+        settings: { enableContextCompaction: true },
+    });
+
+    assert.equal(snap.hasConversation, true);
+    assert.equal(snap.source, 'provider_usage');
+    assert.ok(snap.totalTokens >= 100_000, '应以 provider_usage 为基准叠加增量');
+    assert.equal(snap.autoCompactTokens, Math.floor(200_000 * AUTO_COMPACT_RATIO));
+    assert.equal(snap.remindTokens, Math.floor(200_000 * REMIND_RATIO));
+    assert.equal(snap.level, 'warm');
+    assert.equal(snap.compactionEnabled, true);
+    assert.equal(snap.canCompact, true);
+});
+
+test('formal Core previews keep the authoritative History scope and hide the local threshold', () => {
+    const snapshot = computeContextPressureSnapshot({
+        selectedItem: {
+            id: 'agent-1',
+            type: 'agent',
+            config: { contextTokenLimit: 4096, contextMessageWindowSize: 1 },
+        },
+        topicId: 'topic-1',
+        authority: { success: true, core: true },
+        history: [
+            { role: 'user', content: 'Earlier request' },
+            { role: 'assistant', content: 'Reply', contextUsage: { inputTokens: 1024 } },
+        ],
+        settings: { enableContextCompaction: true },
+    });
+
+    assert.equal(snapshot.effectiveMessageCount, 2);
+    assert.equal(snapshot.source, 'provider_usage');
+    assert.equal(snapshot.autoCompactTokens, null);
+});
+
+test('消息窗口采用发送预检的截窗规则：不使用旧锚点，草稿占一条，跳过孤立工具结果', async () => {
+    const agentConfig = { contextTokenLimit: 10_000, contextMessageWindowSize: 2 };
+    const selectedItem = { id: 'agent-1', type: 'agent', config: agentConfig };
+    const topicId = 'topic-1';
+    const pendingMessage = { id: 'draft', role: 'user', content: 'new' };
+    const assistant = { id: 'a1', role: 'assistant', content: 'hi' };
+    const fixtures = [
+        [
+            { id: 'u1', role: 'user', content: 'hello' },
+            { ...assistant, contextUsage: { inputTokens: 9_900 } },
+        ],
+        [
+            { id: 'u1', role: 'user', content: 'hello'.repeat(10_000) },
+            assistant,
+        ],
+        [
+            { ...assistant, tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'example', arguments: '{}' } }] },
+            { id: 'tool-1', role: 'tool', tool_call_id: 'call-1', content: 'result'.repeat(10_000) },
+        ],
+    ];
+    for (const [index, history] of fixtures.entries()) {
+        const snapshot = computeContextPressureSnapshot({
+            selectedItem, topicId, history, draft: { text: pendingMessage.content },
+        });
+        const preflight = await preflightContextSend({
+            electronAPI: {}, agentConfig, context: { agentId: selectedItem.id, topicId }, history, pendingMessage,
+        });
+        assert.equal(snapshot.source, 'estimate');
+        assert.equal(snapshot.totalTokens, preflight.tokens);
+        assert.equal(preflight.shouldCompact, false);
+        assert.equal(snapshot.effectiveMessageCount, index === 2 ? 0 : 1);
+    }
+    const withoutDraft = computeContextPressureSnapshot({ selectedItem, topicId, history: fixtures[0] });
+    assert.equal(withoutDraft.source, 'estimate', '即使没有草稿、历史刚好装满窗口，也不能使用整话题锚点');
+    assert.equal(withoutDraft.effectiveMessageCount, 2);
+});
+
+test('computeContextPressureSnapshot 正确处理未开启压缩、群聊与流式增长', () => {
+    const disabledSnap = computeContextPressureSnapshot({
+        selectedItem: { id: 'a1', type: 'agent', config: { contextTokenLimit: 100_000 } },
+        topicId: 't1',
+        history: [{ id: 'u1', role: 'user', content: 'hi' }],
+        settings: { enableContextCompaction: false },
+    });
+    assert.equal(disabledSnap.compactionEnabled, false);
+    assert.equal(disabledSnap.canCompact, false);
+    assert.match(disabledSnap.compactDisabledReason, /开启上下文智能压缩/);
+
+    const groupSnap = computeContextPressureSnapshot({
+        selectedItem: { id: 'g1', type: 'group', config: {} },
+        topicId: 't1',
+        history: [{ id: 'u1', role: 'user', content: '群聊消息' }],
+        settings: { enableContextCompaction: true },
+    });
+    assert.equal(groupSnap.level, 'unbounded');
+    assert.equal(groupSnap.canCompact, false);
+    assert.match(groupSnap.compactDisabledReason, /单聊/);
+
+    const streamingSnap = computeContextPressureSnapshot({
+        selectedItem: { id: 'a1', type: 'agent', config: { contextTokenLimit: 100_000 } },
+        topicId: 't1',
+        history: [{ id: 'u1', role: 'user', content: 'hi' }],
+        settings: { enableContextCompaction: true },
+        liveStream: { active: true, itemId: 'a1', topicId: 't1', messageId: 'm-live', text: '正在流式输出的回复内容'.repeat(40) },
+    });
+    assert.equal(streamingSnap.isStreaming, true);
+    assert.ok(streamingSnap.liveStreamTokens > 0);
+    assert.equal(streamingSnap.canCompact, false);
+    assert.match(streamingSnap.compactDisabledReason, /回复结束/);
+});
+
+test('mountComposerContextPressure JSDOM 交互：SVG 双同步、浮卡展开收起、手动压缩与错误提示', async () => {
+    const dom = new JSDOM(`
+        <!doctype html><html><body>
+            <div class="chat-input-card">
+                <textarea id="messageInput"></textarea>
+                <div class="chat-input-actions">
+                    <button id="contextPressureBtn" class="chat-context-pressure-button" type="button">
+                        <svg class="vcp-pressure-ring-svg" viewBox="0 0 24 24">
+                            <circle class="vcp-pressure-ring-track" cx="12" cy="12" r="8" />
+                            <circle class="vcp-pressure-ring-progress" cx="12" cy="12" r="8" stroke-dasharray="50.27" stroke-dashoffset="50.27" />
+                            <circle class="vcp-pressure-ring-core" cx="12" cy="12" r="2.6" />
+                        </svg>
+                        <span class="vcp-pressure-badge">--</span>
+                    </button>
+                </div>
+            </div>
+        </body></html>
+    `);
+    const { window } = dom;
+    const { document } = window;
+    const button = document.getElementById('contextPressureBtn');
+    const card = document.querySelector('.chat-input-card');
+    const input = document.getElementById('messageInput');
+
+    let compactCalls = 0;
+    let shouldFail = false;
+    const toasts = [];
+    const history = [
+        { id: 'u1', role: 'user', content: 'hello' },
+        { id: 'a1', role: 'assistant', content: 'ok', contextUsage: { inputTokens: 100_000, prefixEstimate: 2 } },
+    ];
+
+    const controller = mountComposerContextPressure({
+        button,
+        composerCard: card,
+        input,
+        getSelectedItem: () => ({ id: 'agent-1', type: 'agent', config: { contextTokenLimit: 200_000 } }),
+        getTopicId: () => 'topic-1',
+        getHistory: () => history,
+        getSettings: () => ({ enableContextCompaction: true }),
+        onCompact: async () => {
+            compactCalls++;
+            if (shouldFail) throw new Error('模拟压缩失败');
+        },
+        notify: (msg, type) => toasts.push({ msg, type }),
+        debounceMs: 10,
+        streamThrottleMs: 10,
+    });
+
+    const ring = button.querySelector('.vcp-pressure-ring-progress');
+    const attrOffset = Number(ring.getAttribute('stroke-dashoffset'));
+    const styleOffset = Number(ring.style.strokeDashoffset);
+    assert.ok(Number.isFinite(attrOffset) && attrOffset < PRESSURE_RING_CIRCUMFERENCE, '环弧应按占比推进');
+    assert.equal(attrOffset, styleOffset, 'SVG stroke-dashoffset 属性与内联样式应保持双同步');
+    assert.equal(button.dataset.pressureLevel, 'warm');
+
+    button.click();
+    const popover = card.querySelector('.vcp-context-pressure-popover');
+    assert.ok(popover && !popover.hidden, '点击图标应展开详情浮卡');
+    assert.equal(popover.querySelector('.vcp-pressure-metric-value').textContent, '上游实报锚定');
+
+    const compactBtn = popover.querySelector('.vcp-pressure-action-btn.is-primary');
+    compactBtn.click();
+    await tick(20);
+    assert.equal(compactCalls, 1);
+
+    shouldFail = true;
+    compactBtn.click();
+    await tick(20);
+    assert.equal(compactCalls, 2);
+    assert.equal(toasts.length, 1);
+    assert.equal(toasts[0].type, 'error');
+    assert.match(toasts[0].msg, /模拟压缩失败/);
+
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(popover.hidden, true);
+
+    controller.setLiveStream({ active: true, itemId: 'agent-1', topicId: 'topic-1', messageId: 'm2', text: '流式测试'.repeat(30) });
+    assert.equal(button.dataset.streaming, 'true');
+    controller.clearLiveStream('m2');
+    assert.equal(button.dataset.streaming, 'false');
+
+    controller.dispose();
+});
+
+test('后台流式增量与结束不会覆盖前台话题，切回时保留该话题自己的增量', t => {
+    const dom = new JSDOM('<div><button type="button">上下文压力</button></div>');
+    t.after(() => dom.window.close());
+    const button = dom.window.document.querySelector('button');
+    let topicId = 'topic-b';
+    let selectionChanged;
+    let blockReason = '请等待当前回复结束后再压缩';
+    const controller = mountComposerContextPressure({
+        button,
+        getSelectedItem: () => ({ id: 'agent-1', type: 'agent' }),
+        getTopicId: () => topicId,
+        getHistory: () => [{ id: 'u1', role: 'user', content: 'hello' }],
+        getSettings: () => ({ enableContextCompaction: true }),
+        getCompactionBlockReason: () => blockReason,
+        followConversationSelection(callback) { selectionChanged = callback; },
+        onCompact() {},
+        streamThrottleMs: 0,
+    });
+    t.after(() => controller.dispose());
+
+    controller.openPopover();
+    const compactBtn = dom.window.document.querySelector('.vcp-pressure-action-btn.is-primary');
+    assert.equal(compactBtn.disabled, true, '投影已开始但还没有分片时也不能压缩');
+    assert.equal(controller.getSnapshot().liveStreamTokens, 0);
+
+    const update = (id, topic, text) => controller.setLiveStream({
+        messageId: id, context: { agentId: 'agent-1', topicId: topic }, text,
+    });
+    blockReason = '';
+    update('b', 'topic-b', 'front reply');
+    const frontTokens = controller.getSnapshot().liveStreamTokens;
+    assert.ok(frontTokens > 0);
+    update('a', 'topic-a', 'background reply '.repeat(30));
+    assert.equal(controller.getSnapshot().liveStreamTokens, frontTokens);
+    assert.equal(compactBtn.disabled, true);
+
+    topicId = 'topic-a';
+    selectionChanged();
+    assert.ok(controller.getSnapshot().liveStreamTokens > frontTokens);
+    topicId = 'topic-b';
+    selectionChanged();
+    assert.equal(controller.getSnapshot().liveStreamTokens, frontTokens);
+
+    controller.setLiveStream({ messageId: 'a', active: false });
+    assert.equal(controller.getSnapshot().liveStreamTokens, frontTokens);
+    controller.setLiveStream({ messageId: 'b', active: false });
+    assert.equal(controller.getSnapshot().isStreaming, false);
+    assert.equal(compactBtn.disabled, false);
+});
+
+test('外观开关实时隐藏压力计、关闭详情并暂停计量，恢复时读取最新状态', t => {
+    const dom = new JSDOM('<div><button type="button">上下文压力</button><textarea></textarea></div>');
+    t.after(() => dom.window.close());
+    const { window } = dom;
+    const button = window.document.querySelector('button');
+    const input = window.document.querySelector('textarea');
+    let settings = { showComposerContextPressure: false, enableContextCompaction: true };
+    let historyReads = 0;
+    const controller = mountComposerContextPressure({
+        button, input,
+        getSelectedItem: () => ({ id: 'agent-1', type: 'agent' }),
+        getTopicId: () => 'topic-1',
+        getHistory: () => { historyReads++; return [{ role: 'user', content: 'hello' }]; },
+        getSettings: () => settings,
+        settingsEvents: window,
+    });
+    t.after(() => controller.dispose());
+    const popover = window.document.querySelector('.vcp-context-pressure-popover');
+    const update = enabled => {
+        settings = { ...settings, showComposerContextPressure: enabled };
+        window.dispatchEvent(new window.Event('global-settings-updated'));
+    };
+    assert.equal(button.hidden, true);
+    assert.equal(historyReads, 0);
+    update(true);
+    button.click();
+    assert.equal(popover.hidden, false);
+
+    update(false);
+    assert.equal(button.hidden, true);
+    assert.equal(popover.hidden, true);
+    assert.equal(button.getAttribute('aria-expanded'), 'false');
+    assert.equal(controller.getSnapshot(), null);
+    const readsBefore = historyReads;
+    controller.openPopover();
+    input.value = '新草稿';
+    input.dispatchEvent(new window.Event('input'));
+    controller.setLiveStream({ messageId: 'm1', itemId: 'agent-1', topicId: 'topic-1', text: '当前回复' });
+    assert.equal(popover.hidden, true);
+    assert.equal(historyReads, readsBefore);
+
+    update(true);
+    assert.equal(button.hidden, false);
+    assert.equal(popover.hidden, true);
+    assert.equal(controller.getSnapshot().compactionEnabled, true);
+    assert.ok(controller.getSnapshot().draftTokens > 0);
+    assert.ok(controller.getSnapshot().liveStreamTokens > 0);
+});
+
+test('源码接线守卫：main.html / chat-input.css / renderer.js / 主聊天钩子完整就位', () => {
+    const mainHtml = fs.readFileSync(path.join(REPO_ROOT, 'main.html'), 'utf8');
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'styles/ui-system/chat-input.css'), 'utf8');
+    const renderer = fs.readFileSync(path.join(REPO_ROOT, 'renderer.js'), 'utf8');
+    const authority = fs.readFileSync(path.join(REPO_ROOT, 'modules/chat/mainChatStateAuthority.js'), 'utf8');
+    const composition = fs.readFileSync(path.join(REPO_ROOT, 'modules/renderer/mainChatComposition.js'), 'utf8');
+    const surface = fs.readFileSync(path.join(REPO_ROOT, 'modules/renderer/mainChatSurfaceAdapter.js'), 'utf8');
+
+    assert.match(mainHtml, /id="contextPressureBtn"/);
+    assert.match(css, /\.chat-context-pressure-button/);
+    assert.match(css, /\.vcp-context-pressure-popover/);
+    assert.match(renderer, /mountComposerContextPressure/);
+    assert.match(renderer, /onLiveStreamPressure/);
+    assert.match(renderer, /getTopicExecutionAuthority/);
+    assert.match(renderer, /chatManager\.compactContext/);
+    assert.match(authority, /selectedItemRef/);
+    assert.match(composition, /onLiveStreamPressure/);
+    assert.match(surface, /onLiveStreamPressure/);
+});

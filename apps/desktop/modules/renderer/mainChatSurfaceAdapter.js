@@ -188,6 +188,7 @@ export function createMainChatSurfaceAdapter({
         createConsumer: initialEvent => createMainChatStreamConsumer(initialEvent, {
             ...streamCapabilities,
             resolveProjection: messageId => streamRoutes.claim(messageId),
+            onLiveStreamPressure: streamServices.onLiveStreamPressure,
             onToolReturnBoundary: value => streamServices.chatManager?.checkStreamContextBudget?.({
                 ...value,
                 isStreamActive: () => bridge.isOperationActive(value.messageId, value.streamOperationId),

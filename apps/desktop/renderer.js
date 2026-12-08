@@ -189,6 +189,7 @@ import { createMainChatComposition } from './modules/renderer/mainChatCompositio
 import { createMainChatDomBindings } from './modules/renderer/mainChatDomBindings.js';
 import { createMainChatStateAuthority } from './modules/chat/mainChatStateAuthority.js';
 import { bumpConversationHistory, followConversationSelection, watchConversationHistory } from './modules/ui-system/sources/conversation-current.js';
+import { mountComposerContextPressure } from './modules/renderer/composerContextPressure.js';
 import { createNonStreamingEventConsumer } from './modules/renderer/nonStreamingEventConsumer.js';
 import { createChatPresentationState } from './modules/chat/chatPresentationState.js';
 
@@ -216,6 +217,7 @@ let mainChatDomRenderer = null;
 let mainChatSurface = null;
 let mainChatAdapter = null;
 let nonStreamingEventConsumer = null;
+let contextPressure;
 let mainChatEventBridge = null;
 const activeGroupQueueScopes = new Set();
 const toGroupQueueScopeKey = (groupId, topicId) => (groupId && topicId ? `${groupId}::${topicId}` : '');
@@ -225,6 +227,7 @@ const topicListDomListenerOwner = createDomListenerOwner();
 const mainChatAttachmentOwner = createMainChatAttachmentOwner({
     renderPreview: (files, removeAttachmentAt) => {
         uiHelperFunctions.updateAttachmentPreview(files, attachmentPreviewArea, removeAttachmentAt);
+        contextPressure?.refresh();
     },
 });
 const mainChatSendOwner = createMainChatSendOwner({
@@ -605,6 +608,7 @@ mainChatSettingsPresentationOwner.configureStartup({
             currentTopicId: currentTopicIdRef.get,
             chatWindow: window,
             interrupt: mainChatSendOwner.interrupt,
+            onLiveStreamPressure: payload => contextPressure?.setLiveStream(payload),
             dispatchTerminal: detail => window.dispatchEvent(new CustomEvent('vcp-chat-stream-terminal', { detail })),
             notifySendStateChanged: mainChatSendOwner.update,
             showForwardModal,
@@ -723,6 +727,46 @@ mainChatSettingsPresentationOwner.configureStartup({
         conversationTurnNavigator?.dispose();
         conversationTurnNavigator = null;
     } });
+    let pressureAuthority = { success: false };
+    let pressureScope;
+    let pressureGeneration = 0;
+    const refreshPressure = () => {
+        const item = currentSelectedItemRef.get();
+        const topicId = currentTopicIdRef.get();
+        const scope = item?.id && topicId ? JSON.stringify([item.type, item.id, topicId]) : null;
+        if (scope !== pressureScope) {
+            pressureScope = scope;
+            pressureAuthority = { success: false };
+            const generation = ++pressureGeneration;
+            if (scope) Promise.resolve(chatAPI.getTopicExecutionAuthority?.({ itemType: item.type, itemId: item.id, topicId }))
+                .then(authority => {
+                    if (generation !== pressureGeneration) return;
+                    pressureAuthority = authority || { success: false };
+                    contextPressure?.refresh();
+                }).catch(error => console.warn('[ContextPressure] Topic authority unavailable', error));
+        }
+        contextPressure?.refresh();
+    };
+    contextPressure = mountComposerContextPressure({
+        button: document.getElementById('contextPressureBtn'),
+        composerCard: chatInputCard,
+        input: messageInput,
+        getSelectedItem: currentSelectedItemRef.get,
+        getTopicId: currentTopicIdRef.get,
+        getHistory: mainHistoryRef.get,
+        getSettings: getGlobalSettings,
+        getAuthority: () => pressureAuthority,
+        getAttachments: mainChatAttachmentOwner.get,
+        isCompactionBusy: () => chatManager?.isContextCompacting?.() === true,
+        getCompactionBlockReason: () => !pressureAuthority.success ? '正在确认话题执行归属' : '',
+        onCompact: () => chatManager.compactContext(),
+        watchConversationCurrent: () => watchConversationHistory(refreshPressure),
+        followConversationSelection: () => followConversationSelection(chatManager, refreshPressure),
+        onExternalSettingsUpdated: chatAPI.onSettingsExternalUpdated,
+        notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
+    });
+    refreshPressure();
+    ownedRendererSubscriptions.add(contextPressure);
     const chatBackToBottom = createChatBackToBottom({ document, uiHelper: uiHelperFunctions, messagesRoot: chatMessagesDiv });
     chatBackToBottom.mount();
     ownedRendererSubscriptions.add({ dispose: () => chatBackToBottom.dispose() });
@@ -921,7 +965,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                 updateAttachmentPreview: mainChatAttachmentOwner.syncPreview,
                 // This is no longer needed as chatManager will call messageRenderer's summarizer
             },
-            notifySendStateChanged: mainChatSendOwner.update,
+            notifySendStateChanged: () => { mainChatSendOwner.update(); contextPressure?.refresh(); },
             beginHistoryPersistence: context => nativeHistoryRefresh?.beginPersistence(context),
         });
         messageRenderer.setContextMenuDependencies({

@@ -22,6 +22,7 @@ export function createMainChatComposition({
     currentTopicId,
     chatWindow,
     dispatchTerminal,
+    onLiveStreamPressure,
     notifySendStateChanged,
     interrupt,
     showForwardModal,
@@ -69,6 +70,7 @@ export function createMainChatComposition({
             getSelection: currentSelection,
             getTopicId: currentTopicId,
             dispatchTerminal,
+            onLiveStreamPressure,
             notifySendStateChanged,
         },
         disposeRenderer: async () => {
