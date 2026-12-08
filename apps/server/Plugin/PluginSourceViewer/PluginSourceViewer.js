@@ -3,7 +3,8 @@ const fsSync = require('fs');
 const path = require('path');
 
 const PLUGIN_DIR = path.resolve(__dirname, '..');
-const MANIFEST_NAME = 'plugin-manifest.json';
+const { discoverLegacyManifestRecordsFromRoot } = require('../../modules/pluginRootResolver');
+const { assertSafePath } = require('../../modules/safeFilePath');
 
 const IGNORED_TREE_DIRS = new Set([
   'node_modules',
@@ -266,42 +267,17 @@ function languageFromExtension(filePath) {
 }
 
 async function discoverLocalPlugins() {
-  const entries = await fs.readdir(PLUGIN_DIR, { withFileTypes: true });
-  const plugins = [];
-
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-
-    const basePath = path.join(PLUGIN_DIR, entry.name);
-    const manifestPath = path.join(basePath, MANIFEST_NAME);
-
-    try {
-      const raw = await fs.readFile(manifestPath, 'utf8');
-      const manifest = JSON.parse(raw);
-      if (!manifest.name) continue;
-
-      plugins.push({
-        folderName: entry.name,
-        basePath,
-        manifestPath,
-        manifest,
-        manifestRaw: raw
-      });
-    } catch (error) {
-      if (error.code !== 'ENOENT') {
-        plugins.push({
-          folderName: entry.name,
-          basePath,
-          manifestPath,
-          manifest: null,
-          manifestRaw: null,
-          manifestError: error.message
-        });
-      }
-    }
-  }
-
-  return plugins;
+  const { records } = await discoverLegacyManifestRecordsFromRoot({
+    rootPath: PLUGIN_DIR, source: 'core', allowConfigEnv: false,
+  });
+  return Promise.all(records.filter(record => record.enabled &&
+    !fsSync.existsSync(path.join(record.pluginPath, '.disabled'))).map(async record => ({
+      folderName: record.folderName,
+      basePath: record.pluginPath,
+      manifestPath: record.manifestPath,
+      manifest: record.manifest,
+      manifestRaw: await fs.readFile(record.manifestPath, 'utf8'),
+    })));
 }
 
 function findPluginByToolName(plugins, toolName) {
@@ -384,8 +360,14 @@ function insideDirectory(candidatePath, parentPath) {
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
-async function readMainSource(mainPath) {
-  const stats = await fs.stat(mainPath);
+async function readMainSource(mainPath, basePath) {
+  const name = path.basename(mainPath);
+  if (/^(?:\.env(?:\.|$)|config\.env(?:\.|$)|credentials(?:\.|$)|secrets?(?:\.|$))/i.test(name) ||
+      /\.(?:pem|key|p12|pfx|env)$/i.test(name)) {
+    return { readable: false, reason: '入口是配置或凭据文件，不返回内容。' };
+  }
+  await assertSafePath(basePath, mainPath, { allowRoot:true });
+  const stats = await fs.lstat(mainPath);
   if (stats.isDirectory()) {
     return {
       readable: false,
@@ -499,7 +481,7 @@ async function viewPluginSource(targettool) {
     } else {
       mainPath = resolved;
       mainRelativePath = path.relative(found.basePath, resolved).replace(/\\/g, '/');
-      const source = await readMainSource(resolved);
+      const source = await readMainSource(resolved, found.basePath);
 
       if (source.readable) {
         sourceStatus = 'source_returned';
@@ -525,7 +507,7 @@ async function viewPluginSource(targettool) {
     `- 显示名：${manifest.displayName || '(未设置)'}`,
     `- 插件类型：${manifest.pluginType || '(未设置)'}`,
     `- 通信协议：${manifest.communication?.protocol || '(未设置)'}`,
-    `- manifest 路径：Plugin/${found.folderName}/${MANIFEST_NAME}`,
+    `- manifest 路径：Plugin/${found.folderName}/${path.basename(found.manifestPath)}`,
     `- 入口来源：${entry.source}`,
     `- 入口命令/脚本：${entry.command || '(未设置)'}`,
     `- 主入口文件：${mainRelativePath || '(未解析)'}`,
@@ -584,23 +566,27 @@ async function processRequest(request) {
   return await viewPluginSource(targettool);
 }
 
-let inputBuffer = '';
-process.stdin.setEncoding('utf8');
+module.exports = { processToolCall: processRequest };
 
-process.stdin.on('data', chunk => {
-  inputBuffer += chunk;
-});
+if (require.main === module) {
+  let inputBuffer = '';
+  process.stdin.setEncoding('utf8');
 
-process.stdin.on('end', async () => {
-  try {
-    const trimmed = inputBuffer.trim();
-    const request = trimmed ? JSON.parse(trimmed) : {};
-    const response = await processRequest(request);
-    process.stdout.write(JSON.stringify(response));
-  } catch (error) {
-    process.stdout.write(JSON.stringify({
-      status: 'error',
-      error: `PluginSourceViewer 请求处理失败：${error.message}`
-    }));
-  }
-});
+  process.stdin.on('data', chunk => {
+    inputBuffer += chunk;
+  });
+
+  process.stdin.on('end', async () => {
+    try {
+      const trimmed = inputBuffer.trim();
+      const request = trimmed ? JSON.parse(trimmed) : {};
+      const response = await processRequest(request);
+      process.stdout.write(JSON.stringify(response));
+    } catch (error) {
+      process.stdout.write(JSON.stringify({
+        status: 'error',
+        error: `PluginSourceViewer 请求处理失败：${error.message}`
+      }));
+    }
+  });
+}

@@ -71,6 +71,7 @@ jobs:
           core-native-execution.test.cjs core-single.test.cjs core-group.test.cjs
           attachment-image-encoding.test.cjs core-model-trajectory.test.cjs core-memory.test.cjs
           core-ws-transport-final.test.cjs agent-dream-managed-config.test.cjs
+          restored-plugin-managed-state.test.cjs
 
       - name: Run browser and cross-device regression
         run: >-

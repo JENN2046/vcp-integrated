@@ -136,8 +136,13 @@ function main() {
   log("Plugin invoked. Generating file tree with Node.js...");
 
   // 1. 读取和验证配置
-  const config = parseConfig();
-  if (!config || !config.TARGET_DIRECTORY) {
+  const config = {
+    ...(process.env.TARGET_DIRECTORY ? {} : parseConfig()),
+    ...Object.fromEntries(["TARGET_DIRECTORY", "EXCLUDE_DIRS", "MAX_DEPTH"]
+      .filter(key => process.env[key] !== undefined)
+      .map(key => [key, process.env[key]])),
+  };
+  if (!config.TARGET_DIRECTORY) {
     const errorMsg =
       "Configuration error: TARGET_DIRECTORY is not defined or config.env is missing.";
     log(`[FATAL] ${errorMsg}`);
