@@ -57,9 +57,11 @@ test('retired per-topic rule writer rejects before and after initialization; leg
         }
     }
     assert.equal(writer.runtime.publishEffectiveRules,undefined);
-    const readDirectory=await f.request('/core/api/personal/desktop-directory',{headers:headers(readerGrant)});
-    assert.equal(readDirectory.status,200);
-    assert((await readDirectory.json()).topics.every(topic=>!Object.hasOwn(topic.config,'tavernRules')));
+    for (const grant of [readerGrant, writerGrant]) {
+        const directory=await f.request('/core/api/personal/desktop-directory',{headers:headers(grant)});
+        assert.equal(directory.status,200);
+        assert((await directory.json()).topics.every(topic=>!Object.hasOwn(topic.config,'tavernRules')));
+    }
     assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM works').get().n,0);
 });
 
