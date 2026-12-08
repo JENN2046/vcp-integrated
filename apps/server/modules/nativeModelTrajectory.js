@@ -31,7 +31,8 @@ function redact(text, credential) {
         .replace(vcpSecret, '$1[REDACTED]$2')
         .replace(bearerSecret, 'Bearer [REDACTED]')
         .replace(urlSecret, '$1[REDACTED]@')
-        .replace(querySecret, '$1[REDACTED]');
+        .replace(querySecret, '$1[REDACTED]')
+        .replace(/(\/pw=)[^/\s"'<>?#]+(?=\/(?:images?|files?)\/)/gi, '$1[REDACTED]');
 }
 
 function sanitizedJson(value, scrub) {
