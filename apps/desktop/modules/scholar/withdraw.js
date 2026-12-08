@@ -38,7 +38,17 @@ function withdrawals({root,store,readSettings,post=postHumanTool}) {
                 await put(file,JSON.stringify({...job,archiveAttempted:true}));
             }
             const response=await post(settings,'DailyNoteManager',{command:'archive',urls:batch.join('\n')},{signal:AbortSignal.timeout(30000)});
-            if(!response.ok) throw Error(`归档 HTTP ${response.status}`);
+            if (!response.ok) {
+                // The native listener rejects credentials and exact-action
+                // grants before dispatch. Preserve every uncertain outcome.
+                if (response.status === 401 || response.status === 403) {
+                    for (const url of batch) {
+                        const { file, job } = paths.get(url);
+                        await put(file, JSON.stringify(job));
+                    }
+                }
+                throw Error(`归档 HTTP ${response.status}`);
+            }
             const data=await response.json();
             for(const item of (data.items ?? data.result?.items ?? [])) if(item.status==='success' && batch.includes(item.url)) fs.unlinkSync(paths.get(item.url).file);
         }
