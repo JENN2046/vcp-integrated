@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { createLoopCompaction, carryKey } = require('../modules/vcpLoop/breakpointCompaction');
+const { projectToolBatchForUpstream } = require('../modules/toolResultBatch');
 
 const CHECKPOINT = '<context_checkpoint>\n### 1. 目标\n- 继续读文件\n</context_checkpoint>';
 const ARCHIVE_PREFIX = '[系统提示:][VCHAT上下文智能压缩块]';
@@ -422,5 +423,41 @@ test('carry rejects edits and deletions after the anchor when the archive consum
         rejected.noteRequestIn(changed);
         assert.equal(rejected.carryInto(changed), false);
         assert.ok(!changed.some(message => String(message.content).includes(ARCHIVE_PREFIX)));
+    }
+});
+
+test('carry retains the history anchor of an archived provider-projected tool batch', async () => {
+    const anchor = '2026-12-08T12:00:00.000Z';
+    const receipt = { role: 'user', content: batch(anchor, 'real receipt') };
+    const archivedTail = { role: 'user', content: 'Use the original requirement.' };
+    const raw = [...history(), { role: 'assistant', content: 'Checking.' }, receipt, archivedTail];
+    const next = { role: 'user', content: 'Continue.' };
+    const projected = projectToolBatchForUpstream({ model: 'm', messages: raw });
+    assert.match(projected.messages.at(-2).content, /工具返回批次结束/);
+    assert.ok(!projected.messages.at(-2).content.includes('VCP_TOOL_BATCH_END'));
+
+    for (const changesDispatchedHistory of [false, true]) {
+        const fixture = setup();
+        const loop = fixture.make();
+        loop.noteRequestIn(raw);
+        const sent = structuredClone(projected);
+        if (changesDispatchedHistory) sent.messages.at(-2).content += ' Different provider input.';
+        loop.noteSent({ round: 1, sentCount: sent.messages.length, loopCount: raw.length, body: projected })('m', JSON.stringify(sent));
+        loop.noteUsage({ prompt_tokens: 16000, completion_tokens: 10 });
+        loop.atBreakpoint({ kind: 'tool', gateBusy: false, messages: [...raw, ...tool('after-send')] });
+        await settle(fixture.rows, 'checkpoint');
+        assert.deepEqual(fixture.calls[0].messages.slice(0, -1), sent.messages);
+
+        const unchanged = structuredClone([...raw, next]);
+        const continuation = fixture.make();
+        continuation.noteRequestIn(unchanged);
+        assert.equal(continuation.carryInto(unchanged), !changesDispatchedHistory);
+        if (!changesDispatchedHistory) {
+            assert.deepEqual(unchanged.slice(-2), [archivedTail, next]);
+            const edited = [...raw.slice(0, -1), { ...archivedTail, content: 'Use the revised requirement.' }, next];
+            const revised = fixture.make();
+            revised.noteRequestIn(edited);
+            assert.equal(revised.carryInto(edited), false);
+        }
     }
 });
