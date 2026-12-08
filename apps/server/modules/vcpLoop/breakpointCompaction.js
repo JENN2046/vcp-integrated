@@ -512,6 +512,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
     let headAtStart = null;
     let afterSplice = false;
     // 跨回复接着用
+    let carryHistory = null; // Exact client input; normalized fingerprints still drive diagnostics.
     let incoming = null; // Chat 发来的非 system 消息指纹
     let incomingMessages = null; // 同上，消息本身：找契约点在 Chat 历史里的位置
     let carryMatch = null; // 对得上的契约点：这一句可以接着用
@@ -636,7 +637,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             const contracts = anchors.flatMap(anchor => {
                 const covered = coveredAnchor(archivedMessages, anchor);
                 if (!covered || covered !== coveredAnchor(messages, anchor)) return [];
-                return [{ anchor, covered, prefix: prefixKey(incoming), prefixLen: incoming.length }];
+                return [{ anchor, covered, prefix: prefixKey(carryHistory), prefixLen: incoming.length }];
             });
             if (contracts.length) return contracts;
         }
@@ -660,7 +661,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             const at = anchorIndex(incomingMessages, anchor);
             const covered = coveredAnchor(window, anchor);
             return at < 0 || !covered || covered !== coveredAnchor(incomingMessages, anchor) ? [] :
-                [{ anchor, covered, prefix: prefixKey(incoming.slice(0, at)), prefixLen: at }];
+                [{ anchor, covered, prefix: prefixKey(carryHistory.slice(0, at)), prefixLen: at }];
         });
     }
 
@@ -874,6 +875,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             if (!splices) return;
             const others = input.filter(message => message?.role !== 'system');
             incoming = others.map(fingerprint);
+            carryHistory = others.map(({ role, content, tool_calls, tool_call_id }) => JSON.stringify([role, content, tool_calls, tool_call_id]));
             incomingMessages = others;
             // 从后往前找契约点（批次结束标记、原生调用 id）：第一个有记录（或存档还在路上）、它之前的历史也没改过的就是。
             let scanned = 0;
@@ -891,7 +893,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                         const length = Number.isInteger(contract?.prefixLen) ? contract.prefixLen : i;
                         const cut = cutAtAnchor(others, anchor);
                         if (cut.reason) reason = cut.reason;
-                        else if (length !== i || contract?.prefix !== prefixKey(incoming.slice(0, length)) ||
+                        else if (length !== i || contract?.prefix !== prefixKey(carryHistory.slice(0, length)) ||
                             !contract.covered || contract.covered !== coveredAnchor(others, anchor, cut)) reason = 'history_changed';
                     }
                     if (reason) {

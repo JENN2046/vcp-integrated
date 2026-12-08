@@ -356,6 +356,12 @@ test('carry rejects edits to the anchored text and permits edits after the marke
     first.noteRequestIn(changed);
     assert.equal(first.carryInto(changed), false);
     assert.match(changed.at(-2).content, /已校订/);
+    const whitespaceChanged = [...raw];
+    whitespaceChanged[2] = {...raw[2],content:raw[2].content + '\n  '};
+    const whitespaceEditedInput = [...whitespaceChanged, stored, next];
+    const whitespaceEdited = t.make();
+    whitespaceEdited.noteRequestIn(whitespaceEditedInput);
+    assert.equal(whitespaceEdited.carryInto(whitespaceEditedInput), false);
     const inserted = [...raw, {role:'user',content:'新插入的消息'}, stored, next];
     const withInsertion = t.make();
     withInsertion.noteRequestIn(inserted);
