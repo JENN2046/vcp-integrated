@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { durableJson } = require('../modules/utils/durableJson');
 const { isDeepStrictEqual } = require('node:util');
@@ -19,6 +20,42 @@ function safeFolder(folder) {
 async function optionalText(file) {
     try { return await fs.readFile(file, 'utf8'); }
     catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+}
+
+let packagedProfileRoot;
+function bindPackagedProfile(profileRoot) {
+    if (profileRoot && !path.isAbsolute(profileRoot)) throw new Error('插件 Profile 需要绝对路径');
+    packagedProfileRoot = profileRoot;
+}
+
+function profileFile(profileRoot, folder) {
+    return path.join(profileRoot, 'VCPDistributedServer', 'plugin-state', safeFolder(folder) + '.json');
+}
+
+function optionalTextSync(file) {
+    try { return readFileSync(file, 'utf8'); }
+    catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+}
+
+function readReleaseManifestSync(pluginDir) {
+    const raw = optionalTextSync(path.join(pluginDir, manifestFileName)) ??
+        optionalTextSync(path.join(pluginDir, blockedManifestFileName));
+    return raw === undefined ? null : JSON.parse(raw);
+}
+
+function profileConfiguration(pluginDir) {
+    if (!packagedProfileRoot) return undefined;
+    const folder = path.basename(pluginDir);
+    const stored = optionalTextSync(profileFile(packagedProfileRoot, folder));
+    if (stored === undefined) return undefined;
+    const state = JSON.parse(stored);
+    const manifest = readReleaseManifestSync(pluginDir);
+    if (manifest?.name && state?.name === manifest.name && typeof state.configText === 'string') return state.configText;
+    return undefined;
+}
+
+function readPluginConfigSync(pluginDir) {
+    return profileConfiguration(pluginDir) ?? optionalTextSync(path.join(pluginDir, 'config.env'));
 }
 
 function commandId(command) {
@@ -68,10 +105,9 @@ function metadataChanges(manifest, edited) {
 }
 
 function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profileRoot } = {}) {
-    const root = profileRoot && path.join(profileRoot, 'VCPDistributedServer', 'plugin-state');
     const pending = new Map();
 
-    function stateFile(folder) { return path.join(root, safeFolder(folder) + '.json'); }
+    function stateFile(folder) { return profileFile(profileRoot, folder); }
 
     async function read(folder) {
         const pluginDir = path.join(pluginRoot, safeFolder(folder));
@@ -85,7 +121,7 @@ function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profil
             baseManifest = value;
         }
         catch (error) { parseError = error.message; }
-        const stored = root && await optionalText(stateFile(folder));
+        const stored = profileRoot && await optionalText(stateFile(folder));
         const parsed = stored ? JSON.parse(stored) : null;
         const state = parsed?.name === baseManifest.name ? parsed : null;
 
@@ -102,7 +138,7 @@ function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profil
     }
 
     async function update(folder, changes) {
-        if (!root) throw new Error('插件 Profile 未设置');
+        if (!profileRoot) throw new Error('插件 Profile 未设置');
         safeFolder(folder);
         const operation = (pending.get(folder) ?? Promise.resolve()).catch(() => {}).then(async () => {
             const record = await read(folder);
@@ -123,4 +159,4 @@ function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profil
     return { read, update };
 }
 
-module.exports = { createPluginState };
+module.exports = { createPluginState, bindPackagedProfile, readPluginConfigSync, readReleaseManifestSync };

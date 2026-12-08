@@ -8,7 +8,7 @@ const { execFileSync } = require('node:child_process');
 
 async function run([archive, profile, phase]) {
     const pluginDir = path.join(archive, 'VCPDistributedServer');
-    const { createPluginState } = require(path.join(pluginDir, 'pluginState.cjs'));
+    const { createPluginState, bindPackagedProfile, readReleaseManifestSync } = require(path.join(pluginDir, 'pluginState.cjs'));
     const state = createPluginState({ profileRoot: profile });
     const manager = require(path.join(pluginDir, 'Plugin.js'));
     manager.initializeStaticPlugins = async () => {};
@@ -54,6 +54,28 @@ async function run([archive, profile, phase]) {
         const result = await manager.processToolCall(folder, { query: needle, search_path: scope });
         assert.match(JSON.stringify(result), new RegExp(needle));
         console.log('Native CodeSearcher returned the isolated file from the packaged distribution.');
+        if (process.platform === 'linux') {
+            await state.update('PTYShellExecutor', { configText: 'FORBIDDEN_COMMANDS=vcp-r2-policy-fixture\n' });
+            bindPackagedProfile(profile);
+            const pty = require(path.join(pluginDir, 'Plugin/PTYShellExecutor/PTYShellExecutor.impl.js'));
+            await assert.rejects(pty.processToolCall({ powershell: 'vcp-r2-policy-fixture' }), /命令被安全策略拒绝/);
+            console.log('Packaged PTY applied the profile shell policy before executing a command.');
+        }
+        const loomDir = path.join(pluginDir, 'Plugin/LoomController');
+        const loomManifest = readReleaseManifestSync(loomDir);
+        assert.equal(loomManifest.name, 'LoomController');
+        assert.equal((await state.read('LoomController')).enabled, false);
+        const loom = require(path.join(loomDir, 'LoomControllerService.js'));
+        const skillsRoot = path.join(profile, 'loom-fixture');
+        loom.initialize({ skillsRoot, services: { loomManager: {
+            sideBrowser: { open: async () => ({ appId: 'fixture', targetId: 'fixture-tab', title: 'Fixture', url: 'about:blank' }) },
+        } } });
+        try {
+            const response = await loom.processToolCall({ command: 'OpenVCPChatBrowser', url: 'about:blank' });
+            assert.equal(response.details.targetId, 'fixture-tab');
+            assert.ok(response.content.some(row => row.text?.includes('浏览器操作指南')));
+        } finally { await loom.shutdown?.(); }
+
         return;
     }
 

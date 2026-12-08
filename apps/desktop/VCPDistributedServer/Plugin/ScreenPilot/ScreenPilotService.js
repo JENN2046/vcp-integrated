@@ -26,8 +26,10 @@ const pending = new Map();
 
 function parseEnvFile(filePath) {
     const result = {};
-    if (!fs.existsSync(filePath)) return result;
-    const content = fs.readFileSync(filePath, 'utf8');
+    const content = filePath === path.join(PLUGIN_DIR, 'config.env')
+        ? require('../../pluginState.cjs').readPluginConfigSync(PLUGIN_DIR)
+        : fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : undefined;
+    if (!content) return result;
     for (const rawLine of content.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (!line || line.startsWith('#')) continue;

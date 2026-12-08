@@ -370,10 +370,9 @@ const defaultConfig = {
     authRequiredCommands: []
 };
 
+const configContent = require('../../pluginState.cjs').readPluginConfigSync(__dirname);
 try {
-    const configPath = path.join(__dirname, 'config.env');
-    if (fs.existsSync(configPath)) {
-        const configContent = fs.readFileSync(configPath, 'utf-8');
+    if (configContent !== undefined) {
 
         const returnModeMatch = configContent.match(/^POWERSHELL_RETURN_MODE\s*=\s*(delta|full)/m);
         if (returnModeMatch) {

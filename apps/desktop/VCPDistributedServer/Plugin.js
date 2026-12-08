@@ -418,6 +418,7 @@ class PluginManager {
                         adminApiRouter,
                         projectBasePath,
                         config: pluginConfig,
+                        manifest,
                         services,
                         logger: console
                     }));
