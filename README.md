@@ -6,7 +6,7 @@ VCP Integrated 基于 [VCPToolBox](https://github.com/lioensky/VCPToolBox) 与 [
 
 当前 `main` 已转向 **VCP Core** 架构。Core 由 ToolBox 宿主直接管理，统一负责正式会话、上下文装配、Work（执行工作项）及历史提交。本机与远程部署复用同一内核；用户可以关闭桌面、在手机上观察或追问，再从另一台设备接回原有会话，而不是在客户端之间复制执行状态。
 
-> 当前阶段：**正式日用与持续维护（OPS-02）**。现役生产源码为 `4da3af9`；原生插件中心的启停、配置保存与正式 Work 调用已通过生产实测。2026-12-04，旧 ToolBox 进入可回退的停机观察，两项旧服务已停止并禁用开机自启，数据与恢复入口仍保留。12 月 18 日复核不阻塞 Integrated 日用，也不代表已完成旧实例最终退役。参见[正式运维与回退](docs/ops-02-native-plugin-operations.md)。
+> 当前阶段：**正式日用与持续维护（OPS-02）**。现役 Core 与 PWA 运行 `5ca5341`；原生插件中心的启停、配置保存与正式 Work 调用已通过生产实测。2026-12-04，旧 ToolBox 进入可回退的停机观察，两项旧服务已停止并禁用开机自启，数据与恢复入口仍保留。12 月 18 日复核不阻塞 Integrated 日用，也不代表已完成旧实例最终退役。参见[正式运维与回退](docs/ops-02-native-plugin-operations.md)。
 >
 > 历史固定候选：[vcp-core-v1-pilot-01-r](https://github.com/JENN2046/vcp-integrated/tree/vcp-core-v1-pilot-01-r)；开发审查版本、本地 main、生产观测版本与验收范围以 [版本口径及里程碑](docs/README.md) 为准，不将它们混称为同一已上线版本。
 

@@ -38,6 +38,7 @@ async function fixture(t) {
         path: relative, type: 'file', unpacked: true,
         stat: { size: bytes.length, mode: 0o644 }, streamGenerator: () => Readable.from(bytes)
     }))]);
+    if (process.platform !== 'win32') await fs.chmod(path.join(baseArchive + '.unpacked', binary), 0o755);
     const manifest = createRuntimeClosureManifest({ projectRoot: baseArchive + '.unpacked', buildId: 'base' });
     assert.ok(manifest.files.some(entry => entry.path === sidecar));
     await fs.writeFile(path.join(baseResources, receipt), JSON.stringify(manifest));
@@ -60,6 +61,10 @@ test('incremental assembly carries and verifies the CDS sidecar before issuing a
     const manifest = JSON.parse(await fs.readFile(path.join(options.outputResources, receipt), 'utf8'));
     assert.equal(manifest.buildId, 'next');
     await verifyPackagedCdsAuthority({ resourcesDirectory: options.outputResources, manifest });
+    if (process.platform !== 'win32') {
+        const stat = await fs.stat(path.join(options.outputResources, 'app.asar.unpacked', binary));
+        assert.equal(stat.mode & 0o777, 0o755);
+    }
 });
 
 test('incremental assembly that drops the CDS sidecar cannot publish a receipt', async t => {

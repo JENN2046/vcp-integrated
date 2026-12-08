@@ -18,7 +18,29 @@ archive=$(mktemp -- "${output}.XXXXXX")
 trap 'rm -rf -- "$stage"; rm -f -- "$archive"' EXIT
 
 git archive "$commit" | tar -xf - -C "$stage"
-# Only these generated build assets are included. Dependencies install from the committed locks.
+# Generate the native renderer modules from the same source tree as the archive.
+# The other desktop links expose only the locked dependencies loaded by Core.
+(
+    cd "$stage"
+    node <<'JS'
+const assert = require('node:assert/strict');
+const { mkdirSync, symlinkSync } = require('node:fs');
+const desktop = require('./apps/desktop/package-lock.json').packages;
+const server = require('./apps/server/package-lock.json').packages;
+const deps = 'apps/desktop/node_modules';
+mkdirSync(deps + '/@vcp', { recursive: true });
+symlinkSync('../../../../packages/core-rules', deps + '/@vcp/core-rules');
+for (const name of ['axios', 'cheerio', 'turndown']) {
+    const key = 'node_modules/' + name;
+    const locked = desktop[key];
+    assert.ok(locked?.integrity && server[key]?.version === locked.version &&
+        server[key].integrity === locked.integrity, 'Desktop and server lock entries differ for ' + name);
+    symlinkSync('../../server/' + key, deps + '/' + name);
+}
+JS
+    node apps/desktop/scripts/build-shared-renderer-rules.cjs
+)
+# Dependencies install from the committed locks. The archive carries the relative links.
 assets=(
   apps/server/rust-vexus-lite/vexus-lite.linux-x64-gnu.node
   apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-x86_64-unknown-linux-gnu
