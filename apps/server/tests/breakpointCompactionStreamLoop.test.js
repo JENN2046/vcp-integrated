@@ -103,13 +103,11 @@ test('流式工具循环：过压缩线发存档，过等待线等存档拼好�
     assert.ok(rows.some(row => row.type === 'wait'));
     assert.ok(rows.some(row => row.type === 'splice'));
 
-    // 存档以第 1 轮发给 Chat 的工具批次为契约点记下：键是批次时间戳，下一句按它接续
+    // The first tool batch was produced after the request used by this
+    // checkpoint. Its visible receipt must stay available on the next turn.
     const anchor = writes.join('').match(/VCP_TOOL_BATCH_END:([^\]]+)\]/)?.[1];
     assert.ok(anchor);
-    const files = fs.readdirSync(path.join(dir, 'carry'));
-    assert.equal(files.length, 1);
-    const record = JSON.parse(fs.readFileSync(path.join(dir, 'carry', files[0]), 'utf8'));
-    assert.equal(record.anchor, anchor);
-    assert.equal(record.content, CHECKPOINT);
+    const carryDir = path.join(dir, 'carry');
+    assert.equal(fs.existsSync(carryDir), false);
     assert.match(writes.join(''), /"content":"done"/);
 });

@@ -1366,8 +1366,16 @@ function initialize(mainWindow, context) {
                 return { error: `请求体序列化失败: ${serializeError.message}` };
             }
 
+            const authorityScope = buildRequestContext(context, messageId);
+            // The native Scholar transport is an owner-scoped auxiliary task.
+            // Its correlation ID is not a chat topic, and Core-bound owners
+            // still fail the existing standalone dispatch check.
+            if (event.backgroundSignal) {
+                if (!authorityScope.agentId) throw new Error('后台任务缺少原生 Agent 身份');
+                delete authorityScope.topicId;
+            }
             await require('../services/topicExecutionAuthority').prepareNativeRequest({
-                authority: topicExecutionAuthority, context: buildRequestContext(context, messageId)
+                authority: topicExecutionAuthority, context: authorityScope
             });
             if (context?.sharedRegeneration === true) {
                 throw Object.assign(new Error('SHARED_REGENERATION_ADMISSION_REQUIRED'), { code: 'SHARED_REGENERATION_ADMISSION_REQUIRED' });
