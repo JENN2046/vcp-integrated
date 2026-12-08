@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { BROWSER_NOTIFICATION_PATH, issueBrowserNotificationTicket, verifyBrowserNotificationTicket } = require('../modules/browserNotificationTicket');
 
 const source = fs.readFileSync(path.join(__dirname, '../routes/admin/system.js'), 'utf8');
 const routeStart = source.indexOf("router.get('/notifications/connection',");
@@ -17,7 +18,8 @@ function connection(headers = {}, protocol = 'http', env = { VCP_Key: 'synthetic
     let handler;
     const errors = [];
     vm.runInNewContext(source.slice(routeStart, routeEnd), {
-        URL,
+        URL, BROWSER_NOTIFICATION_PATH, issueBrowserNotificationTicket,
+        websocketKey: () => env.VCP_Key,
         process: { env: { ...env } },
         console: { error(...args) { errors.push(args); } },
         router: {
@@ -29,17 +31,20 @@ function connection(headers = {}, protocol = 'http', env = { VCP_Key: 'synthetic
     }, { filename: 'native-notifications-route.js' });
     const response = {
         statusCode: 200,
+        headers: {},
+        set(name, value) { this.headers[name.toLowerCase()] = value; return this; },
         status(code) { this.statusCode = code; return this; },
         json(body) { this.body = JSON.parse(JSON.stringify(body)); return this; }
     };
     handler({ headers, protocol }, response);
-    return { status: response.statusCode, body: response.body, errors };
+    return { status: response.statusCode, body: response.body, headers: response.headers, errors };
 }
 
 function successful(result) {
     assert.equal(result.status, 200);
     assert.equal(result.body.success, true);
     assert.deepEqual(result.errors, []);
+    assert.equal(result.headers['cache-control'], 'no-store');
     return new URL(result.body.connection.wsUrl);
 }
 
@@ -111,13 +116,16 @@ test('missing native key retains the existing unavailable response', () => {
     assert.deepEqual(result.errors, []);
 });
 
-test('native key encoding, path and device name stay intact', () => {
+test('browser uses the native short-lived notification ticket and never receives the host key', () => {
     const key = 'synthetic /?&测试';
     const result = connection({ 'x-forwarded-host': 'core.example:18443', 'x-forwarded-proto': 'https' }, 'http', { VCP_Key: key, PORT: '18081' });
     const url = successful(result);
-    assert.equal(url.pathname, '/VCPlog/VCP_Key=' + encodeURIComponent(key));
+    assert.equal(url.pathname, BROWSER_NOTIFICATION_PATH);
+    assert.equal(verifyBrowserNotificationTicket(key, url.searchParams.get('ticket')), true);
     assert.equal(url.searchParams.get('deviceName'), 'AdminPanel-Vue-Notifications');
-    assert.equal(result.body.connection.vcpKey, key);
+    assert.equal(verifyBrowserNotificationTicket('other-synthetic-key', url.searchParams.get('ticket')), false);
+    assert.equal(result.body.connection.vcpKey, undefined);
+    assert.equal(JSON.stringify(result.body).includes(key), false);
 });
 
 test('malformed or ambiguous authority is rejected without returning a key or echoing input', () => {
