@@ -8,7 +8,7 @@ const quitAdmission = require('../modules/services/quitAdmission.cjs');
 const bootProfile = require('../modules/diagnostics/bootProfile');
 
 const PLUGIN_DIR = path.join(__dirname, 'Plugin');
-const manifestFileName = 'plugin-manifest.json';
+const defaultPluginState = require('./pluginState.cjs').createPluginState();
 
 class PluginManager {
     /**
@@ -110,7 +110,7 @@ class PluginManager {
         return config;
     }
 
-    async loadPlugins({ shouldStop = () => false } = {}) {
+    async loadPlugins({ shouldStop = () => false, pluginState = defaultPluginState } = {}) {
         console.log('[DistPluginManager] Starting plugin discovery...');
         this.plugins.clear();
 
@@ -124,10 +124,10 @@ class PluginManager {
                 if (shouldStop()) return;
                 const batch = await Promise.all(pluginFolders.slice(offset, offset + 4).map(async folder => {
                     const pluginPath = path.join(PLUGIN_DIR, folder.name);
-                    const manifestPath = path.join(pluginPath, manifestFileName);
                     try {
-                        const manifestContent = await fs.readFile(manifestPath, 'utf-8');
-                        const manifest = JSON.parse(manifestContent);
+                        const record = await pluginState.read(folder.name);
+                        if (!record?.enabled || record.parseError) return null;
+                        const { manifest } = record;
                         if (manifest.pluginType === 'renderer' && manifest.name && manifest.frontend?.script) {
                             if (this.debugMode) console.log(`[DistPluginManager] Renderer plugin '${manifest.name}' is managed by VChat. Skipping backend registration.`);
                             return null;
@@ -137,15 +137,7 @@ class PluginManager {
                             return null;
                         }
                         manifest.basePath = pluginPath;
-                        
-                        // Load plugin-specific config.env
-                        manifest.pluginSpecificEnvConfig = {};
-                         try {
-                            const pluginEnvContent = await fs.readFile(path.join(pluginPath, 'config.env'), 'utf-8');
-                            manifest.pluginSpecificEnvConfig = dotenv.parse(pluginEnvContent);
-                        } catch (envError) {
-                            // Ignore if config.env doesn't exist
-                        }
+                        manifest.pluginSpecificEnvConfig = dotenv.parse(record.configEnvContent);
 
                         return manifest;
                     } catch (error) {
@@ -216,6 +208,25 @@ class PluginManager {
         return this.executePlugin(toolName, executionParam);
     }
 
+    _spawnPlugin(plugin, env) {
+        const [command, ...args] = plugin.entryPoint.command.split(' ');
+        const physicalPath = plugin.basePath.replace(/([\\/])app\.asar([\\/]|$)/, '$1app.asar.unpacked$2');
+        const packaged = physicalPath !== plugin.basePath;
+        const bundledNode = packaged && command === 'node';
+        if (bundledNode) {
+            args[0] = path.resolve(plugin.basePath, args[0]);
+            env.ELECTRON_RUN_AS_NODE = '1';
+        }
+        return spawn(bundledNode ? process.execPath : command, args, {
+            cwd: physicalPath,
+            shell: !bundledNode,
+            env,
+            windowsHide: true,
+            // POSIX 上建立独立进程组，使超时时可通过负 PID 终止整个插件进程树。
+            detached: process.platform !== 'win32'
+        });
+    }
+
     async executePlugin(pluginName, inputData) {
         const plugin = this.plugins.get(pluginName);
         if (!plugin) {
@@ -243,15 +254,7 @@ class PluginManager {
         envForProcess.PYTHONIOENCODING = 'utf-8';
 
         return new Promise((resolve, reject) => {
-            const [command, ...args] = plugin.entryPoint.command.split(' ');
-            const pluginProcess = spawn(command, args, {
-                cwd: plugin.basePath,
-                shell: true,
-                env: envForProcess,
-                windowsHide: true,
-                // POSIX 上建立独立进程组，使超时时可通过负 PID 终止整个插件进程树。
-                detached: process.platform !== 'win32'
-            });
+            const pluginProcess = this._spawnPlugin(plugin, envForProcess);
 
             // An asynchronous plugin can acknowledge before its process finishes.
             // Keep native shutdown admission busy until its callback can complete.
@@ -466,15 +469,7 @@ class PluginManager {
                 envForProcess.PROJECT_BASE_PATH = this.projectBasePath;
             }
 
-            const [command, ...args] = plugin.entryPoint.command.split(' ');
-            const pluginProcess = spawn(command, args, {
-                cwd: plugin.basePath,
-                shell: true,
-                env: envForProcess,
-                windowsHide: true,
-                // POSIX 上建立独立进程组，使超时时可通过负 PID 终止整个插件进程树。
-                detached: process.platform !== 'win32'
-            });
+            const pluginProcess = this._spawnPlugin(plugin, envForProcess);
             let output = '';
             let errorOutput = '';
             let processExited = false;

@@ -1,0 +1,71 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+async function run([archive, profile, phase]) {
+    const pluginDir = path.join(archive, 'VCPDistributedServer');
+    const { createPluginState } = require(path.join(pluginDir, 'pluginState.cjs'));
+    const state = createPluginState({ profileRoot: profile });
+    const manager = require(path.join(pluginDir, 'Plugin.js'));
+    manager.initializeStaticPlugins = async () => {};
+    const folder = 'CodeSearcher';
+    const introduced = 'VCPLeonidaMotion';
+
+    if (phase === 'prepare') {
+        assert.equal((await state.read(folder)).enabled, true);
+        assert.equal((await state.read(introduced)).enabled, false);
+        await state.update(folder, { enabled: false });
+        await state.update(folder, { configText: 'DebugMode=false\n' });
+        const installed = await state.read(folder);
+        assert.equal(installed.enabled, false);
+        assert.equal(installed.configEnvContent, 'DebugMode=false\n');
+        await manager.loadPlugins({ pluginState: state });
+        assert.equal(manager.getPlugin(folder), undefined);
+        assert.equal(manager.getPlugin(introduced), undefined);
+        return;
+    }
+
+    if (phase === 'enable') {
+        assert.equal((await state.read(folder)).enabled, false);
+        assert.equal((await state.read(folder)).configEnvContent, 'DebugMode=false\n');
+        await state.update(folder, { enabled: true, configText: 'DebugMode=true\n' });
+        return;
+    }
+
+    if (phase === 'execute') {
+        const installed = await state.read(folder);
+        assert.equal(installed.enabled, true);
+        assert.equal(installed.configEnvContent, 'DebugMode=true\n');
+        assert.equal((await state.read(introduced)).enabled, false);
+        await manager.loadPlugins({ pluginState: state });
+        const plugin = manager.getPlugin(folder);
+        assert.ok(plugin);
+        assert.equal(plugin.pluginSpecificEnvConfig.DebugMode, 'true');
+        const scope = path.join(profile, 'search-fixture');
+        await fs.mkdir(scope);
+        const needle = 'VcpPackagedPluginLifecycleMarker';
+        await fs.writeFile(path.join(scope, 'test.js'), 'const ' + needle + ' = true;\n');
+        const result = await manager.processToolCall(folder, { query: needle, search_path: scope });
+        assert.match(JSON.stringify(result), new RegExp(needle));
+        console.log('Native CodeSearcher returned the isolated file from the packaged distribution.');
+        return;
+    }
+
+    assert.ok(!profile && !phase);
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-packed-plugins-'));
+    try {
+        for (const test of ['prepare', 'enable', 'execute']) {
+            execFileSync(process.execPath, [__filename, archive, directory, test], {
+                env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit',
+            });
+        }
+    } finally { await fs.rm(directory, { force: true, recursive: true }); }
+}
+
+const [archive, ...args] = process.argv.slice(2);
+assert.ok(archive, 'Provide an actual packaged app.asar');
+run([path.resolve(archive), ...args]).catch(error => { console.error(error); process.exitCode = 1; });

@@ -15,12 +15,14 @@ const WINDOW_APP_IDS = require('../services/windowAppIds');
 const { PRELOAD_ROLES, resolveAppPreload, resolveChildPreload } = require('../services/preloadPaths');
 const { installProjectForgeCloseGuard } = require('./projectForgeCloseGuard');
 const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
+const { createPluginState } = require('../../VCPDistributedServer/pluginState.cjs');
 
 // --- 模块状态 ---
 let desktopWindow = null;
 let mainWindow = null;
 let openChildWindows = [];
 let appSettingsManager = null;
+let distributedPluginState = createPluginState();
 let appFeatures = null; // modules/appFeatures.js：插件管理器里一并列出应用功能模块
 let getEmbeddedAppSessions = () => null;
 let alwaysOnBottomEnabled = false;
@@ -163,12 +165,11 @@ async function listEnabledFrontendPlugins() {
 
     for (const entry of entries) {
         if (!entry.isDirectory()) continue;
-        const manifestPath = path.join(pluginsRoot, entry.name, 'plugin-manifest.json');
-        if (!fs.existsSync(manifestPath)) continue;
         try {
-            const manifest = await fs.readJson(manifestPath);
+            const record = await distributedPluginState.read(entry.name);
+            if (!record?.enabled || record.parseError) continue;
+            const { manifest, pluginDir } = record;
             if (!manifest.frontend || typeof manifest.frontend !== 'object') continue;
-            const pluginDir = path.join(pluginsRoot, entry.name);
             const style = resolveFrontendPluginResource(pluginDir, entry.name, manifest.frontend.style);
             const script = resolveFrontendPluginResource(pluginDir, entry.name, manifest.frontend.script);
             if (!script) continue;
@@ -181,53 +182,13 @@ async function listEnabledFrontendPlugins() {
     return plugins;
 }
 
-async function readVcpPluginEntry(entry, pluginsRoot) {
-    const pluginDir = path.join(pluginsRoot, entry.name);
-    const enabledManifestPath = path.join(pluginDir, 'plugin-manifest.json');
-    const disabledManifestPath = path.join(pluginDir, 'plugin-manifest.json.block');
-    const envPath = path.join(pluginDir, 'config.env');
-
-    const enabledExists = fs.existsSync(enabledManifestPath);
-    const disabledExists = fs.existsSync(disabledManifestPath);
-    if (!enabledExists && !disabledExists) return null;
-
-    const manifestPath = enabledExists ? enabledManifestPath : disabledManifestPath;
-    const enabled = enabledExists;
-    const envExists = fs.existsSync(envPath);
-
-    let manifest = {};
-    let parseError = null;
-    let rawManifest = '';
-
-    try {
-        rawManifest = await fs.readFile(manifestPath, 'utf-8');
-        manifest = JSON.parse(rawManifest);
-    } catch (error) {
-        parseError = error.message;
-        manifest = {};
-    }
-
-    let configEnvContent = '';
-    if (envExists) {
-        try {
-            configEnvContent = await fs.readFile(envPath, 'utf-8');
-        } catch (error) {
-            configEnvContent = '';
-        }
-    }
-
-    return {
-        folderName: entry.name,
-        relativePath: path.relative(PROJECT_ROOT, pluginDir).replace(/\\/g, '/'),
-        enabled,
-        manifestFileName: path.basename(manifestPath),
-        hasConfigEnv: envExists,
-        configEnvContent,
-        manifest,
-        rawManifest,
-        parseError,
-        pluginType: manifest.pluginType || 'unknown'
-    };
+async function readVcpPluginEntry(entry) {
+    const record = await distributedPluginState.read(entry.name);
+    if (!record) return null;
+    const { folderName, pluginDir, enabled, manifestFileName, hasConfigEnv,
+        configEnvContent, manifest, rawManifest, parseError, pluginType } = record;
+    return { folderName, relativePath: path.relative(PROJECT_ROOT, pluginDir).replace(/\\/g, '/'),
+        enabled, manifestFileName, hasConfigEnv, configEnvContent, manifest, rawManifest, parseError, pluginType };
 }
 
 function isSafeWidgetFileName(value) {
@@ -1113,6 +1074,7 @@ function initialize(params) {
     openChildWindows = params.openChildWindows;
     appSettingsManager = params.settingsManager;
     appFeatures = params.appFeatures || null;
+    distributedPluginState = params.distributedPluginState ?? distributedPluginState;
     getEmbeddedAppSessions = typeof params.getEmbeddedAppSessions === 'function' ? params.getEmbeddedAppSessions : () => null;
     const appDataRoot = params.APP_DATA_ROOT_IN_PROJECT
         || path.join(PROJECT_ROOT, 'AppData');
@@ -2535,7 +2497,7 @@ function initialize(params) {
 
             for (const entry of entries) {
                 if (!entry.isDirectory()) continue;
-                const plugin = await readVcpPluginEntry(entry, pluginsRoot);
+                const plugin = await readVcpPluginEntry(entry);
                 if (plugin) plugins.push(plugin);
             }
             plugins.push(...listAppFeaturesForPluginManager());
@@ -2557,14 +2519,16 @@ function initialize(params) {
         if (!isPluginManagerSenderAllowed(event)) return { success: false, code: 'PLUGIN_MANAGER_REQUIRED', error: '当前窗口无权管理插件。' };
         try {
             if (getFeatureName(data.folderName)) return { success: false, error: '应用功能模块的 feature.json 随应用发布，不在这里编辑' };
+            if (!data.manifest || typeof data.manifest !== 'object' || Array.isArray(data.manifest)) {
+                throw new Error('Manifest 必须是 JSON 对象');
+            }
+            if (app.isPackaged) {
+                await distributedPluginState.update(data.folderName, { manifest: data.manifest });
+                return { success: true, restartRequired: true };
+            }
             const pluginDir = getPluginManagerPluginDir(data.folderName);
             await fs.ensureDir(pluginDir);
-            const manifestInfo = findExistingManifestPath(pluginDir);
-            const manifestPath = manifestInfo.path;
-
-            if (!data.manifest || typeof data.manifest !== 'object' || Array.isArray(data.manifest)) {
-                return { success: false, error: 'Manifest 必须是 JSON 对象' };
-            }
+            const manifestPath = findExistingManifestPath(pluginDir).path;
 
             const serialized = `${JSON.stringify(data.manifest, null, 2)}\n`;
             JSON.parse(serialized);
@@ -2581,10 +2545,15 @@ function initialize(params) {
         if (!isPluginManagerSenderAllowed(event)) return { success: false, code: 'PLUGIN_MANAGER_REQUIRED', error: '当前窗口无权管理插件。' };
         try {
             if (getFeatureName(data.folderName)) return { success: false, error: '应用功能模块没有 config.env' };
+            const content = String(data.content ?? '');
+            if (app.isPackaged) {
+                await distributedPluginState.update(data.folderName, { configText: content });
+                return { success: true, restartRequired: true };
+            }
             const pluginDir = getPluginManagerPluginDir(data.folderName);
             await fs.ensureDir(pluginDir);
             const envPath = path.join(pluginDir, 'config.env');
-            await fs.writeFile(envPath, String(data.content ?? ''), 'utf-8');
+            await fs.writeFile(envPath, content, 'utf-8');
             return { success: true, path: envPath };
         } catch (err) {
             console.error('[PluginManager] Save config.env error:', err);
@@ -2601,10 +2570,14 @@ function initialize(params) {
                 const result = appFeatures.setEnabled(featureName, Boolean(data.enabled));
                 return { success: true, enabled: result.enabled, restartRequired: result.restartRequired };
             }
+            const targetEnabled = Boolean(data.enabled);
+            if (app.isPackaged) {
+                await distributedPluginState.update(data.folderName, { enabled: targetEnabled });
+                return { success: true, enabled: targetEnabled, restartRequired: true };
+            }
             const pluginDir = getPluginManagerPluginDir(data.folderName);
             const enabledPath = path.join(pluginDir, 'plugin-manifest.json');
             const disabledPath = path.join(pluginDir, 'plugin-manifest.json.block');
-            const targetEnabled = Boolean(data.enabled);
 
             if (targetEnabled) {
                 if (await fs.pathExists(enabledPath)) {

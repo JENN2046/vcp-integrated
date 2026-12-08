@@ -195,6 +195,7 @@
     "appId": "com.vcp.chatdesktop",
     "productName": "VCP聊天客户端",
     "asarUnpack": [
+      "VCPDistributedServer/Plugin/**/*",
       "VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-*",
       "modules/services/chatDataService/bin/**/*",
       "audio_engine/**/*",
@@ -238,6 +239,7 @@
       "styles/**/*",
       "VCPDistributedServer/VCPDistributedServer.js",
       "VCPDistributedServer/Plugin.js",
+      "VCPDistributedServer/pluginState.cjs",
       "VCPDistributedServer/frontend-plugin-loader.js",
       "VCPDistributedServer/Plugin/ChartController/**/*",
       "VCPDistributedServer/Plugin/ProjectForge/**/*",
