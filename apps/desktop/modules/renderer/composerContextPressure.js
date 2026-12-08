@@ -1,9 +1,9 @@
 /**
  * 聊天输入栏「动态上下文压力」图标与详情浮卡控制器。
  *
- * 计量口径与 VCPChat 发送前压缩判断 100% 同源：
+ * 已提交历史复用 VCPChat 的发送前计量口径：
  * - 复用 `measureContextTokens`（优先锚定最近一条 assistant 的上游实报 usage，再叠加之后增量与本地估算）；
- * - 对齐 `shouldCompactContext` 的 `limit * 0.85` 自动压缩触发阈值与 `enableContextCompaction` 开关；
+ * - 独立模式对齐 `shouldCompactContext` 的自动压缩触发阈值；正式模式沿用 Core 执行策略；
  * - 实时叠加当前话题的流式增长文本/工具调用与未发送草稿/附件估算。
  */
 
@@ -226,18 +226,13 @@ export function computeContextPressureSnapshot({
 
     const liveMatchesScope = matchesLiveConversation(liveStream, selectedItem, topicId);
 
-    const workingHistory = liveMatchesScope
-        ? [
-            ...rawHistory.filter(msg => !liveStream.messageId || msg?.id !== liveStream.messageId),
-            {
-                id: liveStream.messageId || '__live_stream__',
-                role: 'assistant',
-                content: typeof liveStream.text === 'string' ? liveStream.text : '',
-                ...(Array.isArray(liveStream.tool_calls) && liveStream.tool_calls.length > 0
-                    ? { tool_calls: liveStream.tool_calls }
-                    : {}),
-            },
-        ]
+    const liveMessage = liveMatchesScope ? {
+        id: liveStream.messageId || '__live_stream__',
+        role: 'assistant',
+        content: typeof liveStream.text === 'string' ? liveStream.text : '',
+    } : null;
+    const workingHistory = liveMessage
+        ? [...rawHistory.filter(msg => !liveStream.messageId || msg?.id !== liveStream.messageId), liveMessage]
         : rawHistory;
 
     const systemPrompt = itemType === 'agent' ? String(config.systemPrompt || '') : '';
@@ -260,15 +255,16 @@ export function computeContextPressureSnapshot({
         ? retained.map(({ contextUsage, ...entry }) => entry)
         : retained, systemPrompt);
 
-    const liveStreamTokens = liveMatchesScope
-        ? estimateTextTokens(typeof liveStream.text === 'string' ? liveStream.text : '')
-            + (Array.isArray(liveStream.tool_calls) && liveStream.tool_calls.length > 0
-                ? estimateTextTokens(JSON.stringify(liveStream.tool_calls))
-                : 0)
+    const liveToolTokens = liveMessage && Array.isArray(liveStream.tool_calls) && liveStream.tool_calls.length
+        ? estimateTextTokens(JSON.stringify(liveStream.tool_calls))
         : 0;
+    const liveStreamTokens = liveMessage ? estimateTextTokens(liveMessage.content) + liveToolTokens : 0;
 
     const draftTokens = draft ? estimateDraftTokens(draft) : 0;
-    const baseTokens = Math.max(0, Number(measured?.total) || 0);
+    // The shared estimator covers the live text. Tool calls are a separate
+    // transport field and only add pressure if the live turn is in the window.
+    const baseTokens = Math.max(0, Number(measured?.total) || 0)
+        + (retained.includes(liveMessage) ? liveToolTokens : 0);
     const fixedTokens = Math.max(0, Number(measured?.fixed) || 0);
     const historyTokens = Math.max(0, baseTokens - fixedTokens);
     const totalTokens = baseTokens + draftTokens;

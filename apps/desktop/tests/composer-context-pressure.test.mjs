@@ -202,6 +202,25 @@ test('computeContextPressureSnapshot 正确处理未开启压缩、群聊与流�
     assert.match(streamingSnap.compactDisabledReason, /回复结束/);
 });
 
+test('live tool arguments contribute to the pressure total once when their turn is in scope', () => {
+    const selectedItem = { id: 'agent', type: 'agent', config: { contextTokenLimit: 10000 } };
+    const topicId = 'topic';
+    const stream = { itemId: selectedItem.id, topicId, text: 'Calling a tool' };
+    const tool_calls = [{ id: 'tool', function: { name: 'search', arguments: 'argument '.repeat(60) } }];
+    const textOnly = computeContextPressureSnapshot({ selectedItem, topicId, liveStream: stream });
+    const withCalls = computeContextPressureSnapshot({ selectedItem, topicId, liveStream: { ...stream, tool_calls } });
+    assert.ok(withCalls.totalTokens > textOnly.totalTokens);
+    assert.equal(withCalls.totalTokens - textOnly.totalTokens, withCalls.liveStreamTokens - textOnly.liveStreamTokens);
+
+    const windowed = { ...selectedItem, config: { ...selectedItem.config, contextMessageWindowSize: 1 } };
+    const draft = { text: 'Reserve the outbound window' };
+    const textOutsideWindow = computeContextPressureSnapshot({ selectedItem: windowed, topicId, draft, liveStream: stream });
+    const toolsOutsideWindow = computeContextPressureSnapshot({
+        selectedItem: windowed, topicId, draft, liveStream: { ...stream, tool_calls },
+    });
+    assert.equal(toolsOutsideWindow.totalTokens, textOutsideWindow.totalTokens);
+});
+
 test('mountComposerContextPressure JSDOM 交互：SVG 双同步、浮卡展开收起、手动压缩与错误提示', async () => {
     const dom = new JSDOM(`
         <!doctype html><html><body>
