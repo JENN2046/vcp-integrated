@@ -18,6 +18,18 @@
   "capabilities": {
     "invocationCommands": [
       {
+        "commandIdentifier": "archive",
+        "description": "仅将指定日记移到已整理，不创建合并日记。不需要 maid、Date、Content 或 Tag。",
+        "parameters": [
+          {
+            "name": "urls",
+            "type": "string",
+            "required": true,
+            "description": "日记相对路径（文件夹/文件名.txt 或 .md），多个用换行分隔。"
+          }
+        ]
+      },
+      {
         "commandIdentifier": "list",
         "description": "「列出日记」：按日期范围读取指定文件夹的日记，返回 URL 与完整内容。\n\n**参数说明：**\n- folder: 日记文件夹名称（如 Nova、VCP开发）\n- startDate / endDate: 起止日期，格式 YYYY-MM-DD\n- jevprompt: 可选，填写希望保留的日记应满足的条件。留空不调用 Jev。正式 Core Work 不外发个人日记。独立模式启用时，每篇候选的完整文本（含原序 Tag）及筛选条件会发送至配置的 Jev 服务；逐篇判定，每次调用最多 10 篇同时在途。\n\n**返回内容：**\n符合条件的日记按原文件名顺序返回（`--- [文件夹/文件名.txt] ---` 后跟完整正文），可用于 organize 或 associate。启用 Jev 时报告符合、不符合与未判定数量；未判定仅列出 URL。筛选不修改日记。\n\n**调用格式：**\n",
         "parameters": [

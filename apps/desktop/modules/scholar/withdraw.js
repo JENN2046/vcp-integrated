@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {postHumanTool} = require('../utils/vcpServerRoutes');
+const {put} = require('./paperStore');
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 function withdrawals({root,store,readSettings,post=postHumanTool}) {
     const dir = path.join(root,'withdrawals');
@@ -23,15 +24,23 @@ function withdrawals({root,store,readSettings,post=postHumanTool}) {
         for(const name of jobs){
             const file=path.join(dir,name); const j=JSON.parse(fs.readFileSync(file,'utf8'));
             if(!j.note && !j.unknown){fs.unlinkSync(file); continue;}
-            if(/^V学术论文库\/[^/\\:\r\n]+\.(?:md|txt)$/i.test(j.note)) paths.set(j.note,file);
+            if(!j.archiveAttempted && /^V学术论文库\/[^/\\:\r\n]+\.(?:md|txt)$/i.test(j.note)) paths.set(j.note,{file,job:j});
         }
         const urls=[...paths.keys()];
         for(let i=0;i<urls.length;i+=64){
             const batch=urls.slice(i,i+64);
-            const response=await post(await readSettings(),'DailyNoteManager',{command:'archive',urls:batch.join('\n')},{signal:AbortSignal.timeout(30000)});
+            const settings=await readSettings();
+            if(!settings?.humanToolUrl || !settings?.humanToolToken) throw Error('HumanTool 独立入口或凭据未配置');
+            // Persist intent before the external mutation. An unread receipt
+            // leaves these notes pending reconciliation instead of replay.
+            for(const url of batch) {
+                const {file,job}=paths.get(url);
+                await put(file,JSON.stringify({...job,archiveAttempted:true}));
+            }
+            const response=await post(settings,'DailyNoteManager',{command:'archive',urls:batch.join('\n')},{signal:AbortSignal.timeout(30000)});
             if(!response.ok) throw Error(`归档 HTTP ${response.status}`);
             const data=await response.json();
-            for(const item of (data.items ?? data.result?.items ?? [])) if(item.status==='success' && batch.includes(item.url)) fs.unlinkSync(paths.get(item.url));
+            for(const item of (data.items ?? data.result?.items ?? [])) if(item.status==='success' && batch.includes(item.url)) fs.unlinkSync(paths.get(item.url).file);
         }
     }
     function retry(){running=(running || Promise.resolve()).then(flush).catch(e=>console.warn('[Scholar] 出库清理待重试:',e.message));return running;}
