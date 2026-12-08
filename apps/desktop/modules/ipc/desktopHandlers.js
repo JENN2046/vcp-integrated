@@ -890,6 +890,48 @@ function resolveAppActionToAppId(appAction) {
     }
 }
 
+const ADMIN_PANEL_ORIGIN = 'https://vcpadmin.skmt617.top';
+let nativeAdminWindow = null;
+
+function openNativeAdminPanel() {
+    if (nativeAdminWindow && !nativeAdminWindow.isDestroyed()) {
+        if (nativeAdminWindow.isMinimized()) nativeAdminWindow.restore();
+        nativeAdminWindow.show();
+        nativeAdminWindow.focus();
+        return;
+    }
+
+    const win = new BrowserWindow({
+        title: '后台管理',
+        width: 1200,
+        height: 820,
+        show: false,
+        webPreferences: {
+            partition: 'persist:vcp-native-admin',
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+        }
+    });
+    nativeAdminWindow = win;
+    win.setMenu(null);
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const stayOnAdmin = (event, target) => {
+        try {
+            if (new URL(event.url ?? target).origin === ADMIN_PANEL_ORIGIN) return;
+        } catch { /* Reject invalid navigation. */ }
+        event.preventDefault();
+    };
+    win.webContents.on('will-navigate', stayOnAdmin);
+    win.webContents.on('will-redirect', stayOnAdmin);
+    win.once('closed', () => { nativeAdminWindow = null; });
+    win.once('ready-to-show', () => win.show());
+    return win.loadURL(ADMIN_PANEL_ORIGIN).catch(error => {
+        if (!win.isDestroyed()) win.destroy();
+        throw error;
+    });
+}
+
 async function launchVchatApp(appAction) {
     try {
         console.log(`[DesktopHandlers] Launching VChat app via WindowService: ${appAction}`);
@@ -898,6 +940,11 @@ async function launchVchatApp(appAction) {
         if (appId) {
             await windowService.open(appId);
             return { success: true, appId };
+        }
+
+        if (appAction === 'open-native-admin-panel') {
+            await openNativeAdminPanel();
+            return { success: true };
         }
 
         if (appAction === 'launch-human-toolbox') {
@@ -3041,5 +3088,6 @@ module.exports = {
     generateCatalog,
     cleanupStandaloneAppProcesses,
     isPluginManagerSenderAllowed,
+    ownsNativeAdminWindow: contents => nativeAdminWindow?.webContents === contents,
     launchVchatApp,
 };

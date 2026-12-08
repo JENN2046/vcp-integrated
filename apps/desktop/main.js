@@ -1363,7 +1363,7 @@ if (!gotTheLock) {
                 // 因此可与普通 VChat 壳窗口可靠区分。
                 if (contents.isDestroyed() || !BrowserWindow.fromWebContents(contents)) return;
                 // <webview> guests (side-pane browser) route their popups through modules/ipc/browserHandlers.js
-                if (contents.getType() === 'webview') return;
+                if (contents.getType() === 'webview' || desktopHandlers.ownsNativeAdminWindow(contents)) return;
                 protectApplicationNavigation(contents);
                 contents.setWindowOpenHandler(({ url }) => {
                     if (url.startsWith('http:') || url.startsWith('https:')) {
