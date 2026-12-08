@@ -22,7 +22,9 @@ function findPackagedExecutable(distRoot, platform = process.platform) {
         return /\.app\/Contents\/MacOS\//.test(portable) && !/\/Frameworks\//.test(portable);
     }) || null;
     if (platform === 'win32') return files.find(file => /win[^/\\]*-unpacked[/\\].+\.exe$/i.test(file)) || null;
-    return files.find(file => /linux-unpacked[/\\]/.test(file) && !path.extname(file)) || null;
+    const electronSupportFiles = new Set(['chrome-sandbox', 'chrome_crashpad_handler', 'version']);
+    return files.find(file => path.basename(path.dirname(file)) === 'linux-unpacked' &&
+        !path.extname(file) && !electronSupportFiles.has(path.basename(file))) || null;
 }
 
 async function waitForReady({ stateRoot, operationId, child, timeoutMs = 60_000 }) {

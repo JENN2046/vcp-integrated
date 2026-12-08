@@ -68,7 +68,7 @@ jobs:
       - name: Run native boundary and package regression
         run: |
           node --test apps/server/tests/{adminNotificationOrigin,coreWsTicket,imageFileServerShutdown,nativeToolResultMedia}.test.js
-          node --test apps/desktop/tests/{cds-packaged-closure,model-trajectory-handlers,model-trajectory-recorder}.test.*
+          node --test apps/desktop/tests/{cds-packaged-closure,model-trajectory-handlers,model-trajectory-recorder,vcpchat-platform-boundary}.test.*
 
       - name: Run Core local and remote integration
         run: |
