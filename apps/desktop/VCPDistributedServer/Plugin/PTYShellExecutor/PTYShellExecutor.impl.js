@@ -83,10 +83,9 @@ const defaultConfig = {
     historyLines: 1000
 };
 
-const configPath = path.join(__dirname, "config.env");
-if (fs.existsSync(configPath)) {
-    try {
-        const envContent = fs.readFileSync(configPath, "utf8");
+const envContent = require('../../pluginState.cjs').readPluginConfigSync(__dirname);
+try {
+    if (envContent !== undefined) {
         for (const line of envContent.split(/\r?\n/)) {
             const trimmed = line.trim();
             if (!trimmed || trimmed.startsWith("#")) continue;
@@ -98,7 +97,9 @@ if (fs.existsSync(configPath)) {
             if (k === "AUTH_REQUIRED_COMMANDS") defaultConfig.authRequiredCommands = v.split(",").map(s => s.trim()).filter(Boolean);
             if (k === "COMMAND_TIMEOUT") defaultConfig.commandTimeout = parseInt(v, 10) || 60000;
         }
-    } catch (_) {}
+    }
+} catch (error) {
+    console.error('[PTYShellExecutor] Error reading plugin configuration:', error.message);
 }
 
 let ptyProcess = null;

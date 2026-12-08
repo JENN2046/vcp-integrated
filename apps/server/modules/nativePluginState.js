@@ -136,22 +136,27 @@ function apply(record, state) {
     return { ...record, manifest, enabled: state.enabled ?? record.enabled, managedState: state };
 }
 
-function allowedSetting(key, schema) {
+function isAgentDreamSetting(key, manifest) {
+    return manifest?.name === 'AgentDream' &&
+        /^DREAM_AGENT_[A-Z0-9_]+_(?:MODEL_ID|CHINESE_NAME|SYSTEM_PROMPT|MAX_OUTPUT_TOKENS|TEMPERATURE)$/.test(key);
+}
+
+function allowedSetting(key, schema, manifest) {
     return !/^(?:NODE_OPTIONS|NODE_PATH|PATH|LD_.*|DYLD_.*|PYTHONPATH|PYTHONHOME|VCP_CORE_.*|VCP_LOCAL_TRUST_DIR|VCP_NATIVE_PLUGIN_STATE_DIR|ADMINUSERNAME|ADMINPASSWORD|KEY|VCP_KEY)$/i.test(key)
-        && (key === 'DebugMode' || Object.hasOwn(schema, key));
+        && (key === 'DebugMode' || Object.hasOwn(schema, key) || isAgentDreamSetting(key, manifest));
 }
 
 function parseConfig(text, manifest) {
     const schema = manifest.configSchema || {};
     const config = Object.fromEntries(Object.entries(dotenv.parse(text))
-        .filter(([key]) => allowedSetting(key, schema)));
+        .filter(([key]) => allowedSetting(key, schema, manifest)));
     return config;
 }
 
 function validConfig(text, manifest) {
     const schema = manifest.configSchema || {};
     return Buffer.byteLength(text) <= maxBytes && Object.keys(dotenv.parse(text))
-        .every(key => allowedSetting(key, schema));
+        .every(key => allowedSetting(key, schema, manifest));
 }
 
 async function dependencyStatus(pluginPath) {
@@ -179,4 +184,4 @@ async function dependencyStatus(pluginPath) {
     return { declared: true, missing };
 }
 
-module.exports = { configured, read, write, apply, contract, parseConfig, validConfig, dependencyStatus };
+module.exports = { configured, read, write, apply, contract, parseConfig, validConfig, dependencyStatus, isAgentDreamSetting };

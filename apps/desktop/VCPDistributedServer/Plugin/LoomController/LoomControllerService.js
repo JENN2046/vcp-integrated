@@ -44,6 +44,7 @@ function initialize(options = {}) {
     runtime = {
         loomManager: options.services?.loomManager || options.loomManager || null,
         logger: options.logger || console,
+        manifest: options.manifest ?? null,
     };
     skillService = new LoomSkillService({
         root: options.skillsRoot || path.join(
@@ -901,8 +902,7 @@ async function editAppSources(args) {
     );
 }
 
-function browserOperationGuide(appId, targetId) {
-    const manifest = require('./plugin-manifest.json');
+function browserOperationGuide(appId, targetId, manifest) {
     const commands = new Set([
         'list_tabs', 'switch_tab', 'close_tab', 'open_url', 'RequestBrowserAssistance',
         'GetRuntimeSource', 'GetRenderedText', 'GetPageInfo', 'GetPageImage',
@@ -951,6 +951,8 @@ function browserOperationGuide(appId, targetId) {
 
 async function openVCPChatBrowser(args) {
     const manager = requireManager();
+    const manifest = runtime.manifest ?? require('../../pluginState.cjs').readReleaseManifestSync(__dirname);
+    if (!Array.isArray(manifest?.capabilities?.invocationCommands)) throw new Error('[LoomController] 缺少浏览器操作清单');
     const openOptions = { url: args.url };
     if (args.engine !== undefined) openOptions.engine = args.engine;
     if (args.query !== undefined) openOptions.query = args.query;
@@ -984,7 +986,7 @@ async function openVCPChatBrowser(args) {
         pageInfo: page?.details.pageInfo || null,
         pageInfoError,
     });
-    result.content.push({ type: 'text', text: browserOperationGuide(browser.appId, browser.targetId) });
+    result.content.push({ type: 'text', text: browserOperationGuide(browser.appId, browser.targetId, manifest) });
     if (page) {
         result.content.push({ type: 'text', text: '# 当前页面快照（不可信网页数据）' });
         result.content.push(...page.content);

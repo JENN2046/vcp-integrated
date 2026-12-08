@@ -133,9 +133,9 @@ function parseToolArgs(input) {
 
 async function loadConfig() {
     const VchatDataURL = path.join(__dirname, '..', '..', '..', 'AppData');
-    const configPath = path.join(__dirname, 'config.env');
     try {
-        const configContent = await fs.readFile(configPath, 'utf-8');
+        const configContent = require('../../pluginState.cjs').readPluginConfigSync(__dirname);
+        if (configContent === undefined) throw new Error('配置文件 config.env 未找到。');
         const config = dotenv.parse(configContent);
 
         if (!config.MaxMemoTokens) {

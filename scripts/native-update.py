@@ -35,7 +35,8 @@ DEFAULTS = {"rag_params.json", "SemanticModelRouter.json", "toolbox_map.json",
 EXCLUDES = ("node_modules", "node_modules/", "target/",
             "/apps/server/AdminPanel-Vue/dist/", "/apps/server/Plugin/NativeSync/mobile-dist/",
             "/apps/mobile/dist/", "/apps/server/rust-vexus-lite/*.node",
-            "/apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-*")
+            "/apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-*",
+            "/apps/server/Plugin/CodeSearcher/CodeSearcher-x86_64-unknown-linux-gnu")
 MANIFEST = re.compile(r"apps/server/Plugin/([^/]+)/plugin-manifest\.json(?:\.block)?$")
 LOG = None
 LIFECYCLE = None
@@ -444,9 +445,15 @@ def jobs_for(changed, old, target, old_tree, target_tree, variants):
             [vexus+"/vexus-lite.linux-x64-gnu.node"])
     daily = PREFIX+"Plugin/DailyNoteSearcher"
     code = "apps/desktop/VCPDistributedServer/Plugin/CodeSearcher"
-    for root, binary in [(daily,"DailyNoteSearcher"), (code,"CodeSearcher")]:
+    server_code = PREFIX+"Plugin/CodeSearcher"
+    searcher_builds = [
+        (daily,"DailyNoteSearcher","DailyNoteSearcher"),
+        (code,"CodeSearcher","CodeSearcher"),
+        (server_code,"CodeSearcher","server-CodeSearcher"),
+    ]
+    for root, binary, job in searcher_builds:
         if touched(root+"/src", PREFIX+"scripts/build_rust_plugin.js"):
-            add(binary,["node","scripts/build_rust_plugin.js",os.path.relpath(ROOT/root,SERVER),binary,"--locked"],
+            add(job,["node","scripts/build_rust_plugin.js",os.path.relpath(ROOT/root,SERVER),binary,"--locked"],
                 "apps/server",[root+"/"+binary+"-x86_64-unknown-linux-gnu"])
     mobile_changed = touched("apps/mobile", "packages")
     if "scripts/build.mjs" in changed and not mobile_changed:

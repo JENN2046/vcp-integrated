@@ -600,7 +600,7 @@ async function saveCurrentManifest() {
             throw new Error(result?.error || '保存失败');
         }
 
-        showToast('Manifest 已保存', 'success');
+        showToast(result.restartRequired ? '插件说明已保存，重启后生效' : 'Manifest 已保存', 'success');
         await refreshPlugins();
         const reopened = allPlugins.find(item => item.folderName === currentEditingPlugin.folderName);
         if (reopened) openPluginModal(reopened.folderName);
@@ -626,7 +626,7 @@ async function saveCurrentEnv() {
             throw new Error(result?.error || '保存失败');
         }
 
-        showToast('config.env 已保存', 'success');
+        showToast(result.restartRequired ? '插件配置已保存，重启后生效' : 'config.env 已保存', 'success');
         await refreshPlugins();
     } catch (error) {
         showToast(`保存 config.env 失败：${error.message}`, 'error');

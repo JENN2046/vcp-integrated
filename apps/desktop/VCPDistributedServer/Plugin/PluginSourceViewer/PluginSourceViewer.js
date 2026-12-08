@@ -1,9 +1,10 @@
 const fs = require('fs').promises;
 const fsSync = require('fs');
 const path = require('path');
+const { createPluginState } = require('../../pluginState.cjs');
 
 const PLUGIN_DIR = path.resolve(__dirname, '..');
-const MANIFEST_NAME = 'plugin-manifest.json';
+const pluginState = createPluginState({ pluginRoot: PLUGIN_DIR, profileRoot: process.env.VCP_DESKTOP_PLUGIN_PROFILE });
 
 const IGNORED_TREE_DIRS = new Set([
   'node_modules',
@@ -272,32 +273,15 @@ async function discoverLocalPlugins() {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
 
-    const basePath = path.join(PLUGIN_DIR, entry.name);
-    const manifestPath = path.join(basePath, MANIFEST_NAME);
-
-    try {
-      const raw = await fs.readFile(manifestPath, 'utf8');
-      const manifest = JSON.parse(raw);
-      if (!manifest.name) continue;
-
+    const record = await pluginState.read(entry.name).catch(() => null);
+    if (record?.enabled && !record.parseError && record.manifest.name) {
       plugins.push({
         folderName: entry.name,
-        basePath,
-        manifestPath,
-        manifest,
-        manifestRaw: raw
+        basePath: record.pluginDir,
+        manifestPath: path.join(record.pluginDir, record.releaseManifestFileName),
+        manifest: record.manifest,
+        manifestRaw: record.rawManifest
       });
-    } catch (error) {
-      if (error.code !== 'ENOENT') {
-        plugins.push({
-          folderName: entry.name,
-          basePath,
-          manifestPath,
-          manifest: null,
-          manifestRaw: null,
-          manifestError: error.message
-        });
-      }
     }
   }
 
@@ -525,7 +509,7 @@ async function viewPluginSource(targettool) {
     `- 显示名：${manifest.displayName || '(未设置)'}`,
     `- 插件类型：${manifest.pluginType || '(未设置)'}`,
     `- 通信协议：${manifest.communication?.protocol || '(未设置)'}`,
-    `- manifest 路径：Plugin/${found.folderName}/${MANIFEST_NAME}`,
+    `- manifest 路径：Plugin/${found.folderName}/${path.basename(found.manifestPath)}`,
     `- 入口来源：${entry.source}`,
     `- 入口命令/脚本：${entry.command || '(未设置)'}`,
     `- 主入口文件：${mainRelativePath || '(未解析)'}`,

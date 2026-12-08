@@ -2,6 +2,9 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { readPluginConfigSync } = require('../../pluginState.cjs');
+const shellDirectories = [__dirname, path.resolve(__dirname, '../MacPowerShell')];
 
 const MIN_SECRET_LENGTH = 8;
 const REFRESH_TTL_MS = 2000;
@@ -17,8 +20,8 @@ const BEARER_RE = /(\bAuthorization\s*[:=]\s*['"]?Bearer\s+)[A-Za-z0-9._~+/=-]{1
 
 function readConfigRedactPaths(configFile) {
     try {
-        if (!fs.existsSync(configFile)) return [];
-        const text = fs.readFileSync(configFile, 'utf8');
+        const text = readPluginConfigSync(path.dirname(configFile));
+        if (text === undefined) return [];
         const m = text.match(/^\s*SECRET_REDACT_PATHS\s*=\s*(.+)$/m);
         if (!m || !m[1]) return [];
         return unquote(m[1]).split(path.delimiter).map((item) => unquote(item)).filter(Boolean);
@@ -151,7 +154,6 @@ function buildReplacementEntries(secretMap) {
 }
 
 function createSecretRedactor(customTargets = null) {
-    const targets = customTargets || defaultSecretTargets();
     let lastCheckAt = 0;
     let lastSignature = '';
     let cachedEntries = [];
@@ -161,12 +163,15 @@ function createSecretRedactor(customTargets = null) {
         if (!force && !bypassTtl && now - lastCheckAt < REFRESH_TTL_MS) return;
         lastCheckAt = now;
 
-        const files = expandFiles(targets);
-        const signature = files.map((f) => `${f.filePath}:${f.mtimeMs}`).join('|');
+        const files = expandFiles(customTargets || defaultSecretTargets());
+        const privateConfigs = customTargets ? [] : shellDirectories.map(readPluginConfigSync).filter(text => text !== undefined);
+        const signature = files.map(f => f.filePath + ':' + f.mtimeMs).join('|') +
+            createHash('sha256').update(JSON.stringify(privateConfigs)).digest('hex');
         if (!force && signature === lastSignature) return;
         lastSignature = signature;
 
         const secretMap = new Map();
+        for (const text of privateConfigs) parseEnvContent(text, secretMap);
         for (const { filePath } of files) {
             try {
                 const text = fs.readFileSync(filePath, 'utf8');

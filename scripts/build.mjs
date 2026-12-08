@@ -79,6 +79,12 @@ if (!process.argv.includes('--mobile')) {
         throw Error('The integrated server build currently targets Linux x64 GNU. Build the desktop separately on its target OS.');
     }
     run(path.join(server,'scripts/build_rust_plugin.js'), ['Plugin/DailyNoteSearcher', 'DailyNoteSearcher', '--locked'], server);
+    run(path.join(server,'scripts/build_rust_plugin.js'), ['Plugin/CodeSearcher', 'CodeSearcher', '--locked'], server);
+    const admin = path.join(server, 'AdminPanel-Vue');
+    const adminRequire = createRequire(path.join(admin, 'package.json'));
+    const adminVite = path.join(path.dirname(adminRequire.resolve('vite/package.json')), 'bin/vite.js');
+    run(adminVite, ['build'], admin);
+    run(path.join(server,'scripts/ensure_admin_panel.js'), ['--check-only'], server);
     const native = spawnSync('bash', [path.join(server,'scripts/build-vexus.sh')], {cwd:server,stdio:'inherit'});
     if (native.error) throw native.error;
     if (native.status !== 0) throw Error('Vexus build failed');

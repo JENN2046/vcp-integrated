@@ -2,7 +2,7 @@ name: Integration Seam
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/upstream-update-r2]
     types: [opened, synchronize, reopened]
   push:
     branches: [main]
@@ -30,7 +30,9 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: apps/*/package-lock.json
+          cache-dependency-path: |
+            apps/*/package-lock.json
+            apps/server/AdminPanel-Vue/package-lock.json
 
       - name: Prepare runner prerequisites
         run: |
@@ -41,6 +43,17 @@ jobs:
 
       - name: Install locked dependencies
         run: npm run deps
+
+      - name: Verify native plugin source and upstream inventory
+        run: |
+          for component in server desktop; do
+            upstream=$(node -p "require('./provenance/native-plugin-deployment.json').$component.upstream")
+            revision=$(node -p "require('./provenance/native-plugin-deployment.json').$component.revision")
+            git init --bare "$RUNNER_TEMP/vcp-upstream-$component"
+            git -C "$RUNNER_TEMP/vcp-upstream-$component" fetch --no-tags --depth 1 --filter=blob:none "$upstream" "$revision"
+            node scripts/verify-native-plugin-deployment.cjs --upstream "$component" "$RUNNER_TEMP/vcp-upstream-$component"
+            node scripts/verify-native-plugin-deployment.cjs "$component" "apps/$component"
+          done
 
       - name: Build Core and desktop runtime assets
         run: |
@@ -57,7 +70,8 @@ jobs:
           core-local.test.cjs core-rule-authoring.test.cjs core-effective-rules.test.cjs
           core-native-execution.test.cjs core-single.test.cjs core-group.test.cjs
           attachment-image-encoding.test.cjs core-model-trajectory.test.cjs core-memory.test.cjs
-          core-ws-transport-final.test.cjs
+          core-ws-transport-final.test.cjs agent-dream-managed-config.test.cjs
+          restored-plugin-managed-state.test.cjs
 
       - name: Run browser and cross-device regression
         run: >-
@@ -69,6 +83,7 @@ jobs:
         run: |
           node --test apps/server/tests/{adminNotificationOrigin,coreWsTicket,imageFileServerShutdown,nativeToolResultMedia}.test.js
           node --test apps/server/tests/{geminiContextImages,memoryThread,memoryThreadArchive,memoryThreadConfig,memoryThreadsRoute,breakpointCompactionCarry}.test.js
+          node --test apps/server/tests/r2PluginCloseout.test.js
           node --test apps/desktop/tests/{cds-packaged-closure,model-trajectory-handlers,model-trajectory-recorder,vcpchat-platform-boundary}.test.*
           node --test apps/desktop/tests/{history-json-equality.test.mjs,topic-library-authority.test.cjs,pdf-rasterizer-range.test.mjs,peleRepair.test.mjs,document-animation-islands.test.mjs}
 
@@ -92,6 +107,12 @@ jobs:
           sudo chown root:root "$RUNNER_TEMP/vcp-desktop/linux-unpacked/chrome-sandbox"
           sudo chmod 4755 "$RUNNER_TEMP/vcp-desktop/linux-unpacked/chrome-sandbox"
           xvfb-run -a npm run test:packed-install -- --dist "$RUNNER_TEMP/vcp-desktop"
+          ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron \
+            ../../scripts/verify-native-plugin-deployment.cjs desktop \
+            "$RUNNER_TEMP/vcp-desktop/linux-unpacked/resources/app.asar" linux-x64
+          xvfb-run -a env ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron \
+            ../../scripts/verify-packed-plugin-lifecycle.cjs \
+            "$RUNNER_TEMP/vcp-desktop/linux-unpacked/resources/app.asar"
 
       - name: Verify the packaged Core release
         run: |
@@ -102,6 +123,10 @@ jobs:
           scripts/package-core-native-memory.sh full "$RUNNER_TEMP/vcp-core.tar.gz"
           mkdir "$RUNNER_TEMP/vcp-core"
           tar -xzf "$RUNNER_TEMP/vcp-core.tar.gz" -C "$RUNNER_TEMP/vcp-core"
-          cd "$RUNNER_TEMP/vcp-core"
-          sha256sum --strict --quiet -c SHA256SUMS
-          grep -Fx "commit=$GITHUB_SHA" RELEASE
+          (
+            cd "$RUNNER_TEMP/vcp-core"
+            sha256sum --strict --quiet -c SHA256SUMS
+            grep -Fx "commit=$GITHUB_SHA" RELEASE
+          )
+          PUPPETEER_SKIP_DOWNLOAD=1 npm --prefix "$RUNNER_TEMP/vcp-core/apps/server" ci --no-audit --no-fund
+          node scripts/verify-native-plugin-deployment.cjs server "$RUNNER_TEMP/vcp-core/apps/server" linux-x64 --negative-tests

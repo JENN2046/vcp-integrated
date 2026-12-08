@@ -14,11 +14,11 @@ const fileKit = require('../../shared/fileKit');
 // 因此配置只解析给本插件读取，不写入 process.env。
 // 与原 dotenv.config() 一致，进程环境中已有的同名变量优先于文件中的值。
 const dotenv = require('dotenv');
-const configEnvPath = path.join(__dirname, 'config.env');
+const configEnv = require('../../pluginState.cjs').readPluginConfigSync(__dirname);
 const dotEnvPath = path.join(__dirname, '.env');
 let fileConfig = {};
-if (fsSync.existsSync(configEnvPath)) {
-  fileConfig = dotenv.parse(fsSync.readFileSync(configEnvPath));
+if (configEnv !== undefined) {
+  fileConfig = dotenv.parse(configEnv);
 } else if (fsSync.existsSync(dotEnvPath)) {
   fileConfig = dotenv.parse(fsSync.readFileSync(dotEnvPath));
 }

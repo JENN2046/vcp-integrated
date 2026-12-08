@@ -195,6 +195,7 @@
     "appId": "com.vcp.chatdesktop",
     "productName": "VCP聊天客户端",
     "asarUnpack": [
+      "VCPDistributedServer/Plugin/**/*",
       "VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-*",
       "modules/services/chatDataService/bin/**/*",
       "audio_engine/**/*",
@@ -239,6 +240,7 @@
       "styles/**/*",
       "VCPDistributedServer/VCPDistributedServer.js",
       "VCPDistributedServer/Plugin.js",
+      "VCPDistributedServer/pluginState.cjs",
       "VCPDistributedServer/frontend-plugin-loader.js",
       "VCPDistributedServer/Plugin/ChartController/**/*",
       "VCPDistributedServer/Plugin/ScholarController/**/*",
@@ -536,6 +538,7 @@
     "directories": {
       "buildResources": "assets"
     },
+    "beforePack": "scripts/electron-builder-plugin-files.cjs",
     "afterPack": "scripts/electron-builder-bootstrap-hooks.cjs",
     "mac": {
       "category": "public.app-category.productivity",

@@ -255,6 +255,10 @@ if (isolatedAppDataRoot) app.setPath('userData', path.resolve(isolatedAppDataRoo
 const APP_DATA_ROOT_IN_PROJECT = isolatedAppDataRoot
     ? path.resolve(isolatedAppDataRoot)
     : path.join(PROJECT_ROOT, 'AppData');
+const nativePlugins = require('./VCPDistributedServer/pluginState.cjs');
+const pluginProfile = app.isPackaged ? app.getPath('userData') : undefined;
+nativePlugins.bindPackagedProfile(pluginProfile);
+const distributedPluginState = nativePlugins.createPluginState({ profileRoot: pluginProfile });
 // Keep the native draft scope; attest its profile binding before the bundled preload exposes APIs.
 const composerScopeBinding = Object.freeze({
     scope: process.env.VCPCHAT_COMPOSER_SCOPE_ID || 'profile',
@@ -502,6 +506,7 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
     }
     return new DistributedServer({
         configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
+        pluginState: distributedPluginState,
         mainServerUrl: settings.vcpLogUrl,
         onConnectionStatus: status => {
             onConnectionStatus(status);
@@ -2083,6 +2088,7 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             APP_DATA_ROOT_IN_PROJECT,
             appFeatures,
+            distributedPluginState,
             getEmbeddedAppSessions: () => embeddedAppSessions,
         });
         await embeddedAppSessions?.closeAll();

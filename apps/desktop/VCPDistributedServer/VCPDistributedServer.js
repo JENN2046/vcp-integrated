@@ -170,6 +170,7 @@ class DistributedServer {
         // the selected LAN/interface, including the matching port fallback.
         this.bindAddress = '127.0.0.1';
         this.configPath = config.configPath || path.join(__dirname, 'config.env');
+        this.pluginState = config.pluginState;
         this.port = config.port || 0; // 0 表示随机选择一个可用端口
         this.debugMode = config.debugMode || false;
         this.onConnectionStatus = typeof config.onConnectionStatus === 'function' ? config.onConnectionStatus : null;
@@ -297,7 +298,7 @@ class DistributedServer {
         // The base path should be relative to this file's location.
         const basePath = path.dirname(require.resolve('./VCPDistributedServer.js'));
         pluginManager.setProjectBasePath(basePath);
-        await pluginManager.loadPlugins(startupOptions);
+        await pluginManager.loadPlugins({ ...startupOptions, pluginState: this.pluginState });
         if (startupOptions.shouldStop()) return;
 
         // 初始化服务类插件，并将主进程持有的共享服务依赖注入 direct 模块。
