@@ -320,3 +320,58 @@ test('NCC04: canonical rules reach the real native provider, mobile-created topi
     assert.equal(rawRules(f,a),undefined,'an actual new definition does not carry the obsolete projection');
     assert.equal(enabled(f,a,'after'),true);
 });
+
+test('native rule restoration atomically imports enabled rules and owner overrides', async t => {
+    const f = await coreFixture(t, {config:{}, executeTurn:empty}, {jevService:null});
+    const a = await f.define({ownerId:owner.id,topicId:'native-import',config});
+    const b = await f.define({ownerId:'RuleOwnerB',topicId:'native-import',config});
+    const group = await f.define({ownerType:'group',ownerId:'RuleGroup',topicId:'native-import',config:{
+        group:{name:'Group',mode:'sequential',members:[owner.id,'RuleOwnerB']},
+        agents:[owner.id,'RuleOwnerB'].map(id=>({id,...config}))
+    }});
+    const desktop = await f.pair('desktop', ['read','execute','config']);
+    const base = {revision:0};
+    const store = seed(rule('first', true, 'official'), rule('second', false));
+    const overrides = [
+        {...owner, rules:{'official:first':false,'user:second':true}},
+        {type:'group',id:'RuleGroup',rules:{'user:second':true}}
+    ];
+    const read = async response => ({status:response.status,body:await response.json()});
+    const send = body => f.request(route,{headers:auth(desktop),body}).then(read);
+    const original = facts(f);
+    const unknown = await send({action:'initialize',base,store,overrides:[{...owner,id:'missing',rules:{'user:second':true}}]});
+    assert.equal(unknown.status,404);
+    const bad = await send({action:'initialize',base,store,overrides:[{...owner,rules:{'user:absent':true}}]});
+    assert.equal(bad.status,400);
+    assert.equal(f.core.local.ruleAuthoring.state(),null);
+    const writer = await f.desktop('native-import', desktop);
+    const profile = path.join(f.root, 'native-rule-source');
+    await fs.mkdir(profile, {recursive:true});
+    await fs.writeFile(path.join(profile,'VCPChatTarven.official.json'),JSON.stringify(seed(store.rules[0])));
+    await fs.writeFile(path.join(profile,'VCPChatTarven.json'),JSON.stringify(seed(store.rules[1])));
+    for(const folder of ['Agents','AgentGroups']) await fs.mkdir(path.join(profile,folder));
+    for(const row of overrides) {
+        const dir=path.join(profile,row.type==='agent'?'Agents':'AgentGroups',row.id);
+        await fs.mkdir(dir);
+        await fs.writeFile(path.join(dir,'config.json'),JSON.stringify({conversationOverrides:{rules:row.rules,workspaceId:'kept-on-device'}}));
+    }
+    const result = await editor(writer).provider.initializeFromNativeProfile(profile);
+    assert.equal(result.retainedLocally,0);
+    const imported = {status:200,body:result.snapshot};
+    assert.deepEqual(imported.body.base,{revision:1});
+    assert.deepEqual(imported.body.store.rules.map(r=>[r.id,r.enabled]),[['first',true],['second',false]]);
+    assert.deepEqual(imported.body.overrides,overrides);
+    assert.deepEqual(facts(f),original);
+    assert.equal(enabled(f,a,'first'),false);
+    assert.equal(enabled(f,a,'second'),true);
+    assert.equal(enabled(f,b,'first'),true);
+    assert.equal(enabled(f,b,'second'),false);
+    assert.equal(enabled(f,group,'first'),true);
+    assert.equal(enabled(f,group,'second'),true);
+    const repeat = await send({action:'initialize',base,store,overrides});
+    assert.equal(repeat.status,409);
+    await f.restart();
+    const durable = await f.request(route,{headers:auth(desktop)}).then(read);
+    assert.deepEqual(durable,imported);
+    assert.deepEqual(facts(f),original);
+});

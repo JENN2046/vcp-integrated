@@ -74,6 +74,29 @@ class TavernAuthoring {
         return engine.combineRuleStores(split.officialStore, split.userStore);
     }
 
+    requireOwner(type, id, historyDeleted) {
+        const owner = this.workspace.ownerRecord(type, id);
+        if (owner?.deleted || !owner && !this.workspace.topicRows(type, id).some(row => !historyDeleted?.get(row.id))) {
+            throw failure('CORE_OWNER_NOT_FOUND', 404);
+        }
+    }
+
+    initialOverrides(rows, rules, historyDeleted) {
+        if (!Array.isArray(rows)) throw invalid();
+        const keys = new Set(rules.map(keyOf));
+        const seen = new Set();
+        return rows.map(entry => {
+            if (!exact(entry, ['type', 'id', 'rules']) || !ownerType(entry.type) || !ownerId(entry.id) ||
+                !record(entry.rules)) throw invalid();
+            const entries = Object.entries(entry.rules);
+            const id = entry.type + ':' + entry.id;
+            if (seen.has(id) || !entries.length || entries.some(([key, value]) => !keys.has(key) || typeof value !== 'boolean')) throw invalid();
+            seen.add(id);
+            this.requireOwner(entry.type, entry.id, historyDeleted);
+            return structuredClone(entry);
+        });
+    }
+
     apply(body, reauthorize, historyDeleted) {
         if (!record(body) || !record(body.base) || Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024 ||
             !exact(body.base, ['revision']) || !Number.isSafeInteger(body.base.revision) || body.base.revision < 0) throw invalid();
@@ -83,7 +106,9 @@ class TavernAuthoring {
             if (body.base.revision !== (current?.revision || 0)) throw failure('CORE_RULE_AUTHORING_CONFLICT');
             let next;
             if (body.action === 'initialize') {
-                if (!exact(body, ['action','base','store']) || current) throw failure('CORE_RULE_AUTHORING_ALREADY_INITIALIZED');
+                if (current) throw failure('CORE_RULE_AUTHORING_ALREADY_INITIALIZED');
+                const importNative = Object.hasOwn(body, 'overrides');
+                if (!exact(body, importNative ? ['action','base','store','overrides'] : ['action','base','store'])) throw invalid();
                 // Migration is explicit. A nonempty historical snapshot has no
                 // reliable global/owner decomposition and must be reviewed.
                 if (this.workspace.allTopicRows().some(row => !historyDeleted?.get(row.id) &&
@@ -91,8 +116,9 @@ class TavernAuthoring {
                     throw failure('CORE_RULE_AUTHORING_MIGRATION_REQUIRED');
                 }
                 const store = this.normalizeStore(body.store);
-                if (!store.rules.length || store.rules.some(rule => rule.enabled !== false)) throw invalid();
-                next = { version: 1, revision: 1, store, overrides: [] };
+                if (!store.rules.length || !importNative && store.rules.some(rule => rule.enabled !== false)) throw invalid();
+                const overrides = importNative ? this.initialOverrides(body.overrides, store.rules, historyDeleted) : [];
+                next = { version: 1, revision: 1, store, overrides };
             } else {
                 if (!current) throw failure('CORE_RULE_AUTHORING_UNINITIALIZED');
                 next = structuredClone(current);
@@ -115,10 +141,7 @@ class TavernAuthoring {
                         !exact(body.owner, ['type','id']) || !ownerType(body.owner.type) || !ownerId(body.owner.id) ||
                         ![null,true,false].includes(body.value) || !next.store.rules.some(rule => keyOf(rule) === body.key)) throw invalid();
                     const { type, id } = body.owner;
-                    const owner = this.workspace.ownerRecord(type,id);
-                    if (owner?.deleted || !owner && !this.workspace.topicRows(type, id).some(row => !historyDeleted?.get(row.id))) {
-                        throw failure('CORE_OWNER_NOT_FOUND',404);
-                    }
+                    this.requireOwner(type, id, historyDeleted);
                     let entry = next.overrides.find(row => row.type === type && row.id === id);
                     if (!entry) { entry = { type, id, rules: {} }; next.overrides.push(entry); }
                     if (body.value === null) delete entry.rules[body.key];

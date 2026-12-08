@@ -646,7 +646,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     let queries, unregisterRuleProvider;
     try {
         queries = ipcMain && registerNativeSyncQueries({ ipcMain, getRuntime: () => runtime, getMainWindow });
-        unregisterRuleProvider = registerRuleProvider?.(runtime);
+        unregisterRuleProvider = await registerRuleProvider?.(runtime);
         onStartupStage('core-runtime');
         if (remote) await persistConnection(pendingDevice);
         assertActive();
