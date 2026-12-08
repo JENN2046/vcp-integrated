@@ -296,13 +296,14 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
         if (!['zh-CN','en','ja'].includes(language)) throw Error('无效目标语言');
         return `review/translations/${key}/${language}`;
     }
+    const translationHash = block => digest(block.parts ? JSON.stringify(block.parts) : block.text);
     async function translationView(req) {
         const {key,blocks}=await translationScope(req), dir=translationDir(req,key), cached={};
         let names;
         try { names=new Set(await fsp.readdir(store.paperPath(req.id,dir))); } catch(e) { if(e.code!=='ENOENT') throw e; }
         if(names?.size) for(const b of blocks) {
             if (!/^b[1-9]\d{0,5}$/.test(b.id) || !b.text) continue;
-            const name=`${b.id}-${digest(b.text)}.json`;
+            const name=`${b.id}-${translationHash(b)}.json`;
             if(names.has(name)) cached[b.id]=JSON.parse(await fsp.readFile(store.paperPath(req.id,`${dir}/${name}`),'utf8'));
         }
         return {blocks,cached};
@@ -313,7 +314,7 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
         const {key,blocks}=await translationScope(req);
         const block=blocks.find(b=>b.id===blockId);
         if (!block || !['paragraph','heading','figure','caption'].includes(block.type) || !block.text?.trim() || block.text.length>12000) throw Error('此块不支持文本翻译');
-        const hash=digest(block.text), file=store.paperPath(id,`${translationDir(req,key)}/${blockId}-${hash}.json`);
+        const hash=translationHash(block), file=store.paperPath(id,`${translationDir(req,key)}/${blockId}-${hash}.json`);
         let cached;
         try { cached = JSON.parse(await fsp.readFile(file, 'utf8')); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -329,10 +330,14 @@ function createLibrary({ root, key, provider = sources({ key }), mineru, transla
         try {
             const prefix = `KEEP_${randomUUID().replaceAll('-', '')}_`;
             const protectedParts = [];
-            const text = block.text.replace(/\$\$[\s\S]+?\$\$|\$[^\n$]+\$|\\\([^\n]*?\\\)|`[^`\n]+`|https?:\/\/[^\s<>]+|\[\d+(?:[ ,–-]+\d+)*\]/g, value => {
+            const keep = value => {
                 protectedParts.push(value);
                 return `${prefix}${protectedParts.length - 1}_END`;
-            });
+            };
+            const protectText = value => value.replace(/\$\$[\s\S]+?\$\$|\$[^\n$]+\$|\\\([^\n]*?\\\)|`[^`\n]+`|https?:\/\/[^\s<>]+|\[\d+(?:[ ,–-]+\d+)*\]/g, keep);
+            const text = block.parts
+                ? block.parts.map(part => typeof part === 'string' ? protectText(part) : keep('$' + part.tex + '$')).join('')
+                : protectText(block.text);
             const result = await translate({ text, language });
             let restored = result.text;
             let previous = -1;
