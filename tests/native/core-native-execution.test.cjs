@@ -21,9 +21,12 @@ async function wait(predicate, label) {
     throw Error('TIMEOUT ' + label);
 }
 
-async function fixture(t) {
+async function fixture(t, beforeRemove) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'core-exec-fixture-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    t.after(async () => {
+        await beforeRemove?.();
+        await fs.rm(root, { recursive: true, force: true });
+    });
     return { root, t };
 }
 
@@ -328,7 +331,11 @@ test('Core rejects the retired Shared mode and foreign database before writing s
 
 test('Core runs a native AgentAssistant child tool in the standalone task ledger', async t => {
     assert.ok(process.env.VCP_TEST_SERVER, 'Use an isolated host code directory for the plugin fixture');
-    const f = await fixture(t);
+    let assistant, mounted;
+    const f = await fixture(t, async () => {
+        try { await mounted?.close(); }
+        finally { await assistant?.shutdown(); }
+    });
     const provider = await localProvider(t);
     const { chat, pluginManager } = host(provider);
     const name = 'CoreStandaloneDelegate', childModel = 'child-model';
@@ -337,9 +344,8 @@ test('Core runs a native AgentAssistant child tool in the standalone task ledger
         delegationMaxRounds: 2, delegationTimeout: 60000,
         agents: [{ baseName: 'FIXTURE', modelId: childModel, chineseName: name, systemPrompt: 'Isolated delegation.' }]
     }), { flag: 'wx' });
-    const assistant = require(aaDir + '/AgentAssistant');
+    assistant = require(aaDir + '/AgentAssistant');
     assistant.initialize({ PORT: '1', Key: 'fixture-key' }, {});
-    t.after(() => assistant.shutdown());
     const childTool = 'CoreStandaloneChildTool';
     pluginManager.plugins.set('AgentAssistant', { name: 'AgentAssistant', pluginType: 'hybridservice', communication: { protocol: 'direct' } });
     pluginManager.serviceModules.set('AgentAssistant', { module: assistant });
@@ -350,7 +356,7 @@ test('Core runs a native AgentAssistant child tool in the standalone task ledger
         return 'standalone child tool result';
     } } });
     const { core, route } = await mountCore(f, chat);
-    t.after(() => core.close());
+    mounted = core;
     let parentCalls = 0;
     provider.setReply((body, res) => {
         if (body.model === childModel) {
