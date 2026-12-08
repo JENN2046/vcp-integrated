@@ -891,7 +891,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                         const length = Number.isInteger(contract?.prefixLen) ? contract.prefixLen : i;
                         const cut = cutAtAnchor(others, anchor);
                         if (cut.reason) reason = cut.reason;
-                        else if (length > i || contract?.prefix !== prefixKey(incoming.slice(0, length)) ||
+                        else if (length !== i || contract?.prefix !== prefixKey(incoming.slice(0, length)) ||
                             !contract.covered || contract.covered !== coveredAnchor(others, anchor, cut)) reason = 'history_changed';
                     }
                     if (reason) {
