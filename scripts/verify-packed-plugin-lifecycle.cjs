@@ -18,6 +18,7 @@ async function run([archive, profile, phase]) {
     if (phase === 'prepare') {
         assert.equal((await state.read(folder)).enabled, true);
         assert.equal((await state.read(introduced)).enabled, false);
+        assert.equal((await state.read('ScholarController')).enabled, false);
         await state.update(folder, { enabled: false });
         await state.update(folder, { configText: 'DebugMode=false\n' });
         const installed = await state.read(folder);
@@ -41,6 +42,7 @@ async function run([archive, profile, phase]) {
         assert.equal(installed.enabled, true);
         assert.equal(installed.configEnvContent, 'DebugMode=true\n');
         assert.equal((await state.read(introduced)).enabled, false);
+        assert.equal((await state.read('ScholarController')).enabled, false);
         await manager.loadPlugins({ pluginState: state });
         const plugin = manager.getPlugin(folder);
         assert.ok(plugin);

@@ -161,8 +161,6 @@
       "WaitingForUrReply",
       "WindowSensor"
     ],
-    "exclusions": {
-      "ScholarController": "Blocked pending the native scholarAgent host service and its formal-execution integration."
-    }
+    "exclusions": {}
   }
 }
