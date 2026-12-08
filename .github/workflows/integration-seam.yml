@@ -3,7 +3,7 @@ name: Integration Seam
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
 
@@ -44,6 +44,8 @@ jobs:
 
       - name: Build Core and desktop runtime assets
         run: |
+          # The PWA bundle consumes these generated desktop renderer modules.
+          node apps/desktop/scripts/build-shared-renderer-rules.cjs
           npm run build
           test -x apps/desktop/modules/services/chatDataService/bin/linux-x64/vcp_chat_data_service
           test -f apps/desktop/modules/services/chatDataService/bin/linux-x64/vcp_chat_data_service.authority.json
