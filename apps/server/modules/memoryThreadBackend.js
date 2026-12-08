@@ -34,9 +34,11 @@ function createMemoryThreadBackend({ kbm, getRagPlugin, getJevClient, policy, co
             const result = await kbm.executeNativeRiverQuery({ vector, text }, { diaryNames: diaries, topK: k,
                 ...(files.length ? { hybridPlan: { fileCandidates: files, bm25Mode: 'body' } } : {}) });
             const engine = result.diagnostics?.degraded ? 'warped_ann' : 'river';
-            return result.results.map((row, i) => ({ id: Number(row.chunkId ?? row.id),
+            const mode = `${seed ? 'query' : 'chunk'}:${engine}`;
+            const hits = result.results.map((row, i) => ({ id: Number(row.chunkId ?? row.id),
                 rank: i + 1, score: row.score, engine, baseScore: row.baseScore,
                 matchedTags: row.matchedTags, fileSource: row.source }));
+            return { hits, unconfiguredMode: policy[mode] ? null : mode };
         },
         async hydrate(ids, signal) {
             signal?.throwIfAborted();

@@ -105,9 +105,11 @@ function createMemoryThread({ embed, search, hydrate, review, gate, concurrency 
                 for (const probe of probes) {
                     abort();
                     if (!probe.vector) { reasons.add('missing-vector'); continue; }
-                    const hits = await search({ vector: probe.vector, text: probe.route?.text ?? probe.parent?.row.text,
+                    const result = await search({ vector: probe.vector, text: probe.route?.text ?? probe.parent?.row.text,
                         diaries: [...scope], k: probeK, signal, seed: !probe.parent });
                     abort();
+                    const hits = result.hits ?? result;
+                    if (result.unconfiguredMode) reasons.add(`unconfigured-retrieval-mode:${result.unconfiguredMode}`);
                     if (hits.length >= probeK) reasons.add('probe-cap');
                     searches.set(probe.key, hits.length);
                     emit('probe', { source: probe.key, hits: hits.length });
@@ -136,6 +138,7 @@ function createMemoryThread({ embed, search, hydrate, review, gate, concurrency 
                             baseScore: hit.baseScore, tags: hit.matchedTags, fileSource: hit.fileSource,
                             score: hit.score, rank: hit.rank, mode: `${probe.parent ? 'chunk' : 'query'}:${hit.engine}` };
                         edge.band = gate(edge, node.row);
+                        if (edge.band === 'unconfigured') reasons.add(`unconfigured-retrieval-mode:${edge.mode}`);
                         node.edges.set(probe.key, edge);
                         entries.push({ edge, row: node.row });
                     }
