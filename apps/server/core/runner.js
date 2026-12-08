@@ -10,7 +10,7 @@ const { planGroup, buildGroupPacket } = require('./group');
 class CoreRunner {
     constructor({ store, chat, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory }) {
         this.store = store;
-        this.trajectory = null;
+        this.trajectory = trajectory;
         this.chat = chat;
         this.attachments = attachments;
         this.desktopContext = desktopContext;
