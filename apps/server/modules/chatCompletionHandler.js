@@ -456,6 +456,8 @@ function createTimelineTrace(req, res) {
 
 // A helper function to handle fetch with retries for specific status codes
 // connectionTimeout: 连接超时安全网，防止上游 API 静默挂起导致永久等待（仅覆盖到收到响应头为止）
+const modelTrajectory = require('./nativeModelTrajectory');
+
 async function fetchWithRetry(
   url,
   options,
@@ -466,7 +468,7 @@ async function fetchWithRetry(
     onRetry = null,
     connectionTimeout = 900000,
     modelFallbackCandidates = null,
-    beforeProviderAttempt = null, timelineTrace
+    beforeProviderAttempt = null, timelineTrace, trajectory
   } = {},
 ) {
   const { default: fetch } = await import('node-fetch');
@@ -532,6 +534,7 @@ async function fetchWithRetry(
       ? setTimeout(() => { didTimeout = true; attemptController.abort(); }, connectionTimeout)
       : null;
 
+    const trace = !beforeProviderAttempt && modelTrajectory.beginAttempt(trajectory, attemptOptions.body);
     try {
       attempt = timelineTrace?.nextAttempt();
       timelineTrace?.emit('upstream_fetch_started', { attempt });
@@ -541,6 +544,7 @@ async function fetchWithRetry(
         signal: externalSignal ? AbortSignal.any([attemptController.signal, externalSignal]) : attemptController.signal,
       });
       cleanup();
+      modelTrajectory.acceptResponse(trace, response);
       // 容灾链在重试时会换模型：把这次实际请求的模型记在响应上，用量校准和渠道记忆按它归属。
       if (Array.isArray(modelFallbackCandidates) && modelFallbackCandidates.length > 0) {
         const attemptModel = modelFallbackCandidates[Math.min(i, modelFallbackCandidates.length - 1)];
@@ -598,6 +602,7 @@ async function fetchWithRetry(
       return response;
     } catch (error) {
       cleanup();
+      modelTrajectory.finish(trace, didTimeout ? 'UPSTREAM_CONNECTION_TIMEOUT' : 'UPSTREAM_FETCH_FAILED', externalSignal?.aborted === true);
       if (attempt !== undefined) {
         const code = error?.code;
         const errorCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : undefined;
@@ -918,6 +923,8 @@ class ChatCompletionHandler {
     };
 
     const id = body.requestId || body.messageId;
+    const scope = nativeContext.currentTrajectory();
+    const trajectory = scope && { ...scope, requestId: id, credential: apiKey, pending: new Set() };
     let originalBody = body;
     if (diaryAuthority.isCoreTurn()) {
       const authority = nativeContext.currentCoreNativeAuthority();
@@ -1420,7 +1427,10 @@ class ChatCompletionHandler {
 
       await writeDebugLog('LogOutputAfterProcessing', inspectBody);
 
-      const requestFetchWithRetry = presence?.wrapFetch(fetchUpstreamWithUsage) || fetchUpstreamWithUsage;
+      const fetchForTurn = trajectory
+        ? (url, options, retryOptions) => fetchUpstreamWithUsage(url, options, { ...retryOptions, trajectory })
+        : fetchUpstreamWithUsage;
+      const requestFetchWithRetry = presence?.wrapFetch(fetchForTurn) || fetchForTurn;
 
       let firstAiAPIResponse = await requestFetchWithRetry(
         `${apiUrl}/v1/chat/completions`,
@@ -1496,6 +1506,9 @@ class ChatCompletionHandler {
       sink.onExecutionError(error, { originalBody, isOriginalRequestStreaming, writeChatLog });
       return { completed: false, errorCode: error.code || 'TURN_FAILED' };
     } finally {
+      for (const attempt of trajectory?.pending || []) {
+        modelTrajectory.finish(attempt, 'UPSTREAM_RESPONSE_UNCONSUMED', signal.aborted);
+      }
       if (!interactionOutcomeAccepted) interactionCompletion?.fail();
     }
   }

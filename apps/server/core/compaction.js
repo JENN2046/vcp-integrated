@@ -19,8 +19,8 @@ function nativeCompaction() {
 }
 
 class CoreCompaction {
-    constructor({ store, chat, sourceHash, publish, onBusy }) {
-        Object.assign(this, { store, chat, sourceHash, publish, onBusy });
+    constructor({ store, chat, sourceHash, publish, onBusy, trajectory }) {
+        Object.assign(this, { store, chat, sourceHash, publish, onBusy, trajectory });
         this.running = new Map();
     }
 
@@ -78,6 +78,9 @@ class CoreCompaction {
         this.store.command(principal, body.requestId, operation, () => ({ pending: true }));
         const done = this.execute({
             history, config, requestId: 'compact_' + body.requestId, signal: controller.signal,
+            trajectory: this.trajectory?.scope({ ...topic, actor }, null, {
+                kind: 'compact', agentId: topic.ownerType === 'agent' ? topic.ownerId : undefined
+            }),
             fence, phase: () => {}, commit: message => this.store.transaction(() => {
                 fence();
                 const seq = this.insert(topic.key, message);
@@ -130,6 +133,9 @@ class CoreCompaction {
         };
         const receipt = await this.execute({
             history: previous, config: policy, requestId, signal, fence: verify,
+            trajectory: this.trajectory?.scope(topic, work, {
+                kind: 'compact', agentId: topic.ownerType === 'agent' ? topic.ownerId : undefined
+            }),
             phase: () => this.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=?').run(work.id),
             commit: message => this.store.transaction(() => {
                 verify();
@@ -146,7 +152,7 @@ class CoreCompaction {
         });
     }
 
-    async execute({ history, config, requestId, signal, fence, phase, commit }) {
+    async execute({ history, config, requestId, signal, fence, phase, commit, trajectory }) {
         const { prepareCompactionState, buildCompactionMessages, createCheckpointMessage, compactionSettings } = await nativeCompaction();
         const state = prepareCompactionState(history);
         if (!state.sourceCount) throw failure('CORE_COMPACTION_EMPTY');
@@ -163,7 +169,7 @@ class CoreCompaction {
             } });
             const upstream = sink.onUpstreamError.bind(sink);
             sink.onUpstreamError = event => { sink.upstreamStatus = event.status; upstream(event); };
-            await native.runCoreTurn({ workId: requestId, signal, fence, phase, textOnly: true, observe: () => {} },
+            await native.runCoreTurn({ workId: requestId, signal, fence, phase, trajectory, textOnly: true, observe: () => {} },
                 () => this.chat.executeTurn({ body: { requestId, model, stream: true,
                     messages: buildCompactionMessages(state, settings) }, signal, clientIp: null }, sink));
             if (receipt) return receipt;

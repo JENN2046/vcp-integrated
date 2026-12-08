@@ -1,0 +1,90 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { coreFixture, host, localProvider, wait } = require('./fixtures/coreSingleHarness.cjs');
+
+test('formal desktop reads real Provider attempts, tool rounds and usage from the restored native trajectory', async t => {
+    const provider = await localProvider(t);
+    const { chat, pluginManager } = host(provider);
+    const fixture = await coreFixture(t, chat);
+    const config = { name: 'Trajectory', model: 'synthetic', systemPrompt: 'Actual outbound system prompt.',
+        streamOutput: true, executionPolicy: { enableVcpToolInjection: true } };
+    const { key, route, descriptor } = await fixture.define({ config });
+    const other = await fixture.define({ ownerId: 'another-owner', config });
+    const desktop = await fixture.desktop();
+    const reader = await fixture.pair('desktop', ['read']);
+    const phone = await fixture.mobile(['read']);
+    const tool = 'CoreTrajectoryFixture';
+    pluginManager.plugins.set(tool, { name: tool, pluginType: 'hybridservice', communication: { protocol: 'direct' } });
+    let executions = 0;
+    pluginManager.serviceModules.set(tool, { module: { async processToolCall() {
+        return { content: 'Native tool result ' + (++executions), password: 'isolated-tool-result-secret' };
+    } } });
+    t.after(() => {
+        pluginManager.serviceModules.delete(tool);
+        pluginManager.plugins.delete(tool);
+    });
+
+    let releaseFinal;
+    const frame = (res, delta, finishReason) => res.write('data: ' + JSON.stringify({
+        model: 'synthetic', choices: [{ index: 0, delta, finish_reason: finishReason }]
+    }) + '\n\n');
+    const finish = (res, reason) => {
+        frame(res, {}, reason);
+        res.end('data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":4,"total_tokens":24}}\n\ndata: [DONE]\n\n');
+    };
+    provider.setReply((_body, res) => {
+        const number = provider.calls.length;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        if (number <= 2) {
+            const call = id => ({ tool_calls: [{ index: 0, ...id }] });
+            frame(res, call({ id: 'call_' + number, type: 'function', function: {
+                name: 'vcptools', arguments: '{"tool_name":"' + tool + '","api_'
+            } }));
+            frame(res, call({ function: { arguments: 'key":"isolated-tool-argument-secret"}' } }));
+            return finish(res, 'tool_calls');
+        }
+        frame(res, { reasoning_content: 'Provider reasoning. ' });
+        releaseFinal = () => { frame(res, { content: 'Actual completed reply.' }); finish(res, 'stop'); };
+    });
+
+    const sent = await desktop.runtime.coreSingle.send(descriptor,
+        { id: 'trajectory-user', role: 'user', content: 'Inspect the real call chain.' });
+    const workId = sent.serverSession.executionId;
+    await wait(() => releaseFinal, 'two real native tool rounds reached the Provider again');
+    const live = await desktop.runtime.coreSingle.modelTrajectory(descriptor, 20);
+    assert.equal(live.records.at(-1).status, 'running');
+    assert.ok(live.records.at(-1).request.messages.length > 0);
+    releaseFinal();
+    await wait(() => fixture.core.store.work(workId)?.status === 'completed', 'formal Work completed');
+    assert.equal(executions, 2);
+    const replyId = 'reply_' + workId;
+    const settled = await desktop.runtime.coreSingle.modelTrajectory(descriptor, 20, replyId);
+    const { records } = settled;
+    assert.equal(records.length, 3);
+    assert.ok(records.every(row => row.requestId && row.replyMessageId === replyId && row.source.workId === workId &&
+        row.source.topicKey === key && row.source.agentId === 'fixture' && row.status === 'completed' &&
+        typeof row.durationMs === 'number' && row.response.usage.totalTokens === 24));
+    assert.match(JSON.stringify(records[0].request.messages), /Actual outbound system prompt/);
+    assert.match(JSON.stringify(records[1].request.messages), /Native tool result 1/);
+    assert.match(JSON.stringify(records[2].request.messages), /Native tool result 2/);
+    assert.equal(records[0].response.toolCalls[0].toolName, 'vcptools');
+    assert.equal(records[2].response.reasoningText.trim(), 'Provider reasoning.');
+    assert.equal(records[2].response.text, 'Actual completed reply.');
+    assert.doesNotMatch(JSON.stringify(records), /isolated-tool-(?:argument|result)-secret/);
+
+    assert.deepEqual((await desktop.runtime.coreSingle.modelTrajectory(other.descriptor, 20)).records, []);
+    const sibling = await fixture.request('/core/api/personal/' + key + '/model-trajectory', {
+        headers: { Authorization: 'Bearer ' + reader.token }
+    });
+    assert.equal(sibling.status, 200);
+    assert.deepEqual((await sibling.json()).records, []);
+    await phone.call(route + '/model-trajectory', undefined, 403);
+
+    await desktop.close();
+    await fixture.restart();
+    const reopened = await fixture.desktop();
+    const afterRestart = await reopened.runtime.coreSingle.modelTrajectory(descriptor, 20, replyId);
+    assert.deepEqual(afterRestart.records, records);
+});

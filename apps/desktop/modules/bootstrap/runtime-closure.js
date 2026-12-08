@@ -5,6 +5,18 @@ const fs = require('fs');
 const path = require('path');
 
 const RUNTIME_CLOSURE_SCHEMA_VERSION = 1;
+const TRAJECTORY_FILES = Object.freeze([
+    'modules/modelTrajectory.js',
+    'modules/renderer/toolResultRegions.js',
+    'styles/ui-system/side-pane-model-trajectory.css',
+    'modules/ipc/modelTrajectoryHandlers.js',
+    'modules/services/nativeSync/coreSingleClient.js',
+    'modules/ui-system/side-pane/modelTrajectoryModel.js',
+    'modules/ui-system/side-pane/modelTrajectorySideProvider.js',
+    'modules/ui-system/side-pane/tab-types/model-trajectory.js',
+    'preloads/api/modelTrajectory.js',
+    'node_modules/@vcp/core-rules/modelTrajectory.cjs',
+]);
 const CORE_FILES = Object.freeze([
     'main.js',
     'preload.js',
@@ -103,6 +115,7 @@ function createRuntimeClosureManifest({ projectRoot, buildId = null, platform = 
     const voiceInputRuntime = voiceInputRuntimeExecutableRelative(platform, arch);
     const candidates = [
         ...CORE_FILES,
+        ...TRAJECTORY_FILES,
         ...loadWebAwesomeFiles(root),
         ...NATIVE_MODULES.flatMap(moduleId => nativeBinaryFiles(root, moduleId)),
     ];
@@ -169,6 +182,11 @@ function validateRuntimePolicy(manifest) {
     const failures = [];
     const files = manifest.packagePolicy?.files || [];
     const unpack = manifest.packagePolicy?.asarUnpack || [];
+    for (const relative of TRAJECTORY_FILES) {
+        if (!manifest.files?.some(file => file.path === relative)) {
+            failures.push({ path: relative, reason: 'missing native model trajectory runtime' });
+        }
+    }
     const requiredPatterns = ['modules/**/*', 'vendor/**/*', 'node_modules/**/*'];
     for (const pattern of requiredPatterns) {
         if (!files.includes(pattern)) failures.push({ path: 'package.json#build.files', reason: `missing ${pattern}` });

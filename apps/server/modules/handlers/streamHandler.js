@@ -4,6 +4,7 @@ const { StringDecoder } = require('string_decoder');
 const vcpInfoHandler = require('../../vcpInfoHandler.js');
 const contextBudget = require('../contextBudget.js');
 const finalContextStore = require('../finalContextStore.js');
+const { streamChunk, endStream } = require('../nativeModelTrajectory');
 const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, isMalformedFunctionCall, collectStreamToolCalls, admitNativeCalls, rejectionNotice, prepareNativeToolMessages } = require('../nativeToolLoop');
@@ -233,6 +234,7 @@ class StreamHandler {
 
     // 辅助函数：处理 AI 响应流 (优化版：直通转发 + 后台解析 + chunk 空闲超时保护)
     const readAIResponseStream = async (aiResponse, isInitialCall) => {
+      const aborted = () => abortController?.signal.aborted === true;
       return new Promise((resolve, reject) => {
         const decoder = new StringDecoder('utf8');
         let collectedContentThisTurn = '';
@@ -339,6 +341,7 @@ class StreamHandler {
           };
         };
         const observePayload = (parsedData) => {
+          streamChunk(aiResponse, parsedData);
           // 首个上游调用的 usage 就是「最终上下文」快照那份请求体的真实计数。
           if (isInitialCall && parsedData?.usage) finalContextStore.recordUpstreamUsage(id, parsedData.usage);
           // 每一轮的真实用量都用来校准下一轮的预算估算。
@@ -819,6 +822,12 @@ class StreamHandler {
           streamSettled = true;
           reject(streamError);
         });
+      }).then(result => {
+        endStream(aiResponse, result.completed ? null : 'UPSTREAM_STREAM_INCOMPLETE', aborted());
+        return result;
+      }, error => {
+        endStream(aiResponse, 'UPSTREAM_STREAM_READ_FAILED', aborted());
+        throw error;
       });
     };
 

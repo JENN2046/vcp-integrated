@@ -1,0 +1,172 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { createModelTrajectoryRecorder } = require('@vcp/core-rules/trajectory');
+const { maskString, normalizeConfig, isSensitiveKey } = require('./toolResultPrivacyGuard');
+const { extractReasoningText } = require('./reasoningContentAdapter');
+const { hasResidentProposalSurface } = require('./vcpLoop/residentPresentation');
+
+const MAX_RECORDS = 200;
+const MAX_PAGE_BYTES = 4 * 1024 * 1024;
+const PARAMS = ['model', 'stream', 'stream_options', 'temperature', 'top_p', 'max_tokens',
+    'max_completion_tokens', 'presence_penalty', 'frequency_penalty', 'seed', 'reasoning_effort',
+    'tools', 'tool_choice', 'parallel_tool_calls', 'response_format', 'stop'];
+const responses = new WeakMap();
+const sensitiveField = key => isSensitiveKey(key) || /api[-_]?key|authorization|password|cookie|^vcp_ephemeral_/i.test(key);
+const privacy = normalizeConfig({ enabled: true, preservePrefix: 0, preserveSuffix: 0, minSecretLength: 4 });
+const privateField = '(?:api[-_]?key|[\\w-]*secret|authorization|password|passwd|pwd|credential[s]?|private[-_]?key|bearer|(?:(?:access|refresh|auth)[-_]?)?token|(?:set[-_]?)?cookie)';
+const jsonString = '"(?:\\\\.|[^"\\\\])*"';
+const jsonSecret = new RegExp('("' + privateField + '"\\s*:\\s*)' + jsonString, 'gi');
+const vcpSecret = new RegExp('(^[ \\t]*' + privateField + '[ \\t]*:[ \\t]*「始」)[\\s\\S]*?(「末」|(?![\\s\\S]))', 'gim');
+const bearerSecret = /\bBearer[ \t]+[A-Za-z0-9._~+/=-]+/gi;
+const urlSecret = /\b(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi;
+const querySecret = new RegExp('([?&]' + privateField + '=)[^#&\\s"<>]+', 'gi');
+
+function redact(text, credential) {
+    if (typeof text !== 'string') return text;
+    if (credential) text = text.replaceAll(credential, '[REDACTED]');
+    return maskString(text, privacy).replace(jsonSecret, '$1"[REDACTED]"')
+        .replace(vcpSecret, '$1[REDACTED]$2')
+        .replace(bearerSecret, 'Bearer [REDACTED]')
+        .replace(urlSecret, '$1[REDACTED]@')
+        .replace(querySecret, '$1[REDACTED]');
+}
+
+function sanitizedJson(value, scrub) {
+    return JSON.parse(JSON.stringify(value, (key, item) => sensitiveField(key) ? undefined : scrub(item)));
+}
+
+function openTrajectory(directory, storageId) {
+    const trajectoryKey = (topicKey, principal) => createHash('sha256')
+        .update(JSON.stringify([storageId, topicKey, principal])).digest('hex');
+    const rootDir = path.join(directory, 'ModelTrajectory');
+    fs.mkdirSync(rootDir, { recursive: true, mode: 0o700 });
+    const stat = fs.lstatSync(rootDir);
+    if (!stat.isDirectory() || (process.platform !== 'win32' &&
+        (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))) {
+        throw Error('CORE_TRAJECTORY_DIRECTORY_INVALID');
+    }
+    const recorder = createModelTrajectoryRecorder({ rootDir, maxRecords: MAX_RECORDS, recordPending: true });
+    return {
+        scope(topic, work, agent, replyMessageId) {
+            // Keep full model I/O within the initiating desktop principal.
+            if (topic.actor?.kind !== 'desktop') return;
+            return {
+                recorder,
+                sessionKey: trajectoryKey(topic.key, topic.actor.principal),
+                source: { ...agent, workId: work?.id, topicId: topic.topicId, topicKey: topic.key,
+                    ownerType: topic.ownerType, ownerId: topic.ownerId, replyMessageId }
+            };
+        },
+        async list(topic, actor, limit, replyId) {
+            const key = trajectoryKey(topic.key, actor.principal);
+            const page = await recorder.list(key, { limit: MAX_RECORDS });
+            let bytes = 0;
+            let omitted = false;
+            const records = [];
+            const candidates = replyId ? page.records.filter(row => row.source.replyMessageId === replyId) : page.records;
+            for (const row of candidates.slice(-limit).reverse()) {
+                const record = { ...row, replyMessageId: row.source.replyMessageId };
+                if (row.status === 'running' && !recorder.isPending(key, row.id)) {
+                    record.status = 'error';
+                    record.error = { name: 'Interrupted', message: '上次运行未留下完整的模型响应。' };
+                }
+                let size = Buffer.byteLength(JSON.stringify(record));
+                if (size > MAX_PAGE_BYTES) {
+                    record.request = { messages: [], omittedMessages: record.request.messages.length };
+                    omitted = true;
+                    size = Buffer.byteLength(JSON.stringify(record));
+                }
+                if (bytes + size > MAX_PAGE_BYTES) {
+                    omitted = true;
+                    continue;
+                }
+                bytes += size;
+                records.unshift(record);
+            }
+            return {
+                records,
+                total: candidates.length,
+                truncated: page.truncated || omitted || records.length < candidates.length,
+                earliestAt: page.records[0]?.startedAt
+            };
+        }
+    };
+}
+
+function beginAttempt(scope, bodyText) {
+    if (!scope) return;
+    try {
+        const body = JSON.parse(bodyText);
+        // Resident challenges and proposals use the native transient presentation path.
+        if (hasResidentProposalSurface(body.messages)) return;
+        const scrub = value => redact(value, scope.credential);
+        const sanitized = sanitizedJson(body, scrub);
+        const { messages, model } = sanitized;
+        const params = Object.fromEntries(PARAMS.filter(key => Object.hasOwn(sanitized, key))
+            .map(key => [key, sanitized[key]]));
+        const call = scope.recorder.begin({ sessionKey: scope.sessionKey, source: scope.source, requestId: body.requestId || scope.requestId, model, params, messages, redactText: scrub, showPendingResponse: false });
+        const attempt = { call, scrub, pending: scope.pending };
+        scope.pending.add(attempt);
+        return attempt;
+    } catch { /* Diagnostics must not affect provider execution. */ }
+}
+
+function acceptResponse(attempt, response) {
+    if (!attempt) return;
+    if (!response.ok) finish(attempt, 'HTTP_' + response.status);
+    else responses.set(response, attempt);
+}
+
+function finish(attempt, code, aborted = false, response) {
+    if (!attempt || !attempt.pending.delete(attempt)) return;
+    attempt.call.finish({ response, aborted, ...(code && { error: { name: 'ProviderError', message: code } }) });
+}
+
+function safeCompletion(payload, attempt, field) {
+    const choice = payload?.choices?.[0];
+    const part = choice?.[field];
+    const reasoning = [part?.reasoning_content, part?.reasoning].find(value => typeof value === 'string')
+        ?? extractReasoningText(part);
+    return sanitizedJson({
+        model: payload?.model, usage: payload?.usage,
+        choices: choice && [{
+            finish_reason: choice.finish_reason,
+            [field]: part && { content: part.content, reasoning_content: reasoning, tool_calls: part.tool_calls }
+        }]
+    // Delta strings may hold incomplete literals. Redact text on the recorder's
+    // assembled response, so a split credential cannot slip through.
+    }, field === 'delta' ? value => value : attempt.scrub);
+}
+
+function streamChunk(response, payload) {
+    const attempt = responses.get(response);
+    if (attempt && !payload?.error) {
+        try { attempt.call.chunk(safeCompletion(payload, attempt, 'delta')); } catch { /* Ignore malformed frames. */ }
+    }
+}
+
+function endStream(response, code, aborted) {
+    const attempt = responses.get(response);
+    responses.delete(response);
+    finish(attempt, code, aborted);
+}
+
+function endNonStream(response, text, code, aborted) {
+    const attempt = responses.get(response);
+    responses.delete(response);
+    if (!attempt) return;
+    let completion;
+    if (!code) {
+        try {
+            const payload = JSON.parse(text);
+            if (payload?.error || !payload?.choices?.[0]?.message) code = 'UPSTREAM_RESPONSE_INVALID';
+            else completion = safeCompletion(payload, attempt, 'message');
+        } catch { code = 'UPSTREAM_RESPONSE_INVALID'; }
+    }
+    finish(attempt, code, aborted, completion);
+}
+
+module.exports = { openTrajectory, beginAttempt, acceptResponse, finish, streamChunk, endStream, endNonStream };

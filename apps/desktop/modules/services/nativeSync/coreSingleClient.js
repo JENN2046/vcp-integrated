@@ -461,6 +461,19 @@ class CoreSingleClient {
         throw fail('INVALID_CORE_TIMED_TASK');
     }
 
+    async modelTrajectory(descriptor, limit, replyId) {
+        const mapping = this.mapping(descriptor);
+        const query = new URLSearchParams({ limit: String(Math.min(200, limit)) });
+        let page = await this.runtime.send(this.route(mapping, 'model-trajectory?' + query));
+        if (replyId && !page.records.some(record => record.replyMessageId === replyId)) {
+            query.set('replyId', replyId);
+            const focused = await this.runtime.send(this.route(mapping, 'model-trajectory?' + query));
+            if (focused.records.length) page = focused;
+        }
+        this.runtime.assertSharedAccess();
+        return page;
+    }
+
     async status(descriptor) {
         const mapping = this.mapping(descriptor);
         this.observe(mapping);

@@ -10,8 +10,8 @@ const active = new Set(['accepted', 'waiting', 'running', 'cancelling']);
 const terminal = new Set(['completed', 'failed', 'cancelled', 'stopped']);
 
 class CoreAgentAssistant {
-    constructor({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias }) {
-        Object.assign(this, { store, chat, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias });
+    constructor({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias, trajectory }) {
+        Object.assign(this, { store, chat, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias, trajectory });
         this.attempts = new Map();
         this.closed = false;
         store.db.exec(`
@@ -51,7 +51,10 @@ class CoreAgentAssistant {
         } });
         return native.runInlineAssistant({
             workId: work.id, requestId: identity.invocationId, workspace: topic.workspace,
-            clientKind: topic.actor?.kind, signal, fence, coreNativeAuthority: config
+            clientKind: topic.actor?.kind, signal, fence, coreNativeAuthority: config,
+            trajectory: this.trajectory?.scope(topic, work, {
+                kind: 'agentAssistant', agentId: 'aa:' + agent.baseName, agentName: agent.name, invocationId: identity.invocationId
+            })
         }, async () => {
             await this.chat.executeTurn({ body, signal, clientIp: null, admittedAgentAssistant: true }, sink);
             if (typeof committed !== 'string') throw failure(sink.errorCode || 'CORE_AA_REQUEST_UNCONFIRMED');
@@ -179,6 +182,10 @@ class CoreAgentAssistant {
                     'aa:' + identity.agentBaseName, fence, persona),
                 ...(persona?.prompt !== undefined && { agentAlias: persona.alias, agentPrompt: persona.prompt }),
                 workId: work.id, workspace: topic.workspace, clientKind: topic.actor?.kind, requestId: id, signal, fence, observe: () => {},
+                trajectory: this.trajectory?.scope(topic, work, {
+                    kind: 'agentAssistant', agentId: 'aa:' + identity.agentBaseName, agentName: identity.agentName,
+                    invocationId: identity.invocationId, nativeTaskId: taskId
+                }),
                 bridge: {
                     onToolDispatch: ({ invocationId }) => {
                         fence();

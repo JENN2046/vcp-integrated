@@ -3,6 +3,7 @@ const HttpTurnSink = require('./httpTurnSink');
 const vcpInfoHandler = require('../../vcpInfoHandler.js');
 const contextBudget = require('../contextBudget.js');
 const finalContextStore = require('../finalContextStore.js');
+const { endNonStream } = require('../nativeModelTrajectory');
 const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const {
@@ -124,9 +125,11 @@ async function readNonStreamResponseWithSemanticRetry({
       const code = error?.code;
       const errorCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : undefined;
       timelineTrace?.emit('upstream_body_read_failed', { attempt: upstreamAttempt, errorCode });
+      endNonStream(response, null, 'UPSTREAM_BODY_READ_FAILED', error?.name === 'AbortError');
       throw error;
     }
     responseText = Buffer.from(arrayBuffer).toString('utf-8');
+    endNonStream(response, responseText);
 
     if (!response.ok || !isReasoningOnlyNonStreamResponse(responseText)) {
       return {
