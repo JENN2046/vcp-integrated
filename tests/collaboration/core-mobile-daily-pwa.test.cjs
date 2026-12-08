@@ -38,7 +38,8 @@ test('Pilot mobile PWA handles attachments, failed Work, reconnect, drafts, scro
     const directory = path.join(root, 'core');
     const core = new CoreService({ directory, workspace:'personal', chat, modelCatalog, remoteConfig:{origin, hours:1} });
     const posts = [], pairCalls = [], attachmentPosts = [];
-    let truncateSend = false, holdReceipt = false, proxyRateLimited = false, htmlGateway = false, holdImageRejection;
+    let truncateSend = false, holdReceipt = false, proxyRateLimited = false, htmlGateway = false;
+    let legacyImageRejection;
     app.use((req, res, next) => {
         if (req.method === "POST" && req.path.startsWith("/mobile/api/pair")) pairCalls.push(req.path);
         if (req.method === 'POST' && req.path.includes('/attachments/')) attachmentPosts.push(req.path);
@@ -55,16 +56,14 @@ test('Pilot mobile PWA handles attachments, failed Work, reconnect, drafts, scro
                 proxyRateLimited = false;
                 return res.status(429).json({error:{code:'RATE_LIMITED'}});
             }
-            if (holdImageRejection && req.path.endsWith('/send')) {
-                const gate = holdImageRejection;
-                holdImageRejection = null;
-                const send = res.json.bind(res);
-                res.json = value => {
-                    if (res.statusCode !== 409 || value.error?.code !== 'MODEL_IMAGE_UNSUPPORTED') return send(value);
-                    gate.seen.resolve();
-                    void gate.release.promise.then(() => send(value));
-                    return res;
-                };
+            if (legacyImageRejection && req.path.endsWith('/send')) {
+                const gate = legacyImageRejection;
+                legacyImageRejection = undefined;
+                // Exercise recovery against earlier Core versions that rejected images before admission.
+                gate.seen?.resolve();
+                const reject = () => res.status(409).json({ error: { code: 'MODEL_IMAGE_UNSUPPORTED' } });
+                if (gate.release) return void gate.release.promise.then(reject);
+                return reject();
             }
             if (truncateSend && req.path.endsWith('/send')) {
                 truncateSend = false;
@@ -553,7 +552,6 @@ test('Pilot mobile PWA handles attachments, failed Work, reconnect, drafts, scro
         t.diagnostic('Generic proxy HTTP 429 preserved the pending intent across reload, with no additional POST.');
 
         const visionModel = 'fixture-vision';
-        core.local.imageModels.push(visionModel);
         provider.setModels([{id:baseModel}, {id:nextModel}, {id:visionModel}]);
         provider.setReply((_body, response) => {
             response.setHeader('Content-Type','text/event-stream');
@@ -617,7 +615,7 @@ test('Pilot mobile PWA handles attachments, failed Work, reconnect, drafts, scro
         await attachImage();
         const beforeImage = counts(), beforeCalls=provider.calls.length;
         const imageGate = { seen:Promise.withResolvers(), release:Promise.withResolvers() };
-        holdImageRejection=imageGate;
+        legacyImageRejection=imageGate;
         const rejectedImage = responseFor(imageTopic,409);
         const checkedImage = page.waitForResponse(response=>response.status()===200 &&
             response.request().headers()['x-nativesync-session-marker'] &&
@@ -697,6 +695,7 @@ test('Pilot mobile PWA handles attachments, failed Work, reconnect, drafts, scro
         await chooseModel(nextModel);
         await attachImage();
         holdReceipt=true;
+        legacyImageRejection={};
         const rejectWithFailedProbe=responseFor(probeTopic,409);
         const failedProbe=page.waitForResponse(response=>response.status()===503 &&
             response.request().headers()['x-nativesync-session-marker'] &&

@@ -160,8 +160,7 @@ async function start({ out, candidate, cert, key, trace, waitUntil, mode, httpsP
             cwd: box, stdio: ['ignore',log,log], env: {
                 ...(process.env.NS_FIXTURE_POLL_WATCHERS === '1' && { CHOKIDAR_USEPOLLING:'true', NS_FIXTURE_POLL_WATCHERS:'1' }),
                 VCP_CORE_DATA_DIR: path.join(out, 'core'), VCP_CORE_MODE: mode === 'core-remote' ? 'remote' : 'local',
-                ...(coreRemote && { VCP_CORE_REMOTE_ORIGIN: 'https://127.0.0.1:' + proxyPort,
-                    VCP_CORE_IMAGE_MODELS: JSON.stringify([coreRemote.model]) }),
+                ...(coreRemote && { VCP_CORE_REMOTE_ORIGIN: 'https://127.0.0.1:' + proxyPort }),
                 ...(enforceBudget && { ContextBudgetGuard: 'enforce' }),
                 PATH:'/usr/bin:/bin',HOME:out,LANG:'C.UTF-8',TZ:'UTC',NS_LOADED_REPORT:path.join(out,'backend-loaded.json'),
                 PORT:String(backendPort),VCP_LOCAL_LISTEN_HOST:'127.0.0.1',Key:auth,API_Key:'synthetic-provider',VCP_Key:'synthetic-sponsor-ws',

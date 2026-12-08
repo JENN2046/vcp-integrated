@@ -335,12 +335,6 @@ class CoreStore {
         }
     }
 
-    hasMediaHistory(key) {
-        return Boolean(this.db.prepare(`SELECT 1 FROM messages WHERE conversation_id=? AND deleted=0 AND
-            EXISTS (SELECT 1 FROM json_each(attachments_json) WHERE
-                json_extract(value, '$.type') LIKE 'image/%') LIMIT 1`).get(key));
-    }
-
     compactionHistory(key) {
         return this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 ORDER BY ordinal')
             .all(key).map(row => this.message(row, true));

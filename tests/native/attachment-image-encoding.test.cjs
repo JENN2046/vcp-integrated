@@ -50,7 +50,7 @@ test('native GIF encoding samples at 500 ms and stops at the worker frame or byt
     assert.deepEqual(decodedPages, [0, 5]);
 });
 
-test('shared worker separately budgets the JPEG and requires the Journal-selected original hash', async () => {
+test('Core separately budgets the JPEG and requires the history-selected original hash', async () => {
     const bytes = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#3366cc' } }).png().toBuffer();
     const digest = hash(bytes);
     const blob = { hash: digest, size: bytes.length, type: 'image/png' };
@@ -65,7 +65,7 @@ test('shared worker separately budgets the JPEG and requires the Journal-selecte
     };
     const message = { id: 'user-photo', content: 'Picture', attachments: [{ id: 'photo', hash: digest }] };
     const budget = { bytes: MAX_FILE - bytes.length };
-    const build = (message, budget) => AttachmentStore.prototype.content.call(storage, 'topic', message, true, budget, { nativeImages: true });
+    const build = (message, budget) => AttachmentStore.prototype.content.call(storage, 'topic', message, budget);
     const parts = await build(message, budget);
     assert.equal(budget.bytes, MAX_FILE);
     assert.ok(budget.imageBytes > 0);

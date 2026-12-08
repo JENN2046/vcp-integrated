@@ -9,7 +9,6 @@ const groupFields = ['name','members','mode','memberTags','groupPrompt','inviteP
 class ExecutionConfiguration {
     constructor(agentManager) { this.agentManager = agentManager; }
     async normalize(topic, input) {
-        const { imageModels } = topic;
         if (topic.ownerType === 'group') {
             if (!input || Object.keys(input).some(k=>!['group','agents','tavernRules','executionPolicy'].includes(k))) throw fail('INVALID_GROUP_CONFIG',400);
             const group=input.group;
@@ -22,12 +21,12 @@ class ExecutionConfiguration {
                 if(value?.unavailable===true&&Object.keys(value).every(k=>['id','unavailable'].includes(k)))return {id,unavailable:true};
                 if (!value) throw fail('GROUP_MEMBER_NOT_AUTHORIZED',403);
                 const {id:_,...config}=value;
-                return {id,...await this.normalize({ownerType:'agent',imageModels},config)};
+                return {id,...await this.normalize({ownerType:'agent'},config)};
             }));
             if (group.memberTags && (typeof group.memberTags!=='object'||Array.isArray(group.memberTags)||Object.entries(group.memberTags).some(([id,tags])=>!group.members.includes(id)||typeof tags!=='string'))) throw fail('INVALID_GROUP_CONFIG',400);
             if (group.useUnifiedModel && (typeof group.unifiedModel!=='string'||!group.unifiedModel.trim())) throw fail('INVALID_GROUP_CONFIG',400);
             if (this.hasAgentReference(group.groupPrompt||'').length || this.hasAgentReference(group.invitePrompt||'').length) throw fail('CONFIG_PROMPT_AUTHORITY_CONFLICT');
-            const value={name:group.name,group:JSON.parse(JSON.stringify(group)),agents,imageModels:Array.isArray(imageModels)?imageModels.filter(m=>typeof m==='string'):[],executionPolicy:this.policy(input.executionPolicy),tavernRules:this.rules(input.tavernRules),model:group.useUnifiedModel?group.unifiedModel:agents.find(a=>!a.unavailable)?.model||null,promptPolicy:'desktop'};
+            const value={name:group.name,group:JSON.parse(JSON.stringify(group)),agents,executionPolicy:this.policy(input.executionPolicy),tavernRules:this.rules(input.tavernRules),model:group.useUnifiedModel?group.unifiedModel:agents.find(a=>!a.unavailable)?.model||null,promptPolicy:'desktop'};
             return value;
         }
         if (!input || Object.keys(input).some(k => !fields.includes(k)&&k!=='stripRegexes') || topic.ownerType !== 'agent') throw fail('INVALID_EXECUTION_CONFIG',400);
@@ -45,7 +44,7 @@ class ExecutionConfiguration {
             if(prompt===input.systemPrompt)throw fail('CONFIG_PROMPT_SNAPSHOT_UNAVAILABLE');
             promptPolicy='native-alias-snapshot';
         }
-        const value = {name:input.name,systemPrompt:prompt,...(promptTemplate?{promptTemplate}:{}),model:input.model.trim(),executionPolicy:this.policy(input.executionPolicy),streamOutput:input.streamOutput===true||input.streamOutput==='true',promptPolicy,...(agentAlias && {agentAlias}),imageSupported:Array.isArray(imageModels)&&imageModels.includes(input.model),tavernRules:this.rules(input.tavernRules)};
+        const value = {name:input.name,systemPrompt:prompt,...(promptTemplate?{promptTemplate}:{}),model:input.model.trim(),executionPolicy:this.policy(input.executionPolicy),streamOutput:input.streamOutput===true||input.streamOutput==='true',promptPolicy,...(agentAlias && {agentAlias}),tavernRules:this.rules(input.tavernRules)};
         if(input.stripRegexes!==undefined){
             const validated=require('../Plugin/NativeSync/sync/contracts.generated.cjs').sharedConfig('agent',{name:input.name,systemPrompt:input.systemPrompt,model:input.model,stripRegexes:input.stripRegexes});
             value.stripRegexes=validated.stripRegexes;
