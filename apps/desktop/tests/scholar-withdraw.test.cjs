@@ -30,3 +30,27 @@ test('withdrawal keeps an unconfirmed archive intent after restart and does not 
     assert.equal(calls, 1);
     assert.equal(JSON.parse(await fs.readFile(file)).archiveAttempted, true);
 });
+
+test('confirmed HumanTool rejection allows retry after the action grant is corrected', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scholar-withdraw-rejection-'));
+    t.after(() => fs.rm(root, {recursive:true,force:true}));
+    const { withdrawals } = require('../modules/scholar/withdraw');
+    const jobs = path.join(root, 'withdrawals');
+    const id = '312342d1-1c0d-4ab7-a5b1-3a69705a0002';
+    const note = 'V学术论文库/retry.md';
+    await fs.mkdir(jobs);
+    const file = path.join(jobs, id + '.json');
+    await fs.writeFile(file, JSON.stringify({ id, note }));
+    let calls = 0;
+    const options = {
+        root, store: {},
+        readSettings: async () => ({ humanToolUrl:'http://127.0.0.1', humanToolToken:'fixture' }),
+        post: async () => ++calls === 1 ? {ok:false,status:403} :
+            {ok:true,json:async()=>({items:[{url:note,status:'success'}]})},
+    };
+    await withdrawals(options).retry();
+    assert.equal(JSON.parse(await fs.readFile(file)).archiveAttempted, undefined);
+    await withdrawals(options).retry();
+    assert.equal(calls, 2);
+    await assert.rejects(fs.stat(file), {code:'ENOENT'});
+});
