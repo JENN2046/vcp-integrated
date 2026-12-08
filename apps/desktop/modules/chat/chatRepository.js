@@ -38,10 +38,12 @@ export function createChatRepository(electronAPI) {
     const revisions = new Map();
     const key = (id, type, topic) => JSON.stringify([type, id, topic]);
     const tracked = new WeakMap();
+    const displaySequences = new WeakMap();
     const shared = new Map();
     return Object.freeze({
         isSyncEnabled(itemId, itemType, topicId) { return shared.get(key(itemId, itemType, topicId)) === true; },
         revisionOf(history) { return tracked.get(history); },
+        displaySequenceOf(history) { return displaySequences.get(history); },
         revisionFor(itemId, itemType, topicId) { return revisions.get(key(itemId, itemType, topicId)); },
         getHistory(itemId, itemType, topicId) {
             if (typeof electronAPI.getNativeHistorySnapshot === 'function') {
@@ -52,6 +54,9 @@ export function createChatRepository(electronAPI) {
                         shared.set(key(itemId,itemType,topicId),true);
                         revisions.set(key(itemId, itemType, topicId), snapshot.revision);
                         tracked.set(snapshot.history, snapshot.revision);
+                    }
+                    if (snapshot.core && Number.isSafeInteger(snapshot.seq) && !snapshot.offline) {
+                        displaySequences.set(snapshot.history, snapshot.seq);
                     }
                     return snapshot.history;
                 });

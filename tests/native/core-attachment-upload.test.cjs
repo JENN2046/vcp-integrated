@@ -129,3 +129,29 @@ test('validated audio and video play from the message-bound blob route without s
     assert.deepEqual(await phone.call(route + '/messages'), source);
 
 });
+
+test('image input follows provider catalog capabilities for both paired surfaces', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat, { modelCatalog: async () => ({
+        status: 200, data: { data: [{ id: 'catalog-vision', architecture: { input_modalities: ['text', 'image'] } }] }
+    }) });
+    const topic = await f.define({ config: { name: 'Vision fixture', model: 'catalog-vision', systemPrompt: 'Inspect the image.' } });
+    const desktop = await f.desktop();
+    const phone = await f.mobile();
+    const bytes = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+    const publish = async (send, requestId) => {
+        const started = await send('attachments/uploads', { requestId: requestId + '_upload',
+            name: 'pixel.gif', type: 'image/gif', size: bytes.length, expectedHash: hash(bytes) }, 201);
+        await send('attachments/uploads/' + started.uploadId + '/chunks', { offset: 0, data: bytes.toString('base64') });
+        await send('attachments/uploads/' + started.uploadId + '/finish', {});
+        return send('send', { requestId, text: 'Look at the fixture.', attachments: [started.uploadId] }, 202);
+    };
+    const fromDesktop = await publish((tail, body) => desktop.runtime.send(
+        desktop.runtime.coreSingle.route(desktop.runtime.coreSingle.mapping(topic.descriptor), tail), { body }), 'vision-desktop-fixture');
+    await wait(() => f.core.store.work(fromDesktop.id)?.status === 'completed', 'desktop visual Work');
+    const fromPhone = await publish((tail, body, expected) => phone.call(topic.route + '/' + tail, body, expected || 200),
+        'vision-phone-fixture');
+    await wait(() => f.core.store.work(fromPhone.id)?.status === 'completed', 'phone visual Work');
+    assert.equal(provider.calls.length, 2);
+    for (const call of provider.calls) assert.match(JSON.stringify(call.messages), /data:image\/(?:gif|jpeg);base64,/);
+});

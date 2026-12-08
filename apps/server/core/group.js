@@ -23,7 +23,9 @@ function planGroup(config, history, userMessageId, signal) {
         { isAborted: () => signal.aborted }).map(agent => agent.id);
 }
 
-function buildGroupPacket(topic, work, config, member, history, attachments, desktopContext) {
+async function buildGroupPacket(topic, work, config, member, history, attachments, desktopContext) {
+    const { effectiveContextHistory } = await import('@vcp/native-history-window');
+    history = effectiveContextHistory(history);
     if (config.game) {
         member = { ...member, ...(config.game.model && { model: config.game.model }),
             maxOutputTokens: Math.min(member.maxOutputTokens || 16384, 16384) };

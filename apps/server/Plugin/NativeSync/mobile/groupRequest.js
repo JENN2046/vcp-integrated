@@ -43,7 +43,7 @@ async function groupRequest({topic,config,member,history,currentUserId,requestId
   const speaker=message.name||(message.role==='user'?(policy.userName||'用户'):(config.agents.find(a=>a.id===message.agentId)?.name||'AI'));
   const projected={...message};
   let parts=[{type:'text',text:projected.content}];
-  if(message.attachments?.length){if(!attachments)throw fail('ATTACHMENTS_NOT_ENABLED');parts=await attachments.content(topic.key,projected,config.imageModels?.includes(resolution.effectiveModel),budget,desktopContext ? {nativeImages:true} : undefined);}
+  if(message.attachments?.length){if(!attachments)throw fail('ATTACHMENTS_NOT_ENABLED');parts=await attachments.content(topic.key,projected,config.imageModels?.includes(resolution.effectiveModel),budget,desktopContext ? {nativeImages:true,omitUnsupportedImages:true} : undefined);}
   if(config.authority?.sharedSpaceId)parts=parts.map((part,i)=>i===0&&part.type==='text'?{...part,text:transform(part.text,message)}:part);
   if(message.id===currentUserId&&message.role==='user')parts[0]={...parts[0],text:tavern.applyUserSuffix(parts[0].text,rules,'group')};
   if(desktopContext)parts=await desktopContext.appendReferences(message,parts);

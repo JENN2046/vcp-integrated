@@ -2,6 +2,7 @@
 
 const execution = require('./requestExecutionContext');
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const { resolveSafePath, assertSafePathSync } = require('./safeFilePath');
 
@@ -15,14 +16,56 @@ function allowedNames(names) {
     return execution.isCoreTurn() ? names.filter(name => allows(name)) : names;
 }
 
+function usesPublicDiary(name) {
+    return execution.currentCoreNativeAuthority()?.usesPublicDiary(name) === true;
+}
+
 function allowsPath(root, file, diary) {
     if (!execution.isCoreTurn()) return true;
     if (!allows(diary)) return false;
     try {
-        const relative = path.relative(fs.realpathSync(root), fs.realpathSync(path.resolve(root, file)));
-        return relative === diary || relative.startsWith(diary + path.sep);
+        const realRoot = fs.realpathSync(root);
+        const target = path.resolve(root, file);
+        const relative = path.relative(realRoot, fs.realpathSync(target));
+        if (relative !== diary && !relative.startsWith(diary + path.sep)) return false;
+        if (usesPublicDiary(diary)) {
+            const canonical = resolveSafePath(realRoot, path.relative(path.resolve(root), target));
+            assertSafePathSync(realRoot, canonical);
+            const stat = fs.lstatSync(canonical);
+            return stat.isDirectory() || stat.isFile() && stat.nlink === 1;
+        }
+        return true;
     } catch {
         return false;
+    }
+}
+
+// Public access cannot depend on a stale index label. Match the existing
+// KBM content checksum against a regular, unlinked source in that public root.
+function matchesPublicSource(root, relative, diary, checksum) {
+    let fd;
+    try {
+        const target = resolveSafePath(root, relative);
+        if (!allowsPath(root, target, diary) || !/^[a-f0-9]{32}$/.test(checksum)) return false;
+        fd = fs.openSync(target, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+        const before = fs.fstatSync(fd);
+        if (!before.isFile() || before.nlink !== 1) return false;
+        const hash = createHash('md5');
+        const decoder = new (require('node:string_decoder').StringDecoder)('utf8');
+        const buffer = Buffer.allocUnsafe(64 * 1024);
+        for (let count; (count = fs.readSync(fd, buffer)) > 0;) {
+            hash.update(decoder.write(buffer.subarray(0, count)));
+        }
+        hash.update(decoder.end());
+        const after = fs.fstatSync(fd);
+        const current = fs.lstatSync(target);
+        return before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs &&
+            before.ino === current.ino && before.dev === current.dev &&
+            allowsPath(root, target, diary) && hash.digest('hex') === checksum;
+    } catch {
+        return false;
+    } finally {
+        if (fd !== undefined) fs.closeSync(fd);
     }
 }
 
@@ -133,6 +176,6 @@ function canRefresh(block) {
     return !execution.isCoreTurn() || execution.currentCoreNativeAuthority()?.blocks.has(block) === true;
 }
 
-module.exports = { allows, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, assertPath,
+module.exports = { allows, usesPublicDiary, matchesPublicSource, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, assertPath,
     allowsWrite, assertWrite, allowsWritePath, assertWritePath, assertWriteCurrent, resolveFolder, ownsDiary, bindAuthor,
     stripOldBlocks, isCoreTurn: execution.isCoreTurn };

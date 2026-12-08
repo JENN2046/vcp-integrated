@@ -4,6 +4,9 @@ const diaryAuthority = require('../../modules/nativeDiaryAuthority');
 const axios = require('axios');
 
 async function _rerankDocumentsWithJev(host, query, documents, originalK, rrfOptions = null, rankOptions = {}) {
+    if (documents?.some(item => diaryAuthority.usesPublicDiary(item.dbName))) {
+        return documents.slice(0, originalK);
+    }
     if (
         !host.jevClient
         || typeof host.jevClient.decide !== 'function'
@@ -131,6 +134,9 @@ async function _rerankDocumentsWithJev(host, query, documents, originalK, rrfOpt
 }
 
 async function _rerankDocuments(host, query, documents, originalK, rrfOptions = null, rankOptions = {}) {
+    if (documents?.some(item => diaryAuthority.usesPublicDiary(item.dbName))) {
+        return documents.slice(0, originalK);
+    }
     if ((rankOptions.useJev ?? host.rerankConfig.useJev) === true) {
         return host._rerankDocumentsWithJev(
             query,

@@ -50,6 +50,13 @@ test('JEV review loads independent per-tool rules and escalates without sending 
     assert.equal(await gate.review('fixtureA', {}), null);
     assert.equal(await gate.review('FixtureDisabled', {}), null);
     assert.equal(requests.length, 0);
+    assert.equal(await gate.review('FixtureA', { command: 'Get-Date' }, undefined,
+        { authorize: () => false }), null);
+    const revoked = new AbortController();
+    revoked.abort();
+    assert.deepEqual(await gate.review('FixtureA', { command: 'Get-Date' }, undefined,
+        { authorize: () => true, signal: revoked.signal }), { reason: 'review_error' });
+    assert.equal(requests.length, 0);
     const args = { command: 'Get-Date', nested: { tool_password: 'fixture-tool-password' } };
     assert.deepEqual(await gate.review('FixtureA', args), {
         reason: 'rejected', threshold: 0.5, confidence: 0.5

@@ -537,13 +537,16 @@ class JevToolCallExp {
 
         // Resolve the complete target set before any semantic-provider I/O.
         // Legacy/native standalone callers omit this optional Core fence.
-        admitTargets?.(toolKeys.map(key => category.tools[key]?.plugin), { thirdParty: false });
+        const localOnly = parsed.categoryKey === 'daily_tools' || toolKeys.every(key =>
+            category.tools[key]?.argumentMode === 'semantic_passthrough');
+        const admission = { thirdParty: false, localOnly };
+        admitTargets?.(toolKeys.map(key => category.tools[key]?.plugin), admission);
         const calls = [];
         for (const toolKey of toolKeys) {
             const tool = category.tools[toolKey];
             if (!tool) throw new Error(`JEV 配置缺少工具 "${toolKey}"。`);
 
-            admitTargets?.([tool.plugin], { thirdParty: false });
+            admitTargets?.([tool.plugin], admission);
             let args;
             const hasArgumentMode = Object.hasOwn(tool, 'argumentMode');
             if (hasArgumentMode && tool.argumentMode === 'semantic_passthrough') {
@@ -593,7 +596,7 @@ class JevToolCallExp {
                 }
             }
 
-            admitTargets?.([plannedCall.name], { thirdParty: false });
+            admitTargets?.([plannedCall.name], admission);
             calls.push(plannedCall);
         }
         return calls;
@@ -1182,6 +1185,7 @@ class JevToolCallExp {
         }
 
         const toolName = parsed.backtickTools[0];
+        admitTargets?.([toolName], { thirdParty: true });
         const allowlist = registry.getAllowlist(this.env);
         if (allowlist && !allowlist.includes(toolName)) {
             throw new Error(`工具 "${toolName}" 不在 JEV_THIRD_PARTY_ALLOWLIST 中。`);

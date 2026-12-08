@@ -157,7 +157,12 @@ async function scheduleTaskFromFile(filePath) {
             const execute = () => {
                 scheduledJobs.delete(fileId);
                 if (!scopedCoreTasks) return;
-                void scopedCoreTasks.execute(fileId).catch(error => {
+                const scope = scopedCoreTasks;
+                void scope.execute(fileId).then(result => {
+                    if (result?.retryAt && scopedCoreTasks === scope && !scheduledJobs.has(fileId)) {
+                        scheduledJobs.set(fileId, schedule.scheduleJob(new Date(result.retryAt), execute));
+                    }
+                }).catch(error => {
                     console.error('[TaskScheduler] Scoped task settlement:', error.code || error.name);
                 });
             };

@@ -92,3 +92,46 @@ test('concurrent refreshes of the same scope do not duplicate the initial read',
     assert.equal(reads, 1);
     assert.equal(manager._v3StarPoolReads.size, 0);
 });
+test('Core public recall excludes stale, symbolic and hard-linked sources in the native index', async t => {
+    const { VexusIndex, NativeKnowledgeRuntime } = require('../rust-vexus-lite');
+    const { createGrantReader, createWorkAuthority } = require('../core/nativeCapabilityGrants');
+    const execution = require('../modules/requestExecutionContext');
+    const manager = require('../KnowledgeBaseManager');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'core-public-index-'));
+    const dbPath = path.join(directory, 'knowledge.sqlite');
+    const diary = '公共的资料';
+    const checksum = createHash('md5').update('verified public content').digest('hex');
+    let runtime;
+    t.after(() => {
+        runtime?.shutdown();
+        fs.rmSync(directory, { recursive: true, force: true });
+    });
+    fs.mkdirSync(path.join(directory, diary));
+    const publicPath = name => path.join(directory, diary, name);
+    fs.writeFileSync(publicPath('good.txt'), 'verified public content');
+    fs.writeFileSync(publicPath('stale.txt'), 'safe replacement');
+    const privateFile = path.join(directory, 'private.txt');
+    fs.writeFileSync(privateFile, 'verified public content');
+    fs.symlinkSync(privateFile, publicPath('symbolic.txt'));
+    fs.linkSync(privateFile, publicPath('hard.txt'));
+    fs.writeFileSync(path.join(directory, 'native-capability-grants.json'),
+        JSON.stringify({ version: 3, workspace: 'personal', personalMemory: {}, agents: {} }), { mode: 0o600 });
+    const bootstrap = new NativeKnowledgeRuntime(new VexusIndex(4, 32));
+    bootstrap.openAndInitStore(dbPath);
+    bootstrap.shutdown();
+    const seed = new Database(dbPath);
+    try {
+        const insert = seed.prepare('INSERT INTO files(id,path,diary_name,checksum,mtime,size,updated_at) VALUES(?,?,?,?,0,0,0)');
+        ['good.txt','stale.txt','symbolic.txt','hard.txt'].forEach((file, index) =>
+            insert.run(index + 1, diary + '/' + file, diary, checksum));
+    } finally { seed.close(); }
+    runtime = new NativeKnowledgeRuntime(new VexusIndex(4, 32));
+    runtime.openAndInitStore(dbPath);
+    const kbm = Object.create(manager);
+    Object.assign(kbm, { dbPath, config: { rootPath: directory }, nativeKnowledgeRuntime: runtime });
+    assert.deepEqual(await kbm.getFileIdsByDiaries([diary]), [1, 2, 3, 4]);
+    const reader = createGrantReader(directory, () => true);
+    const authority = createWorkAuthority(reader, 'personal', 'Reader', () => {}, { kind: 'owner' });
+    const result = await execution.runCoreTurn({ coreNativeAuthority: authority }, () => kbm.getFileIdsByDiaries([diary]));
+    assert.deepEqual(result, [1]);
+});

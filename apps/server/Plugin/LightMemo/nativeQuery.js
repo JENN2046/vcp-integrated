@@ -1,5 +1,6 @@
 'use strict';
 
+const diaryAuthority = require('../../modules/nativeDiaryAuthority');
 const { buildQueryTokens } = require('./queryTokens');
 
 function parseRequest(plugin, args) {
@@ -103,11 +104,12 @@ async function search(args) {
     const response = await execute(this, request, args, { topK });
     let results = response.results;
     results.forEach((item, index) => { item.retrieval_rank = index + 1; });
-    if (jev.enabled) results = await this._jevRerankDocuments(request.text, results, request.k, jev.rrfOptions);
-    else if (rerank.enabled) results = await this._rerankDocuments(request.text, results, request.k, rerank.rrfOptions);
+    const publicScope = results.some(item => diaryAuthority.usesPublicDiary(item.dbName));
+    if (!publicScope && jev.enabled) results = await this._jevRerankDocuments(request.text, results, request.k, jev.rrfOptions);
+    else if (!publicScope && rerank.enabled) results = await this._rerankDocuments(request.text, results, request.k, rerank.rrfOptions);
     else results = results.slice(0, request.k);
     const ai = this._parseAIMemoOptions(args.aimemo, args.aimemo_preset);
-    if (ai.enabled && results.length) {
+    if (!publicScope && ai.enabled && results.length) {
         const summary = await this._summarizeWithAIMemo({
             results, query: request.text, presetName: ai.presetName,
             cacheSalt: JSON.stringify({
@@ -129,6 +131,9 @@ async function laboratory(args = {}) {
     if (request.k > 100) throw new RangeError('实验室 k 最大为 100。');
     const response = await execute(this, request, args, { ab: true, topK: request.k });
     const pool = response.comparisonPool;
+    if (pool.some(item => diaryAuthority.usesPublicDiary(item.dbName))) {
+        return this.formatResults(response.results.slice(0, request.k), request.originalQuery);
+    }
     if (!pool.length) {
         console.warn('[LightMemo] Empty AB candidate pool:', JSON.stringify(
             response.diagnostics?.scope || { requested: request.scope, reason: 'native_scope_diagnostics_unavailable' }

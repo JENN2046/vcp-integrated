@@ -72,6 +72,10 @@ class CoreStore {
                 result_json TEXT, error_code TEXT
             );
             CREATE INDEX IF NOT EXISTS core_invocations_work ON work_invocations(work_id);
+            CREATE TABLE IF NOT EXISTS core_topic_reads (
+                topic_id TEXT NOT NULL, principal TEXT NOT NULL, read_seq INTEGER NOT NULL,
+                PRIMARY KEY(topic_id,principal)
+            );
             CREATE TABLE IF NOT EXISTS idempotency_receipts (
                 principal TEXT NOT NULL, op_id TEXT NOT NULL, request_hash TEXT NOT NULL,
                 result_json TEXT NOT NULL, PRIMARY KEY(principal, op_id)
@@ -143,6 +147,17 @@ class CoreStore {
         }
     }
 
+    // Compose two existing Core commands in one durable operation. Nested
+    // commands run under a savepoint, keeping their own rollback boundaries.
+    batch(fn) {
+        if (this.batchActive) throw failure('CORE_NESTED_BATCH_UNSUPPORTED');
+        return this.transaction(() => {
+            this.batchActive = true;
+            try { return fn(); }
+            finally { this.batchActive = false; }
+        });
+    }
+
     commandReceipt(principal, requestId) {
         if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{8,100}$/.test(requestId)) {
             throw failure('INVALID_REQUEST_ID', 400);
@@ -158,13 +173,23 @@ class CoreStore {
     }
 
     command(principal, requestId, data, apply) {
-        return this.transaction(() => {
+        const execute = () => {
             const prior = this.replay(principal, requestId, data);
             if (prior) return prior;
             const result = apply();
             this.db.prepare('INSERT INTO idempotency_receipts VALUES(?,?,?,?)').run(principal, requestId, digest(data), json(result));
             return result;
-        });
+        };
+        if (!this.batchActive) return this.transaction(execute);
+        this.db.exec('SAVEPOINT core_command');
+        try {
+            const result = execute();
+            this.db.exec('RELEASE core_command');
+            return result;
+        } catch (error) {
+            this.db.exec('ROLLBACK TO core_command; RELEASE core_command');
+            throw error;
+        }
     }
 
     ensureConversation({ workspace, key, ownerId }) {
@@ -216,7 +241,8 @@ class CoreStore {
         }
         if (speaker && this.message(latest).agentId !== speaker) throw failure('GROUP_REDO_SPEAKER_MISMATCH');
         const work = latest.source_work_id && this.work(latest.source_work_id);
-        if (work?.status !== 'completed' || work.reply_message_id !== id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        if (work?.status !== 'completed' || work.reply_message_id !== id &&
+            !(speaker && work.group_ordinal !== null)) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
         if (!work.user_message_id && speaker && work.group_ordinal !== null) return null;
         const anchor = this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0 AND ordinal<?')
             .get(key, work.user_message_id, latest.ordinal);
@@ -248,7 +274,7 @@ class CoreStore {
             if (this.db.prepare('SELECT count(*) AS n FROM works WHERE principal=? AND created_at>?').get(principal, Date.now() - 60000).n >= 20) {
                 throw failure('SUBMISSION_RATE_LIMIT', 429);
             }
-            const { attachments, config, link, recovery, desktopReferences, senderName, senderRole } = prepare();
+            const { attachments, config, link, recovery, desktopReferences, senderName, senderRole, historyMetadata } = prepare();
             const group = topic.ownerType === 'group';
             const ordinal = group ? this.nextGroupOrdinal(topic.key) : null;
             if (input.redo && !config.regenerateReply) {
@@ -269,7 +295,7 @@ class CoreStore {
             const seq = existingUser ? this.head(topic.key) : this.insertMessage({
                 id: userId, key: topic.key, role: senderRole || 'user', content: input.text,
                 attachments, desktopReferences, senderName, after: ordinal,
-                historyMetadata: group ? { groupId: topic.ownerId, topicId: topic.topicId, isGroupMessage: true } : null
+                historyMetadata: group ? { groupId: topic.ownerId, topicId: topic.topicId, isGroupMessage: true, ...historyMetadata } : historyMetadata
             });
             if (!existingUser) link?.(userId);
             this.db.prepare(`INSERT INTO works
@@ -307,6 +333,12 @@ class CoreStore {
             AND status IN ('queued','running','waiting_approval','cancelling','review_required')`).get(key)) {
             throw failure('WORK_SAFE_BOUNDARY_PENDING');
         }
+    }
+
+    hasMediaHistory(key) {
+        return Boolean(this.db.prepare(`SELECT 1 FROM messages WHERE conversation_id=? AND deleted=0 AND
+            EXISTS (SELECT 1 FROM json_each(attachments_json) WHERE
+                json_extract(value, '$.type') LIKE 'image/%') LIMIT 1`).get(key));
     }
 
     compactionHistory(key) {
@@ -403,17 +435,24 @@ class CoreStore {
         return this.command(principal, requestId, { key, id, action: 'steer', text }, () => {
             const work = this.work(id);
             if (!work || work.conversation_id !== key) throw failure('WORK_NOT_FOUND', 404);
-            if (work.group_ordinal === null && active.has(work.status) && parse(work.frozen_config_json).regenerateReply) {
+            const config = parse(work.frozen_config_json);
+            if (active.has(work.status) && config.regenerateReply) {
                 throw failure('CORE_REGENERATION_STEERING_FORBIDDEN');
             }
             if (!['queued', 'running', 'waiting_approval'].includes(work.status) || work.pending_final_json) {
                 throw failure('WORK_STEERING_WINDOW_CLOSED');
             }
+            if (config.game || !work.user_message_id) throw failure('WORK_STEERING_WINDOW_CLOSED');
             if (work.steering_count >= 8) throw failure('WORK_STEERING_LIMIT', 429);
             const { ordinal } = this.db.prepare('SELECT ordinal FROM messages WHERE id=?').get(work.user_message_id);
             const messageId = randomUUID();
+            // Group replies occupy integer speaker slots. Insert steering
+            // before the current speaker without shifting committed messages.
+            const position = work.group_ordinal === null
+                ? ordinal + work.steering_count + 1
+                : work.group_ordinal + work.group_step + (work.steering_count + 1) / 16;
             const seq = this.insertMessage({ id: messageId, key, content: text, role: 'user',
-                after: ordinal + work.steering_count + 1, sourceWorkId: id });
+                after: position, sourceWorkId: id });
             this.db.prepare('UPDATE works SET steering_count=steering_count+1 WHERE id=?').run(id);
             return { workId: id, messageId, seq };
         });
@@ -524,7 +563,7 @@ class CoreStore {
                     try {
                         const result = this.finish(work.id);
                         if (result.status === 'running') this.setState(work.id, 'queued');
-                        else if (result.status === 'completed' && work.group_ordinal === null) onFinal?.(work, parse(work.pending_final_json).content);
+                        else if (result.status === 'completed' && !parse(work.frozen_config_json).game) onFinal?.(work, parse(work.pending_final_json).content);
                         continue;
                     }
                     catch (error) { if (error.code !== 'WORK_FINAL_UNSETTLED') throw error; }

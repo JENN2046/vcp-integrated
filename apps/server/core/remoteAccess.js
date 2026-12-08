@@ -202,7 +202,8 @@ class RemoteAccess {
                 const execute = permissions.includes('shared:' + workspace + ':execute');
                 const directory = this.core.local.mobileDirectory(actor, execute, this.core.historyDeleted);
                 res.json({ authenticated: true, storageId: this.core.store.storageId, server, recovery: this.recovery(session), selectedTopic: session.last_topic_key,
-                    workspace, canCreateTopic: execute, canCreateAgent: execute && permissions.includes('shared:' + workspace + ':create-agent'),
+                    workspace, canCompact: execute && permissions.includes('shared:' + workspace + ':config'),
+                    canCreateTopic: execute, canCreateAgent: execute && permissions.includes('shared:' + workspace + ':create-agent'),
                     ...directory, directory: { paged: false }, sharedFeatures: [], sharedPermissions: [] });
             });
             router.post('/api/selection', exchange, (req, res) => {

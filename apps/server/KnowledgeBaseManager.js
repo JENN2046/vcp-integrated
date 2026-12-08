@@ -1556,7 +1556,7 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         return this._getFileScopeByDiaries(diaryNames, true);
     }
 
-    async _getFileScopeByDiaries(diaryNames, includePaths) {
+    async _getFileScopeByDiaries(diaryNames, includePaths, includeGeneration = false) {
         if (!this.nativeKnowledgeRuntime
             || typeof this.nativeKnowledgeRuntime.getFileIdsByDiaries !== 'function') {
             const error = new Error(
@@ -1571,25 +1571,37 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
                 .filter(Boolean)
         )];
         if (names.length === 0 || !diaryAuthority.allows(names)) return [];
-        const raw = await this.nativeKnowledgeRuntime.getFileIdsByDiaries(
-            this.dbPath,
-            names,
-            includePaths
-        );
+        const metadata = includeGeneration || includePaths || names.some(diaryAuthority.usesPublicDiary);
+        const raw = await this.nativeKnowledgeRuntime.getFileIdsByDiaries(this.dbPath, names, metadata);
         const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (includePaths) {
-            if (!Array.isArray(result) || result.some(row => !row
-                || !Number.isSafeInteger(row.id) || row.id <= 0
-                || typeof row.path !== 'string' || !row.path)) {
-                const error = new Error('Native file metadata scope ABI is unavailable');
-                error.code = 'NATIVE_STORAGE_ABI_UNAVAILABLE';
-                throw error;
-            }
-            return result.map(row => ({ id: row.id, path: row.path }));
+        if (!metadata) {
+            return (Array.isArray(result) ? result : []).map(Number)
+                .filter(id => Number.isSafeInteger(id) && id > 0);
         }
-        return (Array.isArray(result) ? result : [])
-            .map(id => Number(id))
-            .filter(id => Number.isSafeInteger(id) && id > 0);
+        if (!Number.isSafeInteger(result?.databaseGeneration) || result.databaseGeneration < 0 ||
+            !Array.isArray(result.files) || result.files.some(row => !row || !Number.isSafeInteger(row.id) ||
+            row.id <= 0 || typeof row.path !== 'string' || !row.path)) {
+            const error = new Error('Native file metadata scope ABI is unavailable');
+            error.code = 'NATIVE_STORAGE_ABI_UNAVAILABLE';
+            throw error;
+        }
+        diaryAuthority.assertCurrent();
+        const files = result.files.filter(row => {
+            if (!names.includes(row.diaryName) || !diaryAuthority.allows(row.diaryName)) return false;
+            if (!diaryAuthority.usesPublicDiary(row.diaryName)) return true;
+            return diaryAuthority.matchesPublicSource(this.config.rootPath, row.path, row.diaryName, row.checksum);
+        });
+        const selected = includePaths ? files.map(({ id, path }) => ({ id, path })) : files.map(({ id }) => id);
+        return includeGeneration ? { databaseGeneration: result.databaseGeneration, files: selected } : selected;
+    }
+
+    async confirmPublicFileScope(names, before) {
+        const after = await this._getFileScopeByDiaries(names, false, true);
+        if (after.databaseGeneration !== before.databaseGeneration ||
+            JSON.stringify(after.files) !== JSON.stringify(before.files)) {
+            throw new Error('PUBLIC_DIARY_INDEX_CHANGED');
+        }
+        diaryAuthority.assertCurrent();
     }
 
     async hydrateTagNamesByIds(tagIds) {
@@ -1628,7 +1640,16 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
             error.code = 'NATIVE_STORAGE_ABI_UNAVAILABLE';
             throw error;
         }
-        return runtime.readMetaStarPool(this.dbPath, diaryNames, knownFingerprint);
+        if (!diaryNames.some(diaryAuthority.usesPublicDiary)) {
+            return runtime.readMetaStarPool(this.dbPath, diaryNames, knownFingerprint);
+        }
+        const scope = await this._getFileScopeByDiaries(diaryNames, false, true);
+        const ids = new Set(scope.files);
+        const snapshot = await runtime.readMetaStarPool(this.dbPath, diaryNames, null);
+        diaryAuthority.assertCurrent();
+        await this.confirmPublicFileScope(diaryNames, scope);
+        return { ...snapshot, epaMean: null, epaDigest: null,
+            rows: snapshot.rows?.filter(row => ids.has(Number(row.fileId))) || [] };
     }
     async hydrateChunksByIds(chunkIds) {
         if (!this.nativeKnowledgeRuntime
@@ -1646,12 +1667,20 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         )];
         if (ids.length === 0) return [];
 
+        const names = diaryAuthority.isCoreTurn() ? await this.listDistinctDiaries() : [];
+        const publicNames = names.filter(diaryAuthority.usesPublicDiary);
+        const scope = publicNames.length ? await this._getFileScopeByDiaries(publicNames, false, true) : null;
         const raw = await this.nativeKnowledgeRuntime.hydrateChunksByIds(
             this.dbPath,
             ids
         );
         const rows = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        return (Array.isArray(rows) ? rows : []).filter(row => diaryAuthority.allows(row.diaryName)).map(row => {
+        const candidates = (Array.isArray(rows) ? rows : []).filter(row => diaryAuthority.allows(row.diaryName));
+        const publicIds = scope && new Set(scope.files);
+        if (scope) await this.confirmPublicFileScope(publicNames, scope);
+        diaryAuthority.assertCurrent();
+        return candidates.filter(row =>
+            !diaryAuthority.usesPublicDiary(row.diaryName) || publicIds?.has(Number(row.fileId))).map(row => {
             let vector = null;
             if (typeof row?.vector === 'string' && row.vector) {
                 const bytes = Buffer.from(row.vector, 'base64');
@@ -1691,12 +1720,20 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         )];
         if (paths.length === 0) return [];
 
+        const names = diaryAuthority.isCoreTurn() ? await this.listDistinctDiaries() : [];
+        const publicNames = names.filter(diaryAuthority.usesPublicDiary);
+        const scope = publicNames.length ? await this._getFileScopeByDiaries(publicNames, false, true) : null;
         const raw = await this.nativeKnowledgeRuntime.hydrateChunksByFilePaths(
             this.dbPath,
             paths
         );
         const rows = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        return (Array.isArray(rows) ? rows : []).filter(row => diaryAuthority.allows(row.diaryName)).map(row => {
+        const candidates = (Array.isArray(rows) ? rows : []).filter(row => diaryAuthority.allows(row.diaryName));
+        const publicIds = scope && new Set(scope.files);
+        if (scope) await this.confirmPublicFileScope(publicNames, scope);
+        diaryAuthority.assertCurrent();
+        return candidates.filter(row =>
+            !diaryAuthority.usesPublicDiary(row.diaryName) || publicIds?.has(Number(row.fileId))).map(row => {
             let vector = null;
             if (typeof row?.vector === 'string' && row.vector) {
                 const bytes = Buffer.from(row.vector, 'base64');
@@ -1793,10 +1830,16 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
     }
 
     async _executeLightMemoQueryAdmitted(query, options = {}) {
+        let publicScope;
+        let publicNames;
         if (diaryAuthority.isCoreTurn()) {
             const scope = options.scope || {};
             const names = scope.exactDiaryNames?.length ? scope.exactDiaryNames : await this.listDistinctDiaries();
-            const permitted = await this.getFileIdsByDiaries(names);
+            publicNames = names;
+            if (names.some(name => diaryAuthority.allows(name) && diaryAuthority.usesPublicDiary(name))) {
+                publicScope = await this._getFileScopeByDiaries(names, false, true);
+            }
+            const permitted = publicScope ? publicScope.files : await this.getFileIdsByDiaries(names);
             let ids = permitted;
             if (Array.isArray(scope.allowedFileIds)) {
                 const requested = new Set(scope.allowedFileIds.map(Number));
@@ -1858,6 +1901,12 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
         if (result?.schema !== 'vcp-lightmemo-result-v1' || !Array.isArray(result.results)) {
             throw new Error('LIGHTMEMO_INVALID_NATIVE_RESULT');
+        }
+        if (publicScope) {
+            if (result.diagnostics?.databaseGeneration !== publicScope.databaseGeneration) {
+                throw new Error('PUBLIC_DIARY_INDEX_CHANGED');
+            }
+            await this.confirmPublicFileScope(publicNames, publicScope);
         }
         const normalize = item => ({
             ...item,
@@ -2784,6 +2833,8 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         )];
         if (diaryAuthority.isCoreTurn() && !diaryAuthority.allows(diaryNames)) return { results: [] };
         if (!diaryNames.length) throw new Error('NATIVE_PARALLEL_RERANK_EMPTY_SCOPE');
+        // This provider route cannot enforce a validated public-file scope.
+        if (diaryNames.some(diaryAuthority.usesPublicDiary)) return { results: [] };
         const raw = await runtime.executeExternalRerank(JSON.stringify({
             externalOnly: true, diaryNames, modelSig: this.config.modelSig,
             queryText: String(query.text || ''),
@@ -2819,6 +2870,9 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         )];
         if (diaryAuthority.isCoreTurn() && !diaryAuthority.allows(diaryNames)) return { results: [] };
         if (!diaryNames.length) throw new Error('NATIVE_PARALLEL_RERANK_EMPTY_SCOPE');
+        if (diaryNames.some(diaryAuthority.usesPublicDiary)) {
+            return this.executeNativeRiverQuery(query, options);
+        }
         let prepared;
         try {
             prepared = await this.prepareUnifiedMemoObservation(query, {
@@ -2882,7 +2936,13 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
             throw error;
         }
 
-        const allowedFileIds = await this.getFileIdsByDiaries(diaryNames);
+        const publicScope = diaryNames.some(diaryAuthority.usesPublicDiary)
+            ? await this._getFileScopeByDiaries(diaryNames, false, true) : null;
+        const confirmScope = async result => {
+            if (publicScope) await this.confirmPublicFileScope(diaryNames, publicScope);
+            return result;
+        };
+        const allowedFileIds = publicScope ? publicScope.files : await this.getFileIdsByDiaries(diaryNames);
         if (allowedFileIds.length === 0) {
             return {
                 results: [],
@@ -3026,11 +3086,11 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
                 );
         } catch (error) {
             if (!isStaleMemo(error)) throw error;
-            return degradedKnn();
+            return confirmScope(await degradedKnn());
         }
         try {
         const tagRouting = prepared.sourceObservationResult?.diagnostics?.nativePipeline?.tagRouting;
-        if (tagRouting && tagRouting.used !== 'warped_ags') return degradedKnn();
+        if (tagRouting && tagRouting.used !== 'warped_ags') return confirmScope(await degradedKnn());
         const agentContext = {
             agentId: options.agentId || null,
             diaryNames,
@@ -3054,7 +3114,7 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
             try {
                 // 非空哨兵只通过 RiverMemoEngine 公共输入校验；联合 Runtime
                 // 会在 Rust 内覆盖 candidates，哨兵不会参与任何计算。
-                return await this.riverMemoEngine.rerank(
+                return confirmScope(await this.riverMemoEngine.rerank(
                     {
                         text: String(query?.text || ''),
                         vector: queryVector
@@ -3089,19 +3149,19 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
                             ?? this.config
                                 .nativeRiverQuerySemanticThreshold
                     }
-                );
+                ));
             } catch (error) {
-                if (isStaleMemo(error)) return degradedKnn();
+                if (isStaleMemo(error)) return confirmScope(await degradedKnn());
                 if (!fallbackEnabled || /CRC|digest mismatch|INVALID_VECTOR|invalid asset|corrupt|SQLITE_|EACCES|EPERM|I\/O/i.test(
                     String(error.code || '') + ' ' + String(error.message || ''))) throw error;
                 console.warn(`[KnowledgeBase][RiverMemoV5] readout failed; warped ANN fallback: ${error.message}`);
-                return degradedKnn();
+                return confirmScope(await degradedKnn());
             }
         }
         // 显式禁用联合执行时仍使用双曲候选与双曲观测，不恢复 TDB/V4。
         // 保留历史多向量、BM25/Time 展开和时间配额。
         const candidates = await collectCandidates.call(this);
-        return await this.riverMemoEngine.rerank(
+        return confirmScope(await this.riverMemoEngine.rerank(
             { text: String(query?.text || ''), vector: queryVector },
             candidates,
             agentContext,
@@ -3118,7 +3178,7 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
                 topK: finalK,
                 nativeJointQuery: false
             }
-        );
+        ));
         } finally {
             if (!options.preparedMemoObservation) this.releaseMemoObservation?.(prepared);
         }

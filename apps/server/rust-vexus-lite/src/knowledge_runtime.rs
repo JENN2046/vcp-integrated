@@ -2046,6 +2046,7 @@ impl Task for DiaryListTask {
 pub struct FileIdsByDiariesTask {
     pub(crate) db_path: String,
     pub(crate) names: Vec<String>,
+    pub(crate) include_paths: bool,
 }
 
 impl Task for FileIdsByDiariesTask {
@@ -2058,31 +2059,42 @@ impl Task for FileIdsByDiariesTask {
         }
 
         let names = self.names.clone();
-        let rows = with_registered_read_napi(&self.db_path, move |connection| {
+        let include_paths = self.include_paths;
+        let snapshot = crate::storage::with_registered_read_transaction(&self.db_path, move |connection| {
+            let generation = crate::storage::read_generation(connection)?;
             let placeholders = std::iter::repeat("?")
                 .take(names.len())
                 .collect::<Vec<_>>()
                 .join(",");
             let sql = format!(
-                "SELECT id FROM files WHERE diary_name IN ({}) ORDER BY id",
+                "SELECT id, path, diary_name, checksum FROM files WHERE diary_name IN ({}) ORDER BY id",
                 placeholders
             );
-            let mut statement = connection.prepare(&sql).map_err(|error| {
-                Error::from_reason(format!("Prepare file scope query failed: {}", error))
-            })?;
+            let mut statement = connection.prepare(&sql).map_err(|error| format!("Prepare file scope query failed: {}", error))?;
             let rows = statement
                 .query_map(rusqlite::params_from_iter(names.iter()), |row| {
-                    row.get::<_, i64>(0)
+                    let id = row.get::<_, i64>(0)?;
+                    if include_paths {
+                        Ok(serde_json::json!({
+                            "id": id, "path": row.get::<_, String>(1)?,
+                            "diaryName": row.get::<_, String>(2)?,
+                            "checksum": row.get::<_, String>(3)?
+                        }))
+                    } else {
+                        Ok(serde_json::json!(id))
+                    }
                 })
-                .map_err(|error| {
-                    Error::from_reason(format!("Query file scope failed: {}", error))
-                })?;
-            rows.collect::<rusqlite::Result<Vec<i64>>>()
-                .map_err(|error| Error::from_reason(format!("Decode file scope failed: {}", error)))
-        })?;
+                .map_err(|error| format!("Query file scope failed: {}", error))?;
+            let rows = rows.collect::<rusqlite::Result<Vec<serde_json::Value>>>()
+                .map_err(|error| format!("Decode file scope failed: {}", error))?;
+            Ok(if include_paths {
+                serde_json::json!({ "databaseGeneration": generation, "files": rows })
+            } else {
+                serde_json::json!(rows)
+            })
+        }).map_err(Error::from_reason)?;
 
-        serde_json::to_string(&rows)
-            .map_err(|error| Error::from_reason(format!("Encode file scope failed: {}", error)))
+        Ok(snapshot.to_string())
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -3395,6 +3407,7 @@ impl NativeKnowledgeRuntime {
         &self,
         db_path: String,
         diary_names: Vec<String>,
+        include_paths: Option<bool>,
     ) -> Result<AsyncTask<TrackedTask<FileIdsByDiariesTask>>> {
         if !self.accepting_queries.load(Ordering::Acquire) {
             return Err(Error::from_reason(
@@ -3418,7 +3431,7 @@ impl NativeKnowledgeRuntime {
             }
         }
         names.sort();
-        Ok(self.tracked_task(FileIdsByDiariesTask { db_path, names }))
+        Ok(self.tracked_task(FileIdsByDiariesTask { db_path, names, include_paths: include_paths.unwrap_or(false) }))
     }
 
     #[napi]

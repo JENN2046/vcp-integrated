@@ -32,7 +32,7 @@ function registerNativeSyncQueries({ipcMain,getRuntime,getMainWindow,projectRoot
             if (stopped) return Promise.resolve({success:false,error:'SYNC_BRIDGE_CLOSED'});
             const operation = Promise.resolve().then(()=>{
                 if (!trusted(args[0])) return {success:false,error:'NATIVE_SYNC_MAIN_WINDOW_REQUIRED'};
-                const mutation = ['native-sync:core-compact', 'native-sync:core-flowlock', 'native-sync:core-timed-tool', 'native-sync:task-stop',
+                const mutation = ['native-sync:read-marker', 'native-sync:core-compact', 'native-sync:core-flowlock', 'native-sync:core-timed-tool', 'native-sync:task-stop',
                     'native-sync:session-cancel', 'native-sync:prepare-send', 'native-sync:steer', 'native-sync:abandon-send'].includes(name);
                 return mutation ? require('../quitAdmission.cjs').run(() => action(...args)) : action(...args);
             }).catch(error=>({success:false,error:error.code || fallback}));
@@ -57,6 +57,11 @@ function registerNativeSyncQueries({ipcMain,getRuntime,getMainWindow,projectRoot
             if (!runtime) return {success:true,enabled:false};
             return {success:true,...await runtime.getExecutionStatus({itemId,itemType,topicId},{refresh})};
         },'EXECUTION_STATUS_UNAVAILABLE');
+        register('native-sync:read-marker', async (_event, { descriptor, seq }) => {
+            const client = getRuntime()?.coreSingle;
+            if (!client?.owns(descriptor)) throw fail('CORE_TOPIC_NOT_FOUND');
+            return client.acknowledgeDisplayedHistory(descriptor, seq);
+        }, 'CORE_TOPIC_NOT_FOUND');
         register('native-sync:core-compact', async (_event, { descriptor, action, settings, requestId }) => {
             const client = getRuntime()?.coreSingle;
             if (!client?.owns(descriptor)) throw fail('CORE_COMPACTION_UNAVAILABLE');

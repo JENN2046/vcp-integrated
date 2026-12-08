@@ -81,7 +81,7 @@ function createJevToolReview({
         return containsKnownSecret(projected) ? null : projected;
     }
 
-    async function review(toolName, args, context) {
+    async function review(toolName, args, context, { authorize, signal } = {}) {
         try {
             const config = await loadConfig();
             if (!config.enabled) return null;
@@ -124,8 +124,11 @@ function createJevToolReview({
                         controller.abort();
                     }, TIMEOUT_MS);
                 });
+                if (authorize && !authorize()) return null;
+                const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+                requestSignal.throwIfAborted();
                 const response = await Promise.race([timeout, gateway.decide(state, questions, {
-                    signal: controller.signal, timeoutMs: TIMEOUT_MS, maxRetries: 0
+                    signal: requestSignal, timeoutMs: TIMEOUT_MS, maxRetries: 0
                 })]);
                 if (controller.signal.aborted) return escalate('timeout');
                 const answer = response?.answers?.tool_review;

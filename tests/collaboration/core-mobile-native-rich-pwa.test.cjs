@@ -147,9 +147,10 @@ test('PWA inherits native compiler rich presentation without granting model cont
         await page.$eval(chart+' button',e=>e.click());
         await page.waitForSelector(chart+' iframe');
         const sandbox=await (await page.$(chart+' iframe')).contentFrame();
-        await sandbox.waitForFunction(()=>document.querySelector('#result')?.textContent==='true:3');
+        // An offscreen iframe can have animation frames paused in headless Chrome.
+        await sandbox.waitForFunction(()=>document.querySelector('#result')?.textContent==='true:3', { polling: 50 });
         await sandbox.click('#raise');
-        await sandbox.waitForFunction(()=>document.querySelector('#result')?.textContent==='true:4');
+        await sandbox.waitForFunction(()=>document.querySelector('#result')?.textContent==='true:4', { polling: 50 });
         assert.equal(await page.$eval(chart+' iframe',e=>e.getAttribute('sandbox')),'allow-scripts');
         const pathPrefix='/mobile/api'+topic.route+'/messages/';
         const blocked=await page.evaluate(async (prefix,id)=>[
@@ -268,4 +269,68 @@ test('PWA inherits native compiler rich presentation without granting model cont
         assert.equal(db.prepare('SELECT deleted FROM messages WHERE id=?').get(editableId).deleted,1);
         assert.equal(db.prepare('SELECT count(*) n FROM works').get().n,101);
     }finally{await browser.close();}
+});
+
+test('PWA uses existing group Work, Flowlock and compaction controls', {timeout:45000}, async t => {
+    const {host, localProvider, wait} = require('../native/fixtures/coreSingleHarness.cjs');
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const group = await f.define({ ownerType: 'group', ownerId: 'controls', name: 'Controls', config: {
+        group: { name: 'Controls', mode: 'sequential', members: ['first', 'second'] },
+        agents: [
+            { id: 'first', name: 'First', model: 'synthetic', systemPrompt: 'First speaker.' },
+            { id: 'second', name: 'Second', model: 'synthetic', systemPrompt: 'Second speaker.' }
+        ]
+    } });
+    const replies = ['First original', 'Second original', 'First replacement', 'Context snapshot'];
+    provider.setReply((_body, res) => res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: replies[provider.calls.length - 1] || 'Continuation' }, finish_reason: 'stop' }]
+    })));
+    const prior = await f.mobile();
+    const work = await prior.call(group.route + '/send', {requestId:'mobile-controls-original',text:'Initial message'}, 202);
+    await wait(() => f.core.store.work(work.id)?.status === 'completed', 'original group settled');
+    const spki = createHash('sha256').update(new X509Certificate(f.certificate).publicKey.export({type:'spki',format:'der'})).digest('base64');
+    const browser = await require(BOX + '/node_modules/puppeteer').launch({
+        executablePath: process.env.CHROME_BIN || '/opt/google/chrome/chrome', headless:true,
+        userDataDir:path.join(f.root,'controls-browser'),
+        args:['--ignore-certificate-errors-spki-list='+spki,'--disable-background-networking','--no-first-run','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']
+    });
+    try {
+        const page = await browser.newPage();
+        await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true,deviceScaleFactor:1});
+        const code = f.core.remote.sessions.createCode(['shared:personal:read','shared:personal:execute','shared:personal:config']).pairingCode;
+        await page.goto(f.endpoint+'/mobile/#pair='+code,{waitUntil:'domcontentloaded'});
+        await page.waitForSelector('#pair-submit:not([disabled])');
+        await page.$eval('#pair-submit', button => button.click());
+        await page.waitForSelector('#topic-select');
+        await page.select('#topic-select', group.key);
+        const redo = '#history [data-message-id="reply_'+work.id+'_0"] .message-regenerate-action';
+        await page.waitForSelector(redo);
+        await page.$eval(redo, button => button.click());
+        assert.match(await page.$eval('dialog[open]', dialog => dialog.innerText), /移除其后的 1 条消息/);
+        await page.click('dialog[open] button[type=submit]');
+        await page.waitForFunction(() => document.querySelector('#history')?.innerText.includes('First replacement'));
+        assert.doesNotMatch(await page.$eval('#history', el => el.innerText), /First original|Second original/);
+        await page.click('#work-toggle');
+        const panelButton = name => page.$eval('#conversation-work', (panel, label) =>
+            [...panel.querySelectorAll('button')].find(button => button.textContent === label).click(), name);
+        await panelButton('压缩上下文');
+        await page.waitForSelector('dialog[open] input');
+        await page.$eval('dialog[open] input', input => {
+            input.value = 'synthetic';
+            input.dispatchEvent(new Event('input', { bubbles:true }));
+        });
+        await page.click('dialog[open] button[type=submit]');
+        await page.waitForSelector('dialog[open]',{hidden:true});
+        assert(f.core.store.snapshot(group.key, Number.MAX_SAFE_INTEGER, 20).some(row=>row.contextCompaction));
+        await panelButton('启动 Flowlock');
+        await page.waitForSelector('dialog[open]');
+        await page.click('dialog[open] button[type=submit]');
+        await page.waitForFunction(() => document.querySelector('#conversation-work')?.innerText.includes('Flowlock 已启动'));
+        await panelButton('停止 Flowlock');
+        await page.waitForSelector('dialog[open]');
+        await page.click('dialog[open] button[type=submit]');
+        await page.waitForFunction(() => document.querySelector('#conversation-work')?.innerText.includes('Flowlock 已停止'));
+        assert.equal(f.core.runner.flowlock.state(group.key).active, false);
+    } finally { await browser.close(); }
 });

@@ -30,7 +30,6 @@ class LocalWorkspace {
         this.actor = actor;
         this.store = store;
         this.grants = new Set([workspace]);
-        this.delegationAgents = require('../Plugin/NativeSync/sync/sharedControlledText').allowedAgents(process.env.VCP_CORE_DELEGATION_AGENTS);
         const imageModels = JSON.parse(process.env.VCP_CORE_IMAGE_MODELS || '[]');
         if (!Array.isArray(imageModels) || imageModels.some(model => typeof model !== 'string')) throw failure('INVALID_CORE_IMAGE_MODELS');
         this.imageModels = imageModels;
@@ -296,14 +295,14 @@ class LocalWorkspace {
         return matches;
     }
 
-    resolveSponsor(source, sourceName, args) {
+    resolveSponsor(source, sourceName, args, senderId = source.ownerId) {
         if (typeof args.topic_id !== 'string' || !args.topic_id.trim() ||
             typeof args.message !== 'string' || !args.message.trim() || args.message.length > 12000 ||
             Buffer.byteLength(stable(args)) > 500 * 1024) throw failure('INVALID_TOPIC_SPONSOR_MESSAGE', 400);
         if (args.mode !== undefined || ![undefined,false,'false'].includes(args.flowlock)) throw failure('INVALID_TOPIC_SPONSOR_OPERATION', 400);
         const origin = this.row(this.workspace, source.key);
         if (args.source_topic_id !== undefined && ![origin.id, origin.native_topic].includes(args.source_topic_id) ||
-            args.sender_id !== undefined && args.sender_id !== origin.owner_id ||
+            args.sender_id !== undefined && args.sender_id !== senderId ||
             args.sender_name !== undefined && args.sender_name !== sourceName) throw failure('TOPIC_SPONSOR_SOURCE_CHANGED', 403);
         const matches = this.db.prepare(`SELECT id FROM core_topics WHERE owner_type='agent' AND deleted=0 AND
             (id=? OR native_topic=?) ORDER BY id`).all(args.topic_id, args.topic_id).map(({ id }) => this.row(this.workspace, id));

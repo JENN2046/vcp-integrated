@@ -222,3 +222,118 @@ test('mobile regenerates the last group reply with its original speaker and keep
     assert.deepEqual(visible.map(m => m.id), [replacement.id, f.core.store.work(laterRedo.id).reply_message_id]);
     assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM messages WHERE conversation_id=? AND role='user'").get(key).n, 0);
 });
+
+test('group steering continues the current native speaker and commits one reply per member', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const topic = await group(f, 'sequential');
+    const phone = await f.mobile();
+    let upstream;
+    const answer = (res, content) => res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }]
+    }));
+    provider.setReply((_body, res) => {
+        if (!upstream) upstream = res;
+        else answer(res, 'Steered group member reply.');
+    });
+    const accepted = await phone.call(topic.route + '/send', {
+        requestId: 'group-steering-source', text: 'Start group fixture.'
+    }, 202);
+    await wait(() => upstream, 'first speaker dispatched');
+    const request = { requestId: 'group-steering-message', text: 'Use the updated group constraint.' };
+    const route = topic.route + '/works/' + accepted.id + '/steer';
+    const steered = await phone.call(route, request, 202);
+    assert.deepEqual(await phone.call(route, request, 202), steered);
+    answer(upstream, 'Superseded member draft.');
+    await wait(() => f.core.store.work(accepted.id)?.status === 'completed', 'group finishes after steer');
+    assert.equal(provider.calls.length, 3);
+    assert.match(JSON.stringify(provider.calls[1].messages), /updated group constraint/);
+    const history = await phone.call(topic.route + '/messages');
+    assert.deepEqual(history.messages.filter(message => message.role === 'assistant').map(message => message.agentId), ids);
+    assert.equal(history.messages.filter(message => message.id === steered.messageId).length, 1);
+    assert.deepEqual(history.messages.map(message => message.role), ['user', 'user', 'assistant', 'assistant']);
+    assert.doesNotMatch(JSON.stringify(history), /Superseded member draft/);
+    const page = await phone.call(topic.route + '/messages?limit=3');
+    assert.equal(page.messages[0].id, steered.messageId);
+    const older = await phone.call(topic.route + '/messages?before=' + page.nextBefore);
+    assert.equal(older.messages.length, 1);
+    assert.equal(older.messages[0].content, 'Start group fixture.');
+
+});
+
+test('group Flowlock starts and settles one native group continuation', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const topic = await group(f, 'sequential');
+    const phone = await f.mobile();
+    provider.setReply((_body, res) => res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: 'Group heartbeat complete.\n[[Flowlock::Stop]]' }, finish_reason: 'stop' }]
+    })));
+    await phone.call(topic.route + '/flowlock', {
+        requestId: 'native-group-flowlock-start', action: 'start', immediate: true, prompt: 'Group heartbeat fixture.'
+    });
+    await wait(() => f.core.store.db.prepare(
+        "SELECT 1 FROM works WHERE conversation_id=? AND request_id LIKE 'flowlock_%' AND status='completed'"
+    ).get(topic.key), 'group Flowlock work settles');
+    assert.deepEqual(f.core.runner.flowlock.state(topic.key), { active: false });
+    const { messages } = await phone.call(topic.route + '/messages');
+    assert.equal(messages[0].name, 'Flowlock');
+    assert.deepEqual(messages.slice(1).map(message => message.agentId), ids);
+});
+
+test('group compaction keeps the visible history and uses its checkpoint for the next member', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const topic = await group(f, 'sequential');
+    const desktop = await f.desktop();
+    const phone = await f.mobile();
+    const result = await phone.call(topic.route + '/send', {
+        requestId: 'native-group-before-compaction', text: 'Old group history marker'
+    }, 202);
+    await wait(() => f.core.store.work(result.id)?.status === 'completed', 'initial group history');
+    const path = desktop.runtime.coreSingle.route(desktop.runtime.coreSingle.mapping(topic.descriptor), 'compact');
+    const receipt = await desktop.runtime.send(path, { body: {
+        requestId: 'group-compaction-fixture', model: 'synthetic'
+    } });
+    assert.equal(receipt.success, true);
+    const history = await phone.call(topic.route + '/messages');
+    assert(history.messages.some(message => message.content === 'Old group history marker'));
+    assert(history.messages.some(message => message.id === receipt.messageId && message.contextCompaction));
+    const next = await phone.call(topic.route + '/send', {
+        requestId: 'native-group-after-compaction', text: 'Continue from group checkpoint.'
+    }, 202);
+    await wait(() => f.core.store.work(next.id)?.status === 'completed', 'group consumes checkpoint');
+    const wire = JSON.stringify(provider.calls.at(-2).messages);
+    assert.doesNotMatch(wire, /Old group history marker/);
+    assert.match(wire, /Continue from group checkpoint/);
+});
+
+test('mobile can regenerate an earlier group member using the exact acknowledged suffix', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const { route } = await group(f, 'sequential');
+    const phone = await f.mobile();
+    provider.setReply((_body, response) => {
+        const content = ['Original A', 'Original B', 'Replacement A'][provider.calls.length - 1];
+        response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+    });
+    const initial = await phone.call(route + '/send', { requestId: 'mobile-group-before', text: 'Group seed' }, 202);
+    await wait(() => f.core.store.work(initial.id)?.status === 'completed', 'both members respond');
+    const original = (await phone.call(route + '/messages')).messages;
+    const [, target, suffix] = original;
+    assert.equal(target.agentId, ids[0]);
+    assert.equal(suffix.agentId, ids[1]);
+    const redo = route + '/messages/' + target.id + '/redo';
+    const request = { requestId: 'mobile-group-older', revision: target.revision,
+        expectedTail: [{ id: suffix.id, revision: suffix.revision }] };
+    const stale = await phone.call(redo, { ...request, expectedTail: [{ id: suffix.id, revision: suffix.revision + 1 }] }, 409);
+    assert.equal(stale.error.code, 'CORE_REGENERATION_HISTORY_CHANGED');
+    assert.deepEqual((await phone.call(route + '/messages')).messages.map(row => row.id), original.map(row => row.id));
+    const accepted = await phone.call(redo, request, 202);
+    await wait(() => f.core.store.work(accepted.id)?.status === 'completed', 'older reply is committed');
+    const final = (await phone.call(route + '/messages')).messages;
+    assert.deepEqual(final.map(row => row.content), ['Group seed', 'Replacement A']);
+    assert.equal(final.at(-1).agentId, ids[0]);
+    assert.doesNotMatch(JSON.stringify(provider.calls.at(-1).messages), /Original A|Original B/);
+    assert.equal((await phone.call(redo, request, 202)).id, accepted.id);
+});

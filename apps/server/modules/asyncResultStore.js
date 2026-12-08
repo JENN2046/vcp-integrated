@@ -45,13 +45,13 @@ function taskPath(root, taskId) {
 
 // Atomic publication avoids partial JSON and never follows an existing target symlink.
 // Directory checks do not defend against a concurrent privileged local directory swap.
-async function writeJson(root, destination, data, { publishOnce = false } = {}) {
+async function writeJson(root, destination, data, { publishOnce = false, durable = false } = {}) {
     await assertSafePath(root, destination);
-    await fs.mkdir(root, { recursive: true });
+    const created = await fs.mkdir(root, { recursive: true });
     await assertSafePath(root, destination);
     const temporary = resolveSafePath(root, `.result-${crypto.randomUUID()}.tmp`, { singleSegment: true });
     try {
-        await fs.writeFile(temporary, JSON.stringify(data, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+        await fs.writeFile(temporary, JSON.stringify(data, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600, flush: durable });
         await assertSafePath(root, destination);
         if (publishOnce) {
             try {
@@ -64,6 +64,17 @@ async function writeJson(root, destination, data, { publishOnce = false } = {}) 
             }
         } else {
             await fs.rename(temporary, destination);
+        }
+        if (durable) {
+            const limit = path.dirname(path.resolve(created || root));
+            let directory = path.resolve(root);
+            for (;;) {
+                const parent = await fs.open(directory, 'r');
+                try { await parent.sync(); }
+                finally { await parent.close(); }
+                if (directory === limit) break;
+                directory = path.dirname(directory);
+            }
         }
         return 'published';
     } finally {

@@ -265,8 +265,9 @@ class ToolExecutor {
             nativeExecution.assertToolsAllowed(call.name, call.args, {
               indirect: true, allowToolPassword: Boolean(this.vcpToolCode)
             });
-            nativeExecution.assertDispatch();
-          }
+            nativeExecution.assertWorkCurrent();
+          },
+          assertExternalDispatch: nativeExecution.assertDispatch
         }) : undefined;
         const planned = await jevToolCallExp.plan(call.args?.expression, call, admitTargets);
         if (planned.length > 0 && call[NATIVE_CALL_ID]) {
@@ -459,23 +460,6 @@ class ToolExecutor {
       sourceNode: 'post'
     });
 
-    // 通用未来任务拦截：
-    // 任意工具只要携带 timely_contact，就先写入 VCPTimedContacts 由任务调度器到点执行。
-    // 到点执行时由 TaskScheduler 注入 __vcp_timed_call 标准元信息；
-    // 插件可基于该字段判断原始发起时间、计划触发时间与实际触发时间。
-    if (args && Object.prototype.hasOwnProperty.call(args, 'timely_contact')) {
-      if (residentProposalCall) {
-        return this._failResidentProposal('PROPOSAL_INPUT_REJECTED', recordHandle);
-      }
-      const scheduledResult = await this._scheduleTimedToolCall(toolCall);
-      toolCallRecordStore.finishRecord(recordHandle, {
-        success: scheduledResult.success,
-        result: scheduledResult.raw || scheduledResult.content,
-        error: scheduledResult.success ? null : scheduledResult.error
-      });
-      return this._attachRecordIdToResult(scheduledResult, recordHandle);
-    }
-
     // 验证码校验
     if (this.vcpToolCode) {
       let authResult;
@@ -499,6 +483,23 @@ class ToolExecutor {
         });
         return this._attachRecordIdToResult(errorResult, recordHandle);
       }
+    }
+
+    // 通用未来任务拦截：
+    // 任意工具只要携带 timely_contact，就先写入 VCPTimedContacts 由任务调度器到点执行。
+    // 到点执行时由 TaskScheduler 注入 __vcp_timed_call 标准元信息；
+    // 插件可基于该字段判断原始发起时间、计划触发时间与实际触发时间。
+    if (args && Object.prototype.hasOwnProperty.call(args, 'timely_contact')) {
+      if (residentProposalCall) {
+        return this._failResidentProposal('PROPOSAL_INPUT_REJECTED', recordHandle);
+      }
+      const scheduledResult = await this._scheduleTimedToolCall(toolCall, recordHandle?.id);
+      toolCallRecordStore.finishRecord(recordHandle, {
+        success: scheduledResult.success,
+        result: scheduledResult.raw || scheduledResult.content,
+        error: scheduledResult.success ? null : scheduledResult.error
+      });
+      return this._attachRecordIdToResult(scheduledResult, recordHandle);
     }
 
     // 检查插件是否存在
@@ -596,7 +597,7 @@ class ToolExecutor {
     if (result && typeof result === 'object' && result.__vcpArcheryNoReplySilent) {
       try {
         const vcpLogFunctions = this.pluginManager?.getVCPLogFunctions?.();
-        if (vcpLogFunctions && typeof vcpLogFunctions.pushVcpInfo === 'function') {
+        if (!nativeExecution.isInlineAssistant() && typeof vcpLogFunctions?.pushVcpInfo === 'function') {
           vcpLogFunctions.pushVcpInfo({
             type: 'TOOL_NO_REPLY_ACCEPTED',
             toolName,
@@ -774,13 +775,15 @@ class ToolExecutor {
   }
 
   _broadcast(toolName, status, content) {
+    if (nativeExecution.isInlineAssistant()) return;
+    if (nativeExecution.isCoreTurn() && toolName === 'AgentAssistant') content = undefined;
     this.webSocketServer?.broadcast?.({
       type: 'vcp_log',
       data: { tool_name: toolName, status, content }
     }, 'VCPLog');
   }
 
-  async _scheduleTimedToolCall(toolCall) {
+  async _scheduleTimedToolCall(toolCall, recordId) {
     const { name, args } = toolCall;
     const timelyContact = args?.timely_contact;
     const targetDate = this._parseAndValidateTimedContact(timelyContact);
@@ -796,6 +799,7 @@ class ToolExecutor {
     }
 
     const scheduledArgs = JSON.parse(JSON.stringify(args || {}));
+    delete scheduledArgs.tool_password;
     const requestedAt = this._formatToLocalDateTimeWithOffset(new Date());
 
     const taskId = `task-${targetDate.getTime()}-${crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex')}`;
@@ -811,11 +815,16 @@ class ToolExecutor {
     };
 
     try {
-      await fs.mkdir(VCP_TIMED_CONTACTS_DIR, { recursive: true });
-      const taskFilePath = path.join(VCP_TIMED_CONTACTS_DIR, `${taskId}.json`);
-      await fs.writeFile(taskFilePath, JSON.stringify(taskData, null, 2), 'utf-8');
+      if (nativeExecution.isCoreTurn()) {
+        const scheduled = await nativeExecution.scheduleTimedTool(taskData, recordId);
+        taskData.taskId = scheduled.taskId;
+      } else {
+        await fs.mkdir(VCP_TIMED_CONTACTS_DIR, { recursive: true });
+        const taskFilePath = path.join(VCP_TIMED_CONTACTS_DIR, `${taskId}.json`);
+        await fs.writeFile(taskFilePath, JSON.stringify(taskData, null, 2), 'utf-8');
+      }
 
-      const receipt = `任务已成功调度。\n工具: ${name}\n任务ID: ${taskId}\n发起时间: ${requestedAt}\n计划时间: ${taskData.scheduledLocalTime}\n到点执行时系统会注入 __vcp_timed_call 标准元信息。`;
+      const receipt = `任务已成功调度。\n工具: ${name}\n任务ID: ${taskData.taskId}\n发起时间: ${requestedAt}\n计划时间: ${taskData.scheduledLocalTime}\n到点执行时系统会注入 __vcp_timed_call 标准元信息。`;
       this._broadcast(name, 'success', receipt);
       return {
         success: true,
@@ -823,7 +832,7 @@ class ToolExecutor {
         raw: {
           status: 'success',
           scheduled: true,
-          taskId,
+          taskId: taskData.taskId,
           tool_name: name,
           requestedAt,
           scheduledTime: taskData.scheduledLocalTime

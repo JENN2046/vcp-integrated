@@ -1805,6 +1805,10 @@ class MetaThinkingManager {
         if (normalizedDiaries.length === 0) return null;
         if (!this._v3StarPoolCache) this._v3StarPoolCache = new Map();
         const scopeKey = `${dbPath}\0${normalizedDiaries.join('\0')}`;
+        // Public visibility includes the current source, not only the DB revision.
+        if (normalizedDiaries.some(diaryAuthority.usesPublicDiary)) {
+            return this._v3ReadStarPool(vdb, normalizedDiaries, manifold, { ...options, ttlMs: 0 }, scopeKey + '\0core-public');
+        }
         if (!this._v3StarPoolReads) this._v3StarPoolReads = new Map();
         const pending = this._v3StarPoolReads;
         const previous = pending.get(scopeKey);

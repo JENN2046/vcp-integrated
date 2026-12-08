@@ -239,7 +239,7 @@ class AttachmentStore{
   }return result;
   });
  }
- async content(key,message,imageSupported,budget={bytes:0},{nativeImages=false}={}){
+ async content(key,message,imageSupported,budget={bytes:0},{nativeImages=false,omitUnsupportedImages=false}={}){
   const imagePart=(type,base64)=>({type:'image_url',image_url:{url:`data:${type};base64,${base64}`}});
   const parts=[{type:'text',text:message.content||''}];
   for(const a of message.attachments||[]){
@@ -248,6 +248,11 @@ class AttachmentStore{
    if(nativeImages&&(a.type?.startsWith('image/')||metadata.blob.type.startsWith('image/'))&&metadata.blob.hash!==(a.blobHash||a.hash))throw fail('ATTACHMENT_BLOB_MISSING',404);
    const type=metadata.blob.type;
    if(isPlaybackMedia(type)){parts[0].text+=`\n\n[附件：${a.name}，仅供客户端播放]`;continue;}
+   if(omitUnsupportedImages&&!imageSupported&&(type.startsWith('image/')||a.frameHashes?.length||a.imageFrames?.length)){
+    if(a.extractedText?.trim())parts[0].text+=`\n\n[附加文件: ${a.name}]\n${a.extractedText}`;
+    else parts[0].text+=`\n\n[附件：${a.name}，当前模型不支持查看图像]`;
+    continue;
+   }
    budget.bytes+=metadata.blob.size;if(budget.bytes>MAX_FILE)throw fail('ATTACHMENT_REQUEST_BUDGET',413);
    const bytes=this.readBlob(metadata.blob.hash);
    if(type.startsWith('image/')){

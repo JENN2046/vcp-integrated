@@ -11,10 +11,10 @@ const native = require(BOX + '/modules/requestExecutionContext');
 const diary = require(BOX + '/modules/nativeDiaryAuthority');
 const DirectDiaryTextProcessor = require(BOX + '/Plugin/RAGDiaryPlugin/DirectDiaryTextProcessor');
 
-async function grants(directory, workspace, agents) {
+async function grants(directory, workspace, agents, extra = {}) {
     const file = path.join(directory, 'native-capability-grants.json');
     const pending = file + '.pending';
-    await fs.writeFile(pending, JSON.stringify({ version: 1, workspace, agents }), { mode: 0o600 });
+    await fs.writeFile(pending, JSON.stringify({ version: 1, workspace, agents, ...extra }), { mode: 0o600 });
     await fs.rename(pending, file);
 }
 
@@ -56,11 +56,15 @@ test('native text diary reads honor identity, roots and live revocation while st
     assert.match(await processor.processContent('{{Other日记本}}'), /hidden native note/);
 });
 
-test('Core memory tools permit an explicitly granted peer and deny fallback after revocation', async t => {
+test('Core memory tools follow workspace history with explicit narrower routes', async t => {
     const provider = await localProvider(t);
     const f = await coreFixture(t, host(provider).chat);
     const { core, workspace, directory } = f;
     const source = await f.define({});
+    const sourceOwner = core.local.row(workspace, source.key).owner_id;
+    await core.local.defineAgent(sourceOwner, {
+        config: { name: 'Fixture', model: 'synthetic', systemPrompt: 'Isolated fixture.' }
+    }, () => {});
     const peer = 'peer-agent';
     const destination = await f.define({ ownerId: peer, topicId: 'peer-topic', name: 'Peer archive',
         config: { name: 'Peer fixture', model: 'peer-model', systemPrompt: 'Fixture only' } });
@@ -69,24 +73,61 @@ test('Core memory tools permit an explicitly granted peer and deny fallback afte
     const target = core.topic(actor, workspace, destination.key, 'read');
     core.store.ensureConversation(target);
     core.store.insertMessage({ id: 'peer_history', key: target.key, role: 'user', content: 'Peer archive marker' });
-    const authority = () => createWorkAuthority(core.readNativeGrants, workspace, origin.ownerId, () => {});
+    const authority = () => createWorkAuthority(core.readNativeGrants, workspace, origin.ownerId, () => {}, { kind: 'owner' });
     const run = (fn) => native.runCoreTurn({ workId: 'peer-read-work',
         coreNativeAuthority: authority(), signal: new AbortController().signal, fence() {} }, fn);
     const args = { maid: 'Peer fixture', command: 'GetTopicContent', topic_id: destination.key };
     await assert.rejects(run(() => core.memoryTool(origin, 'TopicMemo', args)), { code: 'CORE_NATIVE_CAPABILITY_DENIED' });
-    await grants(directory, workspace, { [origin.ownerId]: { TopicMemo: [peer], DeepMemo: [peer] } });
+    await grants(directory, workspace, {}, { version: 3, personalMemory: {} });
     assert.match(await run(() => core.memoryTool(origin, 'TopicMemo', args)), /Peer archive marker/);
     if (process.env.VCP_CORE_CDS_BINARY) {
         const result = await run(() => core.memoryTool(origin, 'DeepMemo', { agentId: peer, keyword: 'Peer archive marker' }));
         assert.match(JSON.stringify(result), /Peer archive marker/);
     }
-    await grants(directory, workspace, { [origin.ownerId]: { TopicMemo: [origin.ownerId] } });
+    await grants(directory, workspace, { [origin.ownerId]: { TopicMemo: [], DeepMemo: [] } }, { version: 3 });
     await assert.rejects(run(() => core.memoryTool(origin, 'TopicMemo', args)), { code: 'CORE_NATIVE_CAPABILITY_DENIED' });
     await assert.rejects(run(() => core.memoryTool(origin, 'DeepMemo', { agentId: peer, keyword: 'marker' })),
         { code: 'CORE_NATIVE_CAPABILITY_DENIED' });
     assert.equal(provider.calls.length, 0);
 });
 
+
+test('native public diaries share only inside an active persona and preserve existing exclusions', async t => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'core-public-diary-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const workspace = 'personal';
+    const read = createGrantReader(directory, id => id === 'Reader');
+    const current = (space = workspace) => createWorkAuthority(read, space, 'Reader', () => {}, { kind: 'owner' });
+    const privateRoutes = { Owner: { diaries: ['公共的既有私密', 'Owner notes'] } };
+    await grants(directory, workspace, privateRoutes, { version: 3, personalMemory: { '公共_排除': null } });
+    const access = current();
+    assert(access.allows('diaries', '公共的资料'));
+    assert(!access.allows('diaries', '公共的既有私密'));
+    assert(!access.allows('diaries', '公共_排除'));
+    assert(!access.allows('diaries', 'Owner notes'));
+    assert(!access.allows('diaries', '公共的资料/../Owner notes'));
+    assert(!access.allows('diaryWrites', '公共的资料'));
+    assert(!current('other').allows('diaries', '公共的资料'));
+    const shared = '公共的资料';
+    await fs.mkdir(path.join(directory, shared));
+    await fs.mkdir(path.join(directory, 'Private'));
+    const relative = path.join(shared, 'note.txt');
+    const file = path.join(directory, relative);
+    const privateSource = path.join(directory, 'Private', 'note.txt');
+    const checksum = require('node:crypto').createHash('md5').update('public source').digest('hex');
+    await fs.writeFile(file, 'public source');
+    await fs.writeFile(privateSource, 'public source');
+    await fs.symlink(privateSource, path.join(directory, shared, 'link.txt'));
+    await fs.link(privateSource, path.join(directory, shared, 'hard.txt'));
+    const run = fn => native.runCoreTurn({ coreNativeAuthority: access }, fn);
+    assert(run(() => diary.matchesPublicSource(directory, relative, shared, checksum)));
+    assert(!run(() => diary.matchesPublicSource(directory, path.join(shared, 'link.txt'), shared, checksum)));
+    assert(!run(() => diary.matchesPublicSource(directory, path.join(shared, 'hard.txt'), shared, checksum)));
+    await fs.writeFile(file, 'replacement with stale indexed checksum');
+    assert(!run(() => diary.matchesPublicSource(directory, relative, shared, checksum)));
+    await grants(directory, workspace, privateRoutes, { version: 3, personalMemory: { '公共的资料': null } });
+    assert.throws(() => access.assertCurrent(), { code: 'CORE_NATIVE_CAPABILITY_REVOKED' });
+});
 
 test('Core dependency injection loads RAG without consulting execution bridges', async () => {
     const { createDefaultDependencyBridgeRegistry } = require(BOX + '/modules/pluginBridgeRegistry');

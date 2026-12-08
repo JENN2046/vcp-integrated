@@ -35,7 +35,6 @@ class CoreCompaction {
     }
 
     async manual(topic, actor, body, authorize) {
-        if (actor.kind !== 'desktop') throw failure('CORE_COMPACTION_DESKTOP_REQUIRED', 403);
         if (typeof body.model !== 'string' || !body.model.trim() || body.model.length > 200 ||
             body.fallbackModel !== undefined && (typeof body.fallbackModel !== 'string' || body.fallbackModel.length > 200)) {
             throw failure('CORE_COMPACTION_MODEL_REQUIRED', 400);
@@ -114,6 +113,7 @@ class CoreCompaction {
 
     async automatic(topic, work, frozen, signal, fence) {
         const policy = frozen.executionPolicy;
+        if (frozen.inviteAgentId || frozen.regenerateReply) return;
         if (!policy?.enableContextCompaction || !policy.contextCompactionModel || this.unsettled(topic.key) ||
             this.running.has(topic.key)) return;
         const history = effectiveContextHistory(this.store.history(work));

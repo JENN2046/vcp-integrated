@@ -553,7 +553,6 @@ test('Core associates the actual AgentAssistant child and reads its verified nat
     const { core } = f;
     const { route, descriptor } = await f.define({ config: fixtureConfig });
     assistant.initialize({ PORT: new URL(f.endpoint).port, Key: 'fixture-only' }, {});
-    core.local.delegationAgents.add(name);
     t.after(() => fs.rm(path.join(aaDir, 'config.json'), { force: true }));
     const block = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」AgentAssistant「末」,',
         'agent_name:「始」' + name + '「末」,', 'task_delegation:「始」true「末」,',
@@ -586,6 +585,14 @@ test('Core associates the actual AgentAssistant child and reads its verified nat
         await wait(() => core.store.work(next.id)?.status === 'completed', 'report in subsequent Core context');
         assert.match(JSON.stringify(provider.calls.at(-1).messages), /Verified child report/);
         await phone.call(route + '/works/' + next.id + '/tasks/' + task.id, undefined, 404);
+        const laterWork = core.store.work(next.id);
+        const standalone = args => assistant.processToolCall(args);
+        await assert.rejects(standalone({ query_delegation: task.id }), /正式 Work/);
+        const owned = await core.runner.agentAssistant.controlOwnedTask(laterWork, task.id, 'query');
+        assert.equal(owned.state, 'completed');
+        await assert.rejects(core.runner.agentAssistant.controlOwnedTask({
+            ...laterWork, principal: 'other-device'
+        }, task.id, 'stop'), { code: 'NATIVE_TASK_NOT_FOUND' });
 
         let parentResponse;
         let childResponse;
@@ -607,6 +614,7 @@ test('Core associates the actual AgentAssistant child and reads its verified nat
         const interruptedTasks = route + '/works/' + interrupted.id + '/tasks';
         const { tasks: running } = await phone.call(interruptedTasks);
         assert.equal(running[0].state, 'running');
+        await assert.rejects(standalone({ cancel_delegation: running[0].id }), /正式 Work/);
         await phone.call(route + '/works/' + interrupted.id + '/cancel', { requestId: 'cancel-aa-parent-only' });
         await wait(() => core.store.work(interrupted.id)?.status === 'cancelled', 'only the parent was cancelled');
         assert.equal(childResponse.res.destroyed, false);
@@ -629,7 +637,9 @@ test('Core associates the actual AgentAssistant child and reads its verified nat
             requestId: 'core-native-aa-revoked', text: 'Start a revocable delegation.'
         }, 202);
         await wait(() => activeChild, 'authorized child round reached the provider');
-        core.local.delegationAgents.delete(name);
+        const executeTopic = core.resolveAcceptedTopic.bind(core);
+        core.resolveAcceptedTopic = (work, speaker) =>
+            work.id === revoking.id ? null : executeTopic(work, speaker);
         complete(activeChild.body, activeChild.res, '[[Flowlock::Start]]\n[[Flowlock::NextHeartbeat::1]]');
         await wait(async () => {
             const { tasks } = await phone.call(route + '/works/' + revoking.id + '/tasks');
@@ -682,6 +692,54 @@ test('Core TopicSponsor delivers a canonical peer message without a desktop reci
     assert.match(messages[0].content, /Peer delivery fixture/);
     assert.equal(messages[1].content, 'Peer reply.');
     assert.equal(provider.calls.length, 3);
+
+    const caller = core.store.work(accepted.serverSession.executionId);
+    core.store.db.prepare("UPDATE works SET status='running' WHERE id=?").run(caller.id);
+    const invocation = { invocationId: 'fixture-sponsor-create-id' };
+    core.store.db.prepare("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES(?,?,'TopicSponsor','dispatched')")
+        .run(invocation.invocationId, caller.id);
+    const newTopic = { command: 'CreateTopic', maid: 'peer-agent', topic_name: 'Atomic sponsor fixture', initial_message: 'Initial message.' };
+    const count = () => core.store.db.prepare("SELECT count(*) n FROM core_topics WHERE owner_id='peer-agent'").get().n;
+    const before = count();
+    const originalAdmit = core.store.admit.bind(core.store);
+    core.store.admit = () => { throw Error('simulated admission failure'); };
+    await assert.rejects(core.deliverSponsoredMessage(caller, invocation, newTopic), /simulated admission failure/);
+    assert.equal(count(), before);
+    core.store.admit = originalAdmit;
+    const created = await core.deliverSponsoredMessage(caller, invocation, newTopic);
+    assert.equal(count(), before + 1);
+    const replayed = await core.deliverSponsoredMessage(caller, invocation, newTopic);
+    assert.equal(replayed.result.key, created.result.key);
+    const unread = await core.deliverSponsoredMessage(caller, invocation, {
+        command: 'CheckUnreadMessages', maid: 'peer-agent'
+    });
+    assert(unread.result.unread_topics.some(topic => topic.topic_id === created.result.key));
+    const owned = await core.deliverSponsoredMessage(caller, invocation, {
+        command: 'CheckTopicOwnership', maid: 'peer-agent', topic_id: created.result.key
+    });
+    assert.equal(owned.result.is_owner, true);
+    const failedFlowlock = await core.deliverSponsoredMessage(caller, invocation, {
+        ...newTopic, command: 'CreateFlowlockTopic', topic_name: 'Other operation'
+    }).catch(error => error);
+    assert.equal(failedFlowlock.code, 'REQUEST_ID_REUSED');
+    const flowlockInvocation = { invocationId: 'fixture-flowlock-create-id' };
+    core.store.db.prepare("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES(?,?,'TopicSponsor','dispatched')")
+        .run(flowlockInvocation.invocationId, caller.id);
+    const flowlock = await core.deliverSponsoredMessage(caller, flowlockInvocation, {
+        ...newTopic, command: 'CreateFlowlockTopic', topic_name: 'Sponsored Flowlock fixture',
+        flowlock_heartbeat: '60', flowlock_prompt: 'Continue later.'
+    });
+    assert.equal(core.runner.flowlock.state(flowlock.result.key).active, false);
+
+    assert.equal(count(), before + 2);
+    core.store.db.prepare("UPDATE works SET status='completed' WHERE id=?").run(caller.id);
+    core.runner.activateSponsored(caller);
+    assert.equal(core.runner.flowlock.state(flowlock.result.key).active, true);
+    core.runner.flowlock.control(core.topic(core.liveActor(caller.principal), f.workspace, flowlock.result.key, 'execute'),
+        caller.principal, { action: 'stop', requestId: 'stop-sponsored-flowlock-fixture' });
+    core.runner.activateSponsored(caller);
+    assert.equal(core.runner.flowlock.state(flowlock.result.key).active, false);
+
 
     provider.setReply((_body, response) => response.end(JSON.stringify({
         choices: [{ message: { role: 'assistant',
@@ -808,6 +866,7 @@ test('single reply regeneration and desktop branching use the Core ledger and ex
     provider.setReply((_body, res) => { upstream = res; });
     const prep = await desktop.runtime.prepareSharedSend({
         descriptor, kind: 'regenerate', targetMessage: target,
+        redoAuthorityStamp: desktop.runtime.captureRedoAuthority().stamp,
         message: { id: 'fixture-desktop-regen' }
     });
     assert.equal(prep.coreRegenerated, true);

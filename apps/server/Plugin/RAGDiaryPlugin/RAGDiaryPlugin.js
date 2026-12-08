@@ -1860,7 +1860,8 @@ class RAGDiaryPlugin {
 
             // 🌟 V5: 解析聚合语法
             const aggregateInfo = this._parseAggregateSyntax(rawName, modifiers);
-            if (!diaryAuthority.allows(aggregateInfo.diaryNames)) {
+            aggregateInfo.diaryNames = diaryAuthority.allowedNames(aggregateInfo.diaryNames);
+            if (aggregateInfo.diaryNames.length === 0) {
                 processingPromises.push(Promise.resolve({ placeholder, content: '' }));
                 continue;
             }
@@ -1869,7 +1870,8 @@ class RAGDiaryPlugin {
                 // --- 聚合模式 ---
                 // 核心逻辑：只有在许可证存在的情况下，::AIMemo / ::AIMemo+ 才生效
                 const aiMemoInfo = this._parseAIMemoModifier(modifiers);
-                const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched;
+                const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched &&
+                    !aggregateInfo.diaryNames.some(diaryAuthority.usesPublicDiary);
                 const isAIMemoPlus = shouldUseAIMemo && aiMemoInfo.isPlus;
                 const presetName = aiMemoInfo.presetName;
 
@@ -1930,7 +1932,8 @@ class RAGDiaryPlugin {
 
             // 核心逻辑：只有在许可证存在的情况下，::AIMemo / ::AIMemo+ 才生效
             const aiMemoInfo = this._parseAIMemoModifier(modifiers);
-            const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched;
+            const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched &&
+                !aggregateInfo.diaryNames.some(diaryAuthority.usesPublicDiary);
             const isAIMemoPlus = shouldUseAIMemo && aiMemoInfo.isPlus;
             const presetName = aiMemoInfo.presetName;
 
@@ -2060,7 +2063,8 @@ class RAGDiaryPlugin {
 
             // 🌟 V5: 解析聚合语法
             const aggregateInfo = this._parseAggregateSyntax(rawName, modifiers);
-            if (!diaryAuthority.allows(aggregateInfo.diaryNames)) {
+            aggregateInfo.diaryNames = diaryAuthority.allowedNames(aggregateInfo.diaryNames);
+            if (aggregateInfo.diaryNames.length === 0) {
                 processingPromises.push(Promise.resolve({ placeholder, content: '' }));
                 continue;
             }
@@ -2107,7 +2111,8 @@ class RAGDiaryPlugin {
 
                         // AIMemo 检查
                         const aiMemoInfo = this._parseAIMemoModifier(modifiers);
-                        const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched;
+                        const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched &&
+                            !aggregateInfo.diaryNames.some(diaryAuthority.usesPublicDiary);
                         const isAIMemoPlus = shouldUseAIMemo && aiMemoInfo.isPlus;
                         const presetName = aiMemoInfo.presetName;
 
@@ -2197,7 +2202,8 @@ class RAGDiaryPlugin {
                     if (finalSimilarity >= localThreshold && finalSimilarity >= truncateThreshold) {
                         // 核心逻辑：只有在许可证存在的情况下，::AIMemo / ::AIMemo+ 才生效
                         const aiMemoInfo = this._parseAIMemoModifier(modifiers);
-                        const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched;
+                        const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched &&
+                            !aggregateInfo.diaryNames.some(diaryAuthority.usesPublicDiary);
                         const isAIMemoPlus = shouldUseAIMemo && aiMemoInfo.isPlus;
                         const presetName = aiMemoInfo.presetName;
 

@@ -35,7 +35,7 @@ test('local speech requires HTTPS, same origin, and a paired device; supports ca
     await once(server,'listening');
     const origin='https://127.0.0.1:'+server.address().port;
     const store=new CoreStore(path.join(root,'core.sqlite'));
-    const core={store,workspace:'personal',runner:{draining:false},checkStorage(){},router:()=>express.Router()};
+    const core={store,workspace:'personal',runner:{draining:false},cds:{binaryPath:null},checkStorage(){},router:()=>express.Router()};
     const remote=new RemoteAccess(core,{origin,hours:1,speech});
     const disabled=new RemoteAccess(core,{origin,hours:1});
     app.use('/mobile',remote.router('mobile'));

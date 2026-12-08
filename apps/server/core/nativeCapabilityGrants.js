@@ -11,6 +11,14 @@ const identity = /^(?:aa:)?[a-zA-Z0-9_-]{1,200}$/;
 const stableId = /^[a-zA-Z0-9_-]{1,200}$/;
 const privateGrantFile = Symbol();
 const personalDomain = Symbol();
+const publicDiary = Symbol();
+const workspaceHistory = Symbol();
+
+// Native DailyNote treats these names as the public folder namespace.
+function isPublicDiaryName(name) {
+    const normalized = name.normalize('NFC').replaceAll('日记本', '').replace(/\s+/g, '');
+    return normalized === '公共' || normalized.startsWith('公共的') || normalized.startsWith('公共_');
+}
 
 // v3 explicitly admits active formal owners. Only exclusions and existing native
 // folder exceptions need entries. The derived namespace is reserved at activation.
@@ -103,6 +111,18 @@ function createGrantReader(directory, activeOwner) {
         doc && Object.hasOwn(doc.agents, id) && doc.agents[id] &&
         typeof doc.agents[id] === 'object' && !Array.isArray(doc.agents[id]) ? doc.agents[id] : {};
     const read = (workspace, id) => own(document(workspace), id);
+    const nativePublicDiary = (doc, name) => {
+        if (!doc || !diaryId.test(name) || !isPublicDiaryName(name)) return false;
+        const normalize = value => value.normalize('NFC').replaceAll('日记本', '').replace(/\s+/g, '').toLowerCase();
+        const key = normalize(name);
+        const same = value => typeof value === 'string' && normalize(value) === key;
+        // The operator's existing grants and personal bindings can mark a
+        // folder as restricted even if its name matches the native prefix.
+        return !Object.entries(doc.personalMemory || {}).some(([owner, folder]) =>
+            same(folder) || (folder === null && same(owner))) &&
+            !Object.values(doc.agents).some(grant =>
+                [...targets(grant || {}, 'diaries'), ...targets(grant || {}, 'diaryWrites')].some(same));
+    };
     // Identity comes from host admission, never prompt text or model/tool arguments.
     // Pin the operator's stable binding for this execution; removal or replacement
     // cannot fall back to an older route-local grant during the same execution.
@@ -129,8 +149,16 @@ function createGrantReader(directory, activeOwner) {
             }
             const folder = admitted && admitted === personalFolder(doc, workspace, id, subject, activeOwner)
                 ? admitted : undefined;
+            const shared = doc?.version === 3 && doc[privateGrantFile] &&
+                (subject?.kind === 'owner' && activeOwner?.(id) ||
+                    subject?.kind === 'aa' && (verified && current.signature === initial.signature ||
+                        initial.state === 'none' && current.state === 'none')) &&
+                !['invalid','legacy'].includes(initial.state) &&
+                !['invalid','legacy'].includes(current.state);
             return { ...routeGrant, diaries: folder ? [...new Set([...diaries, folder])] : diaries,
-                [personalDomain]: folder };
+                [personalDomain]: folder,
+                [workspaceHistory]: capability => shared && !Object.hasOwn(own(initialDocument, id), capability),
+                [publicDiary]: name => shared && nativePublicDiary(initialDocument, name) && nativePublicDiary(doc, name) };
         };
     };
     return read;
@@ -138,7 +166,7 @@ function createGrantReader(directory, activeOwner) {
 
 function targets(grants, capability) {
     if (capability === personalDomain) return grants[personalDomain] ? [grants[personalDomain]] : [];
-    const list = Object.hasOwn(grants, capability) ? grants[capability] : null;
+    const list = grants && Object.hasOwn(grants, capability) ? grants[capability] : null;
     const valid = ['diaries', 'diaryWrites'].includes(capability) ? diaryId : identity;
     return Array.isArray(list) && list.every(name =>
         typeof name === 'string' && name === name.trim() && valid.test(name)) ? list : [];
@@ -149,6 +177,13 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
     const read = readGrants?.forExecution?.(workspace, agentId, persona)
         || (() => readGrants?.(workspace, agentId) ?? {});
     const ownsHistory = capability => capability === 'TopicMemo' || capability === 'DeepMemo';
+    const permits = (grants, capability, name) => {
+        if (targets(grants, capability).includes(name)) return true;
+        if (capability === 'diaries') return grants[publicDiary]?.(name) === true;
+        // Historical explicit routes keep their operator-defined bounds.
+        return ownsHistory(capability) && grants[workspaceHistory]?.(capability) &&
+            !Object.hasOwn(grants, capability) && stableId.test(name);
+    };
     const used = new Map();
     return {
         workspace, agentId, blocks: new Set(),
@@ -164,6 +199,14 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
             this.beginResourceRead();
             return typeof folder === 'string' && this.allows(personalDomain, folder);
         },
+        usesWorkspaceHistory(capability, name) {
+            return this.allows(capability, name, { track: false }) &&
+                name !== agentId && !targets(snapshot, capability).includes(name);
+        },
+        usesPublicDiary(name) {
+            return snapshot?.[publicDiary]?.(name) === true &&
+                !targets(snapshot, 'diaries').includes(name);
+        },
         allows(capability, names, { track = true } = {}) {
             const requested = Array.isArray(names) ? names : [names];
             if (!requested.length) return false;
@@ -173,8 +216,7 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
                 snapshot = read();
             }
             if (restricted.length) {
-                const allowed = targets(snapshot, capability);
-                if (!restricted.every(name => allowed.includes(name))) return false;
+                if (!restricted.every(name => permits(snapshot, capability, name))) return false;
             }
             if (track && restricted.length) {
                 if (!used.has(capability)) used.set(capability, new Set());
@@ -189,8 +231,7 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
             if (!used.size) return;
             snapshot = read();
             for (const [capability, names] of used) {
-                const allowed = targets(snapshot, capability);
-                if ([...names].some(name => !allowed.includes(name))) throw failure('CORE_NATIVE_CAPABILITY_REVOKED', 403);
+                if ([...names].some(name => !permits(snapshot, capability, name))) throw failure('CORE_NATIVE_CAPABILITY_REVOKED', 403);
             }
         }
     };

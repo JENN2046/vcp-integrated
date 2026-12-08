@@ -36,11 +36,11 @@ const integer = (value, defaultValue, min, max) => {
     return result;
 };
 
-function agentRegenerationTarget(id, revision, body, actor) {
+function regenerationTarget(id, revision, body) {
     if (!Number.isSafeInteger(revision) || revision < 1) throw failure('MESSAGE_REVISION_CONFLICT', 400);
     const { expectedTail } = body;
     if (Object.keys(body).some(key => key !== 'requestId' && key !== 'expectedTail') ||
-        (expectedTail !== undefined && (actor.kind !== 'desktop' || !Array.isArray(expectedTail) ||
+        (expectedTail !== undefined && (!Array.isArray(expectedTail) ||
             !expectedTail.length || expectedTail.some(row => typeof row?.id !== 'string' || !row.id ||
                 !Number.isSafeInteger(row.revision) || row.revision < 1 ||
                 Object.keys(row).some(key => key !== 'id' && key !== 'revision'))))) {
@@ -96,7 +96,7 @@ class CoreService {
             return Boolean(owner && !owner.deleted);
         });
         this.runner = new CoreRunner({
-            store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext, allowedAgents: this.local.delegationAgents,
+            store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext,
             resolveAcceptedTopic: (work, speaker) => this.resolveAcceptedTopic(work, speaker),
             buildPacket: (...args) => this.buildPacket(...args),
             sponsor: (...args) => this.deliverSponsoredMessage(...args),
@@ -155,9 +155,9 @@ class CoreService {
         return topic;
     }
 
-    liveActor(principal) {
+    liveActor(principal, permission = 'execute') {
         if (principal === this.local.actor.principal) return this.local.actor;
-        if (this.remote) return this.remote.live(principal, 'execute');
+        if (this.remote) return this.remote.live(principal, permission);
         throw failure('WORK_AUTHORITY_REVOKED', 403);
     }
 
@@ -228,7 +228,7 @@ class CoreService {
             desktopReferences.some(ref => ref?.kind !== 'workspace') || desktopReferences.length && actor?.kind !== 'desktop') {
             throw failure('INVALID_DESKTOP_REFERENCE', 400);
         }
-        if (hasModel && (!this.remote || actor?.kind !== 'mobile' || topic.ownerType !== 'agent' ||
+        if (hasModel && (topic.ownerType !== 'agent' ||
             typeof model !== 'string' || !model || model.length > 256 || model.trim() !== model)) {
             throw failure('INVALID_CORE_MODEL_OVERRIDE', 400);
         }
@@ -248,6 +248,9 @@ class CoreService {
         if (topic.ownerType === 'group') {
             if (!this.supportsGroup(config.group) || topic.game) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
             Object.assign(config, { groupId: topic.ownerId, topicId: topic.topicId });
+        }
+        if (attachments.length || this.store.hasMediaHistory(topic.key)) {
+            config = await this.visualCapabilities(config);
         }
         reauthorize();
         let admitted = false;
@@ -293,10 +296,11 @@ class CoreService {
         if (prior?.redoSettled) throw failure('CORE_REGENERATION_REQUEST_SETTLED');
         if (prior) return prior;
         const prepared = await this.prepareAdmissionConfiguration(topic);
+        const config = this.store.hasMediaHistory(topic.key) ? await this.visualCapabilities(prepared.config) : prepared.config;
         reauthorize();
         const receipt = this.store.admit(topic, actor.principal, requestId, input, () => {
             prepared.assertCurrent();
-            return { config: { ...prepared.config, regenerateReply: target } };
+            return { config: { ...config, regenerateReply: target } };
         });
         // Admission and settlement share one serialized receipt reservation.
         if (receipt.redoSettled) throw failure('CORE_REGENERATION_REQUEST_SETTLED');
@@ -320,7 +324,7 @@ class CoreService {
         const prior = this.store.replay(actor.principal, body.requestId, { key: topic.key, op: 'send', input });
         if (prior) return prior;
         const prepared = await this.prepareAdmissionConfiguration(topic);
-        const config = prepared.config;
+        const config = this.store.hasMediaHistory(topic.key) ? await this.visualCapabilities(prepared.config) : prepared.config;
         if (!this.supportsGroup(config.group) || topic.game && !game) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
         if (config.group.mode === 'jev' && !internal) throw failure('CORE_JEV_USE_SESSION_COMMAND');
         if (!config.group.members.includes(body.agentId) || !config.agents.some(agent => agent.id === body.agentId && !agent.unavailable)) {
@@ -331,7 +335,7 @@ class CoreService {
             prepared.assertCurrent();
             return {
                 config: { ...config, inviteAgentId: body.agentId, groupId: topic.ownerId, topicId: topic.topicId,
-                    ...(redo?.deferred && { regenerateReply: { id: redo.id, revision: redo.revision, speaker: body.agentId } }),
+                    ...(redo?.deferred && { regenerateReply: { id: redo.id, revision: redo.revision, speaker: body.agentId, expectedTail: redo.expectedTail } }),
                     ...(game && { game }) },
                 ...(actor.kind === 'mobile' && !internal && { recovery: {
                     version: 1, kind: 'invitation', sessionMarker: sessionMarker(actor.principal.slice(7)),
@@ -376,19 +380,146 @@ class CoreService {
         return this.invite(topic, actor, { requestId, agentId }, authorize, null, { internal: true, game });
     }
 
-    async deliverSponsoredMessage(work, invocation, args) {
+    async deliverSponsoredMessage(work, invocation, args, agent, timedFence) {
         const { formatTopicRiverQuote } = require('../Plugin/NativeSync/sync/topicRiverQuote');
         const liveSource = () => {
-            const topic = this.resolveAcceptedTopic(work);
+            timedFence?.();
+            const topic = this.resolveAcceptedTopic(work, agent?.id);
             const invocationRow = this.store.db.prepare("SELECT 1 FROM work_invocations WHERE id=? AND work_id=? AND plugin_name='TopicSponsor' AND status='dispatched'")
                 .get(invocation?.invocationId, work.id);
-            if (!topic || !invocationRow || this.store.work(work.id)?.status !== 'running' || this.runner.draining) {
+            const status = this.store.work(work.id)?.status;
+            if (!topic || !invocationRow || status !== 'running' && !(timedFence && status === 'completed') || this.runner.draining) {
                 throw failure('TOPIC_SPONSOR_SOURCE_REQUIRED', 403);
             }
             return topic;
         };
-        const source = liveSource(), senderName = JSON.parse(work.frozen_config_json).name;
-        const resolve = topic => this.local.resolveSponsor(topic, senderName, args);
+        const source = liveSource(), senderName = agent?.name || JSON.parse(work.frozen_config_json).name;
+        const senderId = agent?.id || source.ownerId;
+        const command = args.command || args.tool_name;
+        if (command === 'ListAgents' || command === 'ListGroups') {
+            const kind = command === 'ListAgents' ? 'agent' : 'group';
+            const found = this.local.allTopicRows().filter(row => row.owner_type === kind && !this.historyDeleted?.get(row.id));
+            const owners = new Map();
+            for (const row of found) {
+                try { this.topic(source.actor, source.workspace, row.id, 'read'); }
+                catch (error) { if ([403, 404].includes(error.status)) continue; throw error; }
+                owners.set(row.owner_id, { id: row.owner_id, name: this.local.definition(row).config.name, type: kind });
+            }
+            return { status: 'success', result: [...owners.values()] };
+        }
+        if (command === 'ListRecentTopics' || command === 'CheckNewTopics' || command === 'CheckUnreadMessages') {
+            const query = args.query || args.maid;
+            if (typeof query !== 'string' || !query.trim() || query.length > 200 ||
+                ![undefined,'agent','group'].includes(args.target_type)) throw failure('INVALID_TOPIC_SPONSOR_TARGET', 400);
+            const owners = new Map();
+            for (const row of this.local.allTopicRows()) {
+                if (args.target_type && row.owner_type !== args.target_type) continue;
+                try { this.topic(source.actor, source.workspace, row.id, 'read'); }
+                catch (error) { if ([403, 404].includes(error.status)) continue; throw error; }
+                const key = JSON.stringify([row.owner_type, row.owner_id]);
+                const def = this.local.definition(row);
+                const owner = owners.get(key) || { name: def.config.name, id: row.owner_id, type: row.owner_type, topics: [] };
+                owner.topics.push({ topic_id: row.id, title: def.name, created_at: row.created_at,
+                    ...(command === 'CheckUnreadMessages' && { unread: Boolean(this.store.db.prepare(
+                        `SELECT 1 FROM works w JOIN messages m ON m.id=w.user_message_id
+                        WHERE w.conversation_id=? AND m.deleted=0 AND
+                        json_extract(w.frozen_config_json, '$.sponsoredByWorkId') IS NOT NULL
+                        AND m.created_seq > coalesce((SELECT read_seq FROM core_topic_reads WHERE topic_id=? AND principal=?), 0)`
+                    ).get(row.id, row.id, work.principal)) }) });
+                owners.set(key, owner);
+            }
+            const found = [...owners.values()];
+            const exact = found.filter(owner => owner.id === query);
+            const name = found.filter(owner => owner.name === query);
+            const matches = exact.length ? exact : name.length ? name :
+                found.filter(owner => owner.name.toLowerCase().includes(query.toLowerCase()));
+            if (matches.length !== 1) return { status: 'success', result: {
+                candidates: matches.map(({ id, name, type }) => ({ id, name, type })), total: matches.length
+            } };
+            const { topics, ...owner } = matches[0];
+            if (command === 'CheckUnreadMessages') {
+                const unread = topics.filter(topic => topic.unread);
+                return { status: 'success', result: { agent_name: owner.name, has_unread: unread.length > 0, unread_topics: unread } };
+            }
+            const visible = command === 'CheckNewTopics'
+                ? topics.filter(item => item.created_at >= Date.now() - integer(args.days, 3, 1, 30) * 86400000)
+                : topics;
+            visible.sort((left, right) => (right.created_at || 0) - (left.created_at || 0));
+            return { status: 'success', result: { owner, topics: visible.slice(0, 5), total: visible.length } };
+        }
+        if (command === 'CheckTopicOwnership') {
+            if (typeof args.topic_id !== 'string' || !args.topic_id) throw failure('INVALID_TOPIC_SPONSOR_TARGET', 400);
+            const targets = this.store.db.prepare(
+                'SELECT id FROM core_topics WHERE deleted=0 AND (id=? OR native_topic=?) ORDER BY id'
+            ).all(args.topic_id, args.topic_id).flatMap(({ id }) => {
+                try {
+                    const item = this.topic(source.actor, source.workspace, id, 'read');
+                    const name = this.local.definition(this.local.row(source.workspace, id)).config.name;
+                    return args.maid === undefined || [item.ownerId, name].includes(args.maid) ? [item] : [];
+                } catch (error) { if ([403, 404].includes(error.status)) return []; throw error; }
+            });
+            if (targets.length !== 1) throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
+            const [row] = targets;
+            const creator = this.store.db.prepare(`SELECT sender_name, history_metadata_json FROM messages
+                WHERE conversation_id=? AND deleted=0 AND role='assistant' ORDER BY ordinal LIMIT 1`).get(row.key);
+            const sponsorId = creator?.history_metadata_json && JSON.parse(creator.history_metadata_json).sponsorId;
+            return { status: 'success', result: { is_owner: sponsorId === senderId,
+                creator_name: sponsorId ? creator.sender_name : 'unknown',
+                topic_name: this.local.definition(this.local.row(source.workspace, row.key)).name } };
+        }
+        if (command === 'CreateTopic' || command === 'CreateFlowlockTopic' || command === 'ReplyToTopic' && args.mode === 'new_topic') {
+            const selector = args.target_agent || args.maid;
+            const dispatch = command === 'ReplyToTopic';
+            const title = args.topic_name ?? (dispatch ? senderName + '的留言' : undefined);
+            const body = args.initial_message || args.message;
+            if (typeof selector !== 'string' || !selector.trim() || selector.length > 200 ||
+                typeof title !== 'string' || !title.trim() || title.length > 100 ||
+                typeof body !== 'string' || !body.trim() || body.length > 12000 ||
+                args.sender_id !== undefined && args.sender_id !== senderId ||
+                args.sender_name !== undefined && args.sender_name !== senderName ||
+                args.flowlock !== undefined && ![false, 'false', ...(dispatch ? [true, 'true'] : [])].includes(args.flowlock)) {
+                throw failure('INVALID_TOPIC_SPONSOR_OPERATION', 400);
+            }
+            const requestFlowlock = command === 'CreateFlowlockTopic' || dispatch && [true, 'true'].includes(args.flowlock);
+            const sponsoredFlowlock = requestFlowlock ? {
+                delaySeconds: integer(args.flowlock_heartbeat === undefined ? undefined : Number(args.flowlock_heartbeat), 5, 1, 86400),
+                ...(typeof args.flowlock_prompt === 'string' && { prompt: args.flowlock_prompt.slice(0, 12000) })
+            } : undefined;
+            const requestId = 'sponsor_' + invocation.invocationId.replaceAll('-', '');
+            const select = actor => {
+                const found = this.local.findAgents(selector, this.historyDeleted);
+                const exact = found.find(agent => agent.uuid === selector);
+                const match = exact || (found.length === 1 ? found[0] : null);
+                if (!match?.topics.length) throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
+                const prior = this.store.commandReceipt(work.principal, requestId + '_topic');
+                const createdKey = prior && JSON.parse(prior.result_json).key;
+                const baseTopic = match.topics.find(item => item.id !== createdKey);
+                if (!baseTopic) throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
+                return this.topic(actor, this.workspace, baseTopic.id, 'execute');
+            };
+            const base = select(source.actor);
+            const prepared = await this.prepareAdmissionConfiguration(base);
+            const current = liveSource();
+            if (select(current.actor).key !== base.key) throw failure('TOPIC_SPONSOR_TARGET_CHANGED');
+            const result = this.store.batch(() => {
+                const created = this.local.createMobileTopic(current.actor, requestId + '_topic',
+                    { name: title.trim(), sourceKey: base.key, sponsoredFlowlock },
+                    () => this.local.row(this.workspace, base.key));
+                const target = this.topic(current.actor, this.workspace, created.key, 'execute');
+                const text = '[' + senderName + '的发言]:\n' + body;
+                const receipt = this.store.admit(target, work.principal, requestId, { text, source: work.id }, () => {
+                    prepared.assertCurrent();
+                    return { config: { ...prepared.config, sponsoredByWorkId: work.id, sponsoredFlowlock }, attachments: [],
+                        senderName, senderRole: 'assistant', historyMetadata: { sponsorId: senderId } };
+                });
+                return { ...receipt, ...created };
+            });
+            if (sponsoredFlowlock && this.store.work(work.id)?.status === 'completed') this.runner.activateSponsored(work);
+            this.runner.publish(result.key, 'change_seq', { seq: result.seq });
+            this.runner.wake();
+            return { status: 'success', result };
+        }
+        const resolve = topic => this.local.resolveSponsor(topic, senderName, args, senderId);
         const initial = resolve(source);
         const target = this.topic(source.actor, this.workspace, initial.target.id, 'execute');
         const quote = formatTopicRiverQuote(args.river_context);
@@ -430,7 +561,7 @@ class CoreService {
         return createHash('sha256').update(JSON.stringify([principal, topic.workspace, topic.key, id, head, hash])).digest('hex');
     }
 
-    memoryAgent(query, authority, capability) {
+    memoryAgent(query, authority, capability, actor) {
         if (typeof query !== 'string' || !query.trim() || query.length > 200) throw failure('INVALID_MEMORY_QUERY', 400);
         const agents = this.local.findAgents(query, this.historyDeleted);
         const matches = agents.filter(agent => authority.allows(capability, agent.uuid, { track: false }));
@@ -440,7 +571,10 @@ class CoreService {
         }
         const agent = exact || matches[0];
         authority.assert(capability, agent.uuid);
-        return agent;
+        return { ...agent, topics: agent.topics.filter(({ id }) => {
+            try { this.topic(actor, authority.workspace, id, 'read'); return true; }
+            catch (error) { if (error.status === 403 || error.status === 404) return false; throw error; }
+        }) };
     }
 
     async memoryTool(topic, name, args, config) {
@@ -456,10 +590,11 @@ class CoreService {
             const { processToolCall } = require(path.join(plugins, 'DeepMemo/DeepMemoService'));
             const query = args?.owner?.id ?? args?.owner?.ownerId ?? args?.agentId ?? args?.maid;
             const selected = query === undefined ? authorized : {
-                ...authorized, ownerType: 'agent', ownerId: this.memoryAgent(query, authority, name).uuid
+                ...authorized, ownerType: 'agent', ownerId: this.memoryAgent(query, authority, name, actor).uuid
             };
             if (selected.ownerType !== 'group') authority.assert(name, selected.ownerId);
-            const result = await processToolCall(args, { vcpContext: {
+            const sharedHistory = selected.ownerType === 'agent' && authority.usesWorkspaceHistory(name, selected.ownerId);
+            const result = await processToolCall(sharedHistory ? { ...args, rerank: false } : args, { vcpContext: {
                 agentId: selected.ownerId, ownerType: selected.ownerType, topicId: topic.key
             } }, { config, search: request => {
                 const currentActor = caller();
@@ -473,7 +608,7 @@ class CoreService {
         const { processToolCall } = require(path.join(plugins, 'TopicMemo/TopicMemo'));
         const result = await processToolCall(args, null, {
             userName: '用户',
-            findAgent: query => this.memoryAgent(query, authority, name),
+            findAgent: query => this.memoryAgent(query, authority, name, caller()),
             history: ({ agentId, topicId }) => {
                 authority.assert(name, agentId);
                 const owner = this.topic(caller(), topic.workspace, topicId, 'read');
@@ -485,14 +620,20 @@ class CoreService {
         return result;
     }
 
-    searchMemories(topic, actor, request) {
+    async searchMemories(topic, actor, request) {
         const query = request?.query;
         if (typeof query !== 'string' || !query.trim() || query.length > 4096) throw failure('INVALID_MEMORY_QUERY', 400);
         const readTopics = () => {
+            actor = this.liveActor(actor.principal, 'read');
             this.local.authorize(actor, topic.workspace, 'read');
-            return this.local.topicRows(topic.ownerType, topic.ownerId).filter(row => !this.historyDeleted?.get(row.id)).map(row => {
-                return { id: row.id, name: this.local.definition(row).name,
-                    sequence: this.store.head(row.id), readMessages: () => this.store.cdsHistory(row.id) };
+            return this.local.topicRows(topic.ownerType, topic.ownerId).flatMap(row => {
+                try { this.topic(actor, topic.workspace, row.id, 'read'); }
+                catch (error) { if (error.status === 403 || error.status === 404) return []; throw error; }
+                return [{ id: row.id, name: this.local.definition(row).name,
+                    sequence: this.store.head(row.id), readMessages: () => {
+                        this.topic(this.liveActor(actor.principal, 'read'), topic.workspace, row.id, 'read');
+                        return this.store.cdsHistory(row.id);
+                    } }];
             });
         };
         const params = {
@@ -504,7 +645,38 @@ class CoreService {
             resultLimit: integer(request.resultLimit, 8, 1, 100),
             maxChars: integer(request.maxChars, 60000, 1, 1000000)
         };
-        return this.cds.search(topic, readTopics, params);
+        const result = await this.cds.search(topic, readTopics, params);
+        const currentActor = this.liveActor(actor.principal, 'read');
+        for (const window of result.windows || []) {
+            const owner = this.topic(currentActor, topic.workspace, window.topicId, 'read');
+            if (owner.ownerId !== topic.ownerId || owner.ownerType !== topic.ownerType) {
+                throw failure('CORE_TOPIC_OWNER_MISMATCH', 403);
+            }
+        }
+        return result;
+    }
+
+    async visualCapabilities(config) {
+        if (!this.modelCatalog) return config;
+        const { resolveEffectiveModel } = require('@vcp/core-rules/group/modelSelection');
+        const models = config.group
+            ? [...new Set(config.agents.filter(agent => !agent.unavailable)
+                .map(agent => resolveEffectiveModel(config.group, agent).effectiveModel))]
+            : [config.model];
+        // A catalog row can describe real modalities. If it only exposes an
+        // ID, retain the host's explicit compatibility setting for that model.
+        let catalog;
+        try { catalog = await this.modelCatalog({ signal: AbortSignal.timeout(5000), chatOnly: true }); }
+        catch { return config; }
+        if (catalog?.status < 200 || catalog?.status >= 300 || !Array.isArray(catalog?.data?.data)) return config;
+        const supports = id => {
+            const row = catalog.data.data.find(model => model?.id === id);
+            const modalities = row?.input_modalities ?? row?.architecture?.input_modalities;
+            if (Array.isArray(modalities)) return modalities.includes('image');
+            return this.local.imageModels.includes(id);
+        };
+        return config.group ? { ...config, imageModels: models.filter(supports) }
+            : { ...config, imageSupported: supports(config.model) };
     }
 
     async availableChatModelIds() {
@@ -633,7 +805,6 @@ class CoreService {
         router.get('/:workspace/rule-authoring', route((req, res) => {
             const actor = resolveActor(req, req.params.workspace, 'read');
             this.local.authorize(actor, req.params.workspace, 'read');
-            if (actor.kind !== 'desktop') throw failure('CORE_DESKTOP_REQUIRED', 403);
             let canConfigure = true;
             try { this.local.authorize(actor, req.params.workspace, 'config'); }
             catch (error) {
@@ -643,7 +814,7 @@ class CoreService {
             res.set('Cache-Control', 'no-store').json(this.local.ruleAuthoring.snapshot(canConfigure));
         }));
         router.post('/:workspace/rule-authoring', route((req, res) => {
-            if (mutationActor(req).kind !== 'desktop') throw failure('CORE_DESKTOP_REQUIRED', 403);
+            mutationActor(req);
             res.json(this.local.ruleAuthoring.apply(req.body, () => mutationActor(req), this.historyDeleted));
         }));
         router.post('/:workspace/execution-rules', route((req, res) => {
@@ -694,8 +865,7 @@ class CoreService {
         }));
         const compactionScope = req => {
             const value = scope(req, 'execute');
-            if (value.topic.ownerType !== 'agent') throw failure('CORE_GROUP_COMPACTION_NOT_MIGRATED');
-            if (value.actor.kind !== 'desktop') throw failure('CORE_COMPACTION_DESKTOP_REQUIRED', 403);
+            if (value.topic.game) throw failure('CORE_GAME_HISTORY_IMMUTABLE', 403);
             this.local.authorize(value.actor, value.topic.workspace, 'config');
             return value;
         };
@@ -739,12 +909,22 @@ class CoreService {
             }));
             res.json({ windows });
         }));
+        router.post('/:workspace/:key/read-marker', route((req, res) => {
+            const { actor, topic } = scope(req, 'read');
+            const { seq } = req.body || {};
+            if (!Number.isSafeInteger(seq) || seq < 0 || seq > this.store.head(topic.key)) {
+                throw failure('INVALID_CORE_CURSOR', 400);
+            }
+            this.store.db.prepare(`INSERT INTO core_topic_reads(topic_id,principal,read_seq) VALUES(?,?,?)
+                ON CONFLICT(topic_id,principal) DO UPDATE SET read_seq=max(read_seq,excluded.read_seq)`).run(topic.key, actor.principal, seq);
+            res.json({ success: true });
+        }));
         router.get('/:workspace/:key/messages', route((req, res) => {
             const { actor, topic } = scope(req, 'read');
             const limit = integer(req.query.limit, 100, 1, 500);
             const before = req.query.before === undefined ? Number.MAX_SAFE_INTEGER : Number(req.query.before);
             if (!Number.isFinite(before) || before < 1 || before > Number.MAX_SAFE_INTEGER ||
-                !Number.isInteger(before) && before % 1 !== 0.5) throw failure('INVALID_CORE_CURSOR', 400);
+                !Number.isInteger((before % 1) * 16)) throw failure('INVALID_CORE_CURSOR', 400);
             const rows = this.store.snapshot(topic.key, before, limit);
             const messages = actor.kind === 'mobile' ? rows.map(message => projectMessage(message, this.nativeStickers))
                 : actor.kind === 'desktop' && this.nativeStickers?.root ? rows.map(desktopStickerReferences) : rows;
@@ -798,23 +978,20 @@ class CoreService {
         }));
         router.post('/:workspace/:key/flowlock', route((req, res) => {
             const { topic, actor } = scope(req, 'execute');
-            if (topic.ownerType !== 'agent') throw failure('CORE_GROUP_FLOWLOCK_NOT_MIGRATED');
+            if (topic.game) throw failure('CORE_GAME_HISTORY_IMMUTABLE', 403);
             if (this.runner.draining) throw failure('HOST_DRAINING', 503);
             res.json(this.runner.flowlock.control(topic, actor.principal, req.body || {}));
         }));
         if (this.timedTasks) {
-            router.post('/:workspace/:key/timed-tools', route(async (req, res) => {
-                const { actor, topic } = scope(req, 'execute');
-                if (this.runner.draining) throw failure('HOST_DRAINING', 503);
-                res.json(await this.timedTasks.schedule(topic, actor, req.body));
-            }));
             router.get('/:workspace/:key/timed-tools/:id', route(async (req, res) => {
                 const { actor, topic } = scope(req, 'read');
-                res.json(await this.timedTasks.status(topic, actor, req.params.id));
+                const result = await this.timedTasks.status(topic, actor, req.params.id);
+                scope(req, 'read');
+                res.json(result);
             }));
             router.post('/:workspace/:key/timed-tools/:id/cancel', route(async (req, res) => {
                 const { actor, topic } = scope(req, 'execute');
-                res.json(await this.timedTasks.cancel(topic, actor, req.params.id));
+                res.json(await this.timedTasks.cancel(topic, actor, req.params.id, () => scope(req, 'execute')));
             }));
         }
         router.get('/:workspace/:key/observe', route((req, res) => {
@@ -827,6 +1004,10 @@ class CoreService {
                 scope(req, 'read');
                 if (!res.writableEnded && !res.write(`event: ${name}\ndata: ${JSON.stringify(value)}\n\n`)) res.end();
             };
+            for (const approval of this.timedTasks?.pendingApprovals(topic.key) || []) {
+                const projected = actor.kind === 'mobile' ? { workId: approval.workId, toolName: approval.toolName } : approval;
+                write('approval_requested', projected);
+            }
             let mobilePreview;
             const stop = this.runner.observe(topic.key, (name, value) => {
                 try {
@@ -862,9 +1043,9 @@ class CoreService {
             res.once('close', () => { this.observers.delete(res); stop(); clearInterval(timer); });
             write('change_seq', { seq: this.store.head(topic.key) });
         }));
-        if (this.remote) router.get('/:workspace/:key/models', route(async (req, res) => {
-            const { actor, topic } = scope(req, 'execute');
-            if (actor.kind !== 'mobile' || topic.ownerType !== 'agent') throw failure('CORE_MODEL_OVERRIDE_UNAVAILABLE', 403);
+        router.get('/:workspace/:key/models', route(async (req, res) => {
+            const { topic } = scope(req, 'execute');
+            if (topic.ownerType !== 'agent') throw failure('CORE_MODEL_OVERRIDE_UNAVAILABLE', 403);
             const models = await this.availableChatModelIds();
             scope(req, 'execute');
             res.set('Cache-Control', 'no-store').json({ models, purpose: 'chat' });
@@ -917,21 +1098,20 @@ class CoreService {
                 throw failure('CORE_REGENERATION_SETTLEMENT_FORBIDDEN', 403);
             }
             const { revision, ...body } = req.body || {};
-            const target = agentRegenerationTarget(req.params.id, revision, body, actor);
+            const target = regenerationTarget(req.params.id, revision, body);
             res.json(this.settleRegeneration(topic, actor, body.requestId, target));
         }));
         router.post('/:workspace/:key/messages/:id/redo', route(async (req, res) => {
             const { actor, topic } = scope(req, 'execute');
             const { revision, ...body } = req.body || {};
             if (!Number.isSafeInteger(revision) || revision < 1) throw failure('MESSAGE_REVISION_CONFLICT', 400);
-            const target = { id: req.params.id, revision };
             if (topic.ownerType === 'agent') {
-                const agentTarget = agentRegenerationTarget(req.params.id, revision, body, actor);
+                const agentTarget = regenerationTarget(req.params.id, revision, body);
                 if (actor.kind === 'mobile') this.remote.requireSubmissionContext(req);
                 await this.regenerate(topic, actor, body.requestId, agentTarget, () => scope(req, 'execute'));
             } else {
                 if (actor.kind === 'mobile') {
-                    if (Object.keys(body).some(key => key !== 'requestId')) throw failure('INVALID_CORE_SUBMISSION', 400);
+                    const target = regenerationTarget(req.params.id, revision, body);
                     this.remote.requireSubmissionContext(req);
                     const row = this.store.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=?').get(topic.key, target.id);
                     const agentId = row && this.store.message(row).agentId;
@@ -940,7 +1120,7 @@ class CoreService {
                         { ...target, deferred: true });
                 } else {
                     if (actor.kind !== 'desktop') throw failure('CORE_GROUP_REDO_DESKTOP_REQUIRED', 403);
-                    await this.invite(topic, actor, body, () => scope(req, 'execute'), target);
+                    await this.invite(topic, actor, body, () => scope(req, 'execute'), { id: req.params.id, revision });
                 }
             }
             res.status(202).json(this.receipt(topic, actor.principal, body.requestId));
@@ -964,7 +1144,6 @@ class CoreService {
             const { actor, topic } = scope(req, 'execute');
             const { id, action } = req.params;
             if (action === 'steer') {
-                if (topic.ownerType !== 'agent') throw failure('CORE_GROUP_STEERING_NOT_MIGRATED');
                 if (this.runner.draining) throw failure('HOST_DRAINING', 503);
                 const text = requireText(req.body?.text);
                 if (!text.trim()) throw failure('INVALID_MESSAGE_TEXT', 400);
@@ -1071,6 +1250,7 @@ class CoreService {
         await this.compaction.close();
         const jev = this.jev?.close();
         await this.runner.close();
+        await this.timedTasks?.close();
         await jev;
         await this.cds.close();
         await this.attachments.close();

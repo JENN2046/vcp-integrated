@@ -74,7 +74,7 @@ function initialize(config, dependencies) {
     DELEGATION_MAX_CONCURRENT_PER_AGENT = Number.isSafeInteger(requestedConcurrency) && requestedConcurrency >= 1 && requestedConcurrency <= 2
         ? requestedConcurrency : 1;
     VCP_SERVER_PORT = config.PORT;
-    VCP_SERVER_ACCESS_KEY = config.Key;
+    VCP_SERVER_ACCESS_KEY = config.Key || require('../../modules/trustRuntime').apiKey();
     DEBUG_MODE = String(config.DebugMode || 'false').toLowerCase() === 'true';
     REASONING_TO_CONTENT_ENABLED = String(config.ReasoningToContentEnabled || 'false').toLowerCase() === 'true';
     REASONING_TO_CONTENT_TAG = normalizeReasoningTag(config.ReasoningToContentTag);
@@ -724,7 +724,7 @@ function throwToolError(message) {
  */
 async function processToolCall(args) {
     nativeExecution.assertToolsAllowed('AgentAssistant', args);
-    if (!VCP_SERVER_PORT || !VCP_SERVER_ACCESS_KEY) {
+    if (!nativeExecution.isCoreTurn() && (!VCP_SERVER_PORT || !VCP_SERVER_ACCESS_KEY)) {
         const errorMsg = "AgentAssistant Critical Error: VCP Server PORT or Access Key is not configured.";
         if (DEBUG_MODE) console.error(`[AgentAssistant Service] ${errorMsg}`);
         throwToolError(errorMsg);
@@ -734,21 +734,22 @@ async function processToolCall(args) {
 
     // A model-supplied ID does not carry authority over a shared child task.
     const targetId = cancel_delegation || query_delegation;
-    if (targetId) nativeExecution.assertCoreAssistant(args);
-
-    if (targetId) {
-        const workId = nativeExecution.currentWork();
-        const target = nativeExecution.coreTaskLink('AgentAssistant', targetId);
-        if (workId || target) {
-            if (!target || cancel_delegation || workId !== target.workId) {
-                throwToolError('请通过原共享 Work 查看或停止该委托。');
-            }
-            // A shared query needs the same evidence as the shared Work view.
-            // The legacy Markdown archive alone does not prove a task finished.
-            const observed = readNativeDelegation(target.identity);
-            return createTextResult(`委托任务 ${targetId} · ${observed.state}` +
-                (observed.summary ? '\n' + observed.summary : ''));
+    if (targetId && nativeExecution.isCoreTurn()) {
+        if (query_delegation !== undefined && cancel_delegation !== undefined) {
+            throwToolError('Specify one native delegation operation.');
         }
+        const observed = await nativeExecution.controlCoreAssistant(targetId, cancel_delegation ? 'stop' : 'query');
+        return createTextResult(`委托任务 ${targetId} · ${observed.state}` +
+            (observed.summary ? '\n' + observed.summary : ''));
+    }
+
+    if (targetId && !/^aa-delegation-\d+-[a-f0-9]+$/.test(targetId)) {
+        throwToolError('Invalid delegation identifier.');
+    }
+    if (targetId && (nativeExecution.currentWork() || activeDelegations.get(targetId)?.link ||
+        /^aa-delegation-\d+-[a-f0-9]{8}$/.test(targetId) &&
+            fs.existsSync(path.join(AA_ARCHIVE_DIR, targetId + '.native.json')))) {
+        throwToolError('请从已有授权的正式 Work 查询或停止委托。');
     }
 
     // Handle cancelling a delegation
@@ -823,6 +824,7 @@ async function processToolCall(args) {
     // Handle future calls (timely_contact)
     // 如果存在 __vcp_timed_call，说明这是调度器到点触发的真实执行，不再二次调度。
     if (timely_contact && !__vcp_timed_call) {
+        if (nativeExecution.isCoreTurn()) throwToolError('Timed contact must enter the scoped native scheduler.');
         const targetDate = parseAndValidateDate(timely_contact);
         if (!targetDate) throwToolError(`无效的 'timely_contact' 时间格式: '${timely_contact}'。请使用 YYYY-MM-DD-HH:mm 格式。`);
         if (targetDate === 'past') throwToolError(`无效的 'timely_contact' 时间: '${timely_contact}'。不能设置为过去的时间。`);
@@ -908,7 +910,8 @@ async function processToolCall(args) {
 
     // Handle immediate chat
     const useContext = !temporary_contact; // Check if temporary_contact is provided and truthy
-    const userSessionId = args.session_id || `agent_${agentConfig.baseName}_default_user_session`;
+    const userSessionId = nativeExecution.inlineAssistantSession(
+        args.session_id || `agent_${agentConfig.baseName}_default_user_session`);
 
     // 占线检查：仅对持久对话生效
     if (useContext) {
@@ -979,7 +982,9 @@ async function processToolCall(args) {
 
         if (DEBUG_MODE) console.error(`[AgentAssistant Service] Sending request to VCP Server for agent ${agent_name}`);
 
-        const responseFromVCP = await axios.post(`${VCP_API_TARGET_URL}/chat/completions`, payloadForVCP, {
+        const responseFromVCP = nativeExecution.isCoreTurn()
+            ? await nativeExecution.contactCoreAssistant(payloadForVCP, agentConfig)
+            : await axios.post(`${VCP_API_TARGET_URL}/chat/completions`, payloadForVCP, {
             headers: { 'Authorization': `Bearer ${VCP_SERVER_ACCESS_KEY}`, 'Content-Type': 'application/json', ...delegationHeaders({ immediate: true }) },
             proxy: false, maxRedirects: 0,
             timeout: (parseInt(process.env.PLUGIN_COMMUNICATION_TIMEOUT) || DEFAULT_PLUGIN_COMMUNICATION_TIMEOUT_MS)
@@ -1003,27 +1008,29 @@ async function processToolCall(args) {
             console.error(`[AgentAssistant Service] Temporary contact requested for ${agent_name}. Skipping context update.`);
         }
 
-        // VCP Info Broadcast - 使用清理后的内容
-        const broadcastData = {
-            type: 'AGENT_PRIVATE_CHAT_PREVIEW',
-            agentName: agent_name,
-            sessionId: userSessionId,
-            query: sanitizeTextForLog(processedUserPrompt),
-            response: sanitizeTextForLog(safeAssistantResponseForReturn),
-            timestamp: new Date().toISOString()
-        };
-        try {
-            // 关键修复：在调用时动态获取最新的 PluginManager 实例和 VCPLog 函数，以避免初始化阶段的陈旧引用。
-            const pluginManager = require('../../Plugin.js');
-            const freshVcpLogFunctions = pluginManager.getVCPLogFunctions();
-            if (freshVcpLogFunctions && typeof freshVcpLogFunctions.pushVcpInfo === 'function') {
-                freshVcpLogFunctions.pushVcpInfo(broadcastData);
-                if (DEBUG_MODE) console.error(`[AgentAssistant Service] VCP Info broadcasted for chat with ${agent_name}.`);
-            } else {
-                if (DEBUG_MODE) console.error(`[AgentAssistant Service] Could not get fresh pushVcpInfo function.`);
+        if (!nativeExecution.isCoreTurn()) {
+            // VCP Info Broadcast - 使用清理后的内容
+            const broadcastData = {
+                type: 'AGENT_PRIVATE_CHAT_PREVIEW',
+                agentName: agent_name,
+                sessionId: userSessionId,
+                query: sanitizeTextForLog(processedUserPrompt),
+                response: sanitizeTextForLog(safeAssistantResponseForReturn),
+                timestamp: new Date().toISOString()
+            };
+            try {
+                // 关键修复：在调用时动态获取最新的 PluginManager 实例和 VCPLog 函数，以避免初始化阶段的陈旧引用。
+                const pluginManager = require('../../Plugin.js');
+                const freshVcpLogFunctions = pluginManager.getVCPLogFunctions();
+                if (freshVcpLogFunctions && typeof freshVcpLogFunctions.pushVcpInfo === 'function') {
+                    freshVcpLogFunctions.pushVcpInfo(broadcastData);
+                    if (DEBUG_MODE) console.error(`[AgentAssistant Service] VCP Info broadcasted for chat with ${agent_name}.`);
+                } else {
+                    if (DEBUG_MODE) console.error(`[AgentAssistant Service] Could not get fresh pushVcpInfo function.`);
+                }
+            } catch (e) {
+                console.error('[AgentAssistant Service] Error broadcasting VCP Info:', e.message);
             }
-        } catch (e) {
-            console.error('[AgentAssistant Service] Error broadcasting VCP Info:', e.message);
         }
 
         return createTextResult(safeAssistantResponseForReturn);
