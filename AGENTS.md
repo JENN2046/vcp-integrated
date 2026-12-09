@@ -158,9 +158,18 @@ VCP_TEST_CORE_RISK=1 npm run test:integration -- core-remote
 
 ### 上游更新前的集成回归
 
+**常规上游继承纪律（强制）：**
+
+- 原生能力与用户可感知的 UI、交互、渲染和设置默认完整继承。优先直接纳入无冲突变化，不因同一文件存在 Core 接缝而整体放弃上游表现层；只有实际执行、数据权威或权限语义冲突才作必要适配。不得为了机械合并便利增加永久适配层或裁剪功能。
+- 固定本地提交和上游比较区间，默认使用[现有 Git 批量预检与继承流程](docs/upstream-convergence-r1.md#日常更新--用-git-批量预检)，批量应用已审查的无冲突变化，人工处理真实语义冲突。Git 无冲突不代表语义已兼容。
+- 未完成的继承差异持续带入后续更新，记录具体功能、用户影响和恢复入口；不得静默遗失或把临时延期当作永久裁剪。仅完整处置且满足继承契约时才推进完整继承基准。
+- 区分常规上游继承、独立功能适配与正式发布。明确各自退出条件，不以完善全部独立新功能或激活全部插件阻塞无关更新，不降低必要安全与验收标准。正式部署仍须具备相应授权与验收。
+- 复用已验证的资产、依赖和证据，仅在实际输入、目标 ABI 或运行闭包变化时重建对应组件。本地按影响范围定向回归，保留现有 GitHub 必需门禁，不重复无关构建或实机验收。
+- 每轮上游更新必须按[更新成本回执](docs/upstream-convergence-r1.md#每轮更新成本回执)记录实际耗时、继承分类、人工冲突处理及构建重试，在既有 PR 与来源/验收记录中留证。维护成本的降低必须可验证，不能以减少原生功能或降低验收覆盖换取。
+
 每次先对照作者提交与本项目四道接缝，标出实际加载的差异。按[能力矩阵](docs/NATIVE-CAPABILITY-MATRIX.md)核对配置、原生数据源、构建依赖和发布资产，沿用[验收矩阵](docs/NATIVE-ACCEPTANCE-MATRIX.md)已有证据。
 
-Node 24 下使用现有入口重跑关键接缝。先生成本次受影响的桌面预加载与移动资产，再运行：
+Node 24 下的现有关键接缝回归入口如下。本地先生成本次受影响的桌面预加载与移动资产，按实际影响选择回归；完整固定回归由现有 Integration Seam Gate 在待合并树上执行：
 
 ```sh
 npm run test:native -- -- core-local.test.cjs core-rule-authoring.test.cjs core-effective-rules.test.cjs core-native-execution.test.cjs core-single.test.cjs core-group.test.cjs attachment-image-encoding.test.cjs core-model-trajectory.test.cjs core-memory.test.cjs core-ws-transport-final.test.cjs
