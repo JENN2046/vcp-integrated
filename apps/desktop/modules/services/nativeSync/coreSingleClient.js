@@ -522,6 +522,8 @@ class CoreSingleClient {
                     }, { signal, envelope: true });
                 } catch (error) {
                     if (signal.aborted || r.closed || !current()) break;
+                    // Core has no observable topic at this key anymore.
+                    if (error.status === 404 && ['CORE_TOPIC_NOT_FOUND', 'CORE_CONVERSATION_DELETED'].includes(error.code)) break;
                     r.connectionStatus?.observationChanged(observation, 'reconnecting');
                     if (error.code === 'SHARED_EVENT_PERMISSION_REQUIRED') break;
                     await require('node:timers/promises').setTimeout(1000, null, { signal }).catch(() => {});
