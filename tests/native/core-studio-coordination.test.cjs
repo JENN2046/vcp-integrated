@@ -1,0 +1,190 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { createServer } = require('node:http');
+const { mkdtemp, writeFile, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { BOX, coreFixture, host, localProvider, wait } = require('./fixtures/coreSingleHarness.cjs');
+const listen = async server => {
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    return 'http://127.0.0.1:' + server.address().port;
+};
+const close = server => new Promise(r => { server.closeAllConnections();server.close(r); });
+
+test('JSO intake enters only the fixed native Kaka Work; receipt, reauthorization and isolated Board UX', {skip:!process.env.JSO_TEST_ROOT}, async t => {
+    const jsoRoot = process.env.JSO_TEST_ROOT;
+    assert.ok(jsoRoot, 'JSO_TEST_ROOT must point at the JSO branch under test');
+    const file = name => pathToFileURL(join(jsoRoot, name)).href;
+    const { publicFixture } = await import(file('tests/support/public-board-fixture.mjs'));
+    const { createStudioCoordinationRuntime, createStudioCoordinationCoreClient } = await import(file('src/studio-coordination-submit.mjs'));
+    const { createHttpApp } = await import(file('src/http-app.mjs'));
+    const fixture = await publicFixture();
+    t.after(() => fixture.close());
+    const store = fixture.server.store;
+    const revisions = () => store.db.prepare('SELECT * FROM revision_counters').get();
+    const baseline = revisions();
+    let app;
+    const board = createServer((req,res)=>app(req,res));
+    const origin = await listen(board);
+    t.after(()=>close(board));
+    const provider = await localProvider(t);
+    const { chat, events } = host(provider);
+    const dir = await mkdtemp(join(tmpdir(),'studio-b-test-'));
+    t.after(()=>rm(dir,{recursive:true,force:true}));
+    const manager = require(BOX + '/modules/agentManager');
+    await writeFile(join(dir,'Kaka.txt'),'Synthetic Kaka for coordination acceptance.');
+    manager.setAgentDir(dir);
+    manager.agentMap.set('Kaka','Kaka.txt');
+    const { localTopicKey } = require(BOX + '/core/localWorkspace');
+    const owner = 'test-kaka', topicId = localTopicKey('agent',owner,'studio-coordination');
+    const key = 'X'.repeat(43), callbackKey = 'Y'.repeat(43);
+    const f = await coreFixture(t, chat, { agentManager:manager, studioCoordination:{
+        topicId, owner, key, callbackKey, callback:origin+'/internal/studio-coordination/authorize'
+    } });
+    const config = { name:'Kaka', model:'synthetic', systemPrompt:'{{agent:Kaka}}' };
+    await f.core.local.defineAgent(owner,{version:0,config},()=>{});
+    await f.define({ownerId:owner,topicId:'studio-coordination',name:'JSO 事务协调',config});
+    const privateTopic=await f.define({ownerId:owner,topicId:'private',name:'private',config});
+    const express = require(BOX+'/node_modules/express');
+    const router=express().use('/internal/core/studio-coordination',f.core.studioCoordination.router());
+    const server=createServer(router);
+    const coreOrigin=await listen(server);
+    t.after(()=>close(server));
+    const core=createStudioCoordinationCoreClient({origin:coreOrigin,credential:key,storageId:f.core.store.storageId});
+    const now=Date.parse('2026-10-12T07:00:00+08:00');
+    const orderId=store.db.prepare("SELECT id FROM requests_v2 WHERE request_lifecycle='open' LIMIT 1").get().id;
+    let submits=0,loseResponse=false,mapped=true;
+    let dbName=join(dir,'studio.sqlite');
+    const buildRuntime=()=>createStudioCoordinationRuntime({filename:dbName,origin,orderDb:store.db,authorityKey:callbackKey,
+        core:{submit:async id=>{submits++;const r=await core.submit(id);if(loseResponse)throw Error('lost response');return r;},receipt:id=>core.receipt(id)},
+        allowLoopback:true,clock:()=>now,mayUseOrder:(subject,id)=>mapped&&subject==='alice'&&id===orderId});
+    let runtime=buildRuntime();
+    t.after(()=>runtime.close());
+    const updateApp=()=>{app=createHttpApp({store,publicBoardEnabled:true,studioCoordinationEnabled:true,studioCoordinationRuntime:runtime,studioClock:()=>now});};
+    updateApp();
+    const url='/api/v3/studio-coordination/';
+    const call=async(path,body,cookie,from=origin)=>{
+        const res=await fetch(origin+url+path,{headers:{...(cookie&&{cookie}),...(body&&{origin:from,'content-type':'application/json'})},
+            ...(body&&{method:'POST',body:JSON.stringify(body)})});
+        return {status:res.status,body:await res.json(),cookie:res.headers.get('set-cookie')?.split(';')[0]};
+    };
+    const applicant=(subject,label)=>runtime.issueVerifiedInvite({subject,label});
+    const a=applicant('alice','同事甲'),b=applicant('bob','同事乙');
+    const alice=(await call('redeem',{code:a})).cookie;
+    const bob=(await call('redeem',{code:b})).cookie;
+    assert.ok(alice&&bob);
+    assert.equal((await call('redeem',{code:a})).status,401);
+    assert.equal((await call('colleague')).body.verified,false);
+    assert.equal((await call('colleague',null,alice)).body.label,'同事甲');
+    const request=(extra={})=>({requestId:randomUUID(),confirmed:true,kind:'insert',orderId:null,date:'2026-10-12',
+        startsAt:'2026-10-12T02:00:00.000Z',duration:30,urgency:'normal',reason:'合成拍摄协调用例',...extra});
+    const first=request();
+    assert.equal((await call('matter',first)).status,401);
+    assert.equal((await call('matter',first,alice,'https://unrelated.test')).status,403);
+    assert.equal((await call('matter',{...first,confirmed:false},alice)).status,400);
+    assert.equal((await call('matter',request({orderId}),bob)).status,404);
+    assert.equal(submits,0);
+    const direct=(action,body,headers={})=>fetch(coreOrigin+'/internal/core/studio-coordination/'+action,{
+        method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json','x-vcp-core-storage-id':f.core.store.storageId,...headers},
+        body:JSON.stringify(body)
+    });
+    assert.equal((await direct('submit',{requestId:first.requestId,topicId:privateTopic.key})).status,400);
+    assert.equal((await direct('receipt',{requestId:first.requestId},{origin})).status,404);
+    assert.equal((await direct('receipt',{requestId:first.requestId},{authorization:'Bearer wrong'})).status,404);
+    assert.equal((await direct('receipt',{requestId:first.requestId},{'x-vcp-core-storage-id':'wrong'})).status,409);
+
+    let held;
+    provider.setReply((_body,res)=>{
+        const reply=()=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'PRIVATE_KAKA_ADVICE'},finish_reason:'stop'}]}));
+        if(provider.calls.length===1)held=reply;else reply();
+    });
+    loseResponse=true;
+    const [r1,r2]=await Promise.all([call('matter',first,alice),call('matter',first,alice)]);
+    assert.equal(r1.status,202);assert.equal(r2.status,202);
+    assert.equal(submits,1);
+    await wait(()=>held,'native Provider reached');
+    assert.equal((await call('matter?id='+first.requestId,null,bob)).status,404);
+    assert.equal((await call('matter',{...first,reason:'changed after consent'},alice)).status,409);
+    const denied=request({kind:'move',orderId});
+    assert.equal((await call('matter',denied,alice)).status,202);
+    mapped=false; // valid at admission but no longer valid by the time execution starts
+    held();held=null;
+    const row=rid=>f.core.store.db.prepare('SELECT * FROM works WHERE request_id=?').get(rid);
+    await wait(()=>row(first.requestId)?.status==='completed','formal Kaka completion');
+    await wait(()=>row(denied.requestId)?.status==='failed','execution-time scope revoked');
+    assert.equal(provider.calls.length,1);
+    assert.equal(row(first.requestId).conversation_id,topicId);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) AS n FROM works WHERE request_id=?').get(first.requestId).n,1);
+    assert.doesNotMatch(JSON.stringify(events),/PRIVATE_KAKA_ADVICE/);
+    const packet=provider.calls[0];
+    assert.match(JSON.stringify(packet),/Synthetic Kaka|合成拍摄协调用例/);
+    assert.match(JSON.stringify(packet),/latestAuthorizedStudioFacts/);
+    assert.equal(packet.tools,undefined);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) AS n FROM works WHERE conversation_id=?').get(privateTopic.key).n,0);
+    const original=await call('matter?id='+first.requestId,null,alice);
+    assert.deepEqual(original.body,{ok:true,id:first.requestId,state:'analyzed'});
+    assert.doesNotMatch(JSON.stringify(original.body),/PRIVATE_KAKA_ADVICE|Kaka|topic/i);
+    // Restart the intake service using the same JSO ledger; no retry, receipt survives.
+    runtime.close();runtime=buildRuntime();updateApp();
+    assert.equal((await call('matter',first,alice)).body.state,'analyzed');
+    assert.equal(submits,2);
+    assert.ok(runtime.revoke('alice'));
+    assert.equal((await call('matter?id='+first.requestId,null,alice)).status,401);
+    assert.deepEqual(revisions(),baseline);
+
+    if(process.env.JSO_PLAYWRIGHT_MODULE){
+        const { chromium } = await import(pathToFileURL(process.env.JSO_PLAYWRIGHT_MODULE).href);
+        const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',args:['--no-sandbox']});
+        try{
+            for(const [name,viewport] of Object.entries({mobile:{width:394,height:734},desktop:{width:1920,height:1080}})){
+                const ctx=await browser.newContext({viewport});
+                const page=await ctx.newPage(), errors=[];
+                page.on('pageerror',error=>errors.push(error.message));
+                const invite=applicant(name,'同事'+name);
+                await page.goto(origin+'/board');
+                if(name==='desktop'){
+                    await page.getByRole('textbox',{name:'问看板娘'}).fill('2026-10-12 下午能插 35 分钟吗？');
+                    await page.getByRole('button',{name:'查询',exact:true}).click();
+                    await page.locator('.studio-options button').first().click();
+                    await page.getByRole('button',{name:'用这个时段申请'}).click();
+                    assert.match(await page.getByLabel('希望开始（北京时间）').inputValue(),/^2026-10-12T/);
+                    assert.equal(await page.getByLabel('需要几分钟').inputValue(),'35');
+                }else{
+                    await page.getByRole('button',{name:'申请插单或改期'}).click();
+                    await page.getByLabel('希望开始（北京时间）').fill('2026-10-12T12:00');
+                    await page.getByLabel('需要几分钟').fill('35');
+                }
+                await page.getByLabel('优先程度').selectOption('urgent');
+                await page.getByLabel('为什么需要调整').fill('补拍主图');
+                const before=submits;
+                await page.getByRole('button',{name:'核对申请'}).click();
+                await page.getByLabel('同事验证码').fill(invite);
+                await page.getByRole('button',{name:'验证身份'}).click();
+                assert.equal(submits,before);
+                assert.match(await page.locator('.studio-summary').textContent(),/紧急.*补拍主图/);
+                await page.getByRole('button',{name:'确认提交协调'}).click();
+                await page.locator('.studio-handoff-status').filter({hasText:/排期未变更/}).waitFor();
+                assert.equal(submits,before+1);
+                await page.reload();
+                await page.getByRole('button',{name:'查这笔申请的回执'}).click();
+                await page.locator('.studio-handoff-status').filter({hasText:/排期未变更/}).waitFor();
+                assert.equal(submits,before+1);
+                await page.getByRole('button',{name:'申请插单或改期'}).click();
+                await page.getByLabel('希望开始（北京时间）').fill('2026-10-12T14:00');
+                await page.getByLabel('需要几分钟').fill('20');
+                await page.getByLabel('为什么需要调整').fill('同一个人第二次申请，不重验身份');
+                await page.getByRole('button',{name:'核对申请'}).click();
+                await page.getByRole('button',{name:'确认提交协调'}).waitFor();
+                assert.equal(await page.getByLabel('同事验证码').isVisible(),false);
+                assert.equal(submits,before+1);
+                assert.deepEqual(errors,[]);
+                assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+                await ctx.close();
+            }
+        }finally{await browser.close();}
+        assert.deepEqual(revisions(),baseline);
+    }
+});

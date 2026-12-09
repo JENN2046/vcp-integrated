@@ -666,6 +666,11 @@ app.use('/internal/core/order-chat', (req, res, next) => {
     if (isServerDraining()) return sendDrainingResponse(req, res);
     return coreHost.orderChatRouter(req, res, next);
 });
+app.use('/internal/core/studio-coordination', (req, res, next) => {
+    if (!coreHost?.studioCoordinationRouter) return res.sendStatus(404);
+    if (isServerDraining()) return sendDrainingResponse(req, res);
+    return coreHost.studioCoordinationRouter(req, res, next);
+});
 app.use('/mobile', (req, res, next) => {
     if (coreHost?.remoteMobileRouter) return coreHost.remoteMobileRouter(req, res, next);
     return res.status(503).json({ error: { code: 'MOBILE_DISABLED' } });
