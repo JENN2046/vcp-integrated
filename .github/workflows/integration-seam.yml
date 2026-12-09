@@ -70,7 +70,7 @@ jobs:
           core-local.test.cjs core-rule-authoring.test.cjs core-effective-rules.test.cjs
           core-native-execution.test.cjs core-single.test.cjs core-group.test.cjs
           attachment-image-encoding.test.cjs core-model-trajectory.test.cjs core-memory.test.cjs
-          core-ws-transport-final.test.cjs agent-dream-managed-config.test.cjs
+          core-ws-transport-final.test.cjs core-order-chat.test.cjs agent-dream-managed-config.test.cjs
           restored-plugin-managed-state.test.cjs
 
       - name: Run browser and cross-device regression
@@ -81,6 +81,7 @@ jobs:
 
       - name: Run native boundary and package regression
         run: |
+          python3 tests/native/native-update-order-history.test.py
           node --test apps/server/tests/{adminNotificationOrigin,coreWsTicket,imageFileServerShutdown,nativeToolResultMedia}.test.js
           node --test apps/server/tests/{geminiContextImages,memoryThread,memoryThreadArchive,memoryThreadConfig,memoryThreadsRoute,breakpointCompactionCarry}.test.js
           node --test apps/server/tests/r2PluginCloseout.test.js

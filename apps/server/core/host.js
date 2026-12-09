@@ -19,7 +19,10 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
     }
     const { CoreService } = require('./service');
     const speech = remote ? require('../modules/speech/localSpeech').localSpeechConfig(env) : null;
-    const core = new CoreService({ directory, workspace: configuredWorkspace || 'personal', chat, modelCatalog,
+    let orderChat = null;
+    try { orderChat = require('./orderChat').orderChatConfig(env); }
+    catch { console.warn('[Core] ORDER_CHAT_CONFIG_INVALID; private order entry disabled'); }
+    const core = new CoreService({ orderChat, directory, workspace: configuredWorkspace || 'personal', chat, modelCatalog,
         defaultAgentModel: env.VCP_CORE_DEFAULT_AGENT_MODEL,
         ...(remote && { remoteConfig: { origin: remoteOrigin, publicOrigin: env.VCP_CORE_PUBLIC_ORIGIN, hours, speech }, nativeStickers }) });
     if (timedQueue && pluginManager) {
@@ -78,6 +81,7 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
         core.remoteDesktopRouter = core.remote.router('desktop');
         core.remoteMobileRouter = core.remote.router('mobile');
     }
+    if (orderChat) core.orderChatRouter = core.orderChat.router();
     if (!remote) app.use('/api/core', core.router(req => {
         if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
             req.headers.authorization !== 'Bearer ' + serverKey) {

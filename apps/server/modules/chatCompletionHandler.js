@@ -858,14 +858,15 @@ class ChatCompletionHandler {
     }
   }
 
-  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedAgentAssistant = false, admittedDelegation = false }, sink) {
+  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedAgentAssistant = false, admittedDelegation = false, authorizeProvider }, sink) {
+    const scopedText = nativeContext.isCoreTurn() && typeof authorizeProvider === 'function';
     const {
       apiUrl,
       apiKey,
       modelRedirectHandler,
       pluginManager,
-      writeDebugLog,
-      writeChatLog,
+      writeDebugLog: hostDebugLog,
+      writeChatLog: hostChatLog,
       webSocketServer,
       DEBUG_MODE,
       SHOW_VCP_OUTPUT,
@@ -924,17 +925,19 @@ class ChatCompletionHandler {
       return body;
     };
 
+    const writeDebugLog = scopedText ? async () => {} : hostDebugLog;
+    const writeChatLog = scopedText ? undefined : hostChatLog;
     const id = body.requestId || body.messageId;
     const scope = nativeContext.currentTrajectory();
     const trajectory = scope && { ...scope, requestId: id, credential: apiKey, pending: new Set() };
     let originalBody = body;
-    if (diaryAuthority.isCoreTurn()) {
+    if (!scopedText && diaryAuthority.isCoreTurn()) {
       const authority = nativeContext.currentCoreNativeAuthority();
       authority?.beginResourceRead();
       authority?.blocks.clear();
       originalBody = { ...originalBody, messages: diaryAuthority.stripOldBlocks(originalBody.messages) };
     }
-    const presence = residentPresence.takeIntent(originalBody);
+    const presence = scopedText ? null : residentPresence.takeIntent(originalBody);
     const vcpchatExtensions = originalBody && typeof originalBody === 'object'
       ? originalBody.vcpchatExtensions
       : null;
@@ -987,7 +990,7 @@ class ChatCompletionHandler {
       presence?.validate();
       if (originalBody.model) {
         const originalModel = originalBody.model;
-        const isSemanticRoutingModel = semanticModelRouter && typeof semanticModelRouter.isRoutingModel === 'function'
+        const isSemanticRoutingModel = !scopedText && semanticModelRouter && typeof semanticModelRouter.isRoutingModel === 'function'
           ? semanticModelRouter.isRoutingModel(originalModel)
           : false;
 
@@ -1007,13 +1010,17 @@ class ChatCompletionHandler {
 
       await writeDebugLog('LogInput', originalBody);
 
-      const vcpToolUseForbidden = consumeVcpToolUseForbiddenPlaceholder(originalBody.messages);
+      const vcpToolUseForbidden = scopedText || consumeVcpToolUseForbiddenPlaceholder(originalBody.messages);
+      let processedMessages = originalBody.messages, beforeDiaryMessages;
+      let semanticModelFallbackCandidates = null, isTextOnlyForceTranslateModel = false;
+      let shouldProcessMedia = false, shouldProcessMediaPlus = false;
+      // Existing native provider and TurnSink, but no host-global context expansion
+      // or side settlement for server-authorized literal-text turns.
+      if (!scopedText) {
       if (vcpToolUseForbidden && DEBUG_MODE) {
         console.log(`[VCPToolUse] Detected ${VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER} in top-level system prompt. Tool parsing/execution is disabled for this request.`);
       }
 
-      let shouldProcessMedia = false;
-      let shouldProcessMediaPlus = false;
       if (originalBody.messages && Array.isArray(originalBody.messages)) {
         for (const msg of originalBody.messages) {
           let foundPlaceholderInMsg = false;
@@ -1069,7 +1076,6 @@ class ChatCompletionHandler {
       // 1) 路由依据已经包含 Tavern 注入的最新 user/assistant 上下文，更贴近真实意图。
       // 2) 在变量替换前完成，使后续的 SarPrompt、ChinaModel 等模型相关注入能针对真实路由模型生效。
       let semanticRoutePlan = null;
-      let semanticModelFallbackCandidates = null;
       if (semanticModelRouter && typeof semanticModelRouter.isRoutingModel === 'function' && semanticModelRouter.isRoutingModel(originalBody.model)) {
         semanticRoutePlan = await semanticModelRouter.resolveRoute({
           requestedModel: originalBody.model,
@@ -1109,7 +1115,7 @@ class ChatCompletionHandler {
       // 2) 强制关闭 + 模式的 base64 还原（因为目标模型是纯文本模型，无法处理 base64）
       // 3) 初始请求仍仅在消息确实含有 base64 多模态时执行翻译，避免空转翻译插件
       // 4) 该标记也会传递给 VCP loop，用于工具回包后才出现 image_url 的情况
-      const isTextOnlyForceTranslateModel = Array.isArray(multiModalForceTranslateModels) &&
+      isTextOnlyForceTranslateModel = Array.isArray(multiModalForceTranslateModels) &&
         multiModalForceTranslateModels.length > 0 &&
         isTextOnlyModelByTag(originalBody.model, multiModalForceTranslateModels);
       if (
@@ -1154,7 +1160,7 @@ class ChatCompletionHandler {
 
       // 🔒 顺序处理消息（非并发），确保 agent/toolbox 的"首次展开"语义正确
       // 如果使用 Promise.all 并发，多条消息可能同时展开同一个 agent，违反"只展开一个"的约束
-      let processedMessages = [];
+      processedMessages = [];
       for (const msg of tavernProcessedMessages) {
         throwIfRequestAborted();
         if (msg && (msg.role === 'tool' || msg.role === 'function')) {
@@ -1206,7 +1212,6 @@ class ChatCompletionHandler {
         ? pluginManager.preprocessorOrder
         : Array.from(pluginManager.messagePreprocessors.keys());
 
-      let beforeDiaryMessages;
       for (const name of orderedPipeline) {
         throwIfRequestAborted();
         if (name === 'VCPTavern') continue;
@@ -1340,6 +1345,8 @@ class ChatCompletionHandler {
         if (DEBUG_MODE) await writeDebugLog('LogAfterFinalRoleDivider', processedMessages);
       }
 
+      }
+
       // --- 出站前预算：压缩与裁剪 ---
       // 所有展开和拆分都已完成，这里量到的才是模型真正收到的体积。
       // 预算 = 请求里的 contextTokenLimit 与服务端硬上限取小；非法值（负数、非数字）视为没有。
@@ -1349,7 +1356,7 @@ class ChatCompletionHandler {
         model: originalBody.model,
         requestId: body.requestId || body.messageId || null
       });
-      const pruningEnabled = !agentDelegation && contextManager.isPruningEnabled();
+      const pruningEnabled = !scopedText && !agentDelegation && contextManager.isPruningEnabled();
       if (budgetGuard.enforcing && Array.isArray(processedMessages)) {
         // 第一步（仅 enforce）：超预算时先把历史里较早的工具结果压成摘要（当前轮不动）。它们通常占了
         // 绝大部分体积，压掉之后多数请求就不需要删消息、也不需要拒绝了。
@@ -1389,7 +1396,7 @@ class ChatCompletionHandler {
 
       let oneRingResponseMeta = null;
       try {
-        const oneRingModule = pluginManager?.messagePreprocessors?.get?.('OneRing');
+        const oneRingModule = !scopedText && pluginManager?.messagePreprocessors?.get?.('OneRing');
         if (oneRingModule && typeof oneRingModule.extractMetaFromMessages === 'function') {
           oneRingResponseMeta = oneRingModule.extractMetaFromMessages(processedMessages);
           if (DEBUG_MODE && oneRingResponseMeta) {
@@ -1403,7 +1410,7 @@ class ChatCompletionHandler {
 
       interactionCompletion = sink.beginInteraction({
         signal: abortController.signal,
-        oneRingModule: pluginManager?.messagePreprocessors?.get?.('OneRing'),
+        oneRingModule: !scopedText && pluginManager?.messagePreprocessors?.get?.('OneRing'),
         oneRingMeta: oneRingResponseMeta,
         messages: processedMessages,
         tavernInteraction: requestPreprocessorConfig.tavernInteraction
@@ -1439,7 +1446,7 @@ class ChatCompletionHandler {
       budgetGuard.noteRequest(finalUpstreamBody);
 
       const inspectBody = beforeDiaryMessages ? { ...finalUpstreamBody, messages: beforeDiaryMessages } : finalUpstreamBody;
-      finalContextStore.setLastFinalContext(inspectBody, {
+      if (!scopedText) finalContextStore.setLastFinalContext(inspectBody, {
         requestId: body.requestId || null,
         messageId: body.messageId || null,
         clientIp,
@@ -1452,7 +1459,16 @@ class ChatCompletionHandler {
       const fetchForTurn = trajectory
         ? (url, options, retryOptions) => fetchUpstreamWithUsage(url, options, { ...retryOptions, trajectory })
         : fetchUpstreamWithUsage;
-      const requestFetchWithRetry = presence?.wrapFetch(fetchForTurn) || fetchForTurn;
+      const requestFetchWithRetry = scopedText
+        ? (url, options, retryOptions) => fetchForTurn(url, options, { ...retryOptions, retries: 1, debugMode: false,
+          beforeProviderAttempt: async (_url, attemptOptions) => {
+            const facts = await authorizeProvider();
+            const outbound = JSON.parse(attemptOptions.body);
+            outbound.messages.splice(-1, 0, { role: 'user', content: JSON.stringify({ latestAuthorizedOrderFacts: facts }) });
+            attemptOptions.body = JSON.stringify(outbound);
+          }
+        })
+        : presence?.wrapFetch(fetchForTurn) || fetchForTurn;
 
       let firstAiAPIResponse = await requestFetchWithRetry(
         `${apiUrl}/v1/chat/completions`,
@@ -1492,7 +1508,8 @@ class ChatCompletionHandler {
 
       loopCompaction?.bindUpstream({ apiUrl, apiKey, signal });
       const context = {
-        ...this.config,
+        ...this.config, writeDebugLog, writeChatLog,
+        ...(scopedText && { DEBUG_MODE: false, SHOW_VCP_OUTPUT: false, apiRetries: 1 }),
         touchRequestActivity, handoffGate, loopCompaction,
         toolExecutor: this.toolExecutor,
         ownsNativeVcpTools,
@@ -1530,7 +1547,7 @@ class ChatCompletionHandler {
       if (error.name === 'AbortError' || signal.aborted) {
         return { completed: false, errorCode: 'TURN_CANCELLED' };
       }
-      console.error('处理请求或转发时出错:', error.message, error.stack);
+      if (!scopedText) console.error('处理请求或转发时出错:', error.message, error.stack);
       sink.onExecutionError(error, { originalBody, isOriginalRequestStreaming, writeChatLog });
       return { completed: false, errorCode: error.code || 'TURN_FAILED' };
     } finally {

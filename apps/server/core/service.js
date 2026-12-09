@@ -51,7 +51,7 @@ function regenerationTarget(id, revision, body) {
 }
 
 class CoreService {
-    constructor({ directory, workspace, chat, agentManager, remoteConfig, modelCatalog, defaultAgentModel, nativeStickers, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
+    constructor({ directory, workspace, chat, agentManager, remoteConfig, orderChat, modelCatalog, defaultAgentModel, nativeStickers, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
         if (!path.isAbsolute(directory) || directory === path.parse(directory).root) throw failure('CORE_DATA_DIRECTORY_REQUIRED');
         fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
         directory = fs.realpathSync(directory);
@@ -80,6 +80,7 @@ class CoreService {
             this.store.db.close();
             throw error;
         }
+        this.orderChat = orderChat ? new (require('./orderChat').OrderChat)(this, orderChat) : null;
         this.desktopContext = new DesktopContext(this.local, workspace, chat.config?.webSocketServer);
         this.cds = new CoreCdsIndex(directory, cdsBinary);
         const { db } = this.store;
@@ -106,7 +107,8 @@ class CoreService {
             sponsor: (...args) => this.deliverSponsoredMessage(...args),
             send: (...args) => this.send(...args),
             automaticCompaction: (...args) => this.compaction.automatic(...args),
-            isCompacting: key => this.compaction.running.has(key)
+            isCompacting: key => this.compaction.running.has(key),
+            authorizeProvider: (topic, work, signal) => this.orderChat.authorize(topic.actor, work.request_id, signal)
         });
         this.jev = jevService && new CoreJev(this, jevService, topic => this.configuration(topic));
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_import_deletions'").get()) {
@@ -129,6 +131,7 @@ class CoreService {
         if (!source) throw failure('CORE_CONFIG_PENDING', 503);
         const definition = JSON.stringify(source);
         const config = await this.local.configValidator.refreshNativePersonas(source);
+        if (topic.originSource.startsWith('order:') && config.agentAlias !== 'JSOBoard') throw failure('ORDER_CHAT_NATIVE_OWNER_REQUIRED', 503);
         return { config, assertCurrent: () => {
             // Native reads yield. Recheck the effective owner/topic/member/rule inputs
             // inside the new-admission transaction, after its idempotency lookup.
@@ -161,6 +164,7 @@ class CoreService {
 
     liveActor(principal, permission = 'execute') {
         if (principal === this.local.actor.principal) return this.local.actor;
+        if (this.orderChat && principal.startsWith('order:')) return this.orderChat.actor(principal.slice(6));
         if (this.remote) return this.remote.live(principal, permission);
         throw failure('WORK_AUTHORITY_REVOKED', 403);
     }
@@ -169,7 +173,8 @@ class CoreService {
         try {
             if (speaker && this.local.ownerRecord('agent', speaker)?.deleted) return null;
             const actor = this.liveActor(work.principal);
-            const topic = this.topic(actor, this.workspace, work.conversation_id, 'execute');
+            const topic = actor.kind === 'order' ? this.orderChat.topic(actor, work.conversation_id, 'execute')
+                : this.topic(actor, this.workspace, work.conversation_id, 'execute');
             return { ...topic, actor };
         } catch (error) {
             if (error.status >= 400 && error.status < 500) return null;
@@ -179,6 +184,15 @@ class CoreService {
 
     async buildPacket(topic, work, config, previousTurn) {
         const rows = this.store.history(work);
+        if (topic.actor.kind === 'order') {
+            return {
+                requestId: work.id, model: config.model, stream: false,
+                max_tokens: Math.min(config.maxOutputTokens ?? 500, 1000),
+                messages: [{ role: 'system', content: config.systemPrompt },
+                    ...rows.filter(m => ['user','assistant'].includes(m.role) && typeof m.content === 'string')
+                        .slice(-16).map(m => ({ role: m.role, content: m.content }))]
+            };
+        }
         const regeneration = config.regenerateReply;
         let history = rows;
         if (regeneration?.expectedTail) {
@@ -448,7 +462,7 @@ class CoreService {
         if (command === 'CheckTopicOwnership') {
             if (typeof args.topic_id !== 'string' || !args.topic_id) throw failure('INVALID_TOPIC_SPONSOR_TARGET', 400);
             const targets = this.store.db.prepare(
-                'SELECT id FROM core_topics WHERE deleted=0 AND (id=? OR native_topic=?) ORDER BY id'
+                "SELECT id FROM core_topics WHERE deleted=0 AND origin_source NOT LIKE 'order:%' AND (id=? OR native_topic=?) ORDER BY id"
             ).all(args.topic_id, args.topic_id).flatMap(({ id }) => {
                 try {
                     const item = this.topic(source.actor, source.workspace, id, 'read');

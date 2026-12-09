@@ -8,7 +8,7 @@ const { failure } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
 
 class CoreRunner {
-    constructor({ store, chat, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory }) {
+    constructor({ store, chat, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider }) {
         this.store = store;
         this.trajectory = trajectory;
         this.chat = chat;
@@ -19,6 +19,7 @@ class CoreRunner {
         this.memoryTool = memoryTool;
         this.resolveAcceptedTopic = resolveAcceptedTopic;
         this.buildPacket = buildPacket;
+        this.authorizeProvider = authorizeProvider;
         this.sponsor = sponsor;
         this.automaticCompaction = automaticCompaction;
         this.running = new Map();
@@ -121,6 +122,7 @@ class CoreRunner {
         const { id, conversation_id: key } = work;
         const { signal } = runtime.controller;
         const config = JSON.parse(work.frozen_config_json);
+        const external = work.principal?.startsWith('order:') === true;
         const observe = (type, data) => {
             if (config.game && ['delta','tool_display'].includes(type)) return;
             const payload = { ...data, workId: id };
@@ -187,14 +189,22 @@ class CoreRunner {
                 body = { ...body, ...fields, vcpchatExtensions: { ...body.vcpchatExtensions, ...fields.vcpchatExtensions } };
             }
             sink = createSink();
-            return this.chat.executeTurn({ body, signal, clientIp: null }, sink);
+            return this.chat.executeTurn({ body, signal, clientIp: null, ...(external && {
+                authorizeProvider: async () => {
+                    const topic = this.resolveAcceptedTopic(work);
+                    if (!topic || config.agentAlias !== 'JSOBoard') throw failure('WORK_AUTHORITY_REVOKED', 403);
+                    const facts = await this.authorizeProvider(topic, work, signal);
+                    fence();
+                    return facts;
+                }
+            }) }, sink);
         };
         observe('work_state', { status: 'running' });
         try {
             const topic = this.resolveAcceptedTopic(work);
             if (!topic) throw failure('WORK_AUTHORITY_REVOKED');
             if (config.game) this.desktopContext.gameNode(topic);
-            if (!config.game && !config.regenerateReply) await this.automaticCompaction(topic, work, config, signal, fence);
+            if (!external && !config.game && !config.regenerateReply) await this.automaticCompaction(topic, work, config, signal, fence);
             const execute = async (agent, turn) => {
                 // Admission fixed this Work's identity and prompt together. Native
                 // persona edits affect later Work, not this Work's stable authority.
@@ -203,7 +213,8 @@ class CoreRunner {
                 fence();
                 return native.runCoreTurn({
                     workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
-                    trajectory: this.trajectory?.scope(topic, work, {
+                    ...(external && { textOnly: true }),
+                    trajectory: !external && this.trajectory?.scope(topic, work, {
                         kind: group ? 'group' : 'main', agentId: group ? agent.id : topic.ownerId, agentName: agent.name
                     }, config.game ? undefined : 'reply_' + id + (group ? '_' + step.group_step : '')),
                     coreNativeAuthority: createWorkAuthority(this.readNativeGrants, topic.workspace, group ? agent.id : topic.ownerId, fence, persona),

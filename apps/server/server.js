@@ -661,6 +661,11 @@ app.use('/core/api', (req, res, next) => {
     if (!coreHost?.remoteDesktopRouter) return res.status(404).json({ error: { code: 'CORE_DISABLED' } });
     return coreHost.remoteDesktopRouter(req, res, next);
 });
+app.use('/internal/core/order-chat', (req, res, next) => {
+    if (!coreHost?.orderChatRouter) return res.sendStatus(404);
+    if (isServerDraining()) return sendDrainingResponse(req, res);
+    return coreHost.orderChatRouter(req, res, next);
+});
 app.use('/mobile', (req, res, next) => {
     if (coreHost?.remoteMobileRouter) return coreHost.remoteMobileRouter(req, res, next);
     return res.status(503).json({ error: { code: 'MOBILE_DISABLED' } });

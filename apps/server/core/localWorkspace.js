@@ -78,6 +78,7 @@ class LocalWorkspace {
         reauthorize();
         if (this.ownerRecord(ownerType, ownerId)?.deleted) throw failure('CORE_OWNER_DELETED', 404);
         const previous = this.db.prepare('SELECT * FROM core_topics WHERE id=?').get(key);
+        if (previous?.origin_source?.startsWith('order:')) throw failure('CORE_TOPIC_NOT_FOUND', 404);
         if (previous?.deleted) throw failure('CORE_CONVERSATION_DELETED', 404);
         const ruleState = this.ruleAuthoring.state();
         // Before initialization retain historical snapshots, never overwrite
@@ -116,8 +117,17 @@ class LocalWorkspace {
     }
 
     topic(subject, workspace, key, permission) {
+        const row = this.row(workspace, key);
+        // CORE_ORDER_TOPIC_ISOLATION_V1: enforced even when order ingress is disabled.
+        if (row.origin_source.startsWith('order:')) {
+            if (subject?.kind !== 'order' || subject.principal !== row.origin_source ||
+                subject.sourceId !== row.origin_source || !['read','execute'].includes(permission)) {
+                throw failure('CORE_TOPIC_NOT_FOUND', 404);
+            }
+            return row;
+        }
         this.authorize(subject, workspace, permission);
-        return this.row(workspace, key);
+        return row;
     }
 
     definition(row) { return JSON.parse(row.configuration); }
@@ -129,6 +139,8 @@ class LocalWorkspace {
                 const stored = this.ownerRecord('agent', member.id);
                 return stored?.deleted ? { id: member.id, unavailable: true } : this.agentConfiguration(member.id, member);
             }) };
+        if (row.origin_source.startsWith('order:')) return { ...value, tavernRules: [],
+            executionPolicy: { enableVcpToolInjection: false, enableContextCompaction: false } };
         const rules = this.ruleAuthoring.effective(row.owner_type, row.owner_id, ruleState);
         return rules === null ? value : { ...value, tavernRules: rules };
     }
@@ -200,7 +212,9 @@ class LocalWorkspace {
     remove(kind, id, key, subject, requestId, assertIdle) {
         if (!['agent','group'].includes(kind) || !localId(id)) throw failure('INVALID_CORE_OWNER', 400);
         return this.store.command(subject.principal, requestId, { op: 'removeDefinition', kind, id, key }, () => {
-            const rows = this.topicRows(kind, id);
+            // Single-topic controls must stay in the visible namespace. But an
+            // Owner removal retires every child, so its busy fence must see all of them.
+            const rows = key ? this.topicRows(kind, id) : this.#ownerTopicRows(kind, id, true);
             if (key && !rows.some(row => row.id === key)) throw failure('CORE_TOPIC_NOT_FOUND', 404);
             const selected = key ? rows.filter(row => row.id === key) : rows;
             for (const row of selected) assertIdle(row.id);
@@ -209,12 +223,13 @@ class LocalWorkspace {
             }
             if (!key) this.db.prepare(`INSERT INTO core_owners (owner_type,id,version,deleted) VALUES(?,?,1,1)
                 ON CONFLICT(owner_type,id) DO UPDATE SET deleted=1,version=version+1 WHERE deleted=0`).run(kind, id);
-            return { success: true, removed: selected.map(row => ({ id: row.id, topicId: row.native_topic })) };
+            return { success: true, removed: selected.filter(row => !row.origin_source.startsWith('order:'))
+                .map(row => ({ id: row.id, topicId: row.native_topic })) };
         });
     }
 
     allTopicRows() {
-        return this.db.prepare('SELECT id FROM core_topics WHERE deleted=0 ORDER BY id').all().map(({ id }) => this.row(this.workspace, id));
+        return this.db.prepare("SELECT id FROM core_topics WHERE deleted=0 AND origin_source NOT LIKE 'order:%' ORDER BY id").all().map(({ id }) => this.row(this.workspace, id));
     }
 
     desktopDirectory(historyDeleted, canConfigure) {
@@ -268,7 +283,12 @@ class LocalWorkspace {
     }
 
     topicRows(ownerType, ownerId) {
-        return this.db.prepare('SELECT id FROM core_topics WHERE owner_type=? AND owner_id=? AND deleted=0 ORDER BY id')
+        return this.#ownerTopicRows(ownerType, ownerId, false);
+    }
+
+    #ownerTopicRows(ownerType, ownerId, includeHidden) {
+        return this.db.prepare(`SELECT id FROM core_topics WHERE owner_type=? AND owner_id=? AND deleted=0
+            ${includeHidden ? '' : "AND origin_source NOT LIKE 'order:%'"} ORDER BY id`)
             .all(ownerType, ownerId).map(({ id }) => this.row(this.workspace, id));
     }
 
@@ -305,7 +325,7 @@ class LocalWorkspace {
         if (args.source_topic_id !== undefined && ![origin.id, origin.native_topic].includes(args.source_topic_id) ||
             args.sender_id !== undefined && args.sender_id !== senderId ||
             args.sender_name !== undefined && args.sender_name !== sourceName) throw failure('TOPIC_SPONSOR_SOURCE_CHANGED', 403);
-        const matches = this.db.prepare(`SELECT id FROM core_topics WHERE owner_type='agent' AND deleted=0 AND
+        const matches = this.db.prepare(`SELECT id FROM core_topics WHERE owner_type='agent' AND deleted=0 AND origin_source NOT LIKE 'order:%' AND
             (id=? OR native_topic=?) ORDER BY id`).all(args.topic_id, args.topic_id).map(({ id }) => this.row(this.workspace, id));
         const filtered = matches.filter(row => [args.target_agent, args.maid].every(name =>
             name === undefined || [row.owner_id, this.definition(row).config.name].includes(name)));
@@ -317,7 +337,7 @@ class LocalWorkspace {
 
     directory(subject, { sharedSpaceId, after = '', limit }) {
         this.authorize(subject, sharedSpaceId);
-        const rows = this.db.prepare('SELECT id FROM core_topics WHERE deleted=0 AND id>? ORDER BY id LIMIT ?').all(String(after), limit + 1);
+        const rows = this.db.prepare("SELECT id FROM core_topics WHERE deleted=0 AND origin_source NOT LIKE 'order:%' AND id>? ORDER BY id LIMIT ?").all(String(after), limit + 1);
         const page = rows.slice(0, limit);
         return { objects: page.map(({ id }) => this.describe(this.row(sharedSpaceId, id))),
             next: page.at(-1)?.id || after, hasMore: rows.length > limit };
