@@ -411,3 +411,67 @@ test('NCC04 real runtime installs the managed rule provider after pairing and de
     assert.equal(provider,null);assert.equal(clears,1);
     await assert.rejects(attached.readRules(),{code:'HOST_DRAINING'});
 });
+
+test('Core deletion closes only the removed topic observation, and normal selection opens the next one', async t => {
+    const {f,code}=await fixture(t);
+    const current=await f.define({ ownerId:'observation-owner', topicId:'current' });
+    const next=await f.define({ ownerId:'observation-owner', topicId:'next' });
+    const other=await f.define({ ownerId:'other-owner', topicId:'other' });
+    const client=desktop(t,path.join(f.root,'delete-observation'));
+    assert.equal((await client.configure({origin:f.endpoint,pairCode:code()})).success,true);
+    const runtime=client.lifecycle.getRuntime(), single=runtime.coreSingle;
+    const status=()=>runtime.connectionStatus.snapshot().observation;
+
+    await runtime.getExecutionStatus(current.descriptor);
+    await wait(()=>status()==='open','current topic observation opened');
+    const original=single.observer;
+
+    assert.equal((await runtime.removeDefinition(other.descriptor)).success,true);
+    assert.equal(single.observer,original);
+    assert.equal(status(),'open');
+
+    assert.equal((await runtime.removeDefinition(current.descriptor)).success,true);
+    assert.equal(original.controller.signal.aborted,true);
+    assert.equal(single.observer,null);
+    assert.equal(status(),'idle');
+
+    await runtime.getExecutionStatus(next.descriptor);
+    await wait(()=>status()==='open','next topic observation opened');
+    const replacement=single.observer;
+    assert.equal(replacement.key,next.key);
+
+    assert.equal((await runtime.removeDefinition({itemType:'agent',itemId:next.descriptor.itemId})).success,true);
+    assert.equal(replacement.controller.signal.aborted,true);
+    assert.equal(single.observer,null);
+    assert.equal(status(),'idle');
+    assert.equal(runtime.connectionStatus.snapshot().authenticated,true);
+});
+
+test('a confirmed missing Core topic stops observing while a transport failure keeps reconnecting', async t => {
+    const {f,code}=await fixture(t);
+    const topic=await f.define({});
+    const client=desktop(t,path.join(f.root,'missing-observation'));
+    assert.equal((await client.configure({origin:f.endpoint,pairCode:code()})).success,true);
+    const runtime=client.lifecycle.getRuntime(), single=runtime.coreSingle;
+    const status=()=>runtime.connectionStatus.snapshot().observation;
+    const observeRequest=runtime.observeRequest;
+    let calls=0;
+    t.mock.method(runtime,'observeRequest',async (...args)=>{
+        if (++calls===1) throw Object.assign(new Error('Network unavailable'),{code:'NETWORK_UNAVAILABLE'});
+        return observeRequest(...args);
+    });
+
+    const mapping=single.mapping(topic.descriptor);
+    single.observe(mapping);
+    await wait(()=>status()==='reconnecting','transport error was visible');
+    await wait(()=>status()==='open','observation recovered through the existing retry');
+    await single.close();
+    await runtime.send('/core/api/personal/remove-definition',{body:{
+        kind:topic.descriptor.itemType,id:topic.descriptor.itemId,topicId:topic.descriptor.topicId,requestId:randomUUID()
+    }});
+    single.observe(mapping);
+    await wait(()=>status()==='idle','removed topic finished observing');
+    assert.equal(calls,3);
+    assert.equal(single.observer,null);
+    assert.equal(runtime.connectionStatus.snapshot().authenticated,true);
+});
