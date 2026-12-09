@@ -48,7 +48,8 @@ test('same Core: isolated native order Work; authority loss before dispatch neve
     await f.define({ownerId:owner,topicId:'seed',config});
 
     const app=require(BOX+'/node_modules/express')();
-    app.use('/internal/core/order-chat',f.core.orderChat.router());
+    app.use('/internal/core/order-chat',(req,res,next)=>
+        f.core.orderChat ? f.core.orderChat.router()(req,res,next) : res.sendStatus(404));
     const http=createServer(app), coreOrigin=await listen(http);
     t.after(()=>close(http));
     const jsoRoot=process.env.JSO_TEST_ROOT;
@@ -135,6 +136,19 @@ test('same Core: isolated native order Work; authority loss before dispatch neve
     const workState=text=>f.core.store.db.prepare(
         'SELECT w.status FROM works w JOIN messages m ON w.user_message_id=m.id WHERE m.content=?').get(text)?.status;
     assert.equal(workState('QUEUED A'),'queued');
+    const admin=await f.pair('desktop',['read','execute','config']);
+    const adminHeaders={authorization:'Bearer '+admin.token};
+    const removeOwner=()=>f.request('/core/api/personal/remove-definition',{
+        headers:adminHeaders,body:{kind:'agent',id:owner,requestId:randomUUID()}
+    });
+    const hiddenBefore=f.core.store.db.prepare("SELECT id,deleted FROM core_topics WHERE origin_source LIKE 'order:%'").all();
+    assert.equal(hiddenBefore.length,1);
+    const busy=await removeOwner();
+    assert.equal(busy.status,409);
+    assert.equal((await busy.json()).error.code,'CORE_TOPIC_BUSY');
+    assert.equal(f.core.local.ownerRecord('agent',owner).deleted,0);
+    assert.deepEqual(f.core.store.db.prepare("SELECT id,deleted FROM core_topics WHERE origin_source LIKE 'order:%'").all(),hiddenBefore);
+    assert.equal(workState('QUEUED A'),'queued');
     if(jsoRoot){
         assert.deepEqual((await history(b)).data.messages,[]);
         assert.equal((await receipt(b,first)).status,404);
@@ -193,7 +207,23 @@ test('same Core: isolated native order Work; authority loss before dispatch neve
     const regular=await f.pair('desktop',['read','execute']);
     const topics=f.core.store.db.prepare("SELECT id FROM core_topics WHERE origin_source LIKE 'order:%'").all();
     assert.equal(topics.length,2);
-    for(const {id} of topics)assert.equal((await f.request('/core/api/personal/'+id+'/messages',{
-        headers:{authorization:'Bearer '+regular.token}
-    })).status,404);
+    const ordinaryHeaders={authorization:'Bearer '+regular.token};
+    async function assertHistoryFence() {
+        for(const {id} of topics)assert.equal((await f.request('/core/api/personal/'+id+'/messages',{headers:ordinaryHeaders})).status,404);
+        const directory=await f.request('/core/api/personal/desktop-directory',{headers:ordinaryHeaders});
+        assert.equal(directory.status,200);
+        const result=await directory.json();
+        for(const {id} of topics)assert.ok(!result.topics.some(topic=>topic.key===id || topic.id===id));
+    }
+    await assertHistoryFence();
+    const snapshot=()=>f.core.store.db.prepare("SELECT conversation_id,role,content FROM messages ORDER BY conversation_id,ordinal").all();
+    const before=snapshot();
+    assert.ok(before.length>0);
+    await f.restart({orderChat:null});
+    assert.equal(f.core.orderChat,null);
+    assert.equal((await direct('ensure',{scope:a})).status,404);
+    await assertHistoryFence();
+    assert.deepEqual(snapshot(),before);
+    const seed=await f.request('/core/api/personal/'+seedKey+'/messages',{headers:ordinaryHeaders});
+    assert.equal(seed.status,200);
 });

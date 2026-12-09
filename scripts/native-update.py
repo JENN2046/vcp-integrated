@@ -572,6 +572,24 @@ def external_roots(cfg, extras):
         raise RuntimeError("data roots overlap")
     return roots
 
+def assert_order_history_compatible(cfg, revision):
+    # Include deleted topics. Tombstoning preserves historical rows and is not
+    # a way to make a pre-isolation binary safe for this Core data directory.
+    database = pathlib.Path(cfg["VCP_CORE_DATA_DIR"]) / "core.sqlite"
+    with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+        has_topics = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_topics'").fetchone()
+        if not has_topics:
+            return
+        columns = {row[1] for row in db.execute("PRAGMA table_info(core_topics)")}
+        if "origin_source" not in columns or not db.execute(
+            "SELECT 1 FROM core_topics WHERE origin_source LIKE 'order:%' LIMIT 1"
+        ).fetchone():
+            return
+    protection = git("show", revision + ":apps/server/core/localWorkspace.js", ok=False)
+    if protection.returncode or b"CORE_ORDER_TOPIC_ISOLATION_V1:" not in protection.stdout:
+        raise RuntimeError("ORDER_HISTORY_DOWNGRADE_FORBIDDEN: disable order ingress on a compatible Core; keep the live database")
+
+
 def core_facts(cfg, idle=False):
     """Read a consistent Core fact snapshot, including remote identity and blobs."""
     import contextlib
@@ -778,6 +796,7 @@ def start(cfg, expected):
 def apply(p, cfg, roots, backup):
     global LOG
     old,target=p["old"],p["target"]
+    assert_order_history_compatible(cfg, target)
     state={"status":"STARTED","from":old,"to":target,"jobs":[j["name"] for j in p["jobs"]],"backup":str(backup),
            "systemd_unit":LIFECYCLE.unit,"lifecycle":LIFECYCLE.events,
            "dependency_decisions":p["dependency_decisions"]}
@@ -792,6 +811,7 @@ def apply(p, cfg, roots, backup):
         core_facts(cfg,idle=True)
         stop();stopped=True
         facts=core_facts(cfg,idle=True)
+        assert_order_history_compatible(cfg, target)
         p=plan(target)
         state["jobs"]=[j["name"] for j in p["jobs"]]
         state["dependency_decisions"]=p["dependency_decisions"]
@@ -837,6 +857,7 @@ def apply(p, cfg, roots, backup):
             # The caller must keep ingress closed for this whole transaction.
             if candidate_started:
                 stop()
+            assert_order_history_compatible(cfg, old)
             dirty,other=local_paths()
             for n in sorted(dirty|other):
                 f=ROOT/n
@@ -860,6 +881,7 @@ def apply(p, cfg, roots, backup):
                 copy_tree(backup/"data"/str(i),r)
             if core_facts(cfg,idle=True)!=facts:
                 raise RuntimeError("restored Core facts differ")
+            assert_order_history_compatible(cfg, old)
             start(cfg,facts)
             state["status"]="ROLLED_BACK";save()
         except Exception as rollback:
