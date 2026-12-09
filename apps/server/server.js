@@ -1181,6 +1181,7 @@ app.post('/v1/interrupt', (req, res) => {
 
 
 let coreHost = null;
+let jsoKakaHost = null;
 const chatCompletionHandler = new ChatCompletionHandler({
     apiUrl,
     apiKey,
@@ -1412,6 +1413,19 @@ async function initialize() {
             listenHost: process.env.VCP_LOCAL_LISTEN_HOST || process.env.HOST || '127.0.0.1'
         });
     }
+    if (process.env.VCP_JSO_KAKA_RUNTIME === 'enabled') {
+        try {
+            const external = process.env.VCP_JSO_KAKA_MODULE;
+            if (external && !path.isAbsolute(external)) throw Error('JSO_KAKA_MODULE_ABSOLUTE_PATH_REQUIRED');
+            const entry = external ? require('node:url').pathToFileURL(external).href : './modules/jsoKaka/jsoKakaHost.mjs';
+            const { startJsoKakaHost } = await import(entry);
+            jsoKakaHost = await startJsoKakaHost({ activeCore: coreHost, activeChat: chatCompletionHandler, hostRequire: require,
+                nativeStickers: { root: path.join(__dirname, 'image') } });
+            console.log('[Core] JSO Kaka private socket ready', jsoKakaHost.storageId);
+        } catch (error) {
+            console.error('[Core] JSO Kaka private socket unavailable', error.code || error.message);
+        }
+    }
     // 在所有服务插件都注册完路由后，再将 adminApiRouter 挂载到主 app 上
     app.use('/admin_api', adminPanelRoutes);
     // 挂载 VCP 论坛 API 路由
@@ -1613,6 +1627,7 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
     shutdownReason = reason;
     shutdownStartedAt = Date.now();
     serverLifecycleState = SERVER_LIFECYCLE.DRAINING;
+    jsoKakaHost?.beginDrain();
     coreHost?.beginDrain();
 
     console.log(`[Server] Initiating graceful shutdown. reason=${reason}, exitCode=${exitCode}`);
@@ -1680,6 +1695,8 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
                 console.log(`[Server][ShutdownTrace] Phase 6/10 - taskScheduler shutdown skipped`);
             }
 
+            await jsoKakaHost?.close();
+            jsoKakaHost = null;
             await coreHost?.close();
             coreHost = null;
 

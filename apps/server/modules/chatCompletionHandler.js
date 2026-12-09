@@ -1007,14 +1007,15 @@ class ChatCompletionHandler {
 
       await writeDebugLog('LogInput', originalBody);
 
-      const vcpToolUseForbidden = consumeVcpToolUseForbiddenPlaceholder(originalBody.messages);
+      const kakaOrderOnly = this.config.kakaOrderOnly === true;
+      const vcpToolUseForbidden = kakaOrderOnly || consumeVcpToolUseForbiddenPlaceholder(originalBody.messages);
       if (vcpToolUseForbidden && DEBUG_MODE) {
         console.log(`[VCPToolUse] Detected ${VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER} in top-level system prompt. Tool parsing/execution is disabled for this request.`);
       }
 
       let shouldProcessMedia = false;
       let shouldProcessMediaPlus = false;
-      if (originalBody.messages && Array.isArray(originalBody.messages)) {
+      if (!kakaOrderOnly && originalBody.messages && Array.isArray(originalBody.messages)) {
         for (const msg of originalBody.messages) {
           let foundPlaceholderInMsg = false;
           let foundPlusPlaceholderInMsg = false;
@@ -1162,6 +1163,10 @@ class ChatCompletionHandler {
           continue;
         }
         const newMessage = JSON.parse(JSON.stringify(msg));
+        if (kakaOrderOnly) {
+          processedMessages.push(newMessage);
+          continue;
+        }
         if (newMessage.content && typeof newMessage.content === 'string') {
           newMessage.content = await messageProcessor.replaceAgentVariables(
             newMessage.content,
