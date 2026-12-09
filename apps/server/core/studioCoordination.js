@@ -85,12 +85,21 @@ class StudioCoordination {
             if (req.get('x-vcp-core-storage-id') !== this.core.store.storageId) return res.status(409).json({ code: 'CORE_DATABASE_IDENTITY_MISMATCH' });
             next();
         }, express.json({ limit: '1kb', strict: true }));
-        for (const action of ['submit', 'receipt']) router.post('/' + action, async (req, res) => {
+        for (const action of ['submit', 'receipt', 'review']) router.post('/' + action, async (req, res) => {
             try {
                 const b = req.body;
                 if (!b || Object.keys(b).length !== 1 || typeof b.requestId !== 'string' || !uuid.test(b.requestId) ||
                     Object.keys(req.query).length) throw failure('STUDIO_COORDINATION_INPUT_INVALID', 400);
                 const topic = this.topic();
+                if (action === 'review') {
+                    const current = this.core.receipt(topic, principal, b.requestId);
+                    const work = current?.state === 'completed' && this.core.store.work(current.id);
+                    const reply = work && this.core.store.db.prepare(
+                        "SELECT content FROM messages WHERE id=? AND source_work_id=? AND conversation_id=? AND role='assistant' AND deleted=0"
+                    ).get(work.reply_message_id, work.id, topic.key);
+                    return res.json({ review: current ? { state: current.state,
+                        ...(typeof reply?.content === 'string' && { advice: reply.content.slice(0, 6000) }) } : null });
+                }
                 if (action === 'submit' && !this.receipt(topic, b.requestId).receipt) {
                     const { planning, order, ...summary } = await this.authorize(b.requestId);
                     const text = 'JSO 事务协调 · 已由提报人确认\n' + JSON.stringify(summary);

@@ -21,6 +21,8 @@ test('JSO intake enters only the fixed native Kaka Work; receipt, reauthorizatio
     const { publicFixture } = await import(file('tests/support/public-board-fixture.mjs'));
     const { createStudioCoordinationRuntime, createStudioCoordinationCoreClient } = await import(file('src/studio-coordination-submit.mjs'));
     const { createHttpApp } = await import(file('src/http-app.mjs'));
+    const { createSchedulingV2Application } = await import(file('src/server.mjs'));
+    const { createTrustedPrincipal } = await import(file('src/authorization-v2.mjs'));
     const fixture = await publicFixture();
     t.after(() => fixture.close());
     const store = fixture.server.store;
@@ -57,13 +59,16 @@ test('JSO intake enters only the fixed native Kaka Work; receipt, reauthorizatio
     const now=Date.parse('2026-10-12T07:00:00+08:00');
     const orderId=store.db.prepare("SELECT id FROM requests_v2 WHERE request_lifecycle='open' LIMIT 1").get().id;
     let submits=0,loseResponse=false,mapped=true;
-    let dbName=join(dir,'studio.sqlite');
+    let dbName=join(dir,'studio.sqlite'),enableDecisions=false;
+    const ownerUser=createTrustedPrincipal({subjectId:'Jenn',role:'administrator',resourceIds:['Jenn']}).principal;
+    const scheduling=createSchedulingV2Application({store,authenticate:req=>req.headers.authorization==='Bearer fixture-owner'?ownerUser:null,
+        clock:()=>new Date(now)});
     const buildRuntime=()=>createStudioCoordinationRuntime({filename:dbName,origin,orderDb:store.db,authorityKey:callbackKey,
-        core:{submit:async id=>{submits++;const r=await core.submit(id);if(loseResponse)throw Error('lost response');return r;},receipt:id=>core.receipt(id)},
-        allowLoopback:true,clock:()=>now,mayUseOrder:(subject,id)=>mapped&&subject==='alice'&&id===orderId});
+        core:{submit:async id=>{submits++;const r=await core.submit(id);if(loseResponse)throw Error('lost response');return r;},receipt:id=>core.receipt(id),review:id=>core.review(id)},
+        allowLoopback:true,clock:()=>now,enableDecisions,mayUseOrder:(subject,id)=>subject==='c-colleague'||mapped&&subject==='alice'&&id===orderId});
     let runtime=buildRuntime();
     t.after(()=>runtime.close());
-    const updateApp=()=>{app=createHttpApp({store,publicBoardEnabled:true,studioCoordinationEnabled:true,studioCoordinationRuntime:runtime,studioClock:()=>now});};
+    const updateApp=()=>{app=createHttpApp({store,scheduling,publicBoardEnabled:true,studioCoordinationEnabled:true,studioCoordinationRuntime:runtime,studioClock:()=>now});};
     updateApp();
     const url='/api/v3/studio-coordination/';
     const call=async(path,body,cookie,from=origin)=>{
@@ -127,6 +132,8 @@ test('JSO intake enters only the fixed native Kaka Work; receipt, reauthorizatio
     const original=await call('matter?id='+first.requestId,null,alice);
     assert.deepEqual(original.body,{ok:true,id:first.requestId,state:'analyzed'});
     assert.doesNotMatch(JSON.stringify(original.body),/PRIVATE_KAKA_ADVICE|Kaka|topic/i);
+    assert.deepEqual(await core.review(first.requestId),{state:'completed',advice:'PRIVATE_KAKA_ADVICE'});
+    assert.deepEqual(await core.receipt(first.requestId),{state:'completed'});
     // Restart the intake service using the same JSO ledger; no retry, receipt survives.
     runtime.close();runtime=buildRuntime();updateApp();
     assert.equal((await call('matter',first,alice)).body.state,'analyzed');
@@ -187,4 +194,30 @@ test('JSO intake enters only the fixed native Kaka Work; receipt, reauthorizatio
         }finally{await browser.close();}
         assert.deepEqual(revisions(),baseline);
     }
+
+    // Same real provider->Core Work path feeds the owner review; JSO remains the only writer.
+    enableDecisions=true;runtime.close();runtime=buildRuntime();updateApp();
+    const cc=(await call('redeem',{code:applicant('c-colleague','同事 C')})).cookie;
+    const {task_id:taskId,id:scheduleId} = store.db.prepare(`SELECT t.task_id,s.id FROM schedule_items s
+        JOIN schedule_item_tasks t ON t.schedule_item_id=s.id WHERE s.schedule_status='confirmed' LIMIT 1`).get();
+    const requestC=request({kind:'move',orderId:taskId,date:'2026-10-13',startsAt:'2026-10-13T02:30:00.000Z'});
+    assert.equal((await call('matter',requestC,cc)).status,202);
+    await wait(()=>row(requestC.requestId)?.status==='completed','native C advice');
+    async function ownerCall(action,payload) {
+        const res=await fetch(origin+'/api/v3/business/studio-coordination/'+action+'/'+requestC.requestId,{
+            headers:{authorization:'Bearer fixture-owner',...(payload&&{origin,'content-type':'application/json'})},
+            ...(payload&&{method:'POST',body:JSON.stringify(payload)})});
+        return {status:res.status,data:await res.json()};
+    }
+    assert.equal((await ownerCall('review')).data.advice,'PRIVATE_KAKA_ADVICE');
+    const candidate=await ownerCall('preview',{orderId:taskId,startsAt:requestC.startsAt});
+    assert.equal(candidate.status,200,JSON.stringify(candidate));
+    assert.deepEqual(revisions(),baseline);
+    const finalized=await ownerCall('confirm',{version:candidate.data.preview.version,confirmed:true});
+    assert.equal(finalized.data.state,'applied',JSON.stringify(finalized));
+    assert.equal(revisions().schedule_revision,baseline.schedule_revision+1);
+    assert.equal(store.db.prepare('SELECT planned_start FROM schedule_items WHERE id=?').get(scheduleId).planned_start,requestC.startsAt);
+    const result=await call('matter?id='+requestC.requestId,null,cc);
+    assert.equal(result.body.decision.start,requestC.startsAt);
+    assert.doesNotMatch(JSON.stringify(result.body),/PRIVATE_KAKA_ADVICE/);
 });
