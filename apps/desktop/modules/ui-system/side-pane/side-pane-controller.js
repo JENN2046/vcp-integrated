@@ -1271,8 +1271,9 @@ export function createSidePaneController({
     // 等这次点击处理完，面板状态没被动过才收
     const mainContent = doc.querySelector('.main-content');
     if (mainContent && !root.contains(mainContent)) {
-        rootScope.listen(mainContent, 'click', () => {
+        rootScope.listen(mainContent, 'click', event => {
             if (!state.visible || !win?.matchMedia?.(OVERLAY_MEDIA_QUERY)?.matches) return;
+            if (event.target?.closest?.('#contextPressureBtn, .vcp-context-pressure-popover')) return;
             const revision = navigationRevision;
             rootScope.timeout(() => {
                 if (!isDisposed && state.visible && navigationRevision === revision) controller.setVisible(false);

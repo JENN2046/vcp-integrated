@@ -498,7 +498,9 @@ export function mountComposerContextPressure({
     }
 
     const popover = doc && hostCard ? createPopoverDom(doc) : null;
+    const useTopLayer = typeof popover?.root.showPopover === 'function';
     if (popover && hostCard) {
+        if (useTopLayer) popover.root.setAttribute('popover', 'manual');
         hostCard.appendChild(popover.root);
     }
 
@@ -692,6 +694,13 @@ export function mountComposerContextPressure({
         const clampedLeft = Math.max(8, Math.min(rawLeft, Math.max(8, cardRect.width - popWidth - 8)));
         popover.root.style.left = `${Math.round(clampedLeft)}px`;
         popover.root.style.width = `${Math.round(popWidth)}px`;
+        if (useTopLayer) {
+            const { width, height } = popover.root.getBoundingClientRect();
+            const left = Math.max(8, Math.min(cardRect.left + clampedLeft, win.innerWidth - width - 8));
+            const top = Math.max(8, Math.min(cardRect.top - height - 6, win.innerHeight - height - 8));
+            popover.root.style.left = `${Math.round(left)}px`;
+            popover.root.style.top = `${Math.round(top)}px`;
+        }
     };
 
     const setPopoverOpen = (nextOpen) => {
@@ -699,10 +708,12 @@ export function mountComposerContextPressure({
         const open = Boolean(nextOpen);
         if (popoverOpen === open || (open && button.hidden)) return;
         popoverOpen = open;
+        if (!open && useTopLayer) popover.root.hidePopover();
         popover.root.hidden = !open;
         button.setAttribute('aria-expanded', String(open));
         button.classList.toggle('is-popover-open', open);
         if (open) {
+            if (useTopLayer) popover.root.showPopover();
             render();
             positionPopover();
         }

@@ -523,6 +523,16 @@ html .vcp-ui-scope .vcp-context-pressure-popover {
     line-height: 1.4;
 }
 
+/* Keep the pressure card above the narrow-window workspace drawer. */
+html .vcp-ui-scope .vcp-context-pressure-popover[popover] {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    box-sizing: border-box;
+    max-height: calc(100dvh - 16px);
+    overflow: auto;
+}
+
 html .vcp-ui-scope .vcp-context-pressure-popover[hidden] {
     display: none;
 }
