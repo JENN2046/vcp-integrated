@@ -73,6 +73,36 @@ test('settings manager uses content revisions, deep patches, and exclusive locks
     }
 });
 
+test('GPU preference is durable, revision-safe and normalized on read', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-settings-gpu-'));
+    const filename = path.join(dir, 'settings.json');
+    const manager = new SettingsManager(filename);
+    try {
+        const initial = await manager.readSettings();
+        assert.equal(initial.gpuPreference, 'auto');
+        for (const mode of ['high-performance', 'low-power', 'auto']) {
+            const current = await manager.readSettings({ fresh: true });
+            const result = await manager.updateSettings({
+                __vcpSettingsOps: [{ op: 'set', path: ['gpuPreference'], value: mode }],
+            }, { expectedRevision: manager.getRevision(current), operationId: 'gpu-' + mode });
+            assert.equal(result.success, true);
+            assert.equal(JSON.parse(await fs.readFile(filename, 'utf8')).gpuPreference, mode);
+            assert.equal((await new SettingsManager(filename).readSettings({ fresh: true })).gpuPreference, mode);
+            assert.equal(result.settings.userName, initial.userName);
+        }
+        const current = await manager.readSettings({ fresh: true });
+        const result = await manager.updateSettings({
+            __vcpSettingsOps: [{ op: 'set', path: ['gpuPreference'], value: 'invalid' }],
+        }, { expectedRevision: manager.getRevision(current), operationId: 'gpu-invalid' });
+        assert.equal(result.success, true);
+        assert.equal(result.settings.gpuPreference, 'auto');
+        assert.equal(JSON.parse(await fs.readFile(filename, 'utf8')).gpuPreference, 'auto');
+    } finally {
+        manager.stopExternalWatcher();
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+});
+
 test('settings manager applies path set and unset operations without replacing siblings', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-settings-path-'));
     const filename = path.join(dir, 'settings.json');

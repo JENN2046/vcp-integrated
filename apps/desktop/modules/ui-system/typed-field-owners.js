@@ -711,6 +711,7 @@ const TYPED_FIELD_DEFINITIONS = Object.freeze({
     voiceInputMode: { path: 'voiceInputMode', kind: 'string', fallback: 'windows_voice_typing' },
     localSttLanguage: { path: 'localSttLanguage', kind: 'string', fallback: 'auto' },
     voiceInputShortcut: { path: 'voiceInputShortcut', kind: 'string', fallback: 'F7', trimValue: true },
+    gpuPreference: { path: 'gpuPreference', kind: 'string', fallback: 'auto' },
     streamAnimationPreset: { path: 'streamAnimationPreset', kind: 'string', fallback: 'slide-left' },
     streamAnimationDurationMs: { path: 'streamAnimationDurationMs', kind: 'number', fallback: 500 },
     streamAnimationCustomCss: { path: 'streamAnimationCustomCss', kind: 'string' },
@@ -816,6 +817,7 @@ function mountTypedFieldOwner(root, form) {
         set('voiceInputMode', settings.voiceInputMode || 'windows_voice_typing');
         set('localSttLanguage', settings.localSttLanguage || 'auto');
         set('voiceInputShortcut', fieldRestore('voiceInputShortcut', settings) ?? '');
+        set('gpuPreference', ['auto', 'high-performance', 'low-power'].includes(settings.gpuPreference) ? settings.gpuPreference : 'auto');
         set('streamAnimationPreset', settings.streamAnimationPreset || 'slide-left');
         set('streamAnimationDurationMs', settings.streamAnimationDurationMs ?? 500);
         set('streamAnimationDurationValue', `${settings.streamAnimationDurationMs ?? 500}ms`);
