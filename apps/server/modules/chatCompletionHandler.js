@@ -858,7 +858,7 @@ class ChatCompletionHandler {
     }
   }
 
-  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedAgentAssistant = false, admittedDelegation = false, authorizeProvider }, sink) {
+  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedAgentAssistant = false, admittedDelegation = false, authorizeProvider, studioCoordination = false }, sink) {
     const scopedText = nativeContext.isCoreTurn() && typeof authorizeProvider === 'function';
     const {
       apiUrl,
@@ -1464,7 +1464,7 @@ class ChatCompletionHandler {
           beforeProviderAttempt: async (_url, attemptOptions) => {
             const facts = await authorizeProvider();
             const outbound = JSON.parse(attemptOptions.body);
-            outbound.messages.splice(-1, 0, { role: 'user', content: JSON.stringify({ latestAuthorizedOrderFacts: facts }) });
+            outbound.messages.splice(-1, 0, { role: 'user', content: JSON.stringify(studioCoordination ? { latestAuthorizedStudioFacts: facts } : { latestAuthorizedOrderFacts: facts }) });
             attemptOptions.body = JSON.stringify(outbound);
           }
         })

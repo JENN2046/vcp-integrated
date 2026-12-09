@@ -51,7 +51,7 @@ function regenerationTarget(id, revision, body) {
 }
 
 class CoreService {
-    constructor({ directory, workspace, chat, agentManager, remoteConfig, orderChat, modelCatalog, defaultAgentModel, nativeStickers, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
+    constructor({ directory, workspace, chat, agentManager, remoteConfig, orderChat, studioCoordination, modelCatalog, defaultAgentModel, nativeStickers, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
         if (!path.isAbsolute(directory) || directory === path.parse(directory).root) throw failure('CORE_DATA_DIRECTORY_REQUIRED');
         fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
         directory = fs.realpathSync(directory);
@@ -81,6 +81,7 @@ class CoreService {
             throw error;
         }
         this.orderChat = orderChat ? new (require('./orderChat').OrderChat)(this, orderChat) : null;
+        this.studioCoordination = studioCoordination ? new (require('./studioCoordination').StudioCoordination)(this, studioCoordination) : null;
         this.desktopContext = new DesktopContext(this.local, workspace, chat.config?.webSocketServer);
         this.cds = new CoreCdsIndex(directory, cdsBinary);
         const { db } = this.store;
@@ -108,7 +109,9 @@ class CoreService {
             send: (...args) => this.send(...args),
             automaticCompaction: (...args) => this.compaction.automatic(...args),
             isCompacting: key => this.compaction.running.has(key),
-            authorizeProvider: (topic, work, signal) => this.orderChat.authorize(topic.actor, work.request_id, signal)
+            authorizeProvider: (topic, work, signal) => topic.actor.kind === 'studioCoordination'
+                ? this.studioCoordination.authorize(work.request_id, signal)
+                : this.orderChat.authorize(topic.actor, work.request_id, signal)
         });
         this.jev = jevService && new CoreJev(this, jevService, topic => this.configuration(topic));
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_import_deletions'").get()) {
@@ -127,15 +130,22 @@ class CoreService {
     }
 
     async prepareAdmissionConfiguration(topic) {
-        const source = this.configuration(topic);
+        const coordination = topic.actor?.kind === 'studioCoordination';
+        const current = () => {
+            const value = this.configuration(topic);
+            return value && coordination ? { ...value, tavernRules: [],
+                executionPolicy: { enableVcpToolInjection: false, enableContextCompaction: false } } : value;
+        };
+        const source = current();
         if (!source) throw failure('CORE_CONFIG_PENDING', 503);
         const definition = JSON.stringify(source);
         const config = await this.local.configValidator.refreshNativePersonas(source);
+        if (coordination && config.agentAlias !== 'Kaka') throw failure('STUDIO_COORDINATION_TOPIC_INVALID', 503);
         if (topic.originSource.startsWith('order:') && config.agentAlias !== 'JSOBoard') throw failure('ORDER_CHAT_NATIVE_OWNER_REQUIRED', 503);
         return { config, assertCurrent: () => {
             // Native reads yield. Recheck the effective owner/topic/member/rule inputs
             // inside the new-admission transaction, after its idempotency lookup.
-            if (JSON.stringify(this.configuration(topic)) !== definition) throw failure('CORE_DEFINITION_CHANGED');
+            if (JSON.stringify(current()) !== definition) throw failure('CORE_DEFINITION_CHANGED');
         } };
     }
 
@@ -164,6 +174,7 @@ class CoreService {
 
     liveActor(principal, permission = 'execute') {
         if (principal === this.local.actor.principal) return this.local.actor;
+        if (this.studioCoordination?.actor.principal === principal) return this.studioCoordination.actor;
         if (this.orderChat && principal.startsWith('order:')) return this.orderChat.actor(principal.slice(6));
         if (this.remote) return this.remote.live(principal, permission);
         throw failure('WORK_AUTHORITY_REVOKED', 403);
@@ -173,6 +184,10 @@ class CoreService {
         try {
             if (speaker && this.local.ownerRecord('agent', speaker)?.deleted) return null;
             const actor = this.liveActor(work.principal);
+            if (actor.kind === 'studioCoordination') {
+                const target = this.studioCoordination.topic();
+                return target.key === work.conversation_id ? target : null;
+            }
             const topic = actor.kind === 'order' ? this.orderChat.topic(actor, work.conversation_id, 'execute')
                 : this.topic(actor, this.workspace, work.conversation_id, 'execute');
             return { ...topic, actor };
@@ -183,6 +198,7 @@ class CoreService {
     }
 
     async buildPacket(topic, work, config, previousTurn) {
+        if (topic.actor.kind === 'studioCoordination') return this.studioCoordination.packet(work, config);
         const rows = this.store.history(work);
         if (topic.actor.kind === 'order') {
             return {
