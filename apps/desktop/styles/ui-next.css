@@ -128,7 +128,13 @@ html .next-ui-topbar {
     -webkit-app-region: drag;
 }
 
-html[data-vcp-wallpaper-scope="global"] .next-ui-topbar {
+/* Keep the bar's glass behind its controls, not around their popups. */
+html[data-vcp-wallpaper-scope="global"] .next-ui-topbar::before {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    pointer-events: none;
+    content: "";
     background-color: var(
         --panel-bg,
         color-mix(in srgb, var(--next-shell-bg) var(--vcp-material-opacity, 68%), transparent)
@@ -194,8 +200,7 @@ html .next-ui-chat-presentation-switcher.is-open {
 
 .next-ui-tab,
 .next-ui-add-tab,
-.next-ui-icon-button,
-html .next-ui-window-button {
+.next-ui-icon-button {
     -webkit-app-region: no-drag;
     border: 0;
     color: inherit;
@@ -248,8 +253,7 @@ html #nextUiHomeTab > span:last-child {
 .next-ui-tab:hover,
 .next-ui-add-tab.active,
 .next-ui-add-tab:hover,
-.next-ui-icon-button:hover,
-.next-ui-window-button:hover {
+.next-ui-icon-button:hover {
     color: var(--next-text);
     background: var(--next-surface);
 }
@@ -313,7 +317,7 @@ html #nextUiHomeTab > span:last-child {
 
 .next-ui-add-tab > svg,
 .next-ui-icon-button > svg,
-.next-ui-window-button > svg,
+
 .next-ui-app-icon svg {
     width: 16px;
     height: 16px;
@@ -473,47 +477,207 @@ html .next-ui-embedded-app-status.is-error .vcp-ui-icon {
 /* The compact 28px "+" sizing and its muted/hover colors live in
    vcp-ui.components (shell.css) so the base-layer button color reset cannot
    override them. Only the base flex sizing stays here. */
-html .next-ui-window-button {
-    width: 46px;
-    height: var(--next-topbar-height);
-    padding: 0;
-    display: grid;
-    place-items: center;
-    border-radius: 0;
-    flex: 0 0 46px;
-    transition: background-color var(--vcp-motion-duration-standard) var(--vcp-motion-ease-standard), color var(--vcp-motion-duration-standard) var(--vcp-motion-ease-standard);
-}
-
 html .next-ui-topbar-actions {
     margin-left: auto;
-    gap: 2px;
     flex: 0 0 auto;
     align-self: stretch;
 }
 
-html .next-ui-topbar-actions > .next-ui-presentation-switcher,
-html .next-ui-topbar-actions > #nextUiThemeStoreBtn {
-    margin-right: 0;
+.next-ui-weather:not([hidden]) {
+    --vcp-ui-icon-size: 16px;
+
+    position: relative;
+    display: inline-flex;
+    min-height: 28px;
+    -webkit-app-region: no-drag;
+    align-items: center;
+    margin-inline-end: 8px;
+    color: var(--next-muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
 }
 
-html .next-ui-window-button:hover {
+.next-ui-weather-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding-inline: 6px;
+    border-radius: 8px;
+}
+
+.next-ui-weather::after {
+    content: "";
+    height: 14px;
+    margin-inline-start: 10px;
+    border-inline-start: 1px solid var(--next-border);
+}
+
+.next-ui-weather-forecast {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: calc(100% + 6px);
+    inset-inline-end: 0;
+    display: none;
+    box-sizing: border-box;
+    width: min(360px, calc(100vw - 24px));
+    padding: 16px 18px;
+    border: 1px solid var(--next-border);
+    border-radius: 16px;
+    background: var(--secondary-bg, var(--primary-bg, Canvas));
     color: var(--next-text);
-    background: color-mix(in srgb, var(--next-text) 15%, transparent);
+    font: 400 13px / 1.4 var(--vcp-ui-font-family, system-ui, sans-serif);
+    font-variant-numeric: tabular-nums;
+    box-shadow: var(--next-shadow);
 }
 
-html .next-ui-window-button:active {
+@supports (backdrop-filter: blur(1px)) {
+    html:is([data-vcp-wallpaper-scope="global"], [data-vcp-surface="custom"]):not([data-vcp-surface="solid"], [data-vcp-surface-effect="mica"]) .next-ui-weather-forecast {
+        background-color: color-mix(in srgb, var(--secondary-bg, var(--primary-bg, Canvas)) clamp(74%, var(--vcp-material-opacity, 80%), 88%), transparent);
+        backdrop-filter: blur(clamp(12px, var(--vcp-material-blur, 18px), 24px));
+    }
+}
+
+/* Bridge the visual gap without moving the chip or closing on pointer transit. */
+.next-ui-weather-forecast::before {
+    position: absolute;
+    inset: -7px 0 auto;
+    height: 7px;
+    content: "";
+}
+
+.next-ui-weather:not([data-forecast-dismissed]):is(:hover, :focus-visible) > .next-ui-weather-forecast:not([hidden]) {
+    display: grid;
+    gap: 14px;
+}
+
+.next-weather-header,
+.next-weather-reading,
+.next-weather-section-title,
+.next-weather-footer {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.next-weather-reading {
+    justify-content: start;
+    align-items: baseline;
+}
+
+.next-weather-reading strong {
+    font-size: 34px;
+    font-weight: 650;
+    line-height: 1.1;
+}
+
+.next-weather-meta {
+    display: grid;
+    justify-items: end;
+    gap: 3px;
+    font-size: 12px;
+}
+
+.next-weather-place,
+.next-weather-meta,
+.next-weather-section-title,
+.next-weather-footer {
+    color: var(--next-muted);
+}
+
+.next-weather-place::before {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-inline-end: 6px;
+    border-radius: 50%;
+    background: var(--vcp-ui-text-accent, Highlight);
+    content: "";
+}
+
+.next-weather-aqi {
+    padding: 2px 8px;
+    border: 1px solid var(--next-border);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--next-text) 6%, transparent);
     color: var(--next-text);
-    background: color-mix(in srgb, var(--next-text) 21%, transparent);
 }
 
-html .next-ui-close-button:hover {
-    color: #ffffff;
-    background: #e81123;
+.next-weather-section,
+.next-weather-footer {
+    padding-block-start: 12px;
+    border-block-start: 1px solid var(--next-border);
 }
 
-html .next-ui-close-button:active {
-    color: #ffffff;
-    background: #c50e1f;
+.next-weather-section-title {
+    margin-block-end: 8px;
+}
+
+.next-weather-hours {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    gap: 8px;
+}
+
+.next-weather-hour {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    padding: 9px 2px;
+    border: 1px solid var(--next-border);
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--next-text) 3%, transparent);
+    color: var(--next-muted);
+}
+
+.next-weather-hour strong,
+.next-weather-day strong {
+    color: var(--next-text);
+}
+
+.next-weather-days {
+    display: grid;
+    gap: 8px;
+}
+
+.next-weather-day {
+    display: grid;
+    grid-template-columns: 54px 16px 4ch minmax(0, 1fr) 4ch;
+    align-items: center;
+    gap: 8px;
+    color: var(--next-muted);
+}
+
+.next-weather-track {
+    position: relative;
+    height: 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--next-text) 10%, transparent);
+}
+
+.next-weather-range {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: clamp(0px, var(--range-start), calc(100% - 3px));
+    width: max(3px, var(--range-size));
+    border-radius: inherit;
+    background: linear-gradient(90deg, #79b1e6, #b49fda, #d7a995);
+}
+
+.next-weather-footer strong {
+    color: var(--vcp-ui-text-accent, var(--next-text));
+}
+
+.next-weather-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
 }
 
 html .container {
@@ -1615,8 +1779,7 @@ body[data-vcp-theme="light"] .next-ui-nova-panel::before {
 .next-ui-tab:focus-visible,
 .next-ui-tab-label-button:focus-visible,
 .next-ui-add-tab:focus-visible,
-.next-ui-icon-button:focus-visible,
-.next-ui-window-button:focus-visible {
+.next-ui-icon-button:focus-visible {
     outline: 2px solid #3f70ff;
     outline-offset: 2px;
 }
@@ -1655,7 +1818,8 @@ body[data-vcp-theme="light"] .next-ui-nova-panel::before {
         min-width: 92px;
     }
 
-    .next-ui-topbar-actions .next-ui-icon-button {
+    .next-ui-topbar-actions .next-ui-icon-button:not(.next-ui-window-button),
+    .next-ui-weather:not([hidden]) {
         display: none;
     }
 

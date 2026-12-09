@@ -25,6 +25,7 @@
 | [独立本机 Core 启动记录](evidence/core-closeout/README.md#pilot-启动与产物) | 本机模式的构建与启动；数据库身份规则以当前部署文档及对应版本源码为准 |
 | [构建与测试](../README.md#快速开始) | Node 24、锁定依赖、原生组件及回归入口 |
 | [开发方向](../README.md#开发方向) | 日用迭代、上游继承及独立兼容工作流 |
+| [日常上游继承流程](upstream-convergence-r1.md#日常更新--用-git-批量预检) | 固定上游区间、Git 批量预检、冲突审查、增量验证与[每轮更新成本回执](upstream-convergence-r1.md#每轮更新成本回执) |
 
 ## 里程碑与当前演进
 
@@ -33,7 +34,7 @@
 | 文档 | 状态与范围 |
 | --- | --- |
 | [STABILITY-R1](stability-r1.md) | 日用前原生稳定性修复及隔离验收 |
-| [上游继承 R1](upstream-convergence-r1.md) | ToolBox 699ed4b、VCPChat 6f77337 的继承基线与验证边界 |
+| [上游继承 R1 历史基线](upstream-convergence-r1.md) | ToolBox 699ed4b、VCPChat 6f77337 的历史继承证据与验证边界；日常操作从现行流程入口开始 |
 | [桌面连接体验 R1](desktop-connection-experience-r1.md) | 连接、状态、配对与恢复的阶段记录 |
 | [原生人格与稳定身份](native-persona-lifecycle-r1.md) · [原生记忆](core-native-memory-r1.md) | 人格权威、资源授权、原生召回与执行接合 |
 | [R2 设备身份与 WS Ticket](rfcs/v2-device-identity-ws-ticket-r2.md) | 实现已入审查候选与生产版本；[传输专项测试](../tests/native/core-ws-transport-final.test.cjs)，生产实际范围见版本口径 |
@@ -52,6 +53,7 @@
 | 接入已有 Agent、迁移历史与附件 | [数据归属与迁移](ARCHITECTURE.md#存储检索与历史迁移) |
 | 排查数据库身份变化或进行冷备 | [数据库身份、备份与恢复](core-pilot-01-r.md#数据库身份备份与恢复) |
 | 管理正式原生插件、配置或排查回退 | [正式日用运维](ops-02-native-plugin-operations.md) |
+| 日常继承 VCPToolBox / VCPChat 上游更新 | [施工纪律](../AGENTS.md#上游更新前的集成回归) · [Git 批量预检及成本回执](upstream-convergence-r1.md#日常更新--用-git-批量预检) |
 | 核对日用实际验证范围 | [真实验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)；[Pilot 历史远程联验](evidence/core-pilot-01-r/remote.json) · [历史风险回执](evidence/core-pilot-01-r/pilot-risk.json) |
 | 追溯早期实现、决策或工程证据 | [历史档案索引](archive/README.md) |
 

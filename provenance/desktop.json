@@ -260,6 +260,7 @@
   "upstreamUpdateR2": {
     "releaseScope": "R2 Partial Convergence + Native Plugin Delivery",
     "integratedBase": "57e32b3c57eac807461963489f7aee40df0662a2",
+    "comparisonBase": "6f77337c42d1b7fdee00fc4ac6c75b3600177c1d",
     "comparisonTarget": "8a7d665547f50abf318986636e917c7dee57cede",
     "scope": "partial",
     "inherited": {
@@ -270,6 +271,11 @@
       "topicLibrary": "Inherit the native window, publisher assets, browsing, filtering and preview. The host reads only through the existing Core client or serialized local History after existing authority classification. No archive or category mutations are exposed.",
       "historyComparison": "Inherit structural JSON equality in the renderer refresh path, preserving the current attachment refresh and durable metadata reconciliation.",
       "standaloneWindows": "Inherit native Notes and Scriptorium window changes with the common document renderer; direct PDF range rendering, window pin lifecycle and Mermaid CRLF compatibility are also carried."
+    },
+    "nativeExperienceConvergence": {
+      "integratedBase": "dea27f78ad14c7480e4bc046aaf7c0c1f0a11763",
+      "composerPressure": "Native pressure ring, popover, styling and settings. Draft, attachment, scoped stream and current History projections use existing renderer owners. Formal manual compaction uses the Core route; the desktop does not infer an automatic Core threshold.",
+      "presentation": "Native prompt zoom, weather status and forecast, shared translator model/prompt contract, collapsed model trajectories, and shell, composer, chat, sidebar and settings CSS. The Music-dependent translation help is omitted."
     },
     "pending": [
       "Topic Library archive, restore, permanent purge, category edits and archive recovery are deferred. The upstream transaction moves standalone files and mutates local owner config, while Integrated Core owns topics, tombstones, and formal History. Recent-conversation sorting is deferred until topic activity is available from the existing authority.",

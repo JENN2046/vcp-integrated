@@ -3512,6 +3512,7 @@
   "upstreamUpdateR2": {
     "releaseScope": "R2 Partial Convergence + Native Plugin Delivery",
     "integratedBase": "57e32b3c57eac807461963489f7aee40df0662a2",
+    "comparisonBase": "699ed4b3a0c0b08124cb8f8cf14f7e154f00af24",
     "comparisonTarget": "b4afaaadd40455005665ddfac01a65e183fe67cd",
     "scope": "partial",
     "inherited": {

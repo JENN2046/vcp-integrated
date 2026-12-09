@@ -67,3 +67,67 @@ TopicSponsor 的已有目标投递与路由 22 项通过。上游 `mode=new_topi
 3. 远程 Core 联验在 Electron 冷读和同窗口重载后检查 A、B 两个隔离 Profile 的原生 History 均无正式消息，同时核对 Core SQLite 的终稿、Work 及删除回执。
 
 三端复验固定在修复提交 `9f2ad5e5bd7c03416db6f72694ca67edaa2f6584`，启动与结束均记录为干净工作树。Core SQLite 中按顺序读取的 6 个消息 ID 与 Chromium、实体 Redmi 读到的 ID 逐一相同，3 个独立身份的 3 条 Work 均为 completed；两端 Electron Profile 的本地正式 History 行数均为 0。默认原生回归现在为 100 项通过与 1 项已知 TODO，协作 14 项通过。旧 `4263734` 的三端摘要保留为历史证据；本次复验另行记录客户端脚本、preload、PWA 实载资源和源码提交。 [PR 复查三端回执](evidence/upstream-convergence-r1/pr5-review-three-clients.json)
+
+## 日常更新 · 用 Git 批量预检
+
+在独立的 Integrated 工作树固定本地提交，再从两个已有上游检出获取固定目标。使用
+`provenance/{server,desktop}.json` 中的已评审比较起点。R2 的
+`comparisonBase → comparisonTarget` 是历史比较区间，`scope: partial` 继续有效。
+开始下一轮时，比较基准与之前部分继承的区间分别记录。可用上一个目标做一次前向预检，
+但还需把未结缺口带入同轮审查，并用原比较起点复核相关路径，尤其是上游此后再未修改的路径。
+
+使用支持 `merge-tree --merge-base` 和 `-Xno-renames` 的 Git（实测 2.53）。
+以下用 R2 服务端固定区间演练，桌面使用同样入口和自己的来源记录。
+
+```bash
+upstream=/path/to/existing/VCPToolBox
+base=$(jq -r '.upstreamUpdateR2.comparisonBase' provenance/server.json)
+target=$(jq -r '.upstreamUpdateR2.comparisonTarget' provenance/server.json)
+preview=$(mktemp -d)/server
+scripts/preview-upstream-merge.sh server HEAD "$upstream" "$base" "$target" "$preview"
+tr '\0' '\n' < "$preview/conflicts.z"
+git --git-dir="$preview" diff --name-status refs/preview/local refs/preview/result
+```
+
+预检使用本地 Git 对象和显式三方基准。退出码 0 表示已生成结果，输出中的
+`Git merge status 1` 表示存在冲突。`merge-result.z` 保留 Git 的原始分类与诊断。
+预检目录与原检出分离。审查期间保留两端 Git 对象库，使用结束后可清理预检目录。同路径比较关闭重命名推断。逐项确认真实迁移及重定位。预览树可能含冲突标记和原始上游资产。
+
+用 Git 一次应用**已评审且无冲突**的路径，先核对补丁和当前提交。以下
+`reviewed_paths` 是操作者审核后明确填入的 Bash 数组，包含且只包含本轮接纳的文件名。
+检查 `conflicts.z` 时以 NUL 分隔的路径为准。批量应用前保持工作树与索引干净。
+
+```bash
+test "${#reviewed_paths[@]}" -gt 0 &&
+test "$(git rev-parse HEAD)" = "$(git --git-dir="$preview" rev-parse refs/preview/local)" &&
+test -z "$(git status --porcelain)" &&
+git --git-dir="$preview" --literal-pathspecs diff --binary --full-index \
+  refs/preview/local refs/preview/result -- "${reviewed_paths[@]}" > "$preview/reviewed.patch" &&
+git apply --index --check --whitespace=nowarn "$preview/reviewed.patch" &&
+git apply --index --whitespace=nowarn "$preview/reviewed.patch"
+```
+
+- 先审查配置、凭据、生成产物、二进制、插件清单启停变体及独立包锁。对于上游
+  `.json` 对应本地 `.json.block` 的清单，用上一版上游内容作基准复核改动，保留已认可的启停语义。
+- 其余冲突以实际写入和执行归属裁决。对照固定上游区间、预检结果和最终提交，
+  在来源记录注明每项有用户影响的保留、重定位和未继承能力。接纳冲突修复前复查语义。
+- 使用既有[集成回归入口](../AGENTS.md#上游更新前的集成回归)和
+  [真实验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)。本地先做受影响的定向回归，
+  在同一待合并树上使用现有 Integration Seam Gate。只在输入、目标 ABI 或运行闭包变化时重建对应资产。
+  已通过的无关实机证据继续有效。已批准的服务器发行采用[现有增量更新入口](native-git-update-r1.md)，
+  先看固定提交的计划，再按授权交付。
+
+### 每轮更新成本回执
+
+每次常规上游继承在已有 PR 中提交实际成本回执，引用既有 provenance、验收矩阵及必要日志；不另建长期任务清单或成本数据库。即使本轮为部分继承，也必须记录已纳入和未结的范围。
+
+| 项目 | 记录口径 |
+| --- | --- |
+| 固定输入与结果 | Integrated 基线、每个上游比较起点和目标提交、此前部分继承的未结范围、最终候选提交及 CI 待合并树。 |
+| 实际耗时 | 从固定本轮目标开始到候选验证完成的起止时间（含时区）及实际经过时间；可区分预检、冲突处理、构建验证、CI 等待和外部阻塞。不把单项工具调用耗时当作整体更新耗时。 |
+| Git 预检分类 | 按相同路径、文件模式及 blob 口径，分别记录已经与目标一致、干净更新为目标、干净更新并保留本地变体、无变化保留本地变体、Git 冲突；记录合并调用次数。各类不重复计数，注明分母与比较区间。 |
+| 实际继承处置 | 分别记录最终直接继承、自动合并保留本地差异、经人工处理的冲突或语义适配、保留现行实现及延期的路径/功能；注明归类口径。上游已不再改动的历史未结路径也须复核，单独说明，避免和新增变化重复计数。 |
+| 构建与重试 | 按服务端、桌面、PWA、原生组件等实际涉及的构建单元记录本地及 CI 构建次数、复用资产、失败与重试次数及原因；无法从日志确认的部分标为未知。 |
+| 私有差异与功能缺口 | 记录实际移除或恢复上游的私有补丁，尚未继承的原生功能、用户影响、延期依据与恢复入口；源码比较、实包交付及正式日用验收分别报告。 |
+
+评估维护成本时使用相同统计口径和可比范围，区分机械预检、人工语义处理和完整工程交付。PR #30 的 R2 对照仅证明同输入下合并结果等价、合并调用次数减少；下一次实际更新才是完整维护成本的验证。禁止通过改变分母、遗漏历史缺口、隐藏重试或降低必要验收标准制造改善。

@@ -604,7 +604,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             if (topicId) await runtime.define({ itemType, itemId, topicId }).catch(error => {
                 if (error.status !== 404) throw error;
             });
-            await runtime.send(workspaceRoute + '/remove-definition', { body: { kind: itemType, id: itemId, topicId, requestId } });
+            const { removed } = await runtime.send(workspaceRoute + '/remove-definition', { body: { kind: itemType, id: itemId, topicId, requestId } });
+            const observer = runtime.coreSingle.observer;
+            if (observer && removed.some(topic => topic.id === observer.key)) await runtime.coreSingle.close();
             const remaining = topicId ? current.topics.filter(topic => topic.id !== topicId) : [];
             await writeOwner(itemType, itemId, { ...current, topics: remaining, ...(!topicId && { _historyDeleting: true }),
                 current_topic_id: remaining.find(topic => topic.id === current.current_topic_id)?.id || remaining[0]?.id || null }, true);
