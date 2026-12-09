@@ -4,6 +4,7 @@
 import { section, switchField, select, range, custom, card, number } from './kernel.js';
 import { buildStreamAnimationCustomExample, buildStreamAnimationPreview } from '../render/widgets.js';
 
+const GPU_PREFERENCE_MODES = ['auto', 'high-performance', 'low-power'];
 const STREAM_ANIMATION_PRESETS = ['slide-left', 'fade', 'rise', 'scale', 'none', 'custom'];
 
 function buildStreamAnimationCustomRow(doc) {
@@ -27,6 +28,25 @@ function buildStreamAnimationCustomRow(doc) {
 }
 
 export const renderSettingsSection = section('render-settings', '消息渲染', [
+    card('gpuRenderingSettingsCard', {
+        cardKey: 'gpu-rendering',
+        title: 'GPU 渲染加速',
+        description: '选择双显卡设备上的图形与 WebGL 着色器渲染路由，影响主界面磨砂、VMusic 舞台与桌宠，修改后重启应用生效。',
+        fields: [
+            select('gpuPreference', {
+                rowId: 'gpuPreferenceSettingsRow',
+                groupRowClass: 'vcp-settings-row',
+                languageRow: { title: '显卡调度策略', description: '双显卡设备可选择偏好，实际使用的显卡由系统和驱动决定' },
+                hintStyle: null,
+                options: [
+                    { value: 'auto', label: '跟随系统默认' },
+                    { value: 'high-performance', label: '高性能独立显卡' },
+                    { value: 'low-power', label: '低功耗集成显卡' },
+                ],
+                save: { allowed: GPU_PREFERENCE_MODES, fallback: 'auto' },
+            }),
+        ],
+    }),
     card('smoothStreamingSettingsCard', {
         cardKey: 'smooth-streaming',
         title: '高级流式渲染',
