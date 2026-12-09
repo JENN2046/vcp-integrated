@@ -113,6 +113,12 @@ class SettingsValidator {
             hasIssues = true;
         }
 
+        const allowedGpuPreferences = new Set(['auto', 'high-performance', 'low-power']);
+        if (!allowedGpuPreferences.has(validated.gpuPreference)) {
+            validated.gpuPreference = 'auto';
+            hasIssues = true;
+        }
+
         const allowedStreamAnimationPresets = new Set(['slide-left', 'fade', 'rise', 'scale', 'none', 'custom']);
         if (!allowedStreamAnimationPresets.has(validated.streamAnimationPreset)) {
             validated.streamAnimationPreset = 'slide-left';
@@ -293,6 +299,7 @@ class SettingsManager extends EventEmitter {
             toolAutoApprovalEnabled: false,
             toolAutoApprovalRules: [],
             enableSmoothStreaming: false,
+            gpuPreference: 'auto',
             streamAnimationPreset: 'slide-left',
             streamAnimationDurationMs: 500,
             streamAnimationCustomCss: '',
@@ -448,6 +455,9 @@ class SettingsManager extends EventEmitter {
         }
         if (settings.topicSummaryModel === undefined || settings.topicSummaryModel === null) {
             settings.topicSummaryModel = this.defaultSettings.topicSummaryModel;
+        }
+        if (!['auto', 'high-performance', 'low-power'].includes(settings.gpuPreference)) {
+            settings.gpuPreference = this.defaultSettings.gpuPreference;
         }
         return settings;
     }

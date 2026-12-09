@@ -255,7 +255,7 @@ function fillFormRandomly(form, rng) {
     const inputs = form.querySelectorAll('input, textarea, select');
     for (const control of inputs) {
         // The new field is covered separately; preserve the historical seed sequence.
-        if (control.id === 'contextCompactionFallbackModel') continue;
+        if (['contextCompactionFallbackModel', 'gpuPreference'].includes(control.id)) continue;
         const type = control.type;
         if (type === 'file' || type === 'button' || type === 'submit' || control.disabled) continue;
         if (type === 'checkbox') {
@@ -327,6 +327,7 @@ function historicalPayload(payload) {
     delete profile.toolExpansion;
     delete profile.toolBubbleMotion;
     const historical = {...payload, appearanceProfile: profile};
+    delete historical.gpuPreference;
     delete historical.showTopbarWeather;
     delete historical.showComposerContextPressure;
     for (const key of ['enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt',
@@ -336,6 +337,26 @@ function historicalPayload(payload) {
     }
     return withoutExplicitConnections(historical);
 }
+
+test('原生三态 GPU 调度策略独立回填、保存及归一化', () => {
+    const isolated = new JSDOM('<form></form>').window.document;
+    const form = isolated.querySelector('form');
+    const sections = schemaSurfaceSections().filter(section => section.key === 'render-settings');
+    form.append(...renderSchemaSection(sections[0], isolated));
+    const control = form.querySelector('#gpuPreference');
+    assert.ok(control, 'render-settings exposes the native GPU preference');
+    assert.deepEqual([...control.options].map(opt => opt.value), ['auto', 'high-performance', 'low-power']);
+    const saved = () => collectSettings(sections, { ...makeScope(baseCurrentSettings()), doc: isolated, form }).gpuPreference;
+    assert.equal(control.value, 'auto');
+    assert.equal(saved(), 'auto');
+    for (const mode of ['high-performance', 'low-power', 'auto']) {
+        applySettings(sections, form, { gpuPreference: mode });
+        assert.equal(control.value, mode);
+        assert.equal(saved(), mode);
+    }
+    control.value = 'invalid-mode';
+    assert.equal(saved(), 'auto');
+});
 
 test('界面功能组件使用标准开关，天气和压力计默认开启且可独立回填和保存', () => {
     const isolated = new JSDOM('<form></form>').window.document;
