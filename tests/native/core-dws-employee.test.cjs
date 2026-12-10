@@ -104,7 +104,7 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     const root = await fs.mkdtemp('/tmp/nhc-');
     const configDir = path.join(root, 'dws');
     const socket = path.join(root, 'ipc', 'control.sock');
-    const { receipt } = await fixtureBinding(configDir);
+    const { receipt, runtime } = await fixtureBinding(configDir);
     const sharp = require(BOX + '/node_modules/sharp');
     const png = await sharp({ create: { width: 3, height: 3, channels: 3, background: '#ff0000' } }).png().toBuffer();
     const official = await officialBinary();
@@ -119,7 +119,7 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
         if (params.name === 'list_messages_by_ids') {
             const messageId = params.arguments.openMsgIds[0];
             lookedUp.push(messageId);
-            data = { messages: [{ openMessageId: messageId, openConversationId: messageId === 'group-img' ? 'group-b' : 'direct-a',
+            data = { messages: [{ openMessageId: messageId, openConversationId: ['wrong-target', 'group-img'].includes(messageId) ? 'group-b' : 'direct-a',
                 senderOpenDingTalkId: 'Dperson' }] };
         } else if (params.name === 'send_personal_message') {
             const quote = JSON.parse(params.arguments.content);
@@ -147,7 +147,7 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     const config = { name: 'Kaka', model: 'synthetic', systemPrompt: '{{agent:Kaka}}' };
     await f.core.local.defineAgent('kaka', { version: 0, config }, () => {});
     const seed = await f.define({ ownerId: 'kaka', config });
-    const dws = new DwsEmployee(f.core, { agentUuid: protocol.agentUuid, profile, binary, configDir, socket,
+    let dws = new DwsEmployee(f.core, { agentUuid: protocol.agentUuid, profile, binary, configDir, socket,
         owner: 'kaka', seed: seed.key, storageId: f.core.store.storageId,
         childEnv: { DINGTALK_CHAT_MCP_URL: origin + '/chat', DWS_CHAT_MCP_URL: origin + '/chat',
             DINGTALK_IM_MCP_URL: origin + '/im', DWS_IM_MCP_URL: origin + '/im',
@@ -165,6 +165,12 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     };
     await assert.rejects(ctl('register', null, { dwsProfile: 'wrong:profile' }));
     assert.equal((await ctl('register')).status, 'created');
+    const guard = path.join(runtime, 'lease-guard.json');
+    await fs.writeFile(guard, JSON.stringify({ agentUuid: protocol.agentUuid, revision: 1, runtimeInstanceId: 'unknown-fixture-instance' }));
+    assert.equal((await ctl('runtime', 'status')).runtimeState, 'unknown');
+    assert.equal((await ctl('runtime', 'start')).released, false, 'a new host must not replace the old guard');
+    assert.equal(JSON.parse(await fs.readFile(guard, 'utf8')).runtimeInstanceId, 'unknown-fixture-instance');
+    await fs.unlink(guard);
     const status = await ctl('runtime', 'start');
     assert.equal(status.transportReady, true);
     assert.equal(status.executorReady, true);
@@ -187,16 +193,31 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     assert.ok(!f.core.local.allTopicRows().some(topic => topic.id === row.conversation_id));
 
     const group = await dws.ingest(event('group-img', { type: 'user_im_message_receive_at', conversation_id: 'group-b',
-        content: '请描述图 [图片消息](mediaId=asset)' }));
+        content: '松柏松柏 请描述图 [图片消息](mediaId=asset)' }));
     await wait(() => f.core.store.work(group)?.status === 'completed');
     assert.notEqual(f.core.store.work(group).conversation_id, row.conversation_id);
     assert.match(JSON.stringify(provider.calls.at(-1)), /image_url/);
+    const quoted = await dws.ingest(event('quoted', {
+        quoted_message: { conversation_id: 'direct-a', message_id: 'first',
+            sender: 'Dperson', content: '[图片消息](mediaId=old-asset)' }
+    }));
+    await wait(() => f.core.store.work(quoted)?.status === 'completed', 'quoted image reaches Kaka');
+    assert.match(JSON.stringify(provider.calls.at(-1)), /image_url/);
+    await fs.writeFile(path.join(configDir, 'media.png'), 'not an image');
+    await assert.rejects(dws.ingest(event('invalid-media', { content: '[图片消息](mediaId=invalid)' })));
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM works WHERE json_extract(external_source_json,'$.message')='invalid-media'").get().n, 0);
     if (process.env.VCP_CORE_CDS_BINARY) {
         const actor = dws.acceptedActor(row);
         const topic = f.core.resolveAcceptedTopic(row);
         const windows = await f.core.searchMemories(topic, actor, { query: '桃花' });
         assert.ok(windows.windows.length, JSON.stringify(windows));
         assert.ok(windows.windows.every(window => window.topicId === topic.key));
+        const otherWork = f.core.store.work(group);
+        const otherTopic = f.core.resolveAcceptedTopic(otherWork);
+        const other = await f.core.searchMemories(otherTopic, dws.acceptedActor(otherWork), { query: '松柏' });
+        assert.ok(other.windows.length);
+        assert.ok(other.windows.every(window => window.topicId === otherTopic.key));
+        assert.deepEqual((await f.core.searchMemories(topic, actor, { query: '松柏' })).windows, []);
     }
     const manifest = require(path.resolve(__dirname, '../../apps/desktop/VCPDistributedServer/Plugin/TopicMemo/plugin-manifest.json'));
     const plugins = chat.config.pluginManager.plugins;
@@ -214,6 +235,42 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     await wait(() => f.core.store.work(toolWork)?.status === 'completed');
     assert.equal(f.core.store.db.prepare("SELECT status FROM work_invocations WHERE work_id=? AND plugin_name='TopicMemo'").get(toolWork).status, 'returned');
     assert.match(JSON.stringify(provider.calls.at(-1).messages), /桃花/);
+    const aaDir = path.join(BOX, 'Plugin', 'AgentAssistant');
+    await fs.writeFile(path.join(aaDir, 'config.json'), JSON.stringify({
+        delegationMaxRounds: 2, delegationTimeout: 60000,
+        agents: [{ baseName: 'NHC', modelId: 'dws-child', chineseName: 'NHC delegate', systemPrompt: 'Isolated delegation.' }]
+    }), { flag: 'wx' });
+    const assistant = require(path.join(aaDir, 'AgentAssistant'));
+    assistant.initialize({ PORT: '1', Key: 'fixture-key' }, {});
+    t.after(async () => { await assistant.shutdown(); await fs.unlink(path.join(aaDir, 'config.json')); });
+    plugins.set('AgentAssistant', { name: 'AgentAssistant', pluginType: 'hybridservice', communication: { protocol: 'direct' } });
+    chat.config.pluginManager.serviceModules.set('AgentAssistant', { module: assistant });
+    plugins.set('NHCChildTool', { name: 'NHCChildTool', pluginType: 'hybridservice', communication: { protocol: 'direct' } });
+    chat.config.pluginManager.serviceModules.set('NHCChildTool', { module: { async processToolCall() {
+        return 'isolated child tool result';
+    } } });
+    const toolText = (name, fields) => ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」' + name + '「末」,',
+        ...Object.entries(fields).map(([key, value]) => key + ':「始」' + value + '「末」,'), '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+    let parentRound = 0, childTurns = 0;
+    provider.setReply((body, res) => {
+        const content = body.model === 'dws-child'
+            ? (++childTurns === 1 ? toolText('NHCChildTool', {}) : '[[Flowlock::Complete]]\nprivate child proof')
+            : parentRound++ === 0 ? toolText('AgentAssistant', {
+                agent_name: 'NHC delegate', task_delegation: 'true', prompt: 'Use the isolated child tool.'
+            }) : 'parent reply';
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+    });
+    const delegate = await dws.ingest(event('delegate'));
+    let task;
+    await wait(async () => {
+        const work = f.core.store.work(delegate);
+        if (work.status !== 'completed') return false;
+        [task] = await f.core.runner.agentAssistant.list(work);
+        return task?.state === 'completed';
+    }, 'native DWS AA delegation');
+    assert.equal(childTurns, 2);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) AS n FROM work_invocations WHERE plugin_name='NHCChildTool'").get().n, 0);
+    assert.match(f.core.runner.agentAssistant.result(f.core.store.work(delegate), task.id).content, /private child proof/);
     const unknown = await dws.ingest(event('unknown'));
     await wait(() => f.core.store.work(unknown)?.external_delivery_json?.includes('"unknown"'));
     assert.equal(f.core.store.work(unknown).status, 'completed');
@@ -225,6 +282,10 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
         assert.equal(sentByDws.filter(reply => reply.referenceOpenMessageId === 'unknown').length, 1);
         assert.equal(sentByDws.find(reply => reply.referenceOpenMessageId === 'first').content, 'core reply');
         assert.equal(JSON.parse(f.core.store.work(unknown).external_delivery_json).messageId, 'reply-unknown');
+        const mismatch = await dws.ingest(event('wrong-target'));
+        await wait(() => f.core.store.work(mismatch)?.external_delivery_json?.includes('"unknown"'));
+        assert.ok(lookedUp.includes('wrong-target'));
+        assert.ok(!sentByDws.some(reply => reply.referenceOpenMessageId === 'wrong-target'));
     }
 
     f.core.runner.scheduled = true;
@@ -242,13 +303,38 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     assert.throws(() => f.core.store.control(row.conversation_id, 'another-principal', 'cancel-fixture', cancelled, 'cancel'),
         { code: 'WORK_CONTROL_FORBIDDEN' });
     assert.equal(f.core.store.control(row.conversation_id, actor.principal, 'cancel-fixture', cancelled, 'cancel').status, 'cancelled');
-    const revoked = await dws.ingest(event('revoked'));
+    const pending = await dws.ingest(event('pending-final'));
     const stopped = await ctl('runtime', 'stop');
     assert.equal(stopped.runtimeInstanceId, status.runtimeInstanceId);
     assert.equal(stopped.released, true);
     assert.equal(dws.authority(row), true);
     await ctl('runtime', 'release');
     assert.equal(dws.authority(row), true, 'host release precedes the official unbind receipt');
+    await fs.rename(receipt, receipt + '.held');
+    f.core.store.db.prepare("UPDATE works SET status='running',dispatched=1 WHERE id=?").run(pending);
+    f.core.store.saveFinal(f.core.store.work(pending), 'saved official final');
+    const restoredCore = await f.restart({ dwsEmployee: dws.config });
+    dws = restoredCore.dws;
+    assert.equal(restoredCore.store.work(pending).status, 'running');
+    assert.match(restoredCore.store.work(pending).pending_final_json, /saved official final/);
+    await fs.rename(receipt + '.held', receipt);
+    dws.listen();
+    await wait(() => dws.server.listening);
+    assert.equal((await ctl('runtime', 'start')).transportReady, true);
+    await wait(() => restoredCore.store.work(pending).status === 'completed', 'original pending final recovered');
+    await dws.ingest(event('unknown', { event_id: 'restart-replay' }));
+    assert.equal(JSON.parse(restoredCore.store.work(unknown).external_delivery_json).state, 'unknown');
+    assert.equal((await fs.readFile(path.join(configDir, 'delivery'), 'utf8')).split('unknown').length - 1, 1);
+    // Inject the durable state left by a crash after reservation and before the CLI result.
+    const held = restoredCore.store.db.prepare("UPDATE works SET external_delivery_json=? WHERE id=? AND external_delivery_json IS NULL")
+        .run(JSON.stringify({ key: 'held-original-key', state: 'dispatching' }), pending);
+    assert.equal(held.changes, 1);
+    await dws.ingest(event('pending-final', { event_id: 'held-replay' }));
+    assert.equal(JSON.parse(restoredCore.store.work(pending).external_delivery_json).key, 'held-original-key');
+    assert.doesNotMatch(await fs.readFile(path.join(configDir, 'delivery'), 'utf8'), /pending-final/);
+    f.core.runner.scheduled = true;
+    const revoked = await dws.ingest(event('revoked'));
+    await ctl('runtime', 'stop');
     await fs.writeFile(receipt, JSON.stringify({ ...binding, bindingRevision: 2, bindingState: 'unbound', desiredState: 'stopped' }));
     f.core.runner.scheduled = false;
     f.core.runner.recoverExternal();
@@ -272,6 +358,11 @@ test('official v1.0.71 DWS Tool discovery, preview and confirmation boundary', a
     await assert.rejects(tool.execute({ ...publish, command: 'Execute' }), /DWS_CONFIRMATION_REQUIRED/);
     await assert.rejects(tool.execute({ ...publish, command: 'ExecuteConfirmed' }), { code: 'CORE_TRUSTED_APPROVAL_REQUIRED' });
     await assert.rejects(tool.execute({ command: 'Preview', cliPath: 'todo task list', parameters: { profile: 'other' } }), /DWS_PARAMETERS_INVALID/);
+    const raw = { method: 'GET', endpoint: 'https://api.dingtalk.com/v1.0/microApp/allApps' };
+    const rawPreview = await tool.execute({ ...raw, command: 'OpenApiPreview' });
+    assert.match(JSON.stringify(rawPreview), /\/v1\.0\/microApp\/allApps/);
+    await assert.rejects(tool.execute({ ...raw, command: 'OpenApiRead', method: 'POST' }), /DWS_CONFIRMATION_REQUIRED/);
+    await assert.rejects(tool.execute({ ...raw, command: 'OpenApiConfirmed', method: 'POST' }), { code: 'CORE_TRUSTED_APPROVAL_REQUIRED' });
 });
 
 test('official Skills index and real CLI read and confirmed write against loopback MCP', async t => {
@@ -320,7 +411,7 @@ proc.on('close', code => process.exitCode = code ?? 1);
         HTTP_PROXY: local, HTTPS_PROXY: local, NO_PROXY: '127.0.0.1'
     } });
     const read = await tool.execute({ command: 'Execute', cliPath: 'todo task list' });
-    assert.equal(read.fixtureId, 'accepted-by-loopback');
+    assert.equal(read.data.fixtureId, 'accepted-by-loopback');
     assert.equal(calls[0].name, 'get_user_todos_in_current_org');
     const write = { cliPath: 'todo task delete', parameters: { 'task-id': 'fixture-task' } };
     const schema = await tool.execute({ command: 'Schema', cliPath: write.cliPath });
@@ -334,7 +425,7 @@ proc.on('close', code => process.exitCode = code ?? 1);
         coreNativeAuthority: { assert(name, resource) { assert.equal(name, 'dwsProfiles'); assert.equal(resource, sha(profile)); }, assertCurrent() {} }
     }, () => native.withTrustedToolApproval(() => { approvalChecks++; }, () =>
         tool.execute({ ...write, command: 'ExecuteConfirmed' })));
-    assert.equal(confirmed.fixtureId, 'accepted-by-loopback');
+    assert.equal(confirmed.data.fixtureId, 'accepted-by-loopback');
     assert.equal(approvalChecks, 1);
     assert.equal(calls.length, 2);
     assert.equal(calls[1].arguments.taskId, 'fixture-task');

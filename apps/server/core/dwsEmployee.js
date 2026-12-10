@@ -268,7 +268,7 @@ class DwsEmployee {
     }
 
     async deliver(work) {
-        if (!this.accepting || !this.acceptedActor(work) || !work.external_source_json) return;
+        if (!this.accepting || !this.transportReady || !this.acceptedActor(work) || !work.external_source_json) return;
         const reply = this.db.prepare(`SELECT content FROM messages WHERE id=? AND conversation_id=?
             AND source_work_id=? AND role='assistant' AND deleted=0`).get(work.reply_message_id, work.conversation_id, work.id);
         const text = projectPreview(reply?.content).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
@@ -344,7 +344,7 @@ class DwsEmployee {
             case 'status':
                 break;
             case 'start':
-                if (!this.starting && !this.worker && !this.lease && !this.leaseUnknown && !this.closing && !this.binding.revoked) {
+                if (!this.starting && this.status(revision).released && !this.closing && !this.binding.revoked) {
                     this.starting = this.start(revision).finally(() => { this.starting = null; });
                 }
                 await this.starting;
@@ -526,9 +526,11 @@ class DwsEmployee {
         });
         this.server.on('error', error => console.warn('[DWS employee] IPC unavailable', error.code || error.name));
         this.server.listen(socket, () => { fs.chmodSync(socket, 0o600); });
-        fs.watchFile(this.bindingFile, { persistent: false, interval: 1000 }, this.bindingChanged = () => {
-            if (!this.closing) this.core.runner.recoverExternal();
-        });
+        this.bindingChanged = (current, previous) => {
+            if (!this.closing && (current.mtimeMs !== previous.mtimeMs || current.ino !== previous.ino ||
+                current.size !== previous.size)) this.core.runner.recoverExternal();
+        };
+        fs.watchFile(this.bindingFile, { persistent: false, interval: 1000 }, this.bindingChanged);
     }
 
     beginDrain() {
