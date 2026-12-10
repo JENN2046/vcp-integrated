@@ -25,7 +25,11 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
     let studioCoordination = null;
     try { studioCoordination = require('./studioCoordination').studioCoordinationConfig(env); }
     catch { console.warn('[Core] STUDIO_COORDINATION_CONFIG_INVALID; coordination entry disabled'); }
-    const core = new CoreService({ orderChat, studioCoordination, directory, workspace: configuredWorkspace || 'personal', chat, modelCatalog,
+    const { dwsEmployeeConfig } = require('./dwsEmployee');
+    let dwsEmployee = null;
+    try { dwsEmployee = dwsEmployeeConfig(env); }
+    catch { console.warn('[Core] DWS_CONFIG_INVALID; private DWS entry disabled'); }
+    const core = new CoreService({ orderChat, studioCoordination, dwsEmployee, directory, workspace: configuredWorkspace || 'personal', chat, modelCatalog,
         defaultAgentModel: env.VCP_CORE_DEFAULT_AGENT_MODEL,
         ...(remote && { remoteConfig: { origin: remoteOrigin, publicOrigin: env.VCP_CORE_PUBLIC_ORIGIN, hours, speech }, nativeStickers }) });
     if (timedQueue && pluginManager) {
@@ -44,7 +48,7 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
                 findInvocation: (id, workId) => core.store.db.prepare(
                     'SELECT plugin_name, status FROM work_invocations WHERE id=? AND work_id=?'
                 ).get(id, workId),
-                readNativeGrants: core.readNativeGrants,
+                readNativeGrants: core.readNativeGrants, grantsForTopic: topic => core.grantsForTopic(topic),
                 nativeContext: (work, topic, signal, fence, { config, agent }) => ({
                     ...(!config.game && !config.sponsoredByWorkId && {
                         coreSponsor: (invocation, args) => core.deliverSponsoredMessage(work, invocation, args, agent, fence)
@@ -94,6 +98,8 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
         core.checkStorage(req);
         return core.local.actor;
     }));
+    try { core.dws?.listen(); }
+    catch (error) { console.warn('[Core] DWS entry unavailable', error.code || error.name); }
     return core;
 }
 

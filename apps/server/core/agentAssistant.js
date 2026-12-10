@@ -10,8 +10,8 @@ const active = new Set(['accepted', 'waiting', 'running', 'cancelling']);
 const terminal = new Set(['completed', 'failed', 'cancelled', 'stopped']);
 
 class CoreAgentAssistant {
-    constructor({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias, trajectory }) {
-        Object.assign(this, { store, chat, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias, trajectory });
+    constructor({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic, resolveAgentAlias, trajectory }) {
+        Object.assign(this, { store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic, resolveAgentAlias, trajectory });
         this.attempts = new Map();
         this.closed = false;
         store.db.exec(`
@@ -42,7 +42,7 @@ class CoreAgentAssistant {
         };
         const body = structuredClone(packet);
         fence();
-        const config = createWorkAuthority(this.readNativeGrants, topic.workspace,
+        const config = createWorkAuthority(this.grantsForTopic?.(topic) || this.readNativeGrants, topic.workspace,
             'aa:' + agent.baseName, fence, persona);
         let committed;
         const sink = new CoreTurnSink({ signal, observe() {}, present() {}, commit: value => {
@@ -112,8 +112,9 @@ class CoreAgentAssistant {
         }
         // Pin the binding selection for the entire accepted task, including later rounds.
         // The returned reader still checks live operator revocation before resource use.
-        const grantReader = this.readNativeGrants?.forExecution?.(topic.workspace,
-            'aa:' + identity.agentBaseName, persona) || this.readNativeGrants;
+        const scoped = this.grantsForTopic?.(topic) || this.readNativeGrants;
+        const grantReader = scoped?.forExecution?.(topic.workspace,
+            'aa:' + identity.agentBaseName, persona) || scoped;
         const invocation = this.store.db.prepare("SELECT 1 FROM work_invocations WHERE id=? AND work_id=? AND plugin_name=? AND status='dispatched'")
             .get(identity.invocationId, work.id, plugin);
         if (!invocation) throw failure('CORE_AA_INVOCATION_REQUIRED');

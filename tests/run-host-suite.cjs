@@ -54,6 +54,7 @@ function runSuite(suite, args) {
             stdio: 'inherit',
             env: {
                 PATH: process.env.PATH,
+                ...(process.env.JSO_TEST_ROOT && { JSO_TEST_ROOT: process.env.JSO_TEST_ROOT }),
                 HOME: run,
                 CHROME_BIN: browser,
                 LANG: 'C.UTF-8',

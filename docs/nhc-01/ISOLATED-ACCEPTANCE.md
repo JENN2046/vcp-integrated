@@ -1,0 +1,44 @@
+# NHC-01 · 隔离施工与证据
+
+施工基线 `1aac7f2` 已包含 [PR #37 的评审合同](../nhc-prep-01/ARCHITECTURE.md)。DWS 固定 v1.0.71，提交 `d59df15787f8044d2c9b7f5b188b4893318ef887`。真实钉钉平台、生产部署及真实业务操作不属于本轮证据。
+
+## 隔离入口
+
+- [DWS 接合](../../apps/server/core/dwsEmployee.js) 由 Core host 运行。默认关闭。仅在专用 Core 数据库通过 `VCP_DWS_CORE_STORAGE_ID` 显式绑定，并配置 `VCP_DWS_EMPLOYEE`、`VCP_DWS_EMPLOYEE_PROFILE`、`VCP_DWS_KAKA_OWNER`、`VCP_DWS_KAKA_SEED`、`VCP_DWS_BINARY`、`VCP_DWS_CONFIG_DIR` 与 `VCP_DWS_SOCKET`。后四项使用绝对路径或正式 Topic key（seed）。IPC 目录须由同一用户拥有，权限 0700。
+- [短命令](../../apps/server/bin/dsh-dingtalk) 随应用文件分发，名称仅由专用 DWS 进程的 PATH 解析。同机其他 DSH 的命令、配置、Profile 和运行实例继续使用其原路径。CLI channel 仍是 `dsh`。
+- 指定可选 `VCP_DWS_RESOURCE_GRANTS_FILE` 时，以当前接入摘要和 revision 校验私有 JSON 的 `binding`、`revision`、`resources`。每个资源权限取原生 grant 与接入范围的交集。DWS Tool 的 Profile 用 SHA-256 摘要作为 `dwsProfiles` 中的资源 ID。配置作用域不改变原生审批或正式会话归属。
+- 员工 stop/release 先完成本地停止，与后续 DWS 正式 unbind 回执分别处理。接合关闭或原绑定暂不可核实时，保留原 Work 与回执。旧版本回退须先验证对 DWS 隐藏话题的读取兼容，沿用已评审的数据库回退边界。
+
+## 独立 Tool 与 Skills
+
+[DWS Tool](../../apps/server/Plugin/DWS/DWS.js) 使用现有 ToolBox direct 插件入口。隔离候选显式启用 `Plugin/DWS/plugin-manifest.json.block`，用 `VCP_DWS_TOOL_BINARY`、`VCP_DWS_TOOL_CONFIG_DIR` 和 `VCP_DWS_TOOL_PROFILE` 配置独立 CLI 身份。Tool 与数字员工接合可分别启停。Schema、Preview、Execute、ExecuteConfirmed 对应官方叶子发现、预演、直接执行和已确认执行。ExecuteConfirmed 使用原生可信人类审批及稳定 requestId。CLI 参数由其 leaf Schema 约束。Tool 保留命令返回的业务对象；执行过程或回执不明确时不重放。
+
+从同版发行包提取 `mono/`（或独立选用官方 multi 产品包），保留 references、LICENSE 与 NOTICE。把所选目录加入现有 SkillBridge 技能根，随集成配置安装。用官方 Skill 选 `cliPath`，用 DWS Tool 执行；业务确认按 leaf Schema。二进制和 Skills 使用同一发行，验证两个归档哈希：
+
+| 归档 | SHA-256 |
+| --- | --- |
+| dws-linux-amd64.tar.gz | `5fbd26ca9861cefef071b02c0bde05826abb9bc48226bc4644d8f6d3d34dce2f` |
+| dws-skills.zip | `34957be184831f82ef6419e7ca95c1279155b358ee013e6b42c19c38263228c4` |
+
+[隔离测试](../../tests/native/core-dws-employee.test.cjs) 用官方二进制与 SkillBridge 读取发布的 mono Skill，保留相对 references。真实 CLI 查询 leaf Schema，并对读命令、员工发布命令执行 dry-run。对 loopback MCP，普通读送达 `get_user_todos_in_current_org`，未确认写产生零 MCP 写调用；注入受信回执断言后，一个原始删除请求及其 taskId 到达夹具。测试只用虚构 Profile 和 token，可信人类端到端操作仍由现有原生审批用例和后续平台验收覆盖。官方 Schema 未公开的能力（含 raw OpenAPI 探索路线）当前未通过此 Tool 交付。
+
+## 证据回执
+
+| 验收 | 本轮实际证据与剩余范围 |
+| --- | --- |
+| I01 | 真实 DWS capabilities、binding、lease／release 通过；私有 IPC 拒绝错 Profile，连接就绪取自独立 transport 事件。Consumer 由本机 NDJSON 夹具代替；旧实例竞争与异常 guard 恢复待完整故障矩阵 |
+| I02–I03 | NDJSON → 原生 Kaka → Core Work → DWS 引用回复完成；自消息/普通群消息过滤、原消息重投去重、冲突拒绝、私聊/群区分、桌面默认不可列或按 ID 读取 |
+| I04–I05 | 真实 CDS 单题投影及原生 TopicMemo 返回通过；图片走真实 AttachmentStore 进入 Provider 的 image part。跨入口获权长期记忆、双会话索引轮换、引用和转发定位需要追加专项 |
+| I06 | DWS 回合原生 ToolBox 工具调用和投递投影已运行；现有 AA 任务与原生审批回归通过。DWS 回合下的两轮 AA 与可信人类审批还需专项证据 |
+| I07–I08 | 已运行排队取消、暂不可核实保留原 Work、官方 unbind 回执撤销及重投不重发。实际 v1.0.71 引用回复调用 loopback IM/chat，已确认与未知投递独立于 Core completed，并保留可得消息 ID。原生已有完整 Work 进程恢复测试通过；DWS 下行占位后强制退出仍待注入验证 |
+| I09 | 原生定向回归 50 通过、1 项 JSO 联验初次跳过。随后固定 JSO 审查配套 `75331db6f5c59c645242d7afc945f00f8ca248ed` 重跑两个 JSO 测试均通过。桌面 core-local 与 core-remote 隔离入口受本机 Chromium 沙箱限制，去沙箱运行也被原验收断言拒绝。待原有 Integration Seam Gate 的沙箱运行结果 |
+| P01–P04 | 待另外授权 |
+
+复跑隔离证据时，把已校验的 `dws` 和 `dws-skills.zip` 放在同一私有目录，将目录加入测试用 PATH。使用 Node 24 和本仓锁定依赖，生成共享渲染规则及移动资产，准备匹配权威戳的 CDS 二进制。
+
+```sh
+node apps/desktop/scripts/build-shared-renderer-rules.cjs
+npm run build:mobile
+npm run test:native -- -- core-dws-employee.test.cjs
+JSO_TEST_ROOT=/absolute/path/to/reviewed-jso-source npm run test:native -- -- core-order-chat.test.cjs core-studio-coordination.test.cjs
+```

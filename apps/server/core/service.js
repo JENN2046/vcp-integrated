@@ -51,7 +51,7 @@ function regenerationTarget(id, revision, body) {
 }
 
 class CoreService {
-    constructor({ directory, workspace, chat, agentManager, remoteConfig, orderChat, studioCoordination, modelCatalog, defaultAgentModel, nativeStickers, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
+    constructor({ directory, workspace, chat, agentManager, remoteConfig, orderChat, studioCoordination, dwsEmployee, modelCatalog, defaultAgentModel, nativeStickers, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
         if (!path.isAbsolute(directory) || directory === path.parse(directory).root) throw failure('CORE_DATA_DIRECTORY_REQUIRED');
         fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
         directory = fs.realpathSync(directory);
@@ -100,7 +100,15 @@ class CoreService {
         });
         try { this.trajectory = openTrajectory(directory, this.store.storageId); }
         catch { console.warn('[Core] Native model trajectory storage unavailable'); }
+        this.dws = null;
+        if (dwsEmployee) {
+            try { this.dws = new (require('./dwsEmployee').DwsEmployee)(this, dwsEmployee); }
+            catch (error) { console.warn('[Core] DWS entry unavailable', error.code || error.name); }
+        }
         this.runner = new CoreRunner({
+            recoverAuthority: work => this.recoverAuthority(work),
+            isExternalWork: work => work.principal.startsWith('dws:'),
+            grantsForTopic: topic => this.grantsForTopic(topic),
             trajectory: this.trajectory,
             store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext,
             resolveAcceptedTopic: (work, speaker) => this.resolveAcceptedTopic(work, speaker),
@@ -160,6 +168,7 @@ class CoreService {
 
     topic(actor, workspace, key, permission) {
         if (workspace !== this.workspace) throw failure('CORE_WORKSPACE_NOT_ENABLED', 404);
+        if (actor?.kind === 'dws') this.dws.assertActor(actor);
         const row = this.local.topic(actor, workspace, key, permission);
         if (row.id !== key) throw failure('CORE_CONVERSATION_MOVED');
         const topicGame = this.groupMode(row) === 'game';
@@ -172,10 +181,24 @@ class CoreService {
         return topic;
     }
 
+    recoverAuthority(work) {
+        if (!work.principal.startsWith('dws:')) return Boolean(this.resolveAcceptedTopic(work));
+        if (!this.dws) return undefined;
+        const state = this.dws.authority(work);
+        return state === true ? Boolean(this.resolveAcceptedTopic(work)) : state;
+    }
+
+    grantsForTopic(topic) {
+        return topic.actor?.kind === 'dws'
+            ? require('./nativeCapabilityGrants').restrictGrantReader(this.readNativeGrants, () => this.dws.resources(topic.actor))
+            : this.readNativeGrants;
+    }
+
     liveActor(principal, permission = 'execute') {
         if (principal === this.local.actor.principal) return this.local.actor;
         if (this.studioCoordination?.actor.principal === principal) return this.studioCoordination.actor;
         if (this.orderChat && principal.startsWith('order:')) return this.orderChat.actor(principal.slice(6));
+        if (principal.startsWith('dws:') && this.dws) return this.dws.liveActor(principal);
         if (this.remote) return this.remote.live(principal, permission);
         throw failure('WORK_AUTHORITY_REVOKED', 403);
     }
@@ -183,7 +206,8 @@ class CoreService {
     resolveAcceptedTopic(work, speaker) {
         try {
             if (speaker && this.local.ownerRecord('agent', speaker)?.deleted) return null;
-            const actor = this.liveActor(work.principal);
+            const actor = work.principal.startsWith('dws:') ? this.dws?.acceptedActor(work) : this.liveActor(work.principal);
+            if (!actor) return null;
             if (actor.kind === 'studioCoordination') {
                 const target = this.studioCoordination.topic();
                 return target.key === work.conversation_id ? target : null;
@@ -296,7 +320,10 @@ class CoreService {
                 }
             }
             return {
-                config, attachments: files, ...(config.group && { senderName: config.executionPolicy?.userName || '用户' }), ...(options.flowlock && { senderName: 'Flowlock' }), desktopReferences: refs.map(ref => ({ ...ref, sourceId: actor.sourceId })),
+                config: actor.kind === 'dws' ? { ...config, externalActor: actor.identity } : config,
+                ...(options.externalSource && { externalSource: options.externalSource }),
+                ...(options.senderName && { senderName: options.senderName }),
+                attachments: files, ...(config.group && { senderName: config.executionPolicy?.userName || '用户' }), ...(options.flowlock && { senderName: 'Flowlock' }), desktopReferences: refs.map(ref => ({ ...ref, sourceId: actor.sourceId })),
                 ...(principal.startsWith('mobile:') && { recovery: {
                     version: 1, kind: 'message', sessionMarker: sessionMarker(principal.slice(7)),
                     payloadHash: payloadHash({ topicKey: topic.key, kind: 'message', payload: { requestId, text, attachments, ...override } })
@@ -478,7 +505,7 @@ class CoreService {
         if (command === 'CheckTopicOwnership') {
             if (typeof args.topic_id !== 'string' || !args.topic_id) throw failure('INVALID_TOPIC_SPONSOR_TARGET', 400);
             const targets = this.store.db.prepare(
-                "SELECT id FROM core_topics WHERE deleted=0 AND origin_source NOT LIKE 'order:%' AND (id=? OR native_topic=?) ORDER BY id"
+                "SELECT id FROM core_topics WHERE deleted=0 AND origin_source NOT LIKE 'order:%' AND origin_source NOT LIKE 'dws:%' AND (id=? OR native_topic=?) ORDER BY id"
             ).all(args.topic_id, args.topic_id).flatMap(({ id }) => {
                 try {
                     const item = this.topic(source.actor, source.workspace, id, 'read');
@@ -591,6 +618,13 @@ class CoreService {
 
     memoryAgent(query, authority, capability, actor) {
         if (typeof query !== 'string' || !query.trim() || query.length > 200) throw failure('INVALID_MEMORY_QUERY', 400);
+        if (actor.kind === 'dws') {
+            const topic = this.topic(actor, authority.workspace, actor.topicKey, 'read');
+            const name = this.configuration(topic).name;
+            if (query !== topic.ownerId && !name.includes(query)) throw denied();
+            authority.assert(capability, topic.ownerId);
+            return { uuid: topic.ownerId, name, topics: [{ id: topic.key, name: this.local.definition(this.local.row(topic.workspace, topic.key)).name }] };
+        }
         const agents = this.local.findAgents(query, this.historyDeleted);
         const matches = agents.filter(agent => authority.allows(capability, agent.uuid, { track: false }));
         const exact = matches.find(agent => agent.uuid === query);
@@ -653,8 +687,10 @@ class CoreService {
         if (typeof query !== 'string' || !query.trim() || query.length > 4096) throw failure('INVALID_MEMORY_QUERY', 400);
         const readTopics = () => {
             actor = this.liveActor(actor.principal, 'read');
-            this.local.authorize(actor, topic.workspace, 'read');
-            return this.local.topicRows(topic.ownerType, topic.ownerId).flatMap(row => {
+            const rows = actor.kind === 'dws'
+                ? [this.local.topic(actor, topic.workspace, actor.topicKey, 'read')]
+                : (this.local.authorize(actor, topic.workspace, 'read'), this.local.topicRows(topic.ownerType, topic.ownerId));
+            return rows.flatMap(row => {
                 try { this.topic(actor, topic.workspace, row.id, 'read'); }
                 catch (error) { if (error.status === 403 || error.status === 404) return []; throw error; }
                 return [{ id: row.id, name: this.local.definition(row).name,
@@ -673,7 +709,7 @@ class CoreService {
             resultLimit: integer(request.resultLimit, 8, 1, 100),
             maxChars: integer(request.maxChars, 60000, 1, 1000000)
         };
-        const result = await this.cds.search(topic, readTopics, params);
+        const result = await this.cds.search(topic, readTopics, params, actor.kind === 'dws' ? topic.key : undefined);
         const currentActor = this.liveActor(actor.principal, 'read');
         for (const window of result.windows || []) {
             const owner = this.topic(currentActor, topic.workspace, window.topicId, 'read');
@@ -1262,6 +1298,7 @@ class CoreService {
     }
 
     beginDrain() {
+        this.dws?.beginDrain();
         this.compaction.beginDrain();
         this.runner.beginDrain();
         this.remote?.speech?.close();
@@ -1272,6 +1309,7 @@ class CoreService {
     async close() {
         this.beginDrain();
         this.unregisterTrustedHuman?.();
+        await this.dws?.close();
         await this.compaction.close();
         const jev = this.jev?.close();
         await this.runner.close();

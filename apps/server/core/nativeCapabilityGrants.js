@@ -245,3 +245,26 @@ function denied() {
 
 module.exports = { createGrantReader, createWorkAuthority, denied,
     isDeniedBeforeEffect: error => rejectedBeforeEffect.has(error) };
+
+// External execution retains the native grant authority and intersects it
+// with resources explicitly granted to that binding. Implicit owner grants
+// are never sufficient by themselves for an external actor.
+module.exports.restrictGrantReader = (reader, resources) => {
+    const intersect = original => {
+        const allowed = resources();
+        const result = {};
+        for (const capability of Object.keys(allowed)) {
+            if (Array.isArray(original[capability])) {
+                result[capability] = original[capability].filter(name => allowed[capability].includes(name));
+            }
+        }
+        if (allowed.diaries?.includes(original[personalDomain])) result[personalDomain] = original[personalDomain];
+        return result;
+    };
+    const restricted = (workspace, id) => intersect(reader(workspace, id));
+    restricted.forExecution = (workspace, id, persona) => {
+        const current = reader.forExecution(workspace, id, persona);
+        return () => intersect(current());
+    };
+    return restricted;
+};

@@ -104,6 +104,13 @@ class CoreStore {
             this.db.exec('ALTER TABLE works ADD COLUMN group_ordinal INTEGER');
         }
         if (workColumns.find(column => column.name === 'user_message_id').notnull) this.allowWorkWithoutUserMessage();
+        this.transaction(() => {
+            for (const column of ['external_source_json', 'external_delivery_json']) {
+                if (!workColumns.some(entry => entry.name === column)) this.db.exec('ALTER TABLE works ADD COLUMN ' + column + ' TEXT');
+            }
+            this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS core_external_request ON works(request_id)
+                WHERE external_source_json IS NOT NULL`);
+        });
         this.db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('storage_id',?)").run(randomUUID());
         this.storageId = this.db.prepare("SELECT value FROM core_metadata WHERE key='storage_id'").get().value;
     }
@@ -274,7 +281,7 @@ class CoreStore {
             if (this.db.prepare('SELECT count(*) AS n FROM works WHERE principal=? AND created_at>?').get(principal, Date.now() - 60000).n >= 20) {
                 throw failure('SUBMISSION_RATE_LIMIT', 429);
             }
-            const { attachments, config, link, recovery, desktopReferences, senderName, senderRole, historyMetadata } = prepare();
+            const { attachments, config, link, recovery, desktopReferences, senderName, senderRole, historyMetadata, externalSource } = prepare();
             const group = topic.ownerType === 'group';
             const ordinal = group ? this.nextGroupOrdinal(topic.key) : null;
             if (input.redo && !config.regenerateReply) {
@@ -299,8 +306,8 @@ class CoreStore {
             });
             if (!existingUser) link?.(userId);
             this.db.prepare(`INSERT INTO works
-                (id,conversation_id,principal,request_id,status,admitted_seq,user_message_id,frozen_config_json,created_at,group_ordinal)
-                VALUES(?,?,?,?,'queued',?,?,?,?,?)`).run(workId, topic.key, principal, requestId, seq, userId, json(config), Date.now(), ordinal);
+                (id,conversation_id,principal,request_id,status,admitted_seq,user_message_id,frozen_config_json,created_at,group_ordinal,external_source_json)
+                VALUES(?,?,?,?,'queued',?,?,?,?,?,?)`).run(workId, topic.key, principal, requestId, seq, userId, json(config), Date.now(), ordinal, externalSource ? json(externalSource) : null);
             return { workId, messageId: userId, seq, ...(recovery && { recovery }) };
         });
     }
@@ -549,10 +556,19 @@ class CoreStore {
         return { workId: id, replyId, seq, status: 'completed' };
     }
 
-    recover(isValid, onFinal) {
+    recover(isValid, onFinal, shouldRecover = () => true) {
         this.transaction(() => {
             for (const work of this.db.prepare("SELECT * FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') ORDER BY admitted_seq,rowid").all()) {
+                if (!shouldRecover(work)) continue;
                 const valid = isValid(work);
+                if (valid === undefined && work.status !== 'cancelling') {
+                    if (!work.pending_final_json && (this.unresolved(work.id) || work.dispatched)) {
+                        this.review(work.id, 'EXECUTION_UNCONFIRMED');
+                    } else if (work.status === 'running' || work.status === 'waiting_approval') {
+                        if (!work.pending_final_json) this.setState(work.id, 'queued');
+                    }
+                    continue;
+                }
                 if (valid && work.status === 'running' && work.pending_final_json) {
                     try {
                         const result = this.finish(work.id);
