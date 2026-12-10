@@ -1,0 +1,54 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "DWS",
+  "displayName": "钉钉 Workspace CLI",
+  "version": "1.0.0",
+  "description": "使用官方 DWS Skill 选择命令，以当前授权 Profile 执行官方 DWS v1.0.71。",
+  "pluginType": "hybridservice",
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "DWS.js"
+  },
+  "communication": {
+    "protocol": "direct"
+  },
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "command": "Schema",
+        "commandIdentifier": "Schema",
+        "description": "查询 leaf Schema。cliPath 为官方命令路径，例如 todo task list。"
+      },
+      {
+        "command": "Preview",
+        "commandIdentifier": "Preview",
+        "description": "执行官方 dry-run。cliPath 为命令路径，parameters 为 JSON 对象，键为无前缀的 Schema flag。"
+      },
+      {
+        "command": "Execute",
+        "commandIdentifier": "Execute",
+        "description": "执行无需用户确认的官方命令。cliPath 和 parameters 同 Preview。"
+      },
+      {
+        "command": "ExecuteConfirmed",
+        "commandIdentifier": "ExecuteConfirmed",
+        "description": "经原生可信人类审批执行官方要求用户确认的命令。requestId 为本次请求的稳定标识。"
+      },
+      {
+        "command": "OpenApiPreview",
+        "commandIdentifier": "OpenApiPreview",
+        "description": "仅在官方 Skill 的 OpenAPI 发现流程核对详情后调用。使用 method、endpoint、query/body JSON 和可选 fileField/stdin，运行官方 dry-run。"
+      },
+      {
+        "command": "OpenApiRead",
+        "commandIdentifier": "OpenApiRead",
+        "description": "在预演核对后调用获权企业内部应用 GET OpenAPI。沿用官方 DWS 自有应用凭据。"
+      },
+      {
+        "command": "OpenApiConfirmed",
+        "commandIdentifier": "OpenApiConfirmed",
+        "description": "在预演核对后，由原生可信人类审批非 GET OpenAPI。requestId 为本次请求的稳定标识。"
+      }
+    ]
+  }
+}

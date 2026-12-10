@@ -6,6 +6,8 @@ const { stable } = require('../Plugin/NativeSync/sync/protocol');
 const { ExecutionConfiguration } = require('./executionConfiguration');
 const { TavernAuthoring } = require('./tavernAuthoring');
 const actor = Object.freeze({ kind: 'desktop', principal: 'desktop:personal', sourceId: 'personal', deviceId: 'personal' });
+const privateOrigin = source => /^(?:order|dws):/.test(source || '');
+const publicTopics = "origin_source NOT LIKE 'order:%' AND origin_source NOT LIKE 'dws:%'";
 const localId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
 const localTopicKey = (ownerType, ownerId, topicId) => 'local_' +
     createHash('sha256').update(JSON.stringify([ownerType, ownerId, topicId])).digest('hex');
@@ -78,7 +80,7 @@ class LocalWorkspace {
         reauthorize();
         if (this.ownerRecord(ownerType, ownerId)?.deleted) throw failure('CORE_OWNER_DELETED', 404);
         const previous = this.db.prepare('SELECT * FROM core_topics WHERE id=?').get(key);
-        if (previous?.origin_source?.startsWith('order:')) throw failure('CORE_TOPIC_NOT_FOUND', 404);
+        if (privateOrigin(previous?.origin_source)) throw failure('CORE_TOPIC_NOT_FOUND', 404);
         if (previous?.deleted) throw failure('CORE_CONVERSATION_DELETED', 404);
         const ruleState = this.ruleAuthoring.state();
         // Before initialization retain historical snapshots, never overwrite
@@ -124,6 +126,11 @@ class LocalWorkspace {
                 subject.sourceId !== row.origin_source || !['read','execute'].includes(permission)) {
                 throw failure('CORE_TOPIC_NOT_FOUND', 404);
             }
+            return row;
+        }
+        if (row.origin_source.startsWith('dws:') || subject?.kind === 'dws') {
+            if (subject?.kind !== 'dws' || subject.sourceId !== row.origin_source ||
+                !['read', 'execute'].includes(permission)) throw failure('CORE_TOPIC_NOT_FOUND', 404);
             return row;
         }
         this.authorize(subject, workspace, permission);
@@ -223,13 +230,13 @@ class LocalWorkspace {
             }
             if (!key) this.db.prepare(`INSERT INTO core_owners (owner_type,id,version,deleted) VALUES(?,?,1,1)
                 ON CONFLICT(owner_type,id) DO UPDATE SET deleted=1,version=version+1 WHERE deleted=0`).run(kind, id);
-            return { success: true, removed: selected.filter(row => !row.origin_source.startsWith('order:'))
+            return { success: true, removed: selected.filter(row => !privateOrigin(row.origin_source))
                 .map(row => ({ id: row.id, topicId: row.native_topic })) };
         });
     }
 
     allTopicRows() {
-        return this.db.prepare("SELECT id FROM core_topics WHERE deleted=0 AND origin_source NOT LIKE 'order:%' ORDER BY id").all().map(({ id }) => this.row(this.workspace, id));
+        return this.db.prepare(`SELECT id FROM core_topics WHERE deleted=0 AND ${publicTopics} ORDER BY id`).all().map(({ id }) => this.row(this.workspace, id));
     }
 
     desktopDirectory(historyDeleted, canConfigure) {
@@ -288,7 +295,7 @@ class LocalWorkspace {
 
     #ownerTopicRows(ownerType, ownerId, includeHidden) {
         return this.db.prepare(`SELECT id FROM core_topics WHERE owner_type=? AND owner_id=? AND deleted=0
-            ${includeHidden ? '' : "AND origin_source NOT LIKE 'order:%'"} ORDER BY id`)
+            ${includeHidden ? '' : "AND " + publicTopics} ORDER BY id`)
             .all(ownerType, ownerId).map(({ id }) => this.row(this.workspace, id));
     }
 
@@ -325,7 +332,7 @@ class LocalWorkspace {
         if (args.source_topic_id !== undefined && ![origin.id, origin.native_topic].includes(args.source_topic_id) ||
             args.sender_id !== undefined && args.sender_id !== senderId ||
             args.sender_name !== undefined && args.sender_name !== sourceName) throw failure('TOPIC_SPONSOR_SOURCE_CHANGED', 403);
-        const matches = this.db.prepare(`SELECT id FROM core_topics WHERE owner_type='agent' AND deleted=0 AND origin_source NOT LIKE 'order:%' AND
+        const matches = this.db.prepare(`SELECT id FROM core_topics WHERE owner_type='agent' AND deleted=0 AND ${publicTopics} AND
             (id=? OR native_topic=?) ORDER BY id`).all(args.topic_id, args.topic_id).map(({ id }) => this.row(this.workspace, id));
         const filtered = matches.filter(row => [args.target_agent, args.maid].every(name =>
             name === undefined || [row.owner_id, this.definition(row).config.name].includes(name)));
@@ -337,7 +344,7 @@ class LocalWorkspace {
 
     directory(subject, { sharedSpaceId, after = '', limit }) {
         this.authorize(subject, sharedSpaceId);
-        const rows = this.db.prepare("SELECT id FROM core_topics WHERE deleted=0 AND origin_source NOT LIKE 'order:%' AND id>? ORDER BY id LIMIT ?").all(String(after), limit + 1);
+        const rows = this.db.prepare(`SELECT id FROM core_topics WHERE deleted=0 AND ${publicTopics} AND id>? ORDER BY id LIMIT ?`).all(String(after), limit + 1);
         const page = rows.slice(0, limit);
         return { objects: page.map(({ id }) => this.describe(this.row(sharedSpaceId, id))),
             next: page.at(-1)?.id || after, hasMore: rows.length > limit };

@@ -1,0 +1,37 @@
+#!/usr/bin/env node
+'use strict';
+
+const net = require('node:net');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const socket = process.env.VCP_DWS_SOCKET || '';
+if (!path.isAbsolute(socket) || args.length !== 4 || args[0] !== 'digital-employee' ||
+    !['register', 'runtime'].includes(args[1]) || args[2] !== '--stdin' || args[3] !== '--json') process.exit(2);
+
+let data = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+    data += chunk;
+    if (Buffer.byteLength(data) > 8192) process.exit(2);
+});
+process.stdin.on('end', () => {
+    let input;
+    try { input = JSON.parse(data); } catch { process.exit(2); }
+    const ipc = net.connect(socket);
+    let result = '';
+    ipc.setEncoding('utf8');
+    ipc.setTimeout(30000, () => ipc.destroy(Error('timeout')));
+    ipc.on('error', () => { process.exitCode = 1; });
+    ipc.on('connect', () => ipc.end(JSON.stringify({ operation: args[1], input })));
+    ipc.on('data', chunk => {
+        result += chunk;
+        if (Buffer.byteLength(result) > 65536) ipc.destroy(Error('overflow'));
+    });
+    ipc.on('end', () => {
+        try {
+            const data = JSON.parse(result);
+            if (data.error) throw Error();
+            process.stdout.write(result + '\n');
+        } catch { process.exitCode = 1; }
+    });
+});

@@ -8,7 +8,7 @@ const { failure } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
 
 class CoreRunner {
-    constructor({ store, chat, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider }) {
+    constructor({ store, chat, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic }) {
         this.store = store;
         this.trajectory = trajectory;
         this.chat = chat;
@@ -18,6 +18,9 @@ class CoreRunner {
         this.resolveAgentAlias = resolveAgentAlias;
         this.memoryTool = memoryTool;
         this.resolveAcceptedTopic = resolveAcceptedTopic;
+        this.recoverAuthority = recoverAuthority || (work => Boolean(resolveAcceptedTopic(work)));
+        this.isExternalWork = isExternalWork || (() => false);
+        this.grantsForTopic = grantsForTopic || (() => readNativeGrants);
         this.buildPacket = buildPacket;
         this.authorizeProvider = authorizeProvider;
         this.sponsor = sponsor;
@@ -26,7 +29,7 @@ class CoreRunner {
         this.observers = new Map();
         const { CoreAgentAssistant } = require('./agentAssistant');
         const publish = (key, type, value) => this.publish(key, type, value);
-        this.agentAssistant = new CoreAgentAssistant({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, resolveAgentAlias, trajectory });
+        this.agentAssistant = new CoreAgentAssistant({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic: this.grantsForTopic, resolveAgentAlias, trajectory });
         const { CoreFlowlock } = require('./flowlock');
         this.flowlock = new CoreFlowlock({ store, resolveTopic: resolveAcceptedTopic, send, publish, isCompacting });
     }
@@ -42,13 +45,26 @@ class CoreRunner {
     }
 
     recover() {
-        this.store.recover(work => Boolean(this.resolveAcceptedTopic(work)),
+        this.store.recover(this.recoverAuthority,
             (work, content) => this.flowlock.afterFinal(work, content));
         const parents = this.store.db.prepare(`SELECT p.* FROM works p
             WHERE p.status='completed' AND EXISTS(SELECT 1 FROM works c
                 WHERE json_extract(c.frozen_config_json, '$.sponsoredByWorkId')=p.id
                 AND json_type(c.frozen_config_json, '$.sponsoredFlowlock')='object')`).all();
         for (const parent of parents) this.activateSponsored(parent);
+        this.wake();
+    }
+
+    recoverExternal() {
+        const finalized = [];
+        this.store.recover(this.recoverAuthority, (work, content) => {
+            this.flowlock.afterFinal(work, content);
+            finalized.push(work);
+        }, work => this.isExternalWork(work) && !this.running.has(work.conversation_id));
+        for (const work of finalized) {
+            this.publish(work.conversation_id, 'change_seq', { seq: this.store.head(work.conversation_id) });
+            this.publish(work.conversation_id, 'work_state', { workId: work.id, status: 'completed' });
+        }
         this.wake();
     }
 
@@ -93,7 +109,7 @@ class CoreRunner {
                         AND b.status IN ('running','waiting_approval','cancelling','review_required'))
                     ORDER BY admitted_seq,q.rowid`).all();
                 for (const work of queue) {
-                    if (this.running.has(work.conversation_id)) continue;
+                    if (this.running.has(work.conversation_id) || this.isExternalWork(work) && this.recoverAuthority(work) === undefined) continue;
                     const claimed = this.store.db.prepare("UPDATE works SET status='running' WHERE id=? AND status='queued' AND dispatched=0").run(work.id);
                     if (!claimed.changes) continue;
                     const controller = new AbortController();
@@ -140,6 +156,7 @@ class CoreRunner {
         };
         const fence = () => {
             signal.throwIfAborted();
+            if (this.isExternalWork(work) && this.recoverAuthority(work) === undefined) throw failure('WORK_AUTHORITY_PENDING', 503);
             if (!this.resolveAcceptedTopic(work, runtime.speaker?.speaker) || !['running', 'waiting_approval'].includes(this.store.work(id)?.status)) throw failure('WORK_FENCED');
         };
         let continuation;
@@ -204,7 +221,7 @@ class CoreRunner {
         observe('work_state', { status: 'running' });
         try {
             const topic = this.resolveAcceptedTopic(work);
-            if (!topic) throw failure('WORK_AUTHORITY_REVOKED');
+            if (!topic) throw failure(this.isExternalWork(work) && this.recoverAuthority(work) === undefined ? 'WORK_AUTHORITY_PENDING' : 'WORK_AUTHORITY_REVOKED');
             if (config.game) this.desktopContext.gameNode(topic);
             if (!external && !config.game && !config.regenerateReply) await this.automaticCompaction(topic, work, config, signal, fence);
             const execute = async (agent, turn) => {
@@ -219,7 +236,7 @@ class CoreRunner {
                     trajectory: !external && this.trajectory?.scope(topic, work, {
                         kind: group ? 'group' : 'main', agentId: group ? agent.id : topic.ownerId, agentName: agent.name
                     }, config.game ? undefined : 'reply_' + id + (group ? '_' + step.group_step : '')),
-                    coreNativeAuthority: createWorkAuthority(this.readNativeGrants, topic.workspace, group ? agent.id : topic.ownerId, fence, persona),
+                    coreNativeAuthority: createWorkAuthority(this.grantsForTopic(topic), topic.workspace, group ? agent.id : topic.ownerId, fence, persona),
                     ...(this.sponsor && !config.game && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args, agent) }),
                     ...(this.scheduleTimed && { scheduleTimed: (task, requestId) => this.scheduleTimed(work, task, requestId) }),
                     coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
@@ -314,7 +331,9 @@ class CoreRunner {
             return;
         }
         const result = this.store.transaction(() => {
+            if (errorCode === 'WORK_AUTHORITY_PENDING' && !state.dispatched && !signal.aborted) return this.store.setState(id, 'queued');
             if (!config.game) this.flowlock.endWork(work);
+            if (errorCode === 'WORK_AUTHORITY_PENDING' && state.dispatched) return this.store.review(id, 'EXECUTION_UNCONFIRMED');
             if (this.store.unresolved(id)) return this.store.review(id, 'TOOL_EXECUTION_UNCONFIRMED');
             if (['CORE_PROVIDER_OUTCOME_UNKNOWN', 'CORE_COMPACTION_OUTCOME_UNKNOWN'].includes(errorCode)) return this.store.review(id, errorCode);
             if (state.status === 'cancelling' || signal.aborted) return this.store.setState(id, 'cancelled');

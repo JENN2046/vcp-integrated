@@ -73,6 +73,16 @@ jobs:
           core-ws-transport-final.test.cjs core-order-chat.test.cjs agent-dream-managed-config.test.cjs
           restored-plugin-managed-state.test.cjs
 
+      - name: Run NHC isolation with pinned DWS CLI and Skills
+        run: |
+          assets="$RUNNER_TEMP/nhc-dws"
+          mkdir -p "$assets"
+          release=https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases/download/v1.0.71
+          for asset in dws-linux-amd64.tar.gz dws-skills.zip; do
+            curl --fail --silent --show-error --location --retry 2 --max-time 120 "$release/$asset" --output "$assets/$asset"
+          done
+          scripts/test-nhc-isolated.sh "$assets"
+
       - name: Run browser and cross-device regression
         run: >-
           npm run test:collaboration -- --

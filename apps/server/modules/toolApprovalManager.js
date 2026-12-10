@@ -543,6 +543,10 @@ class ToolApprovalManager {
 
         const name = String(toolName).toLowerCase();
         const command = toolArgs?.command;
+        if (name === 'dws' && ['ExecuteConfirmed', 'OpenApiConfirmed'].includes(command)) {
+            return { ...defaultDecision, requiresApproval: true, requiresTrustedHumanAuthorization: true,
+                matchedRule: 'DWS:' + command, matchedCommand: command, trustedLocalMutation: true };
+        }
         const diaryMutation = name === 'dailynote' || name === 'dailynotemanager' &&
             this.extractCommands(toolArgs).some(value => value.toLowerCase() === 'organize');
         if (diaryMutation && !require('./requestExecutionContext').isCurrentResource(toolArgs?.folder)) {

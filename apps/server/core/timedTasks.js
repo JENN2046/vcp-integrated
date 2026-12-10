@@ -23,7 +23,7 @@ async function load(root, id) {
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
-function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWork, findInvocation, readNativeGrants, nativeContext, recordDispatch, settleDispatch, observe, canDispatch = () => true, now = Date.now }) {
+function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWork, findInvocation, readNativeGrants, grantsForTopic, nativeContext, recordDispatch, settleDispatch, observe, canDispatch = () => true, now = Date.now }) {
     const running = new Map();
     const pendingApprovals = new Map();
     const taskKey = task => identify(task.conversation, task.principal, task.requestId);
@@ -112,7 +112,7 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
                     if (type === 'approval_settled') pendingApprovals.delete(payload.hostApprovalRequestId);
                     observe?.(topic.key, type, event);
                 },
-                coreNativeAuthority: createWorkAuthority(readNativeGrants, topic.workspace,
+                coreNativeAuthority: createWorkAuthority(grantsForTopic?.(topic) || readNativeGrants, topic.workspace,
                     speaker || topic.ownerId, fence, { kind: 'owner', ...(agent.promptPolicy === 'native-alias-snapshot' && agent.agentAlias && { alias: agent.agentAlias }) })
             }, () => pluginManager.processToolCall(task.tool_call.tool_name, args, null, 'scheduler'));
             if (!settled || settled.outcome !== 'returned') {

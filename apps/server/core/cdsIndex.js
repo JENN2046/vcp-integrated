@@ -42,7 +42,7 @@ class CoreCdsIndex {
         return this.lifecycle.client;
     }
 
-    search(topic, readTopics, request) {
+    search(topic, readTopics, request, projection) {
         if (this.closing) throw failure('HOST_DRAINING', 503);
         const task = this.tail.then(async () => {
             const client = await this.client();
@@ -50,7 +50,7 @@ class CoreCdsIndex {
                 this.applied.clear();
                 this.indexedBy = client;
             }
-            const owner = topic.ownerId;
+            const owner = projection ? '#dws-' + hash(projection) : topic.ownerId;
             const ownerDir = topic.ownerType === 'agent' ? 'Agents' : 'AgentGroups';
             const configPath = path.join(this.root, ownerDir, owner, 'config.json');
             const directory = path.join(this.root, 'UserData', owner, 'topics');
