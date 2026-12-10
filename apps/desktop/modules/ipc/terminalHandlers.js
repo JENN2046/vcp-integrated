@@ -441,4 +441,8 @@ function disposeAll() {
     for (const sender of [...runWatchers.keys()]) stopRunWatcher(sender);
 }
 
-module.exports = { CHANNELS, initialize, disposeAll, snapshot, buildChangeDirectoryCommand, requestTerminalView };
+function openTerminalWindow() {
+    return loadExecutor().openGuiTerminal?.() || null;
+}
+
+module.exports = { CHANNELS, initialize, disposeAll, snapshot, buildChangeDirectoryCommand, requestTerminalView, openTerminalWindow };

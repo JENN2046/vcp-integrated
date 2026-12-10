@@ -238,3 +238,12 @@
 Windows x64 实机、原有桌面启停和配置接续、包含有效正式凭据的日用验证以及统一上游 R2 全跨度升级仍需取得独立证据。Issue #25 由正式日用验收结案。
 
 腾讯云现役 `5ca5341` 只读核验确认 VCPForumOnlinePatrol 无发行清单，原生状态目录无启用覆盖。候选随包停用。两项 P2 保留记录：子进程未使用原生有效配置，旧唤醒入口返回 HTTP 410。巡逻器的自动唤醒不列为本轮发布条件。
+
+## MAC-MANAGED-DESKTOP-R1 原生兼容
+
+| 项目 | 证据与范围 |
+| --- | --- |
+| POSIX 完成回执 | Mac 节点收到并处理请求 `mxhn3mso-2l6o2e2`。BSD `date` 成功返回带字面 `3N` 后缀的值，导致原回执缺少有效 `durationMs`。正式 Work `b56fd681…fcb2e` 保持 `review_required`，未重派。兼容修正保留 GNU 毫秒精度，遇到 BSD 输出时回退到秒并换算为毫秒；正常退出和非零退出均经过定向回归。首次部署后另起只读 Work 核对正式完成回执。 |
+| 独立终端和平台信息 | 应用菜单与侧栏共用平台对应的原生执行器，Windows 使用 PowerShellExecutor，macOS/Linux 使用 PTYShellExecutor。分布式节点沿现有注册契约声明平台和架构，服务器列表向 Agent 展示已知值。声明供选工具和 Shell 使用，原设备授权与工具路由沿用原有契约。 |
+| 业务通知诊断 | 正式探针 `e1dc84b2…14bf` 的 AgentMessage 返回成功，Mac 的 VCPLog 面板未见验收正文。固定作者源码的 AgentMessage 同样指定 `UserNotification`，作者桌面经 `/VCPlog/` 连接，Integrated 的正式桌面经 `/core/ws/vcplog` 连接；当前两条握手均将客户端归类为 `VCPLog`。同一桌面源路径供 Windows、Linux 和 macOS 使用；E78/OPS-02 的实机证据只覆盖 VCPLog 通道和对应事件。此探针走到了与桌面订阅不匹配的原生事件目的地。保留原收件语义，未扩大订阅或广播范围。 |
+| 历史图表 | 按 E47 的源端资源边界处理。`qa-formal-topic-chart-r9` 的会话引用在 Mac 可读；完整图表资产仍由 Jenn-home 的源端 Profile 保存。Mac 本地资源查找失败，暂不搬移图表资产或历史数据。 |

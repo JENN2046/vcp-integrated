@@ -386,7 +386,9 @@ function ensureGuiWindow() {
 }
 
 function openGuiTerminal() {
-    return ensureGuiWindow();
+    const window = ensureGuiWindow();
+    if (window) ensureMirrorSession();
+    return window;
 }
 
 function requestSidebar(action, params = {}) {
