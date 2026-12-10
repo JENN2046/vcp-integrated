@@ -75,6 +75,10 @@ if (args.includes('consume')) {
         out({ deliveryStatus: 'delivered', openMessageId: 'fixture-reply', conversationId: get('--group'), idempotencyKey: get('--idempotency-key') });
     });
 } else if (args.includes('download-media')) {
+    fs.appendFileSync(p.join(dir, 'media-audit'), JSON.stringify({
+        message: get('--message-id'), conversation: get('--open-conversation-id'), media: get('--resource-id')
+    }) + '\\n');
+    if (get('--open-conversation-id') === 'not-authorized') process.exit(3);
     fs.copyFileSync(p.join(dir, 'media.png'), get('--output'));
     out({ success: true });
 } else if (official) {
@@ -175,6 +179,17 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     assert.equal(status.transportReady, true);
     assert.equal(status.executorReady, true);
     assert.ok(status.runtimeInstanceId);
+    if (official) {
+        const { randomUUID } = require('node:crypto');
+        const duplicateLease = exec(official, ['--profile', profile, 'dingtalk-tag', 'connect', '--channel', 'dsh',
+            '--agent-uuid', protocol.agentUuid, '--local-lease', '--binding-revision', '1', '--runtime-instance-id',
+            randomUUID(), '--yes', '--format', 'json'], { timeout: 350, env: {
+            HOME: configDir, DWS_CONFIG_DIR: configDir, DWS_KEYCHAIN_DIR: path.join(configDir, 'keychain'),
+            PATH: '/usr/bin:/bin', CI: '1', HTTP_PROXY: origin, HTTPS_PROXY: origin, NO_PROXY: '127.0.0.1'
+        } });
+        await assert.rejects(duplicateLease, error => !error.stderr.includes('[employee] leased'));
+        assert.equal(JSON.parse(await fs.readFile(guard, 'utf8')).runtimeInstanceId, status.runtimeInstanceId);
+    }
     await fs.appendFile(path.join(configDir, 'events.ndjson'), JSON.stringify(event('first')) + '\n');
     let workId;
     await wait(() => {
@@ -191,6 +206,29 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     const row = f.core.store.work(workId);
     assert.throws(() => f.core.topic(f.core.local.actor, f.core.workspace, row.conversation_id, 'read'), { code: 'CORE_TOPIC_NOT_FOUND' });
     assert.ok(!f.core.local.allTopicRows().some(topic => topic.id === row.conversation_id));
+    const diaryRoot = path.join(root, 'native-diaries');
+    for (const [folder, text] of [['SharedScope', 'authorized reminder'], ['PrivateScope', 'private reminder']]) {
+        await fs.mkdir(path.join(diaryRoot, folder), { recursive: true });
+        await fs.writeFile(path.join(diaryRoot, folder, 'note.txt'), text);
+    }
+    await fs.writeFile(path.join(f.core.directory || f.directory, 'native-capability-grants.json'), JSON.stringify({
+        version: 1, workspace: f.core.workspace, agents: { kaka: { diaries: ['SharedScope', 'PrivateScope'] } }
+    }), { mode: 0o600 });
+    dws.config.resources = { diaries: ['SharedScope'] };
+    const native = require(BOX + '/modules/requestExecutionContext');
+    const { createWorkAuthority } = require(BOX + '/core/nativeCapabilityGrants');
+    const processor = new (require(BOX + '/Plugin/RAGDiaryPlugin/DirectDiaryTextProcessor'))();
+    processor.setDailyNoteRootPath(diaryRoot);
+    const runDiary = (grants, fence, text) => native.runCoreTurn({
+        workId, signal: new AbortController().signal, fence,
+        coreNativeAuthority: createWorkAuthority(grants, f.workspace, 'kaka', fence, { kind: 'owner', alias: 'Kaka' })
+    }, () => processor.processContent(text));
+    const acceptedTopic = f.core.resolveAcceptedTopic(row);
+    const fence = () => dws.assertActor(acceptedTopic.actor);
+    assert.match(await runDiary(f.core.readNativeGrants, () => {}, '{{SharedScope日记本}}'), /authorized reminder/);
+    assert.match(await runDiary(f.core.grantsForTopic(acceptedTopic), fence, '{{SharedScope日记本}}'), /authorized reminder/);
+    assert.equal(await runDiary(f.core.grantsForTopic(acceptedTopic), fence, '{{PrivateScope日记本}}'), '');
+    assert.match(await runDiary(f.core.readNativeGrants, () => {}, '{{PrivateScope日记本}}'), /private reminder/);
 
     const group = await dws.ingest(event('group-img', { type: 'user_im_message_receive_at', conversation_id: 'group-b',
         content: '松柏松柏 请描述图 [图片消息](mediaId=asset)' }));
@@ -203,6 +241,18 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     }));
     await wait(() => f.core.store.work(quoted)?.status === 'completed', 'quoted image reaches Kaka');
     assert.match(JSON.stringify(provider.calls.at(-1)), /image_url/);
+    const forwarded = await dws.ingest(event('forwarded', {
+        forward_messages: [{ conversation_id: 'not-authorized', message_id: 'private-id',
+            content: '[图片消息](mediaId=forwarded-image)' }]
+    }));
+    await wait(() => f.core.store.work(forwarded)?.status === 'completed', 'forwarded image uses outer message');
+    const audit = (await fs.readFile(path.join(configDir, 'media-audit'), 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(audit.find(entry => entry.media === 'forwarded-image'), {
+        media: 'forwarded-image', conversation: 'direct-a', message: 'forwarded'
+    });
+    await assert.rejects(dws.ingest(event('cross-quote', {
+        quoted_message: { conversation_id: 'not-authorized', message_id: 'private-id', content: '[图片消息](mediaId=private-image)' }
+    })), { code: 'DWS_PROCESS_UNCONFIRMED' });
     await fs.writeFile(path.join(configDir, 'media.png'), 'not an image');
     await assert.rejects(dws.ingest(event('invalid-media', { content: '[图片消息](mediaId=invalid)' })));
     assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM works WHERE json_extract(external_source_json,'$.message')='invalid-media'").get().n, 0);

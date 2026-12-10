@@ -26,12 +26,12 @@
 
 | 验收 | 本轮实际证据与剩余范围 |
 | --- | --- |
-| I01 | 真实 DWS capabilities、binding、lease／release 通过；私有 IPC 拒绝错 Profile，连接就绪取自独立 transport 事件。Consumer 由本机 NDJSON 夹具代替；未知旧实例 guard 阻止启动；跨进程并发抢占和异常后的原实例释放待专项 |
+| I01 | 真实 DWS capabilities、binding、lease／release 通过；私有 IPC 拒绝错 Profile，连接就绪取自独立 transport 事件。Consumer 由本机 NDJSON 夹具代替；未知旧实例 guard 阻止启动；第二个真实 CLI 进程未取到同 Profile 租约，原实例保持。未知原实例保持阻塞 |
 | I02–I03 | NDJSON → 原生 Kaka → Core Work → DWS 引用回复完成；自消息/普通群消息过滤、原消息重投去重、冲突拒绝、私聊/群区分、桌面默认不可列或按 ID 读取 |
-| I04–I05 | 真实 CDS 单题投影及原生 TopicMemo 返回通过；图片走真实 AttachmentStore 进入 Provider 的 image part。群聊与私聊的 CDS 查询交替无串题。真实 Provider 夹具收到直发与引用的 image part，非法图片未接纳。跨入口获权长期记忆、合并转发定位需要追加专项 |
+| I04–I05 | 真实 CDS 单题投影及原生 TopicMemo 返回通过；图片走真实 AttachmentStore 进入 Provider 的 image part。群聊与私聊的 CDS 查询交替无串题。真实 Provider 夹具收到直发与引用的 image part，非法图片未接纳。用同一 Kaka Owner 调用原生文本日记处理，验证两入口可读同一获权领域且 DWS 读不到个人私域。合并转发按外层原消息定位，跨会话定位拒绝后没有创建 Work |
 | I06 | DWS 回合原生 ToolBox 工具调用和投递投影已运行；现有 AA 任务与原生审批回归通过。DWS 父回合已接纳并读取两次 Provider 调用后的 AA 原生归档，子工具记录独立；DWS 可信操作端到端审批仍需专项 |
 | I07–I08 | 已运行排队取消、暂不可核实保留原 Work、官方 unbind 回执撤销及重投不重发。实际 v1.0.71 引用回复调用 loopback IM/chat，已确认与未知投递独立于 Core completed，并保留可得消息 ID。原生 Work 进程恢复通过；用新 Core 实例恢复原 pending final；注入下行占位后残留的持久状态，确认重投不再派发 |
-| I09 | 原生定向回归 50 通过、1 项 JSO 联验初次跳过。随后固定 JSO 审查配套 `75331db6f5c59c645242d7afc945f00f8ca248ed` 重跑两个 JSO 测试均通过。桌面 core-local 与 core-remote 隔离入口受本机 Chromium 沙箱限制，去沙箱运行也被原验收断言拒绝。待原有 Integration Seam Gate 的沙箱运行结果 |
+| I09 | 固定 JSO 审查配套 `75331db6f5c59c645242d7afc945f00f8ca248ed`，52 项原生定向回归全部通过，含两条 JSO 实际隔离联验。桌面 core-local 与 core-remote 隔离入口受本机 Chromium 沙箱限制，去沙箱运行也被原验收断言拒绝。待原有 Integration Seam Gate 的沙箱运行结果 |
 | P01–P04 | 待另外授权 |
 
 复跑隔离证据时，把已校验的 `dws` 和 `dws-skills.zip` 放在同一私有目录，将目录加入测试用 PATH。使用 Node 24 和本仓锁定依赖，生成共享渲染规则及移动资产，准备匹配权威戳的 CDS 二进制。
