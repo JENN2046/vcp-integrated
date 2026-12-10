@@ -10,6 +10,16 @@ const json = JSON.stringify;
 const parse = JSON.parse;
 const digest = value => createHash('sha256').update(stable(value)).digest('hex');
 
+// Both admission and dispatch keep the usual topic review fence. A sealed
+// coordination response failure has no history composition, tools or pending
+// reply to reconcile before an independently-authorized matter can run.
+const isolatedStudioResponseReview = `b.principal='jsostudio:coordination'
+    AND b.dispatched=1 AND b.group_ordinal IS NULL AND b.reply_message_id IS NULL AND b.pending_final_json IS NULL
+    AND (COALESCE(b.error_code,'')='UPSTREAM_INCOMPLETE' OR COALESCE(b.error_code,'') GLOB 'UPSTREAM_NONSTREAM_*')
+    AND COALESCE(json_extract(b.frozen_config_json,'$.executionPolicy.enableVcpToolInjection'),'')=0
+    AND COALESCE(json_extract(b.frozen_config_json,'$.executionPolicy.enableContextCompaction'),'')=0
+    AND NOT EXISTS (SELECT 1 FROM work_invocations i WHERE i.work_id=b.id)`;
+
 class CoreStore {
     constructor(filename, workspace) {
         this.db = new DatabaseSync(filename);
@@ -275,7 +285,8 @@ class CoreStore {
                 AND json_type(frozen_config_json,'$.regenerateReply')='object'`).get(topic.key)) {
                 throw failure('CORE_REGENERATION_IN_PROGRESS');
             }
-            if (this.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status='review_required'").get(topic.key)) {
+            if (this.db.prepare(`SELECT 1 FROM works b WHERE b.conversation_id=? AND b.status='review_required'
+                AND NOT (?='jsostudio:coordination' AND (${isolatedStudioResponseReview}))`).get(topic.key,principal)) {
                 throw failure('WORK_REVIEW_REQUIRED');
             }
             if (this.db.prepare('SELECT count(*) AS n FROM works WHERE principal=? AND created_at>?').get(principal, Date.now() - 60000).n >= 20) {
@@ -590,4 +601,4 @@ class CoreStore {
     }
 }
 
-module.exports = { CoreStore, failure };
+module.exports = { CoreStore, failure, isolatedStudioResponseReview };

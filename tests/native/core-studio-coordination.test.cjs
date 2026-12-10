@@ -221,3 +221,128 @@ test('JSO intake enters only the fixed native Kaka Work; receipt, reauthorizatio
     assert.equal(result.body.decision.start,requestC.startsAt);
     assert.doesNotMatch(JSON.stringify(result.body),/PRIVATE_KAKA_ADVICE/);
 });
+
+test('closed coordination classifies one non-stream response and archives only complete advice', async t => {
+    const stop = content => ({ finish_reason:'stop',message:{ role:'assistant',content } });
+    const cases = [
+        { name:'complete text', choice:stop('Available until 14:50.'), advice:'Available until 14:50.' },
+        { name:'compatible text parts', prior:'UPSTREAM_INCOMPLETE', choice:stop([{type:'text',text:'Available '},{type:'text',text:'until 14:50.'}]), advice:'Available until 14:50.' },
+        { name:'reasoning only', choice:{ ...stop(null), message:{role:'assistant',content:null,reasoning_content:'Private fixture reasoning'} }, error:'UPSTREAM_NONSTREAM_REASONING_ONLY' },
+        { name:'truncated', choice:{ ...stop('partial advice'), finish_reason:'length' }, error:'UPSTREAM_NONSTREAM_TRUNCATED' },
+        { name:'native truncation despite gateway stop', choice:{ ...stop('partial advice'), native_finish_reason:'length' }, error:'UPSTREAM_NONSTREAM_TRUNCATED' },
+        { name:'empty text', choice:stop(' \n '), error:'UPSTREAM_NONSTREAM_EMPTY_CONTENT' },
+        { name:'unrecognized finish reason', choice:{ ...stop('partial advice'), finish_reason:null }, error:'UPSTREAM_NONSTREAM_NOT_STOPPED' },
+        { name:'tool-only reply', choice:{finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:[
+            {id:'synthetic-call',type:'function',function:{name:'FileOperator',arguments:'{}'}}
+        ]}}, error:'UPSTREAM_NONSTREAM_INVALID_MESSAGE' },
+        { name:'invalid JSON', raw:'{"choices": [', error:'UPSTREAM_NONSTREAM_INVALID_JSON' },
+        { name:'body read interrupted', raw:'{"choices": [', truncate:true, error:'UPSTREAM_NONSTREAM_BODY_READ_FAILED' },
+        { name:'unreconciled archive remains fenced', prior:'CORE_FINAL_ARCHIVE_FAILED', denied:true },
+        { name:'archive staging failed', choice:stop('Complete advice.'), failArchive:'saveFinal', error:'CORE_FINAL_ARCHIVE_FAILED' },
+        { name:'archive commit failed after staging', choice:stop('Complete advice.'), failArchive:'finish', error:'CORE_FINAL_ARCHIVE_FAILED', staged:true }
+    ];
+    for (const scenario of cases) await t.test(scenario.name, async sub => {
+        const requestId=randomUUID(), owner='synthetic-kaka', key='X'.repeat(43), callbackKey='Y'.repeat(43);
+        const dir=await mkdtemp(join(tmpdir(),'studio-response-'));
+        sub.after(()=>rm(dir,{recursive:true,force:true}));
+        const manager=require(BOX+'/modules/agentManager');
+        manager.setAgentDir(dir);
+        manager.agentMap.set('Kaka','Kaka.txt');
+        await writeFile(join(dir,'Kaka.txt'),'Synthetic Kaka for response validation.');
+        const {localTopicKey}=require(BOX+'/core/localWorkspace');
+        const topicId=localTopicKey('agent',owner,'studio-coordination');
+        const approvedFacts={matterId:requestId,orderId:null,planning:{requestedSlot:{feasibility:'feasible'}}};
+        const callbacks=[];
+        const authority=createServer(async(req,res)=>{
+            const chunks=[];
+            for await(const chunk of req)chunks.push(chunk);
+            const original=JSON.parse(Buffer.concat(chunks)).requestId;
+            callbacks.push({ requestId:original, authorization:req.headers.authorization });
+            res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({allowed:true,facts:approvedFacts}));
+        });
+        const origin=await listen(authority);
+        sub.after(()=>close(authority));
+        const provider=await localProvider(sub);
+        provider.setReply((_body,res)=>{
+            const body=scenario.raw??JSON.stringify({choices:[scenario.choice]});
+            if (scenario.truncate) {
+                res.writeHead(200,{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)+64});
+                res.write(body,()=>res.socket.destroy());
+                return;
+            }
+            res.writeHead(200,{'Content-Type':'application/json'}).end(body);
+        });
+        const {chat,events}=host(provider);
+        const {core}=await coreFixture(sub,chat,{agentManager:manager,studioCoordination:{
+            topicId,owner,key,callbackKey,callback:origin+'/internal/studio-coordination/authorize'
+        }});
+        const config={name:'Kaka',model:'synthetic-provider',systemPrompt:'{{agent:Kaka}}',maxOutputTokens:80_000};
+        await core.local.defineAgent(owner,{version:0,config},()=>{});
+        await core.local.define(topicId,{ownerType:'agent',ownerId:owner,topicId:'studio-coordination',name:'Studio',config},()=>true);
+        let previous;
+        if(scenario.prior){
+            const topic=core.studioCoordination.topic();
+            const frozen=await core.prepareAdmissionConfiguration(topic);
+            const {workId}=core.store.admit(topic,topic.actor.principal,randomUUID(),{text:'Earlier synthetic matter'},
+                ()=>({config:frozen.config}));
+            core.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=?').run(workId);
+            core.store.review(workId,scenario.prior);
+            previous=core.store.work(workId);
+        }
+        if (scenario.failArchive) core.store[scenario.failArchive]=()=>{throw new Error('Synthetic persistence fault');};
+        const observed=[];
+        const unsubscribe=core.runner.observe(topicId,(event,data)=>observed.push({event,data}));
+        sub.after(unsubscribe);
+        const express=require(BOX+'/node_modules/express');
+        const server=createServer(express().use(core.studioCoordination.router()));
+        const endpoint=await listen(server);
+        sub.after(()=>close(server));
+        const request=async action=>{
+            const res=await fetch(endpoint+'/'+action,{method:'POST',
+                headers:{authorization:'Bearer '+key,'content-type':'application/json','x-vcp-core-storage-id':core.store.storageId},
+                body:JSON.stringify({requestId})});
+            assert.equal(res.status,action==='submit'?(scenario.denied?409:202):200);
+            return res.json();
+        };
+        const submitted=await request('submit');
+        if(scenario.denied){
+            assert.equal(submitted.code,'WORK_REVIEW_REQUIRED');
+            assert.equal(provider.calls.length,0);
+            assert.deepEqual(core.store.work(previous.id),previous);
+            return;
+        }
+        assert.equal(submitted.receipt.state,'queued');
+        const row=()=>core.store.db.prepare('SELECT * FROM works WHERE request_id=?').get(requestId);
+        await wait(()=>scenario.staged
+            ? observed.some(({event})=>event==='persistence_error')
+            : ['completed','review_required','failed'].includes(row()?.status),scenario.name);
+        const work=row();
+        assert.equal(provider.calls.length,1);
+        assert.deepEqual(callbacks,[{requestId,authorization:'Bearer '+callbackKey},{requestId,authorization:'Bearer '+callbackKey}]);
+        assert.equal(provider.calls[0].max_tokens,1000);
+        assert.deepEqual(JSON.parse(provider.calls[0].messages[1].content),{latestAuthorizedStudioFacts:approvedFacts});
+        assert.equal(provider.calls[0].messages.length,3);
+        assert.equal(provider.calls[0].tools,undefined);
+        assert.deepEqual(events,[]);
+        assert.equal(core.store.db.prepare('SELECT count(*) n FROM works').get().n,previous?2:1);
+        if(previous)assert.deepEqual(core.store.work(previous.id),previous);
+        assert.equal(core.store.db.prepare('SELECT count(*) n FROM work_invocations').get().n,0);
+        if (scenario.advice) {
+            assert.equal(work.status,'completed');
+            assert.equal(core.store.db.prepare("SELECT content FROM messages WHERE id=? AND role='assistant'").get(work.reply_message_id).content,scenario.advice);
+            assert.deepEqual((await request('review')).review,{state:'completed',advice:scenario.advice});
+        } else if (scenario.staged) {
+            assert.equal(work.status,'running');
+            assert.equal(JSON.parse(work.pending_final_json).content,'Complete advice.');
+            assert.equal(observed.find(({event})=>event==='persistence_error').data.errorCode,scenario.error);
+            assert.equal(work.reply_message_id,null);
+        } else {
+            assert.equal(work.status,'review_required');
+            assert.equal(work.error_code,scenario.error);
+            assert.equal(work.reply_message_id,null);
+            assert.equal(work.pending_final_json,null);
+            assert.deepEqual((await request('review')).review,{state:'review_required'});
+        }
+        assert.equal(provider.calls.length,1);
+    });
+});

@@ -71,7 +71,7 @@ jobs:
           core-native-execution.test.cjs core-single.test.cjs core-group.test.cjs
           attachment-image-encoding.test.cjs core-model-trajectory.test.cjs core-memory.test.cjs
           core-ws-transport-final.test.cjs core-order-chat.test.cjs agent-dream-managed-config.test.cjs
-          restored-plugin-managed-state.test.cjs
+          restored-plugin-managed-state.test.cjs core-studio-coordination.test.cjs
 
       - name: Run NHC isolation with pinned DWS CLI and Skills
         run: |

@@ -1510,6 +1510,7 @@ class ChatCompletionHandler {
       const context = {
         ...this.config, writeDebugLog, writeChatLog,
         ...(scopedText && { DEBUG_MODE: false, SHOW_VCP_OUTPUT: false, apiRetries: 1 }),
+        studioCoordination: scopedText && studioCoordination,
         touchRequestActivity, handoffGate, loopCompaction,
         toolExecutor: this.toolExecutor,
         ownsNativeVcpTools,
@@ -1539,6 +1540,7 @@ class ChatCompletionHandler {
         ? await new StreamHandler(context).execute(sink, firstAiAPIResponse)
         : await new NonStreamHandler(context).execute(sink, firstAiAPIResponse);
       if (outcome?.completed && !signal.aborted) sink.onModelFinal?.(outcome);
+      if (scopedText && studioCoordination && outcome?.errorCode) sink.onModelIncomplete?.(outcome.errorCode);
       if (outcome?.completed && !signal.aborted) loopCompaction?.atBreakpoint({ kind: 'reply_end', gateBusy: gateBusyAt({ handoffGate }) });
       interactionCompletion.accept(outcome);
       interactionOutcomeAccepted = true;
