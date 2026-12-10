@@ -23,6 +23,7 @@ const webSocketServer = require('../WebSocketServer');
 
 test.after(() => {
     nativePluginManager.toolApprovalManager.shutdown();
+    require('../modules/toolCallRecordStore').shutdown();
     fs.rmSync(musicRoot, { recursive: true, force: true });
 });
 
@@ -506,6 +507,55 @@ test('Core device ticket: live HTTPS, native WS lifecycle and approval boundarie
         const output = logs.join('\n');
         for (const secret of f.secrets) assert.equal(output.includes(secret), false);
     });
+});
+
+test('native AgentMessage publishes the author envelope only to the originating Core desktop', { timeout: 20000 }, async t => {
+    const f = await fixture(t);
+    const { pm, store, pair, connect, issue, admin } = f;
+    const owner = await pair('--notifications', '--distributed');
+    const other = await pair('--notifications');
+    const listener = await connect((await issue(owner, 'vcplog')).body.ticket, 'vcplog');
+    const foreign = await connect((await issue(other, 'vcplog')).body.ticket, 'vcplog');
+    const distributed = await connect((await issue(owner, 'distributed')).body.ticket, 'distributed');
+    const unexpected = [];
+    for (const socket of [foreign.socket, distributed.socket]) {
+        socket.on('message', raw => {
+            const frame = JSON.parse(raw);
+            if (frame.data?.type === 'agent_message') unexpected.push(frame);
+        });
+    }
+    const basePath = path.join(__dirname, '..', 'Plugin', 'AgentMessage');
+    const manifest = JSON.parse(fs.readFileSync(path.join(basePath, 'plugin-manifest.json.block'), 'utf8'));
+    pm.plugins.set(manifest.name, { ...manifest, basePath });
+    const target = { storageId: store.storageId, workspace: 'personal', deviceId: owner.id };
+    const controller = new AbortController();
+    const invoke = (notificationTarget, args) => nativeExecution.runCoreTurn({
+        workId: randomUUID(), workspace: target.workspace, signal: controller.signal, fence() {},
+        notificationTarget, bridge: { onToolDispatch() {}, onToolSettled() {} }
+    }, () => pm.processToolCall(manifest.name, args));
+
+    const received = waitMessage(listener.socket, frame => frame.type === 'vcp_log' && frame.data?.type === 'agent_message');
+    const result = await invoke(target, { maid: 'Fixture Agent', message: 'Fixture appointment' });
+    assert.equal(result.notificationDelivery, 'queued');
+    const { data } = await received;
+    assert.match(data.message, /Fixture Agent\nFixture appointment$/);
+    assert.equal(data.tool_name, manifest.name);
+    assert.equal(JSON.parse(data.content).original_plugin_output.message, data.message);
+
+    const extra = [];
+    listener.socket.on('message', raw => {
+        if (JSON.parse(raw).data?.type === 'agent_message') extra.push(raw);
+    });
+    assert.equal((await invoke(undefined, { message: 'Unbound context' })).notificationDelivery, 'unavailable');
+    assert.equal((await invoke({ ...target, storageId: randomUUID() }, { message: 'Different storage' })).notificationDelivery, 'unavailable');
+    assert.equal((await invoke({ ...target, workspace: 'other' }, { message: 'Different workspace' })).notificationDelivery, 'unavailable');
+    await assert.rejects(invoke(target, { maid: 'Fixture Agent' }), /Missing required argument/);
+    const closed = once(listener.socket, 'close');
+    admin('ws-grant', owner.id, 'notifications', 'off');
+    assert.equal((await invoke(target, { message: 'Revoked' })).notificationDelivery, 'unavailable');
+    await closed;
+    assert.deepEqual(extra, []);
+    assert.deepEqual(unexpected, []);
 });
 
 test('the public origin reuses device identity and fences browser Origin and WebSocket tickets', async t => {

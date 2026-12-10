@@ -904,6 +904,31 @@ function broadcast(data, targetClientType = null, abortController = null, sensit
     );
 }
 
+// User notifications from a formal Work belong to its originating desktop.
+function sendCoreUserNotification(target, toolName, message) {
+    if (!target?.deviceId) return false;
+    const key = coreBindingKey({ ...target, channel: 'vcplog' });
+    const recipient = [...clients.values()].find(ws => ws.coreWsBinding?.channel === 'vcplog' &&
+        coreBindingKey(ws.coreWsBinding) === key && ws.readyState === WebSocket.OPEN && checkCoreSocket(ws));
+    if (!recipient) return false;
+
+    // Keep both the upstream notifier envelope and the desktop's existing VCPLog card format.
+    const { frame } = serializeOutboundFrame({ type: 'vcp_log', data: {
+        type: 'agent_message',
+        message,
+        tool_name: toolName,
+        status: 'success',
+        content: JSON.stringify({ original_plugin_output: { message } })
+    } });
+    try {
+        recipient.send(frame);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+
 // 新增：专门广播给 VCPInfo 客户端
 function broadcastVCPInfo(data) {
     broadcast(data, 'VCPInfo');
@@ -1463,6 +1488,7 @@ module.exports = {
     broadcast,
     broadcastVCPInfo, // 导出新的广播函数
     broadcastToAdminPanel, // 导出给管理面板的广播函数
+    sendCoreUserNotification,
     sendMessageToClient,
     executeDistributedTool,
     bindDistributedTool,

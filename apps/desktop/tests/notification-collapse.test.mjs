@@ -118,3 +118,15 @@ test('settings save only one key, rebind once, roll back failures', async t => {
     assert.equal(current.collapsePanelNotifications, true);
     assert.match(errors[0], /disk failed/);
 });
+
+test('native business notification uses the existing panel and floating toast', t => {
+    const { render } = setup(t);
+    const message = '2026-12-10 23:00:00 - Fixture Agent\nAppointment at 09:00';
+    const { item, toast } = render({ type: 'vcp_log', data: {
+        type: 'agent_message', message, tool_name: 'AgentMessage', status: 'success',
+        content: JSON.stringify({ original_plugin_output: { message } })
+    } });
+    for (const card of [item, toast]) {
+        assert.equal(card.querySelector('.notification-content').textContent, message);
+    }
+});
