@@ -1,4 +1,5 @@
 'use strict';
+const { randomBytes } = require('node:crypto');
 const { encodeNativeWebSocketKey } = require('./nativeWebSocketKey.cjs');
 const { paused, normalizeError } = require('./coreWsClient.cjs');
 const CHANNELS = ['notification', 'distributed'];
@@ -89,9 +90,11 @@ function createNativeConnections({
     onDistributedServer = () => {}, onNotificationSocket = () => {},
     onNotificationStatus = () => {}, onNotificationMessage = () => {},
     onStatusChanged = () => {},
-    isStopping = () => false, handshakeTimeoutMs = 8000, reconnectDelayMs = 5000
+    isStopping = () => false, handshakeTimeoutMs = 8000, reconnectDelayMs = 5000,
+    notificationHeartbeatMs = 20000
 }) {
     let notificationSocket = null, notificationTimer = null, notificationConfig = null;
+    let stopNotificationHeartbeat = null;
     let notificationGeneration = 0, notificationError = null, notificationConnecting = false;
     let distributedServer = null, distributedConfig = null, distributedError = null;
     let restartRequired = false, drainRetry = null, pairing = Promise.resolve();
@@ -134,6 +137,8 @@ function createNativeConnections({
         notificationConnecting = false;
         if (notificationTimer) clearTimeout(notificationTimer);
         notificationTimer = null;
+        stopNotificationHeartbeat?.();
+        stopNotificationHeartbeat = null;
         const oldSocket = notificationSocket;
         notificationSocket = null;
         onNotificationSocket(null);
@@ -189,8 +194,33 @@ function createNativeConnections({
         onNotificationSocket(socket);
         notificationStatus('connecting');
         const current = () => alive() && socket === notificationSocket;
+        let heartbeatExpired = false;
         socket.on('open', () => {
             if (!current()) return;
+            if (config.mode === 'core') {
+                // readyState can stay OPEN after the Core process has lost its
+                // registration. Probe this transport before trusting it again.
+                let pending;
+                const pong = data => { if (pending?.equals(data)) pending = null; };
+                socket.on('pong', pong);
+                const timer = setInterval(() => {
+                    if (!current() || socket.readyState !== 1) return;
+                    if (pending) {
+                        heartbeatExpired = true;
+                        socket.terminate();
+                        return;
+                    }
+                    pending = randomBytes(8);
+                    socket.ping(pending, error => {
+                        if (error && current()) socket.terminate();
+                    });
+                }, notificationHeartbeatMs);
+                timer.unref?.();
+                stopNotificationHeartbeat = () => {
+                    clearInterval(timer);
+                    socket.off('pong', pong);
+                };
+            }
             notificationError = null;
             notificationStatus('open');
             onNotificationMessage({ type: 'connection_ack', message: 'VCPLog 连接成功！' });
@@ -214,13 +244,16 @@ function createNativeConnections({
         });
         socket.on('close', () => {
             if (!current()) return;
+            stopNotificationHeartbeat?.();
+            stopNotificationHeartbeat = null;
             notificationSocket = null;
             onNotificationSocket(null);
             if (isStopping() || !notificationConfig.notification) {
                 notificationStatus('stopped');
                 return;
             }
-            retryNotification(generation, socket.coreWsError || 'NATIVE_CONNECTION_CLOSED');
+            retryNotification(generation, socket.coreWsError ||
+                (heartbeatExpired ? 'NATIVE_CONNECTION_TIMEOUT' : 'NATIVE_CONNECTION_CLOSED'));
         });
     }
 

@@ -14,9 +14,9 @@ const nativeClient = require('../modules/services/trustedConversation/webSocket.
 const root = path.resolve(__dirname, '..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function endpoint(t, behavior = 'accept') {
+async function endpoint(t, behavior = 'accept', { autoPong = true, onConnection } = {}) {
     const server = http.createServer();
-    const wss = new WebSocket.Server({ noServer: true });
+    const wss = new WebSocket.Server({ noServer: true, autoPong });
     const requests = [], sockets = new Set();
     server.on('connection', socket => {
         sockets.add(socket);
@@ -33,6 +33,7 @@ async function endpoint(t, behavior = 'accept') {
         wss.handleUpgrade(request, socket, head, ws => {
             ws.requestPath = request.url;
             ws.on('error', () => {});
+            onConnection?.(ws);
             wss.emit('connection', ws, request);
         });
     });
@@ -496,6 +497,46 @@ test('busy disable rejects new WS tools, lets an admitted tool reply, and stops 
     c.save(settingsFor(service.url));
     assert.equal((await c.owner.apply(['distributed'])).distributed.connected, true);
     assert.equal(service.requests.length, 3);
+});
+
+test('Core notification detects a silent socket and reconnects with the original device authority', async t => {
+    let silence = false, pings = 0;
+    const service = await endpoint(t, 'accept', {
+        autoPong: false,
+        onConnection(ws) {
+            ws.on('ping', data => {
+                pings++;
+                ws.pong(silence ? Buffer.from('unrelated') : data);
+            });
+        }
+    });
+    const openings = [];
+    const core = {
+        origin: 'https://core.example.invalid', authenticated: true, deviceId: 'synthetic-device', version: 1,
+        notifications: true,
+        openSocket(channel) {
+            openings.push([this.deviceId, channel]);
+            return new WebSocket(service.url + '/' + channel);
+        },
+    };
+    const c = client(t, settingsFor(service.url, {
+        nativeWsAuthMode: 'core', enableDistributedServer: false,
+    }), { getCoreAccess: async () => core, notificationHeartbeatMs: 25 });
+    assert.equal((await c.owner.apply(['notification'])).notification.connected, true);
+    const original = c.notification();
+    await until(() => pings >= 2);
+    assert.equal(c.notification(), original);
+    silence = true;
+    await until(() => c.notices.some(event => event.error === 'NATIVE_CONNECTION_TIMEOUT'));
+    silence = false;
+    await until(() => c.notification() !== original && c.notification()?.readyState === WebSocket.OPEN);
+    assert.deepEqual(openings, [['synthetic-device', 'vcplog'], ['synthetic-device', 'vcplog']]);
+    assert.deepEqual(service.requests, ['/vcplog', '/vcplog']);
+    assert.equal(original.listenerCount('pong'), 0);
+    const replacement = c.notification();
+    c.owner.disconnectNotifications();
+    assert.equal(replacement.listenerCount('pong'), 0);
+    assert.equal(c.notification(), null);
 });
 
 test('Core scope failures are independent, and device revocation cannot prevent local disable', async t => {
