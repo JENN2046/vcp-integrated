@@ -226,7 +226,7 @@ test('closed coordination classifies one non-stream response and archives only c
     const stop = content => ({ finish_reason:'stop',message:{ role:'assistant',content } });
     const cases = [
         { name:'complete text', choice:stop('Available until 14:50.'), advice:'Available until 14:50.' },
-        { name:'compatible text parts', choice:stop([{type:'text',text:'Available '},{type:'text',text:'until 14:50.'}]), advice:'Available until 14:50.' },
+        { name:'compatible text parts', prior:'UPSTREAM_INCOMPLETE', choice:stop([{type:'text',text:'Available '},{type:'text',text:'until 14:50.'}]), advice:'Available until 14:50.' },
         { name:'reasoning only', choice:{ ...stop(null), message:{role:'assistant',content:null,reasoning_content:'Private fixture reasoning'} }, error:'UPSTREAM_NONSTREAM_REASONING_ONLY' },
         { name:'truncated', choice:{ ...stop('partial advice'), finish_reason:'length' }, error:'UPSTREAM_NONSTREAM_TRUNCATED' },
         { name:'native truncation despite gateway stop', choice:{ ...stop('partial advice'), native_finish_reason:'length' }, error:'UPSTREAM_NONSTREAM_TRUNCATED' },
@@ -237,6 +237,7 @@ test('closed coordination classifies one non-stream response and archives only c
         ]}}, error:'UPSTREAM_NONSTREAM_INVALID_MESSAGE' },
         { name:'invalid JSON', raw:'{"choices": [', error:'UPSTREAM_NONSTREAM_INVALID_JSON' },
         { name:'body read interrupted', raw:'{"choices": [', truncate:true, error:'UPSTREAM_NONSTREAM_BODY_READ_FAILED' },
+        { name:'unreconciled archive remains fenced', prior:'CORE_FINAL_ARCHIVE_FAILED', denied:true },
         { name:'archive staging failed', choice:stop('Complete advice.'), failArchive:'saveFinal', error:'CORE_FINAL_ARCHIVE_FAILED' },
         { name:'archive commit failed after staging', choice:stop('Complete advice.'), failArchive:'finish', error:'CORE_FINAL_ARCHIVE_FAILED', staged:true }
     ];
@@ -278,6 +279,16 @@ test('closed coordination classifies one non-stream response and archives only c
         const config={name:'Kaka',model:'synthetic-provider',systemPrompt:'{{agent:Kaka}}',maxOutputTokens:80_000};
         await core.local.defineAgent(owner,{version:0,config},()=>{});
         await core.local.define(topicId,{ownerType:'agent',ownerId:owner,topicId:'studio-coordination',name:'Studio',config},()=>true);
+        let previous;
+        if(scenario.prior){
+            const topic=core.studioCoordination.topic();
+            const frozen=await core.prepareAdmissionConfiguration(topic);
+            const {workId}=core.store.admit(topic,topic.actor.principal,randomUUID(),{text:'Earlier synthetic matter'},
+                ()=>({config:frozen.config}));
+            core.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=?').run(workId);
+            core.store.review(workId,scenario.prior);
+            previous=core.store.work(workId);
+        }
         if (scenario.failArchive) core.store[scenario.failArchive]=()=>{throw new Error('Synthetic persistence fault');};
         const observed=[];
         const unsubscribe=core.runner.observe(topicId,(event,data)=>observed.push({event,data}));
@@ -290,10 +301,17 @@ test('closed coordination classifies one non-stream response and archives only c
             const res=await fetch(endpoint+'/'+action,{method:'POST',
                 headers:{authorization:'Bearer '+key,'content-type':'application/json','x-vcp-core-storage-id':core.store.storageId},
                 body:JSON.stringify({requestId})});
-            assert.equal(res.status,action==='submit'?202:200);
+            assert.equal(res.status,action==='submit'?(scenario.denied?409:202):200);
             return res.json();
         };
-        assert.equal((await request('submit')).receipt.state,'queued');
+        const submitted=await request('submit');
+        if(scenario.denied){
+            assert.equal(submitted.code,'WORK_REVIEW_REQUIRED');
+            assert.equal(provider.calls.length,0);
+            assert.deepEqual(core.store.work(previous.id),previous);
+            return;
+        }
+        assert.equal(submitted.receipt.state,'queued');
         const row=()=>core.store.db.prepare('SELECT * FROM works WHERE request_id=?').get(requestId);
         await wait(()=>scenario.staged
             ? observed.some(({event})=>event==='persistence_error')
@@ -306,7 +324,8 @@ test('closed coordination classifies one non-stream response and archives only c
         assert.equal(provider.calls[0].messages.length,3);
         assert.equal(provider.calls[0].tools,undefined);
         assert.deepEqual(events,[]);
-        assert.equal(core.store.db.prepare('SELECT count(*) n FROM works').get().n,1);
+        assert.equal(core.store.db.prepare('SELECT count(*) n FROM works').get().n,previous?2:1);
+        if(previous)assert.deepEqual(core.store.work(previous.id),previous);
         assert.equal(core.store.db.prepare('SELECT count(*) n FROM work_invocations').get().n,0);
         if (scenario.advice) {
             assert.equal(work.status,'completed');

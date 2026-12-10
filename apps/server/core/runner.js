@@ -4,7 +4,7 @@ const { createWorkAuthority } = require('./nativeCapabilityGrants');
 
 const native = require('../modules/requestExecutionContext');
 const { CoreTurnSink } = require('./turnSink');
-const { failure } = require('./store');
+const { failure, isolatedStudioResponseReview } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
 
 class CoreRunner {
@@ -106,7 +106,9 @@ class CoreRunner {
             try {
                 const queue = this.store.db.prepare(`SELECT q.* FROM works q WHERE q.status='queued'
                     AND NOT EXISTS(SELECT 1 FROM works b WHERE b.conversation_id=q.conversation_id
-                        AND b.status IN ('running','waiting_approval','cancelling','review_required'))
+                        AND (b.status IN ('running','waiting_approval','cancelling') OR
+                            (b.status='review_required'
+                            AND NOT (q.principal='jsostudio:coordination' AND (${isolatedStudioResponseReview})))))
                     ORDER BY admitted_seq,q.rowid`).all();
                 for (const work of queue) {
                     if (this.running.has(work.conversation_id) || this.isExternalWork(work) && this.recoverAuthority(work) === undefined) continue;
