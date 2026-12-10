@@ -564,7 +564,7 @@ class DwsEmployee {
         const { binary, profile, configDir } = this.config;
         return spawn(binary, ['--profile', profile, ...args], { env: {
             PATH: '/usr/bin:/bin', HOME: configDir, DWS_CONFIG_DIR: configDir,
-            DWS_KEYCHAIN_DIR: path.join(configDir, 'keychain'), CI: '1',
+            DWS_KEYCHAIN_DIR: path.join(configDir, 'keychain'), CI: '1', DWS_NO_UPDATE_CHECK: '1',
             ...this.config.childEnv
         }, stdio: ['pipe', 'pipe', 'pipe'] });
     }

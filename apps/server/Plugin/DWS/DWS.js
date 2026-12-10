@@ -86,7 +86,7 @@ function createTool({ binary, configDir, profile, childEnv }) {
         throw Error('DWS_TOOL_CONFIG_REQUIRED');
     }
     const env = { PATH: '/usr/bin:/bin', HOME: configDir, DWS_CONFIG_DIR: configDir,
-        DWS_KEYCHAIN_DIR: path.join(configDir, 'keychain'), CI: '1', ...childEnv };
+        DWS_KEYCHAIN_DIR: path.join(configDir, 'keychain'), CI: '1', DWS_NO_UPDATE_CHECK: '1', ...childEnv };
     const invoke = async (args, input, options) => {
         const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-dws-tool-'));
         try {

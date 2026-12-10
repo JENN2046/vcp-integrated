@@ -7,8 +7,20 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { promisify } = require('node:util');
 const { execFile } = require('node:child_process');
-const { BOX, coreFixture, host, localProvider, wait } = require('./fixtures/coreSingleHarness.cjs');
+const { BOX, coreFixture, host, localProvider } = require('./fixtures/coreSingleHarness.cjs');
 const exec = promisify(execFile);
+const { setTimeout: delay } = require('node:timers/promises');
+
+// The transport probe invokes the actual CLI. Its subprocess budget is 15 s,
+// longer than the shared in-process Core polling helper's 2.5 s budget.
+async function wait(predicate, label = 'DWS fixture state') {
+    const deadline = Date.now() + 18000;
+    do {
+        if (await predicate()) return;
+        await delay(25);
+    } while (Date.now() < deadline);
+    throw Error('Timed out waiting for ' + label);
+}
 const profile = 'corp:employee';
 const sha = value => createHash('sha256').update(value).digest('hex');
 const protocol = { protocolVersion: 1, agentUuid: 'fixture-agent', dwsProfile: profile, bindingRevision: 1 };
@@ -197,8 +209,10 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     await wait(() => {
         const row = f.core.store.db.prepare("SELECT id, external_delivery_json FROM works WHERE json_extract(external_source_json,'$.message')='first'").get();
         workId = row?.id;
-        return row?.external_delivery_json && JSON.parse(row.external_delivery_json).state === 'confirmed';
-    });
+        const delivery = row?.external_delivery_json && JSON.parse(row.external_delivery_json);
+        assert.notEqual(delivery?.state, 'unknown', 'first reply was not confirmed by the official CLI');
+        return delivery?.state === 'confirmed';
+    }, 'first native Work and confirmed DWS reply');
     assert.equal(provider.calls.length, 1);
     assert.match(JSON.stringify(provider.calls[0].messages), /Kaka native identity/);
     assert.equal(await dws.ingest(event('first', { event_id: 'redelivered' })), workId);
