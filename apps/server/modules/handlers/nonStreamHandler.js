@@ -97,6 +97,33 @@ function isReasoningOnlyNonStreamResponse(rawResponseText) {
   return !hasVisibleContent(message.content) && hasReasoningOnlySignal(message, choice);
 }
 
+function readCoordinationText(rawResponseText) {
+  const { parsedJson, message, choice } = parseNonStreamResponse(rawResponseText);
+  if (!parsedJson) return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_INVALID_JSON' };
+  if (parsedJson.error || !message || isMalformedFunctionCall(choice) || hasNativeToolCallPayload(message)) {
+    return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_INVALID_MESSAGE' };
+  }
+  if (choice.finish_reason === 'length' || choice.native_finish_reason === 'length') {
+    return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_TRUNCATED' };
+  }
+  const content = Array.isArray(message.content)
+    ? message.content.map(part => typeof part === 'string' ? part
+      : part?.type === 'text' && typeof part.text === 'string' ? part.text : '').join('')
+    : message.content;
+  if (content != null && typeof content !== 'string') {
+    return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_INVALID_MESSAGE' };
+  }
+  if (!content?.trim()) {
+    const errorCode = hasReasoningOnlySignal(message, choice)
+      ? 'UPSTREAM_NONSTREAM_REASONING_ONLY' : 'UPSTREAM_NONSTREAM_EMPTY_CONTENT';
+    return { completed: false, errorCode };
+  }
+  if (choice.finish_reason !== 'stop') {
+    return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_NOT_STOPPED' };
+  }
+  return { completed: true, content, aiText: content };
+}
+
 async function readNonStreamResponseWithSemanticRetry({
   initialResponse = null,
   fetchResponse,
@@ -304,6 +331,21 @@ class NonStreamHandler {
           noteLoopDispatch }
       );
     };
+
+    if (this.context.studioCoordination) {
+      // This authorized text-only turn has no tool loop or semantic retry.
+      // Use the original response once and retain only a categorical failure.
+      let text;
+      try {
+        text = await firstAiAPIResponse.text();
+      } catch (error) {
+        endNonStream(firstAiAPIResponse, null, 'UPSTREAM_BODY_READ_FAILED', error?.name === 'AbortError');
+        if (abortController?.signal.aborted) throw error;
+        return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_BODY_READ_FAILED' };
+      }
+      endNonStream(firstAiAPIResponse, text);
+      return readCoordinationText(text);
+    }
 
     const firstReadResult = await readNonStreamResponseWithSemanticRetry({
       initialResponse: firstAiAPIResponse,

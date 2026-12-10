@@ -329,10 +329,11 @@ class CoreRunner {
             errorCode = error.code || 'TURN_FAILED';
         }
         errorCode ??= sink?.errorCode;
+        if (coordination && sink?.archiveFailed) errorCode = 'CORE_FINAL_ARCHIVE_FAILED';
         const state = this.store.work(id);
         if (state.status === 'completed' || (state.status === 'failed' && config.regenerateReply?.expectedTail)) return;
         if (state.pending_final_json && state.status === 'running') {
-            this.publish(key, 'persistence_error', { workId: id });
+            this.publish(key, 'persistence_error', { workId: id, ...(coordination && { errorCode }) });
             return;
         }
         const result = this.store.transaction(() => {
@@ -342,6 +343,9 @@ class CoreRunner {
             if (this.store.unresolved(id)) return this.store.review(id, 'TOOL_EXECUTION_UNCONFIRMED');
             if (['CORE_PROVIDER_OUTCOME_UNKNOWN', 'CORE_COMPACTION_OUTCOME_UNKNOWN'].includes(errorCode)) return this.store.review(id, errorCode);
             if (state.status === 'cancelling' || signal.aborted) return this.store.setState(id, 'cancelled');
+            if (coordination && state.dispatched && (errorCode === 'CORE_FINAL_ARCHIVE_FAILED' || errorCode?.startsWith('UPSTREAM_NONSTREAM_'))) {
+                return this.store.review(id, errorCode);
+            }
             if (state.dispatched && !errorCode) return this.store.review(id, 'UPSTREAM_INCOMPLETE');
             return this.store.setState(id, 'failed', errorCode || 'TURN_FAILED');
         });

@@ -50,9 +50,15 @@ class CoreTurnSink {
     }
 
     onExecutionError(error) { this.errorCode = error.code || 'TURN_FAILED'; }
+    onModelIncomplete(errorCode) { this.errorCode = errorCode; }
     onModelFinal(outcome) {
         this.signal.throwIfAborted();
-        this.committed = this.commit(outcome.content) !== false;
+        try {
+            this.committed = this.commit(outcome.content) !== false;
+        } catch (error) {
+            this.archiveFailed = error.name !== 'AbortError' && !error.code?.startsWith('WORK_');
+            throw error;
+        }
     }
 
     beginInteraction({ oneRingModule, oneRingMeta, messages, tavernInteraction }) {
