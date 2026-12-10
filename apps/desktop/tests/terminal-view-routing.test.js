@@ -88,3 +88,40 @@ test('sidebar bridge authenticates responses, rejects unavailable windows and cl
         await assert.rejects(bridge.requestTerminalView('open'), /主窗口不可用/);
     } finally { bridge.disposeAll(); }
 });
+test('the independent terminal uses the same platform-specific executor as the sidebar', () => {
+    const filename = path.join(__dirname, '../modules/ipc/terminalHandlers.js');
+    const source = fs.readFileSync(filename, 'utf8');
+    for (const [platform, plugin] of [
+        ['darwin', 'PTYShellExecutor'], ['linux', 'PTYShellExecutor'], ['win32', 'PowerShellExecutor'],
+    ]) {
+        let loaded;
+        const window = {};
+        const module = { exports: {} };
+        const realRequire = Module.createRequire(filename);
+        vm.runInNewContext(source, {
+            module, process: { platform }, __dirname: path.dirname(filename),
+            require: request => {
+                if (request === 'electron') return { ipcMain: {} };
+                if (request.endsWith('Executor.js')) {
+                    loaded = path.basename(request, '.js');
+                    return { openGuiTerminal: () => window };
+                }
+                return realRequire(request);
+            },
+        }, { filename });
+        assert.equal(module.exports.openTerminalWindow(), window);
+        assert.equal(loaded, plugin);
+    }
+});
+
+test('the POSIX terminal starts a shared shell when its independent window opens', () => {
+    const filename = path.join(__dirname, '../VCPDistributedServer/Plugin/PTYShellExecutor/PTYShellExecutor.impl.js');
+    const source = fs.readFileSync(filename, 'utf8');
+    const start = source.indexOf('function openGuiTerminal()');
+    let sessions = 0;
+    const window = {};
+    const context = vm.createContext({ ensureGuiWindow: () => window, ensureMirrorSession: () => { sessions++; } });
+    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
+    assert.equal(context.openGuiTerminal(), window);
+    assert.equal(sessions, 1);
+});

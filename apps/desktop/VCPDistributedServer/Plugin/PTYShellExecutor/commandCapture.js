@@ -22,10 +22,12 @@ export GIT_TERMINAL_PROMPT='0'
 export SYSTEMD_PAGER='cat'
 export MANPAGER='cat'
 
+# BSD date can print the unsupported 3N suffix verbatim and exit successfully.
 _vcp_start_ms=$(date +%s%3N 2>/dev/null)
-if [ -z "$_vcp_start_ms" ] || [ \${#_vcp_start_ms} -le 10 ]; then
-    _vcp_start_ms=$(($(date +%s) * 1000))
-fi
+case "$_vcp_start_ms" in
+    ''|*[!0-9]*) _vcp_start_ms=$(($(date +%s) * 1000));;
+    *) if [ \${#_vcp_start_ms} -le 10 ]; then _vcp_start_ms=$(($(date +%s) * 1000)); fi;;
+esac
 
 rm -f ${escapedOutput} 2>/dev/null || true
 touch ${escapedOutput} 2>/dev/null || true
@@ -41,11 +43,12 @@ if [ -s ${escapedOutput} ]; then
     cat ${escapedOutput}
 fi
 _vcp_end_ms=$(date +%s%3N 2>/dev/null)
-if [ -z "$_vcp_end_ms" ] || [ \${#_vcp_end_ms} -le 10 ]; then
-    _vcp_end_ms=$(($(date +%s) * 1000))
-fi
+case "$_vcp_end_ms" in
+    ''|*[!0-9]*) _vcp_end_ms=$(($(date +%s) * 1000));;
+    *) if [ \${#_vcp_end_ms} -le 10 ]; then _vcp_end_ms=$(($(date +%s) * 1000)); fi;;
+esac
 _vcp_duration=$((_vcp_end_ms - _vcp_start_ms))
-if [ $_vcp_duration -lt 0 ]; then
+if [ "$_vcp_duration" -lt 0 ]; then
     _vcp_duration=0
 fi
 

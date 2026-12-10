@@ -401,11 +401,12 @@ test('Core device ticket: live HTTPS, native WS lifecycle and approval boundarie
         assert.equal(fs.existsSync(otherFile), false);
         const send = (socket, type, data) => socket.send(JSON.stringify({ type, data }));
         try {
-            send(n.socket, 'register_tools', { serverName: 'callback-fixture', tools: [{
+            send(n.socket, 'register_tools', { serverName: 'callback-fixture', capabilities: { platform: 'darwin', arch: 'arm64' }, tools: [{
                 name: toolName, pluginType: 'asynchronous', entryPoint: { command: 'fixture' },
                 communication: { protocol: 'stdio' }, webSocketPush: { enabled: true, targetClientType: 'VCPLog' }
             }] });
             await waitUntil(() => pm.plugins.get(toolName)?.serverId === n.ack.data.serverId);
+            assert.match(webSocketServer.formatDistributedServerListForPrompt(), /platform: darwin\n  arch: arm64/);
             send(n.socket, 'report_ip', { serverName: 'callback-fixture', localIPs: ['192.0.2.7'], publicIP: '198.51.100.9' });
             await waitUntil(() => webSocketServer.getDistributedServerSnapshot().some(row =>
                 row.serverId === n.ack.data.serverId && (row.localIPs || row.ips?.localIPs || []).includes('192.0.2.7')));

@@ -917,13 +917,10 @@ async function launchVchatApp(appAction) {
         }
 
         if (appAction === 'open-powershell-executor-terminal') {
-            const powerShellExecutor = require(path.join(PROJECT_ROOT, 'VCPDistributedServer', 'Plugin', 'PowerShellExecutor', 'PowerShellExecutor.js'));
-            if (typeof powerShellExecutor.openGuiTerminal !== 'function') {
-                return { success: false, error: 'PowerShellExecutor GUI entry is not available.' };
-            }
-
-            powerShellExecutor.openGuiTerminal();
-            return { success: true };
+            const window = require('./terminalHandlers').openTerminalWindow();
+            return window
+                ? { success: true }
+                : { success: false, error: 'Terminal GUI entry is not available.' };
         }
 
         if (appAction && appAction.startsWith('open-system-tool:')) {

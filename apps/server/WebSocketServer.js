@@ -1414,7 +1414,7 @@ function formatDistributedServerListForPrompt() {
     const lines = [
         '[VCP Distributed Server List]',
         `当前已连接 ${servers.length} 个 VCP 分布式服务器。`,
-        '说明：serverId 可用于精确定位分布式节点；serverName 是节点自报名称；IP 信息来自节点最近一次上报。'
+        '说明：serverId 可用于精确定位分布式节点；serverName、platform 和 arch 由节点上报，IP 来自最近一次上报。终端命令必须与目标平台和工具实际使用的 Shell 匹配。'
     ];
 
     for (const server of servers) {
@@ -1426,6 +1426,8 @@ function formatDistributedServerListForPrompt() {
                 `  publicIP: ${server.publicIP || 'N/A'}`,
                 `  localIPs: ${server.localIPs.length > 0 ? server.localIPs.join(', ') : 'N/A'}`,
                 `  connectedAt: ${server.connectedAt || 'unknown'}`,
+                `  platform: ${['darwin', 'linux', 'win32'].includes(server.capabilities.platform) ? server.capabilities.platform : 'unknown'}`,
+                `  arch: ${['arm64', 'x64', 'ia32', 'arm'].includes(server.capabilities.arch) ? server.capabilities.arch : 'unknown'}`,
                 `  lastSeenAt: ${server.lastSeenAt || 'unknown'}`
             ].join('\n')
         );

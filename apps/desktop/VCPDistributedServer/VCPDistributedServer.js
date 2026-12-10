@@ -611,6 +611,7 @@ class DistributedServer {
                     ...(this.nodeId !== undefined ? { nodeId: this.nodeId } : {}),
                     ...(this.nativeSyncRouteId ? { nativeSyncRouteId: this.nativeSyncRouteId } : {}),
                     serverName: this.serverName,
+                    capabilities: { platform: process.platform, arch: process.arch },
                     tools: this.readCoreContext ? [...manifests, { name: 'internal_core_context' }] : manifests
                 }
             };
