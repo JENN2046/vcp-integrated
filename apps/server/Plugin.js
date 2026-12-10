@@ -2367,6 +2367,18 @@ class PluginManager extends EventEmitter {
                 finalResultObject.__vcpApprovalFeedback = approvalFeedback;
             }
             const sanitizedResult = this._sanitizeToolResultForAi(finalResultObject);
+
+            const push = plugin.webSocketPush;
+            if (!plugin.isDistributed && plugin.pluginType === 'synchronous' && push?.enabled === true &&
+                push.usePluginResultAsMessage === true && push.targetClientType === 'UserNotification' &&
+                sanitizedResult?.type === 'agent_message' && typeof sanitizedResult.message === 'string' &&
+                sanitizedResult.message.trim() && nativeExecution.isCoreTurn()) {
+                nativeExecution.assertWorkCurrent();
+                const queued = this.webSocketServer?.sendCoreUserNotification?.(
+                    nativeExecution.currentNotificationTarget(), toolName, sanitizedResult.message
+                );
+                sanitizedResult.notificationDelivery = queued ? 'queued' : 'unavailable';
+            }
             this.toolLifecycleVcpInfo.emit(lifecycleContext, 'success', {
                 result: sanitizedResult
             });

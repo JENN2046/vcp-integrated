@@ -247,3 +247,9 @@ Windows x64 实机、原有桌面启停和配置接续、包含有效正式凭�
 | 独立终端和平台信息 | 应用菜单与侧栏共用平台对应的原生执行器，Windows 使用 PowerShellExecutor，macOS/Linux 使用 PTYShellExecutor。分布式节点沿现有注册契约声明平台和架构，服务器列表向 Agent 展示已知值。声明供选工具和 Shell 使用，原设备授权与工具路由沿用原有契约。 |
 | 业务通知诊断 | 正式探针 `e1dc84b2…14bf` 的 AgentMessage 返回成功，Mac 的 VCPLog 面板未见验收正文。固定作者源码的 AgentMessage 同样指定 `UserNotification`，作者桌面经 `/VCPlog/` 连接，Integrated 的正式桌面经 `/core/ws/vcplog` 连接；当前两条握手均将客户端归类为 `VCPLog`。同一桌面源路径供 Windows、Linux 和 macOS 使用；E78/OPS-02 的实机证据只覆盖 VCPLog 通道和对应事件。此探针走到了与桌面订阅不匹配的原生事件目的地。保留原收件语义，未扩大订阅或广播范围。 |
 | 历史图表 | 按 E47 的源端资源边界处理。`qa-formal-topic-chart-r9` 的会话引用在 Mac 可读；完整图表资产仍由 Jenn-home 的源端 Profile 保存。Mac 本地资源查找失败，暂不搬移图表资产或历史数据。 |
+
+### AgentMessage 正式桌面投递
+
+- 作者的 Linux 与 Windows 通知监听器均从 VCPLog 读取 `vcp_log.data.type === 'agent_message'`，使用 `data.message` 作为正文。Integrated 桌面三平台共用 VCPLog 卡片与浮动通知，正式接入使用短时设备票据。 [LinuxNotify](https://github.com/lioensky/VCPToolBox/blob/main/LinuxNotify.py) · [WinNotify](https://github.com/lioensky/VCPToolBox/blob/main/WinNotify.py)
+- 启用 `UserNotification` 和 `usePluginResultAsMessage` 的本地同步插件成功返回原生消息后，Core 以 Work 的设备、工作空间和存储绑定匹配在线通知连接，并复核当前设备授权。事件沿用 VCPLog 格式供现有桌面显示。工具回执中的 `queued` 表示已交给连接发送，实际设备展示须独立验证。无来源绑定、离线或已撤权时返回 `unavailable`，该路径不进入全局回放缓存。
+- 定向回归使用真实 AgentMessage 子进程和 HTTPS/WebSocket 票据，覆盖当前桌面的收件、同工作空间另一设备和分布式通道隔离、无来源和错误存储/工作空间、插件失败与撤权，并核对共用桌面通知列表与浮层。正式发布后以一次真实通知验收 Mac 展示。历史图表跨设备访问独立跟踪。

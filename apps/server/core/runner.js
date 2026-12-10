@@ -232,6 +232,11 @@ class CoreRunner {
                 fence();
                 return native.runCoreTurn({
                     workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
+                    ...(topic.actor?.kind === 'desktop' && {
+                        notificationTarget: {
+                            storageId: this.store.storageId, workspace: topic.workspace, deviceId: topic.actor.deviceId
+                        }
+                    }),
                     ...(external && { textOnly: true }),
                     trajectory: !external && this.trajectory?.scope(topic, work, {
                         kind: group ? 'group' : 'main', agentId: group ? agent.id : topic.ownerId, agentName: agent.name
