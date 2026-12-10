@@ -258,6 +258,14 @@ class CoreService {
             const parts = message.attachments?.length
                 ? await this.attachments.content(topic.key, message, budget)
                 : [{ type: 'text', text: message.content }];
+            if (message.role === 'user' && message.externalSpeaker) {
+                const { id, name } = message.externalSpeaker;
+                // Display names are user-controlled data. Keep attribution
+                // inside the user message for Providers that discard name.
+                const attribution = '[钉钉群发言者] ' + JSON.stringify({ id, name }) + '\n';
+                if (parts[0]?.type === 'text') parts[0] = { ...parts[0], text: attribution + parts[0].text };
+                else parts.unshift({ type: 'text', text: attribution });
+            }
             return this.desktopContext.appendReferences(message, parts);
         });
         if (config.sponsoredByWorkId) messages.push({ role: 'user', content: '[系统提示:] 本话题收到伙伴留言。请结合上下文回应。' });
@@ -322,7 +330,9 @@ class CoreService {
             return {
                 config: actor.kind === 'dws' ? { ...config, externalActor: actor.identity } : config,
                 ...(options.externalSource && { externalSource: options.externalSource }),
-                ...(options.senderName && { senderName: options.senderName }),
+                ...(actor.kind === 'dws' && options.externalSpeaker && {
+                    senderName: options.externalSpeaker.name, historyMetadata: { externalSpeaker: options.externalSpeaker }
+                }),
                 attachments: files, ...(config.group && { senderName: config.executionPolicy?.userName || '用户' }), ...(options.flowlock && { senderName: 'Flowlock' }), desktopReferences: refs.map(ref => ({ ...ref, sourceId: actor.sourceId })),
                 ...(principal.startsWith('mobile:') && { recovery: {
                     version: 1, kind: 'message', sessionMarker: sessionMarker(principal.slice(7)),

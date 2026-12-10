@@ -30,10 +30,12 @@ async function fixtureBinding(directory) {
 }
 
 async function officialBinary() {
-    try {
-        const { stdout } = await exec('/usr/bin/which', ['dws'], { env: { PATH: process.env.PATH } });
-        return stdout.trim();
-    } catch { return null; }
+    const directory = process.env.VCP_NHC_DWS_DIR;
+    if (!directory) return null;
+    assert.ok(path.isAbsolute(directory));
+    const binary = path.join(directory, 'dws');
+    assert.equal(sha(await fs.readFile(binary)), 'c07aac14696872187c1382977190e13a5c2fce97cdee35c469dca2e57f5df77e');
+    return binary;
 }
 
 async function installWireFixture(directory, official, png) {
@@ -123,7 +125,7 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
         if (params.name === 'list_messages_by_ids') {
             const messageId = params.arguments.openMsgIds[0];
             lookedUp.push(messageId);
-            data = { messages: [{ openMessageId: messageId, openConversationId: ['wrong-target', 'group-img'].includes(messageId) ? 'group-b' : 'direct-a',
+            data = { messages: [{ openMessageId: messageId, openConversationId: ['wrong-target', 'group-img', 'group-other', 'group-renamed'].includes(messageId) ? 'group-b' : 'direct-a',
                 senderOpenDingTalkId: 'Dperson' }] };
         } else if (params.name === 'send_personal_message') {
             const quote = JSON.parse(params.arguments.content);
@@ -231,10 +233,34 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     assert.match(await runDiary(f.core.readNativeGrants, () => {}, '{{PrivateScope日记本}}'), /private reminder/);
 
     const group = await dws.ingest(event('group-img', { type: 'user_im_message_receive_at', conversation_id: 'group-b',
-        content: '松柏松柏 请描述图 [图片消息](mediaId=asset)' }));
+        sender: '同名\n同事', content: '松柏松柏 请描述图 [图片消息](mediaId=asset)' }));
     await wait(() => f.core.store.work(group)?.status === 'completed');
     assert.notEqual(f.core.store.work(group).conversation_id, row.conversation_id);
     assert.match(JSON.stringify(provider.calls.at(-1)), /image_url/);
+    const groupRow = f.core.store.work(group);
+    const groupInput = f.core.store.history(groupRow).find(message => message.id === groupRow.user_message_id);
+    assert.equal(groupInput.name, '同名 同事');
+    assert.equal(groupInput.content, '松柏松柏 请描述图 [图片消息](mediaId=asset)');
+    const firstSpeaker = groupInput.externalSpeaker.id;
+    assert.match(firstSpeaker, /^dws_[a-f0-9]{24}$/);
+    const otherSpeakerWork = await dws.ingest(event('group-other', { type: 'user_im_message_receive_at',
+        conversation_id: 'group-b', sender: '同名 同事', sender_open_dingtalk_id: 'Danother', content: '另一位同事的内容' }));
+    await wait(() => f.core.store.work(otherSpeakerWork)?.status === 'completed', 'same display name, distinct group participant');
+    const otherGroupRow = f.core.store.work(otherSpeakerWork);
+    assert.equal(otherGroupRow.conversation_id, groupRow.conversation_id);
+    const speakerMessages = provider.calls.at(-1).messages.filter(message => message.role === 'user');
+    const otherInput = f.core.store.history(otherGroupRow).find(message => message.id === otherGroupRow.user_message_id);
+    assert.notEqual(otherInput.externalSpeaker.id, firstSpeaker);
+    assert.match(JSON.stringify(speakerMessages[0].content), new RegExp(firstSpeaker));
+    assert.match(JSON.stringify(speakerMessages[1].content), new RegExp(otherInput.externalSpeaker.id));
+    assert.match(JSON.stringify(speakerMessages[1].content), /同名 同事/);
+    const renamed = await dws.ingest(event('group-renamed', { type: 'user_im_message_receive_at',
+        conversation_id: 'group-b', sender: '新的名字', content: '回到第一位发言者' }));
+    await wait(() => f.core.store.work(renamed)?.status === 'completed', 'rename preserves actor identity');
+    const latestSpeaker = provider.calls.at(-1).messages.filter(message => message.role === 'user').at(-1);
+    assert.match(JSON.stringify(latestSpeaker.content), new RegExp(firstSpeaker));
+    assert.match(JSON.stringify(latestSpeaker.content), /新的名字/);
+    assert.doesNotMatch(JSON.stringify(provider.calls.at(-1).messages), /Danother|Dperson/);
     const quoted = await dws.ingest(event('quoted', {
         quoted_message: { conversation_id: 'direct-a', message_id: 'first',
             sender: 'Dperson', content: '[图片消息](mediaId=old-asset)' }
@@ -354,8 +380,21 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
         { code: 'WORK_CONTROL_FORBIDDEN' });
     assert.equal(f.core.store.control(row.conversation_id, actor.principal, 'cancel-fixture', cancelled, 'cancel').status, 'cancelled');
     const pending = await dws.ingest(event('pending-final'));
+    const beforeExit = dws.instance;
+    assert.equal(dws.worker.kill('SIGKILL'), true);
+    await wait(() => dws.status(1).released, 'dead Consumer drains and releases only its original lease');
+    const afterExit = await ctl('runtime', 'status');
+    assert.equal(afterExit.runtimeState, 'stopped');
+    assert.equal(afterExit.transportReady, false);
+    assert.equal(afterExit.executorReady, false);
+    assert.equal(afterExit.runtimeInstanceId, beforeExit);
+    assert.equal(dws.authority(row), true);
+    assert.equal(f.core.store.work(pending).status, 'queued');
+    const restarted = await ctl('runtime', 'start');
+    assert.equal(restarted.transportReady, true);
+    assert.notEqual(restarted.runtimeInstanceId, beforeExit);
     const stopped = await ctl('runtime', 'stop');
-    assert.equal(stopped.runtimeInstanceId, status.runtimeInstanceId);
+    assert.equal(stopped.runtimeInstanceId, restarted.runtimeInstanceId);
     assert.equal(stopped.released, true);
     assert.equal(dws.authority(row), true);
     await ctl('runtime', 'release');
@@ -394,7 +433,7 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
 
 test('official v1.0.71 DWS Tool discovery, preview and confirmation boundary', async t => {
     const binary = await officialBinary();
-    if (!binary) return t.skip('Place verified DWS v1.0.71 on PATH to run the official CLI contract');
+    if (!binary) return t.skip('Run scripts/test-nhc-isolated.sh with the verified release archives');
     const configDir = await fs.mkdtemp('/tmp/nhc-tool-');
     t.after(() => fs.rm(configDir, { recursive: true, force: true }));
     const tool = require(BOX + '/Plugin/DWS/DWS').createTool({ binary, configDir, profile });
@@ -417,9 +456,8 @@ test('official v1.0.71 DWS Tool discovery, preview and confirmation boundary', a
 
 test('official Skills index and real CLI read and confirmed write against loopback MCP', async t => {
     const binary = await officialBinary();
-    if (!binary) return t.skip('Place verified DWS v1.0.71 and dws-skills.zip together on PATH');
+    if (!binary) return t.skip('Run scripts/test-nhc-isolated.sh with the verified release archives');
     const archive = path.join(path.dirname(binary), 'dws-skills.zip');
-    try { await fs.access(archive); } catch { return t.skip('Place the official Skills archive alongside DWS'); }
     assert.equal(sha(await fs.readFile(archive)), '34957be184831f82ef6419e7ca95c1279155b358ee013e6b42c19c38263228c4');
     const configDir = await fs.mkdtemp('/tmp/nhc-skills-');
     t.after(() => fs.rm(configDir, { recursive: true, force: true }));
@@ -463,20 +501,88 @@ proc.on('close', code => process.exitCode = code ?? 1);
     const read = await tool.execute({ command: 'Execute', cliPath: 'todo task list' });
     assert.equal(read.data.fixtureId, 'accepted-by-loopback');
     assert.equal(calls[0].name, 'get_user_todos_in_current_org');
+    const sentinel = path.join(configDir, 'profile-protected.txt');
+    await fs.writeFile(sentinel, 'protected fixture');
+    const beforeIO = calls.length;
+    await assert.rejects(tool.execute({ command: 'Preview', cliPath: 'doc create',
+        parameters: { name: 'fixture', 'content-file': sentinel } }), { code: 'CORE_NATIVE_CAPABILITY_DENIED' });
+    await assert.rejects(tool.execute({ command: 'Preview', cliPath: 'doc create',
+        parameters: { name: 'fixture', content: '@' + sentinel } }), { code: 'CORE_NATIVE_CAPABILITY_DENIED' });
+    const media = { command: 'Execute', cliPath: 'chat message download-media',
+        parameters: { type: 'mediaId', 'resource-id': 'media', 'message-id': 'message', 'open-conversation-id': 'conversation' } };
+    await assert.rejects(tool.execute(media), { code: 'CORE_NATIVE_CAPABILITY_DENIED' });
+    await assert.rejects(tool.execute({ ...media, parameters: { ...media.parameters, output: sentinel } }),
+        { code: 'CORE_NATIVE_CAPABILITY_DENIED' });
+    assert.equal(await fs.readFile(sentinel, 'utf8'), 'protected fixture');
+    assert.equal(calls.length, beforeIO);
     const write = { cliPath: 'todo task delete', parameters: { 'task-id': 'fixture-task' } };
     const schema = await tool.execute({ command: 'Schema', cliPath: write.cliPath });
     assert.equal(schema.confirmation, 'user_required');
     await assert.rejects(tool.execute({ ...write, command: 'Execute' }), /DWS_CONFIRMATION_REQUIRED/);
     assert.equal(calls.length, 1);
-    const native = require(BOX + '/modules/requestExecutionContext');
-    let approvalChecks = 0;
-    const confirmed = await native.runCoreTurn({
-        workId: 'dws-tool-work', workspace: 'test', signal: new AbortController().signal, fence() {},
-        coreNativeAuthority: { assert(name, resource) { assert.equal(name, 'dwsProfiles'); assert.equal(resource, sha(profile)); }, assertCurrent() {} }
-    }, () => native.withTrustedToolApproval(() => { approvalChecks++; }, () =>
-        tool.execute({ ...write, command: 'ExecuteConfirmed' })));
+    const { executeSignedDwsWrite } = require('./fixtures/dwsSignedApproval.cjs');
+    const confirmed = await executeSignedDwsWrite(t, configDir, tool, profile, write, calls);
     assert.equal(confirmed.data.fixtureId, 'accepted-by-loopback');
-    assert.equal(approvalChecks, 1);
-    assert.equal(calls.length, 2);
     assert.equal(calls[1].arguments.taskId, 'fixture-task');
+});
+
+test('SIGKILL after DWS side effect reservation preserves the original delivery fence', { timeout: 12000 }, async t => {
+    const { spawn } = require('node:child_process');
+    const { once } = require('node:events');
+    const { CoreStore } = require(BOX + '/core/store');
+    const { DwsEmployee } = require(BOX + '/core/dwsEmployee');
+    const directory = await fs.mkdtemp('/tmp/nhc-crash-');
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    await fixtureBinding(directory);
+    const observed = path.join(directory, 'send-attempts');
+    const binary = path.join(directory, 'fake-delivery');
+    await fs.writeFile(binary, '#!' + process.execPath + '\n' + `
+const fs = require('node:fs');
+process.stdin.resume();
+process.stdin.once('end', () => {
+    fs.appendFileSync(${JSON.stringify(observed)}, 'sent\\n');
+    // Hold the receipt while the parent Work host is killed.
+    const timer = setTimeout(() => process.exit(1), 3000);
+    process.stdout.on('error', () => { clearTimeout(timer); process.exit(1); });
+});
+`, { mode: 0o700 });
+    const dbFile = path.join(directory, 'core.sqlite');
+    const store = new CoreStore(dbFile, 'personal');
+    const workId = 'crash-work';
+    try {
+        const dws = new DwsEmployee({ store, workspace: 'personal' }, {
+            profile, agentUuid: binding.agentUuid, owner: 'kaka', configDir: directory, binary, storageId: store.storageId
+        });
+        store.db.prepare("INSERT INTO core_metadata VALUES('authority','local'),('local_workspace','personal')").run();
+        const source = { conversation: 'crash-conversation', message: 'original-message' };
+        const identity = { binding: dws.id, revision: 1, surface: 'direct', conversation: source.conversation, sender: 'sender' };
+        const actor = dws.actor(identity);
+        store.transaction(() => {
+            store.db.prepare('INSERT INTO core_external_bindings(id,owner_id,revision) VALUES(?,?,1)').run(dws.id, 'kaka');
+            store.ensureConversation({ workspace: 'personal', key: actor.topicKey, ownerId: 'kaka' });
+            const seq = store.insertMessage({ id: 'question', key: actor.topicKey, role: 'user', content: 'question' });
+            store.insertMessage({ id: 'reply', key: actor.topicKey, role: 'assistant', content: 'formal reply', sourceWorkId: workId });
+            store.db.prepare(`INSERT INTO works(id,conversation_id,principal,request_id,status,admitted_seq,
+                user_message_id,reply_message_id,frozen_config_json,created_at,external_source_json)
+                VALUES(?,?,?,?,'completed',?,?,?,?,?,?)`).run(workId, actor.topicKey, actor.principal, 'original-request',
+                seq, 'question', 'reply', JSON.stringify({ externalActor: identity }), Date.now(), JSON.stringify(source));
+        });
+    } finally { store.db.close(); }
+
+    const script = path.join(__dirname, 'fixtures/dwsCrashDelivery.cjs');
+    const start = () => spawn(process.execPath, [script, directory], { stdio: 'inherit' });
+    const first = start();
+    const firstExit = once(first, 'exit');
+    t.after(() => { if (first.exitCode === null && !first.signalCode) first.kill('SIGKILL'); });
+    await wait(async () => (await fs.readFile(observed, 'utf8').catch(() => '')) === 'sent\n', 'outbound attempt crosses the fence');
+    assert.equal(first.kill('SIGKILL'), true);
+    assert.deepEqual(await firstExit, [null, 'SIGKILL']);
+    assert.deepEqual(await once(start(), 'exit'), [0, null]);
+    const reopened = new CoreStore(dbFile, 'personal');
+    try {
+        const work = reopened.work(workId);
+        assert.equal(work.status, 'completed');
+        assert.deepEqual(JSON.parse(work.external_delivery_json), { key: sha(JSON.stringify(['original-request'])).slice(0, 32), state: 'dispatching' });
+        assert.equal(await fs.readFile(observed, 'utf8'), 'sent\n');
+    } finally { reopened.db.close(); }
 });

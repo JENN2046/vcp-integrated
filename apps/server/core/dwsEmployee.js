@@ -157,6 +157,12 @@ class DwsEmployee {
             ...(quote && { quote: { sender: quote.sender, content: quote.content ?? '[引用正文不可用]' } }),
             ...(forwards.length && { forwarded: forwards.map(entry => ({ sender: entry.sender, content: entry.content })) })
         }) : event.content;
+        const speakerName = typeof event.sender === 'string'
+            ? Array.from(event.sender.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim()).slice(0, 80).join('') : '';
+        const externalSpeaker = surface === 'group' ? {
+            id: 'dws_' + actor.identity.sender.slice(0, 24),
+            name: speakerName || '钉钉群成员'
+        } : null;
         const source = { conversation, message, digest: digest(sender, body, quote?.conversation_id, quote?.message_id) };
         const prior = () => {
             const row = this.db.prepare('SELECT * FROM works WHERE request_id=? AND external_source_json IS NOT NULL').get(requestId);
@@ -186,7 +192,7 @@ class DwsEmployee {
         const duplicate = prior();
         if (duplicate) { this.observe(duplicate); return duplicate.id; }
         try {
-            const receipt = await this.core.send(topic, actor.principal, { requestId, text: body, attachments }, authorize, actor, { externalSource: source });
+            const receipt = await this.core.send(topic, actor.principal, { requestId, text: body, attachments }, authorize, actor, { externalSource: source, externalSpeaker });
             this.observe(this.core.store.work(receipt.workId));
             return receipt.workId;
         } catch (error) {
@@ -309,10 +315,12 @@ class DwsEmployee {
 
     status(revision) {
         const unknown = this.leaseUnknown || !this.instance && this.guardExists();
+        const released = !this.worker && !this.lease && !this.starting && !this.stopping && !unknown;
+        const runtimeState = unknown ? 'unknown' : this.stopping || (!this.worker && !this.starting && this.lease)
+            ? 'stopping' : this.starting ? 'starting' : this.worker ? 'running' : 'stopped';
         return { protocolVersion: 1, agentUuid: this.config.agentUuid, dwsProfile: this.config.profile,
             bindingRevision: revision, runtimeInstanceId: this.instance || '',
-            runtimeState: unknown ? 'unknown' : this.worker ? 'running' : this.starting ? 'starting' : 'stopped',
-            released: !this.worker && !this.lease && !this.starting && !unknown,
+            runtimeState, released,
             prepared: Boolean(this.binding && !this.binding.revoked),
             transportReady: Boolean(this.worker && this.transportReady),
             executorReady: Boolean(this.worker && this.verifiedRevision === revision),
@@ -406,10 +414,16 @@ class DwsEmployee {
             this.worker = worker;
             worker.stdin.on('error', () => {});
             this.workerExit = new Promise(resolve => {
-                worker.once('error', () => resolve());
+                worker.once('error', () => {});
                 worker.once('close', () => {
-                    this.transportReady = false;
-                    this.accepting = false;
+                    if (this.worker === worker) {
+                        this.transportReady = false;
+                        this.accepting = false;
+                        this.worker = null;
+                        // Drain this instance and settle the original lease. A dead
+                        // Consumer alone says nothing about accepted Work authority.
+                        this.stop().catch(error => console.warn('[DWS employee] Consumer cleanup failed', error.code || error.name));
+                    }
                     resolve();
                 });
             });
@@ -417,7 +431,7 @@ class DwsEmployee {
             let reportReady;
             const ready = new Promise(resolve => { reportReady = resolve; });
             stderr.on('line', line => {
-                if (!line.startsWith('[event] transport ') || line.length > maxEnvelope) return;
+                if (this.worker !== worker || !line.startsWith('[event] transport ') || line.length > maxEnvelope) return;
                 try {
                     const value = JSON.parse(line.slice('[event] transport '.length));
                     this.transportReady = value.observed === true && ['connected', 'idle'].includes(value.state);
@@ -427,6 +441,7 @@ class DwsEmployee {
             this.accepting = true;
             const stdout = createInterface({ input: worker.stdout });
             stdout.on('line', line => {
+                if (this.worker !== worker || !this.accepting) return;
                 if (line.length > maxEnvelope || this.media.size >= 32) {
                     worker.kill();
                     return;

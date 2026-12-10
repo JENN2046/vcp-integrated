@@ -321,9 +321,9 @@ class CoreStore {
         }
         const refs = row.desktop_refs_json && parse(row.desktop_refs_json);
         const metadata = row.history_metadata_json && parse(row.history_metadata_json);
-        const { agentId, groupId, topicId, isGroupMessage, finishReason, gameEvent, gameEventId } = metadata || {};
+        const { agentId, groupId, topicId, isGroupMessage, finishReason, gameEvent, gameEventId, externalSpeaker } = metadata || {};
         const desktopReferences = includeAttachmentText ? refs : refs?.map(({ sourceId, ...reference }) => reference);
-        return { agentId, groupId, topicId, isGroupMessage, finishReason, ...(gameEvent && { gameEvent, gameEventId }), id: row.id, role: row.role, content: row.content, timestamp: row.created_at,
+        return { agentId, groupId, topicId, isGroupMessage, finishReason, ...(externalSpeaker && { externalSpeaker }), ...(gameEvent && { gameEvent, gameEventId }), id: row.id, role: row.role, content: row.content, timestamp: row.created_at,
             ordinal: row.ordinal, ...(row.sender_name && { name: row.sender_name }), ...(desktopReferences && { desktopReferences }), ...(row.checkpoint_json && { contextCompaction: parse(row.checkpoint_json) }), ...(row.source_work_id && { sourceWorkId: row.source_work_id }), revision: row.rev, attachments };
     }
 
