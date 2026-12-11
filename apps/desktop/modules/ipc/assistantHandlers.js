@@ -1,6 +1,6 @@
 // modules/ipc/assistantHandlers.js
 
-const { ipcMain, BrowserWindow, screen, nativeTheme, globalShortcut } = require('electron');
+const { app, ipcMain, BrowserWindow, screen, nativeTheme, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs-extra');
 const { getAgentConfigById } = require('./agentHandlers');
@@ -72,6 +72,9 @@ async function sendAssistantNoteToNotesWindow(selectionText, isDarkTheme, sendPa
 }
 
 function getRustAssistantConfigPath() {
+    if (app?.isPackaged && process.platform === 'linux') {
+        return path.join(path.dirname(SETTINGS_FILE), 'rust-assistant-config.json');
+    }
     return path.join(__dirname, '..', '..', 'AppData', 'rust-assistant-config.json');
 }
 
