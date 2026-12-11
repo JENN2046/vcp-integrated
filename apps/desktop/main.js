@@ -248,13 +248,12 @@ function getHistoryWatcherOwner(sender) {
     return ownerId;
 }
 // --- Configuration Paths ---
-// Data storage will be within the project's 'AppData' directory
 const PROJECT_ROOT = __dirname; // __dirname is the directory of main.js
 const isolatedAppDataRoot = process.env.VCPCHAT_APP_DATA_DIR?.trim();
 if (isolatedAppDataRoot) app.setPath('userData', path.resolve(isolatedAppDataRoot));
-const APP_DATA_ROOT_IN_PROJECT = isolatedAppDataRoot
-    ? path.resolve(isolatedAppDataRoot)
-    : path.join(PROJECT_ROOT, 'AppData');
+// A standalone Linux package can be mounted read-only.
+const useUserDataDirectory = isolatedAppDataRoot || (app.isPackaged && process.platform === 'linux');
+const APP_DATA_ROOT_IN_PROJECT = useUserDataDirectory ? app.getPath('userData') : path.join(PROJECT_ROOT, 'AppData');
 const nativePlugins = require('./VCPDistributedServer/pluginState.cjs');
 const pluginProfile = app.isPackaged ? app.getPath('userData') : undefined;
 nativePlugins.bindPackagedProfile(pluginProfile);
