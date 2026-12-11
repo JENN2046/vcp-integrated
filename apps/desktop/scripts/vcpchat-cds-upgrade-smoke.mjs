@@ -13,7 +13,9 @@ const previous = findPackagedExecutable(path.resolve(previousDist));
 const candidate = findPackagedExecutable(path.resolve(candidateDist));
 assert(previous && candidate && previous !== candidate, 'Two distinct desktop executables are required');
 
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-cds-upgrade-')));
+// Windows runners can expose TEMP through a DOS 8.3 alias. Use the native
+// spelling so the fixture exercises the exact physical History root.
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-cds-upgrade-')));
 const profile = path.join(root, 'profile');
 const oldStorage = path.join(profile, 'databases');
 const storage = path.join(profile, '.vcp-cds');
@@ -162,7 +164,9 @@ async function fail(operation, blocked) {
     const fatal = JSON.parse(fs.readFileSync(path.join(win.stateRoot, 'diagnostics', `fatal-${operation}.json`)));
     assert.equal(fatal.operationId, operation);
     if (blocked) {
-        assert(fatal.message.includes(path.basename(win.readyFile)), fatal.message);
+        const actualRoot = await fs.promises.realpath(path.join(profile, 'Agents'));
+        assert(fatal.message.includes(path.basename(win.readyFile)),
+            `${fatal.message} (expected History root ${path.join(profile, 'Agents')}, realpath ${actualRoot})`);
         confirmStopped(pidAt(storage));
     } else {
         assert.match(fatal.message, /CDS_LEGACY_WRITER_ACTIVE/);
@@ -188,6 +192,7 @@ async function oldWriter() {
 
 try {
     fs.mkdirSync(profile);
+    assert.equal(await fs.promises.realpath(profile), profile);
     fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({
         enableDistributedServer: false, enableVcpNotifications: false, useRustAssistant: false
     }));
