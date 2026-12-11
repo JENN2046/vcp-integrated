@@ -232,17 +232,17 @@ function getHistoryWatcherOwner(sender) {
 // --- Configuration Paths ---
 const PROJECT_ROOT = __dirname; // __dirname is the directory of main.js
 const isolatedAppDataRoot = process.env.VCPCHAT_APP_DATA_DIR?.trim();
-if (isolatedAppDataRoot) {
-    const profile = path.resolve(isolatedAppDataRoot);
+if (isolatedAppDataRoot || app.isPackaged) {
+    const profile = isolatedAppDataRoot ? path.resolve(isolatedAppDataRoot) : app.getPath('userData');
     // Chromium may fail to acquire a lock on a file and report a duplicate
-    // instance. Check the explicit Profile before handing it to Electron.
+    // instance. Check the Profile before handing it to Electron.
     const existingProfile = fs.statSync(profile, { throwIfNoEntry: false });
     if (existingProfile && !existingProfile.isDirectory()) {
         throw Object.assign(Error(`Profile is not a directory: ${profile}`), { code: 'ENOTDIR' });
     }
     fs.mkdirSync(profile, { recursive: true });
     fs.accessSync(profile, fs.constants.W_OK);
-    app.setPath('userData', profile);
+    if (isolatedAppDataRoot) app.setPath('userData', profile);
 }
 // A standalone package can be mounted read-only.
 const useUserDataDirectory = isolatedAppDataRoot || app.isPackaged;
@@ -1940,7 +1940,7 @@ if (!gotTheLock) {
         });
 
         onStartupCleanup('Assistant', () => assistantHandlers.shutdownForStartupFailure());
-        await assistantHandlers.initialize({ SETTINGS_FILE });
+        await assistantHandlers.initialize({ SETTINGS_FILE, canStartSelection: () => startupFinished && !isFinalizingQuit });
         reportLauncherProgress('assistant-ready', 0.56, '小助手已经醒来');
         fileDialogHandlers.initialize(mainWindow, {
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
@@ -2381,6 +2381,7 @@ if (!gotTheLock) {
         await loadStartupSurface({ window: mainWindow, load: loadMainWindow, waitForMainRenderer: true });
         finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' });
         markMainRendererStable();
+        assistantHandlers.restoreSelectionListener();
         setImmediate(() => {
             startDistributedServerAfterRenderer()?.catch(error => {
                 console.error('[Main] Optional native connections failed:', error);
