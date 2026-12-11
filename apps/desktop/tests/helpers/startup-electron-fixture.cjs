@@ -55,6 +55,22 @@ if (mode) {
         }
     };
 
+    if (mode === 'restart') {
+        const browser = require(path.join(modules, 'ipc/browserHandlers'));
+        const attach = browser.attachToWindow;
+        browser.attachToWindow = (window, ...args) => {
+            attach(window, ...args);
+            const show = window.show.bind(window);
+            let firstShow = true;
+            window.show = () => {
+                if (firstShow) {
+                    firstShow = false;
+                    return;
+                }
+                show();
+            };
+        };
+    }
     if (mode === 'window-failure') {
         require(path.join(modules, 'ipc/browserHandlers')).attachToWindow = () => {
             throw Error('injected window construction failure');

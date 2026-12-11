@@ -425,6 +425,7 @@ async function loadStartupSurface({ window, load, waitForMainRenderer = false })
     const { webContents: contents } = window;
     const ready = Promise.withResolvers();
     const failed = Promise.withResolvers();
+    const showing = new AbortController();
     const rendererReady = event => {
         if (event.sender === contents && event.senderFrame === contents.mainFrame) ready.resolve();
     };
@@ -435,15 +436,26 @@ async function loadStartupSurface({ window, load, waitForMainRenderer = false })
     contents.on('preload-error', preloadError);
     window.once('closed', closed);
     if (waitForMainRenderer) ipcMain.on('lifecycle:renderer-ready', rendererReady);
+    async function loadAndShow() {
+        await load();
+        if (waitForMainRenderer) await ready.promise;
+        // Native window visibility can lag a show request, especially when
+        // restoring a packaged Windows window. Wait inside the same budget.
+        const { setTimeout: delay } = require('node:timers/promises');
+        while (!showing.signal.aborted) {
+            if (window.isDestroyed()) throw Error('Startup window destroyed before Ready');
+            if (window.isMinimized()) window.restore();
+            if (!window.isVisible()) window.show();
+            window.focus();
+            if (window.isVisible() && !window.isMinimized()) return;
+            window.moveTop();
+            await delay(100, undefined, { signal: showing.signal });
+        }
+    }
     try {
-        await withDeadline(() => Promise.race([
-            failed.promise,
-            Promise.resolve().then(load).then(() => waitForMainRenderer ? ready.promise : undefined),
-        ]), 20_000, 'Desktop renderer readiness');
-        if (window.isDestroyed()) throw Error('Startup window destroyed before Ready');
-        window.show();
-        if (!window.isVisible()) throw Error('Startup window could not be shown');
+        await withDeadline(() => Promise.race([failed.promise, loadAndShow()]), 20_000, 'Desktop renderer readiness');
     } finally {
+        showing.abort();
         ipcMain.off('lifecycle:renderer-ready', rendererReady);
         contents.off('render-process-gone', gone);
         contents.off('preload-error', preloadError);
