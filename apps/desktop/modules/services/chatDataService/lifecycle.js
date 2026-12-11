@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const readline = require('readline');
+const { stopOwnedChild } = require('../stopOwnedChild.cjs');
 const EventEmitter = require('events');
 const { verifyAuthorityBinary, AuthorityControl } = require('./authorityControl');
 
@@ -320,20 +321,7 @@ class ChatDataServiceLifecycle extends EventEmitter {
             }
 
             child.stdin.end();
-            await Promise.race([
-                new Promise(resolve => child.once('exit', resolve)),
-                new Promise(resolve => setTimeout(resolve, 3500))
-            ]);
-
-            if (this.process === child && !child.killed) {
-                child.kill();
-            }
-            if (this.process === child) {
-                await Promise.race([
-                    new Promise(resolve => child.once('exit', resolve)),
-                    new Promise((_, reject) => setTimeout(() => reject(new ChatDataServiceError('CDS exit remains unconfirmed.', { code: 'HISTORY_AUTHORITY_OLD_CHILD_PENDING' })), 3500))
-                ]);
-            }
+            await stopOwnedChild(child, { graceMs: 3500 });
         })();
 
         try {
@@ -381,20 +369,28 @@ async function verifyStoppedHistoryAuthority({ appDataPath, binaryPath = resolve
         if (error.code === 'ENOENT') return { noPriorGuard: true };
         throw new ChatDataServiceError('CDS ownership is unverified.', { code: 'HISTORY_AUTHORITY_PENDING' });
     }
-    return new Promise((resolve, reject) => {
-        const child = spawn(binaryPath, ['--app-data', root, '--history-authority-probe'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-        let output = '', expired = false;
-        const timer = setTimeout(() => { expired = true; child.kill(); }, 10000);
-        child.stdout.on('data', b => { output += b; if (output.length > 16384) { expired = true; child.kill(); } });
-        child.once('error', () => { clearTimeout(timer); reject(new ChatDataServiceError('CDS ownership probe failed.', { code: 'HISTORY_AUTHORITY_PENDING' })); });
-        child.once('exit', code => {
-            clearTimeout(timer);
-            let proof; try { proof = JSON.parse(output); } catch {}
-            if (expired || code !== 0 || proof?.type !== 'historyAuthorityProbe' || proof.authorityProtocol !== 1 || proof.settled !== true || proof.rootIdentity?.realpath !== identityPath) {
-                reject(new ChatDataServiceError('Previous CDS remains unverified.', { code: 'HISTORY_AUTHORITY_PENDING' }));
-            } else resolve(proof);
+    const child = spawn(binaryPath, ['--app-data', root, '--history-authority-probe'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    let output = '';
+    const { withDeadline } = require('../../bootstrap/startup-failure.cjs');
+    try {
+        const completion = new Promise((resolve, reject) => {
+            child.once('error', reject);
+            child.once('close', resolve);
+            child.stdout.on('data', buffer => {
+                if (output.length > 16384) return;
+                output += buffer;
+                if (output.length > 16384) reject(Error('CDS ownership probe output limit exceeded'));
+            });
         });
-    });
+        const code = await withDeadline(() => completion, 10_000, 'CDS ownership probe');
+        const proof = JSON.parse(output);
+        if (code === 0 && proof?.type === 'historyAuthorityProbe' && proof.authorityProtocol === 1 &&
+            proof.settled === true && proof.rootIdentity?.realpath === identityPath) return proof;
+    } catch (error) {
+        await stopOwnedChild(child);
+        throw new ChatDataServiceError('CDS ownership probe failed.', { code: 'HISTORY_AUTHORITY_PENDING', cause: error });
+    }
+    throw new ChatDataServiceError('Previous CDS remains unverified.', { code: 'HISTORY_AUTHORITY_PENDING' });
 }
 
 function validateHandshake(handshake) {

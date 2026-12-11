@@ -97,7 +97,8 @@ test('Electron startup progress is presentation-only and final success follows m
     const launcher = fs.readFileSync(path.join(root, 'scripts', 'vcpchat-dev-launcher.mjs'), 'utf8');
     assert.match(main, /VCP_STARTUP:/);
     assert.match(main, /reportLauncherProgress\('renderer-ready', 1/);
-    assert.match(main, /publishManagedBootstrapReady\(\{[\s\S]{0,220}mainWindow: 'visible',[\s\S]{0,220}renderer: 'ready',[\s\S]{0,220}reportLauncherProgress/);
+    assert.match(main, /await loadStartupSurface\([^\n]+\n\s+finishStartup\(\{ mainWindow: 'visible', preload: 'ready', renderer: 'ready' \}\)/);
+    assert.match(main, /function finishStartup\(checks\)[\s\S]+?writeReadyRecord\([\s\S]+?reportLauncherProgress\('renderer-ready', 1/);
     assert.match(launcher, /VCP_LAUNCHER_PROTOCOL: '1'/);
 });
 

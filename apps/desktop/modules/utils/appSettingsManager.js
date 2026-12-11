@@ -754,7 +754,7 @@ class SettingsManager extends EventEmitter {
 
     // 定期清理过期的锁文件
     startCleanupTimer() {
-        setInterval(async () => {
+        return setInterval(async () => {
             if (await fs.pathExists(this.lockFile)) {
                 try {
                     const lockContent = await fs.readFile(this.lockFile, 'utf8');
@@ -852,7 +852,7 @@ class SettingsManager extends EventEmitter {
 
     // 自动备份机制
     startAutoBackup(userDataDir) {
-        setInterval(async () => {
+        return setInterval(async () => {
             try {
                 if (await fs.pathExists(this.settingsPath)) {
                     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');

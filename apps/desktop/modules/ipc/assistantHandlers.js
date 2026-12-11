@@ -1,3 +1,4 @@
+const { stopOwnedChild } = require('../services/stopOwnedChild.cjs');
 // modules/ipc/assistantHandlers.js
 
 const { app, ipcMain, BrowserWindow, screen, nativeTheme, globalShortcut } = require('electron');
@@ -1372,6 +1373,12 @@ module.exports = {
     initialize,
     startSelectionListener,
     stopSelectionListener,
+    async shutdownForStartupFailure() {
+        const child = listenerAdapter?.process;
+        stopSelectionListener();
+        module.exports.stopMouseListener();
+        await stopOwnedChild(child);
+    },
     getSelectionListenerStatus: () => selectionListenerActive || (listenerAdapter ? listenerAdapter.isActive() : false),
     getAssistantWindows: () => ({ assistantWindow, assistantBarWindow }),
     hideAssistantBarAndStopListener,
