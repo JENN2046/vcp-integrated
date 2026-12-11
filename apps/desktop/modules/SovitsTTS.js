@@ -39,13 +39,15 @@ const MIMO_PRESET_VOICES = Object.freeze([
 const PROJECT_ROOT = path.join(__dirname, '..'); // 更可靠的方式获取项目根目录
 const APP_DATA_ROOT_IN_PROJECT = path.join(PROJECT_ROOT, 'AppData');
 
-const NETWORK_MODELS_CACHE_PATH = path.join(APP_DATA_ROOT_IN_PROJECT, 'sovits_network_models.json');
-const TTS_CACHE_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'tts_cache');
-const MIMO_CLONE_AUDIO_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'mimotts');
-
 class SovitsTTS {
     constructor(settingsManager = null) {
         this.settingsManager = settingsManager;
+        const appDataRoot = settingsManager?.settingsPath
+            ? path.dirname(settingsManager.settingsPath)
+            : APP_DATA_ROOT_IN_PROJECT;
+        this.networkModelsCachePath = path.join(appDataRoot, 'sovits_network_models.json');
+        this.ttsCacheDir = path.join(appDataRoot, 'tts_cache');
+        this.mimoCloneAudioDir = path.join(appDataRoot, 'mimotts');
         this.isSpeaking = false;
         this._isProcessingQueue = false;
         this.speechQueue = [];
@@ -55,7 +57,7 @@ class SovitsTTS {
         this._processingPromise = null;
         this._loopGeneration = 0;
         this.cloneAudioMemory = new Map();
-        this.gsvStore = new GsvPresetStore();
+        this.gsvStore = new GsvPresetStore(path.join(appDataRoot, 'sovits5cpp'));
         this.cacheEpoch = 0;
         this.cacheIo = Promise.resolve();
         this.initCacheDir();
@@ -125,8 +127,8 @@ class SovitsTTS {
     }
 
     async _scanCloneAudioFiles() {
-        await fs.mkdir(MIMO_CLONE_AUDIO_DIR, { recursive: true });
-        const entries = await fs.readdir(MIMO_CLONE_AUDIO_DIR, { withFileTypes: true });
+        await fs.mkdir(this.mimoCloneAudioDir, { recursive: true });
+        const entries = await fs.readdir(this.mimoCloneAudioDir, { withFileTypes: true });
         return entries
             .filter(entry => entry.isFile() && MIMO_CLONE_AUDIO_TYPES[path.extname(entry.name).toLowerCase()])
             .map(entry => entry.name)
@@ -142,7 +144,7 @@ class SovitsTTS {
             throw new Error(`MiMo 克隆参考音频不存在或格式不受支持：${filename}`);
         }
 
-        const filePath = path.join(MIMO_CLONE_AUDIO_DIR, filename);
+        const filePath = path.join(this.mimoCloneAudioDir, filename);
         const stats = await fs.stat(filePath);
         const signature = `${stats.size}:${stats.mtimeMs}`;
         const cached = this.cloneAudioMemory.get(filename);
@@ -304,12 +306,12 @@ class SovitsTTS {
         return this.queueCacheIo(async () => {
             let removed = 0;
             let entries;
-            try { entries = await fs.readdir(TTS_CACHE_DIR, { withFileTypes: true }); }
+            try { entries = await fs.readdir(this.ttsCacheDir, { withFileTypes: true }); }
             catch (error) { if (error.code === 'ENOENT') return { removed }; throw error; }
             for (const entry of entries) {
                 // Only generated hash-named audio files; never recurse or follow symlinks.
                 if (!entry.isFile() || !/^(?:[a-f0-9]{32}|[a-f0-9]{64})\.(?:wav|mp3)$/i.test(entry.name)) continue;
-                try { await fs.unlink(path.join(TTS_CACHE_DIR, entry.name)); removed++; }
+                try { await fs.unlink(path.join(this.ttsCacheDir, entry.name)); removed++; }
                 catch (error) { if (error.code !== 'ENOENT') throw error; }
             }
             return { removed };
@@ -319,7 +321,7 @@ class SovitsTTS {
     async writeAudioCache(file, audio, epoch) {
         return this.queueCacheIo(async () => {
             if (epoch !== this.cacheEpoch) return;
-            await fs.mkdir(TTS_CACHE_DIR, { recursive: true });
+            await fs.mkdir(this.ttsCacheDir, { recursive: true });
             await fs.writeFile(file, audio);
         });
     }
@@ -327,8 +329,8 @@ class SovitsTTS {
     async initCacheDir() {
         try {
             await Promise.all([
-                fs.mkdir(TTS_CACHE_DIR, { recursive: true }),
-                fs.mkdir(MIMO_CLONE_AUDIO_DIR, { recursive: true })
+                fs.mkdir(this.ttsCacheDir, { recursive: true }),
+                fs.mkdir(this.mimoCloneAudioDir, { recursive: true })
             ]);
         } catch (error) {
             console.error("无法创建TTS缓存目录:", error);
@@ -413,11 +415,11 @@ class SovitsTTS {
                 }))
             ];
             if (forceRefresh) {
-                await fs.writeFile(NETWORK_MODELS_CACHE_PATH, JSON.stringify({
+                await fs.writeFile(this.networkModelsCachePath, JSON.stringify({
                     providerUrl: this.normalizeMimoEndpoint(runtimeConfig.baseUrl),
                     modelId: DEFAULT_NETWORK_TTS_MODEL,
                     defaults: MIMO_PRESET_VOICES,
-                    cloneDirectory: MIMO_CLONE_AUDIO_DIR,
+                    cloneDirectory: this.mimoCloneAudioDir,
                     cloneFiles,
                     remoteVoices: [],
                     mergedVoiceOptions,
@@ -455,7 +457,7 @@ class SovitsTTS {
                 // audio() verifies the immutable content hash before allowing a cache hit.
                 await this.gsvStore.audio(preset);
                 const identity = JSON.stringify(['gsv-v1', runtimeConfig.baseUrl, preset, text, Number(speed) || 1]);
-                const cacheFile = path.join(TTS_CACHE_DIR, `${gsvDigest(identity)}.wav`);
+                const cacheFile = path.join(this.ttsCacheDir, `${gsvDigest(identity)}.wav`);
                 if (runtimeConfig.cacheEnabled) {
                     try { return { audioBuffer: await fs.readFile(cacheFile), streamed: false }; }
                     catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -479,7 +481,7 @@ class SovitsTTS {
             .update([runtimeConfig.voiceMode, runtimeConfig.baseUrl, text, voice, speed, promptSignature].join('\0'))
             .digest('hex');
         const cacheExtension = runtimeConfig.voiceMode === 'network' ? 'wav' : 'mp3';
-        const cacheFilePath = path.join(TTS_CACHE_DIR, `${cacheKey}.${cacheExtension}`);
+        const cacheFilePath = path.join(this.ttsCacheDir, `${cacheKey}.${cacheExtension}`);
         console.log(`[TTS] 尝试缓存路径: ${cacheFilePath}`);
 
         // 1. 检查缓存

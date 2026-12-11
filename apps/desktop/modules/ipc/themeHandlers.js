@@ -134,7 +134,9 @@ const handleGetWallpaperThumbnail = async (event, rawPath) => {
 
     try {
         const sharp = require('sharp'); // Lazy load
-        await sharp(absolutePath)
+        const packagedWallpaper = PROJECT_ROOT.endsWith('.asar') && absolutePath.startsWith(PROJECT_ROOT + path.sep);
+        const input = packagedWallpaper ? await fs.readFile(absolutePath) : absolutePath;
+        await sharp(input)
             .resize(THUMBNAIL_WIDTH)
             .jpeg({ quality: 80 })
             .toFile(cachedThumbnailPath);
