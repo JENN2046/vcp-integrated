@@ -47,7 +47,7 @@ function terminateProcessTree(child) {
     if (!child || child.exitCode !== null) return;
     try {
         if (process.platform === 'win32' && child.pid) {
-            spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+            spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { timeout: 10000, windowsHide: true, stdio: 'ignore' });
         } else if (child.pid) {
             try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
         } else child.kill('SIGKILL');
@@ -100,13 +100,16 @@ export async function run(argv = process.argv.slice(2), io = process) {
         env.XDG_CONFIG_HOME = appDataRoot;
         delete env.VCPCHAT_APP_DATA_DIR;
     }
+    const logPath = process.env.VCPCHAT_PACKED_SMOKE_LOG;
+    const log = logPath ? fs.openSync(logPath, 'w') : null;
     const child = spawn(executable, ['--allow-multiple-instances'], {
         cwd: path.dirname(executable),
         env,
-        stdio: 'ignore',
+        stdio: log === null ? 'ignore' : ['ignore', log, log],
         windowsHide: true,
         detached: process.platform !== 'win32',
     });
+    if (log !== null) fs.closeSync(log);
     try {
         await waitForReady({ stateRoot, operationId, child });
         io.stdout.write(`Packaged runtime smoke passed: ${executable}\n`);
