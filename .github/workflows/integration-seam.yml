@@ -53,8 +53,9 @@ jobs:
         run: |
           node -e 'if (process.platform + "-" + process.arch !== process.env.DESKTOP_TARGET) process.exit(1)'
           if [[ "$RUNNER_OS" == Linux ]]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+            ubuntu_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${ubuntu_sources[@]}" update
+            sudo apt-get "${ubuntu_sources[@]}" install -y --no-install-recommends xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1
           fi
           npm ci --install-links=false --ignore-scripts --no-audit --no-fund
           node node_modules/electron/install.js

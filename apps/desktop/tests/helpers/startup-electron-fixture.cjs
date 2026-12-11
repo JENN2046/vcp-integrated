@@ -44,7 +44,16 @@ if (mode) {
             super({ ...options, binaryPath: 'vcp_chat_data_service', startupTimeoutMs: 1200 });
         }
     };
-    require(path.join(modules, 'services/chatDataService/lifecycle')).verifyStoppedHistoryAuthority = async () => {};
+    require(path.join(modules, 'services/chatDataService/lifecycle')).verifyStoppedHistoryAuthority = async () => {
+        if (mode !== 'window-failure') return;
+        // The window failure is meant to occur after audio owns a port.
+        // Windows can reach createWindow before the fixture Node has started.
+        const deadline = Date.now() + 5000;
+        while (!existsOnDisk(journal)) {
+            if (Date.now() >= deadline) throw Error('Audio fixture did not acquire its listening socket');
+            await delay(20);
+        }
+    };
 
     if (mode === 'window-failure') {
         require(path.join(modules, 'ipc/browserHandlers')).attachToWindow = () => {
