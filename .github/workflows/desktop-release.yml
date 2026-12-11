@@ -25,6 +25,10 @@ defaults:
     working-directory: apps/desktop
 
 env:
+  # Runtime contracts hash the checkout bytes, including committed line endings.
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
   npm_config_replace_registry_host: always
   ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
   CSC_IDENTITY_AUTO_DISCOVERY: 'false'
