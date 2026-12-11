@@ -118,9 +118,9 @@ jobs:
           case "$RUNNER_OS" in
             Windows)
               archive="$out/VCPChat-windows-x64-$commit.zip"
-              bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
-              "$bsdtar" -a -cf "$archive" win-unpacked
-              "$bsdtar" -xf "$archive" -C "$tmp/desktop-installed"
+              seven_zip="$(cygpath -u "$PROGRAMFILES")/7-Zip/7z.exe"
+              "$seven_zip" a -tzip -mx=3 -mcu=on "$(cygpath -w "$archive")" win-unpacked
+              "$seven_zip" x -y "$(cygpath -w "$archive")" "-o$(cygpath -w "$tmp/desktop-installed")"
               ;;
             macOS)
               apps=(mac-arm64/*.app)
@@ -145,6 +145,7 @@ jobs:
           fs.createReadStream(file).on('data',chunk=>hash.update(chunk))
               .on('end',()=>fs.writeFileSync(path.join(path.dirname(file),'SHA256SUMS'),hash.digest('hex')+'  '+path.basename(file)+'\n'));
           NODE
+          cat ../release-output/SHA256SUMS
       - name: Validate and launch reopened candidate
         run: |
           set -o pipefail
