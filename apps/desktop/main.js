@@ -251,8 +251,8 @@ function getHistoryWatcherOwner(sender) {
 const PROJECT_ROOT = __dirname; // __dirname is the directory of main.js
 const isolatedAppDataRoot = process.env.VCPCHAT_APP_DATA_DIR?.trim();
 if (isolatedAppDataRoot) app.setPath('userData', path.resolve(isolatedAppDataRoot));
-// A standalone Linux package can be mounted read-only.
-const useUserDataDirectory = isolatedAppDataRoot || (app.isPackaged && process.platform === 'linux');
+// A standalone package can be mounted read-only.
+const useUserDataDirectory = isolatedAppDataRoot || app.isPackaged;
 const APP_DATA_ROOT_IN_PROJECT = useUserDataDirectory ? app.getPath('userData') : path.join(PROJECT_ROOT, 'AppData');
 const nativePlugins = require('./VCPDistributedServer/pluginState.cjs');
 const pluginProfile = app.isPackaged ? app.getPath('userData') : undefined;
@@ -519,7 +519,7 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
     }
     return new DistributedServer({
         configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
-        appDataRoot: app.isPackaged && process.platform === 'linux' ? APP_DATA_ROOT_IN_PROJECT : undefined,
+        appDataRoot: app.isPackaged ? APP_DATA_ROOT_IN_PROJECT : undefined,
         pluginState: distributedPluginState,
         mainServerUrl: settings.vcpLogUrl,
         onConnectionStatus: status => {
@@ -610,7 +610,7 @@ function startAudioEngine() {
         isAudioEngineStopping = false;
 
         const args = ['--port', '63789'];
-        const options = app.isPackaged && process.platform === 'linux'
+        const options = app.isPackaged
             ? { env: { ...process.env, VCP_APP_DATA: APP_DATA_ROOT_IN_PROJECT } }
             : undefined;
         audioEngineProcess = spawn(rustBinaryPath, args, options);
@@ -1428,7 +1428,7 @@ if (!gotTheLock) {
         const AppSettingsManager = require('./modules/utils/appSettingsManager');
         const AgentConfigManager = require('./modules/utils/agentConfigManager');
         appSettingsManager = new AppSettingsManager(SETTINGS_FILE);
-        if (app.isPackaged && process.platform === 'linux') {
+        if (app.isPackaged) {
             await themeHandlers.preparePackagedTheme({
                 projectRoot: PROJECT_ROOT,
                 settings: await appSettingsManager.readSettings(),

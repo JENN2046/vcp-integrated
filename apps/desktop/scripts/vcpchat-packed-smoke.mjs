@@ -12,7 +12,7 @@ const { createOperationId, readReadyRecord, removeReadyRecord } = require('../mo
 const { resolveCommandInvocation } = require('../modules/bootstrap/command-invocation');
 const { verifyPackagedRuntime, verifyPackagedCdsAuthority } = require('../modules/bootstrap/packed-runtime');
 
-function findPackagedExecutable(distRoot, platform = process.platform) {
+function findPackagedExecutable(distRoot, platform = process.platform, executableName = 'vcp-chat-desktop') {
     const entries = fs.existsSync(distRoot)
         ? fs.readdirSync(distRoot, { recursive: true, withFileTypes: true })
         : [];
@@ -21,7 +21,12 @@ function findPackagedExecutable(distRoot, platform = process.platform) {
         const portable = file.replaceAll('\\', '/');
         return /\.app\/Contents\/MacOS\//.test(portable) && !/\/Frameworks\//.test(portable);
     }) || null;
-    if (platform === 'win32') return files.find(file => /win[^/\\]*-unpacked[/\\].+\.exe$/i.test(file)) || null;
+    if (platform === 'win32') {
+        const executables = files.filter(file => /^win.*-unpacked$/i.test(path.basename(path.dirname(file)))
+            && /\.exe$/i.test(file) && !/^chrome_crashpad_handler\.exe$/i.test(path.basename(file)));
+        return executables.find(file => path.basename(file).toLowerCase() === executableName.toLowerCase() + '.exe')
+            || (executables.length === 1 ? executables[0] : null);
+    }
     const electronSupportFiles = new Set(['chrome-sandbox', 'chrome_crashpad_handler', 'version']);
     return files.find(file => path.basename(path.dirname(file)) === 'linux-unpacked' &&
         !path.extname(file) && !electronSupportFiles.has(path.basename(file))) || null;
@@ -42,7 +47,7 @@ function terminateProcessTree(child) {
     if (!child || child.exitCode !== null) return;
     try {
         if (process.platform === 'win32' && child.pid) {
-            spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+            spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { timeout: 10000, windowsHide: true, stdio: 'ignore' });
         } else if (child.pid) {
             try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
         } else child.kill('SIGKILL');
@@ -82,7 +87,9 @@ export async function run(argv = process.argv.slice(2), io = process) {
     const operationId = createOperationId('packed');
     const env = {
         ...process.env,
-        PATH: process.platform === 'win32' ? process.env.SystemRoot || 'C:\\Windows' : '/usr/bin:/bin',
+        PATH: process.platform === 'win32'
+            ? [path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'), process.env.SystemRoot || 'C:\\Windows'].join(path.delimiter)
+            : '/usr/bin:/bin',
         VCPCHAT_STATE_DIR: stateRoot,
         VCPCHAT_APP_DATA_DIR: appDataRoot,
         VCPCHAT_BOOTSTRAP_OPERATION_ID: operationId,
@@ -93,13 +100,16 @@ export async function run(argv = process.argv.slice(2), io = process) {
         env.XDG_CONFIG_HOME = appDataRoot;
         delete env.VCPCHAT_APP_DATA_DIR;
     }
+    const logPath = process.env.VCPCHAT_PACKED_SMOKE_LOG;
+    const log = logPath ? fs.openSync(logPath, 'w') : null;
     const child = spawn(executable, ['--allow-multiple-instances'], {
         cwd: path.dirname(executable),
         env,
-        stdio: 'ignore',
+        stdio: log === null ? 'ignore' : ['ignore', log, log],
         windowsHide: true,
         detached: process.platform !== 'win32',
     });
+    if (log !== null) fs.closeSync(log);
     try {
         await waitForReady({ stateRoot, operationId, child });
         io.stdout.write(`Packaged runtime smoke passed: ${executable}\n`);

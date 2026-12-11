@@ -121,7 +121,7 @@ test('source launchers pass the repository root to the native installer', () => 
 });
 
 test('installer CI selects platform bundles and tracks reproducible locks', () => {
-    const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'vcpchat-installer.yml'), 'utf8');
+    const workflow = fs.readFileSync(path.join(root, '..', '..', '.github', 'workflows', 'vcpchat-installer.yml'), 'utf8');
     assert.match(workflow, /tauri:build -- --bundles "\$\{\{ matrix\.targets \}\}" --ci/);
     assert.doesNotMatch(workflow, /VCPCHAT_INSTALLER_TARGETS/);
     assert.equal(fs.existsSync(path.join(installer, 'package.json')), true);
@@ -166,8 +166,8 @@ test('installer has a documented root-level development entry', () => {
 });
 
 test('commercial delivery matrix names all platform bundle evidence without claiming signing', () => {
-    const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'vcpchat-installer.yml'), 'utf8');
-    for (const target of ['macos-14', 'windows-2022', 'ubuntu-22.04', 'app,dmg', 'appimage', 'installer:portable']) {
+    const workflow = fs.readFileSync(path.join(root, '..', '..', '.github', 'workflows', 'vcpchat-installer.yml'), 'utf8');
+    for (const target of ['macos-15', 'windows-2022', 'ubuntu-22.04', 'app,dmg', 'appimage', 'installer:portable']) {
         assert.match(workflow, new RegExp(target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     }
     assert.doesNotMatch(workflow, /nsis,msi/);
