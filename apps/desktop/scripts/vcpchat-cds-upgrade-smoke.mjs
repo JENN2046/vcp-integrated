@@ -119,6 +119,18 @@ function pidAt(directory) {
     catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
+function liveLockAt(directory) {
+    try {
+        const pid = pidAt(directory);
+        return pid ? { pid } : null;
+    } catch (error) {
+        // NTFS enforces the native lock on reads. Read its PID after the
+        // owning desktop closes, when the file must be available again.
+        if (process.platform === 'win32' && error.code === 'EBUSY') return { locked: true };
+        throw error;
+    }
+}
+
 function confirmStopped(pid) {
     assert.ok(Number.isSafeInteger(pid) && pid > 0, 'An owned CDS PID must be identified');
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
@@ -127,15 +139,19 @@ function confirmStopped(pid) {
 async function normal(binary, operation, directory, setBrowserMarker = false) {
     const win = desktop(binary, operation);
     await waitForReady({ ...win, child: win.proc, timeoutMs: 40_000 });
-    const pid = directory === storage ? await until('native CDS lock', () => pidAt(directory)) : pidAt(directory);
+    const liveLock = directory === storage
+        ? await until('native CDS lock', () => liveLockAt(directory))
+        : liveLockAt(directory);
     assert.equal(await evaluate(win, setBrowserMarker
         ? "localStorage.setItem('cds-upgrade-smoke', 'retained'); localStorage.getItem('cds-upgrade-smoke')"
         : "localStorage.getItem('cds-upgrade-smoke')"), 'retained');
     await evaluate(win, 'setTimeout(() => window.electronAPI.closeApp(), 100); true');
     const result = await within(operation, win.closed);
     assert.deepEqual(result, { code: 0, signal: null, error: undefined });
-    if (pid) confirmStopped(pid);
-    console.log(JSON.stringify({ operation, ready: true, exit: result.code, cdsPid: pid ?? null }));
+    const pid = liveLock?.pid ?? pidAt(directory);
+    if (directory === storage || pid) confirmStopped(pid);
+    console.log(JSON.stringify({ operation, ready: true, exit: result.code, cdsPid: pid ?? null,
+        lockedDuringStartup: liveLock?.locked ?? false }));
 }
 
 async function fail(operation, blocked) {
@@ -160,10 +176,13 @@ async function oldWriter() {
         ...scopedEnv, VCP_CDS_MANAGED_PARENT_PIPE: '1'
     });
     await until('previous native CDS', () => run.logs.output.includes('"type":"ready"'));
-    assert.equal(pidAt(oldStorage), run.proc.pid);
+    const lock = liveLockAt(oldStorage);
+    assert(lock?.pid === run.proc.pid || lock?.locked);
     return async () => {
         run.proc.stdin.end();
         assert.deepEqual(await within('previous CDS shutdown', run.closed), { code: 0, signal: null, error: undefined });
+        assert.equal(pidAt(oldStorage), run.proc.pid);
+        confirmStopped(run.proc.pid);
     };
 }
 
