@@ -519,6 +519,7 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
     }
     return new DistributedServer({
         configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
+        appDataRoot: app.isPackaged && process.platform === 'linux' ? APP_DATA_ROOT_IN_PROJECT : undefined,
         pluginState: distributedPluginState,
         mainServerUrl: settings.vcpLogUrl,
         onConnectionStatus: status => {
@@ -609,7 +610,10 @@ function startAudioEngine() {
         isAudioEngineStopping = false;
 
         const args = ['--port', '63789'];
-        audioEngineProcess = spawn(rustBinaryPath, args);
+        const options = app.isPackaged && process.platform === 'linux'
+            ? { env: { ...process.env, VCP_APP_DATA: APP_DATA_ROOT_IN_PROJECT } }
+            : undefined;
+        audioEngineProcess = spawn(rustBinaryPath, args, options);
 
         const readyTimeout = setTimeout(() => {
             console.error('[Main] Audio Engine failed to start within 10 seconds.');

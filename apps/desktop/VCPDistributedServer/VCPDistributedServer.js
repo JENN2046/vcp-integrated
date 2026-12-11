@@ -13,8 +13,6 @@ const mime = require('mime-types');
 const chokidar = require('chokidar');
  // const { ipcMain } = require('electron'); // This was incorrect. ipcMain should be injected.
  const pluginManager = require('./Plugin.js');
-const GENERATED_LISTS_CONFIG_PATH = path.join(__dirname, '..', 'AppData', 'generated_lists', 'config.env');
-const MUSIC_PLAYLIST_FILE_PATH = path.join(__dirname, '..', 'AppData', 'songlist.json');
 
 // Routing label within the existing authenticated VCP connection, not a credential.
 function validateNodeId(value) {
@@ -30,12 +28,13 @@ function validateNodeId(value) {
 // DEBUG_MODE is now passed in config
 // const DEBUG_MODE = (process.env.DebugMode || "False").toLowerCase() === "true";
 
-function loadGeneratedListsConfig() {
+function loadGeneratedListsConfig(appDataRoot) {
+    const configPath = path.join(appDataRoot, 'generated_lists', 'config.env');
     try {
-        if (!fsSync.existsSync(GENERATED_LISTS_CONFIG_PATH)) {
+        if (!fsSync.existsSync(configPath)) {
             return {};
         }
-        return dotenv.parse(fsSync.readFileSync(GENERATED_LISTS_CONFIG_PATH));
+        return dotenv.parse(fsSync.readFileSync(configPath));
     } catch (error) {
         console.error('[DistributedServer] Failed to read generated_lists/config.env:', error.message);
         return {};
@@ -171,6 +170,8 @@ class DistributedServer {
         this.bindAddress = '127.0.0.1';
         this.configPath = config.configPath || path.join(__dirname, 'config.env');
         this.pluginState = config.pluginState;
+        this.appDataRoot = config.appDataRoot || path.join(__dirname, '..', 'AppData');
+        this.musicPlaylistFile = path.join(this.appDataRoot, 'songlist.json');
         this.port = config.port || 0; // 0 表示随机选择一个可用端口
         this.debugMode = config.debugMode || false;
         this.onConnectionStatus = typeof config.onConnectionStatus === 'function' ? config.onConnectionStatus : null;
@@ -350,7 +351,7 @@ class DistributedServer {
     }
 
     registerDiagnosticRoutes() {
-        const generatedConfig = loadGeneratedListsConfig();
+        const generatedConfig = loadGeneratedListsConfig(this.appDataRoot);
         const fileKey = generatedConfig.file_key;
 
         if (!fileKey) {
@@ -720,7 +721,7 @@ class DistributedServer {
             return;
         }
 
-        this.musicPlaylistWatcher = chokidar.watch(MUSIC_PLAYLIST_FILE_PATH, {
+        this.musicPlaylistWatcher = chokidar.watch(this.musicPlaylistFile, {
             persistent: true,
             ignoreInitial: false,
             awaitWriteFinish: {
@@ -749,11 +750,11 @@ class DistributedServer {
                 console.error(`[${this.serverName}] Music playlist watcher error:`, error.message);
             });
 
-        console.log(`[${this.serverName}] Watching local music playlist: ${MUSIC_PLAYLIST_FILE_PATH}`);
+        console.log(`[${this.serverName}] Watching local music playlist: ${this.musicPlaylistFile}`);
     }
 
     async readMusicPlaylistSnapshot() {
-        if (!fsSync.existsSync(MUSIC_PLAYLIST_FILE_PATH)) {
+        if (!fsSync.existsSync(this.musicPlaylistFile)) {
             return {
                 exists: false,
                 tracks: [],
@@ -762,7 +763,7 @@ class DistributedServer {
             };
         }
 
-        const rawContent = await fs.readFile(MUSIC_PLAYLIST_FILE_PATH, 'utf8');
+        const rawContent = await fs.readFile(this.musicPlaylistFile, 'utf8');
         const parsed = JSON.parse(rawContent);
         if (!Array.isArray(parsed)) {
             throw new Error('songlist.json root value must be an array.');
@@ -797,7 +798,7 @@ class DistributedServer {
         } catch (error) {
             console.error(`[${this.serverName}] Failed to read local music playlist:`, error.message);
             snapshot = {
-                exists: fsSync.existsSync(MUSIC_PLAYLIST_FILE_PATH),
+                exists: fsSync.existsSync(this.musicPlaylistFile),
                 tracks: [],
                 count: 0,
                 updatedAt: new Date().toISOString(),
@@ -824,7 +825,7 @@ class DistributedServer {
             data: {
                 serverName: this.serverName,
                 reason,
-                playlistPath: MUSIC_PLAYLIST_FILE_PATH,
+                playlistPath: this.musicPlaylistFile,
                 ...snapshot
             }
         };
@@ -851,7 +852,7 @@ class DistributedServer {
     // 新增：检查是否应该记录静态插件日志
     async shouldLogStaticPlugins() {
         try {
-            const settingsPath = path.join(__dirname, '..', 'AppData', 'settings.json');
+            const settingsPath = path.join(this.appDataRoot, 'settings.json');
             if (!fsSync.existsSync(settingsPath)) {
                 return true; // 默认启用日志
             }
