@@ -72,7 +72,7 @@ async function sendAssistantNoteToNotesWindow(selectionText, isDarkTheme, sendPa
 }
 
 function getRustAssistantConfigPath() {
-    if (app?.isPackaged && process.platform === 'linux') {
+    if (app?.isPackaged) {
         return path.join(path.dirname(SETTINGS_FILE), 'rust-assistant-config.json');
     }
     return path.join(__dirname, '..', '..', 'AppData', 'rust-assistant-config.json');

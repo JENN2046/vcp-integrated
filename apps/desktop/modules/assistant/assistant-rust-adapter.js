@@ -251,11 +251,8 @@ class RustAssistantAdapter {
         const unpackedRuntime = process.resourcesPath
             ? path.join(process.resourcesPath, 'app.asar.unpacked', 'rust_assistant_engine', 'runtime')
             : null;
-        // Linux spawns the sidecar by its real filesystem path.
-        const preferredRuntimes = process.platform === 'linux'
-            ? [unpackedRuntime, sourceRuntime]
-            : [sourceRuntime, unpackedRuntime];
-        const runtimeDirs = [...preferredRuntimes, path.join(this.projectRoot, 'assistant_engine')]
+        // The native sidecar must be spawned from a physical filesystem path.
+        const runtimeDirs = [unpackedRuntime, sourceRuntime, path.join(this.projectRoot, 'assistant_engine')]
             .filter(dir => dir && fs.existsSync(dir));
 
         if (!runtimeDirs.length) {

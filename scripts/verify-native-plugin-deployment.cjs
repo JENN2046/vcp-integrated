@@ -23,6 +23,10 @@ const nativeAssets = {
             'VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-x86_64-unknown-linux-gnu',
             'VCPDistributedServer/Plugin/ProjectForge/bin/linux-x64/projectforge_indexer',
         ],
+        'darwin-arm64': [
+            'VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-aarch64-apple-darwin',
+            'VCPDistributedServer/Plugin/ProjectForge/bin/darwin-arm64/projectforge_indexer',
+        ],
         'win32-x64': [
             [
                 'VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-x86_64-pc-windows-msvc.exe',
@@ -148,7 +152,7 @@ async function main() {
         console.log('Verified the plugin inventory against ' + scope.revision);
         return;
     }
-    assert.ok(inventory[app] && input, 'Usage: verify-native-plugin-deployment.cjs <server|desktop> <app-root> [source|linux-x64|win32-x64]');
+    assert.ok(inventory[app] && input, 'Usage: verify-native-plugin-deployment.cjs <server|desktop> <app-root> [source|linux-x64|win32-x64|darwin-arm64]');
     assert.ok(!process.env.VCP_NATIVE_PLUGIN_STATE_DIR, 'Use an isolated environment without production plugin state');
     const root = path.resolve(input);
     const read = file => readFrom(root, file);
