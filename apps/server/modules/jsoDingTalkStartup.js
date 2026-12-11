@@ -7,6 +7,22 @@ const token = value => typeof value === 'string' && /^[!-~]{32,512}$/.test(value
 const invalid = () => failure('JSO_DINGTALK_STARTUP_CONFIG_INVALID');
 const unavailable = () => failure('JSO_DINGTALK_PLANNER_UNAVAILABLE', 503);
 
+// Turn UTC instants into local, offset-bearing facts before the model sees them.
+function scheduleTimeFormatter(timeZone) {
+    const format = new Intl.DateTimeFormat('en-GB', {
+        timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hourCycle: 'h23', timeZoneName: 'longOffset'
+    });
+    return instant => {
+        if (typeof instant !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(instant)) throw unavailable();
+        const parts = Object.fromEntries(format.formatToParts(new Date(instant))
+            .filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
+        const offset = parts.timeZoneName === 'GMT' ? '+00:00' : parts.timeZoneName.slice(3);
+        return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${offset}`;
+    };
+}
+
 function jsoDingTalkStartupConfig(env, {
     sdk, streamFetch, plannerFetch = globalThis.fetch, clock = () => new Date(), includeTomorrow = false
 } = {}) {
@@ -21,25 +37,56 @@ function jsoDingTalkStartupConfig(env, {
         endpoint.href !== endpoint.origin + endpoint.pathname ||
         ![owner, seed, corpId, robotCode, chatbotUserId, clientId, clientSecret].every(wireId)) throw invalid();
 
+    const application = env.VCP_JSO_DINGTALK_APPLICATION_URL;
+    if (application !== undefined) {
+        const url = URL.parse(application);
+        if (!url || url.protocol !== 'https:' || url.pathname !== '/api/v3/studio-coordination/shooting-entry' ||
+            url.href !== url.origin + url.pathname || url.href !== application) throw invalid();
+    }
+
+    const statusUrl = env.VCP_JSO_DINGTALK_SHOOTING_STATUS_URL;
+    if (statusUrl !== undefined && statusUrl !== endpoint.origin + '/internal/studio-shooting/status') throw invalid();
+
     let rows;
     try { rows = JSON.parse(env.VCP_JSO_DINGTALK_MEMBERS); }
     catch { throw invalid(); }
     if (!Array.isArray(rows) || !rows.length) throw invalid();
     const planners = new Map();
     const tokens = new Set();
+    const statusTokens = new Set();
     const members = rows.map(row => {
-        const { senderStaffId, senderId, conversationId, resourceId, plannerToken } = row ?? {};
+        const { senderStaffId, senderId, conversationId, resourceId, plannerToken, shootingStatusToken } = row ?? {};
         if (![senderStaffId, senderId, conversationId, resourceId].every(wireId) ||
             !token(plannerToken) || tokens.has(plannerToken) || planners.has(senderStaffId)) throw invalid();
+        if (shootingStatusToken !== undefined && (!statusUrl || typeof shootingStatusToken !== 'string' ||
+            !/^[A-Za-z0-9_-]{43,128}$/u.test(shootingStatusToken) || statusTokens.has(shootingStatusToken))) throw invalid();
         tokens.add(plannerToken);
-        planners.set(senderStaffId, { resourceId, plannerToken });
+        if (shootingStatusToken) statusTokens.add(shootingStatusToken);
+        planners.set(senderStaffId, { resourceId, plannerToken, shootingStatusToken });
         return { senderStaffId, senderId, conversationId };
     });
+    if ([...statusTokens].some(value => tokens.has(value))) throw invalid();
 
-    async function readPlanner({ userId }, signal) {
+    async function readShootingStatus(intakeId, credential, signal) {
+        if (!statusUrl || !credential || typeof intakeId !== 'string' ||
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(intakeId)) return null;
+        signal.throwIfAborted();
+        const response = await plannerFetch(statusUrl, { method: 'POST', redirect: 'error', signal,
+            headers: { authorization: 'Bearer ' + credential, 'content-type': 'application/json' },
+            body: JSON.stringify({ id: intakeId }) });
+        if (response.status === 404) return { id: intakeId, state: 'not_found' };
+        if (!response.ok) throw unavailable();
+        const value = await response.json();
+        if (value?.ok !== true || value.id !== intakeId ||
+            !['received','approved','scheduled','order_closed','review_required','review_unknown'].includes(value.state)) throw unavailable();
+        return { id: intakeId, state: value.state, ...(wireId(value.orderId) && { orderId: value.orderId }),
+            ...(['partially_ready','delivered'].includes(value.delivery) && { delivery: value.delivery }) };
+    }
+
+    async function readPlanner({ userId }, signal, { intakeId } = {}) {
         const binding = planners.get(userId);
         if (!binding) throw unavailable();
-        const { resourceId, plannerToken } = binding;
+        const { resourceId, plannerToken, shootingStatusToken } = binding;
         async function read(command, args) {
             signal.throwIfAborted();
             const response = await plannerFetch(endpoint.href, {
@@ -66,8 +113,19 @@ function jsoDingTalkStartupConfig(env, {
             if (calendar.resourceId !== resourceId || (tomorrow && calendar.businessTimeZone !== timeZone) ||
                 calendar.days?.length !== dates.length || dates.some((day, i) =>
                     calendar.days[i]?.date !== day || !Array.isArray(calendar.days[i].windows))) throw unavailable();
-            return { resource: state.resources[0], sessions: state.sessions, date, windows: calendar.days[0].windows,
-                ...(tomorrow && { businessTimeZone: timeZone, tomorrow: { date: tomorrow, windows: calendar.days[1].windows } }) };
+            const local = scheduleTimeFormatter(timeZone);
+            const localWindows = windows => windows.map(window => ({
+                ...window, start: local(window.start), end: local(window.end)
+            }));
+            const sessions = state.sessions.map(session => ({
+                ...session, plannedStart: local(session.plannedStart), plannedEnd: local(session.plannedEnd)
+            }));
+            const shootingStatus = await readShootingStatus(intakeId, shootingStatusToken, signal);
+            return { resource: state.resources[0], date, businessTimeZone: timeZone, sessions,
+                ...(shootingStatus && { shootingStatus }),
+                ...(application && { shootingApplication: { url: application, reservation: 'not_created_by_submission' } }),
+                windows: localWindows(calendar.days[0].windows),
+                ...(tomorrow && { tomorrow: { date: tomorrow, windows: localWindows(calendar.days[1].windows) } }) };
         } catch { throw unavailable(); }
     }
     return { owner, seed, corpId, robotCode, chatbotUserId, members, readPlanner,

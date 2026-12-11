@@ -366,9 +366,18 @@ async function run(mode, manifest, target, signal, emit) {
                     assert.equal(calendar.command, 'preview_calendar');
                     assert.deepEqual(calendar.args, { resourceId: fixture.jso.resourceId, startDate: date, endDate: tomorrow });
                     assert.deepEqual(calendar.result.days.map(day => [day.date, day.windows.length]), [[date, 2], [tomorrow, 2]]);
-                    assert.deepEqual(provided, { resource: state.result.resources[0], sessions: state.result.sessions,
-                        date, windows: calendar.result.days[0].windows, businessTimeZone: 'Asia/Shanghai',
-                        tomorrow: { date: tomorrow, windows: calendar.result.days[1].windows } });
+                    const shanghai = instant => new Date(Date.parse(instant) + 8 * 3600000)
+                        .toISOString().replace('.000Z', '+08:00');
+                    const localWindows = day => day.windows.map(window => ({
+                        ...window, start: shanghai(window.start), end: shanghai(window.end)
+                    }));
+                    assert.deepEqual(provided, { resource: state.result.resources[0],
+                        sessions: state.result.sessions.map(row => ({
+                            ...row, plannedStart: shanghai(row.plannedStart), plannedEnd: shanghai(row.plannedEnd)
+                        })),
+                        date, windows: localWindows(calendar.result.days[0]), businessTimeZone: 'Asia/Shanghai',
+                        tomorrow: { date: tomorrow, windows: localWindows(calendar.result.days[1]) } });
+                    assert.equal(provided.sessions[0].plannedStart, `${date}T09:00:00+08:00`);
                     assert.deepEqual(body.messages.filter(row => row.role !== 'system').slice(0, -2).map(row => [row.role, row.content]),
                         turn === 0 ? [] : [['user', messages[0]], ['assistant', replies[0]]]);
                     assert.equal(scheduleReply(provided, turn), replies[turn]);

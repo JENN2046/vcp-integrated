@@ -197,7 +197,11 @@ class JsoDingTalk {
             JSON.parse(work.external_source_json)?.kind !== kind) throw failure('WORK_AUTHORITY_REVOKED', 403);
         this.#seedConfiguration();
         const deadline = AbortSignal.any([this.#stop.signal, signal, AbortSignal.timeout(this.timeoutMs)]);
-        const facts = await callPort(deadline, active => this.readPlanner(binding.destination, active));
+        const message = this.core.store.db.prepare('SELECT content FROM messages WHERE id=? AND role=?')
+            .get(work.user_message_id, 'user')?.content ?? '';
+        const ids = new Set(message.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gu) ?? []);
+        const intakeId = ids.size === 1 ? ids.values().next().value : undefined;
+        const facts = await callPort(deadline, active => this.readPlanner(binding.destination, active, { intakeId }));
         if (!facts || typeof facts !== 'object' || Array.isArray(facts) || Buffer.byteLength(JSON.stringify(facts)) > 12000) {
             throw failure('JSO_DINGTALK_PLANNER_UNAVAILABLE', 503);
         }
