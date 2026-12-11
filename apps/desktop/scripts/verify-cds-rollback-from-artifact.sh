@@ -48,6 +48,16 @@ fi
 unset GH_TOKEN
 
 reopen_release "$tmp/previous-release" "$tmp/previous-installed"
+if [[ "${VERIFY_CDS_HISTORY:-false}" == true ]]; then
+  node scripts/stage-cds-continuity-runtime.cjs "$tmp/desktop-installed/win-unpacked/resources" "$GITHUB_SHA"
+  node scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed" \
+    --history-continuity --no-cds-notify
+  node scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed" \
+    --history-continuity --no-cds-notify --interrupt-after-archive
+  exit 0
+fi
 run_gui=()
 if [[ "$RUNNER_OS" == Linux ]]; then run_gui=(xvfb-run -a); fi
 "${run_gui[@]}" node scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed"
+"${run_gui[@]}" node scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed" \
+  --history-continuity --no-cds-notify

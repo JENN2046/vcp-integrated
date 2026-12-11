@@ -7,7 +7,10 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { findPackagedExecutable, waitForReady } from './vcpchat-packed-smoke.mjs';
 
-const [previousDist, candidateDist] = process.argv.slice(2);
+const [previousDist, candidateDist, ...flags] = process.argv.slice(2);
+const continuity = flags.includes('--history-continuity');
+const notifyEnabled = !flags.includes('--no-cds-notify');
+const interruptAfterArchive = flags.includes('--interrupt-after-archive');
 assert(previousDist && candidateDist, 'Pass the unpacked previous and candidate release roots');
 const previous = findPackagedExecutable(path.resolve(previousDist));
 const candidate = findPackagedExecutable(path.resolve(candidateDist));
@@ -75,6 +78,9 @@ function resources(binary) {
 const previousResources = resources(previous);
 const previousManifest = JSON.parse(fs.readFileSync(path.join(previousResources, 'vcp-runtime-closure.json')));
 const previousCds = path.join(previousResources, 'app.asar.unpacked', previousManifest.rustRuntime);
+const candidateResources = resources(candidate);
+const candidateManifest = JSON.parse(fs.readFileSync(path.join(candidateResources, 'vcp-runtime-closure.json')));
+const candidateCds = path.join(candidateResources, 'app.asar.unpacked', candidateManifest.rustRuntime);
 const scopedEnv = Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => /^(PATH|HOME|USERPROFILE|USERNAME|SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|DISPLAY|XAUTHORITY|XDG_RUNTIME_DIR|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS)$/i.test(key)));
 
@@ -83,7 +89,8 @@ function desktop(binary, operationId, blocked = false) {
     fs.mkdirSync(stateRoot);
     const readyFile = path.join(stateRoot, `ready-${operationId}.json`);
     if (blocked) fs.mkdirSync(readyFile);
-    const run = start(binary, ['--disable-gpu', '--remote-debugging-port=0'], {
+    const debugMain = continuity && binary === candidate ? ['--inspect=127.0.0.1:0'] : [];
+    const run = start(binary, ['--disable-gpu', '--remote-debugging-port=0', ...debugMain], {
         ...scopedEnv, VCPCHAT_APP_DATA_DIR: profile, VCPCHAT_STATE_DIR: stateRoot,
         VCPCHAT_BOOTSTRAP_OPERATION_ID: operationId, VCPCHAT_E2E_TEST: '1',
     });
@@ -97,23 +104,57 @@ async function evaluate(win, expression) {
         const tabs = await fetch(`http://127.0.0.1:${endpoint}/json/list`).then(response => response.json());
         return tabs.find(tab => /\/main\.html$/.test(tab.url))?.webSocketDebuggerUrl;
     });
+    return withDebugger(target, async send => (await send('Runtime.evaluate', {
+        expression, returnByValue: true, awaitPromise: true,
+    })).result.value);
+}
+
+async function withDebugger(target, use) {
     const socket = new WebSocket(target);
     try {
-        return await within('Renderer evaluation', new Promise((resolve, reject) => {
+        await within('Debugger connection', new Promise((resolve, reject) => {
+            socket.addEventListener('open', resolve, { once: true });
             socket.addEventListener('error', reject, { once: true });
-            socket.addEventListener('open', () => socket.send(JSON.stringify({
-                id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true }
-            })), { once: true });
-            socket.addEventListener('message', event => {
-                const reply = JSON.parse(event.data);
-                if (reply.id !== 1) return;
-                if (reply.error || reply.result.exceptionDetails) reject(Error('Renderer evaluation failed'));
-                else resolve(reply.result.result.value);
-            });
         }));
+        let sequence = 0;
+        return await use((method, params) => within(method, new Promise((resolve, reject) => {
+            const id = ++sequence;
+            const listener = event => {
+                const reply = JSON.parse(event.data);
+                if (reply.id !== id) return;
+                socket.removeEventListener('message', listener);
+                if (reply.error || reply.result.exceptionDetails) {
+                    reject(Error(reply.error?.message || reply.result.exceptionDetails.text));
+                } else resolve(reply.result);
+            };
+            socket.addEventListener('message', listener);
+            socket.send(JSON.stringify({ id, method, params }));
+        })));
     } finally {
         socket.close();
     }
+}
+
+async function inspectCds(win, read) {
+    const endpoint = await until('isolated main debugger', () =>
+        /Debugger listening on (ws:\/\/127\.0\.0\.1:[^\s]+)/.exec(win.logs.output)?.[1]);
+    return withDebugger(endpoint, async send => {
+        const prototype = await send('Runtime.evaluate', {
+            expression: "process.mainModule.require('./modules/services/chatDataService').ChatDataServiceFacade.prototype",
+        });
+        const handles = await send('Runtime.queryObjects', { prototypeObjectId: prototype.result.objectId });
+        const response = await send('Runtime.callFunctionOn', {
+            objectId: handles.objects.objectId,
+            functionDeclaration: `async function() {
+                const active = this.filter(facade => facade.isAvailable);
+                if (active.length !== 1) throw Error('Expected exactly one desktop-owned CDS');
+                const client = active[0].client;
+                return (${read})(client);
+            }`,
+            awaitPromise: true, returnByValue: true,
+        });
+        return response.result.value;
+    });
 }
 
 function pidAt(directory) {
@@ -138,15 +179,16 @@ function confirmStopped(pid) {
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 }
 
-async function normal(binary, operation, directory, setBrowserMarker = false) {
+async function normal(binary, operation, directory, setBrowserMarker = false, verify) {
     const win = desktop(binary, operation);
-    await waitForReady({ ...win, child: win.proc, timeoutMs: 40_000 });
+    const ready = await waitForReady({ ...win, child: win.proc, timeoutMs: 40_000 });
     const liveLock = directory === storage
         ? await until('native CDS lock', () => liveLockAt(directory))
         : liveLockAt(directory);
     assert.equal(await evaluate(win, setBrowserMarker
         ? "localStorage.setItem('cds-upgrade-smoke', 'retained'); localStorage.getItem('cds-upgrade-smoke')"
         : "localStorage.getItem('cds-upgrade-smoke')"), 'retained');
+    await verify?.(win, ready);
     await evaluate(win, 'setTimeout(() => window.electronAPI.closeApp(), 100); true');
     const result = await within(operation, win.closed);
     assert.deepEqual(result, { code: 0, signal: null, error: undefined });
@@ -190,11 +232,122 @@ async function oldWriter() {
     };
 }
 
+async function verifyHistoryContinuity() {
+    const owner = 'cds-continuity-agent';
+    const agentPath = path.join(profile, 'Agents', owner);
+    fs.mkdirSync(agentPath, { recursive: true });
+    fs.writeFileSync(path.join(agentPath, 'config.json'), JSON.stringify({ id: owner,
+        name: 'CDS Continuity', model: 'synthetic-unused', topics: [] }));
+    const original = [
+        { id: 'stable', role: 'user', content: 'continuityprobe stable', timestamp: 1_790_000_000_001 },
+        { id: 'edited', role: 'assistant', content: 'continuityprobe beforeedit', timestamp: 1_790_000_000_002 },
+        { id: 'deleted', role: 'user', content: 'continuityprobe removed', timestamp: 1_790_000_000_003 },
+    ];
+    const changed = [original[0], { ...original[1], content: 'continuityprobe afteredit' },
+        { id: 'added', role: 'user', content: 'continuityprobe appended', timestamp: 1_790_000_000_004 }];
+    const next = [{ id: 'new-message', role: 'user', content: 'continuityprobe newtopic', timestamp: 1_790_000_000_005 }];
+    let firstTopic, secondTopic;
+
+    async function createTopic(win, title) {
+        const result = await evaluate(win, `window.electronAPI.createNewTopicForAgent(${JSON.stringify(owner)}, ${JSON.stringify(title)}, false, false)`);
+        assert.equal(result.success, true, JSON.stringify(result));
+        return result.topicId;
+    }
+    async function save(win, topic, messages) {
+        const result = await evaluate(win, `window.electronAPI.saveChatHistory(${JSON.stringify(owner)}, ${JSON.stringify(topic)}, ${JSON.stringify(messages)})`);
+        assert.equal(result.success, true, JSON.stringify(result));
+    }
+    async function query(win, topics) {
+        const requested = topics.map(topicId => ({ ownerType: 'agent', ownerId: owner, topicId }));
+        return inspectCds(win, `async client => {
+            const mirror = [];
+            for await (const frame of client.requestNdjson('POST', '/v3/sync/messages/pull', { topics: ${JSON.stringify(requested)} })) {
+                if (frame.kind === 'topic') mirror.push({ topicId: frame.topicId, messages: frame.messages });
+            }
+            const search = await client.searchMessages({ query: 'continuityprobe', ownerType: 'agent', ownerId: ${JSON.stringify(owner)}, limit: 50 });
+            return { mirror,
+                hits: search.hits.map(({message}) => ({topicId: message.topicId, id: message.msgId, content: message.contentRaw})) };
+        }`);
+    }
+    const project = entries => entries.flatMap(([topicId, messages]) =>
+        messages.map(({ id, content }) => ({ topicId, id, content }))).sort((a, b) => a.id.localeCompare(b.id));
+    function startupLog(win) {
+        return win.logs.output.split(/\r?\n/).filter(line =>
+            line.includes('startup reconcile') || line.includes('startup_reconcile_required'));
+    }
+    async function settled(win, ready, entries) {
+        const expected = project(entries);
+        let first, latest;
+        const deadline = Date.now() + 6000;
+        do {
+            latest = await query(win, entries.map(([topic]) => topic));
+            const mirror = latest.mirror.every(row => Array.isArray(row.messages))
+                ? project(latest.mirror.map(row => [row.topicId, row.messages])) : null;
+            const search = latest.hits.toSorted((a, b) => a.id.localeCompare(b.id));
+            const matches = JSON.stringify(search) === JSON.stringify(expected) &&
+                JSON.stringify(mirror) === JSON.stringify(expected);
+            first ??= { sampledAt: new Date().toISOString(), matches };
+            if (matches) {
+                if (win.operationId === 'continuity-reupgrade-b' && !notifyEnabled) {
+                    assert.match(win.logs.output, /"startup_reconcile_required":true/);
+                }
+                console.log(JSON.stringify({ operation: win.operationId, readyAt: ready.readyAt, first,
+                    consistentAt: new Date().toISOString(), notifyEnabled, hits: search, mirror,
+                    startup: startupLog(win) }));
+                return;
+            }
+            await delay(100);
+        } while (Date.now() < deadline);
+        console.error(JSON.stringify({ operation: win.operationId, readyAt: ready.readyAt, first, expected, latest,
+            startup: startupLog(win) }));
+        throw Error('CDS mirror and search did not converge');
+    }
+    await normal(previous, 'continuity-a', oldStorage, true, async win => {
+        firstTopic = await createTopic(win, 'Initial History');
+        await save(win, firstTopic, original);
+    });
+    await normal(candidate, 'continuity-b', storage, false,
+        (win, ready) => settled(win, ready, [[firstTopic, original]]));
+    const beforeRollback = createHash('sha256').update(fs.readFileSync(path.join(storage, dbName))).digest('hex');
+    await normal(previous, 'continuity-rollback-a', oldStorage, false, async win => {
+        await save(win, firstTopic, changed);
+        secondTopic = await createTopic(win, 'Topic created during rollback');
+        await save(win, secondTopic, next);
+    });
+    assert.equal(createHash('sha256').update(fs.readFileSync(path.join(storage, dbName))).digest('hex'), beforeRollback);
+    assert(fs.existsSync(oldStorage), 'The real rollback did not leave its legacy CDS directory');
+    const archivesBefore = fs.readdirSync(profile).filter(name => name.startsWith('.vcp-cds-legacy-'));
+    if (interruptAfterArchive) {
+        // Execute only the production preflight, then stop before CDS starts.
+        // The real desktop must recover on the next launch with no legacy path.
+        const preparation = start(candidateCds, ['--prepare-profile-storage', '--app-data', profile], scopedEnv);
+        const outcome = await within('offline archive preparation', preparation.closed);
+        assert.equal(outcome.code, 0, preparation.logs.output);
+        assert.equal(fs.existsSync(oldStorage), false);
+        console.log(JSON.stringify({ operation: 'archive-only-interruption', exit: outcome.code, serviceStarted: false }));
+    }
+    await normal(candidate, 'continuity-reupgrade-b', storage, false,
+        (win, ready) => settled(win, ready, [[firstTopic, changed], [secondTopic, next]]));
+    assert.equal(fs.readdirSync(profile).filter(name => name.startsWith('.vcp-cds-legacy-')).length,
+        archivesBefore.length + 1);
+    if (!notifyEnabled) {
+        await normal(candidate, 'continuity-clean-restart', storage, false, async (win, ready) => {
+            await settled(win, ready, [[firstTopic, changed], [secondTopic, next]]);
+            assert.match(win.logs.output, /startup reconcile skipped; durable mirror is clean/);
+        });
+    }
+    for (const [topicId, expected] of [[firstTopic, changed], [secondTopic, next]]) {
+        const saved = JSON.parse(fs.readFileSync(path.join(profile, 'UserData', owner, 'topics', topicId, 'history.json')));
+        assert.deepEqual(project([[topicId, saved]]), project([[topicId, expected]]));
+    }
+}
+
 try {
     fs.mkdirSync(profile);
     assert.equal(await fs.promises.realpath(profile), profile);
     fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({
-        enableDistributedServer: false, enableVcpNotifications: false, useRustAssistant: false
+        enableDistributedServer: false, enableVcpNotifications: false, useRustAssistant: false,
+        ChatDataServiceNotifyEnabled: notifyEnabled
     }));
     const history = path.join(profile, 'UserData', 'history-fixture.json');
     fs.mkdirSync(path.dirname(history));
@@ -202,34 +355,38 @@ try {
     const identity = path.join(profile, 'device-identity-fixture');
     fs.writeFileSync(identity, 'synthetic identity\n');
 
-    await normal(previous, 'previous-start', oldStorage, true);
-    const releaseOldWriter = await oldWriter();
-    fs.writeFileSync(path.join(oldStorage, markerName), 'original index fixture');
-    await fail('busy-legacy-writer-refused', false);
-    assert.equal(fs.readFileSync(path.join(oldStorage, markerName), 'utf8'), 'original index fixture');
-    await releaseOldWriter();
+    if (continuity) {
+        await verifyHistoryContinuity();
+    } else {
+        await normal(previous, 'previous-start', oldStorage, true);
+        const releaseOldWriter = await oldWriter();
+        fs.writeFileSync(path.join(oldStorage, markerName), 'original index fixture');
+        await fail('busy-legacy-writer-refused', false);
+        assert.equal(fs.readFileSync(path.join(oldStorage, markerName), 'utf8'), 'original index fixture');
+        await releaseOldWriter();
 
-    await fail('upgrade-ready-write-failure', true);
-    assert.equal(fs.existsSync(oldStorage), false);
-    assert.equal(fs.readFileSync(path.join(storage, markerName), 'utf8'), 'original index fixture');
-    await normal(candidate, 'candidate-restart', storage);
+        await fail('upgrade-ready-write-failure', true);
+        assert.equal(fs.existsSync(oldStorage), false);
+        assert.equal(fs.readFileSync(path.join(storage, markerName), 'utf8'), 'original index fixture');
+        await normal(candidate, 'candidate-restart', storage);
 
-    const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-    const beforeRollback = hash(path.join(storage, dbName));
-    await normal(previous, 'previous-rollback', oldStorage);
-    assert.equal(hash(path.join(storage, dbName)), beforeRollback);
+        const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+        const beforeRollback = hash(path.join(storage, dbName));
+        await normal(previous, 'previous-rollback', oldStorage);
+        assert.equal(hash(path.join(storage, dbName)), beforeRollback);
 
-    const releaseRollbackWriter = await oldWriter();
-    fs.writeFileSync(path.join(oldStorage, markerName), 'rollback index fixture');
-    await releaseRollbackWriter();
-    await normal(candidate, 'candidate-reupgrade', storage);
-    const archives = fs.readdirSync(profile).filter(name => name.startsWith('.vcp-cds-legacy-'));
-    assert.equal(archives.length, 1);
-    assert.equal(fs.readFileSync(path.join(profile, archives[0], 'databases', markerName), 'utf8'), 'rollback index fixture');
-    assert.equal(fs.readFileSync(path.join(storage, markerName), 'utf8'), 'original index fixture');
+        const releaseRollbackWriter = await oldWriter();
+        fs.writeFileSync(path.join(oldStorage, markerName), 'rollback index fixture');
+        await releaseRollbackWriter();
+        await normal(candidate, 'candidate-reupgrade', storage);
+        const archives = fs.readdirSync(profile).filter(name => name.startsWith('.vcp-cds-legacy-'));
+        assert.equal(archives.length, 1);
+        assert.equal(fs.readFileSync(path.join(profile, archives[0], 'databases', markerName), 'utf8'), 'rollback index fixture');
+        assert.equal(fs.readFileSync(path.join(storage, markerName), 'utf8'), 'original index fixture');
+    }
     assert.equal(fs.readFileSync(history, 'utf8'), '[]\n');
     assert.equal(fs.readFileSync(identity, 'utf8'), 'synthetic identity\n');
-    console.log(JSON.stringify({ result: 'CDS_PROFILE_STORAGE_ROLLBACK_PASS', platform: process.platform, arch: process.arch }));
+    console.log(JSON.stringify({ result: continuity ? 'CDS_HISTORY_CONTINUITY_PASS' : 'CDS_PROFILE_STORAGE_ROLLBACK_PASS', platform: process.platform, arch: process.arch }));
 } finally {
     for (const proc of owned) proc.kill('SIGKILL');
     if (!owned.size) fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 });

@@ -394,6 +394,28 @@ fn prepare_profile_storage(app_data: &Path) -> Result<()> {
         Err(error) if error.kind() == ErrorKind::NotFound => false,
         Err(error) => return Err(error.into()),
     };
+    let active_database = active.join("chat_data.sqlite3");
+    let _active_lock = if active_exists && active_database.try_exists()? {
+        let active_lock_path = active.join(CDS_LOCK_FILE);
+        anyhow::ensure!(
+            fs::symlink_metadata(&active_lock_path)?.is_file()
+                && active_lock_path.canonicalize()? == active_lock_path
+                && fs::symlink_metadata(&active_database)?.is_file()
+                && active_database.canonicalize()? == active_database,
+            "CDS_ACTIVE_STORAGE_UNVERIFIED"
+        );
+        let lock = OpenOptions::new().read(true).write(true).open(active_lock_path)?;
+        lock.try_lock_exclusive().context("CDS_ACTIVE_WRITER_ACTIVE")?;
+        // The old desktop may have committed History while this mirror
+        // remained clean. Once the archive is moved the legacy path no
+        // longer signals rollback, so durably record recovery first.
+        Database::mark_existing_mirror_dirty(&active_database)
+            .context("CDS_ROLLBACK_RECOVERY_MARK_FAILED")?;
+        Some(lock)
+    } else {
+        None
+    };
+
     let destination = if legacy_lock.is_some() && !active_exists {
         active
     } else {

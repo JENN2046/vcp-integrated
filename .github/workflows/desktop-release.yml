@@ -7,8 +7,12 @@ on:
         description: 'Optional previous Desktop Release Candidates run to exercise Profile rollback'
         type: string
       reuse_windows_candidate_run:
-        description: 'Verify rollback from an already-built Windows PR archive without rebuilding native assets'
+        description: 'Verify rollback from an already-built Windows PR archive'
         type: string
+      verify_history_continuity:
+        description: 'Rebuild only CDS and verify History changes across rollback'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'apps/desktop/**'
@@ -262,12 +266,13 @@ jobs:
     name: Verify CDS rollback with archived Windows candidate
     if: github.event_name == 'workflow_dispatch' && inputs.reuse_windows_candidate_run != ''
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 30
     env:
       DESKTOP_TARGET: win32-x64
       PREVIOUS_RUN: ${{ inputs.rollback_reference_run || '48750163151' }}
       CANDIDATE_RUN: ${{ inputs.reuse_windows_candidate_run }}
       MSYS2_ARG_CONV_EXCL: '*'
+      VERIFY_CDS_HISTORY: ${{ inputs.verify_history_continuity }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -275,6 +280,11 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.1'
+      - name: Build only the changed native CDS
+        if: inputs.verify_history_continuity
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal
+          node rust_chat_data_service/build-runtime.js
       - name: Reopen archived releases and verify rollback
         env:
           GH_TOKEN: ${{ github.token }}
