@@ -6,6 +6,9 @@ on:
       rollback_reference_run:
         description: 'Optional previous Desktop Release Candidates run to exercise Profile rollback'
         type: string
+      reuse_windows_candidate_run:
+        description: 'Verify rollback from an already-built Windows PR archive without rebuilding native assets'
+        type: string
   pull_request:
     paths:
       - 'apps/desktop/**'
@@ -41,6 +44,7 @@ env:
 
 jobs:
   candidate:
+    if: github.event_name != 'workflow_dispatch' || inputs.reuse_windows_candidate_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -235,41 +239,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_RUN: ${{ inputs.rollback_reference_run || '48750163151' }}
-        run: |
-          tmp="$(node -p 'process.env.RUNNER_TEMP.replace(/\\/g, "/")')"
-          mkdir -p "$tmp/previous-release" "$tmp/previous-installed"
-          gh run download "$PREVIOUS_RUN" --repo "$GITHUB_REPOSITORY" \
-            --name "vcpchat-desktop-$DESKTOP_TARGET" --dir "$tmp/previous-release"
-          unset GH_TOKEN
-          (
-            cd "$tmp/previous-release"
-            node --input-type=module - <<'NODE'
-          import fs from 'node:fs';
-          import assert from 'node:assert/strict';
-          import { createHash } from 'node:crypto';
-          const [digest, name] = fs.readFileSync('SHA256SUMS', 'utf8').trim().split(/\s+/);
-          assert.match(name, /^VCPChat-[a-z0-9-]+\.(zip|tar\.gz)$/);
-          const hash = createHash('sha256');
-          for await (const chunk of fs.createReadStream(name)) hash.update(chunk);
-          assert.equal(hash.digest('hex'), digest);
-          NODE
-          )
-          run_gui=()
-          case "$RUNNER_OS" in
-            macOS) ditto -x -k "$tmp/previous-release/"*.zip "$tmp/previous-installed" ;;
-            Linux)
-              tar -xzf "$tmp/previous-release/"*.tar.gz -C "$tmp/previous-installed"
-              sudo chown root:root "$tmp/previous-installed/linux-unpacked/chrome-sandbox"
-              sudo chmod 4755 "$tmp/previous-installed/linux-unpacked/chrome-sandbox"
-              run_gui=(xvfb-run -a)
-              ;;
-            Windows)
-              seven_zip="$(node -p 'require("path").join(process.env.ProgramFiles, "7-Zip", "7z.exe").replace(/\\/g, "/")')"
-              "$seven_zip" x -y "$tmp/previous-release/"*.zip "-o$tmp/previous-installed"
-              ;;
-          esac
-          "${run_gui[@]}" node scripts/vcpchat-cds-upgrade-smoke.mjs \
-            "$tmp/previous-installed" "$tmp/desktop-installed" | tee release-output/cds-upgrade-rollback.jsonl
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: bash scripts/verify-cds-rollback-from-artifact.sh | tee release-output/cds-upgrade-rollback.jsonl
       - name: Upload verified candidate and receipts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -286,3 +257,30 @@ jobs:
           if-no-files-found: ignore
           compression-level: 0
           retention-days: 1
+
+  verify-existing-windows:
+    name: Verify CDS rollback with archived Windows candidate
+    if: github.event_name == 'workflow_dispatch' && inputs.reuse_windows_candidate_run != ''
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      DESKTOP_TARGET: win32-x64
+      PREVIOUS_RUN: ${{ inputs.rollback_reference_run || '48750163151' }}
+      CANDIDATE_RUN: ${{ inputs.reuse_windows_candidate_run }}
+      MSYS2_ARG_CONV_EXCL: '*'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.1'
+      - name: Reopen archived releases and verify rollback
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify-cds-rollback-from-artifact.sh | tee cds-upgrade-rollback.jsonl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-cds-upgrade-rollback-receipt
+          path: apps/desktop/cds-upgrade-rollback.jsonl
+          if-no-files-found: error
