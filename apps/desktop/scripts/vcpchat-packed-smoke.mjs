@@ -80,16 +80,22 @@ export async function run(argv = process.argv.slice(2), io = process) {
     fs.mkdirSync(stateRoot, { recursive: true });
     fs.mkdirSync(appDataRoot, { recursive: true });
     const operationId = createOperationId('packed');
+    const env = {
+        ...process.env,
+        PATH: process.platform === 'win32' ? process.env.SystemRoot || 'C:\\Windows' : '/usr/bin:/bin',
+        VCPCHAT_STATE_DIR: stateRoot,
+        VCPCHAT_APP_DATA_DIR: appDataRoot,
+        VCPCHAT_BOOTSTRAP_OPERATION_ID: operationId,
+        VCPCHAT_BUILD_ID: manifest.buildId || '',
+    };
+    if (process.platform === 'linux') {
+        // Exercise the packaged default without touching the invoking user's profile.
+        env.XDG_CONFIG_HOME = appDataRoot;
+        delete env.VCPCHAT_APP_DATA_DIR;
+    }
     const child = spawn(executable, ['--allow-multiple-instances'], {
         cwd: path.dirname(executable),
-        env: {
-            ...process.env,
-            PATH: process.platform === 'win32' ? process.env.SystemRoot || 'C:\\Windows' : '/usr/bin:/bin',
-            VCPCHAT_STATE_DIR: stateRoot,
-            VCPCHAT_APP_DATA_DIR: appDataRoot,
-            VCPCHAT_BOOTSTRAP_OPERATION_ID: operationId,
-            VCPCHAT_BUILD_ID: manifest.buildId || '',
-        },
+        env,
         stdio: 'ignore',
         windowsHide: true,
         detached: process.platform !== 'win32',

@@ -60,7 +60,7 @@ require = function (id) {
     return result;
 };
 
-const { app, BrowserWindow, webContents, ipcMain, nativeTheme, globalShortcut, screen, clipboard, shell, dialog, protocol, Tray, Menu, Notification, powerMonitor } = require('electron'); // Added screen, clipboard, and shell
+const { app, BrowserWindow, webContents, ipcMain, nativeTheme, globalShortcut, screen, clipboard, shell, dialog, protocol, Tray, Menu, Notification, powerMonitor, session } = require('electron'); // Added screen, clipboard, and shell
 const { registerChartEmbedScheme, installChartEmbedProtocol } = require('./modules/services/chartEmbedProtocol');
 registerChartEmbedScheme(protocol);
 // 文坊中原位打开的网页（scriptorium-page:// 协议），须在 app ready 之前登记。
@@ -248,13 +248,12 @@ function getHistoryWatcherOwner(sender) {
     return ownerId;
 }
 // --- Configuration Paths ---
-// Data storage will be within the project's 'AppData' directory
 const PROJECT_ROOT = __dirname; // __dirname is the directory of main.js
 const isolatedAppDataRoot = process.env.VCPCHAT_APP_DATA_DIR?.trim();
 if (isolatedAppDataRoot) app.setPath('userData', path.resolve(isolatedAppDataRoot));
-const APP_DATA_ROOT_IN_PROJECT = isolatedAppDataRoot
-    ? path.resolve(isolatedAppDataRoot)
-    : path.join(PROJECT_ROOT, 'AppData');
+// A standalone Linux package can be mounted read-only.
+const useUserDataDirectory = isolatedAppDataRoot || (app.isPackaged && process.platform === 'linux');
+const APP_DATA_ROOT_IN_PROJECT = useUserDataDirectory ? app.getPath('userData') : path.join(PROJECT_ROOT, 'AppData');
 const nativePlugins = require('./VCPDistributedServer/pluginState.cjs');
 const pluginProfile = app.isPackaged ? app.getPath('userData') : undefined;
 nativePlugins.bindPackagedProfile(pluginProfile);
@@ -520,6 +519,7 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
     }
     return new DistributedServer({
         configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
+        appDataRoot: app.isPackaged && process.platform === 'linux' ? APP_DATA_ROOT_IN_PROJECT : undefined,
         pluginState: distributedPluginState,
         mainServerUrl: settings.vcpLogUrl,
         onConnectionStatus: status => {
@@ -610,7 +610,10 @@ function startAudioEngine() {
         isAudioEngineStopping = false;
 
         const args = ['--port', '63789'];
-        audioEngineProcess = spawn(rustBinaryPath, args);
+        const options = app.isPackaged && process.platform === 'linux'
+            ? { env: { ...process.env, VCP_APP_DATA: APP_DATA_ROOT_IN_PROJECT } }
+            : undefined;
+        audioEngineProcess = spawn(rustBinaryPath, args, options);
 
         const readyTimeout = setTimeout(() => {
             console.error('[Main] Audio Engine failed to start within 10 seconds.');
@@ -1425,6 +1428,13 @@ if (!gotTheLock) {
         const AppSettingsManager = require('./modules/utils/appSettingsManager');
         const AgentConfigManager = require('./modules/utils/agentConfigManager');
         appSettingsManager = new AppSettingsManager(SETTINGS_FILE);
+        if (app.isPackaged && process.platform === 'linux') {
+            await themeHandlers.preparePackagedTheme({
+                projectRoot: PROJECT_ROOT,
+                settings: await appSettingsManager.readSettings(),
+                session: session.defaultSession
+            });
+        }
         globalJevService = new GlobalJevService({
             settingsManager: appSettingsManager,
             logger: console
