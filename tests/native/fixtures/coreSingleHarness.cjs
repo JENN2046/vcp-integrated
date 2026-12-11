@@ -20,14 +20,14 @@ async function localProvider(t) {
         for await (const chunk of req) chunks.push(chunk);
         const body = JSON.parse(Buffer.concat(chunks));
         calls.push(body);
-        reply(body, res);
+        reply(body, res, req);
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
     return { calls, url: 'http://127.0.0.1:' + server.address().port, setReply: fn => { reply = fn; }, setModels: rows => { modelRows = rows; } };
 }
 
-function host(provider) {
+function host(provider, { apiKey = 'fixture' } = {}) {
     const ChatCompletionHandler = require(BOX + '/modules/chatCompletionHandler');
     const pluginManager = require(BOX + '/Plugin');
     const events = [];
@@ -50,7 +50,7 @@ function host(provider) {
         ? messages : preprocessor(name, messages, config);
     const webSocketServer = { broadcast() {}, cancelVcpLogApprovalCache() {} };
     const chat = new ChatCompletionHandler({
-        apiUrl: provider.url, apiKey: 'fixture', pluginManager, webSocketServer, activeRequests: new Map(),
+        apiUrl: provider.url, apiKey, pluginManager, webSocketServer, activeRequests: new Map(),
         writeDebugLog: async () => {}, apiRetries: 1, apiRetryDelay: 1,
         maxVCPLoopStream: 5, maxVCPLoopNonStream: 5, modelRedirectHandler: { redirectModelForBackend: model => model },
         detectors: [], superDetectors: [], cachedEmojiLists: {},

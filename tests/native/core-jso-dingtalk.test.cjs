@@ -5,12 +5,15 @@ const http = require('node:http');
 const { mkdtemp, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { Readable, Writable } = require('node:stream');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
 const { BOX, host, wait } = require('./fixtures/coreSingleHarness.cjs');
 const { CoreService } = require(BOX + '/core/service');
 const { localTopicKey } = require(BOX + '/core/localWorkspace');
+const { startServerCoreHost } = require(BOX + '/core/host');
+const express = require(require.resolve('express', { paths: [BOX] }));
 
 const robot = { corpId: 'synthetic-corp', robotCode: 'synthetic-robot', chatbotUserId: 'robot-user' };
 const a = { senderStaffId: 'staff-a', senderId: 'sender-a', conversationId: 'private-a' };
@@ -19,6 +22,11 @@ const owner = 'fixture-dingtalk-board';
 const seed = localTopicKey('agent', owner, 'seed');
 const date = '2026-10-12';
 const resources = { [a.senderStaffId]: 'JSO-DT-A', [b.senderStaffId]: 'JSO-DT-B' };
+
+test.after(() => {
+    require(BOX + '/Plugin').toolApprovalManager.shutdown();
+    require(BOX + '/modules/toolCallRecordStore').shutdown();
+});
 
 function frame(member, msgId, content, patch, ackId = 'envelope-' + msgId) {
     return { type: 'CALLBACK', headers: { messageId: ackId, topic: '/v1.0/im/bot/messages/get' },
@@ -78,7 +86,7 @@ async function plannerFixture(t) {
     return ({ userId }) => readers.get(userId)();
 }
 
-async function fixture(t) {
+async function fixture(t, { stream } = {}) {
     const directory = await mkdtemp(join(tmpdir(), 'jso-dingtalk-core-'));
     const providerUrl = 'http://127.0.0.1:1';
     const { chat, pluginManager } = host({ url: providerUrl });
@@ -125,11 +133,11 @@ async function fixture(t) {
             await plannerGate?.(destination);
             return reads(destination);
         },
-        sendPrivate: async (destination, reply) => {
+        ...(stream ? { stream } : { sendPrivate: async (destination, reply) => {
             sends.push({ destination, ...reply });
             if (outbound) return outbound(destination, reply);
             return { state: 'accepted', receiptId: 'synthetic-send-' + reply.workId };
-        }
+        } })
     };
     const open = (enabled = true) => new CoreService({ directory, workspace: 'personal', chat, agentManager: manager,
         jevService: null, cdsBinary: null, ...(enabled && { jsoDingTalk: setup }) });
@@ -154,8 +162,15 @@ async function fixture(t) {
             await onAck?.();
         }
     });
-    return { get core() { return core; }, allWorks, providerCalls, receive, sends, acks, factsSeen, preprocessorCalls,
+    return { get core() { return core; }, directory, allWorks, providerCalls, receive, sends, acks, factsSeen, preprocessorCalls,
         async reopen(enabled) { await core.close(); core = open(enabled); },
+        async startHost(env, dependencies, state = directory) {
+            await core?.close();
+            core = null;
+            core = await startServerCoreHost({ app: express(), chat, listenHost: '127.0.0.1', serverKey: 'fixture',
+                env: { VCP_CORE_DATA_DIR: state, ...env } }, dependencies);
+            return core;
+        },
         setOutbound(fn) { outbound = fn; },
         setPlannerGate(fn) { plannerGate = fn; },
         failPlanner() { readFailed = true; } };
@@ -224,6 +239,201 @@ test('private Stream redelivery uses persisted Core receipt, same-member context
     assert.equal(f.allWorks().length, 3);
     assert.deepEqual(f.core.local.allTopicRows().map(row => row.id), [seed]);
     assert.throws(() => f.core.topic(f.core.local.actor, 'personal', original.conversation_id, 'read'), { code: 'CORE_TOPIC_NOT_FOUND' });
+});
+
+test('server Core startup requires an explicit opt-in, valid configuration and a connected Stream', async t => {
+    const f = await fixture(t);
+    const plannerToken = 'synthetic-planner-' + 'x'.repeat(32);
+    const env = {
+        VCP_JSO_DINGTALK_ENABLED: '1',
+        VCP_JSO_DINGTALK_OWNER: owner, VCP_JSO_DINGTALK_SEED: seed,
+        VCP_JSO_DINGTALK_CORP_ID: robot.corpId, VCP_JSO_DINGTALK_ROBOT_CODE: robot.robotCode,
+        VCP_JSO_DINGTALK_CHATBOT_USER_ID: robot.chatbotUserId,
+        VCP_JSO_DINGTALK_CLIENT_ID: 'fixture-app', VCP_JSO_DINGTALK_CLIENT_SECRET: 'fixture-placeholder',
+        VCP_JSO_DINGTALK_PLANNER_URL: 'http://127.0.0.1:1/api/v2/agent/tools',
+        VCP_JSO_DINGTALK_MEMBERS: JSON.stringify([{ ...a, resourceId: resources[a.senderStaffId], plannerToken }])
+    };
+    const clients = [], calls = [], acknowledgements = [], sends = [];
+    let open = false, mode = 'planner';
+    class MockStream {
+        constructor() { clients.push(this); }
+        registerCallbackListener(topic, listener) { this.topic = topic; this.receive = listener; }
+        async connect() { this.connected = open; }
+        disconnect() { this.disconnected = true; this.connected = false; }
+        socketCallBackResponse(id) {
+            assert.ok(f.allWorks().some(work => f.core.receipt({ key: work.conversation_id }, work.principal, work.request_id)));
+            acknowledgements.push(id);
+        }
+    }
+    const deps = {
+        sdk: { DWClient: MockStream, TOPIC_ROBOT: '/v1.0/im/bot/messages/get' },
+        async plannerFetch(url, { signal, headers, body, redirect }) {
+            signal.throwIfAborted();
+            assert.equal(url, env.VCP_JSO_DINGTALK_PLANNER_URL);
+            assert.equal(redirect, 'error');
+            assert.equal(headers.authorization, 'Bearer ' + plannerToken);
+            const { command, payload_json } = JSON.parse(body);
+            const args = JSON.parse(payload_json);
+            calls.push(command);
+            const resourceId = resources[a.senderStaffId];
+            const result = command === 'read_state'
+                ? { resources: [{ resourceId }], sessions: [], activeConfig: { businessTimeZone: 'Asia/Singapore' } }
+                : { resourceId, days: [{ date: args.startDate, windows: [] }] };
+            if (command === 'read_state') assert.deepEqual(args, { resourceScope: [resourceId] });
+            else {
+                assert.equal(command, 'preview_calendar');
+                assert.deepEqual(args, { resourceId, startDate: args.startDate, endDate: args.startDate });
+            }
+            return Response.json({ ok: true, agent: { mode, action: command }, ...result });
+        },
+        async streamFetch(url, options) {
+            if (url.endsWith('/oauth2/accessToken')) return Response.json({ accessToken: 'fixture-token' });
+            assert.equal(url, 'https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend');
+            sends.push(JSON.parse(options.body));
+            return Response.json({ processQueryKey: 'fixture-accepted' });
+        }
+    };
+
+    assert.equal((await f.startHost({ ...env, VCP_JSO_DINGTALK_ENABLED: undefined }, deps)).jsoDingTalk, undefined);
+    assert.equal((await f.startHost({ ...env, VCP_JSO_DINGTALK_ENABLED: '0' }, deps)).jsoDingTalk, undefined);
+    for (const override of [
+        { VCP_CORE_DATA_DIR: '' }, { VCP_CORE_MODE: 'remote' }, { VCP_JSO_DINGTALK_CLIENT_SECRET: '' },
+        { VCP_JSO_DINGTALK_MEMBERS: '[invalid' }, { VCP_JSO_DINGTALK_PLANNER_URL: 'http://example.invalid/api/v2/agent/tools' }
+    ]) {
+        await assert.rejects(f.startHost({ ...env, ...override }, deps), { code: 'JSO_DINGTALK_STARTUP_CONFIG_INVALID' });
+    }
+    assert.equal(clients.length, 0);
+    await assert.rejects(f.startHost(env, deps, join(f.directory, 'empty')), { code: 'CORE_TOPIC_NOT_FOUND' });
+    assert.equal(clients.at(-1).receive, undefined);
+    await assert.rejects(f.startHost(env, deps), { code: 'JSO_DINGTALK_STREAM_CONNECT_FAILED' });
+    assert.equal(clients.at(-1).disconnected, true);
+    assert.deepEqual(calls, []);
+
+    open = true;
+    await f.startHost(env, deps);
+    const client = clients.at(-1);
+    assert.equal(client.connected, true);
+    assert.equal(client.topic, deps.sdk.TOPIC_ROBOT);
+    assert.deepEqual(await client.receive(frame(b, 'not-bound', 'wrong member')), { state: 'ignored' });
+    assert.equal(f.allWorks().length, 0);
+
+    mode = 'executor';
+    assert.equal((await client.receive(frame(a, 'forbidden-planner', 'blocked'))).state, 'failed');
+    assert.deepEqual(calls, ['read_state']);
+    assert.equal(f.providerCalls.length, 0);
+    assert.equal(sends.length, 0);
+    mode = 'planner';
+    const accepted = await client.receive(frame(a, 'host-startup', 'bound member'));
+    assert.equal(accepted.state, 'accepted');
+    assert.deepEqual(calls, ['read_state', 'read_state', 'preview_calendar']);
+    assert.deepEqual(acknowledgements, ['envelope-forbidden-planner', 'envelope-host-startup']);
+    assert.deepEqual(sends.map(send => send.userIds), [[a.senderStaffId]]);
+    assert.deepEqual(JSON.parse(f.core.store.work(accepted.workId).external_delivery_json),
+        { state: 'accepted', receiptId: 'fixture-accepted' });
+    f.core.beginDrain();
+    assert.equal(client.disconnected, true);
+    assert.equal(client.receive(frame(a, 'after-drain', 'ignored')), undefined);
+});
+
+test('opt-in Stream ACKs the committed Work, and HTTP sends only to the bound staff ID', async t => {
+    const clients = [], requests = [], acks = [];
+    let inspectAck, sendOutcome, onConnect;
+    class FakeClient {
+        constructor(options) { this.options = options; clients.push(this); }
+        registerCallbackListener(topic, listener) { this.topic = topic; this.receive = listener; }
+        async connect() { await onConnect?.(); this.connected = true; }
+        disconnect() { this.connected = false; }
+        socketCallBackResponse(id, result) { inspectAck(id); acks.push({ id, result }); }
+    }
+    const stream = {
+        clientId: 'fixture-app', clientSecret: 'fixture-placeholder',
+        sdk: { DWClient: FakeClient, TOPIC_ROBOT: '/v1.0/im/bot/messages/get' },
+        async fetch(url, options) {
+            assert.ok(options.signal instanceof AbortSignal);
+            options.signal.throwIfAborted();
+            assert.equal(options.method, 'POST');
+            assert.equal(options.redirect, 'error');
+            assert.equal(options.headers['content-type'], 'application/json');
+            requests.push({ url, headers: options.headers, body: JSON.parse(options.body) });
+            if (url === 'https://api.dingtalk.com/v1.0/oauth2/accessToken') {
+                return Response.json({ accessToken: 'fixture-token' });
+            }
+            assert.equal(url, 'https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend');
+            if (sendOutcome) return sendOutcome(options.signal);
+            return Response.json({ processQueryKey: 'platform-accepted-1' });
+        }
+    };
+    const f = await fixture(t, { stream });
+    const [client] = clients;
+    assert.equal(client.receive, undefined, 'injection alone leaves Stream disabled');
+    assert.equal(requests.length, 0);
+    await f.core.jsoDingTalk.startStream();
+    assert.equal(client.topic, stream.sdk.TOPIC_ROBOT);
+    assert.equal(client.options.autoReconnect, false);
+    assert.equal(client.options.debug, false);
+    assert.deepEqual(client.options.subscriptions, []);
+
+    const initial = frame(a, 'business-a', '查 A 的排程', { sessionWebhook: 'https://ignored.invalid/' }, 'wire-a');
+    const bad = frame(a, 'forged', '走另一位成员', { senderStaffId: b.senderStaffId }, 'wire-bad');
+    await client.receive(bad);
+    assert.equal(f.allWorks().length, 0);
+    assert.equal(acks.length, 0);
+    assert.equal(requests.length, 0);
+
+    const reader = new DatabaseSync(join(f.directory, 'core.sqlite'), { readOnly: true });
+    try {
+        inspectAck = id => {
+            assert.equal(id, 'wire-a');
+            const rows = reader.prepare('SELECT id, request_id FROM works').all();
+            assert.equal(rows.length, 1, 'a separate SQLite connection can read the committed Work before ACK');
+            assert.match(rows[0].request_id, /^dt_/);
+            assert.equal(requests.length, 0, 'ACK precedes private send');
+        };
+        assert.equal((await client.receive(initial))?.state, 'accepted');
+    } finally { reader.close(); }
+    assert.deepEqual(acks, [{ id: 'wire-a', result: { success: true } }]);
+    const original = f.allWorks()[0];
+    assert.deepEqual(JSON.parse(original.external_delivery_json), { state: 'accepted', receiptId: 'platform-accepted-1' });
+    const reply = f.core.store.db.prepare('SELECT content FROM messages WHERE id=?').get(original.reply_message_id);
+    assert.deepEqual(requests.map(row => row.body), [
+        { appKey: 'fixture-app', appSecret: 'fixture-placeholder' },
+        { robotCode: robot.robotCode, userIds: [a.senderStaffId], msgKey: 'sampleText', msgParam: JSON.stringify(reply) }
+    ]);
+    assert.equal(requests[1].headers['x-acs-dingtalk-access-token'], 'fixture-token');
+
+    sendOutcome = () => { throw Error('fixture response lost after POST'); };
+    inspectAck = () => {};
+    assert.equal((await client.receive(frame(b, 'business-b', '查 B 的排程', {}, 'wire-b')))?.state, 'unknown');
+    const ambiguous = f.allWorks()[1];
+    assert.deepEqual(JSON.parse(ambiguous.external_delivery_json), { state: 'unknown' });
+    assert.deepEqual(requests.at(-1).body.userIds, [b.senderStaffId]);
+
+    await f.reopen();
+    assert.equal(client.connected, false);
+    assert.equal(client.receive(initial), undefined, 'closed client cannot submit callbacks');
+    await f.core.jsoDingTalk.startStream();
+    const next = clients.at(-1);
+    const repeat = (member, businessId, text, wireId) => next.receive(frame(member, businessId, text, {}, wireId));
+    assert.deepEqual(await repeat(a, 'business-a', '查 A 的排程', 'wire-a-2'), { state: 'accepted', workId: original.id });
+    assert.deepEqual(await repeat(b, 'business-b', '查 B 的排程', 'wire-b-2'), { state: 'unknown', workId: ambiguous.id });
+    assert.deepEqual(acks.map(ack => ack.id), ['wire-a', 'wire-b', 'wire-a-2', 'wire-b-2']);
+    assert.equal(requests.length, 4);
+    assert.equal(f.providerCalls.length, 2);
+    assert.equal(f.allWorks().length, 2);
+
+    sendOutcome = () => Response.json({ processQueryKey: 'batch-key', flowControlledStaffIdList: [b.senderStaffId] });
+    assert.equal((await repeat(b, 'limited', '再查一次', 'wire-limited'))?.state, 'unknown');
+    assert.equal(requests.length, 6);
+
+    await f.reopen();
+    let finishConnect;
+    onConnect = () => new Promise(resolve => { finishConnect = resolve; });
+    const opening = f.core.jsoDingTalk.startStream();
+    await Promise.resolve();
+    f.core.beginDrain();
+    finishConnect();
+    await assert.rejects(opening, { name: 'AbortError' });
+    assert.equal(clients.at(-1).connected, false, 'a startup finishing after drain is disconnected');
 });
 
 test('wrong SDK identity, reused event and group fail closed, while an ambiguous send persists across reconnect', async t => {

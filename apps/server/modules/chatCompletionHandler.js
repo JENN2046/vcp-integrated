@@ -1483,6 +1483,7 @@ class ChatCompletionHandler {
             Accept: willStreamResponse ? 'text/event-stream' : acceptHeader || 'application/json',
           },
           body: JSON.stringify(finalUpstreamBody),
+          ...(jsoDingTalk && { redirect: 'error' }),
           signal: abortController.signal,
         },
         {

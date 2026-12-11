@@ -6,9 +6,75 @@ const { localTopicKey } = require('./localWorkspace');
 const { failure } = require('./store');
 
 const botTopic = '/v1.0/im/bot/messages/get';
+const api = 'https://api.dingtalk.com/v1.0';
 const kind = 'jso-dingtalk';
 const hash = fields => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 const wireId = value => typeof value === 'string' && /^[!-~]{1,256}$/.test(value);
+
+function createStream({ clientId, clientSecret, sdk, fetch: request = globalThis.fetch }, receive, signal) {
+    if (![clientId, clientSecret].every(wireId) || sdk?.TOPIC_ROBOT !== botTopic ||
+        typeof sdk.DWClient !== 'function' || typeof request !== 'function') {
+        throw failure('JSO_DINGTALK_STREAM_CONFIG_INVALID');
+    }
+
+    const client = new sdk.DWClient({ clientId, clientSecret, subscriptions: [], debug: false, autoReconnect: false });
+    let connection;
+
+    async function post(path, body, active, headers) {
+        active.throwIfAborted();
+        const response = await request(api + path, {
+            method: 'POST', redirect: 'error', signal: active,
+            headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body)
+        });
+        if (!response.ok) throw failure('JSO_DINGTALK_HTTP_FAILED');
+        return response.json();
+    }
+
+    return {
+        start() {
+            signal.throwIfAborted();
+            if (connection) return connection;
+            client.registerCallbackListener(sdk.TOPIC_ROBOT, frame => {
+                if (signal.aborted || !client.connected) return;
+                return receive(frame, {
+                    signal,
+                    ack(envelopeId, active) {
+                        active.throwIfAborted();
+                        if (!client.connected) throw failure('JSO_DINGTALK_STREAM_DISCONNECTED');
+                        client.socketCallBackResponse(envelopeId, { success: true });
+                    }
+                }).catch(() => {
+                    if (!signal.aborted) console.warn('[Core] JSO_DINGTALK_CALLBACK_FAILED');
+                });
+            });
+            connection = Promise.resolve().then(async () => {
+                signal.throwIfAborted();
+                try { await client.connect(); }
+                catch { throw failure('JSO_DINGTALK_STREAM_CONNECT_FAILED'); }
+                if (signal.aborted) {
+                    if (client.connected) client.disconnect();
+                    signal.throwIfAborted();
+                }
+                // The SDK can resolve connect() on a failed handshake.
+                if (!client.connected) throw failure('JSO_DINGTALK_STREAM_CONNECT_FAILED');
+            });
+            return connection;
+        },
+        async sendPrivate({ robotCode, userId }, { text }, active) {
+            const token = await post('/oauth2/accessToken', { appKey: clientId, appSecret: clientSecret }, active);
+            if (!wireId(token?.accessToken)) throw failure('JSO_DINGTALK_TOKEN_MISSING');
+            const result = await post('/robot/oToMessages/batchSend', {
+                robotCode, userIds: [userId], msgKey: 'sampleText', msgParam: JSON.stringify({ content: text })
+            }, active, { 'x-acs-dingtalk-access-token': token.accessToken });
+            if (!wireId(result?.processQueryKey) ||
+                [result.invalidStaffIdList, result.flowControlledStaffIdList].some(list =>
+                    list !== undefined && (!Array.isArray(list) || list.length))) return { state: 'unknown' };
+            // processQueryKey identifies API acceptance only.
+            return { state: 'accepted', receiptId: result.processQueryKey };
+        },
+        close() { if (connection) client.disconnect(); }
+    };
+}
 
 async function callPort(signal, call) {
     signal.throwIfAborted();
@@ -30,21 +96,20 @@ class JsoDingTalk {
     #members = new Map();
     #actors = new Map();
     #stop = new AbortController();
+    #stream;
 
-    // Explicitly injected by the isolated harness. The normal host has no Stream binding.
-    constructor(core, { owner, seed, corpId, robotCode, chatbotUserId, members, readPlanner, sendPrivate, timeoutMs = 15000 }) {
+    constructor(core, { owner, seed, corpId, robotCode, chatbotUserId, members, readPlanner, sendPrivate, stream, timeoutMs = 15000 }) {
         const badConfig = () => failure('JSO_DINGTALK_CONFIG_INVALID');
         if (typeof owner !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(owner) ||
             typeof seed !== 'string' || !/^local_[a-f0-9]{64}$/.test(seed) ||
             ![corpId, robotCode, chatbotUserId].every(wireId) || !Array.isArray(members) || !members.length ||
-            typeof readPlanner !== 'function' || typeof sendPrivate !== 'function' ||
+            typeof readPlanner !== 'function' || (stream ? sendPrivate !== undefined : typeof sendPrivate !== 'function') ||
             !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw badConfig();
         this.core = core;
         this.owner = owner;
         this.seed = seed;
         this.robot = Object.freeze({ corpId, robotCode, chatbotUserId });
         this.readPlanner = readPlanner;
-        this.sendPrivate = sendPrivate;
         this.timeoutMs = timeoutMs;
         const conversations = new Set();
         const senders = new Set();
@@ -64,6 +129,15 @@ class JsoDingTalk {
             this.#members.set(senderStaffId, binding);
             this.#actors.set(principal, binding);
         }
+        if (stream) this.#stream = createStream(stream, (frame, context) => this.receiveVerifiedCallback(frame, context), this.#stop.signal);
+        this.sendPrivate = this.#stream?.sendPrivate ?? sendPrivate;
+    }
+
+    startStream() {
+        if (!this.#stream) throw failure('JSO_DINGTALK_STREAM_NOT_CONFIGURED');
+        this.#stop.signal.throwIfAborted();
+        this.#seedConfiguration();
+        return this.#stream.start();
     }
 
     actor(principal) { return this.#actors.get(principal)?.actor; }
@@ -206,7 +280,11 @@ class JsoDingTalk {
         return JSON.parse(this.core.store.work(work.id).external_delivery_json).state;
     }
 
-    close() { this.#stop.abort(); }
+    close() {
+        if (this.#stop.signal.aborted) return;
+        this.#stop.abort();
+        this.#stream?.close();
+    }
 }
 
 module.exports = { JsoDingTalk };

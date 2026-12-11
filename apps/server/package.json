@@ -36,6 +36,7 @@
     "cors": "^2.8.5",
     "dayjs": "^1.11.15",
     "diff-match-patch": "^1.0.5",
+    "dingtalk-stream": "file:vendor/dingtalk-stream-tag-v2.1.6.tgz",
     "dotenv": "^16.5.0",
     "eslint": "^10.14.0",
     "exceljs": "^4.4.0",
