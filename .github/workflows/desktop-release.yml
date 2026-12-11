@@ -146,13 +146,12 @@ jobs:
               .on('end',()=>fs.writeFileSync(path.join(path.dirname(file),'SHA256SUMS'),hash.digest('hex')+'  '+path.basename(file)+'\n'));
           NODE
           cat ../release-output/SHA256SUMS
-      - name: Validate and launch reopened candidate
+      - name: Validate and launch reopened candidate (POSIX)
+        if: runner.os != 'Windows'
         run: |
           set -o pipefail
           tmp="$(node -p 'process.env.RUNNER_TEMP.replace(/\\/g, "/")')"
-          if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")"; fi
           case "$RUNNER_OS" in
-            Windows) exe="$tmp/desktop-installed/win-unpacked/vcp-chat-desktop.exe"; resources="${exe%/*}/resources";;
             macOS)
               bundles=("$tmp/desktop-installed/"*.app)
               test "${#bundles[@]}" -eq 1
@@ -168,9 +167,25 @@ jobs:
           ELECTRON_RUN_AS_NODE=1 "$exe" ../../scripts/verify-packed-desktop-abi.cjs "$resources/app.asar" | tee release-output/native-abi.json
           ELECTRON_RUN_AS_NODE=1 "$exe" ../../scripts/verify-native-plugin-deployment.cjs desktop "$resources/app.asar" "$DESKTOP_TARGET" | tee release-output/plugins.txt
           electron="$(node -p 'require("electron")')"
-          if [[ "$RUNNER_OS" == Windows ]]; then electron="$(cygpath -u "$electron")"; fi
           "${run_gui[@]}" env ELECTRON_RUN_AS_NODE=1 "$electron" ../../scripts/verify-packed-plugin-lifecycle.cjs "$resources/app.asar" | tee release-output/plugin-lifecycle.txt
           cp "$resources/vcp-runtime-closure.json" release-output/
+      - name: Validate and launch reopened candidate (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dist = Join-Path $env:RUNNER_TEMP 'desktop-installed'
+          $app = Join-Path $dist 'win-unpacked'
+          $exe = Join-Path $app 'vcp-chat-desktop.exe'
+          $resources = Join-Path $app 'resources'
+          $asar = Join-Path $resources 'app.asar'
+          node scripts/vcpchat-packed-smoke.mjs --dist $dist | Tee-Object release-output/packed-smoke.txt
+          $electron = node -p 'require("electron")'
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          & $exe ../../scripts/verify-packed-desktop-abi.cjs $asar | Tee-Object release-output/native-abi.json
+          & $exe ../../scripts/verify-native-plugin-deployment.cjs desktop $asar $env:DESKTOP_TARGET | Tee-Object release-output/plugins.txt
+          & $electron ../../scripts/verify-packed-plugin-lifecycle.cjs $asar | Tee-Object release-output/plugin-lifecycle.txt
+          Copy-Item (Join-Path $resources 'vcp-runtime-closure.json') release-output/
       - name: Upload verified candidate and receipts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
