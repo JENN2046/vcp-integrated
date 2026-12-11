@@ -3,7 +3,7 @@ const quitAdmission = require('./modules/services/quitAdmission.cjs');
 const { prepareProjectForgeQuit, cancelProjectForgeQuit } = require('./modules/ipc/projectForgeCloseGuard');
 // main.js - Electron 主窗口
 
-const { recordFatal, withDeadline, unwindStartup } = require('./modules/bootstrap/startup-failure.cjs');
+const { recordFatal, withDeadline, unwindStartup, exitFailedStartup } = require('./modules/bootstrap/startup-failure.cjs');
 if (process.env.VCPCHAT_BOOTSTRAP_OPERATION_ID && process.env.VCPCHAT_STATE_DIR) {
     process.on('uncaughtExceptionMonitor', recordFatal);
 }
@@ -369,7 +369,7 @@ function failStartup(error) {
         try { quitAdmission.begin(); }
         catch (cleanupError) { console.error('[Main] Could not close startup admission:', cleanupError); }
         await unwindStartup(startupCleanups);
-        app.exit(1);
+        await exitFailedStartup(app);
     });
     return startupFailurePromise;
 }

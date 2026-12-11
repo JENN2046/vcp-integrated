@@ -47,4 +47,16 @@ async function unwindStartup(cleanups, logger = console) {
     }
 }
 
-module.exports = { recordFatal, withDeadline, unwindStartup };
+async function exitFailedStartup(app) {
+    if (process.platform === 'win32') {
+        // On Windows Electron may still be launching sandboxed children when
+        // 'ready' fires. Exit from a message-loop turn after that notification.
+        // https://github.com/electron/electron/issues/55011
+        try { await withDeadline(() => app.whenReady(), 5000, 'Windows Electron exit readiness'); }
+        catch (error) { console.error('[Main] Electron did not reach native readiness before exit:', error); }
+        await require('node:timers/promises').setTimeout(0);
+    }
+    app.exit(1);
+}
+
+module.exports = { recordFatal, withDeadline, unwindStartup, exitFailedStartup };
