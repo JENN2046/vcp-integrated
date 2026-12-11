@@ -60,7 +60,7 @@ require = function (id) {
     return result;
 };
 
-const { app, BrowserWindow, webContents, ipcMain, nativeTheme, globalShortcut, screen, clipboard, shell, dialog, protocol, Tray, Menu, Notification, powerMonitor } = require('electron'); // Added screen, clipboard, and shell
+const { app, BrowserWindow, webContents, ipcMain, nativeTheme, globalShortcut, screen, clipboard, shell, dialog, protocol, Tray, Menu, Notification, powerMonitor, session } = require('electron'); // Added screen, clipboard, and shell
 const { registerChartEmbedScheme, installChartEmbedProtocol } = require('./modules/services/chartEmbedProtocol');
 registerChartEmbedScheme(protocol);
 // 文坊中原位打开的网页（scriptorium-page:// 协议），须在 app ready 之前登记。
@@ -1428,6 +1428,13 @@ if (!gotTheLock) {
         const AppSettingsManager = require('./modules/utils/appSettingsManager');
         const AgentConfigManager = require('./modules/utils/agentConfigManager');
         appSettingsManager = new AppSettingsManager(SETTINGS_FILE);
+        if (app.isPackaged && process.platform === 'linux') {
+            await themeHandlers.preparePackagedTheme({
+                projectRoot: PROJECT_ROOT,
+                settings: await appSettingsManager.readSettings(),
+                session: session.defaultSession
+            });
+        }
         globalJevService = new GlobalJevService({
             settingsManager: appSettingsManager,
             logger: console

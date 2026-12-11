@@ -118,7 +118,7 @@ export const voiceSettingsSection = section('voice-settings', '语音设置', [
     text('voiceLocalSovitsUrl', {
         inputType: 'url',
         label: '本地 GSV.CPP V5 URL:',
-        hint: '默认 http://127.0.0.1:9880；音色在 sovits5cppmanager 中创建，保存于 AppData/sovits5cpp。',
+        hint: '默认 http://127.0.0.1:9880；音色在 sovits5cppmanager 中创建。管理器与桌面需使用同一个 Profile。',
         placeholder: '例如: http://127.0.0.1:9880',
         save: { valuePath: 'voiceLocalSettings.sovitsUrl', trim: true, falsy: '' },
     }),

@@ -37,7 +37,14 @@ node sovits5cppmanager/server.js
 6. 旧 SoVITS 模型 ID 不自动映射，必须重新选择。网络 MiMo 模式不变。
 
 ## 数据
-数据位于当前安装根目录 `AppData/sovits5cpp`：
+源码模式默认使用安装根目录下的 `AppData/sovits5cpp`。若桌面使用独立 Profile，请用同一个 `VCPCHAT_APP_DATA_DIR` 启动管理器。管理器会读写该 Profile 下的 `sovits5cpp`。Linux 发行包可通过包内 Electron 运行原有管理器：
+
+```sh
+VCPCHAT_APP_DATA_DIR="/path/to/desktop-profile" ELECTRON_RUN_AS_NODE=1 \
+  ./vcp-chat-desktop resources/app.asar/sovits5cppmanager/server.js
+```
+
+数据文件：
 - `presets.json`：版本化声音列表。
 - `refs/<sha256>.wav`：托管音频，不依赖原始文件位置。
 

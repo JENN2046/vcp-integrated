@@ -2,6 +2,7 @@
 
 const { ipcMain, BrowserWindow, nativeTheme } = require('electron');
 const path = require('path');
+const { fileURLToPath, pathToFileURL } = require('node:url');
 const fs = require('fs-extra');
 const crypto = require('crypto');
 const { extractThemePreviewVariables } = require('../services/themePreviewVariables');
@@ -15,6 +16,59 @@ let WALLPAPER_THUMBNAIL_CACHE_DIR;
 let PROJECT_ROOT;
 let settingsManager;
 let isInitialized = false;
+let packagedTheme;
+
+function themeFilePath(root, name) {
+    if (typeof name !== 'string' || !/^themes[^/\\]*\.css$/.test(name)) return null;
+    return path.join(root, 'styles', 'themes', name);
+}
+
+async function preparePackagedTheme({ projectRoot, settings, session }) {
+    const stylesheetPath = path.join(projectRoot, 'styles', 'themes.css');
+    const name = settings.activeThemeFile;
+    const selectedPath = themeFilePath(projectRoot, name);
+    const selected = selectedPath ? await fs.readFile(selectedPath, 'utf-8').catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+    }) : null;
+    packagedTheme = {
+        name: selected === null ? null : name,
+        content: selected ?? await fs.readFile(stylesheetPath, 'utf-8')
+    };
+    // Keep the original CSS URL so existing imports, CSP and relative wallpaper paths keep working.
+    session.protocol.handle('file', request => {
+        if (fileURLToPath(request.url) !== stylesheetPath) {
+            return session.fetch(request, { bypassCustomProtocolHandlers: true });
+        }
+        return new Response(packagedTheme.content, {
+            headers: { 'Content-Type': 'text/css; charset=UTF-8', 'Cache-Control': 'no-store' }
+        });
+    });
+}
+
+function refreshPackagedStylesheets(revision) {
+    const rootURL = pathToFileURL(PROJECT_ROOT + path.sep).href;
+    const stylesheetURLs = ['styles/themes.css', 'style.css'].map(file => new URL(file, rootURL).href);
+    const refresh = `(() => {
+        for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {
+            const url = new URL(link.href);
+            const sourceURL = new URL(url);
+            sourceURL.search = '';
+            sourceURL.hash = '';
+            if (!${JSON.stringify(stylesheetURLs)}.includes(sourceURL.href)) continue;
+            url.searchParams.set('v', ${revision});
+            link.href = url.href;
+        }
+    })()`;
+    for (const win of BrowserWindow.getAllWindows()) {
+        for (const contents of [win.webContents, ...(win.contentView?.children ?? []).map(view => view.webContents)]) {
+            if (!contents || contents.isDestroyed() || contents.isCrashed() || !contents.getURL().startsWith(rootURL)) continue;
+            void contents.executeJavaScript(refresh).catch(error => {
+                if (!contents.isDestroyed()) console.warn('[ThemeHandlers] Could not refresh stylesheet:', error.message);
+            });
+        }
+    }
+}
 
 const handleOpenThemesWindow = () => {
     createThemesWindow();
@@ -51,9 +105,9 @@ const handleGetCurrentTheme = () => {
 const handleGetThemes = async () => {
     const themesDir = path.join(PROJECT_ROOT, 'styles', 'themes');
     const activeThemePath = path.join(PROJECT_ROOT, 'styles', 'themes.css');
-    const activeThemeContent = await fs.pathExists(activeThemePath)
+    const activeThemeContent = packagedTheme?.content ?? (await fs.pathExists(activeThemePath)
         ? await fs.readFile(activeThemePath, 'utf-8')
-        : null;
+        : null);
     const files = await fs.readdir(themesDir);
     const themePromises = files
         .filter(file => file.startsWith('themes') && file.endsWith('.css'))
@@ -70,7 +124,7 @@ const handleGetThemes = async () => {
                 fileName: file,
                 filePath,
                 name: name,
-                isActive: activeThemeContent !== null && content === activeThemeContent,
+                isActive: packagedTheme?.name ? packagedTheme.name === file : content === activeThemeContent,
                 variables: {
                     dark: darkVariables,
                     light: lightVariables
@@ -82,10 +136,19 @@ const handleGetThemes = async () => {
 
 const handleApplyTheme = async (event, themeFileName) => {
     try {
-        const sourcePath = path.join(PROJECT_ROOT, 'styles', 'themes', themeFileName);
-        const targetPath = path.join(PROJECT_ROOT, 'styles', 'themes.css');
+        const sourcePath = themeFilePath(PROJECT_ROOT, themeFileName);
+        if (!sourcePath) return;
         const themeContent = await fs.readFile(sourcePath, 'utf-8');
-        await fs.writeFile(targetPath, themeContent, 'utf-8');
+        if (packagedTheme) {
+            await settingsManager.updateSettings(settings => ({ ...settings, activeThemeFile: themeFileName }));
+            packagedTheme = { name: themeFileName, content: themeContent };
+            const revision = Date.now();
+            broadcastThemeUpdate(revision, 'theme-stylesheet-updated');
+            refreshPackagedStylesheets(revision);
+            if (themesWindow && !themesWindow.isDestroyed()) themesWindow.reload();
+            return;
+        }
+        await fs.writeFile(path.join(PROJECT_ROOT, 'styles', 'themes.css'), themeContent, 'utf-8');
         broadcastThemeUpdate(Date.now(), 'theme-stylesheet-updated');
         
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -240,6 +303,7 @@ function broadcastThemeUpdate(theme, channel = 'theme-updated') {
 }
 
 module.exports = {
+    preparePackagedTheme,
     initialize,
     broadcastThemeUpdate
 };

@@ -65,7 +65,9 @@ function createManager({ store = new GsvPresetStore(), port = 9885 } = {}) {
 }
 if (require.main === module) {
     const port = Number(process.env.GSV_MANAGER_PORT || 9885);
-    const server = createManager({ port });
+    const profile = process.env.VCPCHAT_APP_DATA_DIR?.trim();
+    const store = profile ? new GsvPresetStore(path.resolve(profile, 'sovits5cpp')) : undefined;
+    const server = createManager({ port, store });
     server.on('error', error => { console.error(error.message); process.exitCode = 1; });
     server.listen(port, '127.0.0.1', () => console.log(`sovits5cppmanager: http://127.0.0.1:${port}`));
 }
