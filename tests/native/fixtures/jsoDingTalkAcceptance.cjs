@@ -7,7 +7,7 @@ const { join, resolve } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { BOX, host, localProvider } = require('./coreSingleHarness.cjs');
 
-async function exerciseSeededHost(t, { root, plannerUrl, planner, resourceId, expectedFacts, listen, request }) {
+async function exerciseSeededHost(t, { root, plannerUrl, planner, resourceId, clock, expectedFacts, listen, request }) {
     const provider = await localProvider(t);
     const exercise = join(root, 'exercise');
     await mkdir(exercise);
@@ -18,7 +18,7 @@ async function exerciseSeededHost(t, { root, plannerUrl, planner, resourceId, ex
     const records = require(BOX + '/modules/toolCallRecordStore');
     const agentManager = require(BOX + '/modules/agentManager');
     agentManager.setAgentDir(resolve(__dirname, '../../../docs/examples'));
-    agentManager.agentMap.set('JSOBoard', 'JSOBoard.txt');
+    agentManager.agentMap.set('JSOBoard', 'JSOBoardDingTalk.txt');
 
     const { localTopicKey } = require(BOX + '/core/localWorkspace');
     const { startServerCoreHost } = require(BOX + '/core/host');
@@ -56,6 +56,7 @@ async function exerciseSeededHost(t, { root, plannerUrl, planner, resourceId, ex
     }
     const reply = 'Synthetic availability confirmed for ' + resourceId;
     const deps = {
+        clock,
         sdk: { DWClient: FakeStream, TOPIC_ROBOT: topic },
         async streamFetch(url, options) {
             options.signal.throwIfAborted();

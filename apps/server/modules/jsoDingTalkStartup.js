@@ -7,6 +7,13 @@ const token = value => typeof value === 'string' && /^[!-~]{32,512}$/.test(value
 const invalid = () => failure('JSO_DINGTALK_STARTUP_CONFIG_INVALID');
 const unavailable = () => failure('JSO_DINGTALK_PLANNER_UNAVAILABLE', 503);
 
+function instantMs(value) {
+    if (typeof value !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(value)) throw unavailable();
+    const ms = Date.parse(value);
+    if (!Number.isFinite(ms)) throw unavailable();
+    return ms;
+}
+
 // Turn UTC instants into local, offset-bearing facts before the model sees them.
 function scheduleTimeFormatter(timeZone) {
     const format = new Intl.DateTimeFormat('en-GB', {
@@ -15,8 +22,7 @@ function scheduleTimeFormatter(timeZone) {
         hourCycle: 'h23', timeZoneName: 'longOffset'
     });
     return instant => {
-        if (typeof instant !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(instant)) throw unavailable();
-        const parts = Object.fromEntries(format.formatToParts(new Date(instant))
+        const parts = Object.fromEntries(format.formatToParts(instantMs(instant))
             .filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
         const offset = parts.timeZoneName === 'GMT' ? '+00:00' : parts.timeZoneName.slice(3);
         return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${offset}`;
@@ -24,7 +30,7 @@ function scheduleTimeFormatter(timeZone) {
 }
 
 function jsoDingTalkStartupConfig(env, {
-    sdk, streamFetch, plannerFetch = globalThis.fetch, clock = () => new Date(), includeTomorrow = false
+    sdk, streamFetch, plannerFetch = globalThis.fetch, clock = () => new Date()
 } = {}) {
     if (!env.VCP_CORE_DATA_DIR || (env.VCP_CORE_MODE && env.VCP_CORE_MODE !== 'local')) throw invalid();
     const { VCP_JSO_DINGTALK_OWNER: owner, VCP_JSO_DINGTALK_SEED: seed,
@@ -80,6 +86,7 @@ function jsoDingTalkStartupConfig(env, {
         if (value?.ok !== true || value.id !== intakeId ||
             !['received','approved','scheduled','order_closed','review_required','review_unknown'].includes(value.state)) throw unavailable();
         return { id: intakeId, state: value.state, ...(wireId(value.orderId) && { orderId: value.orderId }),
+            ...(value.state === 'order_closed' && value.shootingCompleted === true && { shootingCompleted: true }),
             ...(['partially_ready','delivered'].includes(value.delivery) && { delivery: value.delivery }) };
     }
 
@@ -105,27 +112,37 @@ function jsoDingTalkStartupConfig(env, {
                 !Array.isArray(state.sessions) || !state.sessions.every(item => item?.resourceId === resourceId) ||
                 typeof state.activeConfig?.businessTimeZone !== 'string') throw unavailable();
             const timeZone = state.activeConfig.businessTimeZone;
-            const date = new Intl.DateTimeFormat('sv-SE', { timeZone }).format(clock());
+            const localDate = new Intl.DateTimeFormat('sv-SE', { timeZone }).format;
+            const date = localDate(clock());
             // Advance the local calendar date, independent of the length of the local day.
-            const tomorrow = includeTomorrow ? new Date(Date.parse(date) + 86400000).toISOString().slice(0, 10) : null;
-            const dates = tomorrow ? [date, tomorrow] : [date];
-            const calendar = await read('preview_calendar', { resourceId, startDate: date, endDate: dates.at(-1) });
-            if (calendar.resourceId !== resourceId || (tomorrow && calendar.businessTimeZone !== timeZone) ||
-                calendar.days?.length !== dates.length || dates.some((day, i) =>
+            const tomorrow = new Date(Date.parse(date) + 86400000).toISOString().slice(0, 10);
+            const calendar = await read('preview_calendar', { resourceId, startDate: date, endDate: tomorrow });
+            if (calendar.resourceId !== resourceId || calendar.businessTimeZone !== timeZone ||
+                calendar.days?.length !== 2 || [date, tomorrow].some((day, i) =>
                     calendar.days[i]?.date !== day || !Array.isArray(calendar.days[i].windows))) throw unavailable();
             const local = scheduleTimeFormatter(timeZone);
             const localWindows = windows => windows.map(window => ({
                 ...window, start: local(window.start), end: local(window.end)
             }));
-            const sessions = state.sessions.map(session => ({
-                ...session, plannedStart: local(session.plannedStart), plannedEnd: local(session.plannedEnd)
-            }));
+            // read_state spans the entire resource history. Keep only occupancy intersecting
+            // these two local days, including the last occupied millisecond of a trailing buffer.
+            const sessions = [];
+            for (const { scheduleItemId, plannedStart, plannedEnd, bufferAfterMinutes, status, lockStatus } of state.sessions) {
+                if (status === 'cancelled') continue;
+                const start = instantMs(plannedStart), end = instantMs(plannedEnd);
+                // Unknown legacy buffers may span up to JSO's schema bound. Preserve null in the facts.
+                const buffer = bufferAfterMinutes ?? 1440;
+                if (start >= end || !Number.isInteger(buffer) || buffer < 0 || buffer > 1440) throw unavailable();
+                if (localDate(start) > tomorrow || localDate(end + buffer * 60000 - 1) < date) continue;
+                sessions.push({ scheduleItemId, resourceId, plannedStart: local(plannedStart), plannedEnd: local(plannedEnd),
+                    bufferAfterMinutes, status, lockStatus });
+            }
             const shootingStatus = await readShootingStatus(intakeId, shootingStatusToken, signal);
             return { resource: state.resources[0], date, businessTimeZone: timeZone, sessions,
                 ...(shootingStatus && { shootingStatus }),
                 ...(application && { shootingApplication: { url: application, reservation: 'not_created_by_submission' } }),
                 windows: localWindows(calendar.days[0].windows),
-                ...(tomorrow && { tomorrow: { date: tomorrow, windows: localWindows(calendar.days[1].windows) } }) };
+                tomorrow: { date: tomorrow, windows: localWindows(calendar.days[1].windows) } };
         } catch { throw unavailable(); }
     }
     return { owner, seed, corpId, robotCode, chatbotUserId, members, readPlanner,

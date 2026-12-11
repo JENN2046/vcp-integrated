@@ -101,7 +101,8 @@ async function fixture(t, { stream, timeoutMs, providerGate } = {}) {
         factsSeen.push(facts);
         const latest = body.messages.at(-1).content;
         const previous = body.messages.filter(message => message.role === 'assistant').at(-1)?.content;
-        const content = latest === '接着看可用时段' ? `时段 ${facts.date} / ${facts.windows} / 承接 ${previous}`
+        const content = latest === '那明天呢' ? `明天开放时间从 ${facts.tomorrow.windows[0].start} 开始`
+            : latest === '接着看可用时段' ? `时段 ${facts.date} / ${facts.windows} / 承接 ${previous}`
             : `看板 ${facts.resource} / ${facts.sessions} / ${latest}`;
         return { choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] };
     };
@@ -127,7 +128,7 @@ async function fixture(t, { stream, timeoutMs, providerGate } = {}) {
     });
     const manager = require(BOX + '/modules/agentManager');
     manager.setAgentDir(resolve(__dirname, '../../docs/examples'));
-    manager.agentMap.set('JSOBoard', 'JSOBoard.txt');
+    manager.agentMap.set('JSOBoard', 'JSOBoardDingTalk.txt');
     const setup = { owner, seed, ...robot, members: [a, b], timeoutMs,
         readPlanner: async destination => {
             if (readFailed) throw Error('fixture planner unavailable');
@@ -286,7 +287,24 @@ test('server Core startup requires an explicit opt-in, valid configuration and a
             acknowledgements.push(id);
         }
     }
+    const resourceId = resources[a.senderStaffId];
+    const session = (scheduleItemId, plannedStart, plannedEnd, bufferAfterMinutes = 0) => ({
+        scheduleItemId, resourceId, status: 'confirmed', lockStatus: 'unlocked', plannedStart, plannedEnd, bufferAfterMinutes
+    });
+    const sessions = [
+        ...Array.from({ length: 100 }, (_, i) => session('past-' + i, '2026-01-01T01:00Z', '2026-01-01T02:00Z')),
+        session('ends-at-midnight', '2026-10-11T15:00Z', '2026-10-11T15:40Z', 20),
+        session('buffer-overlap', '2026-10-11T15:00Z', '2026-10-11T15:41Z', 20),
+        session('unknown-buffer', '2026-10-11T15:00Z', '2026-10-11T15:41Z', null),
+        session('cross-midnight', '2026-10-11T15:55Z', '2026-10-11T16:30Z'),
+        { ...session('today', '2026-10-12T01:00Z', '2026-10-12T02:00Z'), privateNote: 'not projected' },
+        { ...session('cancelled', '2026-10-12T01:00Z', '2026-10-12T02:00Z'), status: 'cancelled' },
+        session('tomorrow', '2026-10-13T15:59Z', '2026-10-13T16:30Z'),
+        session('later', '2026-10-13T16:00Z', '2026-10-13T17:00Z')
+    ];
+    assert.ok(Buffer.byteLength(JSON.stringify(sessions)) > 12000);
     const deps = {
+        clock: () => new Date('2026-10-11T16:30:00Z'), // October 12 in the resource's time zone
         sdk: { DWClient: MockStream, TOPIC_ROBOT: '/v1.0/im/bot/messages/get' },
         async plannerFetch(url, { signal, headers, body, redirect }) {
             signal.throwIfAborted();
@@ -296,14 +314,15 @@ test('server Core startup requires an explicit opt-in, valid configuration and a
             const { command, payload_json } = JSON.parse(body);
             const args = JSON.parse(payload_json);
             calls.push(command);
-            const resourceId = resources[a.senderStaffId];
+            const businessTimeZone = 'Asia/Shanghai';
             const result = command === 'read_state'
-                ? { resources: [{ resourceId }], sessions: [], activeConfig: { businessTimeZone: 'Asia/Singapore' } }
-                : { resourceId, days: [{ date: args.startDate, windows: [] }] };
+                ? { resources: [{ resourceId }], sessions, activeConfig: { businessTimeZone } }
+                : { resourceId, businessTimeZone, days: [date, '2026-10-13'].map(day => ({ date: day,
+                    windows: [{ start: day + 'T01:00:00Z', end: day + 'T04:00:00Z' }] })) };
             if (command === 'read_state') assert.deepEqual(args, { resourceScope: [resourceId] });
             else {
                 assert.equal(command, 'preview_calendar');
-                assert.deepEqual(args, { resourceId, startDate: args.startDate, endDate: args.startDate });
+                assert.deepEqual(args, { resourceId, startDate: date, endDate: '2026-10-13' });
             }
             return Response.json({ ok: true, agent: { mode, action: command }, ...result });
         },
@@ -351,6 +370,24 @@ test('server Core startup requires an explicit opt-in, valid configuration and a
     assert.deepEqual(sends.map(send => send.userIds), [[a.senderStaffId]]);
     assert.deepEqual(JSON.parse(f.core.store.work(accepted.workId).external_delivery_json),
         { state: 'accepted', receiptId: 'fixture-accepted' });
+    const facts = f.factsSeen[0];
+    assert.ok(Buffer.byteLength(JSON.stringify(facts)) <= 12000);
+    assert.equal(facts.windows[0].start, '2026-10-12T09:00:00+08:00');
+    assert.deepEqual(facts.sessions.map(item => item.scheduleItemId),
+        ['buffer-overlap', 'unknown-buffer', 'cross-midnight', 'today', 'tomorrow']);
+    assert.equal(facts.sessions[1].bufferAfterMinutes, null);
+    assert.equal(Object.hasOwn(facts.sessions[3], 'privateNote'), false);
+    assert.equal((await client.receive(frame(a, 'host-follow-up', '那明天呢'))).state, 'accepted');
+    assert.equal(JSON.parse(sends[1].msgParam).content, '明天开放时间从 2026-10-13T09:00:00+08:00 开始');
+    assert.deepEqual(sends[1].userIds, [a.senderStaffId]);
+    // Scope is checked even on rows outside the date window. Never trim a crowded day to fit.
+    sessions[0].resourceId = resources[b.senderStaffId];
+    assert.equal((await client.receive(frame(a, 'foreign-history', 'check scope'))).state, 'failed');
+    sessions[0].resourceId = resourceId;
+    for (let i = 0; i < 100; i++) sessions.push(session('busy-' + i, '2026-10-12T01:00Z', '2026-10-12T02:00Z'));
+    assert.equal((await client.receive(frame(a, 'too-large', 'check budget'))).state, 'failed');
+    assert.equal(f.providerCalls.length, 2);
+    assert.equal(sends.length, 2);
     f.core.beginDrain();
     assert.equal(client.disconnected, true);
     assert.equal(client.receive(frame(a, 'after-drain', 'ignored')), undefined);

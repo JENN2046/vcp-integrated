@@ -277,8 +277,8 @@ async function run(mode, manifest, target, signal, emit) {
         signal.throwIfAborted();
         const date = fixture.jso.scheduledDate;
         const anchor = Date.parse(date + 'T00:00:00Z');
-        if (agent) assert.equal(new Date(anchor).toISOString().slice(0, 10), date);
-        const clock = agent ? () => new Date(anchor) : undefined;
+        assert.equal(new Date(anchor).toISOString().slice(0, 10), date);
+        const clock = () => new Date(anchor);
         const tomorrow = agent ? new Date(anchor + 86400000).toISOString().slice(0, 10) : undefined;
         if (agent) jsoBytes = await readFile(fixture.filename);
         stage = 'scoped-planner';
@@ -323,7 +323,7 @@ async function run(mode, manifest, target, signal, emit) {
         }, status => { if (!dry) emit({ event: 'callback-observed', status }); }, resume);
         const { jsoDingTalkStartupConfig } = require(join(box, 'modules/jsoDingTalkStartup'));
         const plannerReads = [];
-        const bridge = jsoDingTalkStartupConfig(bridgeEnv, { ...transport, sdk: observed.sdk, includeTomorrow: agent, clock,
+        const bridge = jsoDingTalkStartupConfig(bridgeEnv, { ...transport, sdk: observed.sdk, clock,
             ...(agent && dry && { async plannerFetch(url, options) {
                 const response = await fetch(url, options);
                 const { command, payload_json } = JSON.parse(options.body);

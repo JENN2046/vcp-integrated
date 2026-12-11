@@ -184,7 +184,7 @@ test('native JSO HTTP planner reads exactly one scheduled test order within its 
         VCP_JSO_DINGTALK_CHATBOT_USER_ID: 'test-bot', VCP_JSO_DINGTALK_CLIENT_ID: token(), VCP_JSO_DINGTALK_CLIENT_SECRET: token(),
         VCP_JSO_DINGTALK_PLANNER_URL: plannerUrl,
         VCP_JSO_DINGTALK_MEMBERS: JSON.stringify([{ ...member, resourceId, plannerToken: planner }]) };
-    const startup = jsoDingTalkStartupConfig(startupEnvironment, { sdk: {} });
+    const startup = jsoDingTalkStartupConfig(startupEnvironment, { sdk: {}, clock });
     const adapter = await startup.readPlanner({ userId: member.senderStaffId }, AbortSignal.timeout(5000));
     assert.deepEqual(adapter.resource, read.body.resources[0]);
     assert.equal(adapter.businessTimeZone, 'Asia/Shanghai');
@@ -193,26 +193,38 @@ test('native JSO HTTP planner reads exactly one scheduled test order within its 
     const statusUrl = new URL('/internal/studio-shooting/status',plannerUrl).href;
     const intakeId='90000000-1111-4222-8333-000000000000', statusToken='s'.repeat(43);
     let lookedUp=0;
+    let progress = { state: 'scheduled', delivery: 'delivered' };
     const memberRows=[{...member,resourceId,plannerToken:planner,shootingStatusToken:statusToken}];
     const statusEnv={...startupEnvironment,VCP_JSO_DINGTALK_SHOOTING_STATUS_URL:statusUrl,
         VCP_JSO_DINGTALK_MEMBERS:JSON.stringify(memberRows)};
-    const byReceipt=jsoDingTalkStartupConfig(statusEnv,{sdk:{},plannerFetch:async (endpoint,options)=>{
+    const byReceipt=jsoDingTalkStartupConfig(statusEnv,{sdk:{},clock,plannerFetch:async (endpoint,options)=>{
         if(endpoint!==statusUrl)return fetch(endpoint,options);
         lookedUp++;
         assert.equal(options.headers.authorization,'Bearer '+statusToken);
         assert.equal(options.redirect,'error');
         assert.deepEqual(JSON.parse(options.body),{id:intakeId});
-        return Response.json({ok:true,id:intakeId,state:'scheduled',orderId:'SYNTHETIC-APPROVED',
-            delivery:'delivered',path:'INTERNAL_NOT_FOR_PROVIDER'});
+        return Response.json({ok:true,id:intakeId,...progress,orderId:'SYNTHETIC-APPROVED',
+            path:'INTERNAL_NOT_FOR_PROVIDER'});
     }});
     assert.equal((await byReceipt.readPlanner({userId:member.senderStaffId},AbortSignal.timeout(5000))).shootingStatus,undefined);
     assert.equal(lookedUp,0);
     assert.deepEqual((await byReceipt.readPlanner({userId:member.senderStaffId},AbortSignal.timeout(5000),{intakeId})).shootingStatus,
         {id:intakeId,state:'scheduled',orderId:'SYNTHETIC-APPROVED',delivery:'delivered'});
     assert.equal(lookedUp,1);
+    // JSO #109 uses the legacy order_closed state plus an additive completion flag.
+    for (const expected of [
+        { state: 'order_closed' },
+        { state: 'order_closed', shootingCompleted: true },
+        { state: 'order_closed', shootingCompleted: true, delivery: 'partially_ready' },
+        { state: 'order_closed', shootingCompleted: true, delivery: 'delivered' }
+    ]) {
+        progress = expected;
+        const facts = await byReceipt.readPlanner({ userId: member.senderStaffId }, AbortSignal.timeout(5000), { intakeId });
+        assert.deepEqual(facts.shootingStatus, { id: intakeId, orderId: 'SYNTHETIC-APPROVED', ...expected });
+    }
     assert.throws(()=>jsoDingTalkStartupConfig({...statusEnv,VCP_JSO_DINGTALK_SHOOTING_STATUS_URL:'http://example.invalid/internal/studio-shooting/status'},{sdk:{}}),
         {code:'JSO_DINGTALK_STARTUP_CONFIG_INVALID'});
-    const on = jsoDingTalkStartupConfig({ ...startupEnvironment, VCP_JSO_DINGTALK_APPLICATION_URL: url }, { sdk: {} });
+    const on = jsoDingTalkStartupConfig({ ...startupEnvironment, VCP_JSO_DINGTALK_APPLICATION_URL: url }, { sdk: {}, clock });
     assert.deepEqual((await on.readPlanner({userId:member.senderStaffId},AbortSignal.timeout(5000))).shootingApplication,
         {url,reservation:'not_created_by_submission'});
     for(const unsafe of [url+'?token=private',url.replace('https:','http:'),url.replace('shooting-entry','other')])
@@ -222,15 +234,19 @@ test('native JSO HTTP planner reads exactly one scheduled test order within its 
     assert.deepEqual(adapter.sessions, read.body.sessions.map(row => ({
         ...row, plannedStart: shanghai(row.plannedStart), plannedEnd: shanghai(row.plannedEnd)
     })));
-    const today = await call('preview_calendar', { resourceId, startDate: adapter.date, endDate: adapter.date });
-    assert.deepEqual(adapter.windows, today.body.days[0].windows.map(window => ({
+    assert.equal(adapter.date, date);
+    const tomorrow = '2026-10-13';
+    const next = await call('preview_calendar', { resourceId, startDate: tomorrow, endDate: tomorrow });
+    const localWindows = result => result.body.days[0].windows.map(window => ({
         ...window, start: shanghai(window.start), end: shanghai(window.end)
-    })));
+    }));
+    assert.deepEqual(adapter.windows, localWindows(calendar));
+    assert.deepEqual(adapter.tomorrow, { date: tomorrow, windows: localWindows(next) });
     assert.equal(databaseFacts(readOnlyStore.db), before);
     t.diagnostic(`JSO request ${orderId}, session ${sessionId}, resource ${resourceId}, ${calendar.body.days[0].windows.length} calendar windows`);
     if (hold) {
         const { exerciseSeededHost } = require('./fixtures/jsoDingTalkAcceptance.cjs');
-        const core = await exerciseSeededHost(t, { root, plannerUrl, planner, resourceId, expectedFacts: adapter, listen, request });
+        const core = await exerciseSeededHost(t, { root, plannerUrl, planner, resourceId, clock, expectedFacts: adapter, listen, request });
         assert.equal(databaseFacts(readOnlyStore.db), before);
         await listener.close();
         readOnlyStore.close();
