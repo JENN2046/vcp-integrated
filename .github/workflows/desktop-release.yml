@@ -167,7 +167,7 @@ jobs:
           "${run_gui[@]}" env ELECTRON_RUN_AS_NODE=1 "$electron" ../../scripts/verify-packed-plugin-lifecycle.cjs "$resources/app.asar" | tee release-output/plugin-lifecycle.txt
           cp "$resources/vcp-runtime-closure.json" release-output/
       - name: Upload verified candidate and receipts
-        uses: actions/upload-artifact@ea165f4a84bceeda6885b737e9e2c4c4b2512c67 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: vcpchat-desktop-${{ matrix.target }}
           path: apps/desktop/release-output/
