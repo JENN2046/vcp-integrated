@@ -240,6 +240,7 @@ jobs:
           mkdir -p "$tmp/previous-release" "$tmp/previous-installed"
           gh run download "$PREVIOUS_RUN" --repo "$GITHUB_REPOSITORY" \
             --name "vcpchat-desktop-$DESKTOP_TARGET" --dir "$tmp/previous-release"
+          unset GH_TOKEN
           (
             cd "$tmp/previous-release"
             node --input-type=module - <<'NODE'

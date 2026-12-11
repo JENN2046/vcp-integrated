@@ -2381,6 +2381,7 @@ if (!gotTheLock) {
         // Scriptorium 不再预热，由 loadDocxHandlers() 在首次使用时按需加载。
         reportLauncherProgress('renderer-loading', 0.9, '正在绘制聊天界面');
         await loadStartupSurface({ window: mainWindow, load: loadMainWindow, waitForMainRenderer: true });
+        if (historyRequired) historyAuthority.assertNativeAdmission();
         finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' });
         markMainRendererStable();
         assistantHandlers.restoreSelectionListener();

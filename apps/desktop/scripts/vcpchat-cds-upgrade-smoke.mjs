@@ -74,7 +74,7 @@ const previousResources = resources(previous);
 const previousManifest = JSON.parse(fs.readFileSync(path.join(previousResources, 'vcp-runtime-closure.json')));
 const previousCds = path.join(previousResources, 'app.asar.unpacked', previousManifest.rustRuntime);
 const scopedEnv = Object.fromEntries(Object.entries(process.env)
-    .filter(([key]) => !/^(VCP|NS_|ELECTRON_RUN_AS_NODE)/i.test(key)));
+    .filter(([key]) => /^(PATH|HOME|USERPROFILE|USERNAME|SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|DISPLAY|XAUTHORITY|XDG_RUNTIME_DIR|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS)$/i.test(key)));
 
 function desktop(binary, operationId, blocked = false) {
     const stateRoot = path.join(root, operationId);
