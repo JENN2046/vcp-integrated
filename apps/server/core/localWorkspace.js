@@ -120,6 +120,7 @@ class LocalWorkspace {
 
     topic(subject, workspace, key, permission) {
         const row = this.row(workspace, key);
+        // CORE_DINGTALK_TOPIC_ISOLATION_V1: enforced even when DingTalk ingress is disabled.
         if (row.origin_source.startsWith('jso-dingtalk:') || subject?.kind === 'jsoDingTalk') {
             if (subject?.kind !== 'jsoDingTalk' || subject.principal !== row.origin_source ||
                 subject.sourceId !== row.origin_source || !['read', 'execute'].includes(permission)) {

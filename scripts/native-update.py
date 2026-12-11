@@ -581,13 +581,20 @@ def assert_order_history_compatible(cfg, revision):
         if not has_topics:
             return
         columns = {row[1] for row in db.execute("PRAGMA table_info(core_topics)")}
-        if "origin_source" not in columns or not db.execute(
-            "SELECT 1 FROM core_topics WHERE origin_source LIKE 'order:%' LIMIT 1"
-        ).fetchone():
+        if "origin_source" not in columns:
             return
+        requirements = [
+            (prefix, marker, code) for prefix, marker, code in (
+                ("order:%", b"CORE_ORDER_TOPIC_ISOLATION_V1:", "ORDER_HISTORY_DOWNGRADE_FORBIDDEN"),
+                ("jso-dingtalk:%", b"CORE_DINGTALK_TOPIC_ISOLATION_V1:", "DINGTALK_HISTORY_DOWNGRADE_FORBIDDEN"),
+            ) if db.execute("SELECT 1 FROM core_topics WHERE origin_source LIKE ? LIMIT 1", (prefix,)).fetchone()
+        ]
+    if not requirements:
+        return
     protection = git("show", revision + ":apps/server/core/localWorkspace.js", ok=False)
-    if protection.returncode or b"CORE_ORDER_TOPIC_ISOLATION_V1:" not in protection.stdout:
-        raise RuntimeError("ORDER_HISTORY_DOWNGRADE_FORBIDDEN: disable order ingress on a compatible Core; keep the live database")
+    for _, marker, code in requirements:
+        if protection.returncode or marker not in protection.stdout:
+            raise RuntimeError(code + ": use a compatible Core; keep the live database")
 
 
 def core_facts(cfg, idle=False):

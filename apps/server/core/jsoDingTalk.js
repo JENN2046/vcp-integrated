@@ -97,6 +97,7 @@ class JsoDingTalk {
     #actors = new Map();
     #stop = new AbortController();
     #stream;
+    #deliveries = new Map();
 
     constructor(core, { owner, seed, corpId, robotCode, chatbotUserId, members, readPlanner, sendPrivate, stream, timeoutMs = 15000 }) {
         const badConfig = () => failure('JSO_DINGTALK_CONFIG_INVALID');
@@ -232,11 +233,31 @@ class JsoDingTalk {
         const receipt = core.receipt(topic, actor.principal, requestId);
         if (!receipt) throw failure('JSO_DINGTALK_RECEIPT_MISSING');
         await callPort(ackSignal, active => ack(event.ackId, active));
-        if (signal.aborted) return { state: 'pending', workId: receipt.id };
-        const work = await this.#waitForWork(topic, receipt.id, signal);
-        if (signal.aborted) return { state: 'pending', workId: receipt.id };
-        if (work.status !== 'completed') return { state: work.status, workId: work.id };
-        return { state: await this.#deliver(actor, work, signal), workId: work.id };
+        const knownDelivery = core.store.work(receipt.id).external_delivery_json;
+        if (knownDelivery) return { state: JSON.parse(knownDelivery).state, workId: receipt.id };
+        // ACKed Work owns its reply independently of the callback or Stream connection.
+        const delivery = this.#trackDelivery(topic, actor, receipt.id);
+        try {
+            return { state: await callPort(signal, () => delivery), workId: receipt.id };
+        } catch (error) {
+            if (!signal.aborted) throw error;
+            return { state: 'pending', workId: receipt.id };
+        }
+    }
+
+    #trackDelivery(topic, actor, id) {
+        if (this.#deliveries.has(id)) return this.#deliveries.get(id);
+        const lifetime = AbortSignal.any([this.#stop.signal]);
+        const delivery = this.#waitForWork(topic, id, lifetime).then(work => {
+            if (!work || lifetime.aborted) return 'pending';
+            if (work.status !== 'completed') return work.status;
+            return this.#deliver(actor, work, AbortSignal.any([lifetime, AbortSignal.timeout(this.timeoutMs)]));
+        }).catch(() => {
+            if (!lifetime.aborted) console.warn('[Core] JSO_DINGTALK_DELIVERY_FAILED');
+            return 'unknown';
+        }).finally(() => this.#deliveries.delete(id));
+        this.#deliveries.set(id, delivery);
+        return delivery;
     }
 
     #waitForWork(topic, id, signal) {

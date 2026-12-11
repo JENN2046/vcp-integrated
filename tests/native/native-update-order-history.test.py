@@ -35,6 +35,25 @@ class OrderHistoryCompatibility(unittest.TestCase):
                     updater.assert_order_history_compatible(config, span.base)
                 updater.assert_order_history_compatible(config, span.target)
 
+    def test_dingtalk_requires_its_own_compatibility_marker(self):
+        path = "apps/server/core/localWorkspace.js"
+        order = "// CORE_ORDER_TOPIC_ISOLATION_V1: current\n"
+        ding = "// CORE_DINGTALK_TOPIC_ISOLATION_V1: current\n"
+        span = fixture.GitSpan(self, {path: order}, {path: order + ding})
+        updater = span.load_updater()
+        directory = span.root / "core"
+        directory.mkdir()
+        config = {"VCP_CORE_DATA_DIR": str(directory)}
+        with sqlite3.connect(directory / "core.sqlite") as db:
+            db.execute("CREATE TABLE core_topics(origin_source TEXT, deleted INTEGER)")
+            for deleted in (0, 1):
+                db.execute("DELETE FROM core_topics")
+                db.execute("INSERT INTO core_topics VALUES('jso-dingtalk:fixture',?)", (deleted,))
+                db.commit()
+                with self.assertRaisesRegex(RuntimeError, "DINGTALK_HISTORY_DOWNGRADE_FORBIDDEN"):
+                    updater.assert_order_history_compatible(config, span.base)
+                updater.assert_order_history_compatible(config, span.target)
+
 
 if __name__ == "__main__":
     unittest.main()

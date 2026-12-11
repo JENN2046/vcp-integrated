@@ -86,7 +86,7 @@ async function plannerFixture(t) {
     return ({ userId }) => readers.get(userId)();
 }
 
-async function fixture(t, { stream } = {}) {
+async function fixture(t, { stream, timeoutMs, providerGate } = {}) {
     const directory = await mkdtemp(join(tmpdir(), 'jso-dingtalk-core-'));
     const providerUrl = 'http://127.0.0.1:1';
     const { chat, pluginManager } = host({ url: providerUrl });
@@ -111,13 +111,14 @@ async function fixture(t, { stream } = {}) {
         const request = new Writable({
             write(chunk, _encoding, done) { chunks.push(chunk); done(); },
             final(done) {
-                try {
+                (async () => {
+                    await providerGate?.();
                     const response = Readable.from([JSON.stringify(providerReply(url, JSON.parse(Buffer.concat(chunks))))]);
                     const headers = { 'content-type': 'application/json' };
                     Object.assign(response, { statusCode: 200, statusMessage: 'OK', headers, rawHeaders: Object.entries(headers).flat() });
                     request.emit('response', response);
                     done();
-                } catch (error) { done(error); }
+                })().catch(done);
             }
         });
         request.setTimeout = () => request;
@@ -127,7 +128,7 @@ async function fixture(t, { stream } = {}) {
     const manager = require(BOX + '/modules/agentManager');
     manager.setAgentDir(resolve(__dirname, '../../docs/examples'));
     manager.agentMap.set('JSOBoard', 'JSOBoard.txt');
-    const setup = { owner, seed, ...robot, members: [a, b],
+    const setup = { owner, seed, ...robot, members: [a, b], timeoutMs,
         readPlanner: async destination => {
             if (readFailed) throw Error('fixture planner unavailable');
             await plannerGate?.(destination);
@@ -239,6 +240,26 @@ test('private Stream redelivery uses persisted Core receipt, same-member context
     assert.equal(f.allWorks().length, 3);
     assert.deepEqual(f.core.local.allTopicRows().map(row => row.id), [seed]);
     assert.throws(() => f.core.topic(f.core.local.actor, 'personal', original.conversation_id, 'read'), { code: 'CORE_TOPIC_NOT_FOUND' });
+});
+
+test('ACKed slow Work sends once even after the callback deadline', async t => {
+    const { setTimeout: sleep } = require('node:timers/promises');
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const f = await fixture(t, { timeoutMs: 200, providerGate: () => gate });
+    const event = frame(a, 'after-deadline', '慢查询');
+    try {
+        const [result] = await Promise.all([f.receive(event), sleep(250)]);
+        assert.equal(result.state, 'pending');
+        assert.equal(f.acks.length, 1);
+        assert.equal(f.sends.length, 0);
+        release();
+        await wait(() => f.allWorks()[0]?.external_delivery_json?.includes('"accepted"'), 'late Work delivery accepted');
+        assert.deepEqual(await f.receive(event), { state: 'accepted', workId: result.workId });
+        assert.equal(f.allWorks().length, 1);
+        assert.equal(f.sends.length, 1);
+        assert.equal(f.sends[0].workId, result.workId);
+    } finally { release(); }
 });
 
 test('server Core startup requires an explicit opt-in, valid configuration and a connected Stream', async t => {
