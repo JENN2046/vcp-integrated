@@ -14,7 +14,8 @@ mod watcher;
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{ErrorKind, Write},
+    path::Path,
     net::IpAddr,
     sync::{atomic::AtomicU64, Arc},
     time::Instant,
@@ -31,7 +32,10 @@ use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 use uuid::Uuid;
 
 use crate::{
-    config::{Cli, ServiceConfig, PROTOCOL_VERSION, SCHEMA_VERSION},
+    config::{
+        Cli, ServiceConfig, CDS_LOCK_FILE, CDS_STORAGE_DIRECTORY, LEGACY_CDS_STORAGE_DIRECTORY,
+        PROTOCOL_VERSION, SCHEMA_VERSION,
+    },
     identity::IdentityResolver,
     ingest::Reconciler,
     protocol::{AppState, ReadyHandshake},
@@ -93,6 +97,18 @@ async fn main() {
 }
 
 async fn run() -> Result<()> {
+    if std::env::args_os().any(|arg| arg == "--prepare-profile-storage") {
+        #[derive(Parser)]
+        struct PrepareCli {
+            #[arg(long)]
+            prepare_profile_storage: bool,
+            #[arg(long)]
+            app_data: std::path::PathBuf,
+        }
+
+        let args = PrepareCli::parse();
+        return prepare_profile_storage(&args.app_data);
+    }
     if std::env::args_os().any(|arg| arg == "--history-authority-probe") {
         return history_authority_probe();
     }
@@ -331,6 +347,76 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
+/// The desktop holds its Profile singleton before calling this, while no
+/// Chromium Session has opened the Profile. Rename the entire legacy tree to
+/// preserve SQLite sidecars and any files whose format CDS does not recognize.
+fn prepare_profile_storage(app_data: &Path) -> Result<()> {
+    let root = app_data.canonicalize()?;
+    let legacy = root.join(LEGACY_CDS_STORAGE_DIRECTORY);
+    let legacy_metadata = match fs::symlink_metadata(&legacy) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(
+        legacy_metadata.is_dir() && legacy.canonicalize()? == legacy,
+        "CDS_LEGACY_STORAGE_UNVERIFIED"
+    );
+
+    let lock_path = legacy.join(CDS_LOCK_FILE);
+    let legacy_lock = match fs::symlink_metadata(&lock_path) {
+        Ok(metadata) => {
+            anyhow::ensure!(
+                metadata.is_file() && lock_path.canonicalize()? == lock_path,
+                "CDS_LEGACY_LOCK_UNVERIFIED"
+            );
+            let lock = OpenOptions::new().read(true).write(true).open(&lock_path)?;
+            lock.try_lock_exclusive().context("CDS_LEGACY_WRITER_ACTIVE")?;
+            Some(lock)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let has_cds_data = legacy.join("chat_data.sqlite3").try_exists()?
+        || legacy.join("chat_data.sqlite3-wal").try_exists()?
+        || legacy.join("chat_search_index").try_exists()?;
+    anyhow::ensure!(!has_cds_data || legacy_lock.is_some(), "CDS_LEGACY_LOCK_MISSING");
+
+    let active = root.join(CDS_STORAGE_DIRECTORY);
+    let active_exists = match fs::symlink_metadata(&active) {
+        Ok(metadata) => {
+            anyhow::ensure!(
+                metadata.is_dir() && active.canonicalize()? == active,
+                "CDS_STORAGE_UNVERIFIED"
+            );
+            true
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    let destination = if legacy_lock.is_some() && !active_exists {
+        active
+    } else {
+        // A rollback may have produced a second, derived index. Preserve it
+        // separately without taking precedence over the active CDS index.
+        let archive = root.join(format!(".vcp-cds-legacy-{}", Uuid::new_v4()));
+        fs::create_dir(&archive)?;
+        archive.join(LEGACY_CDS_STORAGE_DIRECTORY)
+    };
+    // NTFS refuses a directory rename while a descendant handle is open.
+    // The desktop still holds its singleton. A legacy writer opening the
+    // lock in this interval either blocks the rename or creates a fresh tree
+    // after it, which the host checks before allowing Chromium to start.
+    #[cfg(windows)]
+    drop(legacy_lock);
+    fs::rename(&legacy, &destination).context("CDS_LEGACY_STORAGE_RENAME_FAILED")?;
+    #[cfg(not(windows))]
+    drop(legacy_lock);
+    #[cfg(unix)]
+    File::open(&root)?.sync_all()?;
+    Ok(())
+}
+
 /// One-shot check of the existing CDS process lock. No DB or History is opened.
 /// This proves lock availability at the instant of the probe; it is not a lease.
 fn history_authority_probe() -> Result<()> {
@@ -346,7 +432,8 @@ fn history_authority_probe() -> Result<()> {
     let lock_path = args
         .app_data
         .canonicalize()?
-        .join("databases/chat_data_service.lock");
+        .join(CDS_STORAGE_DIRECTORY)
+        .join(CDS_LOCK_FILE);
     // Never create or truncate a missing lock to manufacture proof.
     let file = OpenOptions::new()
         .read(true)

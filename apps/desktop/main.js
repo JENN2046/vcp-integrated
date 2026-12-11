@@ -1264,7 +1264,8 @@ function createTray() {
 
 
 // --- App Lifecycle ---
-const gotTheLock = process.argv.includes('--allow-multiple-instances') || app.requestSingleInstanceLock();
+const ownsProfileLock = !process.argv.includes('--allow-multiple-instances');
+const gotTheLock = !ownsProfileLock || app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
     // Tell the managed bootstrapper why this child exits before publishing
@@ -1286,6 +1287,7 @@ if (!gotTheLock) {
     // than publishing a false ready record and closing the setup UI.
     app.quit();
 } else {
+    require('./modules/services/chatDataService/lifecycle').prepareProfileStorage(APP_DATA_ROOT_IN_PROJECT, ownsProfileLock);
     app.on('second-instance', (_event, commandLine) => {
         if (!startupFinished || isFinalizingQuit) return;
         focusSecondInstance(commandLine).catch(error => console.warn('[Main] Second instance handoff failed:', error));
@@ -1421,7 +1423,7 @@ if (!gotTheLock) {
         await authorityModule.prepareLocalHistoryAuthority({ queue: historyMutationQueue, appDataRoot: APP_DATA_ROOT_IN_PROJECT });
         historyAuthority = new (require('./modules/services/historyAuthority').HistoryAuthority)({
             queue: historyMutationQueue,
-            singleInstance: gotTheLock && !process.argv.includes('--allow-multiple-instances'),
+            singleInstance: ownsProfileLock,
             deriveProtection: () => authorityModule.deriveHistoryProtection({ appDataRoot: APP_DATA_ROOT_IN_PROJECT })
         });
         historyAuthority.fault(); // No native admission until any old CDS has been fenced or replaced.

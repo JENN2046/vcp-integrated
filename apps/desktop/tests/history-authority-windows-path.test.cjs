@@ -6,11 +6,11 @@ function fixture({proofPath,alias=false}) {
  class ServiceError extends Error{constructor(message,options){super(message);Object.assign(this,options)}}
  const context={module:{exports:{}},process:{platform:'win32'},console,setTimeout,clearTimeout,require(id){
   if(id==='path')return win;
-  if(id==='fs')return{promises:{realpath:async()=>alias?'C:\\Another':root,lstat:async p=>({isDirectory:()=>p===win.join(root,'databases'),isSymbolicLink:()=>false,isFile:()=>p.endsWith('.lock'),nlink:1})}};
+  if(id==='fs')return{existsSync:()=>false,promises:{realpath:async()=>alias?'C:\\Another':root,lstat:async p=>({isDirectory:()=>p===win.join(root,'.vcp-cds'),isSymbolicLink:()=>false,isFile:()=>p.endsWith('.lock'),nlink:1})}};
   if(id==='./authorityControl')return{verifyAuthorityBinary:async()=>{}};
   if(id==='./client')return{ChatDataServiceError:ServiceError};
-  if(id==='child_process')return{spawn(){spawned++;const child=new EventEmitter();child.stdout=new EventEmitter();queueMicrotask(()=>{child.stdout.emit('data',JSON.stringify({type:'historyAuthorityProbe',authorityProtocol:1,settled:true,rootIdentity:{realpath:proofPath}}));child.emit('exit',0)});return child}};
-  return require(id);
+  if(id==='child_process')return{spawn(){spawned++;const child=new EventEmitter();child.stdout=new EventEmitter();queueMicrotask(()=>{child.stdout.emit('data',JSON.stringify({type:'historyAuthorityProbe',authorityProtocol:1,settled:true,rootIdentity:{realpath:proofPath}}));child.emit('close',0)});return child}};
+  return id.startsWith('.') ? require(path.resolve(__dirname,'../modules/services/chatDataService',id)) : require(id);
  }};vm.runInNewContext(source,context);
  return{run:()=>context.module.exports.verifyStoppedHistoryAuthority({appDataPath:root,binaryPath:'C:\\Synthetic\\cds.exe'}),spawned:()=>spawned};
 }

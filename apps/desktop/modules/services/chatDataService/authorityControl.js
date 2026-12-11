@@ -1,17 +1,25 @@
 'use strict';
 const { randomUUID, createHash } = require('node:crypto');
-const fs = require('node:fs/promises');
+const fs = require('node:fs');
 const error = code => Object.assign(new Error(code), { code, status: 'pending', retryable: false });
 const digest = json => createHash('sha256').update(json).digest('hex');
-async function verifyAuthorityBinary(binary, manifestPath = binary + '.authority.json') {
-    let manifest;
-    try { manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')); }
+function parseAuthorityBuild(bytes) {
+    try { return JSON.parse(bytes); }
     catch { throw error('HISTORY_AUTHORITY_BUILD_UNVERIFIED'); }
-    const stat = await fs.lstat(binary);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || manifest.authorityProtocol !== 1 ||
+}
+function attestAuthorityBuild(stat, bytes, manifest) {
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || manifest?.authorityProtocol !== 1 ||
         manifest.birthState !== 'unknown' || !/^[a-f0-9]{64}$/.test(manifest.sourceSha256 || '') ||
-        digest(await fs.readFile(binary)) !== manifest.binarySha256) throw error('HISTORY_AUTHORITY_BUILD_UNVERIFIED');
+        digest(bytes) !== manifest.binarySha256) throw error('HISTORY_AUTHORITY_BUILD_UNVERIFIED');
     return manifest;
+}
+async function verifyAuthorityBinary(binary, manifestPath = binary + '.authority.json') {
+    const manifest = parseAuthorityBuild(await fs.promises.readFile(manifestPath).catch(() => null));
+    return attestAuthorityBuild(await fs.promises.lstat(binary), await fs.promises.readFile(binary), manifest);
+}
+function verifyAuthorityBinarySync(binary) {
+    const manifest = parseAuthorityBuild(fs.readFileSync(binary + '.authority.json'));
+    return attestAuthorityBuild(fs.lstatSync(binary), fs.readFileSync(binary), manifest);
 }
 class AuthorityControl {
     #child; #handshake; #pending = new Map(); #session = randomUUID(); #generation = 0; #prepared = null; #currentDigest = ''; #uncertain = null;
@@ -69,4 +77,4 @@ class AuthorityControl {
         return ack;
     }
 }
-module.exports = { verifyAuthorityBinary, AuthorityControl };
+module.exports = { verifyAuthorityBinary, verifyAuthorityBinarySync, AuthorityControl };

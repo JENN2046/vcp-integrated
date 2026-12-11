@@ -2,6 +2,10 @@ name: Desktop Release Candidates
 
 on:
   workflow_dispatch:
+    inputs:
+      rollback_reference_run:
+        description: 'Optional previous Desktop Release Candidates run to exercise Profile rollback'
+        type: string
   pull_request:
     paths:
       - 'apps/desktop/**'
@@ -14,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: desktop-release-${{ github.ref }}
@@ -224,6 +229,46 @@ jobs:
           & $electron ../../scripts/verify-packed-plugin-lifecycle.cjs $asar | Tee-Object release-output/plugin-lifecycle.txt
           Copy-Item (Join-Path $resources 'vcp-runtime-closure.json') release-output/
           Remove-Item release-output/application.log
+      - name: Verify CDS Profile upgrade and rollback with previous release
+        if: github.event.pull_request.number == 48 || (github.event_name == 'workflow_dispatch' && inputs.rollback_reference_run != '')
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RUN: ${{ inputs.rollback_reference_run || '48750163151' }}
+        run: |
+          tmp="$(node -p 'process.env.RUNNER_TEMP.replace(/\\/g, "/")')"
+          mkdir -p "$tmp/previous-release" "$tmp/previous-installed"
+          gh run download "$PREVIOUS_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name "vcpchat-desktop-$DESKTOP_TARGET" --dir "$tmp/previous-release"
+          (
+            cd "$tmp/previous-release"
+            node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          const [digest, name] = fs.readFileSync('SHA256SUMS', 'utf8').trim().split(/\s+/);
+          assert.match(name, /^VCPChat-[a-z0-9-]+\.(zip|tar\.gz)$/);
+          const hash = createHash('sha256');
+          for await (const chunk of fs.createReadStream(name)) hash.update(chunk);
+          assert.equal(hash.digest('hex'), digest);
+          NODE
+          )
+          run_gui=()
+          case "$RUNNER_OS" in
+            macOS) ditto -x -k "$tmp/previous-release/"*.zip "$tmp/previous-installed" ;;
+            Linux)
+              tar -xzf "$tmp/previous-release/"*.tar.gz -C "$tmp/previous-installed"
+              sudo chown root:root "$tmp/previous-installed/linux-unpacked/chrome-sandbox"
+              sudo chmod 4755 "$tmp/previous-installed/linux-unpacked/chrome-sandbox"
+              run_gui=(xvfb-run -a)
+              ;;
+            Windows)
+              seven_zip="$(node -p 'require("path").join(process.env.ProgramFiles, "7-Zip", "7z.exe").replace(/\\/g, "/")')"
+              "$seven_zip" x -y "$tmp/previous-release/"*.zip "-o$tmp/previous-installed"
+              ;;
+          esac
+          "${run_gui[@]}" node scripts/vcpchat-cds-upgrade-smoke.mjs \
+            "$tmp/previous-installed" "$tmp/desktop-installed" | tee release-output/cds-upgrade-rollback.jsonl
       - name: Upload verified candidate and receipts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
