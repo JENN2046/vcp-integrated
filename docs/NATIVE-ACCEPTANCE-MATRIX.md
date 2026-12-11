@@ -253,3 +253,12 @@ Windows x64 实机、原有桌面启停和配置接续、包含有效正式凭�
 - 作者的 Linux 与 Windows 通知监听器均从 VCPLog 读取 `vcp_log.data.type === 'agent_message'`，使用 `data.message` 作为正文。Integrated 桌面三平台共用 VCPLog 卡片与浮动通知，正式接入使用短时设备票据。 [LinuxNotify](https://github.com/lioensky/VCPToolBox/blob/main/LinuxNotify.py) · [WinNotify](https://github.com/lioensky/VCPToolBox/blob/main/WinNotify.py)
 - 启用 `UserNotification` 和 `usePluginResultAsMessage` 的本地同步插件成功返回原生消息后，Core 以 Work 的设备、工作空间和存储绑定匹配在线通知连接，并复核当前设备授权。事件沿用 VCPLog 格式供现有桌面显示。工具回执中的 `queued` 表示已交给连接发送，实际设备展示须独立验证。无来源绑定、离线或已撤权时返回 `unavailable`，该路径不进入全局回放缓存。
 - 定向回归使用真实 AgentMessage 子进程和 HTTPS/WebSocket 票据，覆盖当前桌面的收件、同工作空间另一设备和分布式通道隔离、无来源和错误存储/工作空间、插件失败与撤权，并核对共用桌面通知列表与浮层。正式发布后以一次真实通知验收 Mac 展示。历史图表跨设备访问独立跟踪。
+
+## JSO × 钉钉普通企业机器人 Phase 1 隔离验收
+
+VCP 基线 `868f9b2`，JSO 固定 `7e79e5d`。仅通过测试构造器注入适配器与合成 Stream 传输，正常宿主入口未装载。按钉钉 SDK 回调字段核对单聊文本、组织、机器人、员工 ID、发送者 ID 和私聊会话 ID。配置白名单固定接收者及其专用 JSOBoard 话题。回包目标来自同一绑定。 [钉钉 Stream 协议](https://opensource.dingtalk.com/developerpedia/docs/learn/stream/protocol/) · [SDK 回调类型](https://pkg.go.dev/github.com/open-dingtalk/dingtalk-stream-sdk-go/chatbot#BotCallbackDataModel)
+
+- Core 原子提交用户消息、Work 和幂等回执后才 ACK 当前 Stream 信封。重投以业务 `msgId` 去重，核对原身份、话题及内容。回复只取该 Work 已提交的助手消息。发送前在 Work 上认领并保存 `unknown`，有明确传输回执后才记作 `accepted`。重投保留未知发送结果，已完成 Work 复用原回执。
+- 隔离两轮使用真实 Core SQLite、原生执行与 TurnSink、JSO 原生 `read_state` 和 `preview_calendar`。JSO 夹具用两份合成 SQLite 数据库和各自的 planner 权限，启用 `query_only` 并核对事实未写入。模型响应及钉钉 ACK 与回包为合成夹具。覆盖双人隔离、错身份、群聊、重投、丢 ACK、成功 ACK 后断线、重开数据库、乱序回复关联、并发回包认领及 planner 不可用。
+- Node 24 的定向入口为 `JSO_TEST_ROOT=/path/to/pinned-jso npm run test:native -- -- core-jso-dingtalk.test.cjs`。仓库测试运行器从 Git 索引复制服务端文件，需在含本变更且已准备依赖与构建资产的树上运行。省略 `JSO_TEST_ROOT` 时，测试使用固定的合成 planner 数据。
+- 实际启用前仍需验收企业应用 SDK 的已认证会话、单聊字段实值、ACK 时限及重投行为，验证真实单聊发送权限、接收者绑定与平台验收回执，并确认 JSO 只读授权及 Provider 范围。ACK 成功后若进程在回包认领前退出，仅后续事件重投可继续该次回包。真实启用前需确认对账与恢复方式，保留未知结果。当前没有生产入口、真实钉钉发收或外部模型调用。
