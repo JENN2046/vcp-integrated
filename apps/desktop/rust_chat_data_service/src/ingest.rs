@@ -1639,6 +1639,7 @@ mod tests {
 
         let config = Arc::new(
             ServiceConfig::from_cli(Cli {
+                storage_layout: "cds-v1".into(),
                 app_data,
                 host: "127.0.0.1".to_string(),
                 port: 0,

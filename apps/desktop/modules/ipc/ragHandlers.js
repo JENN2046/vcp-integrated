@@ -234,7 +234,7 @@ function ensureRagOverlayWindow() {
     return ragOverlayWindow;
 }
 
-async function openRagObserverWindow() {
+async function openRagObserverWindow({ load } = {}) {
     if (ragObserverWindow && !ragObserverWindow.isDestroyed()) {
         if (!ragObserverWindow.isVisible()) {
             ragObserverWindow.show();
@@ -282,7 +282,6 @@ async function openRagObserverWindow() {
 
     const observerUrl = `file://${path.join(app.getAppPath(), 'RAGmodules', 'RAG_Observer.html')}?vcpLogUrl=${encodeURIComponent(vcpLogUrl)}&vcpLogKey=${encodeURIComponent(vcpLogKey)}&currentThemeMode=${encodeURIComponent(currentThemeMode)}`;
 
-    ragObserverWindow.loadURL(observerUrl);
     ragObserverWindow.setMenu(null);
 
     ragObserverWindow.once('ready-to-show', () => {
@@ -331,6 +330,9 @@ async function openRagObserverWindow() {
         ragOverlayReady = false;
         ragOverlayWindow = null;
     });
+    const observer = ragObserverWindow;
+    if (typeof load === 'function') await load(observer, observerUrl);
+    else await observer.loadURL(observerUrl);
 }
 
 function initialize(params) {

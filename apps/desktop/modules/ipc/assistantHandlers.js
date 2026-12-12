@@ -1,3 +1,4 @@
+const { stopOwnedChild } = require('../services/stopOwnedChild.cjs');
 // modules/ipc/assistantHandlers.js
 
 const { app, ipcMain, BrowserWindow, screen, nativeTheme, globalShortcut } = require('electron');
@@ -978,7 +979,9 @@ function hideAssistantBarAndStopListener() {
     });
 }
 
+let canStartSelection = () => true;
 async function startSelectionListener() {
+    if (!canStartSelection()) return;
     const generation = ++selectionListenerGeneration;
     const adapter = await ensureListenerAdapter();
     if (generation !== selectionListenerGeneration) return;
@@ -1159,6 +1162,7 @@ function createAssistantWindow(data) {
 
 async function initialize(options) {
     SETTINGS_FILE = options.SETTINGS_FILE;
+    canStartSelection = options.canStartSelection ?? (() => true);
     invalidateAssistantRuntimeCache({ all: true });
 
     await ensureListenerAdapter();
@@ -1354,8 +1358,10 @@ async function initialize(options) {
         }
     });
 
-    // Restore the saved listener independently of renderer initialization.
-    // Neither settings I/O nor the Rust READY handshake should gate the main window.
+}
+
+function restoreSelectionListener() {
+    // The desktop calls this after Ready. Keep settings I/O and the Rust handshake optional.
     const generation = selectionListenerGeneration;
     void loadAssistantSettingsCached().then(settings => {
         if (generation === selectionListenerGeneration && settings?.assistantEnabled === true) {
@@ -1371,7 +1377,14 @@ async function initialize(options) {
 module.exports = {
     initialize,
     startSelectionListener,
+    restoreSelectionListener,
     stopSelectionListener,
+    async shutdownForStartupFailure() {
+        const child = listenerAdapter?.process;
+        stopSelectionListener();
+        module.exports.stopMouseListener();
+        await stopOwnedChild(child);
+    },
     getSelectionListenerStatus: () => selectionListenerActive || (listenerAdapter ? listenerAdapter.isActive() : false),
     getAssistantWindows: () => ({ assistantWindow, assistantBarWindow }),
     hideAssistantBarAndStopListener,

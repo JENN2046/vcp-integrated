@@ -1248,6 +1248,7 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let config = Arc::new(
             ServiceConfig::from_cli(Cli {
+                storage_layout: "cds-v1".into(),
                 app_data: temp.path().into(),
                 host: "127.0.0.1".into(),
                 port: 0,

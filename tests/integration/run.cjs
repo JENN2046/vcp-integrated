@@ -23,6 +23,7 @@ if (!['all', 'core-local', 'core-remote', 'desktop-stream-close', 'desktop-lifec
 let out, cert, fingerprint, display, remoteFixture;
 const desktopRequire = createRequire(path.join(host, 'package.json'));
 const executable = process.env.ELECTRON_BIN || desktopRequire('electron');
+const { CDS_STORAGE_DIRECTORY } = desktopRequire('./modules/services/chatDataService/lifecycle');
 
 async function isolatedDisplay(root) {
     const binary = process.env.XVFB_BIN || 'Xvfb';
@@ -170,7 +171,7 @@ async function runCase(root, mode) {
         assert(client.events.some(e=>e.event==='electron-ready' && e.data.sandbox && e.data.version===desktopRequire('electron/package.json').version));
         const cds = await waitUntil(async () => {
             try {
-                const lock=read(path.join(profiles[profileRole],'databases/chat_data_service.lock'));
+                const lock=read(path.join(profiles[profileRole],CDS_STORAGE_DIRECTORY, 'chat_data_service.lock'));
                 const exe=await fsp.readlink('/proc/'+lock.pid+'/exe');
                 if (exe.endsWith('/vcp_chat_data_service')) return {pid:lock.pid,sha256:sha(exe)};
             } catch(e) { if(e.code!=='ENOENT') throw e; }

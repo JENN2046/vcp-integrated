@@ -2,6 +2,17 @@ name: Desktop Release Candidates
 
 on:
   workflow_dispatch:
+    inputs:
+      rollback_reference_run:
+        description: 'Optional previous Desktop Release Candidates run to exercise Profile rollback'
+        type: string
+      reuse_windows_candidate_run:
+        description: 'Verify rollback from an already-built Windows PR archive'
+        type: string
+      verify_history_continuity:
+        description: 'Rebuild only CDS and verify History changes across rollback'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'apps/desktop/**'
@@ -14,6 +25,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: desktop-release-${{ github.ref }}
@@ -36,6 +48,7 @@ env:
 
 jobs:
   candidate:
+    if: github.event_name != 'workflow_dispatch' || inputs.reuse_windows_candidate_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -224,6 +237,14 @@ jobs:
           & $electron ../../scripts/verify-packed-plugin-lifecycle.cjs $asar | Tee-Object release-output/plugin-lifecycle.txt
           Copy-Item (Join-Path $resources 'vcp-runtime-closure.json') release-output/
           Remove-Item release-output/application.log
+      - name: Verify CDS Profile upgrade and rollback with previous release
+        if: github.event.pull_request.number == 48 || (github.event_name == 'workflow_dispatch' && inputs.rollback_reference_run != '')
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RUN: ${{ inputs.rollback_reference_run || '48750163151' }}
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: bash scripts/verify-cds-rollback-from-artifact.sh | tee release-output/cds-upgrade-rollback.jsonl
       - name: Upload verified candidate and receipts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -240,3 +261,36 @@ jobs:
           if-no-files-found: ignore
           compression-level: 0
           retention-days: 1
+
+  verify-existing-windows:
+    name: Verify CDS rollback with archived Windows candidate
+    if: github.event_name == 'workflow_dispatch' && inputs.reuse_windows_candidate_run != ''
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      DESKTOP_TARGET: win32-x64
+      PREVIOUS_RUN: ${{ inputs.rollback_reference_run || '48750163151' }}
+      CANDIDATE_RUN: ${{ inputs.reuse_windows_candidate_run }}
+      MSYS2_ARG_CONV_EXCL: '*'
+      VERIFY_CDS_HISTORY: ${{ inputs.verify_history_continuity }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.1'
+      - name: Build only the changed native CDS
+        if: inputs.verify_history_continuity
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal
+          node rust_chat_data_service/build-runtime.js
+      - name: Reopen archived releases and verify rollback
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify-cds-rollback-from-artifact.sh | tee cds-upgrade-rollback.jsonl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-cds-upgrade-rollback-receipt
+          path: apps/desktop/cds-upgrade-rollback.jsonl
+          if-no-files-found: error

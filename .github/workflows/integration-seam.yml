@@ -15,14 +15,75 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  startup-lifecycle:
+    name: Desktop startup lifecycle (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x64
+          - runner: windows-2022
+            target: win32-x64
+          - runner: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    env:
+      DESKTOP_TARGET: ${{ matrix.target }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      npm_config_replace_registry_host: always
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.1'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install locked Electron and generate preloads
+        run: |
+          node -e 'if (process.platform + "-" + process.arch !== process.env.DESKTOP_TARGET) process.exit(1)'
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            ubuntu_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${ubuntu_sources[@]}" update
+            sudo apt-get "${ubuntu_sources[@]}" install -y --no-install-recommends xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+          fi
+          npm ci --install-links=false --ignore-scripts --no-audit --no-fund
+          node node_modules/electron/install.js
+          npm run build:preloads
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo chown root:root node_modules/electron/dist/chrome-sandbox
+            sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+          fi
+      - name: Inject faults in the desktop and verify restart
+        run: |
+          run_gui=()
+          if [[ "$RUNNER_OS" == Linux ]]; then run_gui=(xvfb-run -a); fi
+          "${run_gui[@]}" node --test tests/startup-lifecycle.test.cjs
+
   seam:
     name: Integration Seam Gate
+    needs: startup-lifecycle
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
       CHROME_BIN: /usr/bin/google-chrome
       npm_config_replace_registry_host: always
     steps:
+      - name: Require all desktop startup lifecycle jobs
+        env:
+          LIFECYCLE_RESULT: ${{ needs.startup-lifecycle.result }}
+        run: test "$LIFECYCLE_RESULT" = success
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false

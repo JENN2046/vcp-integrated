@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -24,6 +24,15 @@ use crate::{
         unhealthy_topic_sentinel_hash,
     },
 };
+
+fn set_filesystem_dirty(connection: &Connection) -> Result<()> {
+    connection.execute(
+        "INSERT INTO service_meta(key, value) VALUES('filesystem_dirty', '1')
+         ON CONFLICT(key) DO UPDATE SET value='1'",
+        [],
+    )?;
+    Ok(())
+}
 
 const SCHEMA_V3: &str = r#"
 CREATE TABLE IF NOT EXISTS owners (
@@ -492,13 +501,15 @@ impl Database {
     }
 
     pub fn mark_filesystem_dirty(&self) -> Result<()> {
-        let connection = self.connection.lock();
-        connection.execute(
-            "INSERT INTO service_meta(key, value) VALUES('filesystem_dirty', '1')
-             ON CONFLICT(key) DO UPDATE SET value='1'",
-            [],
-        )?;
-        Ok(())
+        set_filesystem_dirty(&self.connection.lock())
+    }
+
+    /// Record recovery before the host consumes the evidence of a rollback.
+    /// The caller holds the offline mirror's instance lock.
+    pub fn mark_existing_mirror_dirty(path: &Path) -> Result<()> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        set_filesystem_dirty(&connection)
     }
 
     pub fn filesystem_dirty(&self) -> Result<bool> {
@@ -506,9 +517,30 @@ impl Database {
         Ok(meta_optional_i64(&connection, "filesystem_dirty")? != Some(0))
     }
 
-    pub fn mark_clean_shutdown(&self) -> Result<()> {
+    pub fn settings_stamp_matches(&self, current: Option<&str>) -> Result<bool> {
+        let Some(current) = current else {
+            return Ok(false);
+        };
+        let saved: Option<String> = self.connection.lock().query_row(
+            "SELECT value FROM service_meta WHERE key='cds_settings_stamp'",
+            [],
+            |row| row.get(0),
+        ).optional()?;
+        Ok(saved.as_deref() == Some(current))
+    }
+
+    pub fn mark_clean_shutdown(&self, settings_stamp: Option<&str>) -> Result<()> {
         let mut connection = self.connection.lock();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(stamp) = settings_stamp {
+            transaction.execute(
+                "INSERT INTO service_meta(key, value) VALUES('cds_settings_stamp', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [stamp],
+            )?;
+        } else {
+            transaction.execute("DELETE FROM service_meta WHERE key='cds_settings_stamp'", [])?;
+        }
         transaction.execute(
             "INSERT INTO service_meta(key, value) VALUES('filesystem_dirty', '0')
              ON CONFLICT(key) DO UPDATE SET value='0'",
@@ -3047,7 +3079,7 @@ mod tests {
         assert!(first_state.integrity_checked);
         assert!(first_state.requires_startup_reconcile());
         first
-            .mark_clean_shutdown()
+            .mark_clean_shutdown(None)
             .expect("commit clean first shutdown");
         drop(first);
 
@@ -3084,7 +3116,7 @@ mod tests {
         );
 
         database
-            .mark_clean_shutdown()
+            .mark_clean_shutdown(None)
             .expect("commit clean shutdown");
         assert!(!database.filesystem_dirty().expect("read clean state"));
     }
@@ -3237,7 +3269,7 @@ mod tests {
         );
 
         database
-            .mark_clean_shutdown()
+            .mark_clean_shutdown(None)
             .expect("complete migrated clean shutdown");
         drop(database);
         let clean = Database::open(&path).expect("reopen migrated database");

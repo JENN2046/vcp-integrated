@@ -24,7 +24,7 @@ function main(gate,distributed,gui={cleanupForQuit:async()=>{}},extra={}){
  const context={quitAdmission:gate,prepareProjectForgeQuit:async()=>true,cancelProjectForgeQuit:async()=>{},appQuitCleanupPromise:null,distributedServer:distributed,projectForgeHandlers:gui,
  historyWatcherLeases:{dispose:async()=>events.push('history')},localSttHandlers:{shutdown:()=>events.push('voice')},voiceHandlers:{shutdownVoiceInputEngine:async()=>{}},
  getAgentMoodStore:()=>null,appFeatures:{disposeAll:async()=>events.push('features')},chatDataService:null,loomManager:null,workspaceHandlers:{dispose:()=>events.push('workspace')},historyMutationQueue:null,historyAuthority:null,topicAdmissionHost:null,topicConversationResolver:null,nativeSyncLifecycle:null,startupTeardownStarted:false,pluginAgentOperationService:{},chartService:null,stopAudioEngine:async()=>events.push('audio'),
- mainWindow:null,console:{log(){},warn(){}},quitCleanupSettled:false,isFinalizingQuit:false,app:{on:(name,cb)=>context.beforeQuit=cb,quit:()=>events.push('quit')},...extra};
+ mainWindow:null,startupFinished:true,console:{log(){},warn(){}},quitCleanupSettled:false,isFinalizingQuit:false,app:{on:(name,cb)=>context.beforeQuit=cb,quit:()=>events.push('quit')},...extra};
  vm.createContext(context);vm.runInContext(s.slice(s.indexOf('async function performQuitCleanup()'),s.indexOf('// --- Main Window Creation ---')),context);
  vm.runInContext(s.slice(s.indexOf("    app.on('before-quit'"),s.indexOf("    app.on('will-quit'")),context);
  return {context,events,quit:()=>context.beforeQuit({preventDefault:()=>events.push('prevent')})};

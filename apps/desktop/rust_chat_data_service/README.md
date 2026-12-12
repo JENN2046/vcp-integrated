@@ -96,7 +96,7 @@ vcp_chat_data_service --app-data ../AppData --port 0
 
 ```text
 AppData/
-├── databases/
+├── .vcp-cds/
 │   ├── chat_data.sqlite3
 │   ├── chat_data.sqlite3-wal
 │   ├── chat_data.sqlite3-shm
@@ -107,7 +107,11 @@ AppData/
 └── UserData/
 ```
 
-Node 消费者不得直接打开中央 SQLite 或 Tantivy 目录。
+Node 消费者不得直接打开中央 SQLite 或 Tantivy 目录。Electron 主进程在获取 Profile 单实例锁之后、打开 Chromium Session 之前调用 CDS 保留旧 `databases`。CDS 先检查旧写入锁，再在同一文件系统原子移动旧目录。已存在的 `.vcp-cds` 保持为当前存储。归档旧版本重新生成的 `databases` 前，持久设置现有数据库的 `filesystem_dirty`。下次启动通过原有 reconcile 读取回退期间写入的 History，归档后中断也保留该意图。旧派生目录整体保留在 `.vcp-cds-legacy-*/databases`。保留目录不会参与写入。
+
+CDS 正常退出时记录桌面设置及其备份的文件元数据。即使回退期间完全停用了 CDS，重新启用所经过的配置文件变化也会使已有镜像在下次启动时设置 `filesystem_dirty` 并恢复。稳定设置的快路径只核对这两个文件的元数据。
+
+Chromium 的 Session 路径沿用原配置。旧发行版回退仍使用它自己的 `databases` 和派生索引，不会打开或清理新版的 `.vcp-cds`。正常升级无需移动设备身份、原生 History 或 Core 数据。
 
 ## 身份模型
 
