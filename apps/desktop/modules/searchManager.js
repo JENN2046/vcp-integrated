@@ -1,6 +1,7 @@
 // V-Chat Search Manager
 // This module handles the global search functionality.
 
+import { isCompositionKey, macChatCommand } from './renderer/mainChatKeys.js';
 import { scopeCss } from './renderer/contentProcessor.js';
 
 import { collectToolDataRanges } from './renderer/toolResultRegions.js';
@@ -63,9 +64,12 @@ const searchManager = {
     setupGlobalShortcuts() {
         // 仅绑定全局快捷键，不涉及模态框内部元素
         window.addEventListener('keydown', (e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
+            if (e.defaultPrevented || isCompositionKey(e)) return;
+            const macCommand = macChatCommand(e, window);
+            if (macCommand === 'skip') return;
+            if (macCommand === 'find' || ((e.ctrlKey || e.metaKey) && e.key === 'f')) {
                 e.preventDefault();
-                this.openModal();
+                this.openModal({ currentSession: macCommand === 'find' });
             }
             // Esc 键关闭逻辑移至 setupModalEventListeners 或在 openModal 中动态判断
             if (e.key === 'Escape' && this.elements.modal && this.elements.modal.style.display !== 'none') {
@@ -104,7 +108,7 @@ const searchManager = {
         });
     },
 
-    async openModal() {
+    async openModal({ currentSession = false } = {}) {
         // 🟢 确保模态框已实例化，并始终通过 uiHelper 广播可见性事件以维护 OverlayCoordinator 租约
         this.uiHelper?.openModal?.('globalSearchModal');
 
@@ -115,6 +119,18 @@ const searchManager = {
         this.elements.input?.select();
         if (this.elements.resultsContainer && !this.elements.resultsContainer.childElementCount) {
             this.elements.resultsContainer.innerHTML = '<p class="search-status-message search-status-message--empty">输入关键词，查找任意助手或群组中的聊天记录。</p>';
+        }
+        // The template initially selects every owner. Set the scope before
+        // awaiting the directory so a quick Enter cannot search all topics.
+        if (currentSession && this.currentSelectedItemRef?.get()?.id && this.currentTopicIdRef?.get()) {
+            const select = this.elements.agentSelect;
+            if (select && !select.querySelector('option[value="current-session"]')) {
+                const option = document.createElement('option');
+                option.value = 'current-session';
+                option.textContent = '当前会话';
+                select.prepend(option);
+            }
+            if (select) select.value = 'current-session';
         }
         await this.populateAgentSelect();
     },

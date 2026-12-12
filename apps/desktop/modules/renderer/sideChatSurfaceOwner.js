@@ -5,6 +5,7 @@
 'use strict';
 
 import { escapeHtmlValue as escapeHtml } from '../ui-system/text-escape.js';
+import { isCompositionKey } from './mainChatKeys.js';
 import { createSideChatShell } from './side-chat/shell.js';
 import { createSideChatComposerState } from './side-chat/composer-state.js';
 import { createSideChatScrolling } from './side-chat/scrolling.js';
@@ -387,6 +388,7 @@ export async function mountSideChatSurface(container, {
     // Composer event handling
     textarea.addEventListener('compositionstart', () => { isComposing = true; });
     textarea.addEventListener('compositionend', () => { isComposing = false; });
+    textarea.addEventListener('blur', () => { isComposing = false; });
 
     textarea.addEventListener('input', () => {
         textarea.style.height = 'auto';
@@ -395,13 +397,14 @@ export async function mountSideChatSurface(container, {
     });
 
     textarea.addEventListener('keydown', (e) => {
+        if (e.defaultPrevented || e.repeat || isComposing || isCompositionKey(e)) return;
         // 生成中按 Esc 停止；只认输入框里的 Esc，不和侧栏里菜单、搜索的 Esc 抢
-        if (e.key === 'Escape' && !isComposing && !e.defaultPrevented && activeSendController) {
+        if (e.key === 'Escape' && activeSendController) {
             e.preventDefault();
             onStop();
             return;
         }
-        if (e.key === 'Enter' && !e.shiftKey && !isComposing && e.keyCode !== 229) {
+        if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             form.requestSubmit();
         }

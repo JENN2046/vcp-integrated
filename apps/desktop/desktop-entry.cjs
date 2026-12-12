@@ -9,5 +9,8 @@ try {
 } catch (error) {
     console.error('[Main] Failed to load the desktop:', error);
     recordFatal(error, 'desktop-entry');
+    if (error.code === 'MAC_PROFILE_UNVERIFIED' && !process.env.VCPCHAT_BOOTSTRAP_OPERATION_ID) {
+        require('electron').dialog.showErrorBox('VCPChat 无法启动', error.message);
+    }
     void exitFailedStartup(app);
 }

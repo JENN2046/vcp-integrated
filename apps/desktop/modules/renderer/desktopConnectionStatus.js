@@ -61,6 +61,13 @@ export function getDesktopConnectionProjection(win) {
             if (typeof off === 'function') scope.own(off, method, 'ipc-subscription');
         }
     }
+    // Network changes can occur without a sleep/wake cycle. Let the main
+    // process check the current sockets, never pass settings or credentials.
+    if (win.navigator?.platform?.startsWith('Mac') && api.applyNativeConnections) {
+        scope.listen(win, 'online', () => {
+            void api.applyNativeConnections('network-restored').catch(() => {});
+        });
+    }
     scope.listen(win, 'beforeunload', () => { void owner.dispose(); });
     scope.listen(win.document, 'modal-visibility-changed', event => {
         if (event.detail?.modalId === 'globalSettingsModal' && event.detail.active === false) {

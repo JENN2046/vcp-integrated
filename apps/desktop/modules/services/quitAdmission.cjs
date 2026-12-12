@@ -6,6 +6,7 @@ function createQuitAdmission() {
     let closing = false;
     let idle = null;
     return {
+        isBusy() { return closing || active > 0; },
         assertOpen() {
             if (closing) throw Object.assign(new Error('APPLICATION_SHUTTING_DOWN'), { code: 'APPLICATION_SHUTTING_DOWN' });
         },

@@ -108,6 +108,86 @@ async function mountAgentSettings(dom, document) {
     return { sm, form, state, save };
 }
 
+test('sticky actions follow the mounted settings view without polling hidden windows', withDom(async (dom, document) => {
+    const win = dom.window;
+    const tab = document.getElementById('tabContentSettings');
+    const host = document.getElementById('agentSettingsContainer');
+    const group = document.createElement('div');
+    const surface = surfaceModule.createSettingsSidebarSurface({ document });
+    win.VCPSettingsSidebar = surface;
+    surface.register('agent', host);
+    surface.register('group', group);
+    schema.renderGroupSettingsSurface(group, document);
+
+    let hidden = false, height = 250, reads = 0, intervals = 0;
+    Object.defineProperty(document, 'hidden', { get: () => hidden });
+    Object.defineProperties(tab, {
+        scrollHeight: { get: () => { reads++; return height; } },
+        clientHeight: { value: 250 }
+    });
+    const pending = new Map(), observed = new Set();
+    let frame = 0;
+    const flush = () => {
+        const callbacks = [...pending.values()];
+        pending.clear();
+        callbacks.forEach(callback => callback());
+    };
+    win.requestAnimationFrame = fn => { pending.set(++frame, fn); return frame; };
+    win.cancelAnimationFrame = id => pending.delete(id);
+    globalThis.setInterval = () => ++intervals;
+    let resized;
+    win.ResizeObserver = class {
+        constructor(callback) { resized = callback; }
+        observe(node) { observed.add(node); }
+        disconnect() { observed.clear(); }
+    };
+    await mountAgentSettings(dom, document);
+    assert.equal(intervals, 0, 'the settings tab should not have a permanent timer');
+    const atBottom = () => tab.querySelector('.form-actions').classList.contains('scrolled-to-bottom');
+    for (let i = 0; i < 50; i++) {
+        const isAgent = i % 2 === 0;
+        surface.show(isAgent ? 'agent' : 'group');
+        flush();
+        assert.equal(atBottom(), true);
+        assert.equal(observed.has(isAgent ? group : host), false, 'detached view was retained');
+    }
+    const previous = reads;
+    height = 310;
+    resized();
+    resized();
+    tab.dispatchEvent(new win.Event('scroll'));
+    flush();
+    assert.equal(reads, previous + 1, 'one geometry read per frame');
+    assert.equal(atBottom(), true, 'preserve the 60px exit threshold');
+    height++;
+    resized();
+    flush();
+    assert.equal(atBottom(), false);
+
+    const background = reads;
+    height = 260;
+    resized();
+    hidden = true;
+    document.dispatchEvent(new win.Event('visibilitychange'));
+    tab.dispatchEvent(new win.Event('scroll'));
+    flush();
+    assert.equal(reads, background);
+    assert.equal(observed.size, 0);
+    hidden = false;
+    document.dispatchEvent(new win.Event('visibilitychange'));
+    flush();
+    assert.equal(atBottom(), true, 'recheck the 10px enter threshold when visible again');
+    surface.setPanelActive(false);
+    flush();
+    assert.equal(observed.size, 0);
+    surface.setPanelActive(true);
+    win.dispatchEvent(new win.Event('pagehide'));
+    assert.equal(observed.size, 0);
+    document.dispatchEvent(new win.Event('visibilitychange'));
+    tab.dispatchEvent(new win.Event('scroll'));
+    assert.equal(pending.size, 0);
+}));
+
 test('adding or editing a regex rule in the modal marks the Agent form unsaved', withDom(async (dom, document) => {
     const { sm, state, save } = await mountAgentSettings(dom, document);
     await save();

@@ -441,6 +441,20 @@ class DistributedServer {
 
     whenIdle() { return quitAdmission.whenIdle(); }
 
+    // Only affect the transport of an already running Core node. Do not
+    // reinitialize plugins, replace a device, or interrupt an admitted call.
+    recoverTransport(socket) {
+        if (this.stopped || this.draining || !this.coreWsAccess || this.coreConnectPending ||
+            socket !== this.ws || quitAdmission.isBusy() || this.nativeConversationClient?.hasPending()) return;
+        if (socket?.readyState === WebSocket.OPEN) {
+            socket.terminate(); // its own close handler owns the retry
+        } else if (this.reconnectTimeoutId && (!socket || socket.readyState === WebSocket.CLOSED)) {
+            clearTimeout(this.reconnectTimeoutId);
+            this.reconnectTimeoutId = null;
+            return this.connect();
+        }
+    }
+
     connect() {
         if (this.stopped || this.draining) {
             console.log(`[${this.serverName}] Server is stopped, not connecting.`);

@@ -41,3 +41,39 @@ keyring when replacing application files.
 The archive receipts describe the GitHub runner environments. Signing,
 notarization, network updates and A→B Profile continuity are separate acceptance
 steps.
+
+## Mac desktop development and local updates
+
+The macOS package can open an existing, paired
+`~/Library/Application Support/VCPChat/profile` directly. It checks the remote
+marker and device file metadata before taking the existing Profile lock. It
+refuses conflicting bindings or a second populated default directory. An
+explicit `VCPCHAT_APP_DATA_DIR` still selects an isolated profile. Keep the
+previous program and launcher until the new entry has been verified. Do not
+erase a binding or re-pair as an upgrade workaround.
+
+In a compatible, user-owned Mac bundle, select **从本地安装更新…**, choose the
+local ZIP, and select a trusted SHA256SUMS file containing the exact archive
+name. Compare the displayed SHA-256 against the independently obtained release
+record before accepting. A checksum from the same untrusted source cannot
+establish publisher identity. This action requires a complete local download.
+It does not enable a network feed or relax macOS security policy.
+
+The updater requires both versions to contain the Mac update components.
+The first transition from older releases still needs a separately verified,
+side-by-side install. Packaging compiles a small Darwin filesystem exchange
+helper on the build Mac. Clients need no compiler. The updater preserves
+quarantine, checks the bundle and runtime files, and uses normal application
+quit. Finish terminal sessions and local operations before updating. After
+exit it exchanges the bundles on the same volume and waits for a fresh launch
+receipt, including CDS and existing remote session checks when enabled. On a
+confirmed pre-ready exit with a free Profile lock it restores the previous
+program. A timeout with uncertain process ownership does not authorize a
+second launch. Inspect the private sibling `.vcp-update-*/result.json` and
+the retained bundle before recovery. Never revert the Core database.
+
+On macOS, the main chat window accepts ⌘, for settings, ⌘N for a new topic and
+⌘F for search scoped to the current session when available. Closing the window
+keeps the client running. Use ⌘Q to quit. The tray context menu shows the last
+known notification and distributed connection states. Recovery checks the
+existing Core session and observation channels without resubmitting Work.

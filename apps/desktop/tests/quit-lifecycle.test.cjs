@@ -7,6 +7,7 @@ function manager(gate){
  const source=fs.readFileSync(path.join(root,'VCPDistributedServer/Plugin.js'),'utf8');
  const ctx={__dirname:'/isolated',process:{env:{}},console:{log(){},error(){},warn(){}},module:{exports:{}},require:id=>{
   if(id==='../modules/services/quitAdmission.cjs')return gate;
+  if(id==='./pluginState.cjs')return require('../VCPDistributedServer/pluginState.cjs');
   if(id==='../modules/diagnostics/bootProfile')return require('../modules/diagnostics/bootProfile');
   if(id==='fs')return {promises:{}};if(id==='path')return path;
   if(id==='child_process')return {};if(id==='dotenv'||id==='node-schedule')return {};
@@ -24,7 +25,7 @@ function main(gate,distributed,gui={cleanupForQuit:async()=>{}},extra={}){
  const context={quitAdmission:gate,prepareProjectForgeQuit:async()=>true,cancelProjectForgeQuit:async()=>{},appQuitCleanupPromise:null,distributedServer:distributed,projectForgeHandlers:gui,
  historyWatcherLeases:{dispose:async()=>events.push('history')},localSttHandlers:{shutdown:()=>events.push('voice')},voiceHandlers:{shutdownVoiceInputEngine:async()=>{}},
  getAgentMoodStore:()=>null,appFeatures:{disposeAll:async()=>events.push('features')},chatDataService:null,loomManager:null,workspaceHandlers:{dispose:()=>events.push('workspace')},historyMutationQueue:null,historyAuthority:null,topicAdmissionHost:null,topicConversationResolver:null,nativeSyncLifecycle:null,startupTeardownStarted:false,pluginAgentOperationService:{},chartService:null,stopAudioEngine:async()=>events.push('audio'),
- mainWindow:null,startupFinished:true,console:{log(){},warn(){}},quitCleanupSettled:false,isFinalizingQuit:false,app:{on:(name,cb)=>context.beforeQuit=cb,quit:()=>events.push('quit')},...extra};
+ mainWindow:null,startupFinished:true,console:{log(){},warn(){}},quitCleanupSettled:false,isFinalizingQuit:false,app:{on:(name,cb)=>context.beforeQuit=cb,emit:name=>context.lastEvent=name,quit:()=>events.push('quit')},...extra};
  vm.createContext(context);vm.runInContext(s.slice(s.indexOf('async function performQuitCleanup()'),s.indexOf('// --- Main Window Creation ---')),context);
  vm.runInContext(s.slice(s.indexOf("    app.on('before-quit'"),s.indexOf("    app.on('will-quit'")),context);
  return {context,events,quit:()=>context.beforeQuit({preventDefault:()=>events.push('prevent')})};
@@ -37,6 +38,7 @@ test('held GUI or tool work refuses quit without starting any teardown, then idl
   const guiHandlers=new Map();gate.guardIpcMain({handle:(name,cb)=>guiHandlers.set(name,cb)}).handle('revert',()=>hold.promise);
   const pending=kind==='GUI'?guiHandlers.get('revert')():p.processToolCall('ProjectForge',{});
   const d=server(gate,p),app=main(gate,d);await app.quit();
+  assert.equal(app.context.lastEvent,'vcp:update-cancelled');
   assert.equal(calls,0);assert.deepEqual(d.events,[]);assert.deepEqual(app.events,['prevent']);
   assert.equal(app.context.distributedServer,d);assert.equal(app.context.quitCleanupSettled,false);
   hold.resolve('done');await pending;await app.quit();
@@ -91,6 +93,7 @@ test('WS admission encloses execution and result delivery; late calls receive de
 test('cancelled dirty editor quit performs no cleanup and reopens admission',async()=>{
  const gate=createQuitAdmission();let cleanup=0;const app=main(gate,{stop:async()=>cleanup++});
  app.context.prepareProjectForgeQuit=async()=>false;await app.quit();
+ assert.equal(app.context.lastEvent,'vcp:update-cancelled');
  assert.equal(cleanup,0);assert.equal(await gate.run(()=>true),true);assert.equal(app.context.isFinalizingQuit,false);
  app.context.prepareProjectForgeQuit=async()=>true;await app.quit();assert.equal(cleanup,1);assert.equal(app.events.at(-1),'quit');
 });

@@ -845,6 +845,7 @@ function toggleEditMode(messageItem, message) {
         }
         textarea.addEventListener('input', () => uiHelper.autoResizeTextarea(textarea));
         textarea.addEventListener('keydown', (event) => {
+            if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
             if (event.key === 'Escape') {
                 cancelButton.click();
             }
