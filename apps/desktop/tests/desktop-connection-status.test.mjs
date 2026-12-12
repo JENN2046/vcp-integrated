@@ -33,10 +33,12 @@ async function fixture(t, options = {}) {
     for (const name of ['window', 'document', 'CustomEvent', 'HTMLElement', 'MutationObserver']) {
         previous[name] = globalThis[name]; globalThis[name] = dom.window[name];
     }
+    if (options.platform) Object.defineProperty(dom.window.navigator, 'platform', {value: options.platform});
     let core = options.core ?? connectedCore(), native = options.native ?? nativeStatus();
     let coreListener, nativeListener;
     const calls = { core: 0, native: 0, settings: 0, uncore: 0, unnative: 0, order: [] };
     dom.window.chatAPI = {
+        applyNativeConnections: options.applyNativeConnections,
         onCoreConnectionStatus(callback) {
             calls.order.push('subscribe-core'); coreListener = callback;
             return () => { calls.uncore++; coreListener = null; };
@@ -227,4 +229,15 @@ test('detached settings subscribers stop receiving pushes after their panel was 
     target.remove();
     f.emitNative(nativeStatus({ revision: 2 }));
     assert.equal(deliveries, 1);
+});
+
+test('only the Mac desktop asks for transport recovery on network return and releases the listener', async t => {
+    const events = [];
+    const applyNativeConnections = async intent => { events.push(intent); };
+    const f = await fixture(t, { platform: 'MacIntel', applyNativeConnections });
+    const online = () => f.dom.window.dispatchEvent(new f.dom.window.Event('online'));
+    online();
+    await f.dispose();
+    online();
+    assert.deepEqual(events, ['network-restored']);
 });

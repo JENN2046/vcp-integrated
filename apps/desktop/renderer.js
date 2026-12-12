@@ -425,6 +425,7 @@ mainChatSettingsPresentationOwner.configureStartup({
  
  // --- Initialization ---
  mainChatDomListenerOwner.add(document, 'DOMContentLoaded', async () => {
+    if (/^Mac/.test(window.navigator?.platform || '')) document.documentElement.dataset.vcpMac = 'true';
     window.notificationRenderer?.configureCapabilities?.({
         filterManager: window.filterManager,
         listenerOwner: mainChatDomListenerOwner,

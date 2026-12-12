@@ -231,7 +231,11 @@ function getHistoryWatcherOwner(sender) {
 }
 // --- Configuration Paths ---
 const PROJECT_ROOT = __dirname; // __dirname is the directory of main.js
-const isolatedAppDataRoot = process.env.VCPCHAT_APP_DATA_DIR?.trim();
+const isolatedAppDataRoot = require('./modules/bootstrap/mac-profile.cjs').resolveDesktopProfile({ app });
+const macDailyProfile = Boolean(isolatedAppDataRoot && !process.env.VCPCHAT_APP_DATA_DIR?.trim());
+if (macDailyProfile) {
+    process.env.VCPCHAT_APP_DATA_DIR = isolatedAppDataRoot;
+}
 if (isolatedAppDataRoot || app.isPackaged) {
     const profile = isolatedAppDataRoot ? path.resolve(isolatedAppDataRoot) : app.getPath('userData');
     // Chromium may fail to acquire a lock on a file and report a duplicate
@@ -308,6 +312,7 @@ let mainWindow;
 let tray = null;
 let vcpLogWebSocket;
 let nativeConnections = null;
+let macTrayStatus = null;
 let openChildWindows = [];
 let scholarAgent = null;
 let distributedServer = null; // To hold the distributed server instance
@@ -348,6 +353,7 @@ const managedBootstrapOperationId = process.env.VCPCHAT_BOOTSTRAP_OPERATION_ID?.
 const managedBootstrapStateRoot = process.env.VCPCHAT_STATE_DIR?.trim() || null;
 const nativeLauncherProgressEnabled = process.env.VCP_LAUNCHER_PROTOCOL === '1';
 let startupFinished = false;
+let macUpdateVerified = false;
 let startupQuitRequested = false;
 let startupFailurePromise = null;
 const startupCleanups = [];
@@ -409,7 +415,7 @@ function finishStartup(checks) {
             stateRoot: managedBootstrapStateRoot,
             operationId: managedBootstrapOperationId,
             buildId: process.env.VCPCHAT_BUILD_ID?.trim() || null,
-            checks,
+            checks: macUpdateVerified ? { ...checks, macUpdate: 'ready' } : checks,
         });
     } else if (!isRagObserverOnlyMode && !isAutoOpenDesktop) {
         publishNativeSplashReady();
@@ -1213,6 +1219,7 @@ function createTray() {
 
     // 挂钩的菜单项会随功能状态变化：收到 tray:refresh 时刷新（见下面）
     const buildContextMenu = () => Menu.buildFromTemplate([
+        ...(process.platform === 'darwin' ? require('./modules/services/macTray.cjs').connectionMenuItems(macTrayStatus) : []),
         {
             label: '显示/隐藏主窗口',
             click: () => {
@@ -1276,7 +1283,7 @@ function createTray() {
 
 
 // --- App Lifecycle ---
-const ownsProfileLock = !process.argv.includes('--allow-multiple-instances');
+const ownsProfileLock = macDailyProfile || !process.argv.includes('--allow-multiple-instances');
 const gotTheLock = !ownsProfileLock || app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
@@ -1521,6 +1528,7 @@ if (!gotTheLock) {
             readSettings: () => appSettingsManager.readSettings(),
             WebSocket: require('ws'),
             createDistributedServer: createNativeDistributedServer,
+            powerMonitor: process.platform === 'darwin' ? powerMonitor : null,
             getCoreAccess: async () => {
                 if (nativeSyncLifecycle?.getNativeWsAccess) return nativeSyncLifecycle.getNativeWsAccess();
                 const metadata = await require('./modules/nativeSyncDesktopRuntime').readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
@@ -1529,6 +1537,7 @@ if (!gotTheLock) {
             },
             onDistributedServer: server => { distributedServer = server; },
             onStatusChanged: status => {
+                if (process.platform === 'darwin') macTrayStatus = status;
                 settingsHandlers.publishNativeStatus(status);
                 if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
                 mainWindow.webContents.send('native-connections:status', status);
@@ -1551,6 +1560,7 @@ if (!gotTheLock) {
             }
         });
         onStartupCleanup('native connections', async () => {
+            nativeConnections.disposeRecovery();
             nativeConnections.disconnectNotifications();
             await distributedServer?.stop();
         });
@@ -1643,6 +1653,15 @@ if (!gotTheLock) {
                 label: app.name,
                 submenu: [
                     { role: 'about' },
+                    ...(app.isPackaged && ownsProfileLock ? [require('./modules/bootstrap/mac-update.cjs').localUpdateMenu({
+                        app, dialog, profile: APP_DATA_ROOT_IN_PROJECT,
+                        canStart: () => startupFinished && !isFinalizingQuit && !quitAdmission.isBusy() &&
+                            !distributedServer?.nativeConversationClient?.hasPending() &&
+                            !TERMINAL_EXECUTOR_PATHS.some(file => {
+                                const state = originalRequire.cache[file]?.exports?.getSessionState?.();
+                                return state?.running || state?.busy || state?.unresolved || state?.queuedTasks;
+                            })
+                    })] : []),
                     { type: 'separator' },
                     { role: 'services' },
                     { type: 'separator' },
@@ -2350,8 +2369,10 @@ if (!gotTheLock) {
         // VCPMobileSync 索引、插件发现和网络监听。
 
         app.on('activate', () => {
+            if (isFinalizingQuit || app.isQuitting) return;
             // On macOS, re-show the main window when the dock icon is clicked.
             if (mainWindow && !mainWindow.isDestroyed()) {
+                if (mainWindow.isMinimized()) mainWindow.restore();
                 if (!mainWindow.isVisible()) {
                     mainWindow.show();
                 }
@@ -2363,11 +2384,13 @@ if (!gotTheLock) {
             }
         });
 
-        globalShortcut.register('Control+Shift+I', () => {
-            toggleDevToolsForWindow(BrowserWindow.getFocusedWindow());
-        });
+        if (process.platform !== 'darwin') {
+            globalShortcut.register('Control+Shift+I', () => {
+                toggleDevToolsForWindow(BrowserWindow.getFocusedWindow());
+            });
+        }
 
-        const noteMiniShortcutRegistered = globalShortcut.register('Super+Alt+Z', () => {
+        const noteMiniShortcutRegistered = process.env.VCPCHAT_E2E_TEST === '1' || globalShortcut.register('Super+Alt+Z', () => {
             notesHandlers.createOrFocusNoteMiniWindow();
         });
         if (!noteMiniShortcutRegistered) {
@@ -2392,6 +2415,15 @@ if (!gotTheLock) {
 
         // Scriptorium 不再预热，由 loadDocxHandlers() 在首次使用时按需加载。
         reportLauncherProgress('renderer-loading', 0.9, '正在绘制聊天界面');
+        const macUpdate = process.platform === 'darwin' && app.isPackaged &&
+            /^mac-(upgrade|restore)-/.test(managedBootstrapOperationId || '');
+        if (macUpdate) {
+            await require('./modules/bootstrap/mac-update.cjs').checkStartup({
+                profile: APP_DATA_ROOT_IN_PROJECT, nativeSyncLifecycle, chatDataService,
+                buildId: process.env.VCPCHAT_BUILD_ID
+            });
+            macUpdateVerified = true;
+        }
         await loadStartupSurface({ window: mainWindow, load: loadMainWindow, waitForMainRenderer: true });
         if (historyRequired) historyAuthority.assertNativeAdmission();
         finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' });
@@ -2479,6 +2511,7 @@ if (!gotTheLock) {
         try {
             wasAlreadyClosing = quitAdmission.begin();
             if (!await prepareProjectForgeQuit()) {
+                app.emit('vcp:update-cancelled');
                 if (!wasAlreadyClosing) quitAdmission.resume();
                 app.isQuitting = false;
                 isFinalizingQuit = false;
@@ -2488,6 +2521,7 @@ if (!gotTheLock) {
             quitCleanupSettled = true;
             app.quit();
         } catch (error) {
+            app.emit('vcp:update-cancelled');
             // Keep every window and the original instance. A proven pre-teardown
             // busy refusal reopens admission; partial cleanup failures remain closed.
             isFinalizingQuit = false;
@@ -2528,6 +2562,7 @@ if (!gotTheLock) {
         speechRecognizer.shutdown(); // Use the new shutdown function to close the browser
 
         // 4. 关闭WebSocket连接
+        nativeConnections?.disposeRecovery();
         nativeConnections?.disconnectNotifications();
 
         // 5. Distributed server cleanup is handled in before-quit.

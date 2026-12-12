@@ -138,3 +138,19 @@ test('the real search close button releases the lease after reopening the cached
     assert.equal(nativeView.reconcileCalls, 2);
     assert.equal(nativeView.visible, true);
 });
+
+test('Mac Cmd+F scopes to the current conversation before the directory resolves', async t => {
+    const { manager, keydown } = setup(t);
+    Object.defineProperty(window.navigator, 'platform', { value: 'MacIntel' });
+    manager.currentSelectedItemRef = { get: () => ({ id: 'sample', type: 'group' }) };
+    manager.currentTopicIdRef = { get: () => 'group-topic' };
+    keydown('f', { metaKey: true });
+    assert.equal(manager.elements.agentSelect.value, 'current-session');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(manager.elements.agentSelect.value, 'current-session');
+    assert.equal(manager.elements.agentSelect.querySelectorAll('option[value="current-session"]').length, 1);
+    manager.elements.agentSelect.value = 'all';
+    manager.closeModal();
+    keydown('f', { metaKey: true });
+    assert.equal(manager.elements.agentSelect.value, 'current-session');
+});

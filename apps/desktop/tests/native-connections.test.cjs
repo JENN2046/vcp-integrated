@@ -1,5 +1,6 @@
 'use strict';
 const test = require('node:test');
+const { EventEmitter } = require('node:events');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -71,6 +72,7 @@ function nativeFactory(gate) {
     const create = (settings, onConnectionStatus, coreWsAccess) => {
         const instance = {
             connect: implementations.connect, scheduleReconnect: implementations.scheduleReconnect, stop: implementations.stop,
+            recoverTransport: implementations.recoverTransport,
             beginDrain: implementations.beginDrain, whenIdle: implementations.whenIdle, coreWsAccess,
             handleMainServerMessage: implementations.handleMainServerMessage,
             handleToolExecutionRequest: implementations.handleToolExecutionRequest,
@@ -112,6 +114,7 @@ function client(t, initial, options = {}) {
         handshakeTimeoutMs: 300, reconnectDelayMs: 25, ...options
     });
     t.after(async () => {
+        owner.disposeRecovery();
         owner.disconnectNotifications();
         for (const instance of native.instances) await instance.stop();
     });
@@ -263,7 +266,9 @@ test('connection IPC follows the main window created after handler initializatio
     let initializedPaths;
     const calls = [];
     const plugin = { sender: { once() {} } };
+    let recoveries = 0;
     const nativeConnections = {
+        recover() { recoveries++; },
         getStatus: async () => ({ success: true, authMode: 'core', distributed: {} }),
         apply: async (channels) => { calls.push(channels && [...channels]); return { success: true }; }
     };
@@ -299,6 +304,9 @@ test('connection IPC follows the main window created after handler initializatio
     mainContext.mainWindow = first;
     assert.equal((await status(first.event)).success, true);
     assert.equal((await apply(first.event)).success, true);
+    await apply(first.event, 'network-restored');
+    assert.equal((await apply(plugin, 'network-restored')).success, false);
+    assert.equal(recoveries, 1);
     assert.equal((await apply(first.event, { vcpLogKey: 'ignored' })).success, false);
     assert.deepEqual(calls, [undefined]);
     assert.equal((await apply({ ...first.event, senderFrame: { ...first.event.senderFrame } })).success, false);
@@ -805,4 +813,158 @@ test('a combined apply still waits for pairing before opening either channel', a
     await pairing;
     assert.equal((await apply).success, true);
     assert.deepEqual(service.requests.sort(), ['/distributed', '/vcplog']);
+});
+
+async function wakingClient(t) {
+    const powerMonitor = new EventEmitter();
+    const silent = new Set(), pings = [];
+    const server = await endpoint(t, 'accept', {
+        autoPong: false,
+        onConnection(ws) {
+            ws.on('ping', data => {
+                pings.push(ws.requestPath);
+                ws.pong(silent.has(ws.requestPath) ? Buffer.from('unrelated') : data);
+            });
+        }
+    });
+    const core = {
+        origin: 'https://core.example.invalid', authenticated: true, deviceId: 'synthetic-device', version: 1,
+        notifications: true, distributed: true, refreshes: 0, resumes: 0,
+        refresh() { this.refreshes++; },
+        resumeObservation() { this.resumes++; },
+        openSocket(channel) {
+            const socket = new WebSocket(server.url + '/' + channel);
+            socket.coreWs = true;
+            return socket;
+        }
+    };
+    const c = client(t, settingsFor(server.url, { nativeWsAuthMode: 'core' }), {
+        getCoreAccess: async () => core, powerMonitor, wakeProbeMs: 70,
+    });
+    assert.equal((await c.owner.apply()).success, true);
+    const node = c.native.instances[0];
+    node.reconnectInterval = 25;
+    core.refreshes = 0;
+    return { ...c, powerMonitor, core, node, server, pings, silent };
+}
+
+test('wake, unlock and online coalesce; only a silent transport is retired', async t => {
+    const c = await wakingClient(t);
+    const { powerMonitor, core, node, server, pings, silent } = c;
+    const notification = c.notification(), first = node.ws;
+    silent.add('/distributed');
+    powerMonitor.emit('resume');
+    powerMonitor.emit('unlock-screen');
+    c.owner.recover();
+    await until(() => node.registrationCount === 2);
+    assert.equal(core.refreshes, 1);
+    assert.equal(core.resumes, 1);
+    assert.deepEqual(pings.sort(), ['/distributed', '/vcplog']);
+    assert.equal(c.notification(), notification);
+    assert.notEqual(node.ws, first);
+    assert.equal(c.native.instances.length, 1);
+    assert.equal(first.listenerCount('pong'), 0);
+    assert.equal(notification.listenerCount('pong'), 1, 'only the native heartbeat remains');
+    const current = node.ws;
+    silent.delete('/distributed');
+    silent.add('/vcplog');
+    c.owner.recover();
+    await until(() => c.notification() && c.notification() !== notification && c.notification().readyState === 1);
+    assert.equal(core.refreshes, 2);
+    assert.equal(current, node.ws);
+    assert.equal(server.requests.filter(p => p === '/vcplog').length, 2);
+    assert.equal(server.requests.filter(p => p === '/distributed').length, 2);
+});
+
+test('wake never cuts a distributed tool or pending approval; shutdown and suspend cancel probes', async t => {
+    const c = await wakingClient(t);
+    const { powerMonitor, node, server, silent, pings } = c;
+    silent.add('/distributed');
+    silent.add('/vcplog');
+    const hold = Promise.withResolvers();
+    const busy = c.gate.run(() => hold.promise);
+    const original = node.ws, notification = c.notification();
+    const approval = require('../modules/services/coreWsClient.cjs').sendCoreApproval(notification,
+        { type: 'tool_approval_response', data: { requestId: 'synth', approved: false } }, 5000);
+    try {
+        powerMonitor.emit('resume');
+        await until(() => pings.length === 2);
+        await delay(120);
+        assert.equal(original.readyState, 1);
+        assert.equal(notification.readyState, 1);
+        assert.equal(server.requests.length, 2);
+        powerMonitor.emit('resume');
+        await until(() => pings.length === 4);
+        powerMonitor.emit('suspend');
+        assert.equal(original.listenerCount('pong'), 0);
+        assert.equal(notification.listenerCount('pong'), 1);
+        c.owner.disposeRecovery();
+        assert.equal(powerMonitor.listenerCount('resume'), 0);
+        assert.equal(powerMonitor.listenerCount('suspend'), 0);
+        assert.equal(powerMonitor.listenerCount('unlock-screen'), 0);
+    } finally {
+        hold.resolve();
+        await busy;
+        c.owner.disconnectNotifications();
+        assert.equal((await approval).code, 'WS_APPROVAL_OUTCOME_UNKNOWN');
+    }
+});
+
+test('wake accelerates only current retry timers and never resurrects replaced or disabled sockets', async t => {
+    const c = await wakingClient(t);
+    const { node, server, core } = c;
+    const original = node.ws;
+    node.reconnectInterval = 60000;
+    original.terminate();
+    await until(() => !!node.reconnectTimeoutId);
+    c.owner.recover();
+    await until(() => node.registrationCount === 2);
+    assert.equal(node.reconnectTimeoutId, null);
+    node.ws.coreWsError = 'CORE_WS_CONNECTION_REPLACED';
+    node.ws.terminate();
+    await until(() => node.ws.readyState === 3);
+    core.notifications = false;
+    c.owner.recover();
+    await until(() => core.refreshes === 2);
+    await delay(90);
+    assert.equal(server.requests.length, 3);
+    assert.equal(node.reconnectTimeoutId, null);
+    assert.deepEqual(c.pings, ['/vcplog']);
+    assert.equal((await c.owner.getStatus()).notification.needsApply, true);
+});
+
+test('a late wake refresh cannot compete with explicit pairing or reopen a retired device', async t => {
+    const c = await wakingClient(t);
+    const { core, server } = c;
+    const pending = Promise.withResolvers();
+    core.refresh = () => { core.refreshes++; return pending.promise; };
+    c.owner.recover();
+    await until(() => core.refreshes === 1);
+    await c.owner.withCorePairing(async () => { core.deviceId = 'replacement'; });
+    pending.resolve();
+    await delay(100);
+    assert.equal(core.resumes, 0);
+    assert.equal(server.requests.length, 2);
+    assert.equal(c.notification(), null);
+});
+
+test('network restoration retries a temporary offline session without using legacy credentials', async t => {
+    const c = await wakingClient(t);
+    const { core, pings, server } = c;
+    core.refresh = () => {
+        if (++core.refreshes === 1) throw Object.assign(Error(), {code: 'NETWORK_UNAVAILABLE'});
+    };
+    c.owner.recover();
+    await until(() => core.refreshes === 1);
+    assert.deepEqual(pings, []);
+    await delay(1100);
+    await until(() => pings.length === 2);
+    assert.equal(core.refreshes, 2);
+    assert.equal(core.resumes, 1);
+    assert.equal(server.requests.length, 2);
+    core.error = 'CORE_DATABASE_IDENTITY_MISMATCH';
+    c.owner.recover();
+    await delay(350);
+    assert.equal(core.refreshes, 2);
+    assert.equal(server.requests.length, 2);
 });

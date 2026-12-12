@@ -167,6 +167,16 @@ function rollbackVersion({ stateRoot, failedVersion = null } = {}) {
 async function promoteVersionWithHealthCheck({ stateRoot, sourceRoot, manifest, publicKey = null, verify, healthCheck } = {}) {
     if (typeof healthCheck !== 'function') throw new TypeError('healthCheck is required');
     const switched = switchVersion({ stateRoot, sourceRoot, manifest, publicKey, verify });
+    return checkPromotedVersion(switched, healthCheck, () => {
+        if (switched.previous?.directory && fs.existsSync(switched.previous.directory)) {
+            return rollbackVersion({ stateRoot, failedVersion: switched.current.directory });
+        }
+    });
+}
+
+// Mac bundles use a filesystem exchange instead of a current.json pointer.
+// Keep the same ready contract and only restore when the candidate has exited.
+async function checkPromotedVersion(switched, healthCheck, restore) {
     try {
         const health = await healthCheck(switched.current);
         if (!health?.ok) {
@@ -176,10 +186,8 @@ async function promoteVersionWithHealthCheck({ stateRoot, sourceRoot, manifest, 
         }
         return { ...switched, health };
     } catch (error) {
-        if (switched.previous?.directory && fs.existsSync(switched.previous.directory)) {
-            const rollback = rollbackVersion({ stateRoot, failedVersion: switched.current.directory });
-            error.rollback = rollback;
-        }
+        const rollback = await restore(error);
+        if (rollback) error.rollback = rollback;
         throw error;
     }
 }
@@ -208,5 +216,6 @@ module.exports = {
     switchVersion,
     rollbackVersion,
     promoteVersionWithHealthCheck,
+    checkPromotedVersion,
     acquireUpdateLock,
 };

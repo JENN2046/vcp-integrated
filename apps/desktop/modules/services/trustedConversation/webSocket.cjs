@@ -35,6 +35,6 @@ function createNativeWebSocketClient({timeoutMs=25000}={}){
    try{ws.send(text,error=>{if(error)unknown();});}catch{unknown();}
   });
  }
- return {bind,receive,request,close,epoch:()=>epoch};
+ return {bind,receive,request,close,epoch:()=>epoch,hasPending:()=>pending.size>0};
 }
 module.exports={createNativeWebSocketClient,isSecureNativeWebSocketUrl,isNativeClientInstanceId,isNativeRequestNotSent};

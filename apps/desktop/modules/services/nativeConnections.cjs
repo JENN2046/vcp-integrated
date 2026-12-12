@@ -1,7 +1,7 @@
 'use strict';
 const { randomBytes } = require('node:crypto');
 const { encodeNativeWebSocketKey } = require('./nativeWebSocketKey.cjs');
-const { paused, normalizeError } = require('./coreWsClient.cjs');
+const { paused, normalizeError, hasPendingApproval } = require('./coreWsClient.cjs');
 const CHANNELS = ['notification', 'distributed'];
 const SUPERSEDED = 'NATIVE_CONNECTION_APPLY_SUPERSEDED';
 
@@ -83,6 +83,30 @@ function waitForOpen(socket, timeoutMs) {
     });
 }
 
+// A TCP socket can still report OPEN after losing the interface. A matching
+// pong proves this particular socket is alive, unlike an unrelated HTTP GET.
+function probeSocket(socket, signal, timeoutMs) {
+    return new Promise(resolve => {
+        const challenge = randomBytes(8);
+        const finish = alive => {
+            clearTimeout(timer);
+            socket.off('pong', pong);
+            socket.off('close', retired);
+            signal.removeEventListener('abort', retired);
+            resolve(alive);
+        };
+        const pong = data => { if (challenge.equals(data)) finish(true); };
+        const retired = () => finish(true);
+        const timer = setTimeout(() => finish(false), timeoutMs);
+        timer.unref?.();
+        signal.addEventListener('abort', retired, { once: true });
+        socket.on('pong', pong);
+        socket.once('close', retired);
+        try { socket.ping(challenge, error => { if (error) finish(false); }); }
+        catch { finish(false); }
+    });
+}
+
 // Owns the existing notification socket and calls the native distributed
 // server's initialize()/stop(). It does not store settings or run tools.
 function createNativeConnections({
@@ -91,7 +115,7 @@ function createNativeConnections({
     onNotificationStatus = () => {}, onNotificationMessage = () => {},
     onStatusChanged = () => {},
     isStopping = () => false, handshakeTimeoutMs = 8000, reconnectDelayMs = 5000,
-    notificationHeartbeatMs = 20000
+    notificationHeartbeatMs = 20000, powerMonitor = null, wakeProbeMs = 2000
 }) {
     let notificationSocket = null, notificationTimer = null, notificationConfig = null;
     let stopNotificationHeartbeat = null;
@@ -102,6 +126,80 @@ function createNativeConnections({
     let lastDistributedOff = 0, pendingDistributedCore = null;
     let savedConfig = null, settingsError = false, readSequence = 0, acceptedRead = 0;
     let statusRevision = 0, statusSignature = '', lastStatus = null;
+
+    // Resume/unlock/online usually arrive as a burst. Only refresh a bound
+    // Core session and probe transports already applied by the native owner.
+    // Do not take the apply path: it can activate pending edits or stop tools.
+    let recovery = null;
+    function cancelRecovery() {
+        recovery?.abort();
+        recovery = null;
+    }
+    async function recoverChannel(kind, config, current, signal) {
+        const notification = kind === 'notification';
+        const server = distributedServer;
+        const socket = notification ? notificationSocket : server?.ws;
+        const valid = () => current() && sameConnection(savedConfig, config, kind) &&
+            sameConnection(notification ? notificationConfig : distributedConfig, config, kind) &&
+            canRun(config, kind) && !paused(notification ? notificationError : distributedError) &&
+            (notification ? notificationSocket === socket :
+                server && server === distributedServer && server.ws === socket && !restartRequired);
+        if (!valid()) return;
+        if (socket?.readyState === 1) {
+            if (await probeSocket(socket, signal, wakeProbeMs) || !valid()) return;
+            if (notification) {
+                if (!hasPendingApproval(socket)) socket.terminate();
+            } else server.recoverTransport(socket);
+        } else if (notification && notificationTimer) {
+            clearTimeout(notificationTimer);
+            notificationTimer = null;
+            await connectNotifications();
+        } else if (!notification && server.reconnectTimeoutId) {
+            await server.recoverTransport(socket);
+        }
+    }
+
+    function recover() {
+        if (!powerMonitor || isStopping() || !savedConfig || settingsError) return;
+        if (recovery) return;
+        const controller = new AbortController();
+        recovery = controller;
+        const { signal } = controller;
+        const current = () => !signal.aborted && !isStopping();
+        const { setTimeout: delay } = require('node:timers/promises');
+        async function run() {
+            await Promise.allSettled([pairing, ...channelTails.values()]);
+            // An interface may still be obtaining an address at wake time.
+            for (const ms of [250, 1500, 4000]) {
+                await delay(ms, null, { signal, ref: false });
+                if (!current()) return;
+                const core = await getCoreAccess();
+                if (!current() || !core?.refresh || !core.deviceId || paused(core.error)) return;
+                try { await core.refresh(); }
+                catch (error) {
+                    if (error?.code === 'NETWORK_UNAVAILABLE') continue;
+                    return;
+                }
+                if (!current()) return;
+                const verified = await getCoreAccess();
+                if (!current() || !verified?.authenticated || verified.deviceId !== core.deviceId ||
+                    verified.origin !== core.origin || paused(verified.error)) return;
+                verified.resumeObservation?.();
+                const sequence = ++readSequence;
+                const settings = await readSettings();
+                if (!current() || sequence < acceptedRead) return;
+                const config = acceptConfig(settings, sequence, verified);
+                publishStatus();
+                if (config.mode !== 'core') return;
+                await Promise.all(CHANNELS.map(kind => recoverChannel(kind, config, current, signal)));
+                return;
+            }
+        }
+        run().catch(() => {}).finally(() => { if (recovery === controller) recovery = null; });
+    }
+    powerMonitor?.on('resume', recover);
+    powerMonitor?.on('unlock-screen', recover);
+    powerMonitor?.on('suspend', cancelRecovery);
 
     function publishStatus(value = settingsError
         ? { success: false, code: 'NATIVE_SETTINGS_READ_FAILED', restartRequired, needsApply: true }
@@ -133,6 +231,7 @@ function createNativeConnections({
     }
 
     function disconnectNotifications() {
+        cancelRecovery();
         notificationGeneration++;
         notificationConnecting = false;
         if (notificationTimer) clearTimeout(notificationTimer);
@@ -488,6 +587,7 @@ function createNativeConnections({
     }
 
     async function apply(channels = CHANNELS) {
+        cancelRecovery();
         const sequence = ++readSequence;
         const settingsRead = (async () => {
             try {
@@ -522,13 +622,23 @@ function createNativeConnections({
     return {
         getStatus,
         refreshStatus: getStatus,
+        recover,
+        disposeRecovery() {
+            cancelRecovery();
+            powerMonitor?.off('resume', recover);
+            powerMonitor?.off('unlock-screen', recover);
+            powerMonitor?.off('suspend', cancelRecovery);
+            powerMonitor = null;
+        },
         noteSettingsSaved(settings) {
+            cancelRecovery();
             if (settings?.enableDistributedServer === false && !isStopping()) fenceDistributedOff(settings, ++readSequence);
         },
         apply,
         // Serialize pairing with apply; retire old sockets before a new device
         // identity is accepted. Native stop preserves the busy refusal contract.
         withCorePairing(configure) {
+            cancelRecovery();
             const operation = Promise.allSettled([pairing, ...channelTails.values()]).then(async () => {
                 if (distributedServer) {
                     try { await distributedServer.stop(); }
