@@ -110,4 +110,6 @@ function sendCoreApproval(socket, data, timeoutMs = 5000) {
     });
 }
 
-module.exports = { openCoreWs, SCOPES, paused, normalizeError, sendCoreApproval };
+function hasPendingApproval(socket) { return !!approvalInFlight.get(socket)?.size; }
+
+module.exports = { openCoreWs, SCOPES, paused, normalizeError, sendCoreApproval, hasPendingApproval };

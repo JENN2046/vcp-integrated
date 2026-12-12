@@ -1,10 +1,17 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use anyhow::{Context, Result};
 use clap::Parser;
 
 pub const PROTOCOL_VERSION: u32 = 3;
 pub const SCHEMA_VERSION: u32 = 3;
+pub const CDS_STORAGE_DIRECTORY: &str = ".vcp-cds";
+pub const LEGACY_CDS_STORAGE_DIRECTORY: &str = "databases";
+pub const CDS_LOCK_FILE: &str = "chat_data_service.lock";
 
 #[derive(Debug, Clone, Parser)]
 #[command(name = "vcp-chat-data-service", version, about)]
@@ -12,6 +19,10 @@ pub struct Cli {
     /// VCPChat AppData directory.
     #[arg(long, env = "VCP_CDS_APP_DATA")]
     pub app_data: PathBuf,
+
+    /// Require a binary that owns the isolated CDS storage layout.
+    #[arg(long, default_value = "cds-v1", value_parser = ["cds-v1"])]
+    pub storage_layout: String,
 
     /// Loopback address. Non-loopback addresses are rejected.
     #[arg(long, default_value = "127.0.0.1")]
@@ -71,9 +82,14 @@ impl ServiceConfig {
             format!("failed to canonicalize AppData {}", cli.app_data.display())
         })?;
 
-        let database_dir = app_data.join("databases");
+        let database_dir = app_data.join(CDS_STORAGE_DIRECTORY);
         std::fs::create_dir_all(&database_dir)
             .with_context(|| format!("failed to create {}", database_dir.display()))?;
+
+        anyhow::ensure!(
+            database_dir.canonicalize()? == database_dir,
+            "CDS_STORAGE_UNVERIFIED"
+        );
 
         Ok(Self {
             agents_dir: app_data.join("Agents"),
@@ -81,7 +97,7 @@ impl ServiceConfig {
             user_data_dir: app_data.join("UserData"),
             database_path: database_dir.join("chat_data.sqlite3"),
             index_dir: database_dir.join("chat_search_index"),
-            lock_path: database_dir.join("chat_data_service.lock"),
+            lock_path: database_dir.join(CDS_LOCK_FILE),
             app_data,
             host: cli.host,
             port: cli.port,
@@ -102,4 +118,22 @@ impl ServiceConfig {
         }
         Ok(canonical)
     }
+}
+
+/// The supported desktop setting can disable the observer in any version.
+/// Observe the files that the desktop reads, including its settings fallback.
+/// No settings contents or History files are read on the clean fast path.
+pub fn settings_stamp(app_data: &Path) -> Option<String> {
+    fn stamp(path: &Path) -> io::Result<Option<(u64, SystemTime, Option<SystemTime>)>> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => Ok(Some((meta.len(), meta.modified()?, meta.created().ok()))),
+            Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "non-file settings path")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    serde_json::to_string(&(
+        stamp(&app_data.join("settings.json")).ok()?,
+        stamp(&app_data.join("settings.json.backup")).ok()?,
+    )).ok()
 }

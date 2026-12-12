@@ -498,11 +498,30 @@ class CoreSingleClient {
         return { ownerType: local.itemType, ownerId: local.itemId, topicId: local.topicId };
     }
 
-    observe(mapping) {
-        if (this.observer?.key === mapping.sharedId) return;
+    resumeObservation() {
+        const current = this.observer;
+        if (!current || current.controller.signal.aborted || this.runtime.closed) return;
+        // Core sends a change_seq at least every 10s. Do not interrupt a
+        // recently active stream or reissue any Work on a silent transport.
+        clearTimeout(current.wakeTimer);
+        const remaining = 12000 - (Date.now() - current.lastFrameAt);
+        const restart = () => {
+            if (this.observer !== current || current.controller.signal.aborted || this.runtime.closed ||
+                !this.runtime.connectionStatus?.snapshot().authenticated) return;
+            this.observe(current.mapping, true);
+        };
+        if (remaining <= 0) return restart();
+        // A short drop may precede the next heartbeat. Schedule a single
+        // deadline, cancelled by the first fresh frame or a topic switch.
+        current.wakeTimer = setTimeout(restart, Math.min(remaining, 12000));
+        current.wakeTimer.unref?.();
+    }
+
+    observe(mapping, recovering = false) {
+        if (!recovering && this.observer?.key === mapping.sharedId) return;
         this.observer?.controller.abort();
         const controller = new AbortController();
-        const observer = { key: mapping.sharedId, controller };
+        const observer = { key: mapping.sharedId, controller, mapping, lastFrameAt: Date.now() };
         this.observer = observer;
         this.previews.clear();
         const r = this.runtime;
@@ -517,6 +536,8 @@ class CoreSingleClient {
                     const response = await r.observeRequest(route, signal);
                     await consumeSharedEvents(response, (data, type) => {
                         if (!current()) return;
+                        clearTimeout(observer.wakeTimer);
+                        observer.lastFrameAt = Date.now();
                         r.connectionStatus?.observationChanged(observation, 'open');
                         this.onEvent(mapping, data, type);
                     }, { signal, envelope: true });
@@ -531,6 +552,7 @@ class CoreSingleClient {
             }
         };
         observer.task = run().catch(() => {}).finally(() => {
+            clearTimeout(observer.wakeTimer);
             if (this.observer === observer) {
                 this.observer = null;
                 r.connectionStatus?.observationChanged(observation, 'idle');

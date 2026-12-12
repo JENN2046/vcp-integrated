@@ -45,6 +45,9 @@ function initialize(paths) {
     });
     ipcMain.handle('native-connections:apply', async (event, channels) => {
         if (!nativeClientAllowed(event)) return { success: false, applied: false, code: 'NATIVE_CONNECTION_TRUSTED_CLIENT_REQUIRED' };
+        if (channels === 'network-restored' && nativeConnections?.recover) {
+            return nativeConnections.recover();
+        }
         if (channels !== undefined && (!Array.isArray(channels) || !channels.length || channels.length > 2
             || channels.some(kind => kind !== 'notification' && kind !== 'distributed')
             || new Set(channels).size !== channels.length)) {

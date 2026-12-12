@@ -3,28 +3,9 @@ const quitAdmission = require('./modules/services/quitAdmission.cjs');
 const { prepareProjectForgeQuit, cancelProjectForgeQuit } = require('./modules/ipc/projectForgeCloseGuard');
 // main.js - Electron 主窗口
 
-// Bootstrap-only fatal evidence. The monitor does not consume the exception,
-// so Electron keeps its existing crash behavior while managed/packed launches
-// receive a machine-readable cause instead of a silent ready timeout.
+const { recordFatal, withDeadline, unwindStartup, exitFailedStartup } = require('./modules/bootstrap/startup-failure.cjs');
 if (process.env.VCPCHAT_BOOTSTRAP_OPERATION_ID && process.env.VCPCHAT_STATE_DIR) {
-    process.on('uncaughtExceptionMonitor', (error, origin) => {
-        try {
-            const bootstrapFs = require('fs');
-            const bootstrapPath = require('path');
-            const diagnostics = bootstrapPath.join(process.env.VCPCHAT_STATE_DIR, 'diagnostics');
-            bootstrapFs.mkdirSync(diagnostics, { recursive: true });
-            const safeOperationId = process.env.VCPCHAT_BOOTSTRAP_OPERATION_ID.replace(/[^a-z0-9_-]/gi, '-');
-            bootstrapFs.writeFileSync(bootstrapPath.join(diagnostics, `fatal-${safeOperationId}.json`), `${JSON.stringify({
-                schemaVersion: 1,
-                operationId: process.env.VCPCHAT_BOOTSTRAP_OPERATION_ID,
-                origin,
-                name: error?.name || 'Error',
-                message: error?.message || String(error),
-                stack: error?.stack || null,
-                at: new Date().toISOString(),
-            }, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-        } catch { /* the original fatal error remains authoritative */ }
-    });
+    process.on('uncaughtExceptionMonitor', recordFatal);
 }
 // --- 核心流式守卫：挂载 stdout 与 stderr 的 EPIPE 错误静默吸收守卫 ---
 ['stdout', 'stderr'].forEach((streamName) => {
@@ -60,7 +41,7 @@ require = function (id) {
     return result;
 };
 
-const { app, BrowserWindow, webContents, ipcMain, nativeTheme, globalShortcut, screen, clipboard, shell, dialog, protocol, Tray, Menu, Notification, powerMonitor } = require('electron'); // Added screen, clipboard, and shell
+const { app, BrowserWindow, webContents, ipcMain, nativeTheme, globalShortcut, screen, clipboard, shell, dialog, protocol, Tray, Menu, Notification, powerMonitor, session } = require('electron'); // Added screen, clipboard, and shell
 const { registerChartEmbedScheme, installChartEmbedProtocol } = require('./modules/services/chartEmbedProtocol');
 registerChartEmbedScheme(protocol);
 // 文坊中原位打开的网页（scriptorium-page:// 协议），须在 app ready 之前登记。
@@ -75,6 +56,7 @@ const path = require('path');
 const crypto = require('crypto');
 const fs = require('fs-extra'); // Using fs-extra for convenience
 const os = require('os');
+const { stopOwnedChild } = require('./modules/services/stopOwnedChild.cjs');
 const { spawn } = require('child_process'); // For executing local python
 const { Worker } = require('worker_threads');
 const bootstrapLaunchProtocol = require('./modules/bootstrap/launch-protocol');
@@ -248,13 +230,27 @@ function getHistoryWatcherOwner(sender) {
     return ownerId;
 }
 // --- Configuration Paths ---
-// Data storage will be within the project's 'AppData' directory
 const PROJECT_ROOT = __dirname; // __dirname is the directory of main.js
-const isolatedAppDataRoot = process.env.VCPCHAT_APP_DATA_DIR?.trim();
-if (isolatedAppDataRoot) app.setPath('userData', path.resolve(isolatedAppDataRoot));
-const APP_DATA_ROOT_IN_PROJECT = isolatedAppDataRoot
-    ? path.resolve(isolatedAppDataRoot)
-    : path.join(PROJECT_ROOT, 'AppData');
+const isolatedAppDataRoot = require('./modules/bootstrap/mac-profile.cjs').resolveDesktopProfile({ app });
+const macDailyProfile = Boolean(isolatedAppDataRoot && !process.env.VCPCHAT_APP_DATA_DIR?.trim());
+if (macDailyProfile) {
+    process.env.VCPCHAT_APP_DATA_DIR = isolatedAppDataRoot;
+}
+if (isolatedAppDataRoot || app.isPackaged) {
+    const profile = isolatedAppDataRoot ? path.resolve(isolatedAppDataRoot) : app.getPath('userData');
+    // Chromium may fail to acquire a lock on a file and report a duplicate
+    // instance. Check the Profile before handing it to Electron.
+    const existingProfile = fs.statSync(profile, { throwIfNoEntry: false });
+    if (existingProfile && !existingProfile.isDirectory()) {
+        throw Object.assign(Error(`Profile is not a directory: ${profile}`), { code: 'ENOTDIR' });
+    }
+    fs.mkdirSync(profile, { recursive: true });
+    fs.accessSync(profile, fs.constants.W_OK);
+    if (isolatedAppDataRoot) app.setPath('userData', profile);
+}
+// A standalone package can be mounted read-only.
+const useUserDataDirectory = isolatedAppDataRoot || app.isPackaged;
+const APP_DATA_ROOT_IN_PROJECT = useUserDataDirectory ? app.getPath('userData') : path.join(PROJECT_ROOT, 'AppData');
 const nativePlugins = require('./VCPDistributedServer/pluginState.cjs');
 const pluginProfile = app.isPackaged ? app.getPath('userData') : undefined;
 nativePlugins.bindPackagedProfile(pluginProfile);
@@ -310,18 +306,19 @@ const CANVAS_CACHE_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'canvas'); // Canva
 // Define a specific agent ID for notes attachments
 const NOTES_AGENT_ID = 'notes_attachments_agent';
 
+let audioEngineReady = false;
 let audioEngineProcess = null; // To hold the python audio engine process
 let mainWindow;
 let tray = null;
 let vcpLogWebSocket;
 let nativeConnections = null;
+let macTrayStatus = null;
 let openChildWindows = [];
 let scholarAgent = null;
 let distributedServer = null; // To hold the distributed server instance
 let distributedServerStartPromise = null;
 let chatDataService = null; // Optional VCP-CDS shadow service.
 let chatDataServiceStartPromise = null;
-let historyAuthorityStartupError;
 let historyMutationQueue = null;
 let nativeSyncLifecycle = null;
 let startupTeardownStarted = false;
@@ -355,82 +352,121 @@ let mainRendererFailurePromptOpen = false;
 const managedBootstrapOperationId = process.env.VCPCHAT_BOOTSTRAP_OPERATION_ID?.trim() || null;
 const managedBootstrapStateRoot = process.env.VCPCHAT_STATE_DIR?.trim() || null;
 const nativeLauncherProgressEnabled = process.env.VCP_LAUNCHER_PROTOCOL === '1';
-let managedBootstrapReadyPublished = false;
-let nativeLauncherReadyReported = false;
+let startupFinished = false;
+let macUpdateVerified = false;
+let startupQuitRequested = false;
+let startupFailurePromise = null;
+const startupCleanups = [];
 
-function publishManagedBootstrapReady(checks) {
-    if (!managedBootstrapOperationId || !managedBootstrapStateRoot || managedBootstrapReadyPublished) return false;
+function onStartupCleanup(label, stop, timeoutMs = 5000) {
+    startupCleanups.push({ label, stop, timeoutMs });
+}
+
+function failStartup(error) {
+    if (startupFailurePromise) return startupFailurePromise;
+    isFinalizingQuit = true;
+    app.isQuitting = true;
+    startupTeardownStarted = true;
+    console.error('[Main] Desktop startup failed:', error);
+    recordFatal(error, 'desktop-startup');
+    startupFailurePromise = Promise.resolve().then(async () => {
+        // Close admission before any asynchronous stop. Keep the instance
+        // lock until every teardown step has been attempted.
+        try { quitAdmission.begin(); }
+        catch (cleanupError) { console.error('[Main] Could not close startup admission:', cleanupError); }
+        await unwindStartup(startupCleanups);
+        await exitFailedStartup(app);
+    });
+    return startupFailurePromise;
+}
+
+let splashMarkerTimer = null;
+const splashMarkerOwner = crypto.randomUUID();
+function publishNativeSplashReady() {
+    try { fs.writeFileSync(NATIVE_SPLASH_READY_FILE, splashMarkerOwner, { flag: 'wx' }); }
+    catch (error) {
+        if (error.code !== 'EEXIST' || !fs.lstatSync(NATIVE_SPLASH_READY_FILE).isFile()) throw error;
+        if (fs.readFileSync(NATIVE_SPLASH_READY_FILE, 'utf8') !== splashMarkerOwner) return;
+    }
+    clearTimeout(splashMarkerTimer);
+    splashMarkerTimer = setTimeout(removeNativeSplashReady, 3000);
+}
+
+function removeNativeSplashReady() {
+    if (!splashMarkerTimer) return;
+    clearTimeout(splashMarkerTimer);
+    splashMarkerTimer = null;
     try {
+        if (fs.readFileSync(NATIVE_SPLASH_READY_FILE, 'utf8') === splashMarkerOwner) {
+            fs.unlinkSync(NATIVE_SPLASH_READY_FILE);
+        }
+    }
+    catch (error) {
+        if (error.code !== 'ENOENT') console.warn('[Main] Could not remove splash marker:', error);
+    }
+}
+
+function finishStartup(checks) {
+    if (startupQuitRequested) {
+        throw Object.assign(Error('Desktop quit requested during startup'), { code: 'STARTUP_CANCELLED' });
+    }
+    if (managedBootstrapOperationId) {
         bootstrapLaunchProtocol.writeReadyRecord({
             stateRoot: managedBootstrapStateRoot,
             operationId: managedBootstrapOperationId,
             buildId: process.env.VCPCHAT_BUILD_ID?.trim() || null,
-            checks,
+            checks: macUpdateVerified ? { ...checks, macUpdate: 'ready' } : checks,
         });
-        managedBootstrapReadyPublished = true;
-        console.log(`[Main] Published managed bootstrap ready for ${managedBootstrapOperationId}.`);
-        return true;
-    } catch (error) {
-        console.warn('[Main] Failed to publish managed bootstrap ready:', error.message);
-        return false;
+    } else if (!isRagObserverOnlyMode && !isAutoOpenDesktop) {
+        publishNativeSplashReady();
     }
+    // Publication is the last fallible startup operation. Optional connections
+    // begin after commit so offline Core/plug-ins cannot strand the desktop.
+    startupFinished = true;
+    startupCleanups.length = 0;
+    if (nativeLauncherProgressEnabled) reportLauncherProgress('renderer-ready', 1, '准备完成');
 }
 
-async function publishManagedBootstrapReadyAfterRenderer() {
-    const managedReadyPending =
-        Boolean(managedBootstrapOperationId && managedBootstrapStateRoot) &&
-        !managedBootstrapReadyPublished;
-    const nativeLauncherReadyPending =
-        nativeLauncherProgressEnabled && !nativeLauncherReadyReported;
-    const distributedServerReadyPending =
-        !distributedServerStartPromise && !distributedServer;
-    if (
-        (!managedReadyPending && !nativeLauncherReadyPending && !distributedServerReadyPending) ||
-        !mainWindow ||
-        mainWindow.isDestroyed()
-    ) return;
-
-    const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline && mainWindow && !mainWindow.isDestroyed()) {
-        try {
-            const ready = await mainWindow.webContents.executeJavaScript(
-                "document.documentElement.dataset.vcpRendererReady === 'true'",
-                true
-            );
-            if (ready) {
-                if (mainWindow.isMinimized()) mainWindow.restore();
-                if (!mainWindow.isVisible()) mainWindow.show();
-                mainWindow.focus();
-                mainWindow.moveTop();
-                if (!mainWindow.isVisible()) {
-                    await new Promise(resolve => setTimeout(resolve, 100));
-                    continue;
-                }
-                if (managedReadyPending) {
-                    publishManagedBootstrapReady({
-                        mainWindow: 'visible',
-                        preload: 'ready',
-                        renderer: 'ready',
-                    });
-                }
-                if (nativeLauncherReadyPending) {
-                    nativeLauncherReadyReported = true;
-                    reportLauncherProgress('renderer-ready', 1, '准备完成');
-                }
-                // MobileSync 的首次索引可能包含大量同步 SQLite/哈希工作。
-                // 必须在真实渲染就绪和 Splash 完成信号之后再启动，避免与首屏争抢
-                // Electron 主线程；后续启动由 history_source_state 差异化跳过。
-                setImmediate(() => {
-                    void startDistributedServerAfterRenderer();
-                });
-                return;
-            }
-        } catch (error) {
-            if (mainWindow?.webContents?.isDestroyed()) return;
+async function loadStartupSurface({ window, load, waitForMainRenderer = false }) {
+    const { webContents: contents } = window;
+    const ready = Promise.withResolvers();
+    const failed = Promise.withResolvers();
+    const showing = new AbortController();
+    const rendererReady = event => {
+        if (event.sender === contents && event.senderFrame === contents.mainFrame) ready.resolve();
+    };
+    const gone = (_event, details) => failed.reject(Error(`Startup renderer exited (${details.reason})`));
+    const preloadError = (_event, _preloadPath, error) => failed.reject(error);
+    const closed = () => failed.reject(Error('Startup window closed before Ready'));
+    contents.on('render-process-gone', gone);
+    contents.on('preload-error', preloadError);
+    window.once('closed', closed);
+    if (waitForMainRenderer) ipcMain.on('lifecycle:renderer-ready', rendererReady);
+    async function loadAndShow() {
+        await load();
+        if (waitForMainRenderer) await ready.promise;
+        // Native window visibility can lag a show request, especially when
+        // restoring a packaged Windows window. Wait inside the same budget.
+        const { setTimeout: delay } = require('node:timers/promises');
+        while (!showing.signal.aborted) {
+            if (window.isDestroyed()) throw Error('Startup window destroyed before Ready');
+            if (window.isMinimized()) window.restore();
+            if (!window.isVisible()) window.show();
+            window.focus();
+            if (window.isVisible() && !window.isMinimized()) return;
+            window.moveTop();
+            await delay(100, undefined, { signal: showing.signal });
         }
-        await new Promise(resolve => setTimeout(resolve, 100));
     }
-    console.warn('[Main] Renderer did not reach launcher readiness before the publication deadline.');
+    try {
+        await withDeadline(() => Promise.race([failed.promise, loadAndShow()]), 20_000, 'Desktop renderer readiness');
+    } finally {
+        showing.abort();
+        ipcMain.off('lifecycle:renderer-ready', rendererReady);
+        contents.off('render-process-gone', gone);
+        contents.off('preload-error', preloadError);
+        window.off('closed', closed);
+    }
 }
 
 function clearMainRendererRecoveryTimers() {
@@ -441,7 +477,7 @@ function clearMainRendererRecoveryTimers() {
 }
 
 function markMainRendererStable() {
-    void publishManagedBootstrapReadyAfterRenderer();
+    if (!startupFinished) return;
     if (mainRendererStableTimer) clearTimeout(mainRendererStableTimer);
     mainRendererStableTimer = setTimeout(() => {
         mainRendererCrashTimes = [];
@@ -520,6 +556,7 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
     }
     return new DistributedServer({
         configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
+        appDataRoot: app.isPackaged ? APP_DATA_ROOT_IN_PROJECT : undefined,
         pluginState: distributedPluginState,
         mainServerUrl: settings.vcpLogUrl,
         onConnectionStatus: status => {
@@ -610,7 +647,11 @@ function startAudioEngine() {
         isAudioEngineStopping = false;
 
         const args = ['--port', '63789'];
-        audioEngineProcess = spawn(rustBinaryPath, args);
+        const options = app.isPackaged
+            ? { env: { ...process.env, VCP_APP_DATA: APP_DATA_ROOT_IN_PROJECT } }
+            : undefined;
+        audioEngineProcess = spawn(rustBinaryPath, args, options);
+        audioEngineReady = false;
 
         const readyTimeout = setTimeout(() => {
             console.error('[Main] Audio Engine failed to start within 10 seconds.');
@@ -621,7 +662,8 @@ function startAudioEngine() {
             const output = data.toString().trim();
             console.log(`[AudioEngine STDOUT]: ${output}`);
             // Check for our ready signal from Rust server
-            if (output.includes('RUST_AUDIO_ENGINE_READY')) {
+            if (!isAudioEngineStopping && output.includes('RUST_AUDIO_ENGINE_READY')) {
+                audioEngineReady = true;
                 console.log('[Main] Rust Audio Engine is ready.');
                 clearTimeout(readyTimeout);
                 resolve();
@@ -639,8 +681,9 @@ function startAudioEngine() {
         audioEngineProcess.on('close', (code) => {
             console.log(`[Main] Audio Engine process exited with code ${code}`);
             clearTimeout(readyTimeout);
+            reject(Error(`Audio Engine exited before Ready (code=${code})`));
+            audioEngineReady = false;
             audioEngineProcess = null;
-            audioEngineStopPromise = null;
             isAudioEngineStopping = false;
         });
 
@@ -652,60 +695,30 @@ function startAudioEngine() {
     });
 }
 
-async function stopAudioEngine() {
-    if (!audioEngineProcess || audioEngineProcess.killed) {
-        return;
-    }
+async function stopAudioEngine({ startupFailure = false } = {}) {
+    if (audioEngineStopPromise) return audioEngineStopPromise;
+    const child = audioEngineProcess;
+    if (!child) return;
 
-    if (audioEngineStopPromise) {
-        return audioEngineStopPromise;
-    }
-
-    console.log('[Main] Stopping Rust Audio Engine...');
     isAudioEngineStopping = true;
-    const processRef = audioEngineProcess;
-    const exitPromise = new Promise((resolve) => {
-        processRef.once('close', () => resolve());
-    });
-
     audioEngineStopPromise = (async () => {
-        try {
-            const controller = new AbortController();
-            const shutdownTimer = setTimeout(() => controller.abort(), 2000);
+        // Only the healthy normal path can request the fixed-port HTTP
+        // shutdown. A failed bind may have left another instance on this port.
+        const graceful = !startupFailure && audioEngineReady && child.exitCode === null;
+        if (graceful) {
             try {
                 await fetch('http://127.0.0.1:63789/shutdown', {
                     method: 'POST',
-                    signal: controller.signal
+                    signal: AbortSignal.timeout(2000)
                 });
             } catch (error) {
-                if (error.name !== 'AbortError') {
-                    console.warn(`[Main] Audio Engine shutdown request failed: ${error.message}`);
-                }
-            } finally {
-                clearTimeout(shutdownTimer);
-            }
-
-            await Promise.race([
-                exitPromise,
-                new Promise((resolve) => setTimeout(resolve, 2500))
-            ]);
-
-            if (audioEngineProcess === processRef && !processRef.killed) {
-                console.warn('[Main] Audio Engine did not exit after graceful shutdown request. Force killing process.');
-                processRef.kill();
-                await Promise.race([
-                    exitPromise,
-                    new Promise((resolve) => setTimeout(resolve, 2000))
-                ]);
-            }
-        } finally {
-            if (audioEngineProcess !== processRef || processRef.killed) {
-                audioEngineStopPromise = null;
+                console.warn('[Main] Audio Engine shutdown request failed:', error.message);
             }
         }
+        await stopOwnedChild(child, { graceMs: graceful ? 2000 : 0 });
     })();
-
-    return audioEngineStopPromise;
+    try { await audioEngineStopPromise; }
+    finally { audioEngineStopPromise = null; }
 }
 
 async function performQuitCleanup() {
@@ -860,7 +873,7 @@ function createWindow({ deferLoad = false } = {}) {
     browserHandlers.attachToWindow(mainWindow);
 
     if (!deferLoad) {
-        loadMainWindow();
+        loadMainWindow().catch(error => console.error('[Main] Main window reload failed:', error));
     }
 
     // 拦截主窗口内的直接导航（防止在应用内打开外部网页）
@@ -935,7 +948,7 @@ function createWindow({ deferLoad = false } = {}) {
         }
         console.error('[Main] Main window render-process-gone', details);
         stabilityLog.recordRenderProcessGone('main-window', details);
-        if (details?.reason !== 'clean-exit') scheduleMainRendererRecovery(details);
+        if (startupFinished && details?.reason !== 'clean-exit') scheduleMainRendererRecovery(details);
     });
 
     mainWindow.webContents.on('did-finish-load', markMainRendererStable);
@@ -969,22 +982,11 @@ function createWindow({ deferLoad = false } = {}) {
     // Listen for theme changes and notify all relevant windows
 }
 
-function loadMainWindow() {
-    mainWindow.webContents.once('did-finish-load', () => {
-        launchMarks.mark('main-window-loaded');
-        const readyFile = NATIVE_SPLASH_READY_FILE;
-        fs.ensureFileSync(readyFile);
-
-        setTimeout(() => {
-            if (fs.existsSync(readyFile)) {
-                fs.unlinkSync(readyFile);
-            }
-        }, 3000);
-
-        mainWindow.show();
-    });
-
-    return mainWindow.loadFile('main.html');
+async function loadMainWindow() {
+    const window = mainWindow;
+    await window.loadFile('main.html');
+    launchMarks.mark('main-window-loaded');
+    if (startupFinished && !window.isDestroyed()) window.show();
 }
 
 let humanClientIdentity;
@@ -1217,6 +1219,7 @@ function createTray() {
 
     // 挂钩的菜单项会随功能状态变化：收到 tray:refresh 时刷新（见下面）
     const buildContextMenu = () => Menu.buildFromTemplate([
+        ...(process.platform === 'darwin' ? require('./modules/services/macTray.cjs').connectionMenuItems(macTrayStatus) : []),
         {
             label: '显示/隐藏主窗口',
             click: () => {
@@ -1280,7 +1283,8 @@ function createTray() {
 
 
 // --- App Lifecycle ---
-const gotTheLock = process.argv.includes('--allow-multiple-instances') || app.requestSingleInstanceLock();
+const ownsProfileLock = macDailyProfile || !process.argv.includes('--allow-multiple-instances');
+const gotTheLock = !ownsProfileLock || app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
     // Tell the managed bootstrapper why this child exits before publishing
@@ -1297,41 +1301,21 @@ if (!gotTheLock) {
             }), { encoding: 'utf8', flag: 'wx' });
         } catch { /* single-instance exit remains authoritative */ }
     }
-    // 排除内部静默调用（内部调用时闪屏早已关闭，无需重复创建，防止破坏冷启动状态）
-    const isInternalLaunch = process.argv.includes('--desktop-only') || process.argv.includes('--rag-observer-only');
-
-    if (!isInternalLaunch) {
-        const readyFile = NATIVE_SPLASH_READY_FILE;
-        try {
-            fs.ensureFileSync(readyFile);
-            console.log('[Main] Second instance signaled NativeSplash to close.');
-        } catch (err) {
-            // 异常安全：只读/Docker 环境下静默降级，不影响单例聚焦
-            console.warn('[Main] Failed to create .vcp_ready in second instance:', err.message);
-        }
-    }
     // Another primary instance cannot prove that this operation's project
     // window rendered. Let the managed launcher observe this child exit rather
     // than publishing a false ready record and closing the setup UI.
     app.quit();
 } else {
-    app.on('second-instance', async (event, commandLine, workingDirectory) => {
-        // 当第一实例被第二实例唤醒时，延迟 1.5 秒清理可能由第二实例创建的信号文件。
-        // 1.5 秒足够 Rust 闪屏端（200ms轮询）检测并退出，且能 100% 避免冷启动信号残留。
-        const readyFile = NATIVE_SPLASH_READY_FILE;
-        setTimeout(() => {
-            try {
-                if (fs.existsSync(readyFile)) {
-                    fs.unlinkSync(readyFile);
-                    console.log('[Main] Cleaned up .vcp_ready signal created by second instance.');
-                }
-            } catch (err) {
-                console.warn('[Main] Failed to clean up second-instance .vcp_ready:', err.message);
-            }
-        }, 1500);
+    require('./modules/services/chatDataService/lifecycle').prepareProfileStorage(APP_DATA_ROOT_IN_PROJECT, ownsProfileLock);
+    app.on('second-instance', (_event, commandLine) => {
+        if (!startupFinished || isFinalizingQuit) return;
+        focusSecondInstance(commandLine).catch(error => console.warn('[Main] Second instance handoff failed:', error));
+    });
 
+    async function focusSecondInstance(commandLine) {
         const wantsRagOnly = commandLine.includes('--rag-observer-only');
         const wantsDesktop = commandLine.includes('--desktop-only');
+        if (!wantsRagOnly && !wantsDesktop) publishNativeSplashReady();
 
         // 如果第二实例请求的是 RAG 独立模式，则直接打开/聚焦 RAG 窗口
         if (wantsRagOnly) {
@@ -1368,13 +1352,9 @@ if (!gotTheLock) {
             if (!ragObserverWindow.isVisible()) ragObserverWindow.show();
             ragObserverWindow.focus();
         }
-    });
+    }
 
-
-
-
-
-    app.whenReady().then(async () => { // Make the function async
+    app.whenReady().then(async () => {
         reportLauncherProgress('electron-ready', 0.16, 'Electron 核心已就绪');
         // 全局处理普通 VChat 窗口的新窗口请求。VCP Loom 的远程 WebContentsView
         // 会由 VCPLoomManager 设置自己的隔离导航策略，因此不在这里提前覆盖。
@@ -1404,13 +1384,6 @@ if (!gotTheLock) {
 
         // The native splash screen is started by the batch file, so no action is needed here.
 
-        // Pre-warm the audio engine in the background. This doesn't block the main window.
-        if (process.env.VCPCHAT_E2E_TEST !== '1') startAudioEngine().catch(err => {
-            console.error('[Main] Failed to pre-warm audio engine on startup:', err);
-            // We don't need to show a dialog here, as it will be handled when the
-            // music window is actually opened.
-        });
-        // Register a custom protocol to handle loading local app files securely.
         fs.ensureDirSync(APP_DATA_ROOT_IN_PROJECT); // Ensure the main AppData directory in project exists
         fs.ensureDirSync(AGENT_DIR);
         fs.ensureDirSync(USER_DATA_DIR);
@@ -1418,6 +1391,23 @@ if (!gotTheLock) {
         fs.ensureDirSync(WALLPAPER_THUMBNAIL_CACHE_DIR); // Ensure the thumbnail cache directory exists
         fs.ensureDirSync(RESAMPLE_CACHE_DIR); // Ensure the resample cache directory exists
         fs.ensureDirSync(CANVAS_CACHE_DIR); // Ensure the canvas cache directory exists
+        onStartupCleanup('Audio', () => stopAudioEngine({ startupFailure: true }), 8500);
+        if (process.env.VCPCHAT_E2E_TEST !== '1') {
+            void startAudioEngine().catch(error => {
+                console.error('[Main] Audio pre-warm failed:', error);
+                return stopAudioEngine({ startupFailure: true });
+            }).catch(error => console.error('[Main] Audio pre-warm cleanup failed:', error));
+        }
+        // Any window created by this primary process belongs to this startup.
+        // Stop external engines before dropping the windows that use them.
+        onStartupCleanup('windows and tray', () => {
+            clearMainRendererRecoveryTimers();
+            globalShortcut.unregisterAll();
+            tray?.destroy();
+            BrowserWindow.getAllWindows().reverse().forEach(window => window.destroy());
+        });
+        onStartupCleanup('stability log', () => { stabilityLog.dispose(); return stabilityLog.flush(); });
+
         reportLauncherProgress('storage-ready', 0.27, '配置与数据目录已就绪');
         fileManager.initializeFileManager(USER_DATA_DIR, AGENT_DIR); // Initialize FileManager
         groupChat.initializePaths({ APP_DATA_ROOT_IN_PROJECT, AGENT_DIR, USER_DATA_DIR, SETTINGS_FILE }); // Initialize GroupChat paths
@@ -1425,6 +1415,13 @@ if (!gotTheLock) {
         const AppSettingsManager = require('./modules/utils/appSettingsManager');
         const AgentConfigManager = require('./modules/utils/agentConfigManager');
         appSettingsManager = new AppSettingsManager(SETTINGS_FILE);
+        if (app.isPackaged) {
+            await themeHandlers.preparePackagedTheme({
+                projectRoot: PROJECT_ROOT,
+                settings: await appSettingsManager.readSettings(),
+                session: session.defaultSession
+            });
+        }
         globalJevService = new GlobalJevService({
             settingsManager: appSettingsManager,
             logger: console
@@ -1440,10 +1437,12 @@ if (!gotTheLock) {
             logger: console
         });
         const authorityModule = require('./modules/services/nativeSync/historyAuthority');
+        onStartupCleanup('History queue', () => historyMutationQueue.dispose());
+        onStartupCleanup('History watcher', () => historyWatcherLeases.dispose());
         await authorityModule.prepareLocalHistoryAuthority({ queue: historyMutationQueue, appDataRoot: APP_DATA_ROOT_IN_PROJECT });
         historyAuthority = new (require('./modules/services/historyAuthority').HistoryAuthority)({
             queue: historyMutationQueue,
-            singleInstance: gotTheLock && !process.argv.includes('--allow-multiple-instances'),
+            singleInstance: ownsProfileLock,
             deriveProtection: () => authorityModule.deriveHistoryProtection({ appDataRoot: APP_DATA_ROOT_IN_PROJECT })
         });
         historyAuthority.fault(); // No native admission until any old CDS has been fenced or replaced.
@@ -1465,6 +1464,7 @@ if (!gotTheLock) {
             advanceGroup: request => groupChatHandlers.advanceTopicAdmission(request),
             ipcMain,
         });
+        onStartupCleanup('topic admission', () => topicAdmissionHost.dispose());
         const { createTopicSponsorDelivery } = require('./modules/services/topicSponsorDelivery');
         const topicDelivery = createTopicSponsorDelivery({
             admission: topicAdmissionHost.service,
@@ -1483,45 +1483,52 @@ if (!gotTheLock) {
             logger: console
         });
 
-        // Phase 1: VCP-CDS runs only as an optional shadow mirror. Start it in
-        // the background so database reconciliation can never delay the window
-        // or the existing history.json chat path.
-        try {
-            const cdsSettings = await appSettingsManager.readSettings();
-            if (cdsSettings.ChatDataServiceEnabled !== false) {
-                chatDataService = new ChatDataServiceFacade({
-                    appDataPath: APP_DATA_ROOT_IN_PROJECT,
-                    onAuthorityReady: async lifecycle => { historyAuthority.lifecycle = lifecycle; await historyAuthority.refresh(); },
-                    onAuthorityFault: () => historyAuthority.fault(),
-                    enabled: true,
-                    notifyEnabled: cdsSettings.ChatDataServiceNotifyEnabled !== false,
-                    tantivyEnabled: cdsSettings.ChatDataServiceTantivyEnabled !== false,
-                    mobileSyncUseCentralIndex: cdsSettings.MobileSyncUseCentralIndex !== false,
-                    logger: console
-                });
-                // CDS health must never delay the normal Chat window. The
-                // MobileSync plugin awaits this same idempotent start promise
-                // only when a new central-sync session is opened.
-                chatDataServiceStartPromise = chatDataService.startShadowMode();
-            } else {
-                await require('./modules/services/chatDataService/lifecycle').verifyStoppedHistoryAuthority({ appDataPath: APP_DATA_ROOT_IN_PROJECT });
-                historyAuthority.noChildConfirmed = true;
-                await historyAuthority.refresh();
-            }
-        } catch (error) {
-            historyAuthorityStartupError = error;
-            chatDataService = null;
-            console.error('[Main] VCP-CDS shadow initialization failed; continuing without it:', error);
+        // Only the primary chat window requires a native History writer.
+        // The observer and explicit multi-instance smoke mode have no write authority.
+        const historyRequired = historyAuthority.singleInstance && !isRagObserverOnlyMode;
+        const cdsSettings = await appSettingsManager.readSettings();
+        if (cdsSettings.ChatDataServiceEnabled !== false) {
+            chatDataService = new ChatDataServiceFacade({
+                appDataPath: APP_DATA_ROOT_IN_PROJECT,
+                onAuthorityReady: async lifecycle => {
+                    if (!historyRequired) return;
+                    historyAuthority.lifecycle = lifecycle;
+                    await historyAuthority.refresh();
+                },
+                onAuthorityFault: () => historyAuthority.fault(),
+                enabled: true,
+                notifyEnabled: cdsSettings.ChatDataServiceNotifyEnabled !== false,
+                tantivyEnabled: cdsSettings.ChatDataServiceTantivyEnabled !== false,
+                mobileSyncUseCentralIndex: cdsSettings.MobileSyncUseCentralIndex !== false,
+                logger: console
+            });
+            onStartupCleanup('CDS', () => chatDataService.stop(), 12_000);
+            chatDataServiceStartPromise = chatDataService.startShadowMode();
+        } else if (historyRequired) {
+            await require('./modules/services/chatDataService/lifecycle').verifyStoppedHistoryAuthority({ appDataPath: APP_DATA_ROOT_IN_PROJECT });
+            historyAuthority.noChildConfirmed = true;
+            await historyAuthority.refresh();
+        }
+        onStartupCleanup('History authority', () => historyAuthority.close());
+        if (historyRequired) {
+            await chatDataServiceStartPromise;
+            if (chatDataService?.lastStartError) throw chatDataService.lastStartError;
+            historyAuthority.assertNativeAdmission();
         }
 
-        appSettingsManager.startCleanupTimer();
-        appSettingsManager.startAutoBackup(USER_DATA_DIR); // Start auto backup
-        agentConfigManager.startCleanupTimer(); // Start agent config cleanup
+        const settingsCleanupTimer = appSettingsManager.startCleanupTimer();
+        const settingsBackupTimer = appSettingsManager.startAutoBackup(USER_DATA_DIR);
+        onStartupCleanup('settings timers', () => {
+            clearInterval(settingsCleanupTimer);
+            clearInterval(settingsBackupTimer);
+        });
+        agentConfigManager.startCleanupTimer();
 
         nativeConnections = require('./modules/services/nativeConnections.cjs').createNativeConnections({
             readSettings: () => appSettingsManager.readSettings(),
             WebSocket: require('ws'),
             createDistributedServer: createNativeDistributedServer,
+            powerMonitor: process.platform === 'darwin' ? powerMonitor : null,
             getCoreAccess: async () => {
                 if (nativeSyncLifecycle?.getNativeWsAccess) return nativeSyncLifecycle.getNativeWsAccess();
                 const metadata = await require('./modules/nativeSyncDesktopRuntime').readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
@@ -1530,6 +1537,7 @@ if (!gotTheLock) {
             },
             onDistributedServer: server => { distributedServer = server; },
             onStatusChanged: status => {
+                if (process.platform === 'darwin') macTrayStatus = status;
                 settingsHandlers.publishNativeStatus(status);
                 if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
                 mainWindow.webContents.send('native-connections:status', status);
@@ -1550,6 +1558,11 @@ if (!gotTheLock) {
                     mainWindow.webContents.send('vcp-log-message', data);
                 }
             }
+        });
+        onStartupCleanup('native connections', async () => {
+            nativeConnections.disposeRecovery();
+            nativeConnections.disconnectNotifications();
+            await distributedServer?.stop();
         });
         settingsHandlers.initialize({ SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager: appSettingsManager, agentConfigManager, mainWindow, getMainWindow: () => mainWindow, projectRoot: PROJECT_ROOT, nativeConnections, isPluginManagerSenderAllowed: desktopHandlers.isPluginManagerSenderAllowed }); // Initialize settings handlers
         for (const channel of ['jev:get-status', 'jev:decide']) {
@@ -1598,8 +1611,10 @@ if (!gotTheLock) {
             // 关键：独立模式也必须创建系统托盘，否则"最小化到托盘"后无法召回窗口。
             createTray();
 
-            await ragHandlers.openRagObserverWindow();
-            publishManagedBootstrapReady({ mainWindow: 'ready', preload: 'ready', renderer: 'ready', surface: 'rag-observer' });
+            await ragHandlers.openRagObserverWindow({
+                load: (window, url) => loadStartupSurface({ window, load: () => window.loadURL(url) }),
+            });
+            finishStartup({ mainWindow: 'ready', preload: 'ready', renderer: 'ready', surface: 'rag-observer' });
             return;
         }
 
@@ -1638,6 +1653,15 @@ if (!gotTheLock) {
                 label: app.name,
                 submenu: [
                     { role: 'about' },
+                    ...(app.isPackaged && ownsProfileLock ? [require('./modules/bootstrap/mac-update.cjs').localUpdateMenu({
+                        app, dialog, profile: APP_DATA_ROOT_IN_PROJECT,
+                        canStart: () => startupFinished && !isFinalizingQuit && !quitAdmission.isBusy() &&
+                            !distributedServer?.nativeConversationClient?.hasPending() &&
+                            !TERMINAL_EXECUTOR_PATHS.some(file => {
+                                const state = originalRequire.cache[file]?.exports?.getSessionState?.();
+                                return state?.running || state?.busy || state?.unresolved || state?.queuedTasks;
+                            })
+                    })] : []),
                     { type: 'separator' },
                     { role: 'services' },
                     { type: 'separator' },
@@ -1831,8 +1855,14 @@ if (!gotTheLock) {
         // 工作区索引在后台预热，不阻塞首屏。
         // 侧栏相关通道统一在注册层检查调用方窗口，策略表见 modules/ipc/sidePaneIpcPolicy.js
         const sidePaneGuard = domain => createSidePaneSenderGuard(domain, () => mainWindow);
+        onStartupCleanup('workspace index', () => workspaceHandlers.dispose());
         workspaceHandlers.initialize({ settingsManager: appSettingsManager, logger: console, ipcMain: guardIpcMain(ipcMain, sidePaneGuard('workspaces')) });
         stateSubscriptions.registerIpc(ipcMain, sidePaneGuard('state'));
+        onStartupCleanup('ProjectForge', () => projectForgeHandlers.cleanupForQuit());
+        onStartupCleanup('IPC domains', () => {
+            domainActivator.disposeAll({ final: true });
+            stateSubscriptions.dispose();
+        });
         projectForgeHandlers.initialize({ workspaceService: workspaceHandlers.workspaceService, subscriptions: stateSubscriptions, ipcMain: quitAdmission.guardIpcMain(guardIpcMain(ipcMain, sidePaneGuard('projectForge'))) });
         // Git 也进领域表，但登记时就激活：模块只有 execFile 调用，没什么可省的，
         // 而状态面板首帧就会读工作区列表；仓库监听仍然等到第一个窗口订阅才开始
@@ -1942,7 +1972,8 @@ if (!gotTheLock) {
             agentConfigManager
         });
 
-        await assistantHandlers.initialize({ SETTINGS_FILE });
+        onStartupCleanup('Assistant', () => assistantHandlers.shutdownForStartupFailure());
+        await assistantHandlers.initialize({ SETTINGS_FILE, canStartSelection: () => startupFinished && !isFinalizingQuit });
         reportLauncherProgress('assistant-ready', 0.56, '小助手已经醒来');
         fileDialogHandlers.initialize(mainWindow, {
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
@@ -2075,6 +2106,7 @@ if (!gotTheLock) {
         canvasHandlers.initialize({ mainWindow, openChildWindows, CANVAS_CACHE_DIR });
         await installChartEmbedProtocol({ protocol, net: require('electron').net, projectRoot: PROJECT_ROOT });
         scriptoriumPages.installProtocol();
+        onStartupCleanup('chart service', () => chartHandlers.shutdown());
         chartService = await chartHandlers.initialize({
             projectRoot: PROJECT_ROOT,
             appDataRoot: APP_DATA_ROOT_IN_PROJECT,
@@ -2234,6 +2266,7 @@ if (!gotTheLock) {
                 console.warn('[EmbeddedApps] Rejected child close request:', result?.error || 'unknown sender');
             }
         });
+        onStartupCleanup('Loom', () => loomManagerModule.getManager()?.shutdown());
         loomManager = await loomManagerModule.initialize({
             getMainWindow: () => mainWindow,
             projectRoot: PROJECT_ROOT,
@@ -2262,7 +2295,12 @@ if (!gotTheLock) {
             process.env.VCPCHAT_LOCAL_CORE_WORKSPACE || process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
             fs.existsSync(path.join(APP_DATA_ROOT_IN_PROJECT, '.vcp-core', 'profile.json'))
         ) });
-        if (startupTeardownStarted) return;
+        onStartupCleanup('voice and speech', async () => {
+            require('./modules/speechRecognizer').shutdown();
+            localSttHandlers.shutdown();
+            await voiceHandlers.shutdownVoiceInputEngine();
+        });
+        onStartupCleanup('dice listener', () => diceHandlers.stopDiceServer());
         voiceHandlers.initialize({ mainWindow, openChildWindows, settingsManager: appSettingsManager, projectRoot: PROJECT_ROOT });
         localSttHandlers.initialize({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
         // 应用功能模块拿到的宿主能力（modules/appFeatures.js 的 register(host)）
@@ -2276,7 +2314,7 @@ if (!gotTheLock) {
                 try {
                     historyAuthority.assertNativeAdmission();
                 } catch (error) {
-                    throw chatDataService?.lastStartError || historyAuthorityStartupError || error;
+                    throw chatDataService?.lastStartError || error;
                 }
             },
             recordStartupFailure: failure => stabilityLog.note('core-startup-failed', failure),
@@ -2285,6 +2323,11 @@ if (!gotTheLock) {
             withCorePairing: configure => nativeConnections.withCorePairing(configure),
             invalidateAgentCaches: () => require('./modules/ipc/agentHandlers').invalidateCaches(),
         };
+        onStartupCleanup('app features and sync', async () => {
+            nativeSyncLifecycle?.beginShutdown();
+            try { await nativeSyncLifecycle?.close(); }
+            finally { await appFeatures.disposeAll(); }
+        });
         appFeatures.registerAll({
             hooks: hostHooks,
             tts: sovitsHandlers,
@@ -2326,24 +2369,28 @@ if (!gotTheLock) {
         // VCPMobileSync 索引、插件发现和网络监听。
 
         app.on('activate', () => {
+            if (isFinalizingQuit || app.isQuitting) return;
             // On macOS, re-show the main window when the dock icon is clicked.
             if (mainWindow && !mainWindow.isDestroyed()) {
+                if (mainWindow.isMinimized()) mainWindow.restore();
                 if (!mainWindow.isVisible()) {
                     mainWindow.show();
                 }
                 mainWindow.focus();
             }
             // If the main window has been closed (mainWindow is null), create a new one.
-            else if (BrowserWindow.getAllWindows().length === 0) {
+            else if (startupFinished && !isFinalizingQuit && BrowserWindow.getAllWindows().length === 0) {
                 createWindow();
             }
         });
 
-        globalShortcut.register('Control+Shift+I', () => {
-            toggleDevToolsForWindow(BrowserWindow.getFocusedWindow());
-        });
+        if (process.platform !== 'darwin') {
+            globalShortcut.register('Control+Shift+I', () => {
+                toggleDevToolsForWindow(BrowserWindow.getFocusedWindow());
+            });
+        }
 
-        const noteMiniShortcutRegistered = globalShortcut.register('Super+Alt+Z', () => {
+        const noteMiniShortcutRegistered = process.env.VCPCHAT_E2E_TEST === '1' || globalShortcut.register('Super+Alt+Z', () => {
             notesHandlers.createOrFocusNoteMiniWindow();
         });
         if (!noteMiniShortcutRegistered) {
@@ -2368,22 +2415,32 @@ if (!gotTheLock) {
 
         // Scriptorium 不再预热，由 loadDocxHandlers() 在首次使用时按需加载。
         reportLauncherProgress('renderer-loading', 0.9, '正在绘制聊天界面');
-        void loadMainWindow().catch((error) => {
-            console.error('[Main] Main window load failed:', error);
+        const macUpdate = process.platform === 'darwin' && app.isPackaged &&
+            /^mac-(upgrade|restore)-/.test(managedBootstrapOperationId || '');
+        if (macUpdate) {
+            await require('./modules/bootstrap/mac-update.cjs').checkStartup({
+                profile: APP_DATA_ROOT_IN_PROJECT, nativeSyncLifecycle, chatDataService,
+                buildId: process.env.VCPCHAT_BUILD_ID
+            });
+            macUpdateVerified = true;
+        }
+        await loadStartupSurface({ window: mainWindow, load: loadMainWindow, waitForMainRenderer: true });
+        if (historyRequired) historyAuthority.assertNativeAdmission();
+        finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' });
+        markMainRendererStable();
+        assistantHandlers.restoreSelectionListener();
+        setImmediate(() => {
+            startDistributedServerAfterRenderer()?.catch(error => {
+                console.error('[Main] Optional native connections failed:', error);
+            });
         });
 
-        // --- 自动打开桌面窗口 ---
-
-        // --- 自动打开桌面窗口 ---
-        // 当使用 --desktop-only 参数启动时，在所有 IPC 初始化完成后自动打开桌面窗口
         if (isAutoOpenDesktop) {
-            console.log('[Main] --desktop-only flag detected. Auto-opening desktop window after full initialization.');
-            // 延迟打开，确保主窗口已完全就绪
-            setTimeout(async () => {
-                await desktopHandlers.openDesktopWindow();
-                console.log('[Main] Desktop window auto-opened.');
-            }, 1000);
+            desktopHandlers.openDesktopWindow().catch(error => console.warn('[Main] Desktop window could not open:', error));
         }
+    }).catch(error => {
+        if (!startupFinished) return failStartup(error);
+        console.error('[Main] Post-startup task failed:', error);
     });
 
     // --- Python Execution IPC Handler ---
@@ -2444,12 +2501,17 @@ if (!gotTheLock) {
         if (isFinalizingQuit) {
             return;
         }
+        if (!startupFinished) {
+            startupQuitRequested = true;
+            return;
+        }
         isFinalizingQuit = true;
 
         let wasAlreadyClosing = false;
         try {
             wasAlreadyClosing = quitAdmission.begin();
             if (!await prepareProjectForgeQuit()) {
+                app.emit('vcp:update-cancelled');
                 if (!wasAlreadyClosing) quitAdmission.resume();
                 app.isQuitting = false;
                 isFinalizingQuit = false;
@@ -2459,6 +2521,7 @@ if (!gotTheLock) {
             quitCleanupSettled = true;
             app.quit();
         } catch (error) {
+            app.emit('vcp:update-cancelled');
             // Keep every window and the original instance. A proven pre-teardown
             // busy refusal reopens admission; partial cleanup failures remain closed.
             isFinalizingQuit = false;
@@ -2479,10 +2542,7 @@ if (!gotTheLock) {
     app.on('will-quit', () => {
         trustedApprovalDelivery.clear();
         // 0. Clean up the ready signal file for the native splash screen
-        const readyFile = NATIVE_SPLASH_READY_FILE;
-        if (fs.existsSync(readyFile)) {
-            fs.unlinkSync(readyFile);
-        }
+        removeNativeSplashReady();
 
         // 只释放用过的侧栏领域，没激活过的不会为了退出而加载
         domainActivator.disposeAll({ final: true });
@@ -2502,6 +2562,7 @@ if (!gotTheLock) {
         speechRecognizer.shutdown(); // Use the new shutdown function to close the browser
 
         // 4. 关闭WebSocket连接
+        nativeConnections?.disposeRecovery();
         nativeConnections?.disconnectNotifications();
 
         // 5. Distributed server cleanup is handled in before-quit.

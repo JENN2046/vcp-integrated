@@ -6,6 +6,7 @@ import { handleSaveGlobalSettings } from './global-settings-manager.js';
 import { syncDependentRows } from './ui-system/settings/dependent-rows.js';
 import { assembleRequestMessages } from './chat/chatContextPipeline.js';
 import { shouldCompactContext, assertContextWithinLimit } from './chat/contextCompactionService.js';
+import { bindComposerEnter, isCompositionKey, macChatCommand } from './renderer/mainChatKeys.js';
 import { installAppFeatures } from './renderer/appFeatures.js';
 
 let eventListenersBound = false;
@@ -448,13 +449,7 @@ export function setupEventListeners(deps) {
             console.warn('[EventListeners] TavernManager not available.');
         }
     });
-    addListener(messageInput, 'keydown', (e) => {
-        if (e.defaultPrevented || e.isComposing || e.repeat) return;
-        if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
-            chatManager.handleSendMessage();
-        }
-    });
+    bindComposerEnter(messageInput, addListener, () => chatManager.handleSendMessage());
     addListener(messageInput, 'input', () => uiHelperFunctions.autoResizeTextarea(messageInput));
 
     addListener(messageInput, 'mousedown', async (e) => {
@@ -1346,6 +1341,15 @@ export function setupEventListeners(deps) {
     }
 
     document.addEventListener('keydown', (e) => {
+        if (e.defaultPrevented || isCompositionKey(e)) return;
+        const macCommand = macChatCommand(e, window);
+        if (macCommand === 'skip') return;
+        if (macCommand === 'settings' || macCommand === 'newTopic') {
+            e.preventDefault();
+            if (macCommand === 'settings') openGlobalSettings();
+            else currentItemActionBtn.click();
+            return;
+        }
         if ((e.ctrlKey || e.metaKey) && e.key === 's' && !e.shiftKey) {
             e.preventDefault();
             const tabContentSettings = document.getElementById('tabContentSettings');

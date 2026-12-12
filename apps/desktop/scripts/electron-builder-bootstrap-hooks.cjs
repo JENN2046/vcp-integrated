@@ -22,6 +22,14 @@ module.exports = async function afterPack(context) {
     const resourcesDirectory = context.electronPlatformName === 'darwin'
         ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
         : path.join(context.appOutDir, 'resources');
+    if (context.electronPlatformName === 'darwin') {
+        const helper = path.join(resourcesDirectory, '..', 'Helpers', 'vcp-bundle-swap');
+        fs.mkdirSync(path.dirname(helper), { recursive: true });
+        require('node:child_process').execFileSync('/usr/bin/xcrun', [
+            'clang', '-arch', manifest.arch === 'x64' ? 'x86_64' : manifest.arch, '-Os',
+            path.join(__dirname, 'mac-swap.c'), '-o', helper,
+        ]);
+    }
     await verifyPackagedCdsAuthority({ resourcesDirectory, manifest });
     // A ready main renderer is not proof that auxiliary windows were shipped.
     // Fail the build on omissions or stale bytes before emitting a closure receipt.

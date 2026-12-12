@@ -14,25 +14,25 @@ function pathForPlatform(platform) {
 
 function writeJsonAtomic(filePath, value) {
     const temp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-    let fd;
     try {
-        fd = fs.openSync(temp, 'wx');
-        fs.writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-        fs.fsyncSync(fd);
+        const fd = fs.openSync(temp, 'wx');
+        try {
+            fs.writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+            fs.fsyncSync(fd);
+        } finally {
+            fs.closeSync(fd);
+        }
+        try {
+            fs.renameSync(temp, filePath);
+        } catch (error) {
+            if (process.platform !== 'win32' || !['EEXIST', 'EPERM'].includes(error?.code)) throw error;
+            try { fs.unlinkSync(filePath); } catch (unlinkError) {
+                if (unlinkError?.code !== 'ENOENT') throw unlinkError;
+            }
+            fs.renameSync(temp, filePath);
+        }
     } finally {
-        if (fd !== undefined) fs.closeSync(fd);
-    }
-    try {
-        fs.renameSync(temp, filePath);
-    } catch (error) {
-        if (process.platform !== 'win32' || !['EEXIST', 'EPERM'].includes(error?.code)) {
-            try { fs.unlinkSync(temp); } catch { /* best effort */ }
-            throw error;
-        }
-        try { fs.unlinkSync(filePath); } catch (unlinkError) {
-            if (unlinkError?.code !== 'ENOENT') throw unlinkError;
-        }
-        fs.renameSync(temp, filePath);
+        try { fs.unlinkSync(temp); } catch { /* Preserve the original publication result. */ }
     }
 }
 

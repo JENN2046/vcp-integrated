@@ -93,7 +93,7 @@ pnpm exec electron-rebuild --only better-sqlite3
 ### 日常使用
 
 1. **启动服务**：打开 VCPChat 桌面端 → 全局设置 → 高级功能 → 开启「VCP 分布式服务器」→ 重启客户端。
-2. **首次同步**：中央索引默认开启，由 VCP-CDS 扫描 Owner、`history.json` 与 Avatar，并维护 `AppData/databases/chat_data.sqlite3`。待 CDS 与 MobileSync 服务就绪后，在手机端点击「立即同步」开始全量传输。
+2. **首次同步**：中央索引默认开启，由 VCP-CDS 扫描 Owner、`history.json` 与 Avatar，并维护 `AppData/.vcp-cds/chat_data.sqlite3`。待 CDS 与 MobileSync 服务就绪后，在手机端点击「立即同步」开始全量传输。
 3. **日常增量**：桌面端服务开启期间，手机端在后台保持实时或手动的增量对齐，仅传输变化内容。
 
 ---
@@ -104,7 +104,7 @@ pnpm exec electron-rebuild --only better-sqlite3
 
 | | CDS 中央模式（默认） | Legacy 模式 |
 | :--- | :--- | :--- |
-| 权威状态 | VCP-CDS（Rust 独立进程）维护 `AppData/databases/chat_data.sqlite3` | 插件本地 `sync_state_v2.db`（better-sqlite3） |
+| 权威状态 | VCP-CDS（Rust 独立进程）维护 `AppData/.vcp-cds/chat_data.sqlite3` | 插件本地 `sync_state_v2.db`（better-sqlite3） |
 | 变更感知 | CDS reconcile | 启动全量扫描 + chokidar 文件监听 |
 | 插件内索引 | `:memory:` 兼容视图（仅配置定位/附件索引） | 持久六表索引 |
 | 切换方式 | `MobileSyncUseCentralIndex=true`（默认） | `=false`，重启后新会话生效；旧 `sync_state_v2.db` 不自动删除 |

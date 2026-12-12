@@ -1402,6 +1402,17 @@ html body[data-vcp-theme="light"] .next-ui-empty-brand-pink {
     filter: drop-shadow(0 0 6px var(--next-empty-flow-glow-soft));
 }
 
+/* Finish the ambient intro instead of continuously repainting the large SVG
+   strokes and their drop shadows on a visible, idle Mac window. */
+html[data-vcp-mac] .next-ui-empty-brand,
+html[data-vcp-mac] .next-ui-empty-brand-flow {
+    animation-iteration-count: 1;
+}
+
+html[data-vcp-mac] .next-ui-empty-brand-pink {
+    stroke-dashoffset: 281;
+}
+
 @keyframes next-ui-empty-brand-flow {
     from { stroke-dashoffset: 562; }
     to { stroke-dashoffset: 0; }

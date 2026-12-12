@@ -421,6 +421,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 notifications: permissions.has('notifications'), distributed: permissions.has('distributed-node'),
                 approveTools: permissions.has('approve-tools'),
                 refresh: () => runtime.getSessionStatus(),
+                resumeObservation: () => {
+                    if (isCurrent() && !redoPairing && status.snapshot().authenticated) runtime.coreSingle.resumeObservation();
+                },
                 async openSocket(channel, options = {}) {
                     runtime.assertSharedAccess();
                     if (!isCurrent()) throw fail('CORE_WS_CONNECTION_CHANGED');

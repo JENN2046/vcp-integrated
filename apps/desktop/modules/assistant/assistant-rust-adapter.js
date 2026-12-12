@@ -247,13 +247,13 @@ class RustAssistantAdapter {
     }
 
     resolveArtifactExecutablePath(binaryName) {
-        const runtimeDirs = [
-            path.join(this.projectRoot, 'rust_assistant_engine', 'runtime'),
-            process.resourcesPath
-                ? path.join(process.resourcesPath, 'app.asar.unpacked', 'rust_assistant_engine', 'runtime')
-                : null,
-            path.join(this.projectRoot, 'assistant_engine')
-        ].filter(dir => dir && fs.existsSync(dir));
+        const sourceRuntime = path.join(this.projectRoot, 'rust_assistant_engine', 'runtime');
+        const unpackedRuntime = process.resourcesPath
+            ? path.join(process.resourcesPath, 'app.asar.unpacked', 'rust_assistant_engine', 'runtime')
+            : null;
+        // The native sidecar must be spawned from a physical filesystem path.
+        const runtimeDirs = [unpackedRuntime, sourceRuntime, path.join(this.projectRoot, 'assistant_engine')]
+            .filter(dir => dir && fs.existsSync(dir));
 
         if (!runtimeDirs.length) {
             return null;

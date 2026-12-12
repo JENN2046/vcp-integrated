@@ -8,7 +8,7 @@ export function buildTtsCachePanel(doc) {
     title.textContent = '合成音频缓存';
     const status = doc.createElement('div');
     status.className = 'vcp-uiux-language-row-description';
-    status.textContent = '清理本地与网络共用的 AppData/tts_cache；不删除模型、参考音频或音色预设。';
+    status.textContent = '清理当前 Profile 的本地与网络合成缓存；不删除模型、参考音频或音色预设。';
     const button = doc.createElement('button');
     button.type = 'button';
     button.className = 'vcp-uiux-language-row-selector';

@@ -49,7 +49,7 @@ test('all documented window resources have exact build entries and current ident
     }
     const read = relative => { const target=path.join(root,relative); return fs.existsSync(target)?fs.readFileSync(target):null; };
     const result=verifyWindowPackage({readSource:read,readPackaged:read});
-    assert.equal(result.windows,15);
+    assert.equal(result.windows,17);
     // ProjectForge consumes the canvas vendor dependency even when canvas is not opened.
     assert.ok(contract.resources.some(entry=>entry.path==='Canvasmodules/vendor/diff_match_patch.js'));
 });

@@ -128,6 +128,7 @@ export function createSideChatMessageEditor({
         saveBtn.addEventListener('click', (e) => { e.stopPropagation(); void save(); });
         cancelBtn.addEventListener('click', (e) => { e.stopPropagation(); close(); });
         input.addEventListener('keydown', (e) => {
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
             if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();

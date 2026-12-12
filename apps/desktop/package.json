@@ -2,7 +2,7 @@
   "name": "vcp-chat-desktop",
   "version": "1.0.0",
   "description": "一个为VCP服务器打造的AI聊天桌面客户端",
-  "main": "main.js",
+  "main": "desktop-entry.cjs",
   "scripts": {
     "test:chat-kernel": "node --test tests/native-websocket*.test.cjs tests/chat-*.test.mjs tests/content-*.test.mjs tests/stream-*.test.mjs tests/main-chat-*.test.mjs tests/topic-selection-readiness.test.mjs tests/owned-preload-subscription.test.mjs tests/non-streaming-event-consumer.test.mjs tests/stream-transient-history.test.mjs tests/lifecycle-scope.test.js tests/lifecycle-inspector.test.js tests/chat-manager-selection-race.test.js tests/history-watcher-lease-manager.test.js tests/message-edit-watcher-failure.test.js tests/stream-manager-terminal-cleanup.test.js tests/ui-helper-chat-scroll-follow.test.js tests/suvei-human-authorization.test.js tests/notification-change-audit.test.js tests/diagnostics-snapshot.test.js tests/stability-log.test.js tests/launch-marks.test.js tests/main-window-background-throttling.test.mjs tests/vcp-stream-bridge.test.mjs tests/scriptorium-file-safety.test.cjs tests/scriptorium-read-races.test.cjs tests/scriptorium-pdf-form-raster.test.cjs",
     "guard:ui-interaction": "node scripts/check-ui-interaction-inventory.mjs",
@@ -228,6 +228,7 @@
     ],
     "files": [
       "main.js",
+      "desktop-entry.cjs",
       "preload.js",
       "preloads/**/*",
       "renderer.js",
@@ -289,6 +290,16 @@
       "VCPDistributedServer/Plugin/ProjectForge/bin/linux-arm64/projectforge_indexer",
       "VCPDistributedServer/shared/fileKit/*.js",
       "modules/**/*",
+      "modules/scholar/index.html",
+      "modules/scholar/scholar.mjs",
+      "modules/scholar/scholar.css",
+      "preloads/scholar.js",
+      "modules/trayManager.js",
+      "TopicLibrarymodules/index.html",
+      "TopicLibrarymodules/library.css",
+      "TopicLibrarymodules/library.js",
+      "TopicLibrarymodules/calendar.js",
+      "preloads/topic-library.js",
       "sovits5cppmanager/**/*",
       "Groupmodules/**/*",
       "DeskPetmodules/**/*",
@@ -542,7 +553,10 @@
     "afterPack": "scripts/electron-builder-bootstrap-hooks.cjs",
     "mac": {
       "category": "public.app-category.productivity",
-      "icon": "assets/icon.icns"
+      "icon": "assets/icon.icns",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "VCP 聊天客户端需要连接你指定的局域网 Core 服务器，以配对设备、收发消息、传输附件和接收通知。"
+      }
     },
     "win": {
       "target": "nsis",

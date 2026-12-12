@@ -18,7 +18,13 @@ const TRAJECTORY_FILES = Object.freeze([
     'node_modules/@vcp/core-rules/modelTrajectory.cjs',
 ]);
 const CORE_FILES = Object.freeze([
+    'desktop-entry.cjs',
     'main.js',
+    'modules/bootstrap/startup-failure.cjs',
+    'modules/bootstrap/mac-profile.cjs',
+    'modules/bootstrap/mac-update.cjs',
+    'modules/bootstrap/mac-update-worker.cjs',
+    'modules/services/stopOwnedChild.cjs',
     'preload.js',
     'renderer.js',
     'main.html',
