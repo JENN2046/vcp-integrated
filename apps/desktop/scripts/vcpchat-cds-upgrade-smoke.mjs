@@ -8,9 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { findPackagedExecutable, waitForReady } from './vcpchat-packed-smoke.mjs';
 
 const [previousDist, candidateDist, ...flags] = process.argv.slice(2);
-const continuity = flags.includes('--history-continuity');
+const disabledRollback = flags.includes('--cds-disabled-rollback');
+const continuity = disabledRollback || flags.includes('--history-continuity');
 const notifyEnabled = !flags.includes('--no-cds-notify');
 const interruptAfterArchive = flags.includes('--interrupt-after-archive');
+const interruptBeforeReconcile = flags.includes('--interrupt-before-reconcile');
 assert(previousDist && candidateDist, 'Pass the unpacked previous and candidate release roots');
 const previous = findPackagedExecutable(path.resolve(previousDist));
 const candidate = findPackagedExecutable(path.resolve(candidateDist));
@@ -89,7 +91,7 @@ function desktop(binary, operationId, blocked = false) {
     fs.mkdirSync(stateRoot);
     const readyFile = path.join(stateRoot, `ready-${operationId}.json`);
     if (blocked) fs.mkdirSync(readyFile);
-    const debugMain = continuity && binary === candidate ? ['--inspect=127.0.0.1:0'] : [];
+    const debugMain = continuity && (binary === candidate || disabledRollback) ? ['--inspect=127.0.0.1:0'] : [];
     const run = start(binary, ['--disable-gpu', '--remote-debugging-port=0', ...debugMain], {
         ...scopedEnv, VCPCHAT_APP_DATA_DIR: profile, VCPCHAT_STATE_DIR: stateRoot,
         VCPCHAT_BOOTSTRAP_OPERATION_ID: operationId, VCPCHAT_E2E_TEST: '1',
@@ -135,7 +137,7 @@ async function withDebugger(target, use) {
     }
 }
 
-async function inspectCds(win, read) {
+async function inspectFacades(win, expression) {
     const endpoint = await until('isolated main debugger', () =>
         /Debugger listening on (ws:\/\/127\.0\.0\.1:[^\s]+)/.exec(win.logs.output)?.[1]);
     return withDebugger(endpoint, async send => {
@@ -145,16 +147,19 @@ async function inspectCds(win, read) {
         const handles = await send('Runtime.queryObjects', { prototypeObjectId: prototype.result.objectId });
         const response = await send('Runtime.callFunctionOn', {
             objectId: handles.objects.objectId,
-            functionDeclaration: `async function() {
-                const active = this.filter(facade => facade.isAvailable);
-                if (active.length !== 1) throw Error('Expected exactly one desktop-owned CDS');
-                const client = active[0].client;
-                return (${read})(client);
-            }`,
+            functionDeclaration: expression,
             awaitPromise: true, returnByValue: true,
         });
         return response.result.value;
     });
+}
+
+async function inspectCds(win, read) {
+    return inspectFacades(win, `async function() {
+        const active = this.filter(facade => facade.isAvailable);
+        if (active.length !== 1) throw Error('Expected exactly one desktop-owned CDS');
+        return (${read})(active[0].client);
+    }`);
 }
 
 function pidAt(directory) {
@@ -184,7 +189,7 @@ async function normal(binary, operation, directory, setBrowserMarker = false, ve
     const ready = await waitForReady({ ...win, child: win.proc, timeoutMs: 40_000 });
     const liveLock = directory === storage
         ? await until('native CDS lock', () => liveLockAt(directory))
-        : liveLockAt(directory);
+        : directory && liveLockAt(directory);
     assert.equal(await evaluate(win, setBrowserMarker
         ? "localStorage.setItem('cds-upgrade-smoke', 'retained'); localStorage.getItem('cds-upgrade-smoke')"
         : "localStorage.getItem('cds-upgrade-smoke')"), 'retained');
@@ -192,7 +197,7 @@ async function normal(binary, operation, directory, setBrowserMarker = false, ve
     await evaluate(win, 'setTimeout(() => window.electronAPI.closeApp(), 100); true');
     const result = await within(operation, win.closed);
     assert.deepEqual(result, { code: 0, signal: null, error: undefined });
-    const pid = liveLock?.pid ?? pidAt(directory);
+    const pid = liveLock?.pid ?? (directory && pidAt(directory));
     if (directory === storage || pid) confirmStopped(pid);
     console.log(JSON.stringify({ operation, ready: true, exit: result.code, cdsPid: pid ?? null,
         lockedDuringStartup: liveLock?.locked ?? false }));
@@ -302,20 +307,51 @@ async function verifyHistoryContinuity() {
             startup: startupLog(win) }));
         throw Error('CDS mirror and search did not converge');
     }
-    await normal(previous, 'continuity-a', oldStorage, true, async win => {
+    async function seed(win) {
         firstTopic = await createTopic(win, 'Initial History');
         await save(win, firstTopic, original);
-    });
+    }
+    if (disabledRollback) {
+        await normal(candidate, 'continuity-seed-b', storage, true, seed);
+    } else {
+        await normal(previous, 'continuity-a', oldStorage, true, seed);
+    }
     await normal(candidate, 'continuity-b', storage, false,
         (win, ready) => settled(win, ready, [[firstTopic, original]]));
+
     const beforeRollback = createHash('sha256').update(fs.readFileSync(path.join(storage, dbName))).digest('hex');
-    await normal(previous, 'continuity-rollback-a', oldStorage, false, async win => {
-        await save(win, firstTopic, changed);
-        secondTopic = await createTopic(win, 'Topic created during rollback');
-        await save(win, secondTopic, next);
-    });
+    const settingsPath = path.join(profile, 'settings.json');
+    const enabledSettings = fs.readFileSync(settingsPath);
+    let legacyCreated = false;
+    let directoryWatch;
+    if (disabledRollback) {
+        assert.equal(fs.existsSync(oldStorage), false);
+        directoryWatch = fs.watch(profile, (_event, name) => { if (name === 'databases') legacyCreated = true; });
+        fs.writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(enabledSettings), ChatDataServiceEnabled: false }));
+    }
+    try {
+        await normal(previous, 'continuity-rollback-a', disabledRollback ? null : oldStorage, false, async win => {
+            await save(win, firstTopic, changed);
+            secondTopic = await createTopic(win, 'Topic created during rollback');
+            await save(win, secondTopic, next);
+            if (disabledRollback) {
+                assert.equal(fs.existsSync(oldStorage), false);
+                assert.equal(await inspectFacades(win, 'function() { return this.length; }'), 0);
+                assert.doesNotMatch(win.logs.output, /\[VCP-CDS\]|VCP-CDS is ready/);
+            }
+        });
+        if (disabledRollback) {
+            assert.equal(legacyCreated, false);
+            assert.equal(fs.existsSync(oldStorage), false);
+            fs.writeFileSync(settingsPath, enabledSettings);
+            console.log(JSON.stringify({ operation: 'rollback-with-cds-disabled', noLegacyDirectory: true }));
+        } else {
+            assert(fs.existsSync(oldStorage), 'The real rollback did not leave its legacy CDS directory');
+        }
+    } finally {
+        directoryWatch?.close();
+    }
     assert.equal(createHash('sha256').update(fs.readFileSync(path.join(storage, dbName))).digest('hex'), beforeRollback);
-    assert(fs.existsSync(oldStorage), 'The real rollback did not leave its legacy CDS directory');
     const archivesBefore = fs.readdirSync(profile).filter(name => name.startsWith('.vcp-cds-legacy-'));
     if (interruptAfterArchive) {
         // Execute only the production preflight, then stop before CDS starts.
@@ -326,10 +362,29 @@ async function verifyHistoryContinuity() {
         assert.equal(fs.existsSync(oldStorage), false);
         console.log(JSON.stringify({ operation: 'archive-only-interruption', exit: outcome.code, serviceStarted: false }));
     }
+    if (interruptBeforeReconcile) {
+        const run = start(candidateCds, ['--app-data', profile, '--port', '0',
+            '--notify-enabled', 'false', '--tantivy-enabled', 'false'], {
+            ...scopedEnv, VCP_CDS_MANAGED_PARENT_PIPE: '1',
+        });
+        let killedAfterHandshake = false;
+        run.proc.stdout.on('data', () => {
+            if (!killedAfterHandshake && run.logs.output.includes('"type":"ready"')) {
+                killedAfterHandshake = run.proc.kill('SIGKILL');
+            }
+        });
+        const outcome = await within('interrupted CDS startup', run.closed);
+        assert(killedAfterHandshake);
+        assert.notEqual(outcome.code, 0);
+        assert.match(run.logs.output, /CDS settings continuity changed; startup reconcile required/);
+        assert.doesNotMatch(run.logs.output, /background startup reconcile completed/);
+        confirmStopped(run.proc.pid);
+        console.log(JSON.stringify({ operation: 'interrupted-before-reconcile', ...outcome }));
+    }
     await normal(candidate, 'continuity-reupgrade-b', storage, false,
         (win, ready) => settled(win, ready, [[firstTopic, changed], [secondTopic, next]]));
     assert.equal(fs.readdirSync(profile).filter(name => name.startsWith('.vcp-cds-legacy-')).length,
-        archivesBefore.length + 1);
+        archivesBefore.length + (disabledRollback ? 0 : 1));
     if (!notifyEnabled) {
         await normal(candidate, 'continuity-clean-restart', storage, false, async (win, ready) => {
             await settled(win, ready, [[firstTopic, changed], [secondTopic, next]]);
@@ -386,7 +441,10 @@ try {
     }
     assert.equal(fs.readFileSync(history, 'utf8'), '[]\n');
     assert.equal(fs.readFileSync(identity, 'utf8'), 'synthetic identity\n');
-    console.log(JSON.stringify({ result: continuity ? 'CDS_HISTORY_CONTINUITY_PASS' : 'CDS_PROFILE_STORAGE_ROLLBACK_PASS', platform: process.platform, arch: process.arch }));
+    console.log(JSON.stringify({
+        result: continuity ? 'CDS_HISTORY_CONTINUITY_PASS' : 'CDS_PROFILE_STORAGE_ROLLBACK_PASS',
+        platform: process.platform, arch: process.arch, disabledRollback,
+    }));
 } finally {
     for (const proc of owned) proc.kill('SIGKILL');
     if (!owned.size) fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 });

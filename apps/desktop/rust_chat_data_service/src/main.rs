@@ -33,7 +33,8 @@ use uuid::Uuid;
 
 use crate::{
     config::{
-        Cli, ServiceConfig, CDS_LOCK_FILE, CDS_STORAGE_DIRECTORY, LEGACY_CDS_STORAGE_DIRECTORY,
+        settings_stamp, Cli, ServiceConfig, CDS_LOCK_FILE, CDS_STORAGE_DIRECTORY,
+        LEGACY_CDS_STORAGE_DIRECTORY,
         PROTOCOL_VERSION, SCHEMA_VERSION,
     },
     identity::IdentityResolver,
@@ -128,7 +129,16 @@ async fn run() -> Result<()> {
     let database = Database::open(&config.database_path)?;
     startup::progress("database_ready");
     let database_open_ms = database_open_started.elapsed().as_millis();
-    let startup_state = database.startup_state();
+    let mut startup_state = database.startup_state();
+    if !startup_state.requires_startup_reconcile()
+        && !database.settings_stamp_matches(settings_stamp(&config.app_data).as_deref())?
+    {
+        // A rollback can write History while CDS is disabled, leaving no
+        // legacy database. Preserve recovery before advertising CDS readiness.
+        database.mark_filesystem_dirty()?;
+        startup_state.filesystem_dirty = true;
+        tracing::info!("CDS settings continuity changed; startup reconcile required");
+    }
     tracing::info!(
         database = %database.path().display(),
         schema_version = SCHEMA_VERSION,
@@ -338,7 +348,7 @@ async fn run() -> Result<()> {
         );
     }
     if !admission.pending() {
-        database.mark_clean_shutdown()?;
+        database.mark_clean_shutdown(settings_stamp(&config.app_data).as_deref())?;
     } else {
         database.mark_filesystem_dirty()?;
     }

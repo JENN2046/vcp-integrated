@@ -54,6 +54,10 @@ if [[ "${VERIFY_CDS_HISTORY:-false}" == true ]]; then
     --history-continuity --no-cds-notify
   node scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed" \
     --history-continuity --no-cds-notify --interrupt-after-archive
+  node scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed" \
+    --cds-disabled-rollback --no-cds-notify
+  node scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed" \
+    --cds-disabled-rollback --no-cds-notify --interrupt-before-reconcile
   exit 0
 fi
 run_gui=()

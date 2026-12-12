@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -114,4 +118,22 @@ impl ServiceConfig {
         }
         Ok(canonical)
     }
+}
+
+/// The supported desktop setting can disable the observer in any version.
+/// Observe the files that the desktop reads, including its settings fallback.
+/// No settings contents or History files are read on the clean fast path.
+pub fn settings_stamp(app_data: &Path) -> Option<String> {
+    fn stamp(path: &Path) -> io::Result<Option<(u64, SystemTime, Option<SystemTime>)>> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => Ok(Some((meta.len(), meta.modified()?, meta.created().ok()))),
+            Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "non-file settings path")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    serde_json::to_string(&(
+        stamp(&app_data.join("settings.json")).ok()?,
+        stamp(&app_data.join("settings.json.backup")).ok()?,
+    )).ok()
 }
