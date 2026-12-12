@@ -6,8 +6,8 @@ const { stable } = require('../Plugin/NativeSync/sync/protocol');
 const { ExecutionConfiguration } = require('./executionConfiguration');
 const { TavernAuthoring } = require('./tavernAuthoring');
 const actor = Object.freeze({ kind: 'desktop', principal: 'desktop:personal', sourceId: 'personal', deviceId: 'personal' });
-const privateOrigin = source => /^(?:order|dws):/.test(source || '');
-const publicTopics = "origin_source NOT LIKE 'order:%' AND origin_source NOT LIKE 'dws:%'";
+const privateOrigin = source => /^(?:order|dws|jso-dingtalk):/.test(source || '');
+const publicTopics = "origin_source NOT LIKE 'order:%' AND origin_source NOT LIKE 'dws:%' AND origin_source NOT LIKE 'jso-dingtalk:%'";
 const localId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
 const localTopicKey = (ownerType, ownerId, topicId) => 'local_' +
     createHash('sha256').update(JSON.stringify([ownerType, ownerId, topicId])).digest('hex');
@@ -120,6 +120,14 @@ class LocalWorkspace {
 
     topic(subject, workspace, key, permission) {
         const row = this.row(workspace, key);
+        // CORE_DINGTALK_TOPIC_ISOLATION_V1: enforced even when DingTalk ingress is disabled.
+        if (row.origin_source.startsWith('jso-dingtalk:') || subject?.kind === 'jsoDingTalk') {
+            if (subject?.kind !== 'jsoDingTalk' || subject.principal !== row.origin_source ||
+                subject.sourceId !== row.origin_source || !['read', 'execute'].includes(permission)) {
+                throw failure('CORE_TOPIC_NOT_FOUND', 404);
+            }
+            return row;
+        }
         // CORE_ORDER_TOPIC_ISOLATION_V1: enforced even when order ingress is disabled.
         if (row.origin_source.startsWith('order:')) {
             if (subject?.kind !== 'order' || subject.principal !== row.origin_source ||
@@ -146,7 +154,7 @@ class LocalWorkspace {
                 const stored = this.ownerRecord('agent', member.id);
                 return stored?.deleted ? { id: member.id, unavailable: true } : this.agentConfiguration(member.id, member);
             }) };
-        if (row.origin_source.startsWith('order:')) return { ...value, tavernRules: [],
+        if (/^(?:order|jso-dingtalk):/.test(row.origin_source)) return { ...value, tavernRules: [],
             executionPolicy: { enableVcpToolInjection: false, enableContextCompaction: false } };
         const rules = this.ruleAuthoring.effective(row.owner_type, row.owner_id, ruleState);
         return rules === null ? value : { ...value, tavernRules: rules };

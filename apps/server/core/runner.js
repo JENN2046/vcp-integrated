@@ -141,7 +141,8 @@ class CoreRunner {
         const { signal } = runtime.controller;
         const config = JSON.parse(work.frozen_config_json);
         const coordination = work.principal === 'jsostudio:coordination';
-        const external = coordination || work.principal?.startsWith('order:') === true;
+        const jsoDingTalk = work.principal.startsWith('jso-dingtalk:');
+        const external = coordination || jsoDingTalk || work.principal.startsWith('order:');
         const observe = (type, data) => {
             if (config.game && ['delta','tool_display'].includes(type)) return;
             const payload = { ...data, workId: id };
@@ -211,6 +212,7 @@ class CoreRunner {
             sink = createSink();
             return this.chat.executeTurn({ body, signal, clientIp: null, ...(external && {
                 ...(coordination && { studioCoordination: true }),
+                ...(jsoDingTalk && { jsoDingTalk: true }),
                 authorizeProvider: async () => {
                     const topic = this.resolveAcceptedTopic(work);
                     if (!topic || config.agentAlias !== (coordination ? 'Kaka' : 'JSOBoard')) throw failure('WORK_AUTHORITY_REVOKED', 403);

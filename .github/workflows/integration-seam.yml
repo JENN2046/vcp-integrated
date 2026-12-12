@@ -78,7 +78,8 @@ jobs:
     timeout-minutes: 60
     env:
       CHROME_BIN: /usr/bin/google-chrome
-      npm_config_replace_registry_host: always
+      # Rewrite the legacy registry mirror, not the local file: SDK archive.
+      npm_config_replace_registry_host: registry.npmmirror.com
     steps:
       - name: Require all desktop startup lifecycle jobs
         env:

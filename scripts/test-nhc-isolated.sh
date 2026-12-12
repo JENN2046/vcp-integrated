@@ -18,4 +18,4 @@ SUMS
 tar --extract --gzip --file "$assets/dws-linux-amd64.tar.gz" --directory "$stage"
 cp -- "$assets/dws-skills.zip" "$stage/dws-skills.zip"
 test -x "$stage/dws"
-VCP_NHC_DWS_DIR="$stage" npm run test:native -- -- core-dws-employee.test.cjs
+VCP_NHC_DWS_DIR="$stage" npm run test:native -- --test-reporter=tap -- core-dws-employee.test.cjs

@@ -1409,9 +1409,10 @@ async function initialize() {
         cacheNamespace,
     });
 
-    if (process.env.VCP_CORE_DATA_DIR || process.env.VCP_CORE_WORKSPACE || process.env.VCP_CORE_MODE) {
+    if (process.env.VCP_CORE_DATA_DIR || process.env.VCP_CORE_WORKSPACE || process.env.VCP_CORE_MODE ||
+        process.env.VCP_JSO_DINGTALK_ENABLED === '1') {
         await fs.mkdir(VCP_TIMED_CONTACTS_DIR, { recursive: true });
-        coreHost = require('./core/host').startCoreHost({
+        coreHost = await require('./core/host').startServerCoreHost({
             app, chat: chatCompletionHandler, serverKey, modelCatalog: queryModelCatalog, pluginManager,
             timedQueue: VCP_TIMED_CONTACTS_DIR,
             nativeStickers: {

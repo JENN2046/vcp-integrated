@@ -1,6 +1,7 @@
 'use strict';
 
-function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeStickers, pluginManager, timedQueue, env = process.env }) {
+function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeStickers, pluginManager, timedQueue,
+    env = process.env }, jsoDingTalk) {
     const directory = env.VCP_CORE_DATA_DIR, configuredWorkspace = env.VCP_CORE_WORKSPACE;
     if (!directory && !configuredWorkspace && !env.VCP_CORE_MODE) return null;
     if (!directory || env.VCP_CORE_MODE && !['local', 'remote'].includes(env.VCP_CORE_MODE)) {
@@ -29,7 +30,7 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
     let dwsEmployee = null;
     try { dwsEmployee = dwsEmployeeConfig(env); }
     catch { console.warn('[Core] DWS_CONFIG_INVALID; private DWS entry disabled'); }
-    const core = new CoreService({ orderChat, studioCoordination, dwsEmployee, directory, workspace: configuredWorkspace || 'personal', chat, modelCatalog,
+    const core = new CoreService({ orderChat, studioCoordination, dwsEmployee, jsoDingTalk, directory, workspace: configuredWorkspace || 'personal', chat, modelCatalog,
         defaultAgentModel: env.VCP_CORE_DEFAULT_AGENT_MODEL,
         ...(remote && { remoteConfig: { origin: remoteOrigin, publicOrigin: env.VCP_CORE_PUBLIC_ORIGIN, hours, speech }, nativeStickers }) });
     if (timedQueue && pluginManager) {
@@ -103,4 +104,19 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
     return core;
 }
 
-module.exports = { startCoreHost };
+async function startServerCoreHost(options, streamDependencies) {
+    const env = options.env ?? process.env;
+    const jsoDingTalk = env.VCP_JSO_DINGTALK_ENABLED === '1'
+        ? require('../modules/jsoDingTalkStartup').jsoDingTalkStartupConfig(env, streamDependencies) : undefined;
+    const core = startCoreHost(options, jsoDingTalk);
+    if (!jsoDingTalk) return core;
+    try {
+        await core.jsoDingTalk.startStream();
+        return core;
+    } catch (error) {
+        await core.close();
+        throw error;
+    }
+}
+
+module.exports = { startCoreHost, startServerCoreHost };

@@ -119,6 +119,14 @@ function event(message, fields = {}) {
 }
 
 test('DWS private IPC, original Kaka Work, scoped history, image, replay and unknown delivery', async t => {
+    // Register the independent timer cleanup before the Core/transport hooks.
+    // A failed DWS assertion must not leave AgentAssistant's interval alive
+    // and turn a useful assertion failure into a CI step timeout.
+    let assistant, assistantConfig;
+    t.after(async () => {
+        try { await assistant?.shutdown(); }
+        finally { if (assistantConfig) await fs.rm(assistantConfig, { force: true }); }
+    });
     const root = await fs.mkdtemp('/tmp/nhc-');
     const configDir = path.join(root, 'dws');
     const socket = path.join(root, 'ipc', 'control.sock');
@@ -326,13 +334,14 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     assert.equal(f.core.store.db.prepare("SELECT status FROM work_invocations WHERE work_id=? AND plugin_name='TopicMemo'").get(toolWork).status, 'returned');
     assert.match(JSON.stringify(provider.calls.at(-1).messages), /桃花/);
     const aaDir = path.join(BOX, 'Plugin', 'AgentAssistant');
-    await fs.writeFile(path.join(aaDir, 'config.json'), JSON.stringify({
+    const aaConfig = path.join(aaDir, 'config.json');
+    await fs.writeFile(aaConfig, JSON.stringify({
         delegationMaxRounds: 2, delegationTimeout: 60000,
         agents: [{ baseName: 'NHC', modelId: 'dws-child', chineseName: 'NHC delegate', systemPrompt: 'Isolated delegation.' }]
     }), { flag: 'wx' });
-    const assistant = require(path.join(aaDir, 'AgentAssistant'));
+    assistantConfig = aaConfig;
+    assistant = require(path.join(aaDir, 'AgentAssistant'));
     assistant.initialize({ PORT: '1', Key: 'fixture-key' }, {});
-    t.after(async () => { await assistant.shutdown(); await fs.unlink(path.join(aaDir, 'config.json')); });
     plugins.set('AgentAssistant', { name: 'AgentAssistant', pluginType: 'hybridservice', communication: { protocol: 'direct' } });
     chat.config.pluginManager.serviceModules.set('AgentAssistant', { module: assistant });
     plugins.set('NHCChildTool', { name: 'NHCChildTool', pluginType: 'hybridservice', communication: { protocol: 'direct' } });
