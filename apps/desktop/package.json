@@ -553,7 +553,10 @@
     "afterPack": "scripts/electron-builder-bootstrap-hooks.cjs",
     "mac": {
       "category": "public.app-category.productivity",
-      "icon": "assets/icon.icns"
+      "icon": "assets/icon.icns",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "VCP 聊天客户端需要连接你指定的局域网 Core 服务器，以配对设备、收发消息、传输附件和接收通知。"
+      }
     },
     "win": {
       "target": "nsis",
