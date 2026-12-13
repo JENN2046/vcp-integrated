@@ -36,7 +36,7 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   assert.equal((await ask({cmd:'start',root:dir})).started,true);
   web=http.createServer((req,res)=>{
    res.writeHead(200,{'content-type':'text/html;charset=utf-8'});
-   res.end('<main><h1>SHARED_FIXTURE_TEXT</h1><p>Contact demo@example.org 13800001234 <span>split</span><strong>@example.invalid</strong> 验证码 <span>12</span><span>34</span><span>56</span></p><form><input value="FORM_PRIVATE"><label>FORM_PRIVATE</label></form><span hidden>HIDDEN_PRIVATE</span></main>');
+   res.end('<main><h1>SHARED_FIXTURE_TEXT</h1><p>Contact demo@example.org 13800001234 <span>split</span><strong>@example.invalid</strong> <span style="display:inline-block">in</span><span style="display:inline-block">box</span><span style="display:inline-block">@</span><span style="display:inline-block">fragment</span><span style="display:inline-block">.</span><span style="display:inline-block">invalid</span> 验证码 <span>12</span><span>34</span><span>56</span></p><form><input value="FORM_PRIVATE"><label>FORM_PRIVATE</label></form><span hidden>HIDDEN_PRIVATE</span></main>');
   });
   await new Promise(r=>web.listen(0,'127.0.0.1',r));
   const url='http://127.0.0.1:'+web.address().port+'/';
@@ -80,7 +80,7 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   await until(()=>visible('#preview'),'preview',4000);
   const preview=await popup.$eval('#preview',el=>el.textContent);
   if(process.env.BROWSER_TEST_CAPTURE)await popup.screenshot({path:process.env.BROWSER_TEST_CAPTURE,fullPage:true});
-  assert.match(preview,/SHARED_FIXTURE_TEXT/);assert.doesNotMatch(preview,/demo@|13800001234|FORM_PRIVATE|HIDDEN_PRIVATE|split|example.invalid|34 ?56/);
+  assert.match(preview,/SHARED_FIXTURE_TEXT/);assert.doesNotMatch(preview,/demo@|13800001234|FORM_PRIVATE|HIDDEN_PRIVATE|split|fragment|example.invalid|34 ?56/);
   assert.doesNotMatch(JSON.stringify(c.provider.calls),/SHARED_FIXTURE_TEXT/);
   await click('#share');
   const ok=await c.done(start);

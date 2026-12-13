@@ -85,7 +85,30 @@ test('lost first request, cancelled Work, lost ACK and temporary ticket outage',
         assert.deepEqual(lost,['request','end']);
         assert.equal(c.provider.calls.filter(q=>JSON.stringify(q).includes('SHARED_FIXTURE_TEXT')).length,1);
         assert.doesNotMatch(JSON.stringify(c.provider.calls),/STALE_CANCELLED/);
-        console.log('BROWSER_FAULTS',JSON.stringify({lost,faults,reads:count('read'),blocked:count('blocked')}));
+        // A different HTTPS call may fail while the browser socket is still OPEN.
+        const flaky=await c.send(runtime,'recovered');
+        await until(()=>count('request')===3,'flaky connection request');
+        const flakyId=messages.at(-1).id;
+        frames.write(cli.stdin,{type:'approved',id:flakyId});
+        await until(()=>count('read')===2,'flaky connection approval');
+        global.fetch=(url,opts)=>String(url).endsWith('/session')
+            ? Promise.reject(new TypeError('temporary session check outage')) : fetchLocal(url,opts);
+        await assert.rejects(runtime.getSessionStatus(),{code:'NETWORK_UNAVAILABLE'});
+        global.fetch=fetchLocal;
+        assert.equal(ws.readyState,1);
+        frames.write(cli.stdin,{type:'result',id:flakyId,text:'NOT_AUTHENTICATED_YET'});
+        await until(()=>count('resume')===1||cli.exitCode!==null,'resume after unrelated outage');
+        assert.equal(cli.exitCode,null);
+        assert.equal(messages.at(-1).id,flakyId);
+        assert.equal(messages.at(-1).permitted,true);
+        assert.equal(runtime.getNativeWsAccess().authenticated,true);
+        frames.write(cli.stdin,{type:'result',id:flakyId,text:'SHARED_FIXTURE_TEXT'});
+        const response=await c.done(flaky);
+        assert.deepEqual(response.calls,['returned']);
+        assert.equal(response.observations[0].recovered,true);
+        assert.doesNotMatch(JSON.stringify(c.provider.calls),/NOT_AUTHENTICATED_YET/);
+        assert.equal(count('blocked'),0);
+        console.log('BROWSER_FAULTS',JSON.stringify({lost,faults,reads:count('read'),blocked:count('blocked'),transientRecovered:true}));
     }finally{
         global.fetch=fetchLocal;
         if(cli&&cli.exitCode===null){

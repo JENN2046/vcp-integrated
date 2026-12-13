@@ -50,6 +50,7 @@ function attach(ws, core, authorized) {
                         // ask for a new one; never restore an approval across revocation.
                         job.id = randomUUID();
                         job.approved = false;
+                        job.reconnected = false;
                         job.version = binding.browserGrantVersion;
                         if (!job.prompt(c)) job.end('OFFLINE');
                         return;
@@ -62,7 +63,10 @@ function attach(ws, core, authorized) {
             if (!job || m.id !== job.id || job.peer !== c.peer || job.version !== binding.browserGrantVersion) return;
             if (!job.live()) return job.end('CANCELLED');
             if (m.type === 'deny') return job.end('DECLINED');
-            if (m.type === 'approved' && !job.approved) {
+            if (m.type === 'approved') {
+                // An approval racing with resume may arrive twice. It is scoped
+                // to this exact live grant, peer and prompt, and can issue one read.
+                if (job.approved) return;
                 job.approved = true;
                 job.readRequested = true;
                 send(c, {type:'read', id:job.id});

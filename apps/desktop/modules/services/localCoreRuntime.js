@@ -420,8 +420,12 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 error: snapshot.error, authenticated: snapshot.authenticated,
                 notifications: permissions.has('notifications'), distributed: permissions.has('distributed-node'),
                 approveTools: permissions.has('approve-tools'), browserRead: permissions.has('browser-read'),
-                browserCurrent: () => isCurrent() && !redoPairing && status.snapshot().authenticated &&
-                    permissions.has('browser-read'),
+                browserAccessState() {
+                    if (!isCurrent() || redoPairing || !permissions.has('browser-read')) return 'blocked';
+                    const latest = status.snapshot();
+                    if (latest.state === 'offline' && latest.error === 'NETWORK_UNAVAILABLE') return 'offline';
+                    return latest.authenticated ? 'authorized' : 'blocked';
+                },
                 refresh: () => runtime.getSessionStatus(),
                 resumeObservation: () => {
                     if (isCurrent() && !redoPairing && status.snapshot().authenticated) runtime.coreSingle.resumeObservation();

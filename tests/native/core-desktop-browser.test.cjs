@@ -72,6 +72,8 @@ test('desktop shares exactly one read with its own Work and resumes from the ori
   ws.terminate();await connect();
   await until(()=>inbox.length,'resume');
   assert.deepEqual(inbox.shift(),{type:'resume',id:msg.id,permitted:true});
+  // A click racing with resume can deliver a second approval for this same id.
+  send({type:'approved',id:msg.id});
   send({type:'result',id:msg.id,text:'SHARED_FIXTURE_TEXT'});
   const summary=await c.done(first);
   assert.deepEqual(summary,{status:'completed',calls:['returned'],observations:[{kind:'page_read',receipt:'returned',recovered:true}],reply:true});

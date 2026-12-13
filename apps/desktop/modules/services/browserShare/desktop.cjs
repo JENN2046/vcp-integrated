@@ -38,7 +38,7 @@ async function start({directory,getAccess}) {
     let current,closed=false;
     function serve(local) {
         clients.add(local);
-        let ws,timer,identity,attempt=0,pending,ready=false,authorized=()=>false;
+        let ws,timer,identity,attempt=0,pending,ready=false,accessState=()=>'blocked';
         const peer=randomUUID();
         const active=()=> !closed && !local.destroyed && current===local;
         const emit=m=>{try{write(local,m);}catch{local.destroy();}};
@@ -60,6 +60,17 @@ async function start({directory,getAccess}) {
             emit({type:'offline'});
             timer=setTimeout(connect,Math.min(250*2**attempt++,3000));
         }
+        function canForward(link) {
+            const state=accessState();
+            if(state==='authorized')return true;
+            if(state==='offline'){
+                // Keep the consent context in Chrome, not the page in Electron.
+                // Re-enter the bounded ticket refresh path without a clean close.
+                ready=false;
+                link.terminate();
+            }else local.destroy();
+            return false;
+        }
         async function connect() {
             if (!active())return;
             try {
@@ -78,7 +89,7 @@ async function start({directory,getAccess}) {
                 if(identity!==key)return retry('CORE_WS_CONNECTION_CHANGED');
                 const link=await access.openSocket('browser',{isCurrent:active,maxPayload:8192});
                 if(!active()){link.terminate();return;}
-                authorized=access.browserCurrent;
+                accessState=access.browserAccessState;
                 ws=link;
                 const connected=()=>link.send(JSON.stringify({type:'hello',peer}));
                 link.on('error',()=>link.terminate());
@@ -89,7 +100,7 @@ async function start({directory,getAccess}) {
                 });
                 link.on('message',raw=>{
                     if(!active()||ws!==link)return;
-                    if(!authorized())return local.destroy();
+                    if(!canForward(link))return;
                     try{
                         const m=JSON.parse(raw);
                         if(m.type==='ready'){
@@ -126,7 +137,7 @@ async function start({directory,getAccess}) {
             if(m.type==='disconnect')return local.destroy();
             if(!pending||m.id!==pending||!['approved','deny','result'].includes(m.type))return;
             if(!ready||ws?.readyState!==1)return;
-            if(!authorized())return local.destroy();
+            if(!canForward(ws))return;
             const msg={type:m.type,id:pending};
             if(m.type==='result'){
                 if(typeof m.text!=='string'||!m.text.trim()||m.text.length>4000)return local.destroy();

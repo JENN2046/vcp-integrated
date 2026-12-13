@@ -90,7 +90,7 @@ function excerpt(){
     // at every DOM boundary would turn a single email or code into fragments.
     let s='',n,lastBlock;
     function block(el) {
-        while(el!==root&&el.parentElement&&['inline','contents'].includes(getComputedStyle(el).display))
+        while(el!==root&&el.parentElement&&/^(?:inline(?:-|$)|contents$)/.test(getComputedStyle(el).display))
             el=el.parentElement;
         return el;
     }
