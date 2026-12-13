@@ -537,14 +537,10 @@ class ToolExecutor {
       ) {
         executionOptions.residentPresentationSink = requestExecutionContext.residentPresentationSink;
       }
-      const result = await this.pluginManager.processToolCall(
-        name,
-        args,
-        clientIp,
-        'post',
-        executionOptions
-      );
-      const processedResult = this._processResult(name, result);
+      const delivery = {};
+      const result = await nativeExecution.withResultDelivery(delivery, () =>
+        this.pluginManager.processToolCall(name, args, clientIp, 'post', executionOptions));
+      const processedResult = this._processResult(name, result, delivery.statusOnly);
       // 与 _processResult 的 success 判定保持一致：
       // 插件若显式返回 { success: false }，记录必须落为失败，不能硬编码成功。
       toolCallRecordStore.finishRecord(recordHandle, {
@@ -586,11 +582,13 @@ class ToolExecutor {
     return result;
   }
 
-  _processResult(toolName, result) {
+  _processResult(toolName, result, statusOnly = false) {
     const formatted = this._formatResult(result);
     
     // WebSocket广播：即使是 archery no-reply 静默结果，也保留 VCPLog 可见性。
-    this._broadcast(toolName, 'success', formatted.text);
+    // Keep the original content for the Work and the existing authorized
+    // history path. Do not put that content into notification or replay frames.
+    this._broadcast(toolName, 'success', statusOnly ? undefined : formatted.text);
 
     // archery no-reply 的“静默”只表示不回灌给 AI / 不触发二次 loop；
     // 用户侧仍应通过 VCPInfo WS 看到工具已被接收，后续真实进度由插件自己的 VCPLog/VCPInfo 继续推送。
@@ -776,7 +774,7 @@ class ToolExecutor {
 
   _broadcast(toolName, status, content) {
     if (nativeExecution.isInlineAssistant()) return;
-    if (nativeExecution.isCoreTurn() && toolName === 'AgentAssistant') content = undefined;
+    if (nativeExecution.isCoreTurn() && ['AgentAssistant','ToolCallRecordQuery'].includes(toolName)) content = undefined;
     this.webSocketServer?.broadcast?.({
       type: 'vcp_log',
       data: { tool_name: toolName, status, content }

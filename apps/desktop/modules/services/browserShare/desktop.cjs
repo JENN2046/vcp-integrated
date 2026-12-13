@@ -6,7 +6,25 @@ const path = require('node:path');
 const {paused,normalizeError} = require('../coreWsClient.cjs');
 const {read,write} = require('./frames.cjs');
 const socketName = 'share.sock';
-function start({directory,getAccess}) {
+// Only a refused connection to the same, private socket is evidence of a
+// stale path. A timeout, live peer or unexpected file must leave it intact.
+async function releaseStale(sock) {
+    const prior=fs.lstatSync(sock,{throwIfNoEntry:false});
+    if(!prior)return;
+    if(!prior.isSocket()||prior.uid!==process.getuid()||prior.nlink!==1)throw Error('BROWSER_SOCKET_UNSAFE');
+    const refused=await new Promise(resolve=>{
+        const probe=net.createConnection(sock);
+        const done=ok=>{probe.destroy();resolve(ok);};
+        probe.once('connect',()=>done(false));
+        probe.setTimeout(1000,()=>done(false));
+        probe.once('error',e=>done(e.code==='ECONNREFUSED'));
+    });
+    const latest=fs.lstatSync(sock,{throwIfNoEntry:false});
+    if(!latest)return;
+    if(!refused||latest.dev!==prior.dev||latest.ino!==prior.ino)throw Error('BROWSER_SOCKET_BUSY');
+    fs.unlinkSync(sock);
+}
+async function start({directory,getAccess}) {
     const stat = fs.lstatSync(directory);
     if (!stat.isDirectory() || fs.realpathSync(directory)!==directory ||
         stat.uid!==process.getuid() || (stat.mode&0o077)) throw Error('PRIVATE_DIRECTORY_REQUIRED');
@@ -14,6 +32,7 @@ function start({directory,getAccess}) {
     if(!/^chrome-extension:\/\/[a-p]{32}\/$/.test(metadata.origin))throw Error('BROWSER_HOST_REQUIRED');
     const sock = path.join(directory,socketName);
     if (Buffer.byteLength(sock)>100) throw Error('BROWSER_PATH_TOO_LONG');
+    await releaseStale(sock);
     const secret = randomBytes(32);
     const clients = new Set();
     let current,closed=false;
@@ -45,11 +64,13 @@ function start({directory,getAccess}) {
             if (!active())return;
             try {
                 let access=await getAccess();
-                if (access?.authenticated && !access.browserRead && access.refresh) {
+                const offline=access?.error==='NETWORK_UNAVAILABLE';
+                if (access?.deviceId && access.refresh && (offline || (access.authenticated && !access.browserRead))) {
                     await access.refresh();
                     access=await getAccess();
                 }
                 if (!active())return;
+                if (access?.error==='NETWORK_UNAVAILABLE') return retry('NETWORK_UNAVAILABLE');
                 if (!access?.deviceId||!access.authenticated||!access.browserRead||access.version!==1)
                     return retry('CORE_WS_FORBIDDEN');
                 const key=JSON.stringify([access.origin,access.deviceId]);
@@ -73,6 +94,9 @@ function start({directory,getAccess}) {
                         const m=JSON.parse(raw);
                         if(m.type==='ready'){
                             if(pending && pending!==m.pending)end();
+                            // Lost request frame: there is no local preview to resume.
+                            // Decline once instead of silently holding the device slot.
+                            if(m.pending && !pending)link.send(JSON.stringify({type:'deny',id:m.pending}));
                             ready=true;attempt=0;emit({type:'ready'});return;
                         }
                         if(!ready||typeof m.id!=='string')return;
@@ -119,13 +143,23 @@ function start({directory,getAccess}) {
             try{
                 fs.chmodSync(sock,0o600);
                 const key=path.join(directory,'channel.key');
-                fs.writeFileSync(key,secret,{mode:0o600,flag:'wx'});
+                // We own the listening socket now. Replace only an abandoned,
+                // private regular file, without reading its previous contents.
+                const previous=fs.lstatSync(key,{throwIfNoEntry:false});
+                if(previous&&(!previous.isFile()||previous.uid!==process.getuid()||previous.nlink!==1||
+                    (previous.mode&0o077)))throw Error('BROWSER_CHANNEL_FILE_UNSAFE');
+                const pendingKey=key+'.'+randomUUID();
+                fs.writeFileSync(pendingKey,secret,{mode:0o600,flag:'wx'});
+                try{fs.renameSync(pendingKey,key);}finally{fs.rmSync(pendingKey,{force:true});}
+                const mine=fs.lstatSync(key);
                 resolve({close(){
                     if(closed)return;
                     closed=true;
                     for(const c of clients)c.destroy();
-                    server.close();
-                    try{fs.unlinkSync(key);}catch(e){if(e.code!=='ENOENT')throw e;}
+                    try{
+                        const latest=fs.lstatSync(key,{throwIfNoEntry:false});
+                        if(latest&&latest.dev===mine.dev&&latest.ino===mine.ino)fs.unlinkSync(key);
+                    }finally{server.close();}
                 }});
             }catch(e){server.close();reject(e);}
         });

@@ -16,6 +16,9 @@ class PairedSessions {
         this.db.exec(`CREATE TABLE IF NOT EXISTS mobile_pairings(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL,scopes TEXT NOT NULL,used INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS mobile_sessions(hash TEXT PRIMARY KEY,id TEXT NOT NULL UNIQUE,expires INTEGER NOT NULL,scopes TEXT NOT NULL);`);
         if(!this.db.prepare('PRAGMA table_info(mobile_sessions)').all().some(c=>c.name==='last_topic_key'))this.db.exec('ALTER TABLE mobile_sessions ADD COLUMN last_topic_key TEXT');
+        // An off/on cycle must invalidate even credentials issued before a disconnect.
+        if (!this.db.prepare('PRAGMA table_info(mobile_sessions)').all().some(c=>c.name==='browser_grant_version'))
+            this.db.exec('ALTER TABLE mobile_sessions ADD COLUMN browser_grant_version INTEGER NOT NULL DEFAULT 0');
         this.pairRecovery = new PairRecovery(this.db, this.origin, recoverExpired ? this.sessionSeconds : 0);
     }
 
@@ -29,7 +32,7 @@ class PairedSessions {
 
     sessionForToken(token) {
         if (!/^[a-zA-Z0-9_-]{43}$/.test(token || '')) return null;
-        const row = this.db.prepare('SELECT id,expires,scopes,last_topic_key FROM mobile_sessions WHERE hash=?').get(digest(token));
+        const row = this.db.prepare('SELECT id,expires,scopes,last_topic_key,browser_grant_version FROM mobile_sessions WHERE hash=?').get(digest(token));
         return row && row.expires>Date.now() ? row : null;
     }
 

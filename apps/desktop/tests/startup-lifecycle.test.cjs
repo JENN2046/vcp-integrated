@@ -19,6 +19,10 @@ function run(root, mode, profile) {
         VCPCHAT_APP_DATA_DIR: profile,
         VCPCHAT_STATE_DIR: state,
         VCPCHAT_BOOTSTRAP_OPERATION_ID: mode,
+        // A missing optional Chrome bridge must never prevent the chat window from starting.
+        ...(mode === 'restart' && process.platform === 'darwin' && {
+            VCPCHAT_BROWSER_BRIDGE_DIR: path.join(root, 'absent-optional-bridge')
+        }),
         STARTUP_TEST_MODE: mode,
         STARTUP_TEST_NODE: process.execPath,
         STARTUP_TEST_JOURNAL: journal,
@@ -121,6 +125,7 @@ for (const [mode, cause, children] of cases) {
             const restart = await run(root, 'restart', profile);
             assert.equal(restart.code, 0, restart.output);
             assert.equal(restart.signal, null);
+            if (process.platform === 'darwin') assert.match(restart.output, /BROWSER_SHARE_UNAVAILABLE/);
             assert.throws(() => process.kill(restart.pid, 0), { code: 'ESRCH' });
             const ready = JSON.parse(await fs.readFile(restart.ready, 'utf8'));
             assert.equal(ready.pid, restart.pid);

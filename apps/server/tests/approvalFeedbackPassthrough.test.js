@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const acorn = require('acorn');
+const nativeExecution = require('../modules/requestExecutionContext');
 
 const PLUGIN_SOURCE = fs.readFileSync(
     path.join(__dirname, '..', 'Plugin.js'),
@@ -143,10 +144,10 @@ function makeExecutorStub(webSocketServer) {
     );
     stub._broadcast = vm.runInNewContext(
         `(function _broadcast(toolName, status, content) {${BROADCAST_BODY}})`,
-        { console }
+        { console, nativeExecution }
     );
     stub._processResult = vm.runInNewContext(
-        `(function _processResult(toolName, result) {${PROCESS_RESULT_BODY}})`,
+        `(function _processResult(toolName, result, statusOnly = false) {${PROCESS_RESULT_BODY}})`,
         { console }
     );
     return stub;
@@ -181,7 +182,7 @@ function makeErrorStub() {
     };
     stub._broadcast = vm.runInNewContext(
         `(function _broadcast(toolName, status, content) {${BROADCAST_BODY}})`,
-        { console }
+        { console, nativeExecution }
     );
     stub._createErrorResult = vm.runInNewContext(
         `(function _createErrorResult(toolName, message) {${CREATE_ERROR_BODY}})`,

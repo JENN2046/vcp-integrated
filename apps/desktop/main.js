@@ -2342,16 +2342,6 @@ if (!gotTheLock) {
             agentOps: () => pluginAgentOperationService,
         }, new Map([[runtimeEntry, runtimeServices]]));
         nativeSyncLifecycle = appFeatures.getHandle('NativeSyncDesktopRuntime');
-        if (process.platform === 'darwin' && process.env.VCPCHAT_BROWSER_BRIDGE_DIR) {
-            const bridge = require('./modules/services/browserShare/desktop.cjs');
-            bridge.start({
-                directory: process.env.VCPCHAT_BROWSER_BRIDGE_DIR,
-                getAccess: () => nativeSyncLifecycle?.getNativeWsAccess()
-            }).then(host => {
-                if (isFinalizingQuit || app.isQuitting) host.close();
-                else app.once('will-quit', () => host.close());
-            }).catch(() => console.warn('[Main] BROWSER_SHARE_UNAVAILABLE'));
-        }
 
         // Fetch models in the background and notify the renderer when done.
         console.log('[Main] Fetching models in the background...');
@@ -2438,6 +2428,18 @@ if (!gotTheLock) {
         if (historyRequired) historyAuthority.assertNativeAdmission();
         finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' });
         markMainRendererStable();
+        if (process.platform === 'darwin' && process.env.VCPCHAT_BROWSER_BRIDGE_DIR) {
+            // The optional bridge must not participate in the desktop startup barrier.
+            void (async () => {
+                const bridge = require('./modules/services/browserShare/desktop.cjs');
+                const host = await bridge.start({
+                    directory: process.env.VCPCHAT_BROWSER_BRIDGE_DIR,
+                    getAccess: () => nativeSyncLifecycle?.getNativeWsAccess()
+                });
+                if (isFinalizingQuit || app.isQuitting) host.close();
+                else app.once('will-quit', () => host.close());
+            })().catch(() => console.warn('[Main] BROWSER_SHARE_UNAVAILABLE'));
+        }
         assistantHandlers.restoreSelectionListener();
         setImmediate(() => {
             startDistributedServerAfterRenderer()?.catch(error => {

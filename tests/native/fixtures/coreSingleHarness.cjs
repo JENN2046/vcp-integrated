@@ -27,7 +27,7 @@ async function localProvider(t) {
     return { calls, url: 'http://127.0.0.1:' + server.address().port, setReply: fn => { reply = fn; }, setModels: rows => { modelRows = rows; } };
 }
 
-function host(provider, { apiKey = 'fixture' } = {}) {
+function host(provider, { apiKey = 'fixture', webSocketServer = { broadcast() {}, cancelVcpLogApprovalCache() {} } } = {}) {
     const ChatCompletionHandler = require(BOX + '/modules/chatCompletionHandler');
     const pluginManager = require(BOX + '/Plugin');
     const events = [];
@@ -48,7 +48,6 @@ function host(provider, { apiKey = 'fixture' } = {}) {
     const preprocessor = pluginManager.executeMessagePreprocessor.bind(pluginManager);
     pluginManager.executeMessagePreprocessor = (name, messages, config) => name === 'OneRing'
         ? messages : preprocessor(name, messages, config);
-    const webSocketServer = { broadcast() {}, cancelVcpLogApprovalCache() {} };
     const chat = new ChatCompletionHandler({
         apiUrl: provider.url, apiKey, pluginManager, webSocketServer, activeRequests: new Map(),
         writeDebugLog: async () => {}, apiRetries: 1, apiRetryDelay: 1,

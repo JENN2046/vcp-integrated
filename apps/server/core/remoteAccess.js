@@ -76,9 +76,11 @@ class RemoteAccess {
         if (binding.workspace !== this.core.workspace || !Object.hasOwn(CHANNEL_SCOPES, binding.channel)) {
             throw failure('CORE_WORKSPACE_FORBIDDEN', 403);
         }
-        const row = this.db.prepare('SELECT id,expires,scopes FROM mobile_sessions WHERE id=?').get(binding.deviceId);
+        const row = this.db.prepare('SELECT id,expires,scopes,browser_grant_version FROM mobile_sessions WHERE id=?').get(binding.deviceId);
         this.actor(row, 'desktop', binding.workspace, 'read');
         const actor = this.actor(row, 'desktop', binding.workspace, CHANNEL_SCOPES[binding.channel]);
+        if (binding.channel === 'browser' && (!Number.isSafeInteger(binding.browserGrantVersion) ||
+            row.browser_grant_version !== binding.browserGrantVersion)) throw failure('CORE_WORKSPACE_FORBIDDEN', 403);
         if (additionalPermission) this.actor(row, 'desktop', binding.workspace, additionalPermission);
         return actor;
     }

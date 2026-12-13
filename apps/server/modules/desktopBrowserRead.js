@@ -41,19 +41,30 @@ function attach(ws, core, authorized) {
                 if (m.type !== 'hello' || typeof m.peer !== 'string' || !/^[a-f0-9-]{36}$/.test(m.peer))
                     return ws.close(1008);
                 c.peer = m.peer;
-                send(c, {type:'ready',pending:job?.peer===c.peer?job.id:null});
+                const resumable = job && job.peer === c.peer && job.version === binding.browserGrantVersion && job.live();
+                send(c, {type:'ready',pending:resumable ? job.id : null});
                 if (job) {
                     if (job.peer !== c.peer || !job.live()) return job.end('CONTEXT_CHANGED');
+                    if (!resumable) {
+                        // Same Work, same desktop, new grant. Retire the preview and
+                        // ask for a new one; never restore an approval across revocation.
+                        job.id = randomUUID();
+                        job.approved = false;
+                        job.version = binding.browserGrantVersion;
+                        if (!job.prompt(c)) job.end('OFFLINE');
+                        return;
+                    }
                     job.reconnected = true;
                     send(c, {type:'resume', id:job.id, permitted:job.approved});
                 }
                 return;
             }
-            if (!job || m.id !== job.id || job.peer !== c.peer) return;
+            if (!job || m.id !== job.id || job.peer !== c.peer || job.version !== binding.browserGrantVersion) return;
             if (!job.live()) return job.end('CANCELLED');
             if (m.type === 'deny') return job.end('DECLINED');
             if (m.type === 'approved' && !job.approved) {
                 job.approved = true;
+                job.readRequested = true;
                 send(c, {type:'read', id:job.id});
             } else if (m.type === 'result' && job.approved && typeof m.text === 'string' &&
                        m.text.trim() && m.text.length <= 4000) {
@@ -78,6 +89,7 @@ async function request() {
         throw refused('WRONG_DEVICE');
     if (waiting.has(key)) throw refused('BUSY');
     const id = randomUUID();
+    native.restrictResultBroadcast();
     const ticket = native.reserveObservation(id,'page_read');
     if (!ticket) throw refused('CONTINUITY_REQUIRED');
     const signal = native.currentSignal();
@@ -86,27 +98,31 @@ async function request() {
         const abort = () => end('CANCELLED');
         const timer = setTimeout(() => end('EXPIRED'),45000);
         const live = () => owner.isCurrent() && Date.now() < deadline;
-        const job = {id,peer:c.peer,live,end,reconnected:false,approved:false};
+        // The observation belongs to the original invocation; a prompt id
+        // authorizes only a single preview within the current grant version.
+        const job = {id,peer:c.peer,version:c.ws.coreWsBinding.browserGrantVersion,live,end,
+            reconnected:false,approved:false,readRequested:false,
+            prompt: socket => send(socket,{type:'request',id:job.id,work:owner.workId.slice(0,12),agent:topic.ownerId,deadline})};
         function end(error,text) {
             if (waiting.get(key) !== job) return;
             waiting.delete(key);
             clearTimeout(timer);
             signal.removeEventListener('abort',abort);
             const socket = connections.get(key);
-            const bound = socket?.peer === c.peer && current(socket);
+            const bound = socket?.peer === c.peer && socket.ws.coreWsBinding.browserGrantVersion === job.version && current(socket);
             if (!error && (!bound || !live())) error = 'CANCELLED';
             if (bound && live()) {
                 const recorded = native.observeReceipt({pluginName:'ChromeBridge',requestId:id,ticket,
                     status:error?'error':'returned',reconnected:job.reconnected});
                 if (!recorded) error = 'UNVERIFIED';
             }
-            if (bound) send(socket,{type:'end',id});
-            if (error) reject(!job.approved || error==='DECLINED' ? refused(error) : Error('DESKTOP_BROWSER_'+error));
+            if (bound) send(socket,{type:'end',id:job.id});
+            if (error) reject(!job.readRequested || error==='DECLINED' ? refused(error) : Error('DESKTOP_BROWSER_'+error));
             else resolve(text);
         }
         waiting.set(key,job);
         signal.addEventListener('abort',abort,{once:true});
-        if (!live() || !send(c,{type:'request',id,work:owner.workId.slice(0,12),agent:topic.ownerId,deadline})) end('OFFLINE');
+        if (!live() || !job.prompt(c)) end('OFFLINE');
     });
 }
-module.exports = { attach, request };
+module.exports = { attach, request, refused };

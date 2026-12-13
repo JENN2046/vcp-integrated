@@ -229,6 +229,18 @@ async function controlNativeTask(pluginName, identity, request) {
 module.exports = {
     withTurnSignal, runCoreTurn, notifyCoreApproval, withTrustedToolApproval, assertTrustedToolApproval,
     isCoreTurn: () => local.getStore()?.core === true,
+    // Per invocation, never shared between parallel tools. A nested private
+    // read also restricts the outer result, but does not change the Work result.
+    withResultDelivery(delivery, run) {
+        const scope = local.getStore();
+        if (!scope?.core) return run();
+        delivery.parent = scope.resultDelivery;
+        return local.run({...scope, resultDelivery:delivery},run);
+    },
+    restrictResultBroadcast() {
+        for (let current=local.getStore()?.resultDelivery; current; current=current.parent)
+            current.statusOnly=true;
+    },
     currentNotificationTarget: () => local.getStore()?.notificationTarget,
     currentTrajectory: () => local.getStore()?.trajectory,
     waitForApproval, throwIfCancelled, agentPrompt, controlNativeTask,

@@ -36,7 +36,7 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   assert.equal((await ask({cmd:'start',root:dir})).started,true);
   web=http.createServer((req,res)=>{
    res.writeHead(200,{'content-type':'text/html;charset=utf-8'});
-   res.end('<main><h1>SHARED_FIXTURE_TEXT</h1><p>Contact demo@example.org 13800001234</p><form><input value="FORM_PRIVATE"><label>FORM_PRIVATE</label></form><span hidden>HIDDEN_PRIVATE</span></main>');
+   res.end('<main><h1>SHARED_FIXTURE_TEXT</h1><p>Contact demo@example.org 13800001234 <span>split</span><strong>@example.invalid</strong> 验证码 <span>12</span><span>34</span><span>56</span></p><form><input value="FORM_PRIVATE"><label>FORM_PRIVATE</label></form><span hidden>HIDDEN_PRIVATE</span></main>');
   });
   await new Promise(r=>web.listen(0,'127.0.0.1',r));
   const url='http://127.0.0.1:'+web.address().port+'/';
@@ -80,13 +80,17 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   await until(()=>visible('#preview'),'preview',4000);
   const preview=await popup.$eval('#preview',el=>el.textContent);
   if(process.env.BROWSER_TEST_CAPTURE)await popup.screenshot({path:process.env.BROWSER_TEST_CAPTURE,fullPage:true});
-  assert.match(preview,/SHARED_FIXTURE_TEXT/);assert.doesNotMatch(preview,/demo@|13800001234|FORM_PRIVATE|HIDDEN_PRIVATE/);
+  assert.match(preview,/SHARED_FIXTURE_TEXT/);assert.doesNotMatch(preview,/demo@|13800001234|FORM_PRIVATE|HIDDEN_PRIVATE|split|example.invalid|34 ?56/);
   assert.doesNotMatch(JSON.stringify(c.provider.calls),/SHARED_FIXTURE_TEXT/);
   await click('#share');
   const ok=await c.done(start);
   assert.deepEqual(ok.calls,['returned']);assert.equal(ok.status,'completed');
   assert.match(JSON.stringify(c.provider.calls),/SHARED_FIXTURE_TEXT/);
   report('approved',ok);
+  const viewer=await f.mobile(['read']);
+  const read=await viewer.call(c.topics.get('approved').route+'/messages');
+  assert.ok(read.messages.some(row=>row.role==='assistant' && row.id===f.core.store.work(start).reply_message_id && row.content.includes('Received the approved excerpt.')));
+  report('shared',{readOnlyRecipient:true,resultVisible:true,splitSensitiveFieldsMasked:true});
   const samples=()=>c.provider.calls.filter(q=>JSON.stringify(q.messages).includes('SHARED_FIXTURE_TEXT')).length;
   assert.equal(samples(),1);
   assert.doesNotMatch(JSON.stringify(c.provider.calls),/demo@|13800001234|FORM_PRIVATE|HIDDEN_PRIVATE/);
@@ -101,7 +105,7 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   assert.equal(samples(),2);
   assert.doesNotMatch(JSON.stringify(c.provider.calls),/NEW_TEXT_MUST_NOT_BE_READ/);
   const stats=await ask({cmd:'stats',deviceId:grant.deviceId});
-  assert.deepEqual(stats,{drops:1,sockets:2,same:true,grant:true});
+  assert.deepEqual(stats,{drops:1,sockets:2,ticketFaults:1,same:true,grant:true});
   report('recovered',{...resumed,...stats});
   await until(async()=>!await visible('#request'),'accepted after retry');
   const navigate=await send('navigated');
@@ -133,13 +137,34 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
     assert.equal(await visible('#request'),false);
     report('expired',expired);
   }
+  const renewal=await send('off-on');
+  await tab.evaluate(()=>{document.querySelector('main').textContent='ORIGINAL_RETIRED_TEXT';});
+  await click('#share');await until(()=>visible('#preview'),'old preview');
+  assert.equal(await popup.$eval('#preview',el=>el.textContent),'ORIGINAL_RETIRED_TEXT');
+  await ask({cmd:'drop-and-hold'});await click('#share');
+  await until(async()=>(await ask({cmd:'stats'})).drops===2,'lost old result');
+  c.change('off');c.change('on');
+  await tab.evaluate(()=>{document.querySelector('main').textContent='SHARED_FIXTURE_TEXT FRESH';});
+  await ask({cmd:'continue'});
+  await until(()=>popup.$eval('#share',b=>!b.disabled&&b.textContent==='本地预览'),'fresh authorization');
+  assert.equal(f.core.store.work(renewal).status,'running');
+  assert.equal(samples(),2);
+  await click('#share');await until(()=>visible('#preview'),'new preview');
+  assert.equal(await popup.$eval('#preview',el=>el.textContent),'SHARED_FIXTURE_TEXT FRESH');
+  await click('#share');
+  const renewed=await c.done(renewal);
+  assert.equal(renewed.status,'completed');assert.deepEqual(renewed.calls,['returned']);
+  assert.equal(samples(),3);
+  assert.doesNotMatch(JSON.stringify(c.provider.calls),/ORIGINAL_RETIRED_TEXT/);
+  report('renewed',{...renewed,approvedAgain:true,oldTextSent:false});
+  await until(async()=>!await visible('#request'),'renewed finished');
   const revoke=await send('revoked');
   await click('#share');await until(()=>visible('#preview'),'preview before revocation');
   c.change('off');
   await click('#share');
   const revoked=await c.done(revoke);
   assert.deepEqual(revoked.calls,['error']);
-  assert.equal(samples(),2);
+  assert.equal(samples(),3);
   report('revoked',revoked);
   assert.equal(f.core.store.db.prepare("SELECT count(*) AS n FROM mobile_sessions WHERE id=?").get(grant.deviceId).n,1);
   assert.equal(f.core.store.db.prepare('SELECT count(*) AS n FROM core_invocation_observations WHERE reconnected=1').get().n,1);
@@ -151,7 +176,8 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   const stopped=desktop?.exitCode===0 && !fs.existsSync(dir+'/share.sock') && !fs.existsSync(dir+'/channel.key');
   fs.rmSync(base,{recursive:true,force:true});
   report('cleanup',{stopped,removed:!fs.existsSync(base)});
-  if(stopped===false&&desktop?.exitCode===0)throw Error('DESKTOP_CLEANUP_FAILED');
+  assert.equal(stopped,true,'Electron must exit normally and release its socket and local key');
+  assert.equal(fs.existsSync(base),false,'test profile was not removed');
   require(BOX+'/Plugin').toolApprovalManager?.shutdown();require(BOX+'/modules/toolCallRecordStore.js').shutdown();
  }
 });

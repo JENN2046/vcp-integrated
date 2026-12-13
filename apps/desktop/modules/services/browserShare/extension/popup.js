@@ -20,7 +20,7 @@ async function update(action){
         el('request').hidden=!view.id;
         el('work').textContent='本机 · '+(view.agent||'')+' · '+(view.work||'');
         el('site').textContent=view.host||'';
-        el('explain').textContent=view.preview?'请检查是否还含有敏感信息。确认后，以下文字将发送给当前任务和模型。':'只在本机生成当前标签页的文字预览。确认后才发送。';
+        el('explain').textContent=view.preview?'请检查脱敏结果。文字将发给当前任务和模型，任务成果可在有权限的设备上查看。':'只在本机生成当前标签页的文字预览。确认后才发送。';
         if(el('preview').textContent!==(view.preview||''))el('preview').textContent=view.preview||'';
         el('preview').hidden=!view.preview;
         el('share').disabled=view.state!=='online'||view.sending;

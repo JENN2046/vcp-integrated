@@ -15,11 +15,19 @@
 
 每台设备一次只接受一个请求，等待上限 45 秒，预览最多保留 30 秒且不超过请求期限。切换窗口、切换标签页、页面导航或拒绝会取消分享。浏览器不会自动点击、填表或读取 Cookie。若结果尚未抵达 Core 就断线，桌面为同一设备取得新票据。只有原请求仍有效、原文档未变且授权继续有效时，扩展才交回内存中的同一份预览。没有缓存时不会重新抓取。重启 Chrome、桌面或 Core 后不承诺恢复内存中的文字。
 
+## 授权变化、跨端接续与故障处理
+
+- 已确认的文字交给原 Work 及其模型。任务和助手回复仍走原来的工作空间与话题读取权限。在线通知和离线补发保留工具状态，不夹带桌面分享正文。Core 中的工具记录查询也只广播状态，原查询结果继续按现有权限读取。
+- 新增 mobile_sessions.browser_grant_version，旧库首次初始化时加列，已有会话从 0 开始。操作方通过 ws-grant 改变 browser-read 时，在同一条更新中递增版本。重复设置相同值不改变版本。旧票、旧连接和旧批准不能跨版本继续使用。
+- 断线期间若关闭再开启授权，在原请求时限内、同一桌面连接实例重连时，可由原 Work 重新发起预览确认。旧预览作废。原 Work 没有重新派发浏览器工具。新连接实例、撤权未恢复或过期不能套用这条路径。
+- 网络故障时有限重试并刷新原会话。没有收到原请求就断线时，恢复后明确拒绝无本地上下文的请求并释放占用。明确未派发的指令按执行前拒绝处理，批准后结果确实不明时仍保留 unknown。
+- 可选本机分享服务在桌面启动就绪后加载。恢复私有目录内的旧套接字前先核实类型、所有者、文件身份与连接拒绝，活实例和异常文件不得覆盖。仅在成功监听后替换遗留的私有通道文件。
+
 ## 复验
 
 使用 Node 24、已准备好的宿主依赖和配套 PWA 构建。Mac 端另需 Electron、可运行的 Chrome 和支持 triggerAction 的 puppeteer-core。仅从没有生产配置的专用测试检出运行，测试需要本机回环和临时 HTTPS 证书。运行脚本不安装日用凭据或系统级 Native Messaging 宿主。
 
-- Linux 原生链路使用 `VCP_TEST_MV3=1 node tests/run-host-suite.cjs native -- core-desktop-browser.test.cjs core-browser-continuity.test.cjs core-aa-continuity.test.cjs core-ws-transport-final.test.cjs`。
-- 票据与客户端使用 `node --test --test-concurrency=1 apps/server/tests/coreWsTicket.test.js apps/server/tests/nativeTrustIngress.test.js apps/desktop/tests/core-ws-client.test.cjs apps/desktop/tests/native-connections.test.cjs`。
+- Linux 原生链路使用 `VCP_TEST_MV3=1 node tests/run-host-suite.cjs native -- core-desktop-browser.test.cjs core-desktop-browser-faults.test.cjs core-browser-continuity.test.cjs core-aa-continuity.test.cjs core-ws-transport-final.test.cjs`。
+- 票据与客户端使用 `node --test --test-concurrency=1 apps/server/tests/coreWsTicket.test.js apps/server/tests/nativeTrustIngress.test.js apps/desktop/tests/core-ws-client.test.cjs apps/desktop/tests/native-connections.test.cjs apps/desktop/tests/browser-share.test.cjs`。
 - Mac 设置 VCP_TEST_SERVER 为隔离 apps/server 绝对路径，BROWSER_TEST_ELECTRON 和 CHROME_BIN 指向相应可执行文件。使用临时 HOME、TMPDIR 运行 `BROWSER_TEST_EXPIRE=1 node --test tests/mac-browser/canary.cjs`。测试自动新建独立 Chrome 数据目录，安装仅在该目录生效的宿主，并在结束时移除。BROWSER_TEST_CAPTURE 可选，仅用于保存合成预览。
 - 开发版完整主进程通过 VCPCHAT_BROWSER_BRIDGE_DIR 显式选择 install.cjs 创建的专用目录，默认不启动。测试只在 Electron 中加载真实桌面连接模块，不启动完整的已安装 VCPChat，不读登录钥匙串。部署前还要验证正式签名宿主、正常安装与卸载、代理路由及正式打包后的生命周期。

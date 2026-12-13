@@ -210,7 +210,11 @@ test('Core device ticket: live HTTPS, native WS lifecycle and approval boundarie
         assert.equal((await connect(first.body.ticket, 'browser')).status, 410);
         const pending = await issue(device, 'browser');
         admin('ws-grant', device.id, 'browser-read', 'off');
+        admin('ws-grant', device.id, 'browser-read', 'on');
         assert.equal((await connect(pending.body.ticket, 'browser')).status, 403);
+        const stillPending = await issue(device, 'browser');
+        admin('ws-grant', device.id, 'browser-read', 'off');
+        assert.equal((await connect(stillPending.body.ticket, 'browser')).status, 403);
         assert.equal((await issue(device, 'browser')).status, 403);
     });
 

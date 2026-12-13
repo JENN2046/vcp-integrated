@@ -86,17 +86,28 @@ function connect(){
 function excerpt(){
     const root=document.querySelector('main,article')||document.body;
     const walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
-    let s='',n;
+    // A rendered word may span several inline elements. Inserting spaces
+    // at every DOM boundary would turn a single email or code into fragments.
+    let s='',n,lastBlock;
+    function block(el) {
+        while(el!==root&&el.parentElement&&['inline','contents'].includes(getComputedStyle(el).display))
+            el=el.parentElement;
+        return el;
+    }
     while((n=walk.nextNode())&&s.length<6000){
         const el=n.parentElement;
         if(!el||el.isContentEditable||el.closest('script,style,template,noscript,form,textarea,select,input,button,code,pre,iframe,[hidden],[aria-hidden="true"],[contenteditable]')||
             !el.checkVisibility({opacityProperty:true,visibilityProperty:true}))continue;
         const range=document.createRange();range.selectNodeContents(n);
         if(!range.getClientRects().length)continue;
-        s+=' '+n.textContent.slice(0,6000);
+        const current=block(el);
+        if(current!==lastBlock)s+=' ';
+        lastBlock=current;
+        s+=n.textContent.slice(0,6000);
     }
-    const text=s.replace(/\s+/g,' ').trim()
-        .replace(/(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[A-Za-z]+|(?:\+?\d[ -]?){7,}|[A-Za-z0-9_=-]{24,}/gi,'[已隐藏]')
+    const text=s.replace(/[\u200b-\u200f\u2060\ufeff]/g,'').replace(/\s+/g,' ').trim()
+        .replace(/(?:验证码|校验码|一次性密码|verification code|otp)\s*[:：=]?\s*\d(?:[ -]?\d){3,}/gi,'[已隐藏]')
+        .replace(/(?:https?:\/\/|www\.)\S+|[\w.+-]+\s*@\s*[\w.-]+\.[A-Za-z]+|(?:\+?\d[ -]?){7,}|[A-Za-z0-9_=-]{24,}/gi,'[已隐藏]')
         .replace(/(?:password|token|secret|api[_ -]?key|bearer|密码|口令|验证码|密钥)\s*[:：=]?\s*[^\s,，;；]+/gi,'[已隐藏]');
     return {text:text.slice(0,4000),url:location.href};
 }
