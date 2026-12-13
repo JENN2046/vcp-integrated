@@ -15,7 +15,7 @@ async function until(fn,label,limit=12000){
     throw Error('TIMEOUT '+label);
 }
 
-for (const variant of ['resume','navigate','revoked']) test('real MV3 continuity / '+variant,
+for (const variant of ['resume','navigate','revoked','privacy','tab-switch']) test('real MV3 continuity / '+variant,
     {skip:!process.env.VCP_TEST_MV3,timeout:55000},async t=>{
     assert.ok(process.env.VCP_TEST_SERVER);
     const provider=await localProvider(t);
@@ -39,7 +39,7 @@ for (const variant of ['resume','navigate','revoked']) test('real MV3 continuity
     hub.initialize(server,{vcpKey:'synthetic-bridge-only'});
     server.listen(0,'127.0.0.1');
     await once(server,'listening');
-    const sent=[],drops=[],observations=[];
+    const sent=[],drops=[],observations=[],returned=[];
     let swapPage,swapped,revoked=false;
     const proxy=createServer((_req,res)=>{
         res.writeHead(200,{'content-type':'text/html'});
@@ -57,6 +57,7 @@ for (const variant of ['resume','navigate','revoked']) test('real MV3 continuity
         });
         browser.on('message',raw=>{
             const msg=JSON.parse(raw);
+            if(msg.type==='bridgeReadResult'&&msg.data.status==='success')returned.push(msg.data.requestId);
             if(msg.type==='command_result'){
                 drops.push(msg.data.status);
                 if(variant==='revoked'){
@@ -82,6 +83,11 @@ for (const variant of ['resume','navigate','revoked']) test('real MV3 continuity
         managedRuntime:true,managedToken:'synthetic-extension',serverUrl:'ws://127.0.0.1:'+port,vcpKey:'synthetic-bridge-only'
     }),{flag:'wx'});
     t.after(()=>fs.unlink(extension+'/managed-runtime-config.json'));
+    if(variant==='privacy'){
+        const controller=extension+'/continuity-test.html';
+        await fs.writeFile(controller,'<!doctype html><title>Privacy control</title>',{flag:'wx'});
+        t.after(()=>fs.unlink(controller));
+    }
     let browser;
     const launch=async()=>require(BOX+'/node_modules/puppeteer').launch({
         executablePath:process.env.CHROME_BIN,headless:true,userDataDir:path.join(f.root,'browser'),
@@ -99,6 +105,43 @@ for (const variant of ['resume','navigate','revoked']) test('real MV3 continuity
             return page.url().startsWith('data:');
         };
         await until(async()=> (await bridge.selectChromeClient({browserTarget:'user'},{allowAutoCreate:false}))?.capabilities.includes('receipt-v1'),'MV3 hello');
+        let privacy,worker;
+        if(variant==='privacy'||variant==='tab-switch'){
+            const target=await browser.waitForTarget(target=>target.type()==='service_worker');
+            worker=await target.worker();
+            if(variant==='privacy'){
+                const settings=await browser.newPage();
+                await settings.goto(new URL('continuity-test.html',target.url()).href);
+                await page.bringToFront();
+                privacy=async value=>settings.evaluate(redactSensitiveDom=>chrome.runtime.sendMessage({
+                    type:'PRIVACY_SETTINGS_CHANGED',redactSensitiveDom
+                }),value);
+                assert.equal((await privacy(false)).redactSensitiveDom,false);
+                // Hold the real extension at the content -> background boundary.
+                await worker.evaluate(()=>{
+                    const publish=receiptContinuity.publish;
+                    receiptContinuity.publish=async(...args)=>{
+                        globalThis.waitingForPrivacy=true;
+                        await new Promise(resolve=>{globalThis.resumePublish=resolve;});
+                        return publish(...args);
+                    };
+                });
+            }else{
+                // Switch real tabs while the document check is returning.
+                await worker.evaluate(()=>{
+                    const send=chrome.tabs.sendMessage.bind(chrome.tabs);
+                    chrome.tabs.sendMessage=async(id,message,...args)=>{
+                        const answer=await send(id,message,...args);
+                        if(message.type==='VCP_RECEIPT_DOCUMENT'){
+                            const tab=await chrome.tabs.create({active:true,url:'about:blank'});
+                            const [active]=await chrome.tabs.query({active:true,currentWindow:true});
+                            globalThis.switched=tab.id!==id&&active.id===tab.id;
+                        }
+                        return answer;
+                    };
+                });
+            }
+        }
         let command='get_page_info', calls=0;
         provider.setReply((body,res)=>{
             const text=JSON.stringify(body.messages);
@@ -111,6 +154,11 @@ for (const variant of ['resume','navigate','revoked']) test('real MV3 continuity
         const send=requestId=>phone.call(route+'/send',{requestId,text:'isolated browser task'},202);
         const state=id=>f.core.store.work(id)?.status;
         const first=await send('browser-read-1');
+        if(variant==='privacy'){
+            await until(()=>worker.evaluate(()=>globalThis.waitingForPrivacy),'pending unredacted result');
+            assert.equal((await privacy(true)).redactSensitiveDom,true);
+            await worker.evaluate(()=>globalThis.resumePublish());
+        }
         if(variant==='revoked'){
             await until(()=>revoked&&observations.length===1,'late revoked notice');
             assert.equal(calls,1);
@@ -120,6 +168,15 @@ for (const variant of ['resume','navigate','revoked']) test('real MV3 continuity
             return;
         }
         await until(()=>state(first.id)==='completed'||state(first.id)==='review_required','read recovery');
+        if(variant==='privacy'||variant==='tab-switch'){
+            if(variant==='tab-switch')assert.equal(await worker.evaluate(()=>globalThis.switched),true);
+            console.log('MV3_RACE',JSON.stringify({variant,reads:sent.length,recovered:returned.length,calls,status:state(first.id)}));
+            assert.equal(returned.length,0);
+            assert.equal(calls,1);
+            assert.equal(state(first.id),'review_required');
+            assert.deepEqual(sent,['get_page_info']);
+            return;
+        }
         if(variant==='navigate'){
             assert.ok(await swapped,'the active document really changed');
             assert.equal(state(first.id),'review_required');

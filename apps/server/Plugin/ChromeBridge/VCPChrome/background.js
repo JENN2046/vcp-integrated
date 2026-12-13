@@ -543,6 +543,7 @@ function connect(options = {}) {
 }
 
 function disconnect(options = {}) {
+    receiptContinuity.invalidate();
     if (options.manual === true) {
         connectionEnabled = false;
         chrome.storage.local.set({ connectionEnabled: false });
@@ -567,6 +568,7 @@ function updateIcon() {
 }
 
 async function applyClientMode(mode) {
+    receiptContinuity.invalidate();
     const normalizedMode = String(mode || '').trim().toLowerCase();
 
     if (normalizedMode === 'managed') {
@@ -659,6 +661,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     } else if (request.type === 'TOGGLE_MONITORING') {
         // 切换页面监控状态
+        receiptContinuity.invalidate();
         isMonitoringEnabled = !isMonitoringEnabled;
         console.log('[VCP Background] 📡 页面监控状态:', isMonitoringEnabled ? '开启' : '关闭');
         
@@ -685,7 +688,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             }));
         return true;
     } else if (request.type === 'PRIVACY_SETTINGS_CHANGED') {
-        redactSensitiveDom = request.redactSensitiveDom !== false;
+        applyRedaction(request.redactSensitiveDom);
         chrome.storage.local.set({ redactSensitiveDom });
         broadcastPrivacySettingsToTabs();
         if (ws && ws.readyState === WebSocket.OPEN) {
@@ -900,7 +903,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     } else if (request.type === 'COMMAND_RESULT') {
         // 从content_script接收到命令执行结果，发送到服务器
-        sendResponseToWs({type:'command_result',data:request.data},sender);
+        sendResponseToWs({type:'command_result',data:request.data,readRedacted:request.readRedacted},sender);
         sendResponse({received:true});
     }
     return true; // 保持消息通道开放以进行异步响应
@@ -2071,8 +2074,18 @@ function broadcastStatusUpdate() {
     });
 }
 
+function applyRedaction(setting) {
+    const next=setting!==false;
+    if (next!==redactSensitiveDom) receiptContinuity.invalidate();
+    redactSensitiveDom=next;
+}
+chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area==='local' && changes.redactSensitiveDom) applyRedaction(changes.redactSensitiveDom.newValue);
+});
+
 // 监听标签页切换
 chrome.tabs.onActivated.addListener((activeInfo) => {
+    receiptContinuity.invalidate();
     const previousTabId = currentActiveTabId;
     currentActiveTabId = activeInfo.tabId;
     chromeWebAgentAdapter.setActiveTargetId(activeInfo.tabId);
@@ -2095,6 +2108,7 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     // 主框架导航开始即提升文档代次；旧文档句柄与缓存不得跨代恢复。
     if (changeInfo.status === 'loading') {
+        if (tab.active) receiptContinuity.invalidate();
         chromeWebAgentAdapter.noteDocumentGeneration(tabId, 'chrome.tabs.onUpdated:loading');
         for (const key of pageImageCache.keys()) {
             if (key.startsWith(`${tabId}|`)) pageImageCache.delete(key);
@@ -2140,7 +2154,7 @@ chrome.storage.local.get(['isMonitoringEnabled', 'redactSensitiveDom'], (result)
         console.log('[VCP Background] 📡 恢复监控状态:', isMonitoringEnabled ? '开启' : '关闭');
         broadcastMonitoringStatusToTabs();
     }
-    redactSensitiveDom = result.redactSensitiveDom !== false;
+    applyRedaction(result.redactSensitiveDom);
     if (result.redactSensitiveDom === undefined) {
         chrome.storage.local.set({ redactSensitiveDom: true });
     }

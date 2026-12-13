@@ -85,6 +85,7 @@ function resumeObservation(entry,message) {
         return;
     }
     if (!recordReceipt(ticket,requestId,status,true)) return;
+    if (pending?.ticket===ticket && pending.readOnly && status==='error') pending.disconnected();
     let type='bridgeAck';
     if (pending?.ticket===ticket && pending.readOnly && status==='returned' &&
         pending.clientKind===entry.clientKind && pending.live() && authorizeChromeCommand(entry,pending.command).allowed) {

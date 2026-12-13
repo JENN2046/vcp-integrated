@@ -3,6 +3,19 @@
 const receiptContinuity = (() => {
     const pending = new Map();
     const reads = new Map();
+    // Includes changes back to the previous value while a read is in flight.
+    let epoch = 0;
+    function invalidate() {
+        epoch++;
+        reads.clear();
+    }
+    function valid(read) {
+        return read.epoch===epoch && read.redacted===redactSensitiveDom && read.mode===runtimeIdentity.clientKind;
+    }
+    async function active(read) {
+        const [tab]=await chrome.tabs.query({active:true,currentWindow:true}).catch(()=>[]);
+        return valid(read) && tab?.id===read.tab && tab.windowId===read.window;
+    }
     const prefix = 'vcp.bridge.receipt.';
     const send = (socket,message) => {
         if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
@@ -16,7 +29,7 @@ const receiptContinuity = (() => {
         delete command.receiptTicket;
         if (!/^[A-Za-z0-9_-]{43}$/.test(ticket||'')) return;
         const id = command.requestId;
-        pending.set(id,{socket,ticket,read:['page_get_info','get_page_info'].includes(command.command)});
+        pending.set(id,{socket,ticket,epoch,redacted:redactSensitiveDom,mode:runtimeIdentity.clientKind,read:['page_get_info','get_page_info'].includes(command.command)});
         setTimeout(()=>{
             pending.delete(id);
             reads.delete(id);
@@ -46,11 +59,17 @@ const receiptContinuity = (() => {
         if (!item) return;
         pending.delete(id);
         const key = await scope(item.socket);
-        if (item.read && status==='success' && sender?.documentId && Number.isInteger(sender.tab?.id)) {
-            reads.set(id,{key,message,tab:sender.tab.id,document:sender.documentId,redacted:redactSensitiveDom});
-        }
-        const record={ticket:item.ticket,scope:key,status:status==='success'?'returned':'error',expires:Date.now()+600000};
+        const read=item.read && status==='success';
+        const value=read && {epoch:item.epoch,redacted:item.redacted,mode:item.mode,
+            key,message,tab:sender?.tab?.id,window:sender?.tab?.windowId,document:sender?.documentId};
+        if (read && value.document && Number.isInteger(value.tab) && valid(value) &&
+            message.readRedacted===item.redacted) reads.set(id,value);
+        const record={ticket:item.ticket,scope:key,status:status==='success'&&(!read||reads.has(id))?'returned':'error',expires:Date.now()+600000};
         try { await chrome.storage.local.set({[prefix+id]:record}); } catch { /* keep the original live transport */ }
+        if (read && (!reads.has(id) || !await active(value) || reads.get(id)!==value || !valid(value))) {
+            reads.delete(id);
+            message={type:'command_result',data:{requestId:id,status:'error',code:'BROWSER_READ_INVALIDATED'}};
+        }
         const socket=current();
         if (socket===item.socket) send(socket,message);
         else if (socket && await scope(socket)===key) send(socket,{type:'bridgeReceipt',data:{requestId:id,ticket:item.ticket,status:record.status}});
@@ -67,16 +86,15 @@ const receiptContinuity = (() => {
         }
         const value=reads.get(id);
         const unavailable=()=>send(socket,{type:'bridgeReadResult',data:{requestId:id,status:'unavailable'}});
-        if (!value || value.key!==key || value.redacted!==redactSensitiveDom) return unavailable();
-        const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
-        if (tab?.id!==value.tab) return unavailable();
+        if (!value || value.key!==key || !valid(value) || !await active(value)) return unavailable();
         // A navigation or tab change cannot redirect an interrupted read.
         const alive=await Promise.race([
-            chrome.tabs.sendMessage(tab.id,{type:'VCP_RECEIPT_DOCUMENT'},{documentId:value.document}).catch(()=>false),
+            chrome.tabs.sendMessage(value.tab,{type:'VCP_RECEIPT_DOCUMENT'},{documentId:value.document}).catch(()=>false),
             new Promise(resolve=>setTimeout(()=>resolve(false),1500))
         ]);
-        if (alive!==true || reads.get(id)!==value || value.redacted!==redactSensitiveDom) return unavailable();
+        if (alive!==true || !await active(value) || reads.get(id)!==value || !valid(value) ||
+            socket!==ws || record.expires<Date.now()) return unavailable();
         send(socket,{type:'bridgeReadResult',data:value.message.data});
     }
-    return {remember,replay,publish,receive};
+    return {remember,replay,publish,receive,invalidate};
 })();
