@@ -1,0 +1,181 @@
+'use strict';
+
+// Per-user opt-in. No browser preference edits, no environment inherited from
+// a terminal, and no dependency on a development Node installation.
+const fs = require('node:fs');
+const path = require('node:path');
+const {createHash,randomUUID} = require('node:crypto');
+
+const name = 'com.vcp.desktop.read';
+const executable = 'vcp-browser-host';
+const extensionFiles = ['manifest.json','popup.html','popup.js','share.js'];
+const sha = data => createHash('sha256').update(data).digest('hex');
+const encode = data => JSON.stringify(data,null,2)+'\n';
+const stat = p => fs.lstatSync(p,{throwIfNoEntry:false});
+const check = (ok,code='BROWSER_SHARE_CONFLICT') => { if(!ok)throw Error(code); };
+const regular = file => {
+    const s=stat(file);
+    check(s?.isFile() && s.nlink===1 && s.uid===process.getuid() &&
+        !(s.mode & 0o077) && s.size<8*1024*1024);
+    return fs.readFileSync(file);
+};
+function directory(p,privateDir=false){
+    const s=stat(p);
+    check(s?.isDirectory() && fs.realpathSync(p)===p && s.uid===process.getuid() &&
+        !(s.mode & (privateDir?0o077:0o022)));
+}
+function make(p){
+    if(!stat(p))fs.mkdirSync(p,{mode:0o700});
+    directory(p);
+}
+function layout({home,profile,daily,resources}){
+    // Explicit test profiles always receive a separate synthetic home.
+    const base=daily?home:path.join(profile,'BrowserShareLab');
+    const parent=path.join(base,'Applications','VCPChat-Extensions');
+    const root=path.join(parent,'SinglePage');
+    const chrome=path.join(base,'Library','Application Support','Google','Chrome');
+    const registry=path.join(chrome,'NativeMessagingHosts');
+    const file=path.join(registry,name+'.json');
+    const extension=path.join(root,'extension');
+    const id=sha(extension).slice(0,32).replace(/./g,c=>'abcdefghijklmnop'[parseInt(c,16)]);
+    const origin='chrome-extension://'+id+'/';
+    const source=path.join(resources,'..','Helpers',executable);
+    const registration=encode({name,description:'VCPChat single page sharing',type:'stdio',
+        path:path.join(root,executable),allowed_origins:[origin]});
+    return {base,parent,root,chrome,registry,file,extension,origin,source,registration,profile:sha(profile)};
+}
+function materials(l){
+    const items={[executable]:fs.readFileSync(l.source)};
+    for(const f of extensionFiles)items['extension/'+f]=fs.readFileSync(path.join(__dirname,'extension',f));
+    return items;
+}
+function inspect(l){
+    const registered=!!stat(l.file);
+    if(registered){
+        directory(l.chrome);directory(l.registry);
+        check(regular(l.file).toString()===l.registration);
+    }
+    if(!stat(l.root)){
+        check(!registered);
+        return {registered:false,installed:false};
+    }
+    directory(l.parent);directory(l.root,true);directory(l.extension,true);
+    const record=JSON.parse(regular(path.join(l.root,'host.json')));
+    check(record.format===1 && record.origin===l.origin && record.profile===l.profile);
+    const items=materials(l);
+    let update=false;
+    for(const [file,bytes] of Object.entries(items)){
+        const digest=sha(regular(path.join(l.root,file)));
+        check(digest===record.hashes[file]);
+        if(digest!==sha(bytes))update=true;
+    }
+    check(fs.readdirSync(l.extension).every(f=>extensionFiles.includes(f)||f==='_metadata'));
+    check(fs.readdirSync(l.root).every(f=>[executable,'host.json','extension','share.sock','channel.key'].includes(f)));
+    return {registered,installed:true,update};
+}
+function prepare(l){
+    directory(l.base);
+    directory(l.chrome);
+    const prior=inspect(l);
+    if(prior.registered&&!prior.update)return;
+    check(Buffer.byteLength(path.join(l.root,'share.sock'))<=100,'BROWSER_PATH_TOO_LONG');
+    make(path.dirname(l.parent));make(l.parent);make(l.registry);
+    const version=randomUUID();
+    const stage=path.join(l.parent,'.staging-'+version);
+    const backup=path.join(l.parent,'.previous-'+version);
+    let staged=false,swapped=false,saved=false;
+    try{
+        if(!prior.installed||prior.update){
+            if(prior.installed)check(!stat(path.join(l.root,'share.sock')),'BROWSER_SHARE_BUSY');
+            const hashes={};
+            fs.mkdirSync(stage,{mode:0o700});staged=true;
+            fs.mkdirSync(path.join(stage,'extension'),{mode:0o700});
+            for(const [file,bytes] of Object.entries(materials(l))){
+                hashes[file]=sha(bytes);
+                fs.writeFileSync(path.join(stage,file),bytes,{flag:'wx',mode:file===executable?0o700:0o600});
+            }
+            fs.writeFileSync(path.join(stage,'host.json'),encode({format:1,origin:l.origin,profile:l.profile,hashes}),{mode:0o600,flag:'wx'});
+            if(prior.installed){fs.renameSync(l.root,backup); saved=true;}
+            check(!stat(l.root));
+            fs.renameSync(stage,l.root);swapped=true;staged=false;
+        }
+        if(!prior.registered){
+            // Publish a complete file with no-replace semantics.
+            const tmp=path.join(l.registry,'.vcp-'+version);
+            fs.writeFileSync(tmp,l.registration,{flag:'wx',mode:0o600});
+            try{fs.linkSync(tmp,l.file);}finally{fs.unlinkSync(tmp);}
+        }
+    }catch(e){
+        if(swapped)fs.renameSync(l.root,stage);
+        if(saved)fs.renameSync(backup,l.root);
+        if(staged||swapped)fs.rmSync(stage,{recursive:true,force:true});
+        throw e;
+    }
+}
+function unregister(l){
+    if(!stat(l.file))return;
+    directory(l.chrome);directory(l.registry);
+    check(regular(l.file).toString()===l.registration);
+    fs.unlinkSync(l.file);
+}
+function controller({app,profile,daily,getAccess,stopping}){
+    const l=layout({home:app.getPath('home'),profile,daily,resources:process.resourcesPath});
+    let host,closing=false,busy=false;
+    function stop(){const h=host;host=null;h?.close();}
+    app.once('will-quit',()=>{closing=true;stop();});
+    async function start(){
+        if(host||closing||stopping())return;
+        const info=inspect(l);
+        if(!info.registered||info.update)return;
+        fs.accessSync(path.join(l.root,executable),fs.constants.X_OK);
+        const next=await require('./desktop.cjs').start({directory:l.root,getAccess});
+        if(closing||stopping())next.close();else host=next;
+    }
+    async function manage({dialog,shell}){
+        if(busy||closing||stopping())return;
+        busy=true;
+        try{
+            let info;
+            try{info=inspect(l);}catch(error){
+                // Allow disabling an exact owned registration even if the
+                // installed assets were subsequently moved or damaged.
+                if(!stat(l.file))throw error;
+                directory(l.chrome);directory(l.registry);
+                if(regular(l.file).toString()!==l.registration)throw error;
+                const choice=await dialog.showMessageBox({type:'warning',buttons:['取消','停用并移除本机注册'],
+                    defaultId:0,cancelId:0,message:'单页分享文件缺失或已更改',
+                    detail:'可以停用本机连接。不会覆盖现有文件或改变其他 Chrome 扩展。'});
+                if(choice.response===1){unregister(l);stop();}
+                return;
+            }
+            let device='桌面尚未连接 Core';
+            const access=await Promise.resolve().then(getAccess).catch(()=>null);
+            if(access?.authenticated&&access.deviceId){
+                device='本机设备指纹 '+sha(access.deviceId).slice(0,16)+' · '+(access.browserRead?'已获单页读取权限':'待管理员授权');
+            }
+            const enable=!info.registered||info.update||!host;
+            const buttons=['取消',enable?(info.update?'更新本机组件':'启用单页分享'):'显示扩展目录'];
+            if(info.registered)buttons.push('停用并移除本机注册');
+            const {response}=await dialog.showMessageBox({
+                type:'info',buttons,defaultId:0,cancelId:0,title:'Chrome 单页分享',
+                message:device,detail:'仅连接这台 Mac 的 Chrome。每次先在本机预览，再由你确认分享。停用会断开本机连接并保留扩展文件，不改变 Core 的设备权限。'
+            });
+            if(!response||closing||stopping())return;
+            if(response===2){
+                unregister(l);stop();
+                await dialog.showMessageBox({message:'本机连接已停用',detail:'如需移除扩展，请在 Chrome 扩展管理页移除「VCP Chrome Control · 单页分享」。'});
+                return;
+            }
+            if(enable){
+                prepare(l);
+                try{await start();}catch(e){if(!info.registered)unregister(l);throw e;}
+            }
+            if(!host||closing||stopping())return;
+            shell.showItemInFolder(l.extension);
+            if(enable)await dialog.showMessageBox({message:'请在 Chrome 中完成确认',
+                detail:'打开 chrome://extensions，加载 Finder 选中的 extension 文件夹。已加载时请重新加载。核对名称和权限后，点击「通过 VCPChat 连接」。\n\n'+l.extension});
+        }finally{busy=false;}
+    }
+    return {start,manage};
+}
+module.exports={layout,inspect,prepare,unregister,controller};

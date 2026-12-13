@@ -1,0 +1,72 @@
+'use strict';
+const test=process.platform==='win32'?require('node:test').skip:require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {layout,inspect,prepare,unregister}=require('../modules/services/browserShare/mac.cjs');
+function setup(t){
+    const home=fs.realpathSync(fs.mkdtempSync(path.join(process.platform==='darwin'?'/private/tmp':require('node:os').tmpdir(),'vcp-')));
+    t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+    const params={home,profile:home+'/profile',daily:true,resources:home+'/Contents/Resources'};
+    const l=layout(params);
+    fs.mkdirSync(l.registry,{recursive:true,mode:0o700});
+    fs.mkdirSync(path.dirname(l.source),{recursive:true});
+    fs.writeFileSync(l.source,'synthetic binary');
+    fs.writeFileSync(l.registry+'/other.json','other');
+    fs.mkdirSync(l.chrome+'/Default',{mode:0o700});
+    fs.writeFileSync(l.chrome+'/Default/placeholder','same');
+    return {l,params};
+}
+test('host registration is opt-in, specific, repeatable and reversible in an existing Chrome directory',t=>{
+    const {l,params}=setup(t);
+    assert.equal(inspect(l).installed,false);
+    prepare(l);
+    const before=fs.lstatSync(l.file).ino;
+    prepare(l);
+    assert.equal(before,fs.lstatSync(l.file).ino);
+    assert.deepEqual(JSON.parse(fs.readFileSync(l.file)).allowed_origins,[l.origin]);
+    assert.equal(inspect(l).registered,true);
+    assert.throws(()=>inspect(layout({...params,profile:params.profile+'-other'})),/CONFLICT/);
+    unregister(l);unregister(l);
+    assert.equal(inspect(l).registered,false);
+    prepare(l);assert.equal(inspect(l).registered,true);
+    assert.equal(fs.readFileSync(l.registry+'/other.json','utf8'),'other');
+    assert.equal(fs.readFileSync(l.chrome+'/Default/placeholder','utf8'),'same');
+});
+test('a new packaged helper can replace an inactive owned bundle while preserving the extension identity',t=>{
+    const {l}=setup(t);
+    prepare(l);
+    const prior=fs.readFileSync(l.file);
+    fs.writeFileSync(l.source,'v2');
+    assert.equal(inspect(l).update,true);
+    fs.writeFileSync(l.root+'/share.sock','occupied');
+    assert.throws(()=>prepare(l),/BUSY/);
+    fs.unlinkSync(l.root+'/share.sock');
+    prepare(l);
+    assert.equal(inspect(l).update,false);
+    assert.deepEqual(fs.readFileSync(l.file),prior);
+    assert.equal(fs.readFileSync(l.root+'/vcp-browser-host','utf8'),'v2');
+    fs.appendFileSync(l.extension+'/share.js','changed');
+    assert.throws(()=>prepare(l),/CONFLICT/);
+});
+test('unrelated registration, symlinks and occupied extension folders are left untouched',t=>{
+    const {l}=setup(t);
+    fs.writeFileSync(l.file,'foreign',{mode:0o600});
+    assert.throws(()=>prepare(l),/CONFLICT/);
+    assert.throws(()=>unregister(l),/CONFLICT/);
+    assert.equal(fs.readFileSync(l.file,'utf8'),'foreign');
+    fs.unlinkSync(l.file);
+    fs.symlinkSync(l.registry+'/other.json',l.file);
+    assert.throws(()=>prepare(l),/CONFLICT/);assert.throws(()=>unregister(l),/CONFLICT/);
+    fs.unlinkSync(l.file);
+    fs.mkdirSync(l.root,{recursive:true,mode:0o700});
+    assert.throws(()=>prepare(l),/CONFLICT/);
+    assert.equal(fs.existsSync(l.file),false);
+});
+test('an explicit test profile cannot touch the normal Chrome registration',t=>{
+    const {l,params}=setup(t);
+    const lab=layout({...params,daily:false});
+    assert.notEqual(l.root,lab.root);assert.notEqual(l.file,lab.file);
+    assert.throws(()=>prepare(lab));
+    assert(!fs.existsSync(l.file));
+});

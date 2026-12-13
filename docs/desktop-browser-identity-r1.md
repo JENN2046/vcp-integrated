@@ -30,4 +30,16 @@
 - Linux 原生链路使用 `VCP_TEST_MV3=1 node tests/run-host-suite.cjs native -- core-desktop-browser.test.cjs core-desktop-browser-faults.test.cjs core-browser-continuity.test.cjs core-aa-continuity.test.cjs core-ws-transport-final.test.cjs`。
 - 票据与客户端使用 `node --test --test-concurrency=1 apps/server/tests/coreWsTicket.test.js apps/server/tests/nativeTrustIngress.test.js apps/desktop/tests/core-ws-client.test.cjs apps/desktop/tests/native-connections.test.cjs apps/desktop/tests/browser-share.test.cjs`。
 - Mac 设置 VCP_TEST_SERVER 为隔离 apps/server 绝对路径，BROWSER_TEST_ELECTRON 和 CHROME_BIN 指向相应可执行文件。使用临时 HOME、TMPDIR 运行 `BROWSER_TEST_EXPIRE=1 node --test tests/mac-browser/canary.cjs`。测试自动新建独立 Chrome 数据目录，安装仅在该目录生效的宿主，并在结束时移除。BROWSER_TEST_CAPTURE 可选，仅用于保存合成预览。
-- 开发版完整主进程通过 VCPCHAT_BROWSER_BRIDGE_DIR 显式选择 install.cjs 创建的专用目录，默认不启动。测试只在 Electron 中加载真实桌面连接模块，不启动完整的已安装 VCPChat，不读登录钥匙串。部署前还要验证正式签名宿主、正常安装与卸载、代理路由及正式打包后的生命周期。
+- 源码版完整主进程通过 VCPCHAT_BROWSER_BRIDGE_DIR 显式选择 install.cjs 创建的专用目录，默认不启动。测试只在 Electron 中加载真实桌面连接模块，不启动完整的已安装 VCPChat，不读登录钥匙串。部署前还要验证正式签名宿主、正常安装与卸载、代理路由及正式打包后的生命周期。
+
+## macOS 发行版与撤回
+
+ARM64 包内的本机宿主位于 Contents/Helpers/vcp-browser-host。它只用原生消息管道和本机 Unix 套接字，无需额外安装 Node。构建时编译原生程序并把分享模块及扩展资源纳入发行校验清单。归档的签名、运行资产与扩展安装分别核验。
+
+1. 登录本机日用账号后，打开 VCPChat 应用菜单的「Chrome 单页分享…」。默认没有注册、没有监听。授权启用时显示已认证桌面设备 ID 的 SHA-256 前 16 位以供操作者核对，不显示设备令牌。
+2. 启用后，在现有 Chrome 用户目录的 NativeMessagingHosts 下仅登记 com.vcp.desktop.read.json。只接受实际扩展目录导出的一个 ID。已有其他宿主、扩展及个人设置保持不变。若同名登记或目标文件冲突，停止并提示用户。
+3. 用户通过 Chrome 扩展管理页确认加载 Finder 选中的 extension 文件夹。稳定位置为 ~/Applications/VCPChat-Extensions/SinglePage/extension。不要移动这个目录。普通 Finder 和 Dock 启动沿用本机登记以及原 Profile。显式测试 Profile 始终使用其 BrowserShareLab 沙箱，不读取正式 Chrome 登记。
+4. Core 端仅为已核实的目标设备授予 browser-read。此项与本机安装独立。升级时若程序内置宿主或扩展发生变化，选择「更新本机组件」并在 Chrome 中重新加载扩展。原有文件在私有目录内保留。
+5. 需要撤回时，先撤销本次 Core 设备授权；在应用菜单中点「停用并移除本机注册」，由本人从 Chrome 移除「VCP Chrome Control · 单页分享」。停用保留扩展文件，立即关闭本机连接，不改其他扩展。版本回退前先退出客户端，保留原 Profile、会话、数据库和回执。
+
+测试入口 tests/mac-browser/packed.cjs 要求 ARM64 实包的绝对可执行路径 ISOLATED_PACKAGED_EXE，配套的临时 VCP_TEST_SERVER、CHROME_BIN 和 puppeteer-core。仅在无真实凭据的构建目录中执行。测试使用独立 Profile、合成 Core、现有模拟 Chrome 目录和真实浏览器。普通启动由 LaunchServices 发起，已配对的额外测试由隔离进程启动，以免向日用环境注入测试设备。
