@@ -159,7 +159,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         abandon.type = 'button'; abandon.textContent = '确认放弃并解除暂停';
         const active = () => !disposed && row.isConnected && key(scope) === key(currentTopic()) &&
             jobs.contains(row) && view?.executions?.some(item => item.id === job.id &&
-                item.requestId === job.requestId && canRelease(view, item));
+                item.requestId === job.requestId && item.recovery?.evidenceVersion === job.recovery?.evidenceVersion && canRelease(view, item));
         const update = () => {
             check.disabled = pendingAbandons.has(requestKey);
             abandon.disabled = check.disabled || !check.checked;
@@ -174,6 +174,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
                     descriptor: {itemType: scope.ownerType, itemId: scope.ownerId, topicId: scope.topicId},
                     requestId: job.requestId,
                     ...(['group-member-handoff-v1','group-member-handoff-v2'].includes(job.controlMode) ? {workId: job.id} : {}),
+                    ...(job.recovery?.evidenceVersion && {evidenceVersion:job.recovery.evidenceVersion}),
                     confirmed: true,
                 });
                 if (result?.success !== true) throw Error(result?.error || 'WORK_REVIEW_UNCONFIRMED');
@@ -190,7 +191,10 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
                         : '已解除暂停，可以继续聊天。', 'success');
                 }
             } catch (error) {
-                if (selection === selectedAtSubmit && active()) observed.textContent = error.message === 'WORK_CONTROL_FORBIDDEN'
+                if (selection === selectedAtSubmit && ['WORK_REVIEW_STALE','WORK_REVIEW_VERSION_REQUIRED'].includes(error.message)) {
+                    await query(true,scope);
+                    if (selection===selectedAtSubmit) observed.textContent='核对依据已变化，请查看最新回执后重新确认。';
+                } else if (selection === selectedAtSubmit && active()) observed.textContent = error.message === 'WORK_CONTROL_FORBIDDEN'
                     ? '本机无权解除，请由原发起方核对。'
                     : '解除结果尚未确认，请先核对云端状态。' + (error.message || '');
             } finally {
@@ -335,7 +339,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         for (const job of displayed) {
             const identity = canRelease(value, job)
                 && typeof api.abandonSharedSend === 'function' && JSON.stringify([key(value.topic), job.id, job.requestId,
-                    job.state, job.controlMode, job.errorCode, job.toolInvocations, job.continuity, job.recovery?.evidence, job.nativeTasks]);
+                    job.state, job.controlMode, job.errorCode, job.toolInvocations, job.continuity, job.recovery?.evidenceVersion, job.recovery?.evidence, job.nativeTasks]);
             const previous = confirmations.get(identity);
             const row = previous || document.createElement('li');
             row.dataset.workId = job.id;

@@ -1062,7 +1062,7 @@ class CoreService {
             res.json({ works: list().map(({ principal, ...work }) => ({
                 ...work, owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
                 continuity:this.runner.continuity?.describe(work,tasks.get(work.id)||[]),
-                recovery: describeRecovery(this, { ...work, principal }, actor),
+                recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[]),
                 tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id)
             })),
                 flowlock: this.runner.flowlock.state(topic.key, actor.principal) });
@@ -1231,7 +1231,7 @@ class CoreService {
             const { actor, topic } = scope(req, 'read');
             res.json({ receipt: this.store.steeringReceipt(topic.key, actor.principal, req.query.requestId, req.params.id) });
         }));
-        router.post('/:workspace/:key/works/:id/:action', route((req, res) => {
+        router.post('/:workspace/:key/works/:id/:action', route(async (req, res) => {
             const { actor, topic } = scope(req, 'execute');
             const { id, action } = req.params;
             if (action === 'steer') {
@@ -1247,7 +1247,17 @@ class CoreService {
             }
             if (!['cancel', 'release'].includes(action)) throw failure('CORE_COMMAND_NOT_MIGRATED', 409);
             if (action === 'release' && req.body?.confirmed !== true) throw failure('WORK_REVIEW_CONFIRMATION_REQUIRED', 400);
-            const result = this.store.control(topic.key, actor.principal, req.body?.requestId, id, action);
+            let tasks;
+            if (action === 'release') {
+                const work=this.store.work(id);
+                if (work?.status==='review_required' && work.principal===actor.principal && work.conversation_id===topic.key) {
+                    tasks=await this.runner.agentAssistant.list(work,{verify:!!this.runner.continuity});
+                    const live=scope(req,'execute');
+                    if(live.actor.principal!==actor.principal || live.topic.key!==topic.key)
+                        throw failure('WORK_CONTROL_FORBIDDEN',403);
+                }
+            }
+            const result = this.store.control(topic.key,actor.principal,req.body?.requestId,id,action,req.body?.evidenceVersion,tasks);
             if (result.status === 'review_released') {
                 this.runner.advice?.cancel(id);
                 this.runner.agentAssistant.highlights?.cancel(id);

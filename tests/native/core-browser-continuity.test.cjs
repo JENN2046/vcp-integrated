@@ -159,7 +159,9 @@ for (const variant of ['resume','navigate','revoked']) test('real MV3 continuity
         await f.restart();
         assert.equal((await work(second.id)).continuity.observations[0].receipt,'returned');
         assert.equal(state(second.id),'review_required');
-        await phone.call(route+'/works/'+second.id+'/release',{requestId:'fixture-reviewed-action',confirmed:true});
+        const confirmation={requestId:'fixture-reviewed-action',confirmed:true,evidenceVersion:(await work(second.id)).recovery.evidenceVersion};
+        const release=()=>phone.call(route+'/works/'+second.id+'/release',confirmation);
+        assert.deepEqual(await release(),await release());
         const released=await work(second.id);
         assert.equal(released.status,'review_released');
         assert.equal(released.continuity,undefined);

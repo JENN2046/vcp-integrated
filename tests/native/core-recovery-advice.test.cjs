@@ -60,7 +60,8 @@ test('release during inference discards the late answer and leaves the unknown i
     const { f, db, owner, descriptor, workId, verify } = await setup(t, (_, res) => { response = res; });
     await wait(() => response, 'pending answer');
     assert.deepEqual(await advice(owner,descriptor),{state:'checking'});
-    await owner.runtime.abandonSharedSend({ descriptor, requestId:workId, confirmed:true });
+    const {evidenceVersion}=(await owner.runtime.getExecutionStatus(descriptor)).executions[0].recovery;
+    await owner.runtime.abandonSharedSend({ descriptor, requestId:workId, confirmed:true, evidenceVersion });
     finish(response,'VERIFY_EFFECTS');
     await wait(() => !f.core.runner.advice.pending.size, 'release');
     assert.equal(await advice(owner,descriptor),undefined);

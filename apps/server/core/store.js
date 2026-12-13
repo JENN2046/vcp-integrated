@@ -430,15 +430,24 @@ class CoreStore {
         return { id, revision: rev, seq };
     }
 
-    control(key, principal, requestId, id, action) {
-        return this.command(principal, requestId, { key, id, action }, () => {
+    control(key, principal, requestId, id, action, evidenceVersion, tasks) {
+        const input = {key,id,action,...(action==='release' && {evidenceVersion:evidenceVersion??null})};
+        return this.command(principal, requestId, input, () => {
             const work = this.work(id);
             if (!work || work.conversation_id !== key) throw failure('WORK_NOT_FOUND', 404);
             if (work.principal !== principal) throw failure('WORK_CONTROL_FORBIDDEN', 403);
             if (action === 'cancel' && active.has(work.status)) {
                 return this.setState(id, work.status === 'queued' ? 'cancelled' : 'cancelling');
             }
-            if (action === 'release' && work.status === 'review_required') return this.setState(id, 'review_released');
+            if (action === 'release' && work.status === 'review_required') {
+                // Same transaction as the transition and command receipt. Idempotent
+                // repeats of a successful command return before rechecking live facts.
+                if (typeof evidenceVersion!=='string'||!/^[a-f0-9]{64}$/.test(evidenceVersion))
+                    throw failure('WORK_REVIEW_VERSION_REQUIRED',400);
+                if (require('./workRecovery').reviewVersion(this,work,undefined,tasks)!==evidenceVersion)
+                    throw failure('WORK_REVIEW_STALE',409);
+                return this.setState(id, 'review_released');
+            }
             return { workId: id, status: work.status };
         });
     }

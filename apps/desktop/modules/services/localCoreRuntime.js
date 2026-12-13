@@ -630,9 +630,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         },
         stopNativeTask({ descriptor, workId, nativeTaskId }) { return runtime.coreSingle.stopTask(descriptor, workId, nativeTaskId); },
         getNativeTaskResult(...args) { return runtime.coreSingle.taskResult(...args); },
-        abandonSharedSend({ descriptor, requestId, confirmed }) {
+        abandonSharedSend({ descriptor, requestId, confirmed, evidenceVersion }) {
             if (confirmed !== true) throw fail('WORK_REVIEW_CONFIRMATION_REQUIRED');
-            return runtime.coreSingle.control(descriptor, requestId, 'release');
+            return runtime.coreSingle.control(descriptor, requestId, 'release', undefined, evidenceVersion);
         }
     };
     runtime.coreSingle = new LocalCoreClient(runtime);

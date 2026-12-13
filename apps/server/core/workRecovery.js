@@ -1,5 +1,6 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const { isolatedStudioResponseReview } = require('./store');
 
 // Only a local write may be retried. Never wrap provider, plugin or AA dispatch.
@@ -22,6 +23,22 @@ function readEvidence(store, id) {
     }));
 }
 
+// Fingerprint only original facts, not model suggestions or a refresh timestamp.
+// Host records are optional and can settle independently of the Core ledger.
+function reviewVersion(store,work,evidence=readEvidence(store,work.id),tasks=[]) {
+    const db=store.db;
+    const calls=db.prepare(`SELECT id,record_id,error_code FROM work_invocations
+        WHERE work_id=? ORDER BY rowid`).all(work.id);
+    const observed=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_invocation_observations'").get()
+        ? db.prepare(`SELECT o.key,o.kind,o.status,o.reconnected FROM core_invocation_observations o
+            JOIN work_invocations i ON i.id=o.invocation_id WHERE i.work_id=? ORDER BY o.rowid`).all(work.id) : [];
+    const delegates=db.prepare(`SELECT id,invocation_id,state,revision FROM core_aa_tasks
+        WHERE work_id=? ORDER BY rowid`).all(work.id);
+    return createHash('sha256').update(JSON.stringify([store.storageId,work.conversation_id,
+        work.id,work.principal,work.request_id,work.status,work.error_code,work.user_message_id,
+        work.reply_message_id,work.group_step,work.pending_final_json,calls,evidence,observed,delegates,tasks])).digest('hex');
+}
+
 // Read the same exception used at admission and dispatch. It only applies to
 // independent studio requests, never to ordinary messages in the same topic.
 function reviewImpact(store, workId, principal) {
@@ -37,7 +54,7 @@ function reviewImpact(store, workId, principal) {
 
 // A projection for the authenticated caller. Never expose another principal,
 // its session, or the original tool request/response through this view.
-function describeRecovery(core, work, actor) {
+function describeRecovery(core, work, actor, tasks) {
     if (work.status === 'review_released') return { kind: 'released', blocksSubmission: false,
         requiresHuman: false, canRelease: false, canReconcile: false };
     if (work.status !== 'review_required') return undefined;
@@ -63,9 +80,10 @@ function describeRecovery(core, work, actor) {
         kind: impact.independentCoordination ? 'history' : 'review',
         requiresHuman: !impact.independentCoordination,
         canRelease: device && owner && ownerAvailable === true,
+        ...(evidence && { evidenceVersion:reviewVersion(core.store,core.store.work(work.id),evidence,tasks) }),
         canReconcile: !!evidence?.length,
         ...(evidence?.length && { evidence })
     };
 }
 
-module.exports = { describeRecovery, reviewImpact, readEvidence, retryContention };
+module.exports = { describeRecovery, reviewVersion, reviewImpact, readEvidence, retryContention };

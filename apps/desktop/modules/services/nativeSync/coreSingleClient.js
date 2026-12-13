@@ -415,10 +415,10 @@ class CoreSingleClient {
         return this.runtime.send(this.route(mapping, 'compact/cancel'), { body: { requestId: pending.requestId } });
     }
 
-    async control(descriptor, executionId, action, requestId = randomUUID()) {
+    async control(descriptor, executionId, action, requestId = randomUUID(), evidenceVersion) {
         const mapping = this.mapping(descriptor);
         const result = await this.runtime.send(this.route(mapping, 'works/' + encodeURIComponent(executionId) + '/' + action),
-            { body: { requestId, ...(action === 'release' && { confirmed: true }) } });
+            { body: { requestId, ...(action === 'release' && { confirmed: true, evidenceVersion }) } });
         return { ...result, success: true, submitted: result.status === 'cancelling' || result.status === 'cancelled' };
     }
 
@@ -493,7 +493,7 @@ class CoreSingleClient {
                 })),
                 nativeTasks: (work.tasks || []).map(task => ({ ...task, nativeTaskId: task.id, agentBaseName: task.agent,
                     stopAllowed: work.owner && ['accepted', 'waiting', 'running'].includes(task.state), resultRef: task.revision === 1 ? task.id : null })), state: work.status, requestId: work.id, canCancel: work.owner && active.has(work.status),
-                canAbandon: work.owner === true && work.status === 'review_required' && work.recovery?.canRelease !== false })),
+                canAbandon: work.owner === true && work.status === 'review_required' && work.recovery?.canRelease === true && !!work.recovery.evidenceVersion })),
             serverSessions: [...this.previews.values()].filter(item => item.sharedId === mapping.sharedId) };
     }
 

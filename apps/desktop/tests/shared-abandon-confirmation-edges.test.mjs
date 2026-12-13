@@ -416,3 +416,20 @@ test('late evidence resets consent and verified AA lines render as plain text', 
     assert.match(section.textContent,/已核验 1\/1.*<b>原始摘录/);
     assert.equal(section.querySelector('b'),null);
 });
+
+test('a changed evidence version invalidates the previous checkbox and stale responses force refresh', async t=>{
+    const ui=fixture(t,()=>({success:false,error:'WORK_REVIEW_STALE'}));
+    await ui.ready();
+    const publish=version=>ui.publish({core:true,executions:[{...missing,recovery:{canRelease:true,evidenceVersion:version}}]});
+    publish('a'.repeat(64));
+    const old=check(ui);
+    publish('b'.repeat(64));
+    old.click();
+    uncheckedControls(ui);
+    assert.equal(ui.calls.length,0);
+    check(ui).click();
+    await ui.tick();
+    assert.equal(ui.calls[0].evidenceVersion,'b'.repeat(64));
+    assert.match(ui.document.querySelector('.native-sync-execution-status').textContent,/核对依据已变化/);
+    uncheckedControls(ui);
+});

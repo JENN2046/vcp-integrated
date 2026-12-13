@@ -27,7 +27,7 @@ test('real desktop status, owner-only release and follow-up keep the unknown inv
         [['FixtureBrowser','unknown'],['FixturePlanner','returned']]);
     assert.equal((await other.runtime.getExecutionStatus(descriptor)).executions[0].canAbandon, false);
     await assert.rejects(send(other,'blocked'), { code:'WORK_REVIEW_REQUIRED' });
-    const payload = { descriptor, requestId: workId, confirmed: true };
+    const payload = { descriptor, requestId: workId, confirmed: true, evidenceVersion:recovery.evidenceVersion };
     assert.throws(() => owner.runtime.abandonSharedSend({ ...payload, confirmed: false }), { code:'WORK_REVIEW_CONFIRMATION_REQUIRED' });
     await assert.rejects(other.runtime.abandonSharedSend(payload), { code:'WORK_CONTROL_FORBIDDEN' });
     assert.equal((await owner.runtime.abandonSharedSend(payload)).status, 'review_released');
@@ -114,14 +114,25 @@ test('a linked host record corroborates only its exact invocation, never settles
     const status = async client => (await client.runtime.getExecutionStatus(descriptor)).executions[0].recovery;
     const read = async () => (await status(owner)).evidence.find(row => row.state === 'unknown');
     assert.equal((await read()).host, 'pending');
+    const stale=(await status(owner)).evidenceVersion;
+    assert.match(stale,/^[a-f0-9]{64}$/);
+    assert.equal((await status(other)).evidenceVersion,undefined);
     records.finishRecord(handle, { success:true, result:'private return' });
     assert.equal(records.readToolReceipt(handle.id, 'FixturePlanner'), 'unknown');
     assert.equal((await read()).host, 'host_returned');
+    const payload={descriptor,requestId:workId,confirmed:true};
+    await assert.rejects(owner.runtime.abandonSharedSend(payload),{code:'WORK_REVIEW_VERSION_REQUIRED'});
+    await assert.rejects(owner.runtime.abandonSharedSend({...payload,evidenceVersion:stale}),{code:'WORK_REVIEW_STALE'});
+    assert.notEqual((await status(owner)).evidenceVersion,stale);
     assert.equal((await status(other)).evidence, undefined);
     assert.doesNotMatch(JSON.stringify(await status(owner)), /private return|fixture-only|recordId/);
     assert.equal(attempts(), 1);
     assert.ok(f.core.store.unresolved(workId));
     assert.equal(f.core.store.work(workId).status, 'review_required');
+    const version=(await status(owner)).evidenceVersion;
+    const result=await owner.runtime.abandonSharedSend({...payload,evidenceVersion:version});
+    assert.equal(result.status,'review_released');
+    assert.equal(attempts(),1);
 });
 
 for (const mode of ['stage','finish','persistent','permanent']) {

@@ -7,6 +7,11 @@ const { BOX, coreFixture, host, localProvider, wait } = require('../native/fixtu
 const execution = require(BOX+'/modules/requestExecutionContext');
 
 test('paired mobile owner receives live advice, keeps review and explicitly releases once', {timeout:30000}, async t => {
+    assert.ok(process.env.VCP_TEST_SERVER);
+    const records=require(BOX+'/modules/toolCallRecordStore');
+    records.initialize();
+    t.after(()=>records.shutdown());
+    const handle=records.beginRecord({toolName:'FixtureBrowser',args:{}});
     const provider = await localProvider(t);
     let response, attempts = 0;
     provider.setReply((_, res) => { response = res; });
@@ -16,7 +21,7 @@ test('paired mobile owner receives live advice, keeps review and explicitly rele
         if (args[0].recoveryAdvice) return native(...args);
         execution.assertDispatch();
         const lost = Error('isolated loss');
-        return execution.runToolInvocation({pluginName:'FixtureBrowser', unconfirmedError:lost}, async () => {
+        return execution.runToolInvocation({pluginName:'FixtureBrowser', recordId:handle.id, unconfirmedError:lost}, async () => {
             attempts++;
             throw lost;
         });
@@ -54,6 +59,17 @@ test('paired mobile owner receives live advice, keeps review and explicitly rele
         assert.equal(await page.$eval('.review-state button',el=>el.disabled),true);
         await page.click('.review-state input');
         await page.waitForSelector('.review-state button:not([disabled])');
+        // The host settles between the user's check and POST, without an SSE hint.
+        records.finishRecord(handle,{success:true,result:'not for projection'});
+        const stale=page.waitForResponse(r=>r.url().endsWith('/release'));
+        await page.click('.review-state button');
+        const rejection=await stale;
+        assert.equal(rejection.status(),409);
+        assert.equal((await rejection.json()).error.code,'WORK_REVIEW_STALE');
+        await page.waitForFunction(()=>document.querySelector('.native-tools')?.textContent.includes('宿主记录已返回'));
+        assert.equal(await page.$eval('.review-state input',el=>el.checked),false);
+        assert.equal(f.core.store.db.prepare('SELECT status FROM works').get().status,'review_required');
+        await page.click('.review-state input');
         await page.click('.review-state button');
         await page.waitForSelector('[data-state="review_released"]');
         assert.equal(await page.$('.recovery-advice'),null);

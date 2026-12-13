@@ -237,7 +237,7 @@ async function refreshCore(topic, readApi, context, current) {
  // A late browser receipt or child completion invalidates earlier consent.
  for(const id of Object.keys(reviewChecks.value)){
   const previous=jobs.value.find(job=>job.id===id), next=works.find(job=>job.id===id);
-  const snapshot=job=>JSON.stringify([job?.status,job?.tools,job?.tasks,job?.continuity,job?.recovery?.evidence]);
+  const snapshot=job=>JSON.stringify([job?.status,job?.tools,job?.tasks,job?.continuity,job?.recovery?.evidenceVersion,job?.recovery?.evidence]);
   if(!next||!previous||snapshot(previous)!==snapshot(next))delete reviewChecks.value[id];
  }
  jobs.value=works.map(work=>({...work,topicKey:topic.key,state:work.status,own:work.owner,core:true}));
@@ -2083,6 +2083,7 @@ function executionLabel(j){
 }
 function needsReview(j){if(j.state==='review_released'||j.recovery?.requiresHuman===false)return false;return j.nativeTasks?.some(task=>task.reviewRequired&&!task.reviewResolved)||(!j.reviewResolved&&(['review_required','blocked_config'].includes(j.state)||j.errorCode?.endsWith('REVIEW_REQUIRED')));}
 function canResolveReview(j){
+ if(j.core&&j.state==='review_required'&&!j.recovery?.evidenceVersion)return false;
  if(!needsReview(j)||j.recovery?.canRelease===false||!j.own||coreDisconnected.value||jobsError.value)return false;
  if(!Array.isArray(j.steps)&&!['group_message','group_invitation'].includes(j.kind))return true;
  return ['review_required','blocked_config','failed','cancelled','completed'].includes(j.state)&&!(j.steps||[]).some(step=>['running','waiting_approval','publishing'].includes(step.state));
@@ -2119,12 +2120,18 @@ async function abandon(j){
  const key=selected.value,epoch=generation;
  delete reviewChecks.value[j.id];
  try{
-  const result=await api(corePath(currentTopic.value)+'/works/'+encodeURIComponent(j.id)+'/release',{requestId:crypto.randomUUID(),confirmed:true});
+  const result=await api(corePath(currentTopic.value)+'/works/'+encodeURIComponent(j.id)+'/release',{requestId:crypto.randomUUID(),confirmed:true,evidenceVersion:j.recovery.evidenceVersion});
   if(epoch!==generation||key!==selected.value)return;
   if(result?.workId!==j.id||result.status!=='review_released'){notice.value='解除结果未确认，请刷新任务状态。';return;}
   notice.value='已核对并解除本次暂停，旧请求不会重跑。工具操作和独立委托仍保留。';
   await refresh();
- }catch(e){if(epoch===generation&&key===selected.value)notice.value=e.message;}
+ }catch(e){
+  if(epoch!==generation||key!==selected.value)return;
+  if(['WORK_REVIEW_STALE','WORK_REVIEW_VERSION_REQUIRED'].includes(e.code)){
+   await refresh();
+   if(key===selected.value)notice.value='核对依据已变化，请查看最新回执后重新确认。';
+  }else notice.value=e.message;
+ }
 }
 async function cancel(id){try{
  await api(corePath(currentTopic.value)+'/works/'+encodeURIComponent(id)+'/cancel',{requestId:crypto.randomUUID()});
