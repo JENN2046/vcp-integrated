@@ -301,6 +301,10 @@ class CoreStore {
                 AND json_type(frozen_config_json,'$.regenerateReply')='object'`).get(topic.key)) {
                 throw failure('CORE_REGENERATION_IN_PROGRESS');
             }
+            // Do not queue a replacement behind a cancellation whose effect
+            // still needs review. A later release must not activate it.
+            const cancelling=this.db.prepare("SELECT id FROM works WHERE conversation_id=? AND status='cancelling'").all(topic.key);
+            if (cancelling.some(work=>this.hasEffects(work.id,true))) throw failure('WORK_REVIEW_REQUIRED');
             if (this.db.prepare(`SELECT 1 FROM works b WHERE b.conversation_id=? AND b.status='review_required'
                 AND NOT (?='jsostudio:coordination' AND (${isolatedStudioResponseReview}))`).get(topic.key,principal)) {
                 throw failure('WORK_REVIEW_REQUIRED');
@@ -455,7 +459,7 @@ class CoreStore {
             if (action === 'cancel' && active.has(work.status)) {
                 if (work.pending_final_json || this.pendingRecovery.has(null) || this.pendingRecovery.has(key))
                     throw failure('WORK_PERSISTENCE_PENDING');
-                return this.setState(id, work.status === 'queued' ? 'cancelled' : 'cancelling');
+                return work.status==='queued' ? this.finishCancellation(id) : this.setState(id,'cancelling');
             }
             if (action === 'release' && work.status === 'review_required') {
                 // Same transaction as the transition and command receipt. Idempotent
@@ -516,12 +520,24 @@ class CoreStore {
         return { workId: id, status, errorCode };
     }
 
-    // An invocation can have effects even when its transport returned or
-    // reported an error. A missing final cannot make a fresh send safe.
-    failIncomplete(id, code, stagingFailed=false) {
-        if (this.db.prepare('SELECT 1 FROM work_invocations WHERE work_id=? LIMIT 1').get(id))
+    // The cancellation intent stops further execution. It does not settle
+    // an already dispatched effect. Only a proven independent handoff can
+    // leave the parent cancellation domain without a review.
+    finishCancellation(id) {
+        return this.finishIncomplete(id,'WORK_CANCELLED_AFTER_TOOL',{cancelled:true});
+    }
+
+    hasEffects(id,excludeHandoffs=false) {
+        const calls=this.db.prepare('SELECT id,status FROM work_invocations WHERE work_id=?').all(id);
+        return calls.some(call=>!excludeHandoffs || call.status!=='returned' || !this.independentHandoff?.(id,call.id));
+    }
+
+    finishIncomplete(id,code,{cancelled=false,stagingFailed=false}={}) {
+        if (this.unresolved(id)) return this.review(id,'TOOL_EXECUTION_UNCONFIRMED');
+        if (this.hasEffects(id,cancelled)) {
             return this.review(id,stagingFailed?'CORE_FINAL_NOT_STORED':code);
-        return this.setState(id,'failed',code);
+        }
+        return cancelled ? this.setState(id,'cancelled') : this.setState(id,'failed',code);
     }
 
     unresolved(id) {
@@ -561,7 +577,7 @@ class CoreStore {
             const { id: targetId, revision, expectedTail } = config.regenerateReply;
             if (expectedTail && this.head(work.conversation_id) !== work.admitted_seq) {
                 this.db.prepare('UPDATE works SET pending_final_json=NULL WHERE id=?').run(id);
-                return this.failIncomplete(id, 'CORE_REGENERATION_HISTORY_CHANGED');
+                return this.finishIncomplete(id, 'CORE_REGENERATION_HISTORY_CHANGED');
             }
             const anchor = this.regenerationAnchor(work.conversation_id, config.regenerateReply);
             if ((anchor?.id ?? null) !== work.user_message_id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
@@ -610,8 +626,12 @@ class CoreStore {
         this.transaction(() => {
             for (const work of this.db.prepare("SELECT * FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') ORDER BY admitted_seq,rowid").all()) {
                 if (!shouldRecover(work)) continue;
+                if (work.status === 'cancelling') {
+                    this.finishCancellation(work.id);
+                    continue;
+                }
                 const valid = isValid(work);
-                if (valid === undefined && work.status !== 'cancelling') {
+                if (valid === undefined) {
                     if (!work.pending_final_json && (this.unresolved(work.id) || work.dispatched)) {
                         this.review(work.id, 'EXECUTION_UNCONFIRMED');
                     } else if (work.status === 'running' || work.status === 'waiting_approval') {
@@ -630,9 +650,9 @@ class CoreStore {
                 }
                 if (this.unresolved(work.id) || work.dispatched) {
                     this.review(work.id, 'EXECUTION_UNCONFIRMED');
-                    if (valid && work.status !== 'cancelling') reviews.push(work.id);
-                } else if (work.status === 'cancelling' || !valid) {
-                    this.setState(work.id, 'cancelled');
+                    if (valid) reviews.push(work.id);
+                } else if (!valid) {
+                    this.finishCancellation(work.id);
                 } else {
                     this.setState(work.id, 'queued');
                 }

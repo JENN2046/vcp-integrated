@@ -12,6 +12,13 @@ const terminal = new Set(['completed', 'failed', 'cancelled', 'stopped']);
 class CoreAgentAssistant {
     constructor({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic, resolveAgentAlias, trajectory }) {
         Object.assign(this, { store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic, resolveAgentAlias, trajectory });
+        store.independentHandoff = (id,invocationId) => {
+            const row=store.db.prepare('SELECT * FROM core_aa_tasks WHERE work_id=? AND invocation_id=?').get(id,invocationId);
+            if (!row || !(active.has(row.state) || terminal.has(row.state))) return false;
+            let identity;
+            try { identity=JSON.parse(row.identity_json); } catch { return false; }
+            return !!identity && this.validLink({id},row,identity);
+        };
         this.attempts = new Map();
         this.closed = false;
         store.db.exec(`

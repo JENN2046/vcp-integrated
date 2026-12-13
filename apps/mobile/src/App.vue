@@ -2070,6 +2070,7 @@ function waitingForGroupTasks(job){
   job.steps.every(step=>step.state==='completed') && job.nativeTasks.some(task=>['accepted','running','waiting','cancelling'].includes(task.state));
 }
 function executionLabel(j){
+ if(j.state==='review_required'&&j.errorCode==='WORK_CANCELLED_AFTER_TOOL')return '已停止后续回复，工具可能已生效。请核对原操作，勿重复提交';
  if(j.persistence)return j.persistence.state==='retrying'?'正在恢复':'恢复暂停';
  if(j.state==='review_required'&&j.errorCode==='CORE_FINAL_NOT_STORED')return '工具已调用，回复未保存。请核对实际结果，勿重复提交';
  if(j.state==='review_released')return '已解除暂停';

@@ -447,14 +447,14 @@ class CoreRunner {
             if (errorCode === 'WORK_AUTHORITY_PENDING' && state.dispatched) return this.store.review(id, 'EXECUTION_UNCONFIRMED');
             if (this.store.unresolved(id)) return this.store.review(id, 'TOOL_EXECUTION_UNCONFIRMED');
             if (['CORE_PROVIDER_OUTCOME_UNKNOWN', 'CORE_COMPACTION_OUTCOME_UNKNOWN'].includes(errorCode)) return this.store.review(id, errorCode);
-            if (state.status === 'cancelling') return this.store.setState(id, 'cancelled');
+            if (state.status === 'cancelling') return this.store.finishCancellation(id);
             if (signal.aborted && state.dispatched) return this.store.review(id, 'EXECUTION_UNCONFIRMED');
-            if (signal.aborted) return this.store.setState(id, 'cancelled');
+            if (signal.aborted) return this.store.finishCancellation(id);
             if (coordination && state.dispatched && (errorCode === 'CORE_FINAL_ARCHIVE_FAILED' || errorCode?.startsWith('UPSTREAM_NONSTREAM_'))) {
                 return this.store.review(id, errorCode);
             }
             if (state.dispatched && !errorCode) return this.store.review(id, 'UPSTREAM_INCOMPLETE');
-            return this.store.failIncomplete(id, errorCode || 'TURN_FAILED', stagingFailed);
+            return this.store.finishIncomplete(id, errorCode || 'TURN_FAILED', {stagingFailed});
         });
         this.publish(key, 'flowlock_state', {});
         observe('work_state', result);
