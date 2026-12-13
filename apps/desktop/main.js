@@ -648,7 +648,15 @@ function startAudioEngine() {
 
         const args = ['--port', '63789'];
         const options = app.isPackaged
-            ? { env: { ...process.env, VCP_APP_DATA: APP_DATA_ROOT_IN_PROJECT } }
+            ? { env: {
+                ...process.env,
+                VCP_APP_DATA: APP_DATA_ROOT_IN_PROJECT,
+                // The audio service otherwise creates SQLite beside the executable
+                // when launched from Contents/MacOS, invalidating the signed app.
+                ...(process.platform === 'darwin' && {
+                    LOUDNESS_DB_PATH: path.join(APP_DATA_ROOT_IN_PROJECT, 'loudness_cache.db')
+                })
+            } }
             : undefined;
         audioEngineProcess = spawn(rustBinaryPath, args, options);
         audioEngineReady = false;

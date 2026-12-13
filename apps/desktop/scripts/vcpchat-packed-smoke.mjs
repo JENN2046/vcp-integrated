@@ -79,6 +79,14 @@ export async function run(argv = process.argv.slice(2), io = process) {
     const closure = verifyPackagedRuntime({ resourcesDirectory, manifest });
     if (!closure.ok) throw new Error(`Packaged runtime closure failed: ${JSON.stringify(closure.failures.slice(0, 10))}`);
 
+    const macApp = process.platform === 'darwin' && path.resolve(executable, '../../..');
+    const signed = () => spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', macApp],
+        { stdio: 'ignore', timeout: 30000 }).status === 0;
+    const verifySeal = macApp && signed();
+    if (argv.includes('--require-mac-signature') && !verifySeal) {
+        throw new Error('An intact signed Mac app is required for this check.');
+    }
+
     const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vcpchat-packed-smoke-'));
     const stateRoot = path.join(isolatedRoot, 'state');
     const appDataRoot = path.join(isolatedRoot, 'app-data');
@@ -112,6 +120,16 @@ export async function run(argv = process.argv.slice(2), io = process) {
     if (log !== null) fs.closeSync(log);
     try {
         await waitForReady({ stateRoot, operationId, child });
+        if (macApp) {
+            const cache = 'loudness_cache.db';
+            const info = fs.lstatSync(path.join(appDataRoot, cache), { throwIfNoEntry: false });
+            if (!info?.isFile() || !info.size || fs.readdirSync(path.dirname(executable))
+                .some(name => name === cache || name.startsWith(cache + '-'))) {
+                throw new Error('The Mac audio cache must live in the isolated Profile, outside the app.');
+            }
+            if (verifySeal && !signed()) throw new Error('Mac signature failed after launch.');
+            io.stdout.write(`Mac audio cache in Profile. Signature check: ${verifySeal ? 'passed before and after launch' : 'unsigned build, not verified'}\n`);
+        }
         io.stdout.write(`Packaged runtime smoke passed: ${executable}\n`);
         return 0;
     } finally {
