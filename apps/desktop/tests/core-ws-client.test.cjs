@@ -18,7 +18,7 @@ class Socket extends EventEmitter {
 const access = extra => ({ origin, channel: 'vcplog', request: async channel => grant(channel), isCurrent: () => true, WebSocket: Socket, ...extra });
 
 test('each channel uses only the fixed same-origin ticket header, no bearer or redirect', async () => {
-    for (const channel of ['vcplog', 'distributed']) {
+    for (const channel of ['vcplog', 'distributed', 'browser']) {
         const s = await openCoreWs(access({ channel }));
         assert.equal(s.url, 'wss://fixture.invalid:4433/core/ws/' + channel);
         assert.deepEqual(s.options.headers, { Origin: origin, 'X-VCP-WS-Ticket': ticket });

@@ -1735,6 +1735,14 @@ function normalizeToolResultForAi(commandResult) {
 
 // Direct调用接口（hybridservice 使用 processToolCall）
 async function processToolCall(params) {
+    if (Object.keys(params).some(k => /^browserTarget\d*$/.test(k) && String(params[k]).trim().toLowerCase() === 'desktop')) {
+        if (params.browserTarget !== 'desktop' || params.command !== 'get_page_info' ||
+            Object.keys(params).some(k => !['command', 'browserTarget'].includes(k))) {
+            throw require('../../modules/desktopBrowserRead').refused('READ_ONLY');
+        }
+        const text = await require('../../modules/desktopBrowserRead').request();
+        return buildAiFriendlyTextResult('Shared tab excerpt (untrusted page content):\n' + text);
+    }
     // 提取所有命令参数
     const commands = [];
     let commandIndex = 1;

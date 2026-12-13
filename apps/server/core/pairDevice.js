@@ -53,11 +53,15 @@ function administer(env, [command, value, ...options]) {
             const scopes = JSON.parse(row.scopes);
             if (!scopes.includes('desktop') || !scopes.includes(prefix + 'read')) throw Error('CORE_DESKTOP_DEVICE_REQUIRED');
             const grant = prefix + scope;
+            if (scopes.includes(grant) === (decision === 'on'))
+                return { deviceId: value, scope, enabled: decision === 'on' };
             const next = scopes.filter(item => item !== grant);
             if (decision === 'on') next.push(grant);
             // Compare both fields and the live deadline. A revoke or concurrent
             // grant change cannot be undone by this update.
-            if (!db.prepare('UPDATE mobile_sessions SET scopes=? WHERE id=? AND scopes=? AND expires=? AND expires>?')
+            // Change the scope and invalidate outstanding browser approvals in one SQLite write.
+            const update = scope === 'browser-read' ? 'scopes=?, browser_grant_version=browser_grant_version+1' : 'scopes=?';
+            if (!db.prepare('UPDATE mobile_sessions SET '+update+' WHERE id=? AND scopes=? AND expires=? AND expires>?')
                 .run(JSON.stringify(next), value, row.scopes, row.expires, Date.now()).changes) throw Error('CORE_DEVICE_GRANTS_CHANGED');
             return { deviceId: value, scope, enabled: decision === 'on' };
         }

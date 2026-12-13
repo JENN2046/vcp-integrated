@@ -198,6 +198,26 @@ test('Core device ticket: live HTTPS, native WS lifecycle and approval boundarie
         assert.equal((await issue(reader, 'vcplog')).status, 403);
     });
 
+    await t.test('browser read is independent of notifications, node registration and approval', async () => {
+        assert.equal((await issue(b, 'browser')).status, 403);
+        const device = await pair();
+        admin('ws-grant', device.id, 'browser-read', 'on');
+        assert.equal((await issue(device, 'distributed')).status, 403);
+        assert.equal((await issue(device, 'vcplog')).status, 403);
+        const first = await issue(device, 'browser');
+        assert.equal(first.status, 200);
+        assert.equal((await connect(first.body.ticket, 'distributed')).status, 410);
+        assert.equal((await connect(first.body.ticket, 'browser')).status, 410);
+        const pending = await issue(device, 'browser');
+        admin('ws-grant', device.id, 'browser-read', 'off');
+        admin('ws-grant', device.id, 'browser-read', 'on');
+        assert.equal((await connect(pending.body.ticket, 'browser')).status, 403);
+        const stillPending = await issue(device, 'browser');
+        admin('ws-grant', device.id, 'browser-read', 'off');
+        assert.equal((await connect(stillPending.body.ticket, 'browser')).status, 403);
+        assert.equal((await issue(device, 'browser')).status, 403);
+    });
+
     await t.test('ticket resource ceilings, expiry and shutdown', async () => {
         const initialNow = Date.now();
         remote.wsTickets.now = () => initialNow;

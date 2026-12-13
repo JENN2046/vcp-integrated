@@ -3,9 +3,9 @@
 const { randomBytes, createHash } = require('node:crypto');
 const { failure } = require('./store');
 
-const CHANNEL_SCOPES = Object.freeze({ vcplog: 'notifications', distributed: 'distributed-node' });
+const CHANNEL_SCOPES = Object.freeze({ vcplog: 'notifications', distributed: 'distributed-node', browser: 'browser-read' });
 const WS_SCOPES = Object.freeze([...Object.values(CHANNEL_SCOPES), 'approve-tools']);
-const WS_PATHS = Object.freeze({ vcplog: '/core/ws/vcplog', distributed: '/core/ws/distributed' });
+const WS_PATHS = Object.freeze({ vcplog: '/core/ws/vcplog', distributed: '/core/ws/distributed', browser: '/core/ws/browser' });
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 // Ephemeral derived credentials only. The session row remains the authority.
@@ -48,6 +48,7 @@ class WsTickets {
         const ticket = randomBytes(32).toString('base64url');
         this.pending.set(hash(ticket), Object.freeze({
             deviceId: actor.deviceId, workspace, storageId, channel, expiresAt, origin,
+            ...(channel === 'browser' && { browserGrantVersion: row.browser_grant_version }),
             deviceName: deviceName ?? null
         }));
         return { ticket, expiresInSec: Math.min(30, Math.ceil((expiresAt - now) / 1000)), wsPath: WS_PATHS[channel] };

@@ -23,11 +23,21 @@ module.exports = async function afterPack(context) {
         ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
         : path.join(context.appOutDir, 'resources');
     if (context.electronPlatformName === 'darwin') {
+        for (const suffix of ['desktop.cjs','frames.cjs','mac.cjs','extension/share.js',
+            'extension/popup.js','extension/popup.html','extension/manifest.json']) {
+            if (!manifest.files.some(row=>row.path==='modules/services/browserShare/'+suffix))
+                throw Error('Missing Mac single-page sharing asset: '+suffix);
+        }
         const helper = path.join(resourcesDirectory, '..', 'Helpers', 'vcp-bundle-swap');
         fs.mkdirSync(path.dirname(helper), { recursive: true });
         require('node:child_process').execFileSync('/usr/bin/xcrun', [
             'clang', '-arch', manifest.arch === 'x64' ? 'x86_64' : manifest.arch, '-Os',
             path.join(__dirname, 'mac-swap.c'), '-o', helper,
+        ]);
+        require('node:child_process').execFileSync('/usr/bin/xcrun', [
+            'clang', '-arch', manifest.arch === 'x64' ? 'x86_64' : 'arm64', '-Os', '-fobjc-arc',
+            '-framework', 'Foundation', path.join(__dirname, 'mac-browser-host.m'),
+            '-o', path.join(resourcesDirectory, '..', 'Helpers', 'vcp-browser-host'),
         ]);
     }
     await verifyPackagedCdsAuthority({ resourcesDirectory, manifest });

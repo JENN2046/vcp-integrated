@@ -1648,11 +1648,23 @@ if (!gotTheLock) {
         reportLauncherProgress('window-created', 0.38, '主窗口骨架已创建');
         // --- Application Menu ---
         const isMac = process.platform === 'darwin';
+        let browserShare;
         const menuTemplate = [
             ...(isMac ? [{
                 label: app.name,
                 submenu: [
                     { role: 'about' },
+                    ...(app.isPackaged && ownsProfileLock ? [{
+                        label: 'Chrome 单页分享…',
+                        click: async () => {
+                            try {
+                                if (!browserShare) throw Error('BROWSER_SHARE_UNAVAILABLE');
+                                await browserShare.manage({ dialog, shell });
+                            } catch {
+                                dialog.showErrorBox('Chrome 单页分享', '无法安全启用。请确认 Chrome 已安装、目录和本机注册没有冲突。聊天仍可正常使用。');
+                            }
+                        }
+                    }] : []),
                     ...(app.isPackaged && ownsProfileLock ? [require('./modules/bootstrap/mac-update.cjs').localUpdateMenu({
                         app, dialog, profile: APP_DATA_ROOT_IN_PROJECT,
                         canStart: () => startupFinished && !isFinalizingQuit && !quitAdmission.isBusy() &&
@@ -2428,6 +2440,26 @@ if (!gotTheLock) {
         if (historyRequired) historyAuthority.assertNativeAdmission();
         finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' });
         markMainRendererStable();
+        if (process.platform === 'darwin' && ownsProfileLock) {
+            // Only the owned, opt-in installation is eligible on normal launches.
+            // Isolated source tests retain their explicit directory.
+            void (async () => {
+                const getAccess = async () => nativeSyncLifecycle?.getNativeWsAccess();
+                const stopping = () => isFinalizingQuit || app.isQuitting;
+                if (app.isPackaged) {
+                    browserShare = require('./modules/services/browserShare/mac.cjs').controller({
+                        app, profile: APP_DATA_ROOT_IN_PROJECT, daily: macDailyProfile, getAccess, stopping
+                    });
+                    await browserShare.start();
+                } else if (process.env.VCPCHAT_BROWSER_BRIDGE_DIR) {
+                    const host = await require('./modules/services/browserShare/desktop.cjs').start({
+                        directory: process.env.VCPCHAT_BROWSER_BRIDGE_DIR, getAccess
+                    });
+                    if (stopping()) host.close();
+                    else app.once('will-quit', () => host.close());
+                }
+            })().catch(() => console.warn('[Main] BROWSER_SHARE_UNAVAILABLE'));
+        }
         assistantHandlers.restoreSelectionListener();
         setImmediate(() => {
             startDistributedServerAfterRenderer()?.catch(error => {
