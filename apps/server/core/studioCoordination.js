@@ -24,7 +24,8 @@ function studioCoordinationConfig(env) {
         endpoint.pathname !== authority || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
         throw failure('STUDIO_COORDINATION_CONFIG_INVALID');
     }
-    return { topicId, owner, key, callback, callbackKey };
+    return { topicId, owner, key, callback, callbackKey,
+        investigation: env.VCP_STUDIO_RECOVERY === '1' };
 }
 
 class StudioCoordination {
@@ -75,6 +76,43 @@ class StudioCoordination {
             ]
         };
     }
+    async investigate(body,signal) {
+        if (!body || Object.keys(body).length !== 3 || ![body.requestId,body.version].every(
+            id=>typeof id==='string' && uuid.test(id)) || typeof body.grant !== 'string' || !secret.test(body.grant)) {
+            throw failure('STUDIO_COORDINATION_INPUT_INVALID',400);
+        }
+        const topic = this.topic();
+        const { store, runner } = this.core;
+        const current = this.core.receipt(topic,principal,body.requestId);
+        const work = current && store.work(current.id);
+        const valid = () => {
+            const row = work && store.work(work.id);
+            return row?.status === 'completed' && row.principal === principal && row.request_id === body.requestId &&
+                row.conversation_id === topic.key && this.topic().key === topic.key && row.group_ordinal === null &&
+                row.reply_message_id === work.reply_message_id && !row.pending_final_json &&
+                row.frozen_config_json === work.frozen_config_json && JSON.parse(row.frozen_config_json).agentAlias === 'Kaka' &&
+                !store.db.prepare('SELECT 1 FROM work_invocations WHERE work_id=?').get(row.id) &&
+                store.db.prepare(`SELECT COUNT(*) AS n FROM messages WHERE conversation_id=? AND deleted=0 AND
+                    ((id=? AND role='user') OR (id=? AND role='assistant' AND source_work_id=?))`)
+                    .get(topic.key,row.user_message_id,row.reply_message_id,row.id).n===2;
+        };
+        if (!valid()) throw failure('STUDIO_SOURCE_WORK_REQUIRED',409);
+        const probe = async (action,abort) => {
+            const res = await fetch(this.config.callback,{method:'POST',redirect:'error',
+                signal:AbortSignal.any([abort,AbortSignal.timeout(1900)]),
+                headers:{'content-type':'application/json',authorization:'Bearer '+this.config.callbackKey},
+                body:JSON.stringify({...body,action})});
+            if (!res.ok) throw failure('STUDIO_PROBE_UNAVAILABLE',res.status===403?403:503);
+            const data = await res.json();
+            const allowed = {AUTHORIZE:['authorized'],RECEIPT:['verified','unknown'],CURRENT:['matches','changed','unknown'],
+                TRACE:['later_change','unconfirmed']};
+            if (data.requestId!==body.requestId || data.version!==body.version || data.action!==action ||
+                !allowed[action]?.includes(data.observation)) throw failure('STUDIO_PROBE_INVALID',503);
+            return data.observation;
+        };
+        this.checks ??= new (require('./authorizedInvestigation').AuthorizedInvestigation)(runner);
+        return this.checks.run({work,version:body.version,workspace:topic.workspace,valid,probe,signal});
+    }
     router() {
         const router = express.Router();
         router.use((req, res, next) => {
@@ -85,6 +123,17 @@ class StudioCoordination {
             if (req.get('x-vcp-core-storage-id') !== this.core.store.storageId) return res.status(409).json({ code: 'CORE_DATABASE_IDENTITY_MISMATCH' });
             next();
         }, express.json({ limit: '1kb', strict: true }));
+        if (this.config.investigation === true) router.post('/investigate',async (req,res)=>{
+            const controller = new AbortController();
+            res.once('close',()=>controller.abort());
+            try {
+                if (Object.keys(req.query).length) throw failure('STUDIO_COORDINATION_INPUT_INVALID',400);
+                const investigation = await this.investigate(req.body,controller.signal);
+                res.json({investigation});
+            } catch (error) {
+                if (!res.destroyed) res.status(error.status || 503).json({code:error.status?error.code:'STUDIO_INVESTIGATION_UNAVAILABLE'});
+            }
+        });
         for (const action of ['submit', 'receipt', 'review']) router.post('/' + action, async (req, res) => {
             try {
                 const b = req.body;

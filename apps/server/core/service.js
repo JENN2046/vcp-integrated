@@ -1332,6 +1332,7 @@ class CoreService {
         this.dws?.beginDrain();
         this.compaction.beginDrain();
         this.runner.beginDrain();
+        this.investigationsClosed ??= this.studioCoordination?.checks?.close();
         this.remote?.speech?.close();
         this.remote?.wsTickets.clear();
         for (const observer of this.observers) observer.end();
@@ -1344,6 +1345,7 @@ class CoreService {
         await this.compaction.close();
         const jev = this.jev?.close();
         await this.runner.close();
+        await this.investigationsClosed;
         await this.timedTasks?.close();
         await jev;
         await this.cds.close();
