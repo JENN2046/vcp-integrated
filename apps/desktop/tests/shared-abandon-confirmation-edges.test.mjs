@@ -375,3 +375,11 @@ test('Core distinguishes a sealed studio record from a review the viewer can act
     assert(!ui.controls().submit);
     assert.equal(ui.document.querySelector('.native-sync-local-recovery').hidden,true);
 });
+
+test('host return is corroboration only and retains the unknown effect label', async t => {
+    const ui = fixture(t);
+    await ui.ready();
+    ui.publish({ core:true, executions:[{...missing, recovery:{ evidence:[{invocationId:'lost',host:'host_returned'}] }}] });
+    const panel = ui.document.querySelector('.native-sync-execution-status');
+    assert.match(panel.textContent,/Browser · 结果未知.*宿主记录已返回，实际影响仍需核对/);
+});

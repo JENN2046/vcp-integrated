@@ -555,6 +555,12 @@ function confirmDraft(record,context){
 }
 // Keep the original executions for submission reconciliation. This separate
 // projection only displays bounded, correlated native task facts.
+function hostReceipt(job,call){
+ if(call.state!=='unknown')return '';
+ const row=job.recovery?.evidence?.find(r=>r.invocationId===call.invocationId);
+ const label={host_returned:'宿主记录已返回',host_error:'宿主记录报错',pending:'宿主记录未结束',unknown:'无可核实的宿主回执'}[row?.host];
+ return label?' · '+label+'，实际影响仍需核对':'';
+}
 const displayedToolStatus={...toolLabels,dispatched:'工具已派发，等待返回',unknown:'工具结果待核对'};
 const workMessageNames=computed(()=>new Map(messages.value.map(message=>[message.id,
  typeof message.content==='string'?message.content.slice(0,160).trim():'' ])));
@@ -2418,7 +2424,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <p v-if="j.remainingCancelled && j.state!=='cancelled'" role="status">后续接力已取消<template v-if="j.steps?.some(step => ['running','publishing','waiting_approval'].includes(step.state))">，等待当前成员结束</template>。</p>
      <ol v-if="j.steps" class="group-steps"><li v-for="step in j.steps" :key="step.id">{{step.name}} · {{labels[step.state]||step.state}}<small v-if="step.errorCode"> · {{errors[step.errorCode]||'本步异常，详情请核对原生宿主'}}</small></li></ol>
      <p v-if="j.nativeTaskError" class="native-task-error" role="alert">{{j.nativeTaskError}}</p>
-     <details v-if="j.toolInvocations.length" class="native-tools"><summary>工具调用 · {{j.toolInvocations.length}} 项</summary><ul><li v-for="call in j.toolInvocations" :key="call.invocationId">{{call.pluginName}} · {{displayedToolStatus[call.state]||'工具状态待核对'}}<small> · 调用 {{call.invocationId}}</small></li></ul></details>
+     <details v-if="j.toolInvocations.length" class="native-tools"><summary>工具调用 · {{j.toolInvocations.length}} 项</summary><ul><li v-for="call in j.toolInvocations" :key="call.invocationId">{{call.pluginName}} · {{displayedToolStatus[call.state]||'工具状态待核对'}}<small> · 调用 {{call.invocationId}}{{hostReceipt(j,call)}}</small></li></ul></details>
      <details v-for="task in j.nativeTasks" :key="task.nativeTaskId" class="native-aa-task" :data-task-id="task.nativeTaskId" :data-state="task.state">
       <summary>{{nativeTaskLabels[task.state]}} · {{task.agentBaseName}}</summary>
       <small>任务 {{task.nativeTaskId}}<br>调用 {{task.invocationId}}<template v-if="task.stepId && task.stepId!==j.id"><br>群聊步骤 {{task.stepId}}</template></small>

@@ -2,6 +2,26 @@
 
 const { isolatedStudioResponseReview } = require('./store');
 
+// Only a local write may be retried. Never wrap provider, plugin or AA dispatch.
+function retryContention(write, check) {
+    try { return write(); }
+    catch (error) {
+        if (!['SQLITE_BUSY', 'SQLITE_LOCKED'].includes(error.code) &&
+            !(error.code === 'ERR_SQLITE_ERROR' && [5,6].includes(error.errcode & 255))) throw error;
+        if (!check()) throw error;
+        return write();
+    }
+}
+
+function readEvidence(store, id) {
+    const rows = store.db.prepare(`SELECT id,plugin_name,status,record_id FROM work_invocations
+        WHERE work_id=? ORDER BY rowid`).all(id);
+    return rows.map(row => ({
+        invocationId: row.id, name: row.plugin_name, state: row.status,
+        host: row.record_id ? require('../modules/toolCallRecordStore').readToolReceipt(row.record_id, row.plugin_name) : 'unknown'
+    }));
+}
+
 // Read the same exception used at admission and dispatch. It only applies to
 // independent studio requests, never to ordinary messages in the same topic.
 function reviewImpact(store, workId, principal) {
@@ -36,13 +56,15 @@ function describeRecovery(core, work, actor) {
         }
     }
     const owner = actor.principal === work.principal;
+    const evidence = owner && ownerAvailable ? readEvidence(core.store, work.id) : null;
     return {
         ...impact, source, ownerAvailable,
         kind: impact.independentCoordination ? 'history' : 'review',
         requiresHuman: !impact.independentCoordination,
         canRelease: device && owner && ownerAvailable === true,
-        canReconcile: false
+        canReconcile: !!evidence?.length,
+        ...(evidence?.length && { evidence })
     };
 }
 
-module.exports = { describeRecovery, reviewImpact };
+module.exports = { describeRecovery, reviewImpact, readEvidence, retryContention };

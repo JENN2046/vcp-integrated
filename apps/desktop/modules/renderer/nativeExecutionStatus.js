@@ -352,7 +352,14 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
                 retainDetail(calls, heading, [job.id, 'tools']);
                 heading.textContent = `工具调用 ${job.toolInvocations.length} 项`; calls.append(heading);
                 const list = document.createElement('ul');
-                for (const call of job.toolInvocations) { const item = document.createElement('li'); item.textContent = `${call.pluginName} · ${toolLabels[call.state] || call.state} · 调用 ${call.invocationId}`; list.append(item); }
+                const records = new Map((job.recovery?.evidence || []).map(row => [row.invocationId, row.host]));
+                for (const call of job.toolInvocations) {
+                    const item = document.createElement('li');
+                    const receipt = { host_returned:'宿主记录已返回', host_error:'宿主记录报错', pending:'宿主记录未结束', unknown:'无可核实的宿主回执' }[records.get(call.invocationId)];
+                    item.textContent = `${call.pluginName} · ${toolLabels[call.state] || call.state} · 调用 ${call.invocationId}`;
+                    if (call.state === 'unknown' && receipt) item.textContent += ' · ' + receipt + '，实际影响仍需核对';
+                    list.append(item);
+                }
                 calls.append(list); content.append(calls);
             }
             for (const task of job.nativeTasks || []) {

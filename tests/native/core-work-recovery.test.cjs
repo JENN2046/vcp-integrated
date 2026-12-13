@@ -102,3 +102,63 @@ test('lab console binds typed confirmation to one displayed work; cancellation k
     assert.equal(r.status,'review_released');
     verify();
 });
+
+test('a linked host record corroborates only its exact invocation, never settles an unknown effect', async t => {
+    const { BOX } = require('./fixtures/coreSingleHarness.cjs');
+    assert.ok(process.env.VCP_TEST_SERVER);
+    const records = require(BOX + '/modules/toolCallRecordStore');
+    records.initialize();
+    t.after(() => records.shutdown());
+    const handle = records.beginRecord({ toolName: 'FixtureBrowser', args: { secret:'fixture-only' } });
+    const { owner, other, descriptor, attempts, f, workId } = await setup(t, false, { recordId:handle.id });
+    const status = async client => (await client.runtime.getExecutionStatus(descriptor)).executions[0].recovery;
+    const read = async () => (await status(owner)).evidence.find(row => row.state === 'unknown');
+    assert.equal((await read()).host, 'pending');
+    records.finishRecord(handle, { success:true, result:'private return' });
+    assert.equal(records.readToolReceipt(handle.id, 'FixturePlanner'), 'unknown');
+    assert.equal((await read()).host, 'host_returned');
+    assert.equal((await status(other)).evidence, undefined);
+    assert.doesNotMatch(JSON.stringify(await status(owner)), /private return|fixture-only|recordId/);
+    assert.equal(attempts(), 1);
+    assert.ok(f.core.store.unresolved(workId));
+    assert.equal(f.core.store.work(workId).status, 'review_required');
+});
+
+for (const mode of ['stage','finish','persistent','permanent']) {
+    test('local archive recovery without redispatch or duplicate message / ' + mode, async t => {
+        const { localProvider, host, coreFixture } = require('./fixtures/coreSingleHarness.cjs');
+        const provider = await localProvider(t);
+        const f = await coreFixture(t, host(provider).chat);
+        const { descriptor } = await f.define({});
+        const owner = await f.desktop();
+        const method = mode === 'stage' ? 'saveFinal' : 'finish';
+        const store = f.core.store;
+        const original = store[method].bind(store);
+        let writes = 0;
+        store[method] = (...args) => {
+            writes++;
+            const receipt = mode !== 'stage' ? original(...args) : null; // force a rollback after insertion
+            if (writes === 1 || mode === 'persistent') {
+                throw Object.assign(Error('synthetic'), { code:'ERR_SQLITE_ERROR', errcode: mode === 'permanent' ? 10 : 5 });
+            }
+            return mode === 'stage' ? original(...args) : receipt;
+        };
+        const sent = await owner.runtime.prepareSharedSend({ descriptor, serverSession:true,
+            message:{ id:randomUUID(), role:'user', content:'local write fault' } });
+        const id = sent.serverSession.executionId;
+        await wait(() => writes && !f.core.runner.running.size, 'archive');
+        assert.equal(writes, mode === 'permanent' ? 1 : 2);
+        if (['persistent','permanent'].includes(mode)) {
+            assert.ok(store.work(id).pending_final_json);
+            assert.equal(store.work(id).status, 'running');
+            assert.equal(store.work(id).reply_message_id, null);
+        } else assert.equal(store.work(id).status, 'completed');
+        await owner.close();
+        await f.restart();
+        const work = f.core.store.work(id);
+        assert.equal(work.status, 'completed');
+        assert.equal(work.pending_final_json, null);
+        assert.equal(f.core.store.history(work).filter(m => m.role === 'assistant').length, 1);
+        assert.equal(provider.calls.length, 1);
+    });
+}

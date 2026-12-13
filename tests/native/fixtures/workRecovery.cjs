@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { coreFixture, localProvider, host, wait, BOX } = require('./coreSingleHarness.cjs');
 const execution = require(BOX + '/modules/requestExecutionContext');
 
-async function recoveryFixture(t, shortLived = false) {
+async function recoveryFixture(t, shortLived = false, options = {}) {
     const provider = await localProvider(t);
     const { chat } = host(provider);
     const normal = chat.executeTurn.bind(chat);
@@ -15,7 +15,7 @@ async function recoveryFixture(t, shortLived = false) {
         execution.assertDispatch();
         await execution.runToolInvocation({ pluginName: 'FixturePlanner' }, async () => 'fixture');
         const missing = new Error('Synthetic lost tool receipt');
-        return execution.runToolInvocation({ pluginName: 'FixtureBrowser', unconfirmedError: missing }, async () => {
+        return execution.runToolInvocation({ pluginName: 'FixtureBrowser', recordId: options.recordId, unconfirmedError: missing }, async () => {
             attempts++;
             throw missing;
         });

@@ -3,6 +3,7 @@
 const { createWorkAuthority } = require('./nativeCapabilityGrants');
 
 const native = require('../modules/requestExecutionContext');
+const { retryContention } = require('./workRecovery');
 const { CoreTurnSink } = require('./turnSink');
 const { failure, isolatedStudioResponseReview } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
@@ -182,9 +183,17 @@ class CoreRunner {
                     continuation = { content, includedCount };
                     return false;
                 }
-                this.store.saveFinal(step, config.game ? null : content);
+                const checkWrite = staged => {
+                    if (this.draining || this.store.db.isTransaction) return false;
+                    fence();
+                    const current = this.store.work(id);
+                    return current.status === 'running' && current.group_step === step.group_step &&
+                        !!current.pending_final_json === staged && !this.store.unresolved(id);
+                };
+                retryContention(() => this.store.saveFinal(step, config.game ? null : content), () => checkWrite(false));
                 let flowlockChanged;
-                const result = this.store.transaction(() => {
+                const result = retryContention(() => this.store.transaction(() => {
+                    flowlockChanged = false;
                     const receipt = this.store.finish(id);
                     if (!config.game) {
                         if (receipt.status === 'completed') flowlockChanged = this.flowlock.afterFinal(work, content);
@@ -194,7 +203,7 @@ class CoreRunner {
                         }
                     }
                     return receipt;
-                });
+                }), () => checkWrite(true));
                 if (result.status === 'completed') this.activateSponsored(work);
                 if (flowlockChanged) this.publish(key, 'flowlock_state', {});
                 if (Number.isSafeInteger(result.seq)) this.publish(key, 'change_seq', { seq: result.seq });
@@ -268,8 +277,12 @@ class CoreRunner {
                             observe('tool', { invocationId, pluginName, status: 'dispatched' });
                         },
                         onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode }) => {
-                            const saved = this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'")
-                                .run(outcome, value === undefined ? null : JSON.stringify(value), errorCode, invocationId, id);
+                            const serialized = value === undefined ? null : JSON.stringify(value);
+                            const saved = retryContention(() => this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'")
+                                .run(outcome, serialized, errorCode, invocationId, id), () => {
+                                    fence();
+                                    return !this.draining && !this.store.db.isTransaction;
+                                });
                             if (saved.changes !== 1) throw failure('TOOL_SETTLEMENT_FENCED');
                             observe('tool', { invocationId, pluginName, status: outcome });
                         }

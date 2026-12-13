@@ -1048,19 +1048,21 @@ class CoreService {
         }));
         router.get('/:workspace/:key/works', route(async (req, res) => {
             const { actor, topic } = scope(req, 'read');
-            const works = this.store.db.prepare(`SELECT id, principal, status, user_message_id AS messageId,
+            const list = () => this.store.db.prepare(`SELECT id, principal, status, user_message_id AS messageId,
                 reply_message_id AS replyId, error_code AS errorCode, created_at AS createdAt,
                 json_extract(frozen_config_json,'$.model') AS model
                 FROM works WHERE conversation_id=? AND (status='review_required' OR id IN (
                     SELECT id FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100
-                )) ORDER BY admitted_seq DESC,rowid DESC`).all(topic.key,topic.key)
-                .map(({ principal, ...work }) => ({ ...work, owner: principal === actor.principal,
-                    recovery: describeRecovery(this, { ...work, principal }, actor),
-                    tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id),
- }));
-            const tasks = await Promise.all(works.map(work => this.runner.agentAssistant.list(this.store.work(work.id))));
+                )) ORDER BY admitted_seq DESC,rowid DESC`).all(topic.key,topic.key);
+            const tasks = new Map(await Promise.all(list().map(async work =>
+                [work.id, await this.runner.agentAssistant.list(this.store.work(work.id))])));
             scope(req, 'read');
-            res.json({ works: works.map((work, index) => ({ ...work, tasks: tasks[index] })),
+            // An async task lookup can race with release or a new tool receipt.
+            res.json({ works: list().map(({ principal, ...work }) => ({
+                ...work, owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
+                recovery: describeRecovery(this, { ...work, principal }, actor),
+                tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id)
+            })),
                 flowlock: this.runner.flowlock.state(topic.key, actor.principal) });
         }));
         router.post('/:workspace/:key/flowlock', route((req, res) => {
