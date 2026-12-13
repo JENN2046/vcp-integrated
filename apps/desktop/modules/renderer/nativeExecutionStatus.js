@@ -76,11 +76,13 @@ function reviewReason(job) {
 
 function canRelease(value, job) {
     return job.state === 'review_required' && job.shared && job.canAbandon === true &&
-        job.owner !== false && !value.readOnly && value.connection === 'online' && value.freshness === 'current';
+        job.owner !== false && job.recovery?.canRelease !== false && !value.readOnly && value.connection === 'online' && value.freshness === 'current';
 }
 
 function reviewAdvice(value, job) {
     if (value.connection !== 'online' || value.freshness !== 'current') return '这是上次记录。请先重新核对云端状态。';
+    if (job.recovery?.independentCoordination) return '旧的工作室建议未完成，不影响独立的新协调申请。普通聊天请另开话题。';
+    if (job.recovery?.ownerAvailable === false) return '原设备已无法处理此请求。请联系管理员核对，或新建话题继续。';
     if (job.owner === false) return '本机无权解除。请由原发起设备或业务系统核对。也可以新建话题继续。';
     if (value.readOnly) return '当前设备只读，不能解除暂停。';
     if (!canRelease(value, job)) return '请由原发起方核对。';
@@ -262,19 +264,22 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         }
         const executions = value.executions || [];
         const reviews = executions.filter(job => job.state === 'review_required');
+        const attention = reviews.filter(job => job.recovery?.requiresHuman !== false);
         const displayed = visibleJobs(value, reviews);
         const hasTasks = displayed.some(job => job.nativeTasks?.length);
         const current = value.connection === 'online' && value.freshness === 'current';
-        const actionable = reviews.find(job => canRelease(value, job) && typeof api.abandonSharedSend === 'function');
+        const actionable = attention.find(job => canRelease(value, job) && typeof api.abandonSharedSend === 'function');
         const needsAttention = executions.some(job => !['completed','cancelled','review_released'].includes(job.state));
         panel.hidden = !hasTasks && !needsAttention && !value.local?.pendingOperations &&
             !value.local?.blockedOperations && !value.local?.pendingLocalCommit;
         if (panel.hidden) panel.open = false;
         const network = value.connection === 'offline' ? ' · 离线' : !current ? ' · 暂未更新' : '';
-        const responsibility = current && reviews.length && !actionable
-            ? (value.readOnly ? ' · 本机只读' : ' · 需原发起方处理') : '';
+        const responsibility = current && attention.length && !actionable
+            ? (value.readOnly ? ' · 本机只读' : attention.some(job => job.recovery?.ownerAvailable === false)
+                ? ' · 需管理员核对' : ' · 需原发起方处理') : '';
         summary.textContent = '任务状态' + network +
-            (reviews.length ? ' · ' + reviews.length + ' 项待核对' + responsibility : '');
+            (attention.length ? ' · ' + attention.length + ' 项待核对' + responsibility :
+                reviews.length ? ' · 工作室历史记录（普通聊天请新建话题）' : '');
         local.textContent = localDeliveryText(value.local);
         local.hidden = !local.textContent;
         if (actionable) {
@@ -324,7 +329,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             const state = job.state === 'completed' ? completed : labels[job.state] || `状态：${job.state}`;
             const created = observedTime(job.createdAt);
             const title = document.createElement('strong');
-            title.textContent = state + (created ? ' · ' + created.toLocaleString('zh-CN', { hour12: false }) : '');
+            title.textContent = (job.recovery?.kind === 'history' ? '工作室历史记录' : state) + (created ? ' · ' + created.toLocaleString('zh-CN', { hour12: false }) : '');
             content.append(title);
             if (job.state === 'review_required') {
                 const reason = document.createElement('p');

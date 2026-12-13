@@ -1,0 +1,48 @@
+'use strict';
+
+const { isolatedStudioResponseReview } = require('./store');
+
+// Read the same exception used at admission and dispatch. It only applies to
+// independent studio requests, never to ordinary messages in the same topic.
+function reviewImpact(store, workId, principal) {
+    const row = store.db.prepare(`SELECT (${isolatedStudioResponseReview}) AS independent
+        FROM works b WHERE b.id=? AND b.status='review_required'`).get(workId);
+    if (!row) return null;
+    const independent = row.independent === 1;
+    return {
+        independentCoordination: independent,
+        blocksSubmission: !(independent && principal === 'jsostudio:coordination')
+    };
+}
+
+// A projection for the authenticated caller. Never expose another principal,
+// its session, or the original tool request/response through this view.
+function describeRecovery(core, work, actor) {
+    if (work.status === 'review_released') return { kind: 'released', blocksSubmission: false,
+        requiresHuman: false, canRelease: false, canReconcile: false };
+    if (work.status !== 'review_required') return undefined;
+    const impact = reviewImpact(core.store, work.id, actor.principal);
+    if (!impact) return undefined;
+    const source = work.principal === 'jsostudio:coordination' ? 'studio' :
+        work.principal.startsWith('desktop:') ? 'desktop' :
+        work.principal.startsWith('mobile:') ? 'mobile' : 'service';
+    const device = source === 'desktop' || source === 'mobile';
+    let ownerAvailable = null;
+    if (device) {
+        try { ownerAvailable = !!core.liveActor(work.principal, 'execute'); }
+        catch (error) {
+            if (![401,403].includes(error.status)) throw error;
+            ownerAvailable = false;
+        }
+    }
+    const owner = actor.principal === work.principal;
+    return {
+        ...impact, source, ownerAvailable,
+        kind: impact.independentCoordination ? 'history' : 'review',
+        requiresHuman: !impact.independentCoordination,
+        canRelease: device && owner && ownerAvailable === true,
+        canReconcile: false
+    };
+}
+
+module.exports = { describeRecovery, reviewImpact };

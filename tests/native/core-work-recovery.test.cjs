@@ -11,6 +11,17 @@ test('real desktop status, owner-only release and follow-up keep the unknown inv
     const { f, owner, other, descriptor, workId, send, verify } = await setup(t);
     const status = await owner.runtime.getExecutionStatus(descriptor);
     assert.equal(status.executions[0].canAbandon, true);
+    const recovery = status.executions[0].recovery;
+    assert.equal(recovery.kind, 'review');
+    assert.equal(recovery.blocksSubmission, true);
+    assert.equal(recovery.ownerAvailable, true);
+    assert.equal(recovery.canRelease, true);
+    assert.equal(recovery.requiresHuman, true);
+    const phone = await f.mobile(['read']);
+    const work = (await phone.call('/core/personal/' + f.core.store.work(workId).conversation_id + '/works')).works[0];
+    assert.equal(work.recovery.canRelease, false);
+    assert.equal(work.recovery.blocksSubmission, true);
+    assert.equal(JSON.stringify(work).includes(f.core.store.work(workId).principal), false);
     assert.equal(status.local, undefined);
     assert.deepEqual(status.executions[0].toolInvocations.map(t => [t.pluginName,t.state]).sort(),
         [['FixtureBrowser','unknown'],['FixturePlanner','returned']]);
@@ -33,6 +44,9 @@ test('lab operator: expired desktop only, explicit bound preview, atomic receipt
     assert.throws(() => preview(f,workId), {code:'PROVEN_EXPIRED_DESKTOP_REQUIRED'});
     await owner.close();
     await delay(Math.max(0, expires - Date.now() + 5));
+    const expired = (await other.runtime.getExecutionStatus({ itemId:'fixture', itemType:'agent', topicId:'default' })).executions[0];
+    assert.equal(expired.recovery.ownerAvailable, false);
+    assert.equal(expired.recovery.canRelease, false);
     const p = preview(f,workId);
     const op = {workId, requestId:randomUUID(), fingerprint:p.fingerprint, confirmed:true};
     assert.throws(() => release(f,{...op,confirmed:false}), {code:'EXPLICIT_REVIEW_REQUIRED'});

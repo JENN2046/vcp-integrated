@@ -493,7 +493,7 @@ class CoreSingleClient {
                 })),
                 nativeTasks: (work.tasks || []).map(task => ({ ...task, nativeTaskId: task.id, agentBaseName: task.agent,
                     stopAllowed: work.owner && ['accepted', 'waiting', 'running'].includes(task.state), resultRef: task.revision === 1 ? task.id : null })), state: work.status, requestId: work.id, canCancel: work.owner && active.has(work.status),
-                canAbandon: work.owner === true && work.status === 'review_required' })),
+                canAbandon: work.owner === true && work.status === 'review_required' && work.recovery?.canRelease !== false })),
             serverSessions: [...this.previews.values()].filter(item => item.sharedId === mapping.sharedId) };
     }
 

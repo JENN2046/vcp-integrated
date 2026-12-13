@@ -359,3 +359,19 @@ test('only a fresh matching release can report success, and other reviews still 
     assert.equal(ui.notices.at(-1),'已解除暂停，可以继续聊天。');
     assert(ui.document.querySelector('.native-sync-execution-status').hidden);
 });
+
+test('Core distinguishes a sealed studio record from a review the viewer can act on', async t => {
+    const ui = fixture(t);
+    await ui.ready();
+    ui.publish({executions:[{...work,owner:false,errorCode:'UPSTREAM_INCOMPLETE',
+        recovery:{kind:'history',independentCoordination:true,blocksSubmission:true,requiresHuman:false,canRelease:false}}]});
+    const panel=ui.document.querySelector('.native-sync-execution-status');
+    assert.match(panel.textContent,/不影响独立的新协调申请/);
+    assert.doesNotMatch(panel.querySelector('summary').textContent,/待核对/);
+    assert.equal(ui.document.querySelector('.native-sync-local-recovery').hidden,true);
+    assert(!ui.controls().submit);
+    ui.publish({executions:[{...missing,recovery:{ownerAvailable:false,requiresHuman:true,canRelease:false}}]});
+    assert.match(panel.querySelector('summary').textContent,/管理员核对/);
+    assert(!ui.controls().submit);
+    assert.equal(ui.document.querySelector('.native-sync-local-recovery').hidden,true);
+});

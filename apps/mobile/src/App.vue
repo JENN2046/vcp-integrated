@@ -637,6 +637,7 @@ const backgroundRunLabel=job=>{
 };
 const coreDisconnected=computed(()=>!online.value||!browserOnline.value||coreFeed.value==='paused');
 const coreReplyPreviews=computed(()=>corePreviews.value.filter(work=>work.text?.trim()||work.presentation||work.speaker));
+watch([coreDisconnected,jobsError],([offline,error])=>{ if(offline||error)reviewChecks.value={}; });
 function checkingCoreWork(job){
  return workReplySyncing(job)||needsReview(job)||(replyInProgress.has(job.state)&&coreDisconnected.value);
 }
@@ -974,7 +975,7 @@ async function createCoreTopic(){
  }finally{creatingTopic.value=false;}
 }
 
-function resetHistory(){topicFlowlock.value={active:false};topicControlDialog.value?.close();topicControl.value=null;closeMessageEditor(true);regenerateDialog.value?.close();regeneration.value=null;stopCoreObservation();terminalCoreWorks.clear();refreshing?.abort();refreshing=null;historyStart.value=0;historyProgress.value=null;expandedAttachmentText.value=new Set();historyContextReady.value=false;expandedLongText.value=new Set();jobsError.value='';baselineReady=false;switchDraft();closeNativeResult();closeAttachment();invitedAgent.value='';reviewChecks.value={};attachmentStates.value={};generation++;submissionNoticeHeld=false;historyKey='';cursor=0;messages.value=[];jobs.value=[];recoveryDetail.value='';acceptedReceipt.value=null;loadRecovery();}
+function resetHistory(){reviewChecks.value={};topicFlowlock.value={active:false};topicControlDialog.value?.close();topicControl.value=null;closeMessageEditor(true);regenerateDialog.value?.close();regeneration.value=null;stopCoreObservation();terminalCoreWorks.clear();refreshing?.abort();refreshing=null;historyStart.value=0;historyProgress.value=null;expandedAttachmentText.value=new Set();historyContextReady.value=false;expandedLongText.value=new Set();jobsError.value='';baselineReady=false;switchDraft();closeNativeResult();closeAttachment();invitedAgent.value='';reviewChecks.value={};attachmentStates.value={};generation++;submissionNoticeHeld=false;historyKey='';cursor=0;messages.value=[];jobs.value=[];recoveryDetail.value='';acceptedReceipt.value=null;loadRecovery();}
 async function setDirectory(result,{initial=false,selectedTopic=null,adjustSelection=true}={}){
  const previous=selected.value,previousAgent=agentId.value;
  topics.value=result.topics;
@@ -2042,6 +2043,9 @@ function waitingForGroupTasks(job){
   job.steps.every(step=>step.state==='completed') && job.nativeTasks.some(task=>['accepted','running','waiting','cancelling'].includes(task.state));
 }
 function executionLabel(j){
+ if(j.state==='review_released')return '已解除暂停';
+ if(j.recovery?.kind==='history')return '工作室历史记录';
+ if(j.state==='review_required'&&j.recovery?.ownerAvailable===false)return '原设备无法处理，需管理员核对';
  if(workReplySyncing(j))return '正在同步回复';
  if(j.state==='completed'&&j.kind==='group_message'&&j.stepCount===0)return '消息已保存 · 未触发成员回复';
  if(waitingForGroupTasks(j))return '成员回复已保存，等待原生任务结束';
@@ -2049,9 +2053,9 @@ function executionLabel(j){
  if(j.state==='cancelled' && j.reviewResolved && j.errorCode==='EXECUTION_INTERRUPTED_REVIEW_REQUIRED')return '已人工结清，剩余工作已放弃';
  return errors[j.errorCode]||labels[j.state]||j.state;
 }
-function needsReview(j){return j.nativeTasks?.some(task=>task.reviewRequired&&!task.reviewResolved)||(!j.reviewResolved&&(['review_required','blocked_config'].includes(j.state)||j.errorCode?.endsWith('REVIEW_REQUIRED')));}
+function needsReview(j){if(j.state==='review_released'||j.recovery?.requiresHuman===false)return false;return j.nativeTasks?.some(task=>task.reviewRequired&&!task.reviewResolved)||(!j.reviewResolved&&(['review_required','blocked_config'].includes(j.state)||j.errorCode?.endsWith('REVIEW_REQUIRED')));}
 function canResolveReview(j){
- if(!needsReview(j))return false;
+ if(!needsReview(j)||j.recovery?.canRelease===false||!j.own||coreDisconnected.value||jobsError.value)return false;
  if(!Array.isArray(j.steps)&&!['group_message','group_invitation'].includes(j.kind))return true;
  return ['review_required','blocked_config','failed','cancelled','completed'].includes(j.state)&&!(j.steps||[]).some(step=>['running','waiting_approval','publishing'].includes(step.state));
 }
@@ -2082,8 +2086,18 @@ async function showNativeResult(job,task,lookupArchivedTask=false){
   if(current()){nativeResult.value={taskId:task.nativeTaskId,loading:false,content:verified.content,error:null};await nextTick();if(current())nativeResultPanel.value?.scrollIntoView({block:'nearest'});}
  }catch(error){if(current())nativeResult.value={taskId:task.nativeTaskId,loading:false,content:null,error:'报告暂不可核对，原任务记录保留。'+(error.code?'（'+error.code+'）':'')};}
 }
-async function abandon(j){if(!canResolveReview(j)||!reviewChecks.value[j.id])return;try{
- await api(corePath(currentTopic.value)+'/works/'+encodeURIComponent(j.id)+'/release',{requestId:crypto.randomUUID(),confirmed:true});notice.value='已记录人工核对并解除本次暂停；旧请求不会重跑。这不代表已取消 AA 或撤回工具副作用。';await refresh();}catch(e){notice.value=e.message;}}
+async function abandon(j){
+ if(!canResolveReview(j)||!reviewChecks.value[j.id]||j.topicKey!==selected.value)return;
+ const key=selected.value,epoch=generation;
+ delete reviewChecks.value[j.id];
+ try{
+  const result=await api(corePath(currentTopic.value)+'/works/'+encodeURIComponent(j.id)+'/release',{requestId:crypto.randomUUID(),confirmed:true});
+  if(epoch!==generation||key!==selected.value)return;
+  if(result?.workId!==j.id||result.status!=='review_released'){notice.value='解除结果未确认，请刷新任务状态。';return;}
+  notice.value='已核对并解除本次暂停，旧请求不会重跑。工具操作和独立委托仍保留。';
+  await refresh();
+ }catch(e){if(epoch===generation&&key===selected.value)notice.value=e.message;}
+}
 async function cancel(id){try{
  await api(corePath(currentTopic.value)+'/works/'+encodeURIComponent(id)+'/cancel',{requestId:crypto.randomUUID()});
  await refresh();}catch(e){notice.value=e.message;}}
@@ -2412,7 +2426,9 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
       <p v-if="task.reviewRequired">{{task.reviewResolved?'已记录人工核对；原生任务状态仍按上方记录显示。':'请在原生宿主核对任务与可能的工具副作用。'}}</p>
       <button v-if="task.resultRef" class="native-result-read" @click="showNativeResult(j,task)">查看已核对报告</button>
      </details>
-     <div v-if="j.own&&needsReview(j)" class="review-state"><p>工具是否已经生效仍需核对。解除暂停不会批准工具、重跑旧请求、取消 AA 或撤回副作用。</p><p v-if="!canResolveReview(j)" role="status">当前群成员仍在执行或收尾，请等待当前步骤稳定暂停后再确认。</p><label><input type="checkbox" v-model="reviewChecks[j.id]" :disabled="!canResolveReview(j)">我已核对，放弃本次未完成的后续工作</label><button @click="abandon(j)" :disabled="!canResolveReview(j)||!reviewChecks[j.id]">记录核对并解除暂停</button></div>
+     <p v-if="j.recovery?.independentCoordination" class="work-meta">旧建议未完成，不影响独立的新协调申请。普通聊天请新建话题。</p>
+     <p v-else-if="needsReview(j)&&(!j.own||j.recovery?.canRelease===false)" class="work-meta">{{j.recovery?.ownerAvailable===false?'原设备已无法处理，请联系管理员核对。':'仅原发起方可核对解除。'}}可先新建话题继续。</p>
+     <div v-else-if="j.own&&needsReview(j)" class="review-state"><p>工具是否已经生效仍需核对。解除暂停不会批准工具、重跑旧请求、取消 AA 或撤回副作用。</p><p v-if="!canResolveReview(j)" role="status">请先联网核对最新状态，并等待当前任务稳定暂停。</p><label><input type="checkbox" v-model="reviewChecks[j.id]" :disabled="!canResolveReview(j)">我已核对，放弃本次未完成的后续工作</label><button @click="abandon(j)" :disabled="!canResolveReview(j)||!reviewChecks[j.id]">记录核对并解除暂停</button></div>
      <p v-else-if="j.reviewResolved" class="review-state">已记录人工核对；这不表示已取消 AA 或撤回工具副作用。</p>
     </article>
     <section v-if="nativeResult" ref="nativeResultPanel" id="native-task-result" class="native-task-result" aria-label="原生 AA 报告"><p role="status">{{nativeResult.loading?'正在只读核对原生报告…':nativeResult.error||'原生报告已核对，仅本次查看，不作为聊天消息。'}}</p><small>{{nativeResult.taskId}}</small><pre v-if="nativeResult.content!==null">{{nativeResult.content}}</pre><button @click="closeNativeResult">关闭报告</button></section>

@@ -9,6 +9,7 @@ const { nativeGamePrompts } = require('../modules/nativeGamePrompts');
 const { CoreJev, configuredJev } = require('./jev');
 const { CoreCdsIndex } = require('./cdsIndex');
 const { CoreRunner } = require('./runner');
+const { describeRecovery } = require('./workRecovery');
 const { createGrantReader, denied } = require('./nativeCapabilityGrants');
 const native = require('../modules/requestExecutionContext');
 const { isCoreGroupMode } = require('./group');
@@ -1050,8 +1051,11 @@ class CoreService {
             const works = this.store.db.prepare(`SELECT id, principal, status, user_message_id AS messageId,
                 reply_message_id AS replyId, error_code AS errorCode, created_at AS createdAt,
                 json_extract(frozen_config_json,'$.model') AS model
-                FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100`).all(topic.key)
+                FROM works WHERE conversation_id=? AND (status='review_required' OR id IN (
+                    SELECT id FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100
+                )) ORDER BY admitted_seq DESC,rowid DESC`).all(topic.key,topic.key)
                 .map(({ principal, ...work }) => ({ ...work, owner: principal === actor.principal,
+                    recovery: describeRecovery(this, { ...work, principal }, actor),
                     tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id),
  }));
             const tasks = await Promise.all(works.map(work => this.runner.agentAssistant.list(this.store.work(work.id))));

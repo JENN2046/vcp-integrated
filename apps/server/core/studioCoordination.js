@@ -88,7 +88,8 @@ class StudioCoordination {
         for (const action of ['submit', 'receipt', 'review']) router.post('/' + action, async (req, res) => {
             try {
                 const b = req.body;
-                if (!b || Object.keys(b).length !== 1 || typeof b.requestId !== 'string' || !uuid.test(b.requestId) ||
+                const includeRecovery = action === 'review' && b?.includeRecovery === true;
+                if (!b || Object.keys(b).length !== (includeRecovery ? 2 : 1) || typeof b.requestId !== 'string' || !uuid.test(b.requestId) ||
                     Object.keys(req.query).length) throw failure('STUDIO_COORDINATION_INPUT_INVALID', 400);
                 const topic = this.topic();
                 if (action === 'review') {
@@ -97,7 +98,9 @@ class StudioCoordination {
                     const reply = work && this.core.store.db.prepare(
                         "SELECT content FROM messages WHERE id=? AND source_work_id=? AND conversation_id=? AND role='assistant' AND deleted=0"
                     ).get(work.reply_message_id, work.id, topic.key);
-                    return res.json({ review: current ? { state: current.state,
+                    const recovery = includeRecovery && current?.state === 'review_required'
+                        ? require('./workRecovery').describeRecovery(this.core, this.core.store.work(current.id), this.actor) : undefined;
+                    return res.json({ review: current ? { state: current.state, ...(recovery && { recovery }),
                         ...(typeof reply?.content === 'string' && { advice: reply.content.slice(0, 6000) }) } : null });
                 }
                 if (action === 'submit' && !this.receipt(topic, b.requestId).receipt) {
