@@ -1,8 +1,8 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const PATHS = Object.freeze({ vcplog: '/core/ws/vcplog', distributed: '/core/ws/distributed' });
-const SCOPES = Object.freeze({ vcplog: 'notifications', distributed: 'distributed-node' });
+const PATHS = Object.freeze({ vcplog: '/core/ws/vcplog', distributed: '/core/ws/distributed', browser: '/core/ws/browser' });
+const SCOPES = Object.freeze({ vcplog: 'notifications', distributed: 'distributed-node', browser: 'browser-read' });
 const fail = code => Object.assign(Error(code), { code });
 const statusError = status => ({
     401: 'PAIR_REQUIRED', 403: 'CORE_WS_FORBIDDEN', 404: 'WS_TICKET_UNSUPPORTED',

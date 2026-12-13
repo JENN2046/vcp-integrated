@@ -347,8 +347,8 @@ function initialize(httpServer, config) {
         let connectionKey = null;
         let coreBinding = null;
 
-        if (pathname === '/core/ws/vcplog' || pathname === '/core/ws/distributed') {
-            const channel = pathname.endsWith('/vcplog') ? 'vcplog' : 'distributed';
+        if (pathname === '/core/ws/vcplog' || pathname === '/core/ws/distributed' || pathname === '/core/ws/browser') {
+            const channel = pathname.slice('/core/ws/'.length);
             try {
                 if (!serverConfig.coreWsAccess) throw Object.assign(Error('WS_TICKET_UNSUPPORTED'), { code: 'WS_TICKET_UNSUPPORTED' });
                 coreBinding = serverConfig.coreWsAccess.consumeNativeWsTicket(request, channel);
@@ -356,7 +356,7 @@ function initialize(httpServer, config) {
                 rejectCoreUpgrade(socket, error);
                 return;
             }
-            clientType = channel === 'vcplog' ? 'VCPLog' : 'DistributedServer';
+            clientType = channel === 'browser' ? 'DesktopBrowserRead' : channel === 'vcplog' ? 'VCPLog' : 'DistributedServer';
             isAuthenticated = true;
         } else if (pathname?.startsWith('/core/ws/')) {
             rejectCoreUpgrade(socket, { code: 'WS_PATH_INVALID' });
@@ -451,6 +451,11 @@ function initialize(httpServer, config) {
                     }
                 }
 
+                // Never join the generic broadcast, approvals or legacy Chrome pools.
+                if (clientType === 'DesktopBrowserRead') {
+                    require('./modules/desktopBrowserRead').attach(ws, serverConfig.coreWsAccess.core, () => checkCoreSocket(ws));
+                    return;
+                }
                 if (clientType === 'DistributedServer') {
                     const serverId = `dist-${clientId}`;
                     ws.serverId = serverId;

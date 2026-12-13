@@ -2342,6 +2342,16 @@ if (!gotTheLock) {
             agentOps: () => pluginAgentOperationService,
         }, new Map([[runtimeEntry, runtimeServices]]));
         nativeSyncLifecycle = appFeatures.getHandle('NativeSyncDesktopRuntime');
+        if (process.platform === 'darwin' && process.env.VCPCHAT_BROWSER_BRIDGE_DIR) {
+            const bridge = require('./modules/services/browserShare/desktop.cjs');
+            bridge.start({
+                directory: process.env.VCPCHAT_BROWSER_BRIDGE_DIR,
+                getAccess: () => nativeSyncLifecycle?.getNativeWsAccess()
+            }).then(host => {
+                if (isFinalizingQuit || app.isQuitting) host.close();
+                else app.once('will-quit', () => host.close());
+            }).catch(() => console.warn('[Main] BROWSER_SHARE_UNAVAILABLE'));
+        }
 
         // Fetch models in the background and notify the renderer when done.
         console.log('[Main] Fetching models in the background...');

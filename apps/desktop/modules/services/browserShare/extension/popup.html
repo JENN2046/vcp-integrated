@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<title>VCPChat · 单页分享</title>
+<style>
+*{box-sizing:border-box} body{width:358px;padding:19px;margin:0;font:14px/1.6 system-ui;color:#173137;background:#f5f8f7}
+header,nav{display:flex;align-items:center;justify-content:space-between;gap:8px}
+strong{font-size:17px}small{color:#39635c}p{margin:11px 0;color:#38524f}
+section{margin:16px 0 0;background:white;border:1px solid #d5e2dc;border-radius:14px;padding:14px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:194px;overflow:auto;font:inherit;background:#f5f8f7;border-radius:8px;padding:10px}
+button{border:1px solid #bed2ce;background:white;border-radius:9px;color:inherit;font:inherit;font-weight:550;padding:8px 12px;cursor:pointer}
+button.primary{background:#006c5d;color:white;border-color:#006c5d}button:disabled{opacity:.6}
+#site{word-break:break-all;font-weight:600}#notice{color:#875016}
+</style>
+<header><strong>VCPChat · 单页分享</strong><small id="state">未连接</small></header>
+<p id="tip">只分享你确认的文字，不在后台监控网页。</p>
+<button id="connect" class="primary">通过 VCPChat 连接</button>
+<section hidden id="request"><small id="work"></small>
+<div id="site"></div><p id="explain"></p><pre hidden id="preview"></pre>
+<nav><button id="deny">拒绝</button><button class="primary" id="share">本地预览</button></nav></section>
+<div id="notice" role="status"></div><script src="popup.js"></script></html>

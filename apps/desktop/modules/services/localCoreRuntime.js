@@ -419,7 +419,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 origin: endpoint.origin, deviceId, version: remoteSession?.wsTicketVersion || 0,
                 error: snapshot.error, authenticated: snapshot.authenticated,
                 notifications: permissions.has('notifications'), distributed: permissions.has('distributed-node'),
-                approveTools: permissions.has('approve-tools'),
+                approveTools: permissions.has('approve-tools'), browserRead: permissions.has('browser-read'),
+                browserCurrent: () => isCurrent() && !redoPairing && status.snapshot().authenticated &&
+                    permissions.has('browser-read'),
                 refresh: () => runtime.getSessionStatus(),
                 resumeObservation: () => {
                     if (isCurrent() && !redoPairing && status.snapshot().authenticated) runtime.coreSingle.resumeObservation();
