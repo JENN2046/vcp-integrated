@@ -64,6 +64,7 @@ function localDeliveryText(delivery) {
 }
 
 function reviewReason(job) {
+    if (job.errorCode === 'CORE_FINAL_NOT_STORED') return '工具已调用，最终回复未能保存。请核对实际结果，避免重复操作';
     const names = [...new Set((job.toolInvocations || [])
         .filter(call => ['unknown', 'dispatched'].includes(call.state))
         .map(call => call.pluginName).filter(Boolean))];

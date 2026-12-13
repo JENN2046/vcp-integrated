@@ -171,6 +171,7 @@ class CoreRunner {
             if (this.isExternalWork(work) && this.recoverAuthority(work) === undefined) throw failure('WORK_AUTHORITY_PENDING', 503);
             if (!this.resolveAcceptedTopic(work, runtime.speaker?.speaker) || !['running', 'waiting_approval'].includes(this.store.work(id)?.status)) throw failure('WORK_FENCED');
         };
+        let stagingFailed = false;
         let continuation;
         let previousTurn;
         let includedCount;
@@ -198,7 +199,12 @@ class CoreRunner {
                     return current.status === 'running' && current.group_step === step.group_step &&
                         !!current.pending_final_json === staged && !this.store.unresolved(id);
                 };
-                retryContention(() => this.store.saveFinal(step, config.game ? null : content), () => checkWrite(false));
+                try {
+                    retryContention(() => this.store.saveFinal(step, config.game ? null : content), () => checkWrite(false));
+                } catch (error) {
+                    stagingFailed = true;
+                    throw error;
+                }
                 let flowlockChanged;
                 const result = retryContention(() => this.store.transaction(() => {
                     flowlockChanged = false;
@@ -368,6 +374,11 @@ class CoreRunner {
             if (!config.game) this.flowlock.endWork(work);
             if (errorCode === 'WORK_AUTHORITY_PENDING' && state.dispatched) return this.store.review(id, 'EXECUTION_UNCONFIRMED');
             if (this.store.unresolved(id)) return this.store.review(id, 'TOOL_EXECUTION_UNCONFIRMED');
+            // A returned tool can already have changed external state. Failure
+            // to stage the reply must not make a fresh submission look safe.
+            if (stagingFailed && this.store.db.prepare('SELECT 1 FROM work_invocations WHERE work_id=? LIMIT 1').get(id)) {
+                return this.store.review(id, 'CORE_FINAL_NOT_STORED');
+            }
             if (['CORE_PROVIDER_OUTCOME_UNKNOWN', 'CORE_COMPACTION_OUTCOME_UNKNOWN'].includes(errorCode)) return this.store.review(id, errorCode);
             if (state.status === 'cancelling' || signal.aborted) return this.store.setState(id, 'cancelled');
             if (coordination && state.dispatched && (errorCode === 'CORE_FINAL_ARCHIVE_FAILED' || errorCode?.startsWith('UPSTREAM_NONSTREAM_'))) {

@@ -2070,6 +2070,7 @@ function waitingForGroupTasks(job){
   job.steps.every(step=>step.state==='completed') && job.nativeTasks.some(task=>['accepted','running','waiting','cancelling'].includes(task.state));
 }
 function executionLabel(j){
+ if(j.state==='review_required'&&j.errorCode==='CORE_FINAL_NOT_STORED')return '工具已调用，回复未保存。请核对实际结果，勿重复提交';
  if(j.state==='review_released')return '已解除暂停';
  if(j.recovery?.kind==='history')return '工作室历史记录';
  if(j.state==='review_required'&&j.recovery?.ownerAvailable===false)return '原设备无法处理，需管理员核对';
