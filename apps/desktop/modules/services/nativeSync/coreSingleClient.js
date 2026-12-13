@@ -482,7 +482,7 @@ class CoreSingleClient {
         for (const work of works.filter(work => active.has(work.status))) {
             const known = this.previews.get(work.id) || { executionId: work.id, sharedId: mapping.sharedId, text: '',
                 connection: 'online', native: { kind: 'shared_session', state: work.status } };
-            known.canCancel = work.owner && ['queued', 'running', 'waiting_approval'].includes(work.status);
+            known.canCancel = !work.persistence && work.owner && ['queued', 'running', 'waiting_approval'].includes(work.status);
             this.previews.set(work.id, known);
         }
         return { enabled: true, core: true, readOnly: this.runtime.readOnly === true || this.runtime.canExecute?.() === false,
@@ -492,7 +492,7 @@ class CoreSingleClient {
                     invocationId: call.id, pluginName: call.name, state: call.status, errorCode: call.errorCode,
                 })),
                 nativeTasks: (work.tasks || []).map(task => ({ ...task, nativeTaskId: task.id, agentBaseName: task.agent,
-                    stopAllowed: work.owner && ['accepted', 'waiting', 'running'].includes(task.state), resultRef: task.revision === 1 ? task.id : null })), state: work.status, requestId: work.id, canCancel: work.owner && active.has(work.status),
+                    stopAllowed: work.owner && ['accepted', 'waiting', 'running'].includes(task.state), resultRef: task.revision === 1 ? task.id : null })), state: work.status, requestId: work.id, canCancel: !work.persistence && work.owner && active.has(work.status),
                 canAbandon: work.owner === true && work.status === 'review_required' && work.recovery?.canRelease === true && !!work.recovery.evidenceVersion })),
             serverSessions: [...this.previews.values()].filter(item => item.sharedId === mapping.sharedId) };
     }
@@ -572,7 +572,7 @@ class CoreSingleClient {
                 context: { ...data.context, groupId: topic.ownerId, topicId: topic.topicId } });
             return;
         }
-        if (type === 'native_task' || type === 'flowlock_state') { r.notifyExecutionStatus({ topic }); return; }
+        if (type === 'native_task' || type === 'flowlock_state' || type === 'persistence_error') { r.notifyExecutionStatus({ topic }); return; }
         if (type === 'change_seq') {
             const local = mapping.local;
             if (data.seq !== this.lastSeq || this.lastKey !== mapping.sharedId) {

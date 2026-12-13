@@ -2,9 +2,15 @@
 // delegate archives distinct. Both desktop and the PWA render plain text.
 export function continuityLines(job, current = true) {
     const info = job.continuity;
-    if (!info) return [];
     const lines = [];
-    const receipts = info.observations || [];
+    if (job.persistence) {
+        const phase = {archive:'最终回复已暂存，尚未归档',startup:'Core 正在恢复未完成的请求',
+            settlement:'请求状态尚未保存'}[job.persistence.phase] || '请求正在恢复';
+        lines.push(phase + (job.persistence.state==='retrying'
+            ? '。Core 正在自动重试，请勿重复提交。'
+            : '。自动恢复已停止。请先排查数据库写入问题，再重启 Core 核对原请求，请勿重发。'));
+    }
+    const receipts = info?.observations || [];
     if (receipts.some(r => r.kind === 'page_read' && r.recovered))
         lines.push('已找回原页面读取结果，没有重新操作浏览器。');
     if (receipts.some(r => r.kind === 'page_read' && !r.recovered))
@@ -15,7 +21,7 @@ export function continuityLines(job, current = true) {
             actions.every(r => r.receipt === 'returned') ? '已收到浏览器回执' : '浏览器回执不完整';
         lines.push(status + '。实际业务结果仍需核对，请勿重复提交。');
     }
-    const d = info.delegation;
+    const d = info?.delegation;
     if (d) {
         if (d.waiting) lines.push(d.parentInterrupted ? '主请求已中断，仍在跟踪委托任务。' : '委托任务仍在执行。');
         if (d.verified) lines.push(`已核验 ${d.verified}/${d.total} 份委托报告。` +

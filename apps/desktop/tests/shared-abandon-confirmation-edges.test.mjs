@@ -433,3 +433,18 @@ test('a changed evidence version invalidates the previous checkbox and stale res
     assert.match(ui.document.querySelector('.native-sync-execution-status').textContent,/核对依据已变化/);
     uncheckedControls(ui);
 });
+
+test('pending archival stays visible outside recent rows and never offers release',async t=>{
+    const ui=fixture(t);
+    await ui.ready();
+    const publish=state=>ui.publish({core:true,executions:[
+        ...Array.from({length:6},(_,i)=>({id:'new'+i,state:'queued'})),
+        {...work,state:'running',persistence:{phase:'archive',state}}
+    ]});
+    publish('retrying');
+    const panel=ui.document.querySelector('.native-sync-execution-status');
+    assert.match(panel.textContent,/最终回复已暂存.*自动重试.*勿重复提交/);
+    publish('stalled');
+    assert.match(panel.textContent,/恢复暂停.*重启 Core/);
+    assert.equal(panel.querySelector('input[type=checkbox]'),null);
+});

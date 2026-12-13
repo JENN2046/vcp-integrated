@@ -48,3 +48,76 @@ for(const tool of [true,false])test('failed final staging preserves the fence on
     await send(409);
     assert.equal(calls(),1);
 });
+
+for(const restart of [false,true])test('actual WAL writer held '+(restart?'across startup':'during final archive')+' recovers without another call',async t=>{
+    const {f,send,view,calls,provider}=await scenario(t);
+    const store=f.core.store;
+    const writer=new DatabaseSync(store.db.location());
+    t.after(()=>writer.close());
+    const save=store.saveFinal.bind(store);
+    store.db.exec('PRAGMA busy_timeout=1');
+    store.saveFinal=(...args)=>{
+        const result=save(...args);
+        writer.exec('BEGIN IMMEDIATE');
+        return result;
+    };
+    const {id}=await send();
+    await wait(()=>store.pendingRecovery.size===1,'waiting for local archive');
+    if(restart)await f.restart();
+    const waiting=await view(id);
+    assert.equal(waiting.status,'running');
+    assert.equal(waiting.persistence.state,'retrying');
+    assert.equal(waiting.persistence.phase,restart?'startup':'archive');
+    assert.ok(f.core.store.work(id).pending_final_json);
+    assert.equal((await send(409)).error.code,'WORK_PERSISTENCE_PENDING');
+    writer.exec('ROLLBACK');
+    await wait(()=>f.core.store.work(id).status==='completed','release writer and recover');
+    assert.equal((await view(id)).persistence,undefined);
+    assert.equal(f.core.store.history(f.core.store.work(id)).filter(m=>m.role==='assistant').length,1);
+    assert.equal(calls(),1);
+    assert.equal(provider.calls.length,1);
+    assert.equal(f.core.store.db.prepare('PRAGMA busy_timeout').get().timeout,restart?5000:1);
+});
+
+test('persistent archive contention exhausts its finite retry budget and preserves the final',async t=>{
+    const {f,send,view,calls,provider}=await scenario(t);
+    const store=f.core.store;
+    let writes=0;
+    store.finish=()=>{writes++;throw Object.assign(Error('held lock'),{code:'SQLITE_LOCKED'});};
+    const {id}=await send();
+    await wait(()=>store.pendingRecovery.size,'pending');
+    const deadline=Date.now()+10000;
+    while(Date.now()<deadline && store.pendingRecovery.values().next().value?.timer)
+        await new Promise(r=>setTimeout(r,100));
+    assert.deepEqual((await view(id)).persistence,{phase:'archive',state:'stalled'});
+    assert.equal(writes,6);
+    assert.ok(store.work(id).pending_final_json);
+    assert.equal((await send(409)).error.code,'WORK_PERSISTENCE_PENDING');
+    await f.restart();
+    assert.equal((await view(id)).status,'completed');
+    assert.equal(provider.calls.length,1);
+    assert.equal(calls(),1);
+});
+
+test('busy staging and busy review transaction keep the topic fenced until settlement',async t=>{
+    const {f,send,view,calls,provider}=await scenario(t);
+    const store=f.core.store;
+    const writer=new DatabaseSync(store.db.location());
+    t.after(()=>writer.close());
+    store.db.exec('PRAGMA busy_timeout=1');
+    const original=store.saveFinal.bind(store);
+    store.saveFinal=(...args)=>{
+        if(!writer.isTransaction)writer.exec('BEGIN IMMEDIATE');
+        return original(...args);
+    };
+    const {id}=await send();
+    await wait(()=>store.pendingRecovery.size,'waiting on review write');
+    assert.equal((await view(id)).persistence.phase,'settlement');
+    assert.equal((await send(409)).error.code,'WORK_PERSISTENCE_PENDING');
+    writer.exec('ROLLBACK');
+    await wait(()=>store.work(id).status==='review_required','recover fence');
+    assert.equal((await view(id)).tools[0].status,'returned');
+    assert.equal((await send(409)).error.code,'WORK_REVIEW_REQUIRED');
+    assert.equal(calls(),1);
+    assert.equal(provider.calls.length,1);
+});

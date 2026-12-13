@@ -58,8 +58,9 @@ class LocalWorkspace {
             owner_type TEXT NOT NULL, id TEXT NOT NULL, configuration TEXT, version INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(owner_type,id)
         )`);
-        db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('authority','local')").run();
-        db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('local_workspace',?)").run(workspace);
+        const bound=db.prepare('SELECT 1 FROM core_metadata WHERE key=?');
+        if (!bound.get('authority')) db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('authority','local')").run();
+        if (!bound.get('local_workspace')) db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('local_workspace',?)").run(workspace);
         this.ruleAuthoring = new TavernAuthoring(this);
     }
 

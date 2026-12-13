@@ -1,6 +1,6 @@
 # Core 未确认请求的核对与恢复
 
-桌面端将网络状态、工具回执和本地同步数据分开呈现。展开「任务状态」可以查看请求时间、工具名、工具状态和详细编号。较早的待核对项会排在普通历史之前，范围限于 Core 返回的记录。当前 Core 的 works 接口返回最近 100 笔及更早仍处于 review_required 的记录。没有本地统计时界面不推断同步结果。
+桌面端将网络状态、工具回执和本地同步数据分开呈现。展开「任务状态」可以查看请求时间、工具名、工具状态和详细编号。较早的待核对项会排在普通历史之前，范围限于 Core 返回的记录。当前 Core 的 works 接口返回最近 100 笔及更早仍在执行、取消或待核对的记录。没有本地统计时界面不推断同步结果。
 
 - 只有在线、拿到新鲜状态且有权限的原发起方，才可以在核对实际影响后，明确放弃一笔请求剩余的工作。无权处理的设备只在任务面板提示归属，不显示输入区操作。
 - 工具返回只表示回执已返回。结果未知时请先核查目标系统，不重复执行。解除后保留未知回执与历史，不能据此推断先前操作成功、失败或已经撤销。
@@ -9,7 +9,10 @@
 
 ## 自恢复和主动核对的适用范围
 
-- Work 保存终稿、归档事务或工具回执落盘遇到 SQLite BUSY 或 LOCKED 时，复核当前执行权和写入条件，最多再写一次。不会再次调用模型生成原回复，也不会重新派发工具。持续故障下，已持久化的终稿由原有重启恢复流程重新核验。没有持久化的结果无法靠这个机制找回。
+- SQLite BUSY 或 LOCKED 时，本次工具回执、终稿暂存、归档事务各允许一次即时补写。只重试本地写入，不再委托或调用模型生成同一条回复。工具已调用而回复未能暂存时，即使原工具已返回，也进入 `review_required`，保留工具事实并阻止盲目重交。没有持久化的回复不能凭空恢复。
+- 已暂存的回复或尚未结算的中断遇到写锁时，复用原生恢复事务。运行中只恢复原 Work，启动时沿用原恢复范围。SQLite 争用时最多延迟四次，间隔为 150、500、1500、4000 毫秒。恢复期间拒绝相关新提交、追加和取消，原提交的幂等回执仍可读取。非锁类归档错误或预算耗尽后停止，保留现场并提示排查后重启。正常关闭清除定时器。启动读回实测覆盖已初始化、结构完整的 WAL 库，首次建库或待执行结构升级仍需写入能力。
+- 处理普通桌面或手机暂停须同时提交 `confirmed=true` 和本次 Work 的 `recovery.evidenceVersion`。版本涵盖存储、归属、请求、原工具、宿主记录、浏览器及委托证据。缺少版本返回 `WORK_REVIEW_VERSION_REQUIRED`，过期版本返回 `WORK_REVIEW_STALE` 并要求重新核对。不同证据不得沿用旧勾选或成功操作号。旧客户端不能解除新版 Core 的暂停。升级客户端前须考虑兼容性，不降低服务端校验。
+- JSO 专用只读核对只覆盖已确认的工作室决策（见下文）。无回复、无工具的上游建议中断仍沿用原来的独立协调例外，不主动重做建议。全局建议开关目前不提供按 Agent 的并发预算，正式启用前须另行验证负载。
 - 工具宿主记录须同时匹配原调用关联的记录 ID 和工具名。仅查状态、成功标记及完成时间，不开启原本关闭的记录服务。宿主返回、报错或记录缺失都不替代业务系统凭证。原 unknown 保留，受影响的普通聊天仍暂停。
 - 独立的 JSO 协调申请沿用现有准入判定。旧协调建议没有工具、终稿或回复且满足隔离条件时，JSO 可继续提交独立申请。普通聊天仍受同话题暂停约束。JSO 的 review 只在请求 includeRecovery=true 时附带影响范围。
 - Agent 主动核对默认关闭。隔离实例设置 `VCP_CORE_RECOVERY_ADVICE=1` 后，仅处理新进入暂停的有效桌面或移动端普通单聊，以及重启恢复时新发现的中断。需要有结果未知的工具或关联委托。排除业务专用身份、群聊、游戏、受托发起的话题及旧暂停记录。不开启历史扫描。
@@ -21,7 +24,7 @@
 使用 Node 24、独立临时 HOME 和回环环境。先按仓库文档准备桌面预加载、移动构建及宿主依赖。JSO 联验使用开发用 JSO_TEST_ROOT。下列命令使用合成业务、模拟模型响应以及真实 SQLite、原生宿主与 Chrome。
 
 ```sh
-npm run test:native -- -- core-work-recovery.test.cjs core-recovery-advice.test.cjs core-native-execution.test.cjs core-studio-coordination.test.cjs
+npm run test:native -- -- core-work-recovery.test.cjs core-final-recovery.test.cjs core-recovery-advice.test.cjs core-native-execution.test.cjs core-studio-coordination.test.cjs
 node --test apps/desktop/tests/shared-abandon-confirmation-edges.test.mjs
 npm run test:collaboration -- -- core-recovery-advice-pwa.test.cjs
 ```

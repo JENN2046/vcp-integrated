@@ -79,3 +79,26 @@ test('paired mobile owner receives live advice, keeps review and explicitly rele
         assert.deepEqual(errors,[]);
     } finally { await browser.close(); }
 });
+
+test('mobile receives archive contention, suppresses cancellation and sees the saved reply after unlock', {timeout:30000},async t=>{
+    const provider=await localProvider(t);
+    const f=await coreFixture(t,host(provider).chat);
+    const topic=await f.define({});
+    const {page}=await require('../native/fixtures/continuityClient.cjs').openObserver(t,f,topic);
+    const owner=await f.mobile();
+    const finish=f.core.store.finish.bind(f.core.store);
+    let busy=true;
+    f.core.store.finish=(...args)=>{
+        if(busy)throw Object.assign(Error('synthetic contention'),{code:'SQLITE_BUSY'});
+        return finish(...args);
+    };
+    const {id}=await owner.call(topic.route+'/send',{requestId:'mobile-archive-check',text:'one synthetic request'},202);
+    const selector='[data-exec-id="'+id+'"]';
+    await page.waitForFunction(s=>document.querySelector(s+' .work-continuity')?.textContent.includes('自动重试'),{},selector);
+    assert.equal(await page.$(selector+' [data-cancel-id]'),null);
+    busy=false;
+    await page.waitForSelector(selector+'[data-state="completed"]');
+    assert.equal(await page.$(selector+' .work-continuity'),null);
+    assert.equal(provider.calls.length,1);
+    assert.equal(f.core.store.history(f.core.store.work(id)).filter(m=>m.role==='assistant').length,1);
+});

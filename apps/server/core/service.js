@@ -75,7 +75,7 @@ class CoreService {
                 if (bound && bound.value !== remoteConfig.origin) throw failure('CORE_REMOTE_ORIGIN_CHANGED');
                 this.remote = new (require('./remoteAccess').RemoteAccess)(this, remoteConfig);
                 this.local.remote = this.remote;
-                this.store.db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('remote_origin',?)").run(remoteConfig.origin);
+                if (!bound) this.store.db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('remote_origin',?)").run(remoteConfig.origin);
             }
             this.jsoDingTalk = jsoDingTalk && new (require('./jsoDingTalk').JsoDingTalk)(this, jsoDingTalk);
         } catch (error) {
@@ -1052,7 +1052,7 @@ class CoreService {
             const list = () => this.store.db.prepare(`SELECT id, principal, status, user_message_id AS messageId,
                 reply_message_id AS replyId, error_code AS errorCode, created_at AS createdAt,
                 json_extract(frozen_config_json,'$.model') AS model
-                FROM works WHERE conversation_id=? AND (status='review_required' OR id IN (
+                FROM works WHERE conversation_id=? AND (status IN ('review_required','running','waiting_approval','cancelling') OR id IN (
                     SELECT id FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100
                 )) ORDER BY admitted_seq DESC,rowid DESC`).all(topic.key,topic.key);
             const tasks = new Map(await Promise.all(list().map(async work =>
@@ -1061,6 +1061,7 @@ class CoreService {
             // An async task lookup can race with release or a new tool receipt.
             res.json({ works: list().map(({ principal, ...work }) => ({
                 ...work, owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
+                persistence:this.runner.persistenceStatus(topic.key,work),
                 continuity:this.runner.continuity?.describe(work,tasks.get(work.id)||[]),
                 recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[]),
                 tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id)

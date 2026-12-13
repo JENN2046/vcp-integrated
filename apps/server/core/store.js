@@ -23,6 +23,7 @@ const isolatedStudioResponseReview = `b.principal='jsostudio:coordination'
 class CoreStore {
     constructor(filename, workspace) {
         this.db = new DatabaseSync(filename);
+        this.pendingRecovery = new Map();
         if (workspace !== undefined) {
             try {
                 const tables = new Set(this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name));
@@ -114,14 +115,21 @@ class CoreStore {
             this.db.exec('ALTER TABLE works ADD COLUMN group_ordinal INTEGER');
         }
         if (workColumns.find(column => column.name === 'user_message_id').notnull) this.allowWorkWithoutUserMessage();
-        this.transaction(() => {
-            for (const column of ['external_source_json', 'external_delivery_json']) {
-                if (!workColumns.some(entry => entry.name === column)) this.db.exec('ALTER TABLE works ADD COLUMN ' + column + ' TEXT');
-            }
-            this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS core_external_request ON works(request_id)
-                WHERE external_source_json IS NOT NULL`);
-        });
-        this.db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('storage_id',?)").run(randomUUID());
+        // Existing databases can expose recovery status to readers under a
+        // WAL writer lock. Only genuine schema upgrades require a write here.
+        const externalColumns=['external_source_json','external_delivery_json'];
+        if (externalColumns.some(name=>!workColumns.some(c=>c.name===name)) ||
+            !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='core_external_request'").get()) {
+            this.transaction(() => {
+                for (const column of externalColumns) {
+                    if (!workColumns.some(entry => entry.name === column)) this.db.exec('ALTER TABLE works ADD COLUMN ' + column + ' TEXT');
+                }
+                this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS core_external_request ON works(request_id)
+                    WHERE external_source_json IS NOT NULL`);
+            });
+        }
+        if (!this.db.prepare("SELECT 1 FROM core_metadata WHERE key='storage_id'").get())
+            this.db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('storage_id',?)").run(randomUUID());
         this.storageId = this.db.prepare("SELECT value FROM core_metadata WHERE key='storage_id'").get().value;
     }
 
@@ -278,8 +286,16 @@ class CoreStore {
     }
 
     admit(topic, principal, requestId, input, prepare) {
-        return this.command(principal, requestId, { key: topic.key, op: 'send', input }, () => {
+        const command={key:topic.key,op:'send',input};
+        if (this.pendingRecovery.has(null) || this.pendingRecovery.has(topic.key)) {
+            const prior=this.replay(principal,requestId,command);
+            if (prior) return prior;
+            throw failure('WORK_PERSISTENCE_PENDING');
+        }
+        return this.command(principal, requestId, command, () => {
             this.ensureConversation(topic);
+            if (this.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status='running' AND pending_final_json IS NOT NULL").get(topic.key))
+                throw failure('WORK_PERSISTENCE_PENDING');
             if (this.db.prepare(`SELECT 1 FROM works WHERE conversation_id=?
                 AND status IN ('queued','running','waiting_approval','cancelling')
                 AND json_type(frozen_config_json,'$.regenerateReply')='object'`).get(topic.key)) {
@@ -437,6 +453,8 @@ class CoreStore {
             if (!work || work.conversation_id !== key) throw failure('WORK_NOT_FOUND', 404);
             if (work.principal !== principal) throw failure('WORK_CONTROL_FORBIDDEN', 403);
             if (action === 'cancel' && active.has(work.status)) {
+                if (work.pending_final_json || this.pendingRecovery.has(null) || this.pendingRecovery.has(key))
+                    throw failure('WORK_PERSISTENCE_PENDING');
                 return this.setState(id, work.status === 'queued' ? 'cancelled' : 'cancelling');
             }
             if (action === 'release' && work.status === 'review_required') {
@@ -457,6 +475,7 @@ class CoreStore {
             const work = this.work(id);
             if (!work || work.conversation_id !== key) throw failure('WORK_NOT_FOUND', 404);
             const config = parse(work.frozen_config_json);
+            if (this.pendingRecovery.has(null) || this.pendingRecovery.has(key)) throw failure('WORK_PERSISTENCE_PENDING');
             if (active.has(work.status) && config.regenerateReply) {
                 throw failure('CORE_REGENERATION_STEERING_FORBIDDEN');
             }
@@ -578,6 +597,8 @@ class CoreStore {
 
     recover(isValid, onFinal, shouldRecover = () => true) {
         const reviews = [];
+        if (!this.db.prepare("SELECT 1 FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') LIMIT 1").get())
+            return reviews;
         this.transaction(() => {
             for (const work of this.db.prepare("SELECT * FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') ORDER BY admitted_seq,rowid").all()) {
                 if (!shouldRecover(work)) continue;

@@ -4,11 +4,15 @@ const { createHash } = require('node:crypto');
 const { isolatedStudioResponseReview } = require('./store');
 
 // Only a local write may be retried. Never wrap provider, plugin or AA dispatch.
+function isContention(error) {
+    return ['SQLITE_BUSY','SQLITE_LOCKED'].includes(error?.code) ||
+        (error?.code==='ERR_SQLITE_ERROR' && [5,6].includes(error.errcode & 255));
+}
+
 function retryContention(write, check) {
     try { return write(); }
     catch (error) {
-        if (!['SQLITE_BUSY', 'SQLITE_LOCKED'].includes(error.code) &&
-            !(error.code === 'ERR_SQLITE_ERROR' && [5,6].includes(error.errcode & 255))) throw error;
+        if (!isContention(error)) throw error;
         if (!check()) throw error;
         return write();
     }
@@ -86,4 +90,4 @@ function describeRecovery(core, work, actor, tasks) {
     };
 }
 
-module.exports = { describeRecovery, reviewVersion, reviewImpact, readEvidence, retryContention };
+module.exports = { describeRecovery, reviewVersion, reviewImpact, readEvidence, retryContention, isContention };

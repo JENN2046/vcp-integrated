@@ -24,6 +24,7 @@ const inputFailureText = new Map(Object.entries({
     SHARED_LOCAL_HISTORY_CONFLICT: '本机与共享话题的历史不一致，请先核对话题状态。',
     SHARED_MATCH_PREPARING: '共享话题正在匹配，请等待匹配完成后重试。',
     SHARED_TOPIC_BUSY: '此话题已有请求在执行，请等它结束后重试。',
+    WORK_PERSISTENCE_PENDING: '原请求仍在恢复，暂不能发送。请展开任务状态，勿重复提交。',
     WORK_REVIEW_REQUIRED: '本次未发送。请展开任务状态，先核对原请求。',
     SHARED_RESULT_REQUIRES_REVIEW: '请先核对上一次请求的执行结果。',
     DESKTOP_CONTEXT_REQUIRED: '此消息需要桌面上下文，请检查工作区后重试。',
@@ -109,8 +110,9 @@ function reviewAdvice(value, job) {
 // (e.g. an independent coordination task) has pushed it below the fold.
 function visibleJobs(value, reviews) {
     const recent = value.displayJobs ?? (value.executions || []).slice(0, 5);
-    const ids = new Set(reviews.map(job => job.id));
-    return [...reviews, ...recent.filter(job => !ids.has(job.id))];
+    const priority = [...reviews,...(value.executions || []).filter(job=>job.persistence && job.state!=='review_required')];
+    const ids = new Set(priority.map(job => job.id));
+    return [...priority, ...recent.filter(job => !ids.has(job.id))];
 }
 
 // Status stays outside the message list. Explicit local recovery retries only
@@ -346,7 +348,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             row.dataset.workState = job.state;
             const content = document.createDocumentFragment();
             const completed = job.replyMessageId ? '回复已保存' : '主请求已结束';
-            const state = job.state === 'completed' ? completed : labels[job.state] || `状态：${job.state}`;
+            const state = job.persistence ? (job.persistence.state==='retrying'?'正在恢复':'恢复暂停') : job.state === 'completed' ? completed : labels[job.state] || `状态：${job.state}`;
             const created = observedTime(job.createdAt);
             const title = document.createElement('strong');
             title.textContent = (job.recovery?.kind === 'history' ? '工作室历史记录' : state) + (created ? ' · ' + created.toLocaleString('zh-CN', { hour12: false }) : '');
