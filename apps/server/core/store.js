@@ -516,6 +516,14 @@ class CoreStore {
         return { workId: id, status, errorCode };
     }
 
+    // An invocation can have effects even when its transport returned or
+    // reported an error. A missing final cannot make a fresh send safe.
+    failIncomplete(id, code) {
+        if (this.db.prepare('SELECT 1 FROM work_invocations WHERE work_id=? LIMIT 1').get(id))
+            return this.review(id,code);
+        return this.setState(id,'failed',code);
+    }
+
     unresolved(id) {
         return this.db.prepare("SELECT 1 FROM work_invocations WHERE work_id=? AND status IN ('dispatched','unknown')").get(id);
     }
@@ -553,7 +561,7 @@ class CoreStore {
             const { id: targetId, revision, expectedTail } = config.regenerateReply;
             if (expectedTail && this.head(work.conversation_id) !== work.admitted_seq) {
                 this.db.prepare('UPDATE works SET pending_final_json=NULL WHERE id=?').run(id);
-                return this.setState(id, 'failed', 'CORE_REGENERATION_HISTORY_CHANGED');
+                return this.failIncomplete(id, 'CORE_REGENERATION_HISTORY_CHANGED');
             }
             const anchor = this.regenerationAnchor(work.conversation_id, config.regenerateReply);
             if ((anchor?.id ?? null) !== work.user_message_id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
