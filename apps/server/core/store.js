@@ -518,9 +518,9 @@ class CoreStore {
 
     // An invocation can have effects even when its transport returned or
     // reported an error. A missing final cannot make a fresh send safe.
-    failIncomplete(id, code) {
+    failIncomplete(id, code, stagingFailed=false) {
         if (this.db.prepare('SELECT 1 FROM work_invocations WHERE work_id=? LIMIT 1').get(id))
-            return this.review(id,code);
+            return this.review(id,stagingFailed?'CORE_FINAL_NOT_STORED':code);
         return this.setState(id,'failed',code);
     }
 
