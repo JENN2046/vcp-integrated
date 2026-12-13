@@ -62,6 +62,7 @@ function runSuite(suite, args) {
                 HOME: run,
                 CHROME_BIN: browser,
                 ...(process.env.VCP_TEST_MV3 === "1" && { VCP_TEST_MV3: "1" }),
+                ...(process.env.VCP_TEST_VERSION_ROLLBACK === "1" && { VCP_TEST_VERSION_ROLLBACK: "1" }),
                 LANG: 'C.UTF-8',
                 TMPDIR: run,
                 FIX03_FIXTURE_ROOT: run,

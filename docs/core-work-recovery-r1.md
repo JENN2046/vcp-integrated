@@ -85,3 +85,11 @@ npm run test:native -- -- core-studio-continuity.test.cjs core-studio-continuity
 VCP_TEST_MV3=1 npm run test:native -- -- core-aa-continuity.test.cjs core-browser-continuity.test.cjs
 node --test apps/desktop/tests/shared-abandon-confirmation-edges.test.mjs
 ```
+
+## R2 复审修复 · 终态、隐私和并发
+
+- Work 有工具派发记录却没有完整终稿时，不能仅因上游返回 503、模型抛错或暂存失败进入普通失败态。按调用事实保留暂停和原错误原因。用户明确取消、已有可信归档和已暂存等待归档仍走各自处理路径。话题暂停只保护该话题，不能替代业务系统的操作号或跨话题防重。
+- MV3 扩展在派发时记录隐私代次和模式，内容脚本单独记录读取开始时的脱敏状态。切换标签页、活动文档加载、切换模式或隐私策略变化会使缓存失效。恢复读取在文档探测后重新查询活动标签页和窗口，检查原连接及上下文。失效时不会重新读取或转交旧正文。
+- 同一 Core 宿主进程的普通恢复建议、委托选摘与业务调查共享三个名额。没有排队，满载时保留原始证据并降级。每个已有超时与关闭信号仍然有效。未引入全局后台扫描或新的消息表。
+- 旧桌面运行时可以读取新 Core，但没有新版证据指纹的解除会被拒绝。反向连接旧 Core 时，新桌面不提供不受版本保护的解除操作。关闭功能开关不会删除附加表。跨版本测试用 R1 源码和合成 SQLite，发行包、任意旧版本和正式数据库须另行验证。
+- 设置 `VCP_TEST_VERSION_ROLLBACK=1` 并准备包含 R1 和 JSO 初始版本提交的本地仓库后，可运行 `npm run test:native -- -- core-continuity-compat.test.cjs core-studio-startup.test.cjs core-recovery-capacity.test.cjs`。配套 JSO 工作树用 JSO_TEST_ROOT 指定。测试只向临时目录提取受版本控制的源码和依赖入口。

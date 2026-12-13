@@ -111,12 +111,12 @@ async function studioContinuity(t,options={}) {
             if (options.dropCheck) throw Error('lost investigation response');
             return r;
         }},
-        allowLoopback:true,clock:()=>now,enableDecisions:true,enableRecovery:true,
+        allowLoopback:true,clock:()=>now,enableDecisions:true,enableRecovery:options.recovery!==false,
         mayUseOrder:(subject,id)=>authorized&&subject==='c-colleague'&&id===taskId});
     const {task_id:taskId,id:scheduleId} = db.prepare(`SELECT t.task_id,s.id FROM schedule_items s
         JOIN schedule_item_tasks t ON t.schedule_item_id=s.id WHERE s.schedule_status='confirmed' LIMIT 1`).get();
     let runtime=make();
-    t.after(()=>runtime.close());
+    t.after(()=>runtime?.close());
     const update=()=>{app=createHttpApp({store,scheduling:{...scheduling,agentService},publicBoardEnabled:true,
         studioCoordinationEnabled:true,studioCoordinationRuntime:runtime,studioClock:()=>now});};
     update();
@@ -153,6 +153,12 @@ async function studioContinuity(t,options={}) {
     const version=candidate.data.preview.version;
     const work=()=>row(requestC.requestId);
     return {fixture,f,provider,events,origin,db,work,version,ready,direct,ownerCall,requestC,taskId,scheduleId,
+        async handoff(){
+            await close(board);runtime.close();runtime=null;
+            const schedule=join(dir,'schedule.sqlite');
+            db.prepare('VACUUM INTO ?').run(schedule);
+            return {dir,schedule,filename:dbName,coreOrigin,key,callbackKey};
+        },
         confirm:()=>ownerCall('confirm',{version,confirmed:true}),
         reconcile:()=>ownerCall('reconcile',{version}),
         colleague:()=>call('matter?id='+requestC.requestId,null,cc),

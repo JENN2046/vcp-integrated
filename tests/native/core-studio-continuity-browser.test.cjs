@@ -4,9 +4,10 @@ const assert=require('node:assert/strict');
 const {BOX}=require('./fixtures/coreSingleHarness.cjs');
 const {studioContinuity}=require('./fixtures/studioContinuity.cjs');
 
-for(const offline of [false,true])test('real management UI checks original version after '+(offline?'a network reconnect':'a lost HTTP response'),
+for(const mode of ['reconnect','lost response','exhaustion'])test('real management UI checks original version / '+mode,
     {skip:!process.env.JSO_TEST_ROOT||!process.env.CHROME_BIN,timeout:40000},async t=>{
-    const options={loseHTTP:true};
+    const offline=mode==='reconnect';
+    const options={loseHTTP:true,dropCheck:mode==='exhaustion'};
     const c=await studioContinuity(t,options);
     const browser=await require(BOX+'/node_modules/puppeteer').launch({
         executablePath:process.env.CHROME_BIN,headless:true,
@@ -34,8 +35,21 @@ for(const offline of [false,true])test('real management UI checks original versi
             assert.deepEqual(calls,['confirm']);
             await page.setOfflineMode(false);
         }
-        await page.waitForFunction(()=>document.querySelector('.studio-owner-recovery')?.textContent.includes('小咔已核实'));
-        assert.deepEqual(calls,['confirm','reconcile']);
+        if(options.dropCheck){
+            await page.waitForFunction(()=>document.querySelector('.studio-owner-recovery')?.textContent.includes('核对服务暂不可用'));
+            for(let i=0;i<3;i++){
+                const reviewed=page.waitForResponse(r=>r.url().includes('/studio-coordination/review/'));
+                await click('.studio-owner-recovery button:not(:disabled)');
+                await reviewed;
+            }
+            await page.waitForFunction(()=>document.querySelector('.studio-owner-recovery')?.textContent.includes('核对次数已用完'));
+            assert.equal(await page.$('.studio-owner-recovery button'),null);
+            assert.deepEqual(calls,['confirm',...Array(4).fill('reconcile')]);
+            assert.equal(c.provider.calls.length,3);
+        }else{
+            await page.waitForFunction(()=>document.querySelector('.studio-owner-recovery')?.textContent.includes('小咔已核实'));
+            assert.deepEqual(calls,['confirm','reconcile']);
+        }
         assert.deepEqual(errors,[]);
         assert.equal(c.counters().executions,1);
         assert.equal(c.counters().operations,1);
