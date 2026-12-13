@@ -3,13 +3,16 @@
 const { createWorkAuthority } = require('./nativeCapabilityGrants');
 
 const native = require('../modules/requestExecutionContext');
+const { retryContention, isContention } = require('./workRecovery');
 const { CoreTurnSink } = require('./turnSink');
 const { failure, isolatedStudioResponseReview } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
 
 class CoreRunner {
-    constructor({ store, chat, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic }) {
+    constructor({ store, chat, recoveryAdvice, continuity, delegateHighlights, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic }) {
         this.store = store;
+        if (continuity === true) this.continuity = new (require('./invocationContinuity').InvocationContinuity)(this);
+        if (recoveryAdvice === true) this.advice = new (require('./recoveryAdvice').RecoveryAdvice)(this);
         this.trajectory = trajectory;
         this.chat = chat;
         this.attachments = attachments;
@@ -30,6 +33,8 @@ class CoreRunner {
         const { CoreAgentAssistant } = require('./agentAssistant');
         const publish = (key, type, value) => this.publish(key, type, value);
         this.agentAssistant = new CoreAgentAssistant({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic: this.grantsForTopic, resolveAgentAlias, trajectory });
+        if (this.continuity && delegateHighlights === true)
+            this.agentAssistant.highlights = new (require('./delegationHighlights').DelegationHighlights)(this);
         const { CoreFlowlock } = require('./flowlock');
         this.flowlock = new CoreFlowlock({ store, resolveTopic: resolveAcceptedTopic, send, publish, isCompacting });
     }
@@ -44,9 +49,74 @@ class CoreRunner {
         };
     }
 
-    recover() {
-        this.store.recover(this.recoverAuthority,
-            (work, content) => this.flowlock.afterFinal(work, content));
+    persistenceStatus(key,work) {
+        const pending=this.store.pendingRecovery.get(key) || this.store.pendingRecovery.get(null);
+        if (!pending || (pending.id && pending.id!==work.id) ||
+            !['running','queued','waiting_approval','cancelling'].includes(work.status)) return undefined;
+        return {phase:pending.phase,state:pending.timer?'retrying':'stalled'};
+    }
+
+    deferRecovery(work,error,attempt=0) {
+        const key=work?.conversation_id??null;
+        const prior=this.store.pendingRecovery.get(key);
+        if (this.draining || prior?.timer) return;
+        const delay=[150,500,1500,4000][attempt];
+        const entry={id:work?.id,phase:!work?'startup':work.pending_final_json?'archive':'settlement'};
+        this.store.pendingRecovery.set(key,entry);
+        if (isContention(error) && delay!==undefined) {
+            entry.timer=setTimeout(()=>{
+                entry.timer=null;
+                if (!this.draining) this.recover(work,attempt+1);
+            },delay);
+            entry.timer.unref();
+        }
+        if (work) this.publish(key,'persistence_error',{workId:work.id,
+            ...(work.principal==='jsostudio:coordination' && {errorCode:'CORE_FINAL_ARCHIVE_FAILED'})});
+        else for (const topic of this.observers.keys()) this.publish(topic,'persistence_error',{});
+    }
+
+    recover(target=null,attempt=0) {
+        const {db,pendingRecovery}=this.store;
+        const key=target?.conversation_id??null;
+        const notify=pendingRecovery.has(key);
+        const affected=[];
+        let reviews;
+        // Do not hold the event loop for SQLite's normal 5s busy timeout on
+        // each retry. No async operations run while the connection is scoped.
+        const timeout=db.prepare('PRAGMA busy_timeout').get().timeout;
+        try {
+            db.exec('PRAGMA busy_timeout=25');
+            reviews=this.store.recover(this.recoverAuthority,
+                (work,content)=>this.flowlock.afterFinal(work,content),work=>{
+                    if (target && target.id!==work.id) return false;
+                    if (this.running.has(work.conversation_id)) return false;
+                    if (notify) affected.push(work);
+                    return true;
+                });
+        } catch(error) {
+            if (!isContention(error) && !notify) throw error;
+            this.deferRecovery(target,error,attempt);
+            return;
+        } finally { db.exec('PRAGMA busy_timeout='+timeout); }
+        pendingRecovery.delete(key);
+        for (const old of affected) {
+            const work=this.store.work(old.id);
+            this.publish(old.conversation_id,'work_state',{workId:work.id,status:work.status,replyId:work.reply_message_id});
+            if (old.pending_final_json) {
+                this.publish(old.conversation_id,'change_seq',{seq:this.store.head(old.conversation_id)});
+                this.publish(old.conversation_id,'flowlock_state',{});
+            }
+        }
+        for (const id of reviews) {
+            this.advice?.start(id);
+            this.agentAssistant.highlights?.start(id);
+        }
+        if (target) {
+            const work=this.store.work(target.id);
+            if (work?.status==='completed') this.activateSponsored(work);
+            this.wake();
+            return;
+        }
         const parents = this.store.db.prepare(`SELECT p.* FROM works p
             WHERE p.status='completed' AND EXISTS(SELECT 1 FROM works c
                 WHERE json_extract(c.frozen_config_json, '$.sponsoredByWorkId')=p.id
@@ -56,6 +126,7 @@ class CoreRunner {
     }
 
     recoverExternal() {
+        if (this.store.pendingRecovery.has(null)) return;
         const finalized = [];
         this.store.recover(this.recoverAuthority, (work, content) => {
             this.flowlock.afterFinal(work, content);
@@ -97,12 +168,13 @@ class CoreRunner {
     }
 
     wake() {
+        if (this.draining || this.store.pendingRecovery.has(null)) return;
         this.flowlock.schedule();
         if (this.scheduled || this.draining) return;
         this.scheduled = true;
         setImmediate(() => {
             this.scheduled = false;
-            if (this.draining) return;
+            if (this.draining || this.store.pendingRecovery.has(null)) return;
             try {
                 const queue = this.store.db.prepare(`SELECT q.* FROM works q WHERE q.status='queued'
                     AND NOT EXISTS(SELECT 1 FROM works b WHERE b.conversation_id=q.conversation_id
@@ -111,7 +183,7 @@ class CoreRunner {
                             AND NOT (q.principal='jsostudio:coordination' AND (${isolatedStudioResponseReview})))))
                     ORDER BY admitted_seq,q.rowid`).all();
                 for (const work of queue) {
-                    if (this.running.has(work.conversation_id) || this.isExternalWork(work) && this.recoverAuthority(work) === undefined) continue;
+                    if (this.store.pendingRecovery.has(work.conversation_id) || this.running.has(work.conversation_id) || this.isExternalWork(work) && this.recoverAuthority(work) === undefined) continue;
                     const claimed = this.store.db.prepare("UPDATE works SET status='running' WHERE id=? AND status='queued' AND dispatched=0").run(work.id);
                     if (!claimed.changes) continue;
                     const controller = new AbortController();
@@ -119,7 +191,9 @@ class CoreRunner {
                     this.running.set(work.conversation_id, runtime);
                     runtime.done = this.run(work, runtime).catch(error => {
                         console.error('[Core] Work state could not be saved', work.id, error.code || error.name);
-                        this.publish(work.conversation_id, 'persistence_error', { workId: work.id });
+                        const current=this.store.work(work.id);
+                        if (current && ['running','waiting_approval','cancelling'].includes(current.status))
+                            this.deferRecovery(current,error);
                     }).finally(() => {
                         this.running.delete(work.conversation_id);
                         this.wake();
@@ -162,6 +236,8 @@ class CoreRunner {
             if (this.isExternalWork(work) && this.recoverAuthority(work) === undefined) throw failure('WORK_AUTHORITY_PENDING', 503);
             if (!this.resolveAcceptedTopic(work, runtime.speaker?.speaker) || !['running', 'waiting_approval'].includes(this.store.work(id)?.status)) throw failure('WORK_FENCED');
         };
+        let stagingFailed = false;
+        let archiveError;
         let continuation;
         let previousTurn;
         let includedCount;
@@ -182,19 +258,38 @@ class CoreRunner {
                     continuation = { content, includedCount };
                     return false;
                 }
-                this.store.saveFinal(step, config.game ? null : content);
+                const checkWrite = staged => {
+                    if (this.draining || this.store.db.isTransaction) return false;
+                    fence();
+                    const current = this.store.work(id);
+                    return current.status === 'running' && current.group_step === step.group_step &&
+                        !!current.pending_final_json === staged && !this.store.unresolved(id);
+                };
+                try {
+                    retryContention(() => this.store.saveFinal(step, config.game ? null : content), () => checkWrite(false));
+                } catch (error) {
+                    stagingFailed = true;
+                    throw error;
+                }
                 let flowlockChanged;
-                const result = this.store.transaction(() => {
-                    const receipt = this.store.finish(id);
-                    if (!config.game) {
-                        if (receipt.status === 'completed') flowlockChanged = this.flowlock.afterFinal(work, content);
-                        else if (receipt.status === 'failed') {
-                            this.flowlock.endWork(work);
-                            flowlockChanged = true;
+                let result;
+                try {
+                    result = retryContention(() => this.store.transaction(() => {
+                        flowlockChanged = false;
+                        const receipt = this.store.finish(id);
+                        if (!config.game) {
+                            if (receipt.status === 'completed') flowlockChanged = this.flowlock.afterFinal(work, content);
+                            else if (receipt.status === 'failed' || receipt.status === 'review_required') {
+                                this.flowlock.endWork(work);
+                                flowlockChanged = true;
+                            }
                         }
-                    }
-                    return receipt;
-                });
+                        return receipt;
+                    }), () => checkWrite(true));
+                } catch(error) {
+                    archiveError=error;
+                    throw error;
+                }
                 if (result.status === 'completed') this.activateSponsored(work);
                 if (flowlockChanged) this.publish(key, 'flowlock_state', {});
                 if (Number.isSafeInteger(result.seq)) this.publish(key, 'change_seq', { seq: result.seq });
@@ -261,6 +356,8 @@ class CoreRunner {
                     agentAlias: agent.agentAlias, agentPrompt: agent.systemPrompt,
                     phase: () => this.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=? AND dispatched=0').run(id),
                     bridge: {
+                        ...(this.continuity && { reserveObservation: (invocation,requestId,kind) =>
+                            this.continuity.reserve(work,invocation,requestId,kind) }),
                         onToolDispatch: ({ invocationId, pluginName, recordId }) => {
                             fence();
                             this.store.db.prepare("INSERT INTO work_invocations (id,work_id,plugin_name,record_id,status) VALUES(?,?,?,?,'dispatched')")
@@ -268,8 +365,12 @@ class CoreRunner {
                             observe('tool', { invocationId, pluginName, status: 'dispatched' });
                         },
                         onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode }) => {
-                            const saved = this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'")
-                                .run(outcome, value === undefined ? null : JSON.stringify(value), errorCode, invocationId, id);
+                            const serialized = value === undefined ? null : JSON.stringify(value);
+                            const saved = retryContention(() => this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'")
+                                .run(outcome, serialized, errorCode, invocationId, id), () => {
+                                    fence();
+                                    return !this.draining && !this.store.db.isTransaction;
+                                });
                             if (saved.changes !== 1) throw failure('TOOL_SETTLEMENT_FENCED');
                             observe('tool', { invocationId, pluginName, status: outcome });
                         }
@@ -335,9 +436,9 @@ class CoreRunner {
         errorCode ??= sink?.errorCode;
         if (coordination && sink?.archiveFailed) errorCode = 'CORE_FINAL_ARCHIVE_FAILED';
         const state = this.store.work(id);
-        if (state.status === 'completed' || (state.status === 'failed' && config.regenerateReply?.expectedTail)) return;
+        if (['completed','review_required'].includes(state.status) || (state.status === 'failed' && config.regenerateReply?.expectedTail)) return;
         if (state.pending_final_json && state.status === 'running') {
-            this.publish(key, 'persistence_error', { workId: id, ...(coordination && { errorCode }) });
+            this.deferRecovery(state,archiveError);
             return;
         }
         const result = this.store.transaction(() => {
@@ -346,21 +447,36 @@ class CoreRunner {
             if (errorCode === 'WORK_AUTHORITY_PENDING' && state.dispatched) return this.store.review(id, 'EXECUTION_UNCONFIRMED');
             if (this.store.unresolved(id)) return this.store.review(id, 'TOOL_EXECUTION_UNCONFIRMED');
             if (['CORE_PROVIDER_OUTCOME_UNKNOWN', 'CORE_COMPACTION_OUTCOME_UNKNOWN'].includes(errorCode)) return this.store.review(id, errorCode);
-            if (state.status === 'cancelling' || signal.aborted) return this.store.setState(id, 'cancelled');
+            if (state.status === 'cancelling') return this.store.finishCancellation(id);
+            if (signal.aborted && state.dispatched) return this.store.review(id, 'EXECUTION_UNCONFIRMED');
+            if (signal.aborted) return this.store.finishCancellation(id);
             if (coordination && state.dispatched && (errorCode === 'CORE_FINAL_ARCHIVE_FAILED' || errorCode?.startsWith('UPSTREAM_NONSTREAM_'))) {
                 return this.store.review(id, errorCode);
             }
             if (state.dispatched && !errorCode) return this.store.review(id, 'UPSTREAM_INCOMPLETE');
-            return this.store.setState(id, 'failed', errorCode || 'TURN_FAILED');
+            return this.store.finishIncomplete(id, errorCode || 'TURN_FAILED', {stagingFailed});
         });
         this.publish(key, 'flowlock_state', {});
         observe('work_state', result);
+        if (result.status === 'review_required' && !signal.aborted && state.status !== 'cancelling') {
+            this.advice?.start(id);
+            this.agentAssistant.highlights?.start(id);
+        }
     }
 
-    beginDrain() { this.draining = true; this.flowlock.beginDrain(); }
+    beginDrain() {
+        this.draining = true;
+        for (const entry of this.store.pendingRecovery.values()) clearTimeout(entry.timer);
+        this.continuity?.unsubscribe();
+        this.flowlock.beginDrain();
+        this.advice?.drain();
+        this.highlightsClosed ??= this.agentAssistant.highlights?.close();
+    }
     async close() {
         this.beginDrain();
         this.agentAssistant.close();
+        await this.advice?.closed;
+        await this.highlightsClosed;
         await this.flowlock.close();
         for (const runtime of this.running.values()) runtime.controller.abort();
         await Promise.allSettled([...this.running.values()].map(runtime => runtime.done));

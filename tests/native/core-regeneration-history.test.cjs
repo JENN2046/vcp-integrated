@@ -6,7 +6,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { CoreStore } = require('../../apps/server/core/store');
 
-const topic = { workspace: 'personal', key: 'topic', ownerId: 'agent', ownerType: 'agent' };
+const topic = { workspace: 'personal', key: 'topic', ownerId: 'agent', ownerType: 'agent', actor: {kind:'desktop'} };
 const principal = 'device';
 const ids = store => store.compactionHistory(topic.key).map(row => row.id);
 

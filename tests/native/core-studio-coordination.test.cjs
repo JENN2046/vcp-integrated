@@ -288,6 +288,14 @@ test('closed coordination classifies one non-stream response and archives only c
             core.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=?').run(workId);
             core.store.review(workId,scenario.prior);
             previous=core.store.work(workId);
+            const { describeRecovery } = require(BOX+'/core/workRecovery');
+            const studio = describeRecovery(core,previous,topic.actor);
+            const ordinary = describeRecovery(core,previous,core.local.actor);
+            assert.equal(studio.blocksSubmission, Boolean(scenario.denied));
+            assert.equal(studio.requiresHuman, Boolean(scenario.denied));
+            assert.equal(ordinary.blocksSubmission,true);
+            assert.equal(ordinary.canRelease,false);
+            assert.equal(ordinary.source,'studio');
         }
         if (scenario.failArchive) core.store[scenario.failArchive]=()=>{throw new Error('Synthetic persistence fault');};
         const observed=[];
@@ -297,10 +305,10 @@ test('closed coordination classifies one non-stream response and archives only c
         const server=createServer(express().use(core.studioCoordination.router()));
         const endpoint=await listen(server);
         sub.after(()=>close(server));
-        const request=async action=>{
+        const request=async (action,includeRecovery=false)=>{
             const res=await fetch(endpoint+'/'+action,{method:'POST',
                 headers:{authorization:'Bearer '+key,'content-type':'application/json','x-vcp-core-storage-id':core.store.storageId},
-                body:JSON.stringify({requestId})});
+                body:JSON.stringify({requestId,...(includeRecovery&&{includeRecovery:true})})});
             assert.equal(res.status,action==='submit'?(scenario.denied?409:202):200);
             return res.json();
         };
@@ -342,6 +350,9 @@ test('closed coordination classifies one non-stream response and archives only c
             assert.equal(work.reply_message_id,null);
             assert.equal(work.pending_final_json,null);
             assert.deepEqual((await request('review')).review,{state:'review_required'});
+            const impact = (await request('review',true)).review.recovery;
+            assert.equal(impact.source,'studio');
+            assert.equal(impact.blocksSubmission,scenario.error==='CORE_FINAL_ARCHIVE_FAILED');
         }
         assert.equal(provider.calls.length,1);
     });

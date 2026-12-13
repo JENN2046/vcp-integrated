@@ -1,4 +1,5 @@
 <script setup>
+import {continuityLines} from '../../desktop/modules/renderer/workContinuity.mjs';
 import MobileIcon from './MobileIcon.vue';
 import VoiceOrb from './VoiceOrb.vue';
 import VoiceStage from './VoiceStage.vue';
@@ -167,7 +168,7 @@ function observeCore(topic) {
     await consumeSharedEvents(response,(data,type)=>{
      if(!isCurrent())return;
      if(type==='change_seq'&&data.seq!==entry.seq){entry.seq=data.seq;scheduleRefresh();}
-     if(type==='native_task'||type==='flowlock_state'){scheduleRefresh();return;}
+     if(type==='native_task'||type==='flowlock_state'||type==='persistence_error'){scheduleRefresh();return;}
      if(!data.workId)return;
      if(type==='work_state'){
       scheduleRefresh();
@@ -229,10 +230,16 @@ async function refreshCore(topic, readApi, context, current) {
  if(!current())return;
  cursor=seq;historyKey=topic.key;baselineReady=true;
  topicFlowlock.value=flowlock||{active:false};
- if(Number.isSafeInteger(seq))void api(base+'/read-marker',{seq},{},undefined,true).catch(()=>{});
+ if(Number.isSafeInteger(seq)&&!works.some(work=>work.persistence))void api(base+'/read-marker',{seq},{},undefined,true).catch(()=>{});
  attachmentStates.value=Object.fromEntries(rows.flatMap(message=>message.attachments.map(item=>[
   message.id+'/'+item.id,{state:'available',type:item.type}
  ])));
+ // A late browser receipt or child completion invalidates earlier consent.
+ for(const id of Object.keys(reviewChecks.value)){
+  const previous=jobs.value.find(job=>job.id===id), next=works.find(job=>job.id===id);
+  const snapshot=job=>JSON.stringify([job?.status,job?.tools,job?.tasks,job?.continuity,job?.recovery?.evidenceVersion,job?.recovery?.evidence]);
+  if(!next||!previous||snapshot(previous)!==snapshot(next))delete reviewChecks.value[id];
+ }
  jobs.value=works.map(work=>({...work,topicKey:topic.key,state:work.status,own:work.owner,core:true}));
  historyContextReady.value=true;online.value=true;historyProgress.value=null;
  topic.messageCount=rows.length;
@@ -555,6 +562,26 @@ function confirmDraft(record,context){
 }
 // Keep the original executions for submission reconciliation. This separate
 // projection only displays bounded, correlated native task facts.
+function agentAdvice(job) {
+    const advice = job.recovery?.advice;
+    if (job.state !== 'review_required' || !advice) return '';
+    if (advice.state === 'checking') return 'Agent 正在核对现有回执…';
+    if (advice.state !== 'ready') return 'Agent 暂时无法给出建议，请按原始记录人工核对。';
+    const action = {
+        VERIFY_EFFECTS: '先查看目标系统的操作记录，确认有无实际变更，避免重复执行。',
+        CHECK_RECEIPT: '用调用信息核对目标系统的回执，未确认前请勿重试。',
+        CHECK_TASK: '先查看关联的委托任务和已归档报告，避免重复委托。',
+        CHECK_REPLY: '先查看原请求是否已保存回复，未确认前请勿重复发送。'
+    }[advice.action];
+    return typeof action === 'string' ? 'Agent 建议' + action : '';
+}
+
+function hostReceipt(job,call){
+ if(call.state!=='unknown')return '';
+ const row=job.recovery?.evidence?.find(r=>r.invocationId===call.invocationId);
+ const label={host_returned:'宿主记录已返回',host_error:'宿主记录报错',pending:'宿主记录未结束',unknown:'无可核实的宿主回执'}[row?.host];
+ return label?' · '+label+'，实际影响仍需核对':'';
+}
 const displayedToolStatus={...toolLabels,dispatched:'工具已派发，等待返回',unknown:'工具结果待核对'};
 const workMessageNames=computed(()=>new Map(messages.value.map(message=>[message.id,
  typeof message.content==='string'?message.content.slice(0,160).trim():'' ])));
@@ -590,7 +617,7 @@ const needsWorkReplyLink=job=>hasWorkReply(job)&&
 function observedCoreWork(job){
  const terminal=terminalCoreWorks.get(job.id);
  return terminal?.status==='completed'
-  ? {...job,state:'completed',replyId:terminal.replyId||job.replyId}
+  ? {...job,state:'completed',persistence:undefined,replyId:terminal.replyId||job.replyId}
   : job;
 }
 async function openWorkReply(job){
@@ -637,6 +664,7 @@ const backgroundRunLabel=job=>{
 };
 const coreDisconnected=computed(()=>!online.value||!browserOnline.value||coreFeed.value==='paused');
 const coreReplyPreviews=computed(()=>corePreviews.value.filter(work=>work.text?.trim()||work.presentation||work.speaker));
+watch([coreDisconnected,jobsError],([offline,error])=>{ if(offline||error)reviewChecks.value={}; });
 function checkingCoreWork(job){
  return workReplySyncing(job)||needsReview(job)||(replyInProgress.has(job.state)&&coreDisconnected.value);
 }
@@ -707,7 +735,7 @@ function invalidateSession(){conversationPanel.value='';stopCoreObservation();di
 function captureContext(){if(!paired.value||!selected.value||!validSessionRecovery(recoveryContext.value))throw Object.assign(Error(recoveryMessages.SUBMISSION_RECOVERY_UNAVAILABLE),{code:'SUBMISSION_RECOVERY_UNAVAILABLE'});return {topicKey:selected.value,recovery:{...recoveryContext.value},generation,authEpoch,draftScope:draftScope()};}
 function sameView(context){return context.topicKey===selected.value&&context.generation===generation&&context.authEpoch===authEpoch&&context.recovery?.entryId===recoveryContext.value?.entryId&&context.recovery?.sessionMarker===recoveryContext.value?.sessionMarker;}
 function newSubmissionContext(){if(!loadRecovery())throw Error(recoveryError.value);const context=captureContext();if(!historyContextReady.value)throw Object.assign(Error('正在载入历史并核对上下文'),{code:'HISTORY_CONTEXT_LOADING'});if(!currentTopic.value)throw Object.assign(Error(recoveryMessages.SUBMISSION_TOPIC_UNAVAILABLE),{code:'SUBMISSION_TOPIC_UNAVAILABLE'});if(submissionStore.current({entryId:context.recovery.entryId,topicKey:context.topicKey}))throw Object.assign(Error(recoveryMessages.SUBMISSION_PENDING),{code:'SUBMISSION_PENDING'});return context;}
-const errors={CORE_AGENT_INSTRUCTIONS_PLAIN_TEXT:'名称和简短指令请使用纯文本，去掉 VCP 模板标记。',CORE_MODEL_NOT_ALLOWED:'这个模型已不在 Core 允许的目录中，请重新选择',CORE_MODEL_CATALOG_UNAVAILABLE:'暂时无法读取 Core 模型目录',INVALID_PAIRING:'配对码无效、已使用或过期，请生成新码。',CORE_DATABASE_IDENTITY_MISMATCH:'此地址的 Core 数据库身份已变化，连接已暂停。请恢复原数据库。',SHARED_TOPIC_BUSY:'此话题正在另一端执行，草稿已保留；完成后请显式重试',SHARED_GROUP_EXECUTION_NOT_READY:'共享群聊暂为只读，发送接线尚未完成',SHARED_CONFIG_PENDING:'共享配置正在核对，请稍后显式发送',SHARED_CONFIG_CONFLICT:'共享配置存在冲突，请先选择采用的版本',SHARED_EXECUTION_PERMISSION_REQUIRED:'本会话尚未授予共享执行权限',ATTACHMENTS_NOT_ENABLED:'当前服务器尚未启用附件传输，已选择的文件和消息草稿仍保留',SHARED_ATTACHMENTS_NOT_READY:'共享附件发送尚未接通，原文件保留',HISTORY_CONTEXT_LOADING:'正在载入历史并核对上下文',DESKTOP_REFERENCE_CLIENT_UPGRADE_REQUIRED:'此历史包含桌面引用，请更新应用后重开',GROUP_MODE_REQUIRES_DESKTOP:'此群聊模式请在桌面执行',GROUP_MEMBER_UNAVAILABLE:'此成员配置暂不可用',DEPENDENCY_REVIEW_REQUIRED:'同一话题有待核对的执行，请先处理暂停任务',DESKTOP_CONTEXT_REQUIRED:'本轮上下文需要桌面专用内容，请在桌面继续',CONFIG_SNAPSHOT_CORRUPT:'执行配置校验失败，请在桌面重新发布',GROUP_CONTEXT_UNAVAILABLE:'有效上下文暂不可用',ATTACHMENT_BLOB_MISSING:'附件暂未同步，请等待电脑补齐',ATTACHMENT_BLOB_CORRUPT:'附件完整性校验失败，请重新同步',ATTACHMENT_TEXT_UNAVAILABLE:'此文件的文本尚不可用',ATTACHMENT_TYPE_REJECTED:'支持 PNG、JPEG、WebP、PDF、UTF-8 文本、WAV 和 MP4',ATTACHMENT_STORAGE_BUDGET:'附件空间已达到上限',ATTACHMENT_REQUEST_BUDGET:'附件请求过多，请稍后重试',MODEL_IMAGE_UNSUPPORTED:'当前模型不支持图片，请在电脑端选择支持图片的模型并发布配置',EXECUTION_CONFIG_REQUIRED:'请先在电脑端发布有效 Agent 配置',PAIR_REQUIRED:'请使用本入口的配对方式连接会话',HTTPS_REQUIRED:'当前入口尚未启用 HTTPS，不能提交 Key',SERVER_NOT_APPROVED:'此地址尚未由服务端批准，请使用已获授权的服务器',PROTECTED_HOST_NOT_READY:'安全链路或服务端接入尚未就绪，暂不接收访问凭据',AUTH_FAILED:'访问凭据不正确',AUTH_RATE_LIMIT:'尝试过于频繁，请稍后重试',AGENT_NOT_EXECUTABLE:'此 Agent 尚未配置服务端执行能力',EXECUTION_INTERRUPTED_REVIEW_REQUIRED:'执行曾被中断，需确认工具副作用后另行发起，系统不会自动重跑'};
+const errors={WORK_PERSISTENCE_PENDING:'原请求仍在恢复，请查看任务状态，勿重复提交。',CORE_AGENT_INSTRUCTIONS_PLAIN_TEXT:'名称和简短指令请使用纯文本，去掉 VCP 模板标记。',CORE_MODEL_NOT_ALLOWED:'这个模型已不在 Core 允许的目录中，请重新选择',CORE_MODEL_CATALOG_UNAVAILABLE:'暂时无法读取 Core 模型目录',INVALID_PAIRING:'配对码无效、已使用或过期，请生成新码。',CORE_DATABASE_IDENTITY_MISMATCH:'此地址的 Core 数据库身份已变化，连接已暂停。请恢复原数据库。',SHARED_TOPIC_BUSY:'此话题正在另一端执行，草稿已保留；完成后请显式重试',SHARED_GROUP_EXECUTION_NOT_READY:'共享群聊暂为只读，发送接线尚未完成',SHARED_CONFIG_PENDING:'共享配置正在核对，请稍后显式发送',SHARED_CONFIG_CONFLICT:'共享配置存在冲突，请先选择采用的版本',SHARED_EXECUTION_PERMISSION_REQUIRED:'本会话尚未授予共享执行权限',ATTACHMENTS_NOT_ENABLED:'当前服务器尚未启用附件传输，已选择的文件和消息草稿仍保留',SHARED_ATTACHMENTS_NOT_READY:'共享附件发送尚未接通，原文件保留',HISTORY_CONTEXT_LOADING:'正在载入历史并核对上下文',DESKTOP_REFERENCE_CLIENT_UPGRADE_REQUIRED:'此历史包含桌面引用，请更新应用后重开',GROUP_MODE_REQUIRES_DESKTOP:'此群聊模式请在桌面执行',GROUP_MEMBER_UNAVAILABLE:'此成员配置暂不可用',DEPENDENCY_REVIEW_REQUIRED:'同一话题有待核对的执行，请先处理暂停任务',DESKTOP_CONTEXT_REQUIRED:'本轮上下文需要桌面专用内容，请在桌面继续',CONFIG_SNAPSHOT_CORRUPT:'执行配置校验失败，请在桌面重新发布',GROUP_CONTEXT_UNAVAILABLE:'有效上下文暂不可用',ATTACHMENT_BLOB_MISSING:'附件暂未同步，请等待电脑补齐',ATTACHMENT_BLOB_CORRUPT:'附件完整性校验失败，请重新同步',ATTACHMENT_TEXT_UNAVAILABLE:'此文件的文本尚不可用',ATTACHMENT_TYPE_REJECTED:'支持 PNG、JPEG、WebP、PDF、UTF-8 文本、WAV 和 MP4',ATTACHMENT_STORAGE_BUDGET:'附件空间已达到上限',ATTACHMENT_REQUEST_BUDGET:'附件请求过多，请稍后重试',MODEL_IMAGE_UNSUPPORTED:'当前模型不支持图片，请在电脑端选择支持图片的模型并发布配置',EXECUTION_CONFIG_REQUIRED:'请先在电脑端发布有效 Agent 配置',PAIR_REQUIRED:'请使用本入口的配对方式连接会话',HTTPS_REQUIRED:'当前入口尚未启用 HTTPS，不能提交 Key',SERVER_NOT_APPROVED:'此地址尚未由服务端批准，请使用已获授权的服务器',PROTECTED_HOST_NOT_READY:'安全链路或服务端接入尚未就绪，暂不接收访问凭据',AUTH_FAILED:'访问凭据不正确',AUTH_RATE_LIMIT:'尝试过于频繁，请稍后重试',AGENT_NOT_EXECUTABLE:'此 Agent 尚未配置服务端执行能力',EXECUTION_INTERRUPTED_REVIEW_REQUIRED:'执行曾被中断，需确认工具副作用后另行发起，系统不会自动重跑'};
 function noteConnectionFailure(error){
  if(!(error instanceof TypeError&&!error.status)&&![502,503,504].includes(error.status))return false;
  online.value=false;
@@ -974,7 +1002,7 @@ async function createCoreTopic(){
  }finally{creatingTopic.value=false;}
 }
 
-function resetHistory(){topicFlowlock.value={active:false};topicControlDialog.value?.close();topicControl.value=null;closeMessageEditor(true);regenerateDialog.value?.close();regeneration.value=null;stopCoreObservation();terminalCoreWorks.clear();refreshing?.abort();refreshing=null;historyStart.value=0;historyProgress.value=null;expandedAttachmentText.value=new Set();historyContextReady.value=false;expandedLongText.value=new Set();jobsError.value='';baselineReady=false;switchDraft();closeNativeResult();closeAttachment();invitedAgent.value='';reviewChecks.value={};attachmentStates.value={};generation++;submissionNoticeHeld=false;historyKey='';cursor=0;messages.value=[];jobs.value=[];recoveryDetail.value='';acceptedReceipt.value=null;loadRecovery();}
+function resetHistory(){reviewChecks.value={};topicFlowlock.value={active:false};topicControlDialog.value?.close();topicControl.value=null;closeMessageEditor(true);regenerateDialog.value?.close();regeneration.value=null;stopCoreObservation();terminalCoreWorks.clear();refreshing?.abort();refreshing=null;historyStart.value=0;historyProgress.value=null;expandedAttachmentText.value=new Set();historyContextReady.value=false;expandedLongText.value=new Set();jobsError.value='';baselineReady=false;switchDraft();closeNativeResult();closeAttachment();invitedAgent.value='';reviewChecks.value={};attachmentStates.value={};generation++;submissionNoticeHeld=false;historyKey='';cursor=0;messages.value=[];jobs.value=[];recoveryDetail.value='';acceptedReceipt.value=null;loadRecovery();}
 async function setDirectory(result,{initial=false,selectedTopic=null,adjustSelection=true}={}){
  const previous=selected.value,previousAgent=agentId.value;
  topics.value=result.topics;
@@ -2042,6 +2070,12 @@ function waitingForGroupTasks(job){
   job.steps.every(step=>step.state==='completed') && job.nativeTasks.some(task=>['accepted','running','waiting','cancelling'].includes(task.state));
 }
 function executionLabel(j){
+ if(j.state==='review_required'&&j.errorCode==='WORK_CANCELLED_AFTER_TOOL')return '已停止后续回复，工具可能已生效。请核对原操作，勿重复提交';
+ if(j.persistence)return j.persistence.state==='retrying'?'正在恢复':'恢复暂停';
+ if(j.state==='review_required'&&j.errorCode==='CORE_FINAL_NOT_STORED')return '工具已调用，回复未保存。请核对实际结果，勿重复提交';
+ if(j.state==='review_released')return '已解除暂停';
+ if(j.recovery?.kind==='history')return '工作室历史记录';
+ if(j.state==='review_required'&&j.recovery?.ownerAvailable===false)return '原设备无法处理，需管理员核对';
  if(workReplySyncing(j))return '正在同步回复';
  if(j.state==='completed'&&j.kind==='group_message'&&j.stepCount===0)return '消息已保存 · 未触发成员回复';
  if(waitingForGroupTasks(j))return '成员回复已保存，等待原生任务结束';
@@ -2049,9 +2083,10 @@ function executionLabel(j){
  if(j.state==='cancelled' && j.reviewResolved && j.errorCode==='EXECUTION_INTERRUPTED_REVIEW_REQUIRED')return '已人工结清，剩余工作已放弃';
  return errors[j.errorCode]||labels[j.state]||j.state;
 }
-function needsReview(j){return j.nativeTasks?.some(task=>task.reviewRequired&&!task.reviewResolved)||(!j.reviewResolved&&(['review_required','blocked_config'].includes(j.state)||j.errorCode?.endsWith('REVIEW_REQUIRED')));}
+function needsReview(j){if(j.state==='review_released'||j.recovery?.requiresHuman===false)return false;return j.nativeTasks?.some(task=>task.reviewRequired&&!task.reviewResolved)||(!j.reviewResolved&&(['review_required','blocked_config'].includes(j.state)||j.errorCode?.endsWith('REVIEW_REQUIRED')));}
 function canResolveReview(j){
- if(!needsReview(j))return false;
+ if(j.core&&j.state==='review_required'&&!j.recovery?.evidenceVersion)return false;
+ if(!needsReview(j)||j.recovery?.canRelease===false||!j.own||coreDisconnected.value||jobsError.value)return false;
  if(!Array.isArray(j.steps)&&!['group_message','group_invitation'].includes(j.kind))return true;
  return ['review_required','blocked_config','failed','cancelled','completed'].includes(j.state)&&!(j.steps||[]).some(step=>['running','waiting_approval','publishing'].includes(step.state));
 }
@@ -2082,8 +2117,24 @@ async function showNativeResult(job,task,lookupArchivedTask=false){
   if(current()){nativeResult.value={taskId:task.nativeTaskId,loading:false,content:verified.content,error:null};await nextTick();if(current())nativeResultPanel.value?.scrollIntoView({block:'nearest'});}
  }catch(error){if(current())nativeResult.value={taskId:task.nativeTaskId,loading:false,content:null,error:'报告暂不可核对，原任务记录保留。'+(error.code?'（'+error.code+'）':'')};}
 }
-async function abandon(j){if(!canResolveReview(j)||!reviewChecks.value[j.id])return;try{
- await api(corePath(currentTopic.value)+'/works/'+encodeURIComponent(j.id)+'/release',{requestId:crypto.randomUUID(),confirmed:true});notice.value='已记录人工核对并解除本次暂停；旧请求不会重跑。这不代表已取消 AA 或撤回工具副作用。';await refresh();}catch(e){notice.value=e.message;}}
+async function abandon(j){
+ if(!canResolveReview(j)||!reviewChecks.value[j.id]||j.topicKey!==selected.value)return;
+ const key=selected.value,epoch=generation;
+ delete reviewChecks.value[j.id];
+ try{
+  const result=await api(corePath(currentTopic.value)+'/works/'+encodeURIComponent(j.id)+'/release',{requestId:crypto.randomUUID(),confirmed:true,evidenceVersion:j.recovery.evidenceVersion});
+  if(epoch!==generation||key!==selected.value)return;
+  if(result?.workId!==j.id||result.status!=='review_released'){notice.value='解除结果未确认，请刷新任务状态。';return;}
+  notice.value='已核对并解除本次暂停，旧请求不会重跑。工具操作和独立委托仍保留。';
+  await refresh();
+ }catch(e){
+  if(epoch!==generation||key!==selected.value)return;
+  if(['WORK_REVIEW_STALE','WORK_REVIEW_VERSION_REQUIRED'].includes(e.code)){
+   await refresh();
+   if(key===selected.value)notice.value='核对依据已变化，请查看最新回执后重新确认。';
+  }else notice.value=e.message;
+ }
+}
 async function cancel(id){try{
  await api(corePath(currentTopic.value)+'/works/'+encodeURIComponent(id)+'/cancel',{requestId:crypto.randomUUID()});
  await refresh();}catch(e){notice.value=e.message;}}
@@ -2395,7 +2446,10 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
     <small v-if="jobs.length">{{online?'服务端任务记录':'最近已知状态，联网后重新核对'}}</small>
     <article v-for="j in displayJobs" :key="j.id" class="execution-job" tabindex="-1" :data-exec-id="j.id" :data-state="j.state">
      <div class="execution-row"><span class="execution-label"><MobileIcon :name="j.state==='completed'?'check':'work'"/>{{executionLabel(j)}}<template v-if="j.steps?.length"> · {{j.steps.filter(s=>s.state==='completed').length}} / {{j.stepCount}} 位成员</template></span>
-     <button v-if="j.own && ['queued','running','waiting_approval'].includes(j.state)" :data-cancel-id="j.id" @click="cancel(j.id)">{{j.steps?'中止本轮群聊':'请求取消本次回复'}}</button></div>
+     <button v-if="j.own && !j.persistence && ['queued','running','waiting_approval'].includes(j.state)" :data-cancel-id="j.id" @click="cancel(j.id)">{{j.steps?'中止本轮群聊':'请求取消本次回复'}}</button></div>
+     <section v-if="j.continuity||j.persistence" class="work-continuity" role="status" aria-label="恢复进度">
+      <p v-for="(line,n) in continuityLines(j,!coreDisconnected&&!jobsError)" :key="n">{{line}}</p>
+     </section>
      <p v-if="j.core&&j.state==='waiting_approval'" role="status">请在桌面审批面板处理此任务。</p>
      <div v-if="j.core && (workMessageNames.get(j.messageId)||workTime(j.createdAt))" class="work-meta">
       <span v-if="workMessageNames.get(j.messageId)">{{workMessageNames.get(j.messageId)}}</span><time v-if="workTime(j.createdAt)">{{workTime(j.createdAt)}}</time>
@@ -2404,15 +2458,18 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <p v-if="j.remainingCancelled && j.state!=='cancelled'" role="status">后续接力已取消<template v-if="j.steps?.some(step => ['running','publishing','waiting_approval'].includes(step.state))">，等待当前成员结束</template>。</p>
      <ol v-if="j.steps" class="group-steps"><li v-for="step in j.steps" :key="step.id">{{step.name}} · {{labels[step.state]||step.state}}<small v-if="step.errorCode"> · {{errors[step.errorCode]||'本步异常，详情请核对原生宿主'}}</small></li></ol>
      <p v-if="j.nativeTaskError" class="native-task-error" role="alert">{{j.nativeTaskError}}</p>
-     <details v-if="j.toolInvocations.length" class="native-tools"><summary>工具调用 · {{j.toolInvocations.length}} 项</summary><ul><li v-for="call in j.toolInvocations" :key="call.invocationId">{{call.pluginName}} · {{displayedToolStatus[call.state]||'工具状态待核对'}}<small> · 调用 {{call.invocationId}}</small></li></ul></details>
+     <details v-if="j.toolInvocations.length" class="native-tools"><summary>工具调用 · {{j.toolInvocations.length}} 项</summary><ul><li v-for="call in j.toolInvocations" :key="call.invocationId">{{call.pluginName}} · {{displayedToolStatus[call.state]||'工具状态待核对'}}<small> · 调用 {{call.invocationId}}{{hostReceipt(j,call)}}</small></li></ul></details>
      <details v-for="task in j.nativeTasks" :key="task.nativeTaskId" class="native-aa-task" :data-task-id="task.nativeTaskId" :data-state="task.state">
       <summary>{{nativeTaskLabels[task.state]}} · {{task.agentBaseName}}</summary>
       <small>任务 {{task.nativeTaskId}}<br>调用 {{task.invocationId}}<template v-if="task.stepId && task.stepId!==j.id"><br>群聊步骤 {{task.stepId}}</template></small>
-      <p v-if="task.summary">{{task.summary}}</p>
+      <p v-if="task.summary&&(task.highlight||task.archive!=='verified')">{{task.summary}}</p>
       <p v-if="task.reviewRequired">{{task.reviewResolved?'已记录人工核对；原生任务状态仍按上方记录显示。':'请在原生宿主核对任务与可能的工具副作用。'}}</p>
       <button v-if="task.resultRef" class="native-result-read" @click="showNativeResult(j,task)">查看已核对报告</button>
      </details>
-     <div v-if="j.own&&needsReview(j)" class="review-state"><p>工具是否已经生效仍需核对。解除暂停不会批准工具、重跑旧请求、取消 AA 或撤回副作用。</p><p v-if="!canResolveReview(j)" role="status">当前群成员仍在执行或收尾，请等待当前步骤稳定暂停后再确认。</p><label><input type="checkbox" v-model="reviewChecks[j.id]" :disabled="!canResolveReview(j)">我已核对，放弃本次未完成的后续工作</label><button @click="abandon(j)" :disabled="!canResolveReview(j)||!reviewChecks[j.id]">记录核对并解除暂停</button></div>
+     <p v-if="agentAdvice(j)" class="work-meta recovery-advice" role="status">{{agentAdvice(j)}}</p>
+     <p v-if="j.recovery?.independentCoordination" class="work-meta">旧建议未完成，不影响独立的新协调申请。普通聊天请新建话题。</p>
+     <p v-else-if="needsReview(j)&&(!j.own||j.recovery?.canRelease===false)" class="work-meta">{{j.recovery?.ownerAvailable===false?'原设备已无法处理，请联系管理员核对。':'仅原发起方可核对解除。'}}可先新建话题继续。</p>
+     <div v-else-if="j.own&&needsReview(j)" class="review-state"><p>工具是否已经生效仍需核对。解除暂停不会批准工具、重跑旧请求、取消 AA 或撤回副作用。</p><p v-if="!canResolveReview(j)" role="status">请先联网核对最新状态，并等待当前任务稳定暂停。</p><label><input type="checkbox" v-model="reviewChecks[j.id]" :disabled="!canResolveReview(j)">我已核对，放弃本次未完成的后续工作</label><button @click="abandon(j)" :disabled="!canResolveReview(j)||!reviewChecks[j.id]">记录核对并解除暂停</button></div>
      <p v-else-if="j.reviewResolved" class="review-state">已记录人工核对；这不表示已取消 AA 或撤回工具副作用。</p>
     </article>
     <section v-if="nativeResult" ref="nativeResultPanel" id="native-task-result" class="native-task-result" aria-label="原生 AA 报告"><p role="status">{{nativeResult.loading?'正在只读核对原生报告…':nativeResult.error||'原生报告已核对，仅本次查看，不作为聊天消息。'}}</p><small>{{nativeResult.taskId}}</small><pre v-if="nativeResult.content!==null">{{nativeResult.content}}</pre><button @click="closeNativeResult">关闭报告</button></section>
@@ -2511,3 +2568,8 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
   </template>
  </div>
 </template>
+
+<style scoped>
+.work-continuity { border-inline-start: 3px solid currentColor; padding-inline-start: .75rem; overflow-wrap: anywhere; }
+.work-continuity p { margin: .35rem 0; line-height: 1.55; }
+</style>

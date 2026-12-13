@@ -617,6 +617,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             return { success: true, remainingTopics: remaining, newTopicId: remaining[0]?.id || null };
         },
         nativeDeletionContext(scope) { return { success: true, kind: 'shared', core: true, ...(scope?.topicId && { sharedId: mapTopic(scope).sharedId }) }; },
+        canExecute: () => !remote || permissions.has('execute'),
         async getExecutionStatus(descriptor) {
             if (!descriptor.itemId || !descriptor.topicId) return { enabled: true, core: true };
             await runtime.define(descriptor);
@@ -629,9 +630,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         },
         stopNativeTask({ descriptor, workId, nativeTaskId }) { return runtime.coreSingle.stopTask(descriptor, workId, nativeTaskId); },
         getNativeTaskResult(...args) { return runtime.coreSingle.taskResult(...args); },
-        abandonSharedSend({ descriptor, requestId, confirmed }) {
+        abandonSharedSend({ descriptor, requestId, confirmed, evidenceVersion }) {
             if (confirmed !== true) throw fail('WORK_REVIEW_CONFIRMATION_REQUIRED');
-            return runtime.coreSingle.control(descriptor, requestId, 'release');
+            return runtime.coreSingle.control(descriptor, requestId, 'release', undefined, evidenceVersion);
         }
     };
     runtime.coreSingle = new LocalCoreClient(runtime);

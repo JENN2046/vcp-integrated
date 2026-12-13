@@ -120,6 +120,7 @@ function normalizeDeviceName(value) {
 function isSensitiveNativeMessage(message) {
     return message !== null && typeof message === 'object' && (
         Object.prototype.hasOwnProperty.call(message, 'authorization') ||
+        message.type === 'bridgeReceipt' || message.type === 'bridgeReadResult' ||
         message.type === 'tool_approval_response' ||
         (message.type === 'tool_result' && pendingToolRequests.get(message.data?.requestId)?.privateResult === true) ||
         (message.type === 'register_tools' && (Object.hasOwn(message.data || {}, 'toolRouteId') || Object.hasOwn(message.data || {}, 'nativeSyncRouteId'))) ||

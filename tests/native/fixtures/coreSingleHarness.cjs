@@ -148,9 +148,9 @@ async function coreFixture(t, chat, { root, origin, proxyCertificate, ...extensi
         return { key, route: '/core/' + workspace + '/' + key, descriptor: { itemType: ownerType, itemId: ownerId, topicId } };
     }
     const desktopCredentials = new Map();
-    async function desktop(profile = 'A', enrollment) {
-        const { HistoryMutationQueue } = require(CHAT + '/modules/services/historyMutationQueue');
-        const { openLocalCore } = require(CHAT + '/modules/services/localCoreRuntime');
+    async function desktop(profile = 'A', enrollment, desktopRoot=CHAT) {
+        const { HistoryMutationQueue } = require(desktopRoot + '/modules/services/historyMutationQueue');
+        const { openLocalCore } = require(desktopRoot + '/modules/services/localCoreRuntime');
         const data = path.join(root, 'desktop-' + profile);
         const queue = new HistoryMutationQueue({ userDataDir: path.join(data, 'UserData') });
         const ownerFile = (kind, id) => path.join(data, kind === 'group' ? 'AgentGroups' : 'Agents', id, 'config.json');
@@ -181,9 +181,9 @@ async function coreFixture(t, chat, { root, origin, proxyCertificate, ...extensi
         return client;
     }
     return { server, root, directory, workspace, endpoint, certificate, certFile, keyFile, request, options,
-        get core() { return core; }, pair, mobile, define, desktop, async restart(overrides = {}) {
+        get core() { return core; }, pair, mobile, define, desktop, async restart(overrides = {}, Service = CoreService) {
             await core.close();
-            core = new CoreService({ ...options, ...overrides });
+            core = new Service({ ...options, ...overrides });
             bindRouters();
             return core;
         } };

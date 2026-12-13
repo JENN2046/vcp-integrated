@@ -58,6 +58,43 @@ const connectedChromes = new Map();
 // 存储等待响应的命令
 // key: requestId, value: { resolve, reject, timeout, waitForPageInfo }
 const pendingCommands = new Map();
+const native = require('../../modules/requestExecutionContext');
+
+function recordReceipt(ticket,requestId,status,reconnected) {
+    return native.observeReceipt({pluginName:'ChromeBridge',ticket,requestId,status,reconnected});
+}
+
+function resumeObservation(entry,message) {
+    if (!entry || !isOpen(entry.ws) || !entry.capabilities.includes('receipt-v1')) return;
+    const {requestId,ticket,status} = message.data || {};
+    if (typeof requestId!=='string' || requestId.length>90) return;
+    const pending = pendingCommands.get(requestId);
+    if (message.type==='bridgeReadResult') {
+        if (!pending?.ticket || pending.recoveryClient!==entry) return;
+        if (status!=='success' || !pending.live() || !authorizeChromeCommand(entry,pending.command).allowed) {
+            pending.disconnected();
+            entry.ws.send(JSON.stringify({type:'bridgeAck',data:{ticket:pending.ticket,requestId}}));
+            return;
+        }
+        pending.restore(message.data);
+        return;
+    }
+    if (typeof ticket!=='string'||ticket.length!==43) return;
+    if (pending?.ticket===ticket && !pending.live()) {
+        pending.disconnected();
+        return;
+    }
+    if (!recordReceipt(ticket,requestId,status,true)) return;
+    if (pending?.ticket===ticket && pending.readOnly && status==='error') pending.disconnected();
+    let type='bridgeAck';
+    if (pending?.ticket===ticket && pending.readOnly && status==='returned' &&
+        pending.clientKind===entry.clientKind && pending.live() && authorizeChromeCommand(entry,pending.command).allowed) {
+        pending.recoveryClient=entry;
+        type='bridgePullRead';
+    }
+    entry.ws.send(JSON.stringify({type,data:{ticket,requestId}}));
+}
+
 let urlfetchConfigWriteQueue = Promise.resolve();
 const pendingPageSnapshots = new Map();
 const { preprocessPageInfo } = require('./pageInfoPreprocessor');
@@ -600,6 +637,9 @@ function handleNewClient(ws) {
 
     ws.on('close', () => {
         connectedChromes.delete(clientId);
+        for (const pending of pendingCommands.values()) {
+            if (pending.clientId===clientId && pending.ticket && !pending.readOnly) pending.disconnected();
+        }
         for (const pending of pendingPageSnapshots.values()) {
             if (pending.clientId === clientId) pending.reject(new Error('浏览器连接已断开'));
         }
@@ -618,6 +658,11 @@ function handleClientMessage(clientId, message) {
     const entry = connectedChromes.get(clientId);
     if (entry) {
         entry.lastSeenAt = nowIso();
+    }
+
+    if (message?.type==='bridgeReceipt'||message?.type==='bridgeReadResult') {
+        resumeObservation(entry,message);
+        return;
     }
 
     if (message?.type === 'pageSnapshotResult') {
@@ -714,12 +759,13 @@ function handleClientMessage(clientId, message) {
 
         // 检查是否有等待此页面信息的命令
         pendingCommands.forEach((pendingCmd, requestId) => {
-            if (pendingCmd.waitForPageInfo && pendingCmd.commandExecuted) {
+            if (pendingCmd.clientId===clientId && pendingCmd.waitForPageInfo && pendingCmd.commandExecuted) {
                 console.log(`[ChromeBridge] 🎉 命令 ${requestId} 收到页面信息，准备返回`);
                 clearTimeout(pendingCmd.timeout);
                 if (pendingCmd.fallbackTimer) {
                     clearTimeout(pendingCmd.fallbackTimer);
                 }
+                pendingCmd.detach();
                 pendingCmd.resolve({
                     success: true,
                     message: pendingCmd.executionMessage,
@@ -1053,7 +1099,12 @@ async function executeSingleCommand(chromeEntryOrWs, cmdParams, waitForPageInfo 
     const runtimeAtDispatch = controlsManagedRuntime(entry)
         ? browserRuntimeManager.getManagedBrowserStatus()
         : null;
-    const bridgeRequestId = `cb-req-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    const observationId = `cb-r2-${require('node:crypto').randomUUID()}`;
+    const readOnly = ['get_page_info','page_get_info'].includes(command) && !isInCommandChain;
+    const ticket = entry.capabilities?.includes('receipt-v1') &&
+        native.reserveObservation(observationId,readOnly?'page_read':'browser_action');
+    const bridgeRequestId = ticket ? observationId : `cb-req-${require('node:crypto').randomUUID()}`;
+    const ownership = ticket && native.approvalOwner();
     const commandStartedAt = Date.now();
     recordMetric('commands');
 
@@ -1072,6 +1123,7 @@ async function executeSingleCommand(chromeEntryOrWs, cmdParams, waitForPageInfo 
         type: 'command',
         data: {
             ...effectiveCmdParams,
+            ...(ticket && {receiptTicket:ticket}),
             requestId: bridgeRequestId,
             wait_for_page_info: actualWaitForPageInfo
         }
@@ -1091,7 +1143,27 @@ async function executeSingleCommand(chromeEntryOrWs, cmdParams, waitForPageInfo 
         }, 30000);
 
         // 注册等待
+        const detach=()=>entry.ws.removeListener('message',messageListener);
+        const live=()=>ownership?.isCurrent() && !getRuntimeReplacementDetails(runtimeAtDispatch);
+        function finishDisconnected() {
+            const pending=pendingCommands.get(bridgeRequestId);
+            if (!pending) return;
+            clearTimeout(timeout);clearTimeout(pending.fallbackTimer);
+            pendingCommands.delete(bridgeRequestId);
+            detach();
+            reject(Object.assign(Error('Chrome disconnected before result verification'),{code:'BROWSER_OUTCOME_UNKNOWN'}));
+        }
         pendingCommands.set(bridgeRequestId, {
+            clientId:entry.clientId,clientKind:entry.clientKind,readOnly,command,ticket,detach,live,
+            disconnected:finishDisconnected,
+            restore(data) {
+                clearTimeout(timeout);
+                pendingCommands.delete(bridgeRequestId);
+                detach();
+                resolve({success:true,message:data.message||'已找回原页面读取结果',result:data.result,code:data.code||null});
+                const client=this.recoveryClient;
+                if (isOpen(client.ws)) client.ws.send(JSON.stringify({type:'bridgeAck',data:{requestId:bridgeRequestId,ticket}}));
+            },
             resolve,
             reject,
             timeout,
@@ -1132,6 +1204,11 @@ async function executeSingleCommand(chromeEntryOrWs, cmdParams, waitForPageInfo 
                         return;
                     }
 
+                    if (ticket) {
+                        if (!['success','error'].includes(msg.data.status)) return finishDisconnected();
+                        recordReceipt(ticket,bridgeRequestId,msg.data.status==='success'?'returned':'error',false);
+                        if (isOpen(entry.ws)) entry.ws.send(JSON.stringify({type:'bridgeAck',data:{ticket,requestId:bridgeRequestId}}));
+                    }
                     if (msg.data.status === 'error') {
                         if (!options.skipTouch) touchManagedRuntimeForCommand(entry);
                         recordMetric('commandErrors');
@@ -1757,6 +1834,8 @@ function shutdown() {
     // 清理所有待处理的命令
     pendingCommands.forEach((pending, requestId) => {
         clearTimeout(pending.timeout);
+        clearTimeout(pending.fallbackTimer);
+        pending.detach();
         pending.reject(new Error('插件正在关闭'));
     });
     pendingCommands.clear();

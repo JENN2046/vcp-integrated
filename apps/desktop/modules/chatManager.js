@@ -2446,7 +2446,12 @@ export const chatManager = (() => {
                     ATTACHMENT_TEXT_UNAVAILABLE: '附件中没有可供会话读取的文本。',
                     ATTACHMENT_TEXT_TOO_LARGE: '附件提取的文本超出长度限制。',
                 })[error.code];
-                if (locallySaved || attachmentFailure) window.dispatchEvent(new Event('native-sync:local-input-changed'));
+                if (locallySaved || attachmentFailure || error.code === 'WORK_REVIEW_REQUIRED') window.dispatchEvent(new Event('native-sync:local-input-changed'));
+                if (error.code === 'WORK_REVIEW_REQUIRED') {
+                    uiHelper.showToastNotification('本次未发送。请展开「任务状态」核对原请求，或新建话题继续。', 'warning');
+                    if (request?.propagateError) throw error;
+                    return;
+                }
                 const reason = ({SHARED_CONFIG_CONFLICT:'当前模型或共享配置尚未确认。',SHARED_CONFIG_PENDING_CONFIRMATION:'模型保存回执尚未确认。',SHARED_RESULT_REQUIRES_REVIEW:'原请求的执行结果需要核对。',SHARED_TOPIC_BUSY:'上一条请求尚未结束。',NETWORK_UNAVAILABLE:'连接中断，提交结果尚未确认。'})[error.code] || '本次提交尚未完成。';
                 uiHelper.showToastNotification(attachmentFailure ? `${attachmentFailure}草稿已保留。`
                     : locallySaved ? `消息已保存在本机。${reason} 可在下方恢复原消息；新草稿不会被覆盖。`

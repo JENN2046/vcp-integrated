@@ -147,6 +147,7 @@ function scheduleFreshSnapshot(delayMs = 500) {
 }
 
 async function handleLegacyCommand(request) {
+    const readRedacted = redactSensitiveDom;
     const data = request.data || {};
     commandInProgress = true;
     suppressAutoSnapshotUntil = Date.now() + 1500;
@@ -173,6 +174,7 @@ async function handleLegacyCommand(request) {
 
     sendRuntimeMessage({
         type: 'COMMAND_RESULT',
+        readRedacted,
         data: {
             requestId: data.requestId,
             sourceClientId: data.sourceClientId,
@@ -186,6 +188,10 @@ async function handleLegacyCommand(request) {
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (request.type === 'VCP_RECEIPT_DOCUMENT') {
+        sendResponse(true);
+        return false;
+    }
     if (request.type === 'CLEAR_STATE') {
         lastStableContentHash = '';
         lastStructureHash = '';

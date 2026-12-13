@@ -1336,6 +1336,7 @@ mainChatSettingsPresentationOwner.configureStartup({
     ownedRendererSubscriptions.add({ dispose: () => { nativeHistoryRefresh?.dispose(); nativeHistoryRefresh = null; } });
     ownedRendererSubscriptions.add(createNativeExecutionStatus({
         container: chatMessagesDiv.parentElement, api: chatAPI, ownerWindow: window,
+        notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
         createObservedFrame: streamManager.createObservedFrame,
         onLiveStreamPressure: payload => contextPressure?.setLiveStream(payload),
         setInterruptTarget: mainChatSendOwner.setInterruptTarget,

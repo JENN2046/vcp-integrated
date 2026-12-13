@@ -97,7 +97,7 @@ function isReasoningOnlyNonStreamResponse(rawResponseText) {
   return !hasVisibleContent(message.content) && hasReasoningOnlySignal(message, choice);
 }
 
-function readCoordinationText(rawResponseText) {
+function readScopedText(rawResponseText) {
   const { parsedJson, message, choice } = parseNonStreamResponse(rawResponseText);
   if (!parsedJson) return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_INVALID_JSON' };
   if (parsedJson.error || !message || isMalformedFunctionCall(choice) || hasNativeToolCallPayload(message)) {
@@ -332,7 +332,7 @@ class NonStreamHandler {
       );
     };
 
-    if (this.context.studioCoordination) {
+    if (this.context.studioCoordination || this.context.recoveryAdvice) {
       // This authorized text-only turn has no tool loop or semantic retry.
       // Use the original response once and retain only a categorical failure.
       let text;
@@ -344,7 +344,7 @@ class NonStreamHandler {
         return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_BODY_READ_FAILED' };
       }
       endNonStream(firstAiAPIResponse, text);
-      return readCoordinationText(text);
+      return readScopedText(text);
     }
 
     const firstReadResult = await readNonStreamResponseWithSemanticRetry({

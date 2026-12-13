@@ -9,6 +9,7 @@ const { nativeGamePrompts } = require('../modules/nativeGamePrompts');
 const { CoreJev, configuredJev } = require('./jev');
 const { CoreCdsIndex } = require('./cdsIndex');
 const { CoreRunner } = require('./runner');
+const { describeRecovery } = require('./workRecovery');
 const { createGrantReader, denied } = require('./nativeCapabilityGrants');
 const native = require('../modules/requestExecutionContext');
 const { isCoreGroupMode } = require('./group');
@@ -51,7 +52,7 @@ function regenerationTarget(id, revision, body) {
 }
 
 class CoreService {
-    constructor({ directory, workspace, chat, agentManager, remoteConfig, orderChat, studioCoordination, dwsEmployee, jsoDingTalk, modelCatalog, defaultAgentModel, nativeStickers, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
+    constructor({ directory, workspace, chat, agentManager, remoteConfig, orderChat, studioCoordination, dwsEmployee, jsoDingTalk, modelCatalog, defaultAgentModel, nativeStickers, recoveryAdvice = false, continuity = false, delegateHighlights = false, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
         if (!path.isAbsolute(directory) || directory === path.parse(directory).root) throw failure('CORE_DATA_DIRECTORY_REQUIRED');
         fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
         directory = fs.realpathSync(directory);
@@ -74,7 +75,7 @@ class CoreService {
                 if (bound && bound.value !== remoteConfig.origin) throw failure('CORE_REMOTE_ORIGIN_CHANGED');
                 this.remote = new (require('./remoteAccess').RemoteAccess)(this, remoteConfig);
                 this.local.remote = this.remote;
-                this.store.db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('remote_origin',?)").run(remoteConfig.origin);
+                if (!bound) this.store.db.prepare("INSERT OR IGNORE INTO core_metadata VALUES('remote_origin',?)").run(remoteConfig.origin);
             }
             this.jsoDingTalk = jsoDingTalk && new (require('./jsoDingTalk').JsoDingTalk)(this, jsoDingTalk);
         } catch (error) {
@@ -107,6 +108,7 @@ class CoreService {
             catch (error) { console.warn('[Core] DWS entry unavailable', error.code || error.name); }
         }
         this.runner = new CoreRunner({
+            recoveryAdvice, continuity, delegateHighlights,
             recoverAuthority: work => this.recoverAuthority(work),
             isExternalWork: work => work.principal.startsWith('dws:'),
             grantsForTopic: topic => this.grantsForTopic(topic),
@@ -1028,7 +1030,7 @@ class CoreService {
             const { topic } = scope(req, 'read');
             const work = this.store.work(req.params.id);
             if (!work || work.conversation_id !== topic.key) throw failure('WORK_NOT_FOUND', 404);
-            const tasks = await this.runner.agentAssistant.list(work);
+            const tasks = await this.runner.agentAssistant.list(work,{verify:!!this.runner.continuity});
             scope(req, 'read');
             res.json({ tasks });
         }));
@@ -1047,16 +1049,23 @@ class CoreService {
         }));
         router.get('/:workspace/:key/works', route(async (req, res) => {
             const { actor, topic } = scope(req, 'read');
-            const works = this.store.db.prepare(`SELECT id, principal, status, user_message_id AS messageId,
+            const list = () => this.store.db.prepare(`SELECT id, principal, status, user_message_id AS messageId,
                 reply_message_id AS replyId, error_code AS errorCode, created_at AS createdAt,
                 json_extract(frozen_config_json,'$.model') AS model
-                FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100`).all(topic.key)
-                .map(({ principal, ...work }) => ({ ...work, owner: principal === actor.principal,
-                    tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id),
- }));
-            const tasks = await Promise.all(works.map(work => this.runner.agentAssistant.list(this.store.work(work.id))));
+                FROM works WHERE conversation_id=? AND (status IN ('review_required','running','waiting_approval','cancelling') OR id IN (
+                    SELECT id FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100
+                )) ORDER BY admitted_seq DESC,rowid DESC`).all(topic.key,topic.key);
+            const tasks = new Map(await Promise.all(list().map(async work =>
+                [work.id, await this.runner.agentAssistant.list(this.store.work(work.id),{verify:!!this.runner.continuity})])));
             scope(req, 'read');
-            res.json({ works: works.map((work, index) => ({ ...work, tasks: tasks[index] })),
+            // An async task lookup can race with release or a new tool receipt.
+            res.json({ works: list().map(({ principal, ...work }) => ({
+                ...work, owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
+                persistence:this.runner.persistenceStatus(topic.key,work),
+                continuity:this.runner.continuity?.describe(work,tasks.get(work.id)||[]),
+                recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[]),
+                tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id)
+            })),
                 flowlock: this.runner.flowlock.state(topic.key, actor.principal) });
         }));
         router.post('/:workspace/:key/flowlock', route((req, res) => {
@@ -1223,7 +1232,7 @@ class CoreService {
             const { actor, topic } = scope(req, 'read');
             res.json({ receipt: this.store.steeringReceipt(topic.key, actor.principal, req.query.requestId, req.params.id) });
         }));
-        router.post('/:workspace/:key/works/:id/:action', route((req, res) => {
+        router.post('/:workspace/:key/works/:id/:action', route(async (req, res) => {
             const { actor, topic } = scope(req, 'execute');
             const { id, action } = req.params;
             if (action === 'steer') {
@@ -1239,7 +1248,21 @@ class CoreService {
             }
             if (!['cancel', 'release'].includes(action)) throw failure('CORE_COMMAND_NOT_MIGRATED', 409);
             if (action === 'release' && req.body?.confirmed !== true) throw failure('WORK_REVIEW_CONFIRMATION_REQUIRED', 400);
-            const result = this.store.control(topic.key, actor.principal, req.body?.requestId, id, action);
+            let tasks;
+            if (action === 'release') {
+                const work=this.store.work(id);
+                if (work?.status==='review_required' && work.principal===actor.principal && work.conversation_id===topic.key) {
+                    tasks=await this.runner.agentAssistant.list(work,{verify:!!this.runner.continuity});
+                    const live=scope(req,'execute');
+                    if(live.actor.principal!==actor.principal || live.topic.key!==topic.key)
+                        throw failure('WORK_CONTROL_FORBIDDEN',403);
+                }
+            }
+            const result = this.store.control(topic.key,actor.principal,req.body?.requestId,id,action,req.body?.evidenceVersion,tasks);
+            if (result.status === 'review_released') {
+                this.runner.advice?.cancel(id);
+                this.runner.agentAssistant.highlights?.cancel(id);
+            }
             if (result.status === 'cancelling') this.runner.cancel(topic.key, id);
             this.runner.publish(topic.key, 'work_state', result);
             this.runner.wake();
@@ -1324,6 +1347,7 @@ class CoreService {
         this.dws?.beginDrain();
         this.compaction.beginDrain();
         this.runner.beginDrain();
+        this.investigationsClosed ??= this.studioCoordination?.checks?.close();
         this.remote?.speech?.close();
         this.remote?.wsTickets.clear();
         for (const observer of this.observers) observer.end();
@@ -1336,6 +1360,7 @@ class CoreService {
         await this.compaction.close();
         const jev = this.jev?.close();
         await this.runner.close();
+        await this.investigationsClosed;
         await this.timedTasks?.close();
         await jev;
         await this.cds.close();

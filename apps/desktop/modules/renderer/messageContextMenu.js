@@ -885,6 +885,7 @@ function sharedRegenerationError(error) {
         CORE_REGENERATION_AUTHORITY_UNCONFIRMED: '无法核对原请求的 Core 设备身份。请求仍未确认，草稿已保留。',
         SHARED_TOPIC_BUSY: '此话题还有执行正在处理，请查看任务状态。',
         SHARED_READ_ONLY: '此共享话题当前为只读。',
+        WORK_REVIEW_REQUIRED: '请展开「任务状态」核对原请求，或新建话题继续。',
         SHARED_RESULT_REQUIRES_REVIEW: '原执行结果尚待核对，请查看任务状态。',
         SHARED_REGENERATION_NO_TERMINAL: '未收到完整回复，请查看任务状态。',
         SHARED_REGENERATION_TARGET_UNAVAILABLE: '只能重新生成当前上下文中已完成的回复。',

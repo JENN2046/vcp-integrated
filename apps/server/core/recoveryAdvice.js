@@ -1,0 +1,114 @@
+'use strict';
+
+const { withRecoveryCapacity } = require('./recoveryCapacity');
+
+const { createHash } = require('node:crypto');
+const { CoreTurnSink } = require('./turnSink');
+const { readEvidence } = require('./workRecovery');
+const { advise } = require('../modules/workRecoveryAdvice');
+
+const principal = 'internal:work-advice-v1';
+
+function snapshot(store, work, evidence) {
+    const tasks = store.db.prepare(`SELECT id,invocation_id,state,revision FROM core_aa_tasks
+        WHERE work_id=? ORDER BY rowid`).all(work.id);
+    const key = createHash('sha256').update(JSON.stringify([work.id, work.principal,
+        work.error_code ?? work.errorCode, evidence, tasks])).digest('hex');
+    return { key, tasks };
+}
+
+class RecoveryAdvice {
+    constructor(runner) {
+        this.runner = runner;
+        this.pending = new Map();
+    }
+
+    // Only called for a new transition, including an interrupted Work fenced
+    // by the existing startup recovery. Reads and SSE never dispatch a model.
+    start(id) {
+        if (this.runner.draining || this.pending.has(id)) return;
+        const controller = new AbortController();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+        const done = Promise.resolve().then(() => this.inspect(id, signal))
+            .catch(() => { /* Advice is optional and cannot change Work settlement. */ })
+            .finally(() => this.pending.delete(id));
+        this.pending.set(id, { controller, done });
+    }
+
+    read(work, evidence) {
+        const { store } = this.runner;
+        const { key } = snapshot(store, work, evidence);
+        const result = store.commandReceipt(principal, 'answer_' + key);
+        if (result) return JSON.parse(result.result_json);
+        if (this.pending.get(work.id)?.key === key) return { state: 'checking' };
+        if (store.commandReceipt(principal, 'claim_' + key)) return { state: 'unavailable' };
+    }
+
+    async inspect(id, signal) {
+        const { runner } = this;
+        const { store, chat } = runner;
+        signal.throwIfAborted();
+        const work = store.work(id);
+        if (work?.status !== 'review_required' || work.group_ordinal !== null || work.pending_final_json ||
+            work.reply_message_id || !/^(desktop|mobile):/.test(work.principal)) return;
+        const topic = runner.resolveAcceptedTopic(work);
+        const config = JSON.parse(work.frozen_config_json);
+        if (topic?.ownerType !== 'agent' || !config.model || config.game || config.sponsoredByWorkId) return;
+        const evidence = readEvidence(store, id);
+        const { key, tasks } = snapshot(store, work, evidence);
+        // No inference is needed for a missing reply with no tool or task to investigate.
+        if (!tasks.length && !evidence.some(row => row.state === 'unknown')) return;
+        this.pending.get(id).key = key;
+        const current = () => {
+            if (runner.draining) return false;
+            const row = store.work(id);
+            return row?.status === 'review_required' && row.principal === work.principal &&
+                row.conversation_id === topic.key && runner.resolveAcceptedTopic(row)?.ownerId === topic.ownerId &&
+                snapshot(store, row, readEvidence(store, id)).key === key;
+        };
+        const fence = () => {
+            signal.throwIfAborted();
+            if (!current()) throw Error('ADVICE_FENCED');
+        };
+        let claimed = false;
+        store.command(principal, 'claim_' + key, { key }, () => {
+            fence();
+            claimed = true;
+            return { claimed: true };
+        });
+        if (!claimed) return;
+        let response;
+        const sink = new CoreTurnSink({ signal, observe() {}, commit: text => {
+            fence();
+            response = text.trim();
+        } });
+        let result = { state: 'unavailable' };
+        try {
+            const choices = await withRecoveryCapacity(signal,()=>advise({ chat, config, signal, fence, workspace: topic.workspace,
+                workId: 'advice_' + key, evidence, tasks, sink }));
+            if (!signal.aborted && sink.committed && choices.includes(response)) {
+                result = { state: 'ready', action: response };
+            }
+        } catch { /* Fail closed, no provider retry or free-form fallback. */ }
+        if (runner.draining || signal.aborted && signal.reason?.name !== 'TimeoutError') return;
+        if (current()) store.command(principal, 'answer_' + key, { key }, () => result);
+        // Invalidate even a discarded check. A changed receipt must not leave
+        // an old "checking" indicator on the client, or resurrect a release.
+        this.pending.get(id).key = null;
+        if (store.work(id)?.status === 'review_required') {
+            runner.publish(topic.key, 'work_state', { workId: id, status: work.status });
+        }
+    }
+
+    cancel(id) {
+        this.pending.get(id)?.controller.abort();
+    }
+
+    drain() {
+        for (const task of this.pending.values()) task.controller.abort();
+        this.closed ??= Promise.allSettled([...this.pending.values()].map(task => task.done));
+        return this.closed;
+    }
+}
+
+module.exports = { RecoveryAdvice };

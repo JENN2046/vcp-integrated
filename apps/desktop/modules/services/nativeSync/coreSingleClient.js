@@ -415,10 +415,10 @@ class CoreSingleClient {
         return this.runtime.send(this.route(mapping, 'compact/cancel'), { body: { requestId: pending.requestId } });
     }
 
-    async control(descriptor, executionId, action, requestId = randomUUID()) {
+    async control(descriptor, executionId, action, requestId = randomUUID(), evidenceVersion) {
         const mapping = this.mapping(descriptor);
         const result = await this.runtime.send(this.route(mapping, 'works/' + encodeURIComponent(executionId) + '/' + action),
-            { body: { requestId, ...(action === 'release' && { confirmed: true }) } });
+            { body: { requestId, ...(action === 'release' && { confirmed: true, evidenceVersion }) } });
         return { ...result, success: true, submitted: result.status === 'cancelling' || result.status === 'cancelled' };
     }
 
@@ -482,14 +482,18 @@ class CoreSingleClient {
         for (const work of works.filter(work => active.has(work.status))) {
             const known = this.previews.get(work.id) || { executionId: work.id, sharedId: mapping.sharedId, text: '',
                 connection: 'online', native: { kind: 'shared_session', state: work.status } };
-            known.canCancel = work.owner && ['queued', 'running', 'waiting_approval'].includes(work.status);
+            known.canCancel = !work.persistence && work.owner && ['queued', 'running', 'waiting_approval'].includes(work.status);
             this.previews.set(work.id, known);
         }
-        return { enabled: true, connection: 'online', freshness: 'current', observedAt: Date.now(), topic, coreFlowlock: flowlock,
+        return { enabled: true, core: true, readOnly: this.runtime.readOnly === true || this.runtime.canExecute?.() === false,
+            connection: 'online', freshness: 'current', observedAt: Date.now(), topic, coreFlowlock: flowlock,
             executions: works.map(work => ({ ...work, shared: true, replyMessageId: work.replyId,
+                toolInvocations: (work.tools || []).map(call => ({
+                    invocationId: call.id, pluginName: call.name, state: call.status, errorCode: call.errorCode,
+                })),
                 nativeTasks: (work.tasks || []).map(task => ({ ...task, nativeTaskId: task.id, agentBaseName: task.agent,
-                    stopAllowed: work.owner && ['accepted', 'waiting', 'running'].includes(task.state), resultRef: task.revision === 1 ? task.id : null })), state: work.status, requestId: work.id, canCancel: work.owner && active.has(work.status),
-                canAbandon: work.owner && work.status === 'review_required' })),
+                    stopAllowed: work.owner && ['accepted', 'waiting', 'running'].includes(task.state), resultRef: task.revision === 1 ? task.id : null })), state: work.status, requestId: work.id, canCancel: !work.persistence && work.owner && active.has(work.status),
+                canAbandon: work.owner === true && work.status === 'review_required' && work.recovery?.canRelease === true && !!work.recovery.evidenceVersion })),
             serverSessions: [...this.previews.values()].filter(item => item.sharedId === mapping.sharedId) };
     }
 
@@ -568,7 +572,7 @@ class CoreSingleClient {
                 context: { ...data.context, groupId: topic.ownerId, topicId: topic.topicId } });
             return;
         }
-        if (type === 'native_task' || type === 'flowlock_state') { r.notifyExecutionStatus({ topic }); return; }
+        if (type === 'native_task' || type === 'flowlock_state' || type === 'persistence_error') { r.notifyExecutionStatus({ topic }); return; }
         if (type === 'change_seq') {
             const local = mapping.local;
             if (data.seq !== this.lastSeq || this.lastKey !== mapping.sharedId) {

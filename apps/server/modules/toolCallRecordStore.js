@@ -645,7 +645,22 @@ async function clearAll() {
   return { status: 'success', deleted: info.changes || 0 };
 }
 
+// Corroboration only. A host return never proves a remote side effect.
+function readToolReceipt(recordId, toolName) {
+  if (!db || !config.enabled || !recordId || !toolName) return 'unknown';
+  try {
+    const row = db.prepare(`SELECT status, success, finished_at_ms FROM tool_call_records
+      WHERE id=? AND tool_name=?`).get(recordId, toolName);
+    if (row?.status === 'running' && row.finished_at_ms == null) return 'pending';
+    if (!row?.finished_at_ms) return 'unknown';
+    if (row.status === 'success' && row.success === 1) return 'host_returned';
+    if (row.status === 'failure' && row.success === 0) return 'host_error';
+  } catch { /* Optional records may be unavailable during cleanup or shutdown. */ }
+  return 'unknown';
+}
+
 module.exports = {
+  readToolReceipt,
   initialize,
   shutdown,
   getConfig,
