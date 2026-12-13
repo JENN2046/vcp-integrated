@@ -52,7 +52,7 @@ function regenerationTarget(id, revision, body) {
 }
 
 class CoreService {
-    constructor({ directory, workspace, chat, agentManager, remoteConfig, orderChat, studioCoordination, dwsEmployee, jsoDingTalk, modelCatalog, defaultAgentModel, nativeStickers, recoveryAdvice = false, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
+    constructor({ directory, workspace, chat, agentManager, remoteConfig, orderChat, studioCoordination, dwsEmployee, jsoDingTalk, modelCatalog, defaultAgentModel, nativeStickers, recoveryAdvice = false, continuity = false, delegateHighlights = false, cdsBinary = process.env.VCP_CORE_CDS_BINARY, jevService = configuredJev(), gameEnabled = process.env.VCP_CORE_ENABLE_GAME === '1' }) {
         if (!path.isAbsolute(directory) || directory === path.parse(directory).root) throw failure('CORE_DATA_DIRECTORY_REQUIRED');
         fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
         directory = fs.realpathSync(directory);
@@ -108,7 +108,7 @@ class CoreService {
             catch (error) { console.warn('[Core] DWS entry unavailable', error.code || error.name); }
         }
         this.runner = new CoreRunner({
-            recoveryAdvice,
+            recoveryAdvice, continuity, delegateHighlights,
             recoverAuthority: work => this.recoverAuthority(work),
             isExternalWork: work => work.principal.startsWith('dws:'),
             grantsForTopic: topic => this.grantsForTopic(topic),
@@ -1030,7 +1030,7 @@ class CoreService {
             const { topic } = scope(req, 'read');
             const work = this.store.work(req.params.id);
             if (!work || work.conversation_id !== topic.key) throw failure('WORK_NOT_FOUND', 404);
-            const tasks = await this.runner.agentAssistant.list(work);
+            const tasks = await this.runner.agentAssistant.list(work,{verify:!!this.runner.continuity});
             scope(req, 'read');
             res.json({ tasks });
         }));
@@ -1056,11 +1056,12 @@ class CoreService {
                     SELECT id FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100
                 )) ORDER BY admitted_seq DESC,rowid DESC`).all(topic.key,topic.key);
             const tasks = new Map(await Promise.all(list().map(async work =>
-                [work.id, await this.runner.agentAssistant.list(this.store.work(work.id))])));
+                [work.id, await this.runner.agentAssistant.list(this.store.work(work.id),{verify:!!this.runner.continuity})])));
             scope(req, 'read');
             // An async task lookup can race with release or a new tool receipt.
             res.json({ works: list().map(({ principal, ...work }) => ({
                 ...work, owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
+                continuity:this.runner.continuity?.describe(work,tasks.get(work.id)||[]),
                 recovery: describeRecovery(this, { ...work, principal }, actor),
                 tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id)
             })),
@@ -1247,7 +1248,10 @@ class CoreService {
             if (!['cancel', 'release'].includes(action)) throw failure('CORE_COMMAND_NOT_MIGRATED', 409);
             if (action === 'release' && req.body?.confirmed !== true) throw failure('WORK_REVIEW_CONFIRMATION_REQUIRED', 400);
             const result = this.store.control(topic.key, actor.principal, req.body?.requestId, id, action);
-            if (result.status === 'review_released') this.runner.advice?.cancel(id);
+            if (result.status === 'review_released') {
+                this.runner.advice?.cancel(id);
+                this.runner.agentAssistant.highlights?.cancel(id);
+            }
             if (result.status === 'cancelling') this.runner.cancel(topic.key, id);
             this.runner.publish(topic.key, 'work_state', result);
             this.runner.wake();

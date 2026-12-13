@@ -61,6 +61,7 @@ function runSuite(suite, args) {
                 ...(process.env.JSO_TEST_ROOT && { JSO_TEST_ROOT: process.env.JSO_TEST_ROOT }),
                 HOME: run,
                 CHROME_BIN: browser,
+                ...(process.env.VCP_TEST_MV3 === "1" && { VCP_TEST_MV3: "1" }),
                 LANG: 'C.UTF-8',
                 TMPDIR: run,
                 FIX03_FIXTURE_ROOT: run,

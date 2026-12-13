@@ -1,4 +1,5 @@
 <script setup>
+import {continuityLines} from '../../desktop/modules/renderer/workContinuity.mjs';
 import MobileIcon from './MobileIcon.vue';
 import VoiceOrb from './VoiceOrb.vue';
 import VoiceStage from './VoiceStage.vue';
@@ -233,6 +234,12 @@ async function refreshCore(topic, readApi, context, current) {
  attachmentStates.value=Object.fromEntries(rows.flatMap(message=>message.attachments.map(item=>[
   message.id+'/'+item.id,{state:'available',type:item.type}
  ])));
+ // A late browser receipt or child completion invalidates earlier consent.
+ for(const id of Object.keys(reviewChecks.value)){
+  const previous=jobs.value.find(job=>job.id===id), next=works.find(job=>job.id===id);
+  const snapshot=job=>JSON.stringify([job?.status,job?.tools,job?.tasks,job?.continuity,job?.recovery?.evidence]);
+  if(!next||!previous||snapshot(previous)!==snapshot(next))delete reviewChecks.value[id];
+ }
  jobs.value=works.map(work=>({...work,topicKey:topic.key,state:work.status,own:work.owner,core:true}));
  historyContextReady.value=true;online.value=true;historyProgress.value=null;
  topic.messageCount=rows.length;
@@ -2430,6 +2437,9 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
     <article v-for="j in displayJobs" :key="j.id" class="execution-job" tabindex="-1" :data-exec-id="j.id" :data-state="j.state">
      <div class="execution-row"><span class="execution-label"><MobileIcon :name="j.state==='completed'?'check':'work'"/>{{executionLabel(j)}}<template v-if="j.steps?.length"> · {{j.steps.filter(s=>s.state==='completed').length}} / {{j.stepCount}} 位成员</template></span>
      <button v-if="j.own && ['queued','running','waiting_approval'].includes(j.state)" :data-cancel-id="j.id" @click="cancel(j.id)">{{j.steps?'中止本轮群聊':'请求取消本次回复'}}</button></div>
+     <section v-if="j.continuity" class="work-continuity" aria-label="恢复进度">
+      <p v-for="(line,n) in continuityLines(j,!coreDisconnected&&!jobsError)" :key="n">{{line}}</p>
+     </section>
      <p v-if="j.core&&j.state==='waiting_approval'" role="status">请在桌面审批面板处理此任务。</p>
      <div v-if="j.core && (workMessageNames.get(j.messageId)||workTime(j.createdAt))" class="work-meta">
       <span v-if="workMessageNames.get(j.messageId)">{{workMessageNames.get(j.messageId)}}</span><time v-if="workTime(j.createdAt)">{{workTime(j.createdAt)}}</time>
@@ -2442,7 +2452,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <details v-for="task in j.nativeTasks" :key="task.nativeTaskId" class="native-aa-task" :data-task-id="task.nativeTaskId" :data-state="task.state">
       <summary>{{nativeTaskLabels[task.state]}} · {{task.agentBaseName}}</summary>
       <small>任务 {{task.nativeTaskId}}<br>调用 {{task.invocationId}}<template v-if="task.stepId && task.stepId!==j.id"><br>群聊步骤 {{task.stepId}}</template></small>
-      <p v-if="task.summary">{{task.summary}}</p>
+      <p v-if="task.summary&&(task.highlight||task.archive!=='verified')">{{task.summary}}</p>
       <p v-if="task.reviewRequired">{{task.reviewResolved?'已记录人工核对；原生任务状态仍按上方记录显示。':'请在原生宿主核对任务与可能的工具副作用。'}}</p>
       <button v-if="task.resultRef" class="native-result-read" @click="showNativeResult(j,task)">查看已核对报告</button>
      </details>
@@ -2548,3 +2558,8 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
   </template>
  </div>
 </template>
+
+<style scoped>
+.work-continuity { border-inline-start: 3px solid currentColor; padding-inline-start: .75rem; overflow-wrap: anywhere; }
+.work-continuity p { margin: .35rem 0; line-height: 1.55; }
+</style>

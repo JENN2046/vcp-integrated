@@ -3,6 +3,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { randomUUID } = require('node:crypto');
 const local = new AsyncLocalStorage();
 const nativeTaskProviders = new Map();
+const transportObservers = new Set();
 
 // Keep a reference to this request's fence when a later approval arrives on
 // a different socket, outside the request's AsyncLocalStorage context.
@@ -275,6 +276,22 @@ module.exports = {
         if (!schedule) throw toolError('CORE_TIMED_RUNTIME_REQUIRED');
         return trackToolInvocation({ pluginName: task.tool_call.tool_name, recordId },
             dispatch => dispatch(invocation => schedule(task, invocation.invocationId)));
+    },
+    reserveObservation(requestId,kind) {
+        const scope = local.getStore();
+        if (!scope?.invocation || !scope.bridge?.reserveObservation) return null;
+        scope.fence();
+        return scope.bridge.reserveObservation(scope.invocation,requestId,kind);
+    },
+    observeTransport(fn) {
+        transportObservers.add(fn);
+        return () => transportObservers.delete(fn);
+    },
+    observeReceipt(data) {
+        for (const receive of transportObservers) {
+            try { if (receive(data)) return true; } catch { /* no inferred success */ }
+        }
+        return false;
     },
     currentSignal: () => local.getStore()?.signal, currentWork: () => local.getStore()?.workId || null,
     assertToolsAllowed, assertToolBatch, trackToolInvocation, approvalOwner,

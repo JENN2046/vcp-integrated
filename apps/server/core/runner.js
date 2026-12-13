@@ -9,8 +9,9 @@ const { failure, isolatedStudioResponseReview } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
 
 class CoreRunner {
-    constructor({ store, chat, recoveryAdvice, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic }) {
+    constructor({ store, chat, recoveryAdvice, continuity, delegateHighlights, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic }) {
         this.store = store;
+        if (continuity === true) this.continuity = new (require('./invocationContinuity').InvocationContinuity)(this);
         if (recoveryAdvice === true) this.advice = new (require('./recoveryAdvice').RecoveryAdvice)(this);
         this.trajectory = trajectory;
         this.chat = chat;
@@ -32,6 +33,8 @@ class CoreRunner {
         const { CoreAgentAssistant } = require('./agentAssistant');
         const publish = (key, type, value) => this.publish(key, type, value);
         this.agentAssistant = new CoreAgentAssistant({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic: this.grantsForTopic, resolveAgentAlias, trajectory });
+        if (this.continuity && delegateHighlights === true)
+            this.agentAssistant.highlights = new (require('./delegationHighlights').DelegationHighlights)(this);
         const { CoreFlowlock } = require('./flowlock');
         this.flowlock = new CoreFlowlock({ store, resolveTopic: resolveAcceptedTopic, send, publish, isCompacting });
     }
@@ -49,7 +52,10 @@ class CoreRunner {
     recover() {
         const reviews = this.store.recover(this.recoverAuthority,
             (work, content) => this.flowlock.afterFinal(work, content));
-        if (this.advice) for (const id of reviews) this.advice.start(id);
+        for (const id of reviews) {
+            this.advice?.start(id);
+            this.agentAssistant.highlights?.start(id);
+        }
         const parents = this.store.db.prepare(`SELECT p.* FROM works p
             WHERE p.status='completed' AND EXISTS(SELECT 1 FROM works c
                 WHERE json_extract(c.frozen_config_json, '$.sponsoredByWorkId')=p.id
@@ -272,6 +278,8 @@ class CoreRunner {
                     agentAlias: agent.agentAlias, agentPrompt: agent.systemPrompt,
                     phase: () => this.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=? AND dispatched=0').run(id),
                     bridge: {
+                        ...(this.continuity && { reserveObservation: (invocation,requestId,kind) =>
+                            this.continuity.reserve(work,invocation,requestId,kind) }),
                         onToolDispatch: ({ invocationId, pluginName, recordId }) => {
                             fence();
                             this.store.db.prepare("INSERT INTO work_invocations (id,work_id,plugin_name,record_id,status) VALUES(?,?,?,?,'dispatched')")
@@ -370,18 +378,24 @@ class CoreRunner {
         });
         this.publish(key, 'flowlock_state', {});
         observe('work_state', result);
-        if (result.status === 'review_required' && !signal.aborted && state.status !== 'cancelling') this.advice?.start(id);
+        if (result.status === 'review_required' && !signal.aborted && state.status !== 'cancelling') {
+            this.advice?.start(id);
+            this.agentAssistant.highlights?.start(id);
+        }
     }
 
     beginDrain() {
         this.draining = true;
+        this.continuity?.unsubscribe();
         this.flowlock.beginDrain();
         this.advice?.drain();
+        this.highlightsClosed ??= this.agentAssistant.highlights?.close();
     }
     async close() {
         this.beginDrain();
         this.agentAssistant.close();
         await this.advice?.closed;
+        await this.highlightsClosed;
         await this.flowlock.close();
         for (const runtime of this.running.values()) runtime.controller.abort();
         await Promise.allSettled([...this.running.values()].map(runtime => runtime.done));

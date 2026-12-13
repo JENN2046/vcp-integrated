@@ -122,7 +122,10 @@ class CoreAgentAssistant {
             .run(identity.nativeTaskId, work.id, identity.invocationId, JSON.stringify(identity));
         this.update(work, identity, { state: 'accepted' });
         return {
-            identity, core: true, observe: value => this.update(work, identity, value),
+            identity, core: true, observe: value => {
+                this.update(work,identity,value);
+                if (value.state==='completed') this.highlights?.start(work.id);
+            },
             requests: {
                 execute: body => this.runRound(work, identity, body, persona, grantReader),
                 confirmFinal: requestId => {
@@ -207,20 +210,54 @@ class CoreAgentAssistant {
         } finally { this.attempts.delete(taskId); }
     }
 
-    async list(work) {
+    async list(work,{verify=false}={}) {
         const rows = this.store.db.prepare('SELECT * FROM core_aa_tasks WHERE work_id=? ORDER BY rowid').all(work.id);
         return Promise.all(rows.map(async row => {
             const identity = JSON.parse(row.identity_json);
+            const link = { id:row.id, invocationId:row.invocation_id, agent:identity.agentBaseName };
+            const unverified = { ...link, state:'unknown', revision:0, archive:'unverified' };
+            if (verify && !this.validLink(work,row,identity)) return unverified;
             if (!terminal.has(row.state)) {
                 let projection;
                 try { projection = await native.queryNativeTask(plugin, identity); }
                 catch { projection = { state: 'unknown' }; }
-                this.update(work, identity, projection);
+                if (this.closed) return unverified;
+                try { this.update(work, identity, projection); }
+                catch (error) {
+                    if (!verify || !(error.code?.startsWith('NATIVE_RESULT_') || error.code==='ENOENT')) throw error;
+                    return unverified;
+                }
                 row = this.row(row.id);
             }
-            return { id: row.id, invocationId: row.invocation_id, agent: identity.agentBaseName,
-                state: row.state, revision: row.revision };
+            const task = { ...link, state:row.state, revision:row.revision };
+            if (!verify || !terminal.has(row.state)) return task;
+            // A prior terminal projection is not proof that the archive is
+            // still readable. Never replace the durable state on a bad read.
+            let archive;
+            try { archive = this.checkedArchive(work,row); } catch { return unverified; }
+            if (!archive || archive.state!==row.state || archive.revision!==row.revision) return unverified;
+            // Generate the excerpt from the hash-verified body, not a mutable
+            // summary field or an invented parent reply.
+            const text = archive.resultContent.replace(/\s+/gu,' ').trim();
+            const highlight=this.highlights?.excerpt(work,row.id,archive);
+            return { ...task, archive:'verified', ...(highlight&&{highlight}), ...(row.state==='completed'&&text&&{
+                summary:text.length>240?text.slice(0,240)+'…':text
+            }) };
         }));
+    }
+
+    checkedArchive(work,row) {
+        const identity=JSON.parse(row.identity_json);
+        if (!this.validLink(work,row,identity)) return null;
+        return native.verifyNativeTaskArchive(plugin,identity);
+    }
+
+    validLink(work,row,identity) {
+        return identity.nativeTaskId===row.id && identity.invocationId===row.invocation_id &&
+            identity.pluginName===plugin && (identity.nativeRequestId===work.id ||
+                /^core-timed-[a-f0-9]{64}$/.test(identity.nativeRequestId)) &&
+            !!this.store.db.prepare(`SELECT 1 FROM work_invocations WHERE id=? AND work_id=? AND plugin_name=?
+                AND record_id IS ?`).get(row.invocation_id,work.id,plugin,identity.recordId??null);
     }
 
     async stop(work, taskId) {
@@ -235,7 +272,9 @@ class CoreAgentAssistant {
     result(work, taskId) {
         const link = this.link(work, plugin, taskId);
         if (!link) throw failure('NATIVE_TASK_NOT_FOUND', 404);
-        const archive = native.verifyNativeTaskArchive(plugin, link.identity);
+        let archive;
+        try { archive = this.checkedArchive(work,this.row(taskId)); }
+        catch { throw failure('NATIVE_TASK_RESULT_UNCONFIRMED'); }
         if (!archive) throw failure('NATIVE_TASK_RESULT_UNCONFIRMED');
         this.update(work, link.identity, archive);
         return { id: taskId, state: archive.state, revision: archive.revision, content: archive.resultContent };

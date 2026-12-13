@@ -186,6 +186,10 @@ async function handleLegacyCommand(request) {
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (request.type === 'VCP_RECEIPT_DOCUMENT') {
+        sendResponse(true);
+        return false;
+    }
     if (request.type === 'CLEAR_STATE') {
         lastStableContentHash = '';
         lastStructureHash = '';

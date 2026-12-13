@@ -4,6 +4,7 @@ importScripts(
     'webcore/web-agent-runtime-core.js',
     'webcore/chrome-adapter.js',
     'webcore/web-agent-entity-arbiter.js',
+    'receipt-continuity.js',
     'jev-ws-proxy.js'
 );
 
@@ -219,7 +220,7 @@ function sendClientHello() {
             protocolVersion: runtimeIdentity.protocolVersion,
             clientKind: runtimeIdentity.clientKind,
             extensionVersion: chrome.runtime.getManifest()?.version || 'unknown',
-            capabilities: runtimeIdentity.capabilities,
+            capabilities: [...(runtimeIdentity.capabilities||[]),'receipt-v1'],
             snapshotBackends: runtimeIdentity.snapshotBackends,
             actionBackends: runtimeIdentity.actionBackends,
             featureSettings: {
@@ -333,6 +334,7 @@ function connect(options = {}) {
                 reconnectTimerId = null;
             }
             sendClientHello();
+            void receiptContinuity.replay(socket).catch(()=>{});
             updateIcon();
             broadcastStatusUpdate(); // 广播最新状态
             // 心跳句柄属于具体 socket 代次，close 时由同一闭包可靠清理。
@@ -350,8 +352,12 @@ function connect(options = {}) {
         };
 
         socket.onmessage = (event) => {
-            console.log('Message from server:', event.data);
+            if (ws !== socket) return;
             const message = JSON.parse(event.data);
+            if (message.type==='bridgeAck'||message.type==='bridgePullRead') {
+                void receiptContinuity.receive(socket,message).catch(()=>{});
+                return;
+            }
             
             if (jevWsProxy.handleMessage(socket, message)) return;
 
@@ -402,7 +408,7 @@ function connect(options = {}) {
                 });
             } else if (message.type === 'command') {
                 const commandData = message.data;
-                console.log('Received commandData:', commandData);
+                receiptContinuity.remember(socket,commandData);
                 // 检查是否是 open_url 指令
                 if (commandData.command === 'open_url' && commandData.url) {
                     console.log('Handling open_url command. URL:', commandData.url);
@@ -419,23 +425,21 @@ function connect(options = {}) {
                         if (chrome.runtime.lastError) {
                             const errorMessage = `创建标签页失败: ${chrome.runtime.lastError.message}`;
                             console.error('Error creating tab:', errorMessage);
-                            if (ws && ws.readyState === WebSocket.OPEN) {
-                                ws.send(JSON.stringify({
-                                    type: 'command_result',
-                                    data: {
-                                        requestId: commandData.requestId,
-                                        sourceClientId: commandData.sourceClientId,
-                                        status: 'error',
-                                        error: errorMessage
-                                    }
-                                }));
-                            }
+                            sendResponseToWs({
+                                type: 'command_result',
+                                data: {
+                                    requestId: commandData.requestId,
+                                    sourceClientId: commandData.sourceClientId,
+                                    status: 'error',
+                                    error: errorMessage
+                                }
+                            });
                         } else {
                             console.log('Tab created successfully. Tab ID:', tab.id, 'URL:', tab.url);
                             
                             // 如果不需要等待页面信息，立即发送成功响应
-                            if (!shouldWaitForPageInfo && ws && ws.readyState === WebSocket.OPEN) {
-                                ws.send(JSON.stringify({
+                            if (!shouldWaitForPageInfo) {
+                                sendResponseToWs({
                                     type: 'command_result',
                                     data: {
                                         requestId: commandData.requestId,
@@ -443,7 +447,7 @@ function connect(options = {}) {
                                         status: 'success',
                                         message: `成功打开URL: ${commandData.url}`
                                     }
-                                }));
+                                });
                             } else {
                                 // 需要等待页面信息，监听标签页加载完成
                                 console.log(`[VCP Background] ⏳ 等待新标签页 [ID:${tab.id}] 加载完成...`);
@@ -456,17 +460,15 @@ function connect(options = {}) {
                                         chrome.tabs.onUpdated.removeListener(tabUpdateListener);
                                         
                                         // 现在发送成功响应
-                                        if (ws && ws.readyState === WebSocket.OPEN) {
-                                            ws.send(JSON.stringify({
-                                                type: 'command_result',
-                                                data: {
-                                                    requestId: commandData.requestId,
-                                                    sourceClientId: commandData.sourceClientId,
-                                                    status: 'success',
-                                                    message: `成功打开URL: ${commandData.url}`
-                                                }
-                                            }));
-                                        }
+                                        sendResponseToWs({
+                                            type: 'command_result',
+                                            data: {
+                                                requestId: commandData.requestId,
+                                                sourceClientId: commandData.sourceClientId,
+                                                status: 'success',
+                                                message: `成功打开URL: ${commandData.url}`
+                                            }
+                                        });
                                         
                                         // 搜索页/SPA 页面在 load complete 后仍会异步渲染结果，等待内容稳定后再请求页面信息。
                                                                                 setTimeout(() => {
@@ -493,17 +495,15 @@ function connect(options = {}) {
                     })).catch(error => {
                         const errorMessage = error.message || String(error);
                         console.error('[VCP Background] open_url 被拒绝:', errorMessage);
-                        if (ws && ws.readyState === WebSocket.OPEN) {
-                            ws.send(JSON.stringify({
-                                type: 'command_result',
-                                data: {
-                                    requestId: commandData.requestId,
-                                    sourceClientId: commandData.sourceClientId,
-                                    status: 'error',
-                                    error: errorMessage
-                                }
-                            }));
-                        }
+                        sendResponseToWs({
+                            type: 'command_result',
+                            data: {
+                                requestId: commandData.requestId,
+                                sourceClientId: commandData.sourceClientId,
+                                status: 'error',
+                                error: errorMessage
+                            }
+                        });
                     });
                 } else {
                     console.log('Handling command:', commandData.command);
@@ -900,12 +900,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     } else if (request.type === 'COMMAND_RESULT') {
         // 从content_script接收到命令执行结果，发送到服务器
-        if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({
-                type: 'command_result',
-                data: request.data
-            }));
-        }
+        sendResponseToWs({type:'command_result',data:request.data},sender);
+        sendResponse({received:true});
     }
     return true; // 保持消息通道开放以进行异步响应
 });
@@ -1867,7 +1863,11 @@ async function handleIncomingCommand(commandData) {
     }
 }
 
-function sendResponseToWs(message) {
+function sendResponseToWs(message,sender) {
+    if (message.type==='command_result') {
+        void receiptContinuity.publish(()=>ws,message,sender).catch(()=>{});
+        return;
+    }
     if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(message));
     }

@@ -395,3 +395,24 @@ test('desktop shows only allowlisted advice without clearing review or leaking p
     show('UNTRUSTED_MODEL_TEXT');
     assert.doesNotMatch(panel.textContent,/UNTRUSTED_MODEL_TEXT|Agent 建议/);
 });
+
+test('late evidence resets consent and verified AA lines render as plain text', async t => {
+    const ui=fixture(t);
+    await ui.ready();
+    const show=receipt=>ui.publish({executions:[{...missing,continuity:{
+        observations:[{kind:'browser_action',receipt}],
+        delegation:{total:1,verified:1,waiting:0,parentInterrupted:true}
+    },nativeTasks:[{archive:'verified',state:'completed',nativeTaskId:'delegate',agentBaseName:'Fixture',
+        summary:'<b>原始摘录</b>',highlight:'<b>原始摘录</b>'}]}]});
+    show('missing');
+    const consent=check(ui);
+    show('returned');
+    consent.click();
+    await ui.tick();
+    uncheckedControls(ui);
+    assert.deepEqual(ui.calls,[]);
+    const section=ui.document.querySelector('.work-continuity');
+    assert.match(section.textContent,/已收到浏览器回执.*实际业务结果仍需核对/);
+    assert.match(section.textContent,/已核验 1\/1.*<b>原始摘录/);
+    assert.equal(section.querySelector('b'),null);
+});

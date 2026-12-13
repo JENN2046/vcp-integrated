@@ -56,3 +56,29 @@ npm run test:native -- --expired-desktop-review-lab
 ```sh
 npm run test:native -- -- core-studio-continuity.test.cjs core-studio-continuity-browser.test.cjs core-studio-coordination.test.cjs
 ```
+
+## R2 · 浏览器和原生委托的接续
+
+此候选默认关闭。Core 侧 `VCP_CORE_CONTINUITY=1` 开启工具传输回执关联、AA 归档复核和客户端状态。Core 与 Chrome 扩展须使用配套代码，扩展通过 `receipt-v1` 声明支持。旧客户端可继续使用原协议。关闭开关并正常重启即可停用，保留已有账本与原任务。
+
+### 浏览器
+
+- 在实际派发前将一次性关联凭证和浏览器请求号的联合哈希绑定到本次 invocation。Core 的新增表只保存关联、类型、传输状态、重连标记与时间。工作身份、最新执行权、调用归属、原 WebSocket 连接类型和原扩展授权仍须有效。
+- 扩展本地只暂存短时回执凭证、端点摘要、类别和过期时间。收到确认即清除，十分钟后失效，在下次连接时清理过期项。原页面结果仅在扩展工作线程内存中等待最多 30 秒。这个限制针对恢复缓存，原工具调用本身仍沿用宿主原有记录策略。
+- 仅单条 `get_page_info` 或 `page_get_info` 可以在同一标签页、同一文档、隐私设置一致且请求仍有效时交回已读结果。不会重新操作网页。切页、内容缓存丢失、服务重启或撤权后禁止把其他页面当作原结果。
+- 点击、输入、提交、下载、脚本和命令链都不自动重做。浏览器重启后即使找回成功响应的类别，也无法据此证明网站业务生效。原 Work 结果未知时仍须人工核对。人工解除只结束提醒，原 unknown 和传输回执不变。
+
+### AgentAssistant
+
+- 原生 AA 独立管理子任务和报告。父请求中断不重复委托。读任务时复核 Work、工具调用、子任务、归档和结果哈希。只有通过核验的正文才能生成摘录，失败时撤回摘要和查看入口，保留原账本。完整原生报告由现有授权接口读取。
+- 另行设置 `VCP_CORE_AA_HIGHLIGHTS=1` 后，可为已中断且等待核对的有效单聊调用一次原模型选摘。此项会将每份已核验报告最多六段、每段最多 240 个字符发给原模型。默认不调用。全部委托完成且没有未结工具时才可触发，限一至六份报告，不从浏览或刷新触发。仅接受每份报告的行号，保存选择位置和摘要指纹，显示时重新取已核验原文。短标题带上相邻正文。没有执行或修改业务的权限，不能自动解除父请求、恢复已取消任务或伪造最终回复。
+- 仅原生子任务实际存续或具备可信归档时可以接续。宿主被终止前没有保存的子任务结果不会被猜测或自动重跑。
+
+### 复验
+
+先生成 PWA 隔离构建，并准备项目开发依赖和可加载扩展的 Chrome。用 Node 24 从仓库根目录运行以下命令。VCP_TEST_MV3 仅用于隔离测试，不用于启动服务。
+
+```sh
+VCP_TEST_MV3=1 npm run test:native -- -- core-aa-continuity.test.cjs core-browser-continuity.test.cjs
+node --test apps/desktop/tests/shared-abandon-confirmation-edges.test.mjs
+```

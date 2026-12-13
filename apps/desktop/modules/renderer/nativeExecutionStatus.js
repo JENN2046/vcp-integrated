@@ -1,3 +1,4 @@
+import {continuityLines} from './workContinuity.mjs';
 import {createControlledWorkView} from './controlledWorkView.mjs';
 import {createSharedSessionView} from '../services/nativeSync/sharedSessionView.mjs';
 const key = topic => JSON.stringify([topic?.ownerType, topic?.ownerId, topic?.topicId]);
@@ -284,7 +285,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         const current = value.connection === 'online' && value.freshness === 'current';
         const actionable = attention.find(job => canRelease(value, job) && typeof api.abandonSharedSend === 'function');
         const needsAttention = executions.some(job => !['completed','cancelled','review_released'].includes(job.state));
-        panel.hidden = !hasTasks && !needsAttention && !value.local?.pendingOperations &&
+        panel.hidden = !hasTasks && !displayed.some(job => job.continuity?.observations?.length) && !needsAttention && !value.local?.pendingOperations &&
             !value.local?.blockedOperations && !value.local?.pendingLocalCommit;
         if (panel.hidden) panel.open = false;
         const network = value.connection === 'offline' ? ' · 离线' : !current ? ' · 暂未更新' : '';
@@ -333,7 +334,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         for (const job of displayed) {
             const identity = canRelease(value, job)
                 && typeof api.abandonSharedSend === 'function' && JSON.stringify([key(value.topic), job.id, job.requestId,
-                    job.state, job.controlMode, job.errorCode, job.toolInvocations]);
+                    job.state, job.controlMode, job.errorCode, job.toolInvocations, job.continuity, job.recovery?.evidence, job.nativeTasks]);
             const previous = confirmations.get(identity);
             const row = previous || document.createElement('li');
             row.dataset.workId = job.id;
@@ -345,6 +346,18 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             const title = document.createElement('strong');
             title.textContent = (job.recovery?.kind === 'history' ? '工作室历史记录' : state) + (created ? ' · ' + created.toLocaleString('zh-CN', { hour12: false }) : '');
             content.append(title);
+            const lines = continuityLines(job,current);
+            if (lines.length) {
+                const section = document.createElement('section');
+                section.className = 'work-continuity';
+                section.setAttribute('aria-label','恢复进度');
+                for (const line of lines) {
+                    const text = document.createElement('p');
+                    text.textContent = line;
+                    section.append(text);
+                }
+                content.append(section);
+            }
             if (job.state === 'review_required') {
                 const reason = document.createElement('p');
                 reason.textContent = reviewReason(job) + '。' + reviewAdvice(value, job);
@@ -389,7 +402,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
                 item.className = 'native-sync-aa-task'; item.dataset.taskId = task.nativeTaskId; item.dataset.state = task.state;
                 heading.textContent = `${taskLabels[task.state] || 'AA 状态待核对'} · ${task.agentBaseName}`; item.append(heading);
                 const identity = document.createElement('p'); identity.textContent = `任务 ${task.nativeTaskId} · 调用 ${task.invocationId}${task.stepId && task.stepId !== job.id ? ` · 群聊步骤 ${task.stepId}` : ''}`; item.append(identity);
-                if (task.summary) { const preview = document.createElement('p'); preview.textContent = task.summary; item.append(preview); }
+                if (task.summary && (task.highlight || task.archive !== 'verified')) { const preview = document.createElement('p'); preview.textContent = task.summary; item.append(preview); }
                 if (task.reviewRequired) { const review = document.createElement('p'); review.textContent = task.reviewResolved ? '已人工核对；原生任务状态仍按上方记录显示。' : '需要在原生宿主核对任务与可能的工具副作用。'; item.append(review); }
                 if (job.shared && !value.readOnly && value.connection === 'online' && task.stopAllowed === true && typeof api.stopNativeTask === 'function') {
                     const stop = document.createElement('button');
