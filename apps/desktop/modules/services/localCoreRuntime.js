@@ -617,6 +617,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             return { success: true, remainingTopics: remaining, newTopicId: remaining[0]?.id || null };
         },
         nativeDeletionContext(scope) { return { success: true, kind: 'shared', core: true, ...(scope?.topicId && { sharedId: mapTopic(scope).sharedId }) }; },
+        canExecute: () => !remote || permissions.has('execute'),
         async getExecutionStatus(descriptor) {
             if (!descriptor.itemId || !descriptor.topicId) return { enabled: true, core: true };
             await runtime.define(descriptor);

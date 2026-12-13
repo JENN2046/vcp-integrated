@@ -30,9 +30,11 @@ function fixture(t, abandonResponse = () => ({ success: true }), getNativeTaskRe
         observedAt: null,
         executions: [work],
     };
+    const notices = [];
     const calls = [];
     const status = createNativeExecutionStatus({
         container: document.querySelector('#chat'),
+        notify: message => notices.push(message),
         getSelection: () => ({ id: selected.ownerId, type: selected.ownerType }),
         getTopicId: () => selected.topicId,
         subscribeSelection: handler => { selectionChanged = handler; },
@@ -54,6 +56,7 @@ function fixture(t, abandonResponse = () => ({ success: true }), getNativeTaskRe
     return {
         document,
         calls,
+        notices,
         ready: status.refresh,
         publish(update) {
             value = { ...value, ...update };
@@ -251,4 +254,108 @@ test('an eligible state transition cannot duplicate an in-flight abandon for the
     assert.equal(Object.hasOwn(ui.calls[0], 'workId'), false);
     respond({ success: true });
     await ui.tick();
+});
+
+const missing = {
+    ...work, owner: true, createdAt: Date.UTC(2026,11,8,9,35),
+    errorCode: 'TOOL_EXECUTION_UNCONFIRMED',
+    toolInvocations: [
+        { invocationId: 'known', pluginName: 'Planner', state: 'returned' },
+        { invocationId: 'lost', pluginName: 'Browser', state: 'unknown' },
+    ],
+};
+
+test('a fresh Core review names the unresolved tool without alleging connection or local sync failure', async t => {
+    const ui = fixture(t);
+    await ui.ready();
+    ui.publish({ core:true, executions:[missing] });
+    const panel = ui.document.querySelector('.native-sync-execution-status');
+    const recovery = ui.document.querySelector('.native-sync-local-recovery');
+    assert.match(recovery.textContent,/Browser 的执行结果尚未确认/);
+    assert.doesNotMatch(recovery.textContent,/Planner|连接中断|test-request/);
+    assert.doesNotMatch(panel.textContent,/本地同步状态待核对|本地暂无|undefined/);
+    assert.match(panel.textContent,/Planner · 工具调用已返回/);
+    assert.match(panel.textContent,/Browser · 结果未知/);
+    assert.match(panel.textContent,/2026/);
+    recovery.querySelector('button').click();
+    assert.equal(panel.open,true);
+    assert.equal(ui.document.activeElement,ui.controls().checkbox);
+    assert.deepEqual(ui.calls,[]);
+    ui.publish({local:{pendingOperations:2,blockedOperations:1}});
+    assert.match(panel.textContent,/本地待同步操作 2 项/);
+    assert.match(panel.textContent,/1 项本地操作需要处理冲突/);
+});
+
+test('older reviews stay reachable past five newer jobs, release and confirmation cannot follow a different tool', async t => {
+    const ui=fixture(t);
+    await ui.ready();
+    const recent=Array.from({length:7},(_,i)=>({id:'done-'+i,state:'completed',replyMessageId:'done-'+i}));
+    ui.publish({executions:[...recent,missing],displayJobs:recent.slice(0,5)});
+    assert.equal(ui.document.querySelector('[data-work-id]').dataset.workId,missing.id);
+    const submit=check(ui);
+    ui.publish({executions:[...recent,{...missing,toolInvocations:missing.toolInvocations.slice(1)}]});
+    submit.click();
+    uncheckedControls(ui);
+    assert.deepEqual(ui.calls,[]);
+    ui.publish({executions:[...recent,{...missing,state:'review_released',canAbandon:false}],displayJobs:undefined});
+    assert(ui.document.querySelector('.native-sync-execution-status').hidden);
+    assert(ui.document.querySelector('.native-sync-local-recovery').hidden);
+    assert(!ui.controls().submit);
+});
+
+test('foreign and business reviews remain visible without an owner action or repeating composer alert', async t => {
+    const ui=fixture(t);
+    await ui.ready();
+    const nonOwner={...work,owner:false,canAbandon:false,errorCode:'UPSTREAM_INCOMPLETE'};
+    ui.publish({executions:[{id:'new',state:'completed'},nonOwner]});
+    const panel=ui.document.querySelector('.native-sync-execution-status');
+    assert(!panel.hidden);
+    assert.match(panel.querySelector('summary').textContent,/需原发起方处理/);
+    assert.match(panel.textContent,/上游未返回完整回复/);
+    assert.match(panel.textContent,/本机无权解除/);
+    assert(ui.document.querySelector('.native-sync-local-recovery').hidden);
+    assert(!ui.controls().submit);
+    ui.publish({executions:[{...nonOwner,canAbandon:true}]});
+    assert(!ui.controls().submit);
+    ui.publish({executions:[{...nonOwner,state:'review_released'},{id:'current',state:'running'}]});
+    assert.match(panel.textContent,/已解除暂停/);
+    assert.doesNotMatch(panel.textContent,/review_released|上游未返回完整回复/);
+    assert.deepEqual(ui.calls,[]);
+});
+
+test('stale or failed queries cannot retain an actionable confirmation', async t => {
+    const ui=fixture(t);
+    await ui.ready();
+    ui.publish({executions:[missing]});
+    const submit=check(ui);
+    ui.publish({freshness:'last-known'});
+    submit.click();
+    assert(!ui.controls().submit);
+    assert.match(ui.document.querySelector('.native-sync-execution-status').textContent,/暂未更新/);
+    ui.publish({freshness:'current'});
+    uncheckedControls(ui);
+    assert.deepEqual(ui.calls,[]);
+});
+
+test('only a fresh matching release can report success, and other reviews still block chat', async t => {
+    let next;
+    const ui = fixture(t, () => {
+        if (next) ui.publish({executions:next});
+        return {success:true};
+    });
+    await ui.ready();
+    check(ui).click();
+    await ui.tick();
+    assert.deepEqual(ui.notices,[]);
+    const done = {...work,state:'review_released',canAbandon:false};
+    const other = {...work,id:'other',requestId:'other-r'};
+    next = [done,other];
+    check(ui).click();
+    await ui.tick();
+    assert.deepEqual(ui.notices,['这笔请求已解除暂停，仍有其他请求待核对。']);
+    next = [done,{...other,state:'review_released',canAbandon:false}];
+    check(ui).click();
+    await ui.tick();
+    assert.equal(ui.notices.at(-1),'已解除暂停，可以继续聊天。');
+    assert(ui.document.querySelector('.native-sync-execution-status').hidden);
 });

@@ -485,11 +485,15 @@ class CoreSingleClient {
             known.canCancel = work.owner && ['queued', 'running', 'waiting_approval'].includes(work.status);
             this.previews.set(work.id, known);
         }
-        return { enabled: true, connection: 'online', freshness: 'current', observedAt: Date.now(), topic, coreFlowlock: flowlock,
+        return { enabled: true, core: true, readOnly: this.runtime.readOnly === true || this.runtime.canExecute?.() === false,
+            connection: 'online', freshness: 'current', observedAt: Date.now(), topic, coreFlowlock: flowlock,
             executions: works.map(work => ({ ...work, shared: true, replyMessageId: work.replyId,
+                toolInvocations: (work.tools || []).map(call => ({
+                    invocationId: call.id, pluginName: call.name, state: call.status, errorCode: call.errorCode,
+                })),
                 nativeTasks: (work.tasks || []).map(task => ({ ...task, nativeTaskId: task.id, agentBaseName: task.agent,
                     stopAllowed: work.owner && ['accepted', 'waiting', 'running'].includes(task.state), resultRef: task.revision === 1 ? task.id : null })), state: work.status, requestId: work.id, canCancel: work.owner && active.has(work.status),
-                canAbandon: work.owner && work.status === 'review_required' })),
+                canAbandon: work.owner === true && work.status === 'review_required' })),
             serverSessions: [...this.previews.values()].filter(item => item.sharedId === mapping.sharedId) };
     }
 

@@ -8,6 +8,7 @@ const path = require('node:path');
 function runSuite(suite, args) {
     if (!['native', 'collaboration'].includes(suite)) throw Error('Expected native or collaboration');
     const testDir = path.join(__dirname, suite);
+    const recoveryLab = suite === 'native' && args.length === 1 && args[0] === '--expired-desktop-review-lab';
     const separator = args.indexOf('--');
     const testFiles = separator < 0 ? null : args.slice(separator + 1);
     if (testFiles && (!testFiles.length || testFiles.some(file => path.basename(file) !== file || !file.endsWith('.test.cjs')))) {
@@ -49,7 +50,9 @@ function runSuite(suite, args) {
         }));
         const tests = (testFiles || fs.readdirSync(testDir).filter(file => file.endsWith('.test.cjs')).sort())
             .map(file => path.join(testDir, file));
-        const result = spawnSync(process.execPath, ['--require', path.join(__dirname, 'collaboration/fixtures/loopback.cjs'), '--test', '--test-concurrency=1', ...nodeArgs, ...tests], {
+        const execution = recoveryLab ? [path.join(__dirname, 'run-expired-desktop-review.cjs')]
+            : ['--test', '--test-concurrency=1', ...nodeArgs, ...tests];
+        const result = spawnSync(process.execPath, ['--require', path.join(__dirname, 'collaboration/fixtures/loopback.cjs'), ...execution], {
             cwd: run,
             stdio: 'inherit',
             env: {

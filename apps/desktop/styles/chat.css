@@ -2071,3 +2071,97 @@ body.chat-presentation-immersive .message-item.message-item-editing .message-edi
     margin: 4px 6px;
     background-color: var(--border-color);
 }
+
+/* Task history stays out of the message scroller. Keep review actions reachable
+   in a narrow window, without displacing the composer. */
+.native-sync-execution-status,
+.native-sync-local-recovery {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: min(52vh, 400px);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--primary-text);
+    padding-inline: 16px;
+}
+
+.native-sync-execution-status > summary {
+    padding-block: 7px;
+    cursor: pointer;
+}
+
+.native-sync-execution-status p,
+.native-sync-local-recovery p {
+    margin: 4px 0;
+}
+
+.native-sync-execution-status > ul {
+    padding: 0;
+    margin: 6px 0;
+    list-style: none;
+}
+
+.native-sync-execution-status > ul > li {
+    padding-block: 7px;
+    border-top: 1px solid var(--border-color);
+}
+
+.native-sync-execution-status [data-work-state="review_required"],
+.native-sync-review-notice {
+    border-inline-start: 3px solid var(--primary-color, currentColor);
+    padding-inline-start: 10px;
+}
+
+.native-sync-execution-status li > label {
+    display: block;
+    margin-block: 8px;
+}
+
+.native-sync-execution-status button,
+.native-sync-local-recovery button {
+    padding: 5px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    color: inherit;
+    background: var(--secondary-bg);
+    cursor: pointer;
+    font: inherit;
+}
+
+.native-sync-execution-status button:disabled,
+.native-sync-local-recovery button:disabled {
+    opacity: .55;
+    cursor: default;
+}
+
+.native-sync-local-recovery {
+    max-height: 120px;
+}
+
+.native-sync-review-notice {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin-block: 6px;
+}
+
+.native-sync-review-refresh {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    justify-content: space-between;
+}
+
+.native-sync-execution-status > ul > li > div > details,
+.native-sync-execution-status > ul > li > details {
+    margin-block: 4px;
+    cursor: pointer;
+}
+
+.native-sync-execution-status[open] ~ .chat-input-area .native-sync-review-notice {
+    display: none;
+}
