@@ -1,5 +1,7 @@
 'use strict';
 
+const { withRecoveryCapacity } = require('./recoveryCapacity');
+
 const { createHash } = require('node:crypto');
 const { failure } = require('./store');
 const { CoreTurnSink } = require('./turnSink');
@@ -22,7 +24,7 @@ class AuthorizedInvestigation {
         if (this.active.has(key)) throw failure('INVESTIGATION_ACTIVE',409);
         const controller = new AbortController();
         const timeout = AbortSignal.any([signal,controller.signal,AbortSignal.timeout(12000)]);
-        const done = this.execute({work,key,workspace,valid,probe,signal:timeout})
+        const done = withRecoveryCapacity(timeout,()=>this.execute({work,key,workspace,valid,probe,signal:timeout}))
             .finally(()=>this.active.delete(key));
         this.active.set(key,{controller,done});
         return done;

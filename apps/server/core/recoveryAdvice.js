@@ -1,5 +1,7 @@
 'use strict';
 
+const { withRecoveryCapacity } = require('./recoveryCapacity');
+
 const { createHash } = require('node:crypto');
 const { CoreTurnSink } = require('./turnSink');
 const { readEvidence } = require('./workRecovery');
@@ -82,8 +84,8 @@ class RecoveryAdvice {
         } });
         let result = { state: 'unavailable' };
         try {
-            const choices = await advise({ chat, config, signal, fence, workspace: topic.workspace,
-                workId: 'advice_' + key, evidence, tasks, sink });
+            const choices = await withRecoveryCapacity(signal,()=>advise({ chat, config, signal, fence, workspace: topic.workspace,
+                workId: 'advice_' + key, evidence, tasks, sink }));
             if (!signal.aborted && sink.committed && choices.includes(response)) {
                 result = { state: 'ready', action: response };
             }

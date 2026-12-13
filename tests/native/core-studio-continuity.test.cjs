@@ -10,7 +10,7 @@ test('Kaka actively reconciles a committed move without resubmitting and survive
     const result=await c.confirm();
     assert.equal(result.status,200,JSON.stringify(result.data));
     assert.equal(result.data.state,'applied');
-    assert.deepEqual(result.data.recovery,{source:'agent',order:['CURRENT','RECEIPT'],operation:'verified',goal:'matches',currentWindow:result.data.decision,waiting:false});
+    assert.deepEqual(result.data.recovery,{source:'agent',order:['CURRENT','RECEIPT'],operation:'verified',goal:'matches',status:'verified',currentWindow:result.data.decision,waiting:false});
     const review=await c.ownerCall('review');
     assert.deepEqual(review.data.recovery,result.data.recovery);
     assert.equal(review.data.decision.start,c.requestC.startsAt);
@@ -80,6 +80,7 @@ for(const mode of ['before','corrupt']){
         assert.equal(r.data.state,'decision_unknown');
         assert.equal(r.data.recovery.source,'rules');
         assert.equal(r.data.recovery.operation,'unknown');
+        assert.equal(r.data.recovery.status,'insufficient_evidence');
         assert.equal(r.data.recovery.goal,mode==='corrupt'?'matches':'changed');
         assert.equal(r.data.recovery.trace,'unconfirmed');
         assert.deepEqual(r.data.recovery.order,['CURRENT','RECEIPT','TRACE']);
@@ -144,6 +145,7 @@ test('disabled Core keeps the existing native business receipt path',enabled,asy
     const r=await c.confirm();
     assert.equal(r.data.state,'applied');
     assert.equal(r.data.recovery.source,'rules');
+    assert.equal(r.data.recovery.status,'unavailable');
     assert.equal(c.provider.calls.length,1);
     assert.equal(c.counters().executions,1);
 });
@@ -169,6 +171,12 @@ test('lost recovery responses share a durable per-decision budget across restart
     assert.equal(initial.data.recovery.source,'rules');
     await c.restart();
     for(let i=0;i<6;i++)assert.equal((await c.reconcile()).data.state,'applied');
+    const exhausted=(await c.ownerCall('review')).data;
+    assert.equal(exhausted.recovery.status,'exhausted');
+    assert.equal(exhausted.recovery.waiting,false);
+    assert.equal(exhausted.resumeVersion,undefined);
+    await c.restart();
+    assert.equal((await c.reconcile()).data.recovery.status,'exhausted');
     const receipts=c.f.core.store.db.prepare("SELECT op_id FROM idempotency_receipts WHERE principal='internal:authorized-investigation-v1'").all();
     assert.equal(receipts.filter(r=>r.op_id.includes('_round_')).length,4);
     assert.equal(receipts.filter(r=>r.op_id.endsWith('_plan')).length,1);

@@ -1,4 +1,6 @@
 'use strict';
+
+const { withRecoveryCapacity } = require('./recoveryCapacity');
 const {createHash}=require('node:crypto');
 const {CoreTurnSink}=require('./turnSink');
 const {segments,selectHighlights}=require('../modules/delegationHighlights');
@@ -67,7 +69,7 @@ class DelegationHighlights {
             if(chosen.length!==reports.length||chosen.some((n,i)=>!reports[i].lines[n]))return false;
             indexes=chosen;
         }});
-        await selectHighlights({chat,config,signal,workspace:topic.workspace,fence,reports,workId:'digest_'+key,sink});
+        await withRecoveryCapacity(signal,()=>selectHighlights({chat,config,signal,workspace:topic.workspace,fence,reports,workId:'digest_'+key,sink}));
         if(!indexes||!sink.committed)return;
         fence();
         store.command(principal,'selected_'+digest(id),{key},()=>({
