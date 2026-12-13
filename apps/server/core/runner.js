@@ -9,8 +9,9 @@ const { failure, isolatedStudioResponseReview } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
 
 class CoreRunner {
-    constructor({ store, chat, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic }) {
+    constructor({ store, chat, recoveryAdvice, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic }) {
         this.store = store;
+        if (recoveryAdvice === true) this.advice = new (require('./recoveryAdvice').RecoveryAdvice)(this);
         this.trajectory = trajectory;
         this.chat = chat;
         this.attachments = attachments;
@@ -46,8 +47,9 @@ class CoreRunner {
     }
 
     recover() {
-        this.store.recover(this.recoverAuthority,
+        const reviews = this.store.recover(this.recoverAuthority,
             (work, content) => this.flowlock.afterFinal(work, content));
+        if (this.advice) for (const id of reviews) this.advice.start(id);
         const parents = this.store.db.prepare(`SELECT p.* FROM works p
             WHERE p.status='completed' AND EXISTS(SELECT 1 FROM works c
                 WHERE json_extract(c.frozen_config_json, '$.sponsoredByWorkId')=p.id
@@ -368,12 +370,18 @@ class CoreRunner {
         });
         this.publish(key, 'flowlock_state', {});
         observe('work_state', result);
+        if (result.status === 'review_required' && !signal.aborted && state.status !== 'cancelling') this.advice?.start(id);
     }
 
-    beginDrain() { this.draining = true; this.flowlock.beginDrain(); }
+    beginDrain() {
+        this.draining = true;
+        this.flowlock.beginDrain();
+        this.advice?.drain();
+    }
     async close() {
         this.beginDrain();
         this.agentAssistant.close();
+        await this.advice?.closed;
         await this.flowlock.close();
         for (const runtime of this.running.values()) runtime.controller.abort();
         await Promise.allSettled([...this.running.values()].map(runtime => runtime.done));

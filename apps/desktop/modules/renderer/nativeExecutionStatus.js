@@ -79,6 +79,20 @@ function canRelease(value, job) {
         job.owner !== false && job.recovery?.canRelease !== false && !value.readOnly && value.connection === 'online' && value.freshness === 'current';
 }
 
+function agentAdvice(job) {
+    const advice = job.recovery?.advice;
+    if (job.state !== 'review_required' || !advice) return '';
+    if (advice.state === 'checking') return 'Agent 正在核对现有回执…';
+    if (advice.state !== 'ready') return 'Agent 暂时无法给出建议，请按原始记录人工核对。';
+    const action = {
+        VERIFY_EFFECTS: '先查看目标系统的操作记录，确认有无实际变更，避免重复执行。',
+        CHECK_RECEIPT: '用调用信息核对目标系统的回执，未确认前请勿重试。',
+        CHECK_TASK: '先查看关联的委托任务和已归档报告，避免重复委托。',
+        CHECK_REPLY: '先查看原请求是否已保存回复，未确认前请勿重复发送。'
+    }[advice.action];
+    return typeof action === 'string' ? 'Agent 建议' + action : '';
+}
+
 function reviewAdvice(value, job) {
     if (value.connection !== 'online' || value.freshness !== 'current') return '这是上次记录。请先重新核对云端状态。';
     if (job.recovery?.independentCoordination) return '旧的工作室建议未完成，不影响独立的新协调申请。普通聊天请另开话题。';
@@ -335,6 +349,13 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
                 const reason = document.createElement('p');
                 reason.textContent = reviewReason(job) + '。' + reviewAdvice(value, job);
                 content.append(reason);
+                const tip = agentAdvice(job);
+                if (tip) {
+                    const guidance = document.createElement('p');
+                    guidance.className = 'recovery-advice';
+                    guidance.textContent = tip;
+                    content.append(guidance);
+                }
             }
             const info = document.createElement('details'), meta = document.createElement('summary');
             retainDetail(info, meta, [job.id, 'request']);

@@ -162,3 +162,54 @@ for (const mode of ['stage','finish','persistent','permanent']) {
         assert.equal(provider.calls.length, 1);
     });
 }
+
+test('a second SQLite writer blocks actual tool settlement once without a second tool call', async t => {
+    const { DatabaseSync } = require('node:sqlite');
+    const { BOX, host, coreFixture, localProvider } = require('./fixtures/coreSingleHarness.cjs');
+    const execution = require(BOX + '/modules/requestExecutionContext');
+    const provider = await localProvider(t);
+    const { chat } = host(provider);
+    const f = await coreFixture(t, chat);
+    const { descriptor } = await f.define({});
+    const owner = await f.desktop();
+    const db = f.core.store.db;
+    const writer = new DatabaseSync(db.location());
+    t.after(() => writer.close());
+    db.exec('PRAGMA busy_timeout=1');
+    let calls = 0, blocked = 0;
+    const prepare = db.prepare.bind(db);
+    db.prepare = sql => {
+        const statement = prepare(sql);
+        if (sql.startsWith('UPDATE work_invocations SET status=?,result_json=')) {
+            const run = statement.run.bind(statement);
+            statement.run = (...args) => {
+                try { return run(...args); }
+                catch (error) {
+                    assert.equal(error.errcode & 255,5);
+                    blocked++;
+                    writer.exec('ROLLBACK');
+                    throw error;
+                }
+            };
+        }
+        return statement;
+    };
+    const native = chat.executeTurn.bind(chat);
+    chat.executeTurn = async (...args) => {
+        execution.assertDispatch();
+        await execution.runToolInvocation({pluginName:'FixtureOnce'},async () => {
+            calls++;
+            writer.exec('BEGIN IMMEDIATE');
+            return 'isolated';
+        });
+        return native(...args);
+    };
+    const sent = await owner.runtime.prepareSharedSend({ descriptor, serverSession:true,
+        message:{id:randomUUID(),role:'user',content:'contention'} });
+    const id = sent.serverSession.executionId;
+    await wait(() => f.core.store.work(id).status === 'completed','busy settlement');
+    assert.equal(blocked,1);
+    assert.equal(calls,1);
+    assert.equal(provider.calls.length,1);
+    assert.equal(db.prepare('SELECT status FROM work_invocations WHERE work_id=?').get(id).status,'returned');
+});

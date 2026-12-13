@@ -6,8 +6,9 @@ const { coreFixture, localProvider, host, wait, BOX } = require('./coreSingleHar
 const execution = require(BOX + '/modules/requestExecutionContext');
 
 async function recoveryFixture(t, shortLived = false, options = {}) {
-    const provider = await localProvider(t);
-    const { chat } = host(provider);
+    const provider = options.provider || await localProvider(t);
+    if (options.reply) provider.setReply(options.reply);
+    const { chat, events } = host(provider);
     const normal = chat.executeTurn.bind(chat);
     let attempts = 0;
     chat.executeTurn = async (...args) => {
@@ -20,8 +21,8 @@ async function recoveryFixture(t, shortLived = false, options = {}) {
             throw missing;
         });
     };
-    const f = await coreFixture(t, chat);
-    const { descriptor, key } = await f.define({});
+    const f = await coreFixture(t, chat, { recoveryAdvice: options.advice });
+    const { descriptor, key } = await f.define({config:options.config});
     const other = await f.desktop('other');
     if (shortLived) f.core.remote.sessions.sessionSeconds = 3;
     const owner = await f.desktop('owner');
@@ -47,7 +48,7 @@ async function recoveryFixture(t, shortLived = false, options = {}) {
         assert.equal(after.user_message_id, original.user_message_id);
         assert.equal(db.prepare('SELECT count(*) n FROM messages WHERE id=?').get(original.user_message_id).n,1);
     };
-    return { f, db, owner, other, descriptor, workId, key, original, send, verify, attempts: () => attempts };
+    return { f, db, provider, events, owner, other, descriptor, workId, key, original, send, verify, attempts: () => attempts };
 }
 
 module.exports = { recoveryFixture };

@@ -383,3 +383,15 @@ test('host return is corroboration only and retains the unknown effect label', a
     const panel = ui.document.querySelector('.native-sync-execution-status');
     assert.match(panel.textContent,/Browser · 结果未知.*宿主记录已返回，实际影响仍需核对/);
 });
+
+test('desktop shows only allowlisted advice without clearing review or leaking provider text', async t => {
+    const ui = fixture(t);
+    await ui.ready();
+    const show = action => ui.publish({ core:true, executions:[{...missing, recovery:{advice:{state:'ready',action}}}] });
+    show('CHECK_RECEIPT');
+    const panel = ui.document.querySelector('.native-sync-execution-status');
+    assert.match(panel.textContent,/Agent 建议.*目标系统的回执/);
+    assert.match(panel.textContent,/结果未知/);
+    show('UNTRUSTED_MODEL_TEXT');
+    assert.doesNotMatch(panel.textContent,/UNTRUSTED_MODEL_TEXT|Agent 建议/);
+});

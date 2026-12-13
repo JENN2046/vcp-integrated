@@ -858,8 +858,9 @@ class ChatCompletionHandler {
     }
   }
 
-  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedAgentAssistant = false, admittedDelegation = false, authorizeProvider, studioCoordination = false, jsoDingTalk = false }, sink) {
+  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedAgentAssistant = false, admittedDelegation = false, authorizeProvider, studioCoordination = false, jsoDingTalk = false, recoveryAdvice = false }, sink) {
     const scopedText = nativeContext.isCoreTurn() && typeof authorizeProvider === 'function';
+    if (recoveryAdvice && (!scopedText || body.stream !== false)) throw Error('RECOVERY_TEXT_ONLY');
     const {
       apiUrl,
       apiKey,
@@ -1464,7 +1465,7 @@ class ChatCompletionHandler {
           beforeProviderAttempt: async (_url, attemptOptions) => {
             const facts = await authorizeProvider();
             const outbound = JSON.parse(attemptOptions.body);
-            const factsKey = jsoDingTalk ? 'latestAuthorizedJsoFacts'
+            const factsKey = recoveryAdvice ? 'recoveryEvidence' : jsoDingTalk ? 'latestAuthorizedJsoFacts'
               : studioCoordination ? 'latestAuthorizedStudioFacts' : 'latestAuthorizedOrderFacts';
             outbound.messages.splice(-1, 0, { role: 'user', content: JSON.stringify({ [factsKey]: facts }) });
             attemptOptions.body = JSON.stringify(outbound);
@@ -1483,7 +1484,7 @@ class ChatCompletionHandler {
             Accept: willStreamResponse ? 'text/event-stream' : acceptHeader || 'application/json',
           },
           body: JSON.stringify(finalUpstreamBody),
-          ...(jsoDingTalk && { redirect: 'error' }),
+          ...((jsoDingTalk || recoveryAdvice) && { redirect: 'error' }),
           signal: abortController.signal,
         },
         {
@@ -1514,6 +1515,7 @@ class ChatCompletionHandler {
         ...this.config, writeDebugLog, writeChatLog,
         ...(scopedText && { DEBUG_MODE: false, SHOW_VCP_OUTPUT: false, apiRetries: 1 }),
         studioCoordination: scopedText && studioCoordination,
+        recoveryAdvice: scopedText && recoveryAdvice,
         touchRequestActivity, handoffGate, loopCompaction,
         toolExecutor: this.toolExecutor,
         ownsNativeVcpTools,
@@ -1543,7 +1545,7 @@ class ChatCompletionHandler {
         ? await new StreamHandler(context).execute(sink, firstAiAPIResponse)
         : await new NonStreamHandler(context).execute(sink, firstAiAPIResponse);
       if (outcome?.completed && !signal.aborted) sink.onModelFinal?.(outcome);
-      if (scopedText && studioCoordination && outcome?.errorCode) sink.onModelIncomplete?.(outcome.errorCode);
+      if (scopedText && (studioCoordination || recoveryAdvice) && outcome?.errorCode) sink.onModelIncomplete?.(outcome.errorCode);
       if (outcome?.completed && !signal.aborted) loopCompaction?.atBreakpoint({ kind: 'reply_end', gateBusy: gateBusyAt({ handoffGate }) });
       interactionCompletion.accept(outcome);
       interactionOutcomeAccepted = true;

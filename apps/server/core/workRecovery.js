@@ -57,8 +57,9 @@ function describeRecovery(core, work, actor) {
     }
     const owner = actor.principal === work.principal;
     const evidence = owner && ownerAvailable ? readEvidence(core.store, work.id) : null;
+    const advice = evidence && core.runner.advice?.read(work, evidence);
     return {
-        ...impact, source, ownerAvailable,
+        ...impact, source, ownerAvailable, ...(advice && { advice }),
         kind: impact.independentCoordination ? 'history' : 'review',
         requiresHuman: !impact.independentCoordination,
         canRelease: device && owner && ownerAvailable === true,

@@ -568,6 +568,7 @@ class CoreStore {
     }
 
     recover(isValid, onFinal, shouldRecover = () => true) {
+        const reviews = [];
         this.transaction(() => {
             for (const work of this.db.prepare("SELECT * FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') ORDER BY admitted_seq,rowid").all()) {
                 if (!shouldRecover(work)) continue;
@@ -591,6 +592,7 @@ class CoreStore {
                 }
                 if (this.unresolved(work.id) || work.dispatched) {
                     this.review(work.id, 'EXECUTION_UNCONFIRMED');
+                    if (valid && work.status !== 'cancelling') reviews.push(work.id);
                 } else if (work.status === 'cancelling' || !valid) {
                     this.setState(work.id, 'cancelled');
                 } else {
@@ -598,6 +600,7 @@ class CoreStore {
                 }
             }
         });
+        return reviews;
     }
 }
 

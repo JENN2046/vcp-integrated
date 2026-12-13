@@ -31,6 +31,7 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
     try { dwsEmployee = dwsEmployeeConfig(env); }
     catch { console.warn('[Core] DWS_CONFIG_INVALID; private DWS entry disabled'); }
     const core = new CoreService({ orderChat, studioCoordination, dwsEmployee, jsoDingTalk, directory, workspace: configuredWorkspace || 'personal', chat, modelCatalog,
+        recoveryAdvice: env.VCP_CORE_RECOVERY_ADVICE === '1',
         defaultAgentModel: env.VCP_CORE_DEFAULT_AGENT_MODEL,
         ...(remote && { remoteConfig: { origin: remoteOrigin, publicOrigin: env.VCP_CORE_PUBLIC_ORIGIN, hours, speech }, nativeStickers }) });
     if (timedQueue && pluginManager) {

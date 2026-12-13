@@ -555,6 +555,20 @@ function confirmDraft(record,context){
 }
 // Keep the original executions for submission reconciliation. This separate
 // projection only displays bounded, correlated native task facts.
+function agentAdvice(job) {
+    const advice = job.recovery?.advice;
+    if (job.state !== 'review_required' || !advice) return '';
+    if (advice.state === 'checking') return 'Agent 正在核对现有回执…';
+    if (advice.state !== 'ready') return 'Agent 暂时无法给出建议，请按原始记录人工核对。';
+    const action = {
+        VERIFY_EFFECTS: '先查看目标系统的操作记录，确认有无实际变更，避免重复执行。',
+        CHECK_RECEIPT: '用调用信息核对目标系统的回执，未确认前请勿重试。',
+        CHECK_TASK: '先查看关联的委托任务和已归档报告，避免重复委托。',
+        CHECK_REPLY: '先查看原请求是否已保存回复，未确认前请勿重复发送。'
+    }[advice.action];
+    return typeof action === 'string' ? 'Agent 建议' + action : '';
+}
+
 function hostReceipt(job,call){
  if(call.state!=='unknown')return '';
  const row=job.recovery?.evidence?.find(r=>r.invocationId===call.invocationId);
@@ -2432,6 +2446,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
       <p v-if="task.reviewRequired">{{task.reviewResolved?'已记录人工核对；原生任务状态仍按上方记录显示。':'请在原生宿主核对任务与可能的工具副作用。'}}</p>
       <button v-if="task.resultRef" class="native-result-read" @click="showNativeResult(j,task)">查看已核对报告</button>
      </details>
+     <p v-if="agentAdvice(j)" class="work-meta recovery-advice" role="status">{{agentAdvice(j)}}</p>
      <p v-if="j.recovery?.independentCoordination" class="work-meta">旧建议未完成，不影响独立的新协调申请。普通聊天请新建话题。</p>
      <p v-else-if="needsReview(j)&&(!j.own||j.recovery?.canRelease===false)" class="work-meta">{{j.recovery?.ownerAvailable===false?'原设备已无法处理，请联系管理员核对。':'仅原发起方可核对解除。'}}可先新建话题继续。</p>
      <div v-else-if="j.own&&needsReview(j)" class="review-state"><p>工具是否已经生效仍需核对。解除暂停不会批准工具、重跑旧请求、取消 AA 或撤回副作用。</p><p v-if="!canResolveReview(j)" role="status">请先联网核对最新状态，并等待当前任务稳定暂停。</p><label><input type="checkbox" v-model="reviewChecks[j.id]" :disabled="!canResolveReview(j)">我已核对，放弃本次未完成的后续工作</label><button @click="abandon(j)" :disabled="!canResolveReview(j)||!reviewChecks[j.id]">记录核对并解除暂停</button></div>
