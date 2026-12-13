@@ -47,7 +47,7 @@ async function studioContinuity(t,options={}) {
     const origin = await listen(board);
     t.after(()=>close(board));
     const provider = await localProvider(t);
-    const { chat, events } = host(provider);
+    const { chat, events, pluginManager } = host(provider);
     provider.setReply((body,res)=>{
         const checking=body.messages.some(m=>m.content.includes('recoveryEvidence'));
         const resolving=body.messages[0].content.includes('Review two independent checks');
@@ -64,7 +64,9 @@ async function studioContinuity(t,options={}) {
     const { localTopicKey } = require(BOX + '/core/localWorkspace');
     const owner = 'test-kaka', topicId = localTopicKey('agent',owner,'studio-coordination');
     const key = 'X'.repeat(43), callbackKey = 'Y'.repeat(43);
-    const f = await coreFixture(t, chat, { agentManager:manager, studioCoordination:{
+    const f = await coreFixture(t, chat, { agentManager:manager,
+        ...(options.mixedRecovery&&{continuity:true,delegateHighlights:true,recoveryAdvice:true}),
+        studioCoordination:{
         topicId, owner, key, callbackKey, investigation:options.enabled!==false, callback:origin+'/internal/studio-coordination/authorize'
     } });
     const config = { name:'Kaka', model:options.model||'synthetic', systemPrompt:'{{agent:Kaka}}' };
@@ -152,10 +154,11 @@ async function studioContinuity(t,options={}) {
     assert.deepEqual(revisions(),baseline);
     const version=candidate.data.preview.version;
     const work=()=>row(requestC.requestId);
-    return {fixture,f,provider,events,origin,db,work,version,ready,direct,ownerCall,requestC,taskId,scheduleId,
+    return {fixture,f,provider,events,pluginManager,origin,db,work,version,ready,direct,ownerCall,requestC,taskId,scheduleId,
         async handoff(){
             await close(board);runtime.close();runtime=null;
             const schedule=join(dir,'schedule.sqlite');
+            await writeFile(schedule,'',{flag:'wx',mode:0o600});
             db.prepare('VACUUM INTO ?').run(schedule);
             return {dir,schedule,filename:dbName,coreOrigin,key,callbackKey};
         },

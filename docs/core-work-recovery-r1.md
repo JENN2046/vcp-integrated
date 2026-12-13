@@ -93,3 +93,11 @@ node --test apps/desktop/tests/shared-abandon-confirmation-edges.test.mjs
 - 同一 Core 宿主进程的普通恢复建议、委托选摘与业务调查共享三个名额。没有排队，满载时保留原始证据并降级。每个已有超时与关闭信号仍然有效。未引入全局后台扫描或新的消息表。
 - 旧桌面运行时可以读取新 Core，但没有新版证据指纹的解除会被拒绝。反向连接旧 Core 时，新桌面不提供不受版本保护的解除操作。关闭功能开关不会删除附加表。跨版本测试用 R1 源码和合成 SQLite，发行包、任意旧版本和正式数据库须另行验证。
 - 设置 `VCP_TEST_VERSION_ROLLBACK=1` 并准备包含 R1 和 JSO 初始版本提交的本地仓库后，可运行 `npm run test:native -- -- core-continuity-compat.test.cjs core-studio-startup.test.cjs core-recovery-capacity.test.cjs`。配套 JSO 工作树用 JSO_TEST_ROOT 指定。测试只向临时目录提取受版本控制的源码和依赖入口。
+
+## R2 第三次复审 · 取消与独立委托
+
+取消请求先停止后续执行。普通工具已经派发时，Core 在同一事务检查调用记录，保留 returned、error 和 unknown 的含义。取消后没有终稿且可能产生外部影响的请求进入 review_required。取消正在结算期间，也不允许同话题的新请求排入队列。明确未调用工具时，取消仍为 cancelled。原请求号的幂等回执与人工解除的证据版本校验仍有效。
+
+只有在原生任务账本中能核对 Work、调用号、AA 身份和独立任务关联的已返回委托才能单独接续。仅有工具名或同一 Work 中有其他普通调用时，不会免除普通调用的保护。取消父请求不终止已接受的 AA 子任务。此判断适用于运行中、排队和重启后发现的取消，不重写历史终态。
+
+使用独立 JSO 开发树和回环模型服务，可运行 `npm run test:native -- -- core-cancel-continuity.test.cjs core-single.test.cjs core-recovery-mixed.test.cjs`。混合负载测试让恢复建议、AA 选摘和 JSO 调查竞争同一 Node 进程中的三个名额，覆盖满载不排队、超时后释放和关闭时清理。不承诺跨进程或跨服务器的总量限制。
