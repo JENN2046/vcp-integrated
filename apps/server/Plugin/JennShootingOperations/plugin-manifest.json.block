@@ -1,0 +1,39 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "JennShootingOperations",
+  "displayName": "JSO 拍摄状态（只读）",
+  "version": "0.3.0",
+  "pluginType": "synchronous",
+  "entryPoint": {
+    "type": "nodejs",
+    "command": "node JsoAgentLocal.js"
+  },
+  "communication": {
+    "protocol": "stdio",
+    "timeout": 20000
+  },
+  "description": "Kaka 私聊只读 JSO 工单、正式排程与拍摄进度，并查询运营日历。运营窗口不等于有空；不查交付或做任何写入。",
+  "nativeConversation": {
+    "protocol": "trusted-conversation-v1",
+    "agentCommands": [
+      "read_state",
+      "preview_calendar"
+    ],
+    "allowNativeActions": false
+  },
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "command": "read_state",
+        "commandIdentifier": "read_state",
+        "description": "command 固定 read_state。省略 payload_json 即查询服务端授权的资源；可用 JSON 字符串 {\"resourceScope\":[\"已获准的资源ID\"]} 缩小范围。不接受日期、身份、授权或其他参数。maid/valet 仅为署名，不授权。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」JennShootingOperations「末」,\ncommand:「始」read_state「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
+      {
+        "command": "preview_calendar",
+        "commandIdentifier": "preview_calendar",
+        "description": "payload_json 包含已授权的 resourceId、startDate、endDate（YYYY-MM-DD，最多31天）。只读工作室运营窗口，不查特定连续时长能否预约，也不创建或改变排程。"
+      }
+    ]
+  }
+}

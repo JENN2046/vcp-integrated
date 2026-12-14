@@ -319,6 +319,7 @@ module.exports = {
     },
     withResource: (folder, execute) => local.run({ ...local.getStore(), resourceFolder: folder }, execute),
     isCurrentResource: folder => typeof folder === 'string' && local.getStore()?.resourceFolder === folder,
+    isPrivateOwnerTurn: () => local.getStore()?.core === true && local.getStore()?.privateOwnerTurn === true,
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
     authorizeToolRecords(ids) {
         const authorize = local.getStore()?.authorizeToolRecords;

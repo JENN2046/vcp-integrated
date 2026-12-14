@@ -331,6 +331,7 @@ class CoreRunner {
                 fence();
                 return native.runCoreTurn({
                     workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
+                    privateOwnerTurn: !external && !group,
                     ...(topic.actor?.kind === 'desktop' && {
                         notificationTarget: {
                             storageId: this.store.storageId, workspace: topic.workspace, deviceId: topic.actor.deviceId
