@@ -169,6 +169,9 @@ function createTool({ binary, configDir, profile, childEnv }) {
 }
 let instance;
 function configured() {
+    // A configured production profile is bound to Core's exact agent grants.
+    // Legacy ToolBox invocations have no Core agent identity to check.
+    if (!native.isCoreTurn()) throw denied();
     instance ||= createTool({ binary: process.env.VCP_DWS_TOOL_BINARY, configDir: process.env.VCP_DWS_TOOL_CONFIG_DIR,
         profile: process.env.VCP_DWS_TOOL_PROFILE });
     return instance;
