@@ -2,15 +2,49 @@
   "manifestVersion": "1.0.0",
   "name": "JsoPendingOrder",
   "displayName": "JSO 待排工单",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "经原生可信人类批准，将当前工单消息上的原始图片和已核对的需求写入 JSO，仅建待排单。",
   "pluginType": "hybridservice",
-  "entryPoint": { "type": "nodejs", "script": "JsoPendingOrder.js" },
-  "communication": { "protocol": "direct", "timeout": 45000 },
-  "capabilities": { "invocationCommands": [
-    { "command": "CreatePendingOrder", "commandIdentifier": "CreatePendingOrder",
-      "description": "仅创建获准的一个待排工单。operationId 是已授权的工单操作编号；submission_json 是经确认的 JSO v3 平面工单字段，含相同 operationId、明确成片数和期望交图日期，uploadIds 必须为空；attachment_ids_json 是附在本条用户消息原图 ID 的 JSON 数组。不填默认值，不发起排期、改期或确认。工具若未收到正式工单回执，只查原回执，不重发建单。" },
-    { "command": "ReadOrderReceipt", "commandIdentifier": "ReadOrderReceipt",
-      "description": "用原 operationId 只读该笔工单回执、当前状态和原图文件名；不发送建单或上传请求。" }
-  ] }
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "JsoPendingOrder.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 45000
+  },
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "command": "CreatePendingOrder",
+        "commandIdentifier": "CreatePendingOrder",
+        "description": "仅创建获准的一个待排工单。operationId 是已授权的工单操作编号；submission_json 是经确认的 JSO v3 平面工单字段，含相同 operationId、明确成片数和期望交图日期，uploadIds 必须为空；attachment_ids_json 是附在本条用户消息原图 ID 的 JSON 数组。不填默认值，不发起排期、改期或确认。工具若未收到正式工单回执，只查原回执，不重发建单。"
+      },
+      {
+        "command": "ReadOrderReceipt",
+        "commandIdentifier": "ReadOrderReceipt",
+        "description": "用原 operationId 只读该笔工单回执、当前状态和原图文件名；不发送建单或上传请求。"
+      },
+      {
+        "command": "PreviewCalendar",
+        "commandIdentifier": "PreviewCalendar",
+        "description": "只读档期，不建单或排期。query_json 必填 resourceId、date（今天/明天/后天或 YYYY-MM-DD）、timeZone（按用户给的工作室时区，不替换用户指定时区）、windowStart/windowEnd（HH:mm）、durationMinutes、mode（exact 核对整个准确时段，find 查窗口内连续时段）。找不到就如实说，不能移到其他日期。"
+      },
+      {
+        "command": "PrepareOrderEdit",
+        "commandIdentifier": "PrepareOrderEdit",
+        "description": "仅查指定现有待排单是否可编辑及当前版本。输入 operationId（为这次修改生成稳定编号）、requestId（JSO 工单号或现有 ID）。读出版本和可改字段后准备一次正式批准。"
+      },
+      {
+        "command": "EditPendingOrder",
+        "commandIdentifier": "EditPendingOrder",
+        "description": "只允许未排期、未开始的开放平面工单。operationId 必须与 edit_json 一致；edit_json 包含 requestId、expectedScheduleRevision、expectedProjectionRevision，和 shootingInstructions（拍摄简述）和/或 deliverableCount（成片张数）。版本必须来自 PrepareOrderEdit；冲突不自动覆盖或重试。只经一次可信人类确认，绝不改附件、其他字段、排期。"
+      },
+      {
+        "command": "ReadOrderEditReceipt",
+        "commandIdentifier": "ReadOrderEditReceipt",
+        "description": "仅用原 operationId 读回正式编辑回执；不重发修改。"
+      }
+    ]
+  }
 }

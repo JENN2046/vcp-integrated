@@ -244,3 +244,181 @@ test('default-off managed plugin; one signed Work upload + pending create, dropp
     await toggle(false);
     assert.ok(!pm.getPlugin(name));
 });
+
+async function item2Authority(t,operationId){
+    const peer=process.env.JSO_TEST_ROOT;
+    if(peer){
+        const {fixture}=await import(pathToFileURL(resolve(peer,'tests/support/agent-order-intake-fixture.mjs')));
+        const j=await fixture(t,undefined,{calendarNow:'2026-10-11T17:00:00Z'});
+        await j.provision({capabilities:['create','calendar','edit']});
+        const created=await j.call(j.input);
+        assert.equal(created.body.state,'created');
+        return {...j,requestId:created.body.requestId};
+    }
+    const keys=generateKeyPairSync('ed25519'),resourceId='R1';
+    const requestId='REQ-11111111-1111-1111-1111-111111111111';
+    const privateKeyPkcs8=keys.privateKey.export({type:'pkcs8',format:'der'}).toString('base64url');
+    let drop=false,posts=0,gets=0,changes;
+    const server=createServer(async(req,res)=>{
+        const [encoded,sig]=req.headers.authorization.slice(7).split('.');
+        const proof=Buffer.from(encoded,'base64url');
+        assert.equal(verify(null,proof,keys.publicKey,Buffer.from(sig,'base64url')),true);
+        const claim=JSON.parse(proof),url=new URL(req.url,'http://localhost');
+        assert.equal(claim.ownerId,'fixture-kaka');
+        assert.equal(claim.method,req.method);
+        assert.deepEqual(claim.resourceIds,[resourceId]);
+        res.setHeader('Content-Type','application/json');
+        if(req.method==='GET')gets++;
+        const query=url.searchParams.has('query')?JSON.parse(url.searchParams.get('query')):null;
+        if(query)assert.equal(claim.intentDigest,'sha256:'+digest(query));
+        if(claim.purpose==='jso-calendar-preview-v1'){
+            assert.equal(req.method,'GET');
+            assert.equal(url.pathname,'/api/v3/agent/order-intake/preview_calendar');
+            assert.equal(query.date,'今天');
+            const {resourceId,date,timeZone,...requested}=query;
+            return res.end(JSON.stringify({ok:true,resourceId,date:'2026-10-12',businessTimeZone:'Asia/Shanghai',requested,
+                estimated:true,feasible:true,slot:{start:'2026-10-12T06:00:00.000Z',end:'2026-10-12T07:30:00.000Z',
+                    reservedUntil:'2026-10-12T07:50:00.000Z',bufferMinutes:20}}));
+        }
+        assert.equal(url.pathname,'/api/v3/agent/order-intake/'+operationId+'/edit');
+        if(claim.purpose==='jso-order-inspect-v1'){
+            assert.equal(req.method,'GET');
+            assert.equal(query.requestId,requestId);
+            return res.end(JSON.stringify({ok:true,requestId,shootingInstructions:'原需求',deliverableCount:1,
+                expectedScheduleRevision:1,expectedProjectionRevision:2}));
+        }
+        assert.equal(claim.purpose,'jso-order-edit-v1');
+        if(req.method==='POST'){
+            posts++;
+            const chunks=[];
+            for await(const chunk of req)chunks.push(chunk);
+            const body=JSON.parse(Buffer.concat(chunks));
+            assert.equal(claim.intentDigest,'sha256:'+digest(body));
+            assert.deepEqual(body,{operationId,requestId,expectedProjectionRevision:2,expectedScheduleRevision:1,
+                shootingInstructions:'只改标注区域',deliverableCount:4});
+            changes={shootingInstructions:body.shootingInstructions,deliverableCount:body.deliverableCount};
+            if(drop)return req.socket.destroy();
+        }
+        return res.end(JSON.stringify({ok:true,state:'edited',operationId,requestId,
+            receipt:{ok:true,operationId,requestId,actor:'vcp-kaka:fixture-kaka',changes}}));
+    }).listen(0,'127.0.0.1');
+    await once(server,'listening');
+    t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+    return {resourceId,requestId,privateKeyPkcs8,endpoint:'http://127.0.0.1:'+server.address().port+'/api/v3/agent/order-intake',
+        drop:()=>{drop=true;},calls:()=>({posts,gets})};
+}
+
+test('calendar stays unapproved/read-only; exact pending edit single approval and lost-result client reply', {timeout:40000},async t=>{
+    const operationId='ONLY-EDIT-ISOLATED';
+    const j=await item2Authority(t,operationId);
+    const root=await fs.mkdtemp(join(tmpdir(),'vcp-jso-calendar-edit-'));
+    const manifest=JSON.parse(await fs.readFile(file));
+    const pluginState=join(root,'plugins');
+    await fs.mkdir(pluginState,{mode:0o700});
+    const owner='fixture-kaka';
+    const config=pm.toolApprovalManager.config,ws=pm.webSocketServer;
+    process.env.VCP_JSO_KAKA_OWNER=owner;
+    process.env.VCP_NATIVE_PLUGIN_STATE_DIR=pluginState;
+    process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE=join(root,'binding.json');
+    t.after(async()=>{
+        pm.toolApprovalManager.config=config;
+        pm.webSocketServer=ws;
+        await pm.shutdownAllPlugins();
+        delete process.env.VCP_JSO_KAKA_OWNER;
+        delete process.env.VCP_NATIVE_PLUGIN_STATE_DIR;
+        delete process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE;
+    });
+    await state.write(name,{name,contract:state.contract(manifest),enabled:true});
+    assert.equal((await pm.loadPlugins()).ok,true);
+    pm.toolApprovalManager.config={...config,enabled:true,approveAll:false};
+    const frames=[];
+    pm.webSocketServer={broadcast(frame){if(frame.type==='tool_approval_request')frames.push(frame.data);},cancelVcpLogApprovalCache(){}};
+    const provider=await localProvider(t);
+    const f=await coreFixture(t,host(provider).chat,{root});
+    const human=await trustedHuman(root,f.workspace);
+    t.after(human.close);
+    await fs.writeFile(join(root,'core','native-capability-grants.json'),JSON.stringify({version:2,workspace:f.workspace,
+        agents:{[owner]:{jsoResources:[j.resourceId]},other:{jsoResources:[j.resourceId]}}}),{mode:0o600});
+    const binding={ownerId:owner,endpoint:j.endpoint,privateKeyPkcs8:j.privateKeyPkcs8,
+        resourceIds:[j.resourceId],expiresAt:Date.now()+180000};
+    const setBinding=capabilities=>fs.writeFile(process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE,JSON.stringify({...binding,...(capabilities&&{capabilities})}),
+        {mode:0o600});
+    await setBinding();
+    const call=(cmd,args,agent=owner)=>native.runCoreTurn({workId:'isolated-work',workspace:f.workspace,clientKind:'desktop',
+        signal:new AbortController().signal,fence(){},observe(){},
+        coreNativeAuthority:createWorkAuthority(()=>({jsoResources:[j.resourceId]}),f.workspace,agent,()=>{})},
+    ()=>pm.processToolCall(name,{command:cmd,...args}));
+    const requestId=j.requestId;
+    const current=()=>j.calls();
+    const baseline=current();
+    await assert.rejects(call('PrepareOrderEdit',{operationId,requestId}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    await setBinding(['calendar','edit']);
+    const query={resourceId:j.resourceId,date:'今天',timeZone:'北京时间',windowStart:'14:00',windowEnd:'15:30',
+        durationMinutes:90,mode:'exact'};
+    const args={query_json:JSON.stringify(query)};
+    await assert.rejects(call('PreviewCalendar',args,'other'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    await assert.rejects(call('PreviewCalendar',{query_json:JSON.stringify({...query,resourceId:'OUTSIDE'})}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    assert.deepEqual(current(),baseline);
+    const {route}=await f.define({ownerId:owner,config:{name:'Kaka',model:'synthetic',systemPrompt:'Local synthetic preview and edit',streamOutput:false}});
+    const phone=await f.mobile();
+    const workReply=workId=>f.core.store.db.prepare('SELECT content FROM messages WHERE id=?').get(f.core.store.work(workId).reply_message_id)?.content;
+    const ledger=workId=>f.core.store.db.prepare('SELECT status,result_json FROM work_invocations WHERE work_id=? ORDER BY rowid').all(workId)
+        .map(row=>({status:row.status,result:JSON.parse(row.result_json)}));
+    let round=0;
+    provider.setReply((body,res)=>{
+        if(round++===0)return reply(res,nativeRequest('PreviewCalendar',args));
+        const known=JSON.stringify(body.messages).includes('2026-10-12T06:00:00.000Z')&&
+            JSON.stringify(body.messages).includes('2026-10-12T07:30:00.000Z');
+        return reply(res,known?'2026-10-12 北京时间 14:00–15:30 可排，尚未排期。':'没有拿到确定的档期。');
+    });
+    const preview=await phone.call(route+'/send',{requestId:'preview-calendar-fixture',
+        text:'今天北京时间 14:00–15:30 能连拍 90 分钟吗？只查。'},202);
+    await wait(()=>f.core.store.work(preview.workId)?.status==='completed','read-only preview completes');
+    assert.match(workReply(preview.workId),/14:00–15:30 可排，尚未排期/);
+    assert.equal(ledger(preview.workId)[0].result.feasible,true);
+    assert.equal(frames.length,0);
+    assert.deepEqual(current(),{posts:baseline.posts,gets:baseline.gets+1});
+
+    round=0;
+    provider.setReply((body,res)=>{
+        if(round++===0)return reply(res,nativeRequest('PrepareOrderEdit',{operationId,requestId}));
+        const trail=JSON.stringify(body.messages).replaceAll('\\','');
+        if(round===2){
+            const expectedProjectionRevision=Number(/"expectedProjectionRevision":\s*(\d+)/u.exec(trail)?.[1]);
+            const expectedScheduleRevision=Number(/"expectedScheduleRevision":\s*(\d+)/u.exec(trail)?.[1]);
+            if(!Number.isSafeInteger(expectedProjectionRevision)||!Number.isSafeInteger(expectedScheduleRevision))
+                return reply(res,'没有查到可修改版本。');
+            return reply(res,nativeRequest('EditPendingOrder',{operationId,edit_json:JSON.stringify({operationId,requestId,
+                expectedProjectionRevision,expectedScheduleRevision,shootingInstructions:'只改标注区域',deliverableCount:4})}));
+        }
+        return reply(res,/"state"\s*:\s*"edited"/u.test(trail)&&trail.includes(requestId)
+            ? 'JSO 已核对 '+requestId+'：只改标注区域，成片 4 张，未排期。':'未拿到正式修改回执。');
+    });
+    const edited=await phone.call(route+'/send',{requestId:'pending-edit-fixture',
+        text:'把 '+requestId+' 的拍摄简述改为只改标注区域、成片改成 4 张，不要排期。'},202);
+    await wait(()=>frames.length===1||['failed','completed'].includes(f.core.store.work(edited.workId)?.status),'only write requests a human approval');
+    assert.equal(frames.length,1);
+    assert.equal(frames[0].workId,edited.workId);
+    assert.equal(frames[0].requiresTrustedHumanAuthorization,true);
+    assert.equal(await human.rejectsOrdinary(frames[0]),false);
+    assert.deepEqual(current(),{posts:baseline.posts,gets:baseline.gets+2});
+    j.drop();
+    assert.equal(await human.approve(frames[0]),true);
+    await wait(()=>f.core.store.work(edited.workId)?.status==='completed','formal edit receipt returned and published');
+    assert.match(workReply(edited.workId),/成片 4 张，未排期/,JSON.stringify({ledger:ledger(edited.workId),calls:current()}));
+    assert.ok(workReply(edited.workId).includes(requestId));
+    const results=ledger(edited.workId);
+    assert.deepEqual(results.map(row=>row.status),['returned','returned']);
+    assert.equal(results[1].result.state,'edited');
+    assert.deepEqual(results[1].result.changes,{shootingInstructions:'只改标注区域',deliverableCount:4});
+    assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+3});
+    if(j.db){
+        assert.equal(j.db.prepare("SELECT count(*) n FROM operations WHERE kind='business.order.kaka-edit.v1'").get().n,1);
+        assert.equal(j.db.prepare('SELECT count(*) n FROM uploads WHERE claimed_task_id=?').get(requestId).n,1);
+        assert.equal(j.db.prepare('SELECT count(*) n FROM schedule_items').get().n,0);
+    }
+    assert.equal(await human.approve(frames[0]),false);
+    const receipt=await call('ReadOrderEditReceipt',{operationId});
+    assert.equal(receipt.requestId,requestId);
+    assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+4});
+});
