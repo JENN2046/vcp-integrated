@@ -121,11 +121,9 @@ function createRuntimeClosureManifest({ projectRoot, buildId = null, platform = 
     const voiceInputRuntime = voiceInputRuntimeExecutableRelative(platform, arch);
     const candidates = [
         ...CORE_FILES,
-        ...(platform === 'darwin' ? [
-            'modules/services/coreWsClient.cjs', 'modules/services/localCoreRuntime.js',
-            ...['mac.cjs','desktop.cjs','frames.cjs','extension/manifest.json','extension/popup.html',
-                'extension/popup.js','extension/share.js'].map(file => 'modules/services/browserShare/'+file)
-        ] : []),
+        'modules/services/coreWsClient.cjs', 'modules/services/localCoreRuntime.js',
+        ...['registration.cjs','desktop.cjs','frames.cjs','extension/manifest.json','extension/popup.html',
+            'extension/popup.js','extension/share.js'].map(file => 'modules/services/browserShare/'+file),
         ...TRAJECTORY_FILES,
         ...loadWebAwesomeFiles(root),
         ...NATIVE_MODULES.flatMap(moduleId => nativeBinaryFiles(root, moduleId)),

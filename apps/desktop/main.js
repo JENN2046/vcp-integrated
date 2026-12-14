@@ -1169,6 +1169,22 @@ async function prepareHumanClientIdentity() {
     }
 }
 
+let browserShare;
+function browserShareMenu() {
+    if (!app.isPackaged || !ownsProfileLock) return [];
+    return [{
+        label: 'Chrome 单页分享…',
+        click: async () => {
+            try {
+                if (!browserShare) throw Error('BROWSER_SHARE_UNAVAILABLE');
+                await browserShare.manage({ dialog, shell });
+            } catch {
+                dialog.showErrorBox('Chrome 单页分享', '无法安全启用。请确认 Chrome 已安装、目录和本机注册没有冲突。聊天仍可正常使用。');
+            }
+        }
+    }];
+}
+
 function createTray() {
     const iconPath = path.join(__dirname, 'assets', 'icon.png');
 
@@ -1247,6 +1263,7 @@ function createTray() {
             }
         },
         { label: '可信审批身份', click: () => { void prepareHumanClientIdentity(); } },
+        ...(process.platform === 'darwin' ? [] : browserShareMenu()),
         ...hostHooks.collect('tray:menu-items'),
         { type: 'separator' },
         {
@@ -1656,23 +1673,12 @@ if (!gotTheLock) {
         reportLauncherProgress('window-created', 0.38, '主窗口骨架已创建');
         // --- Application Menu ---
         const isMac = process.platform === 'darwin';
-        let browserShare;
         const menuTemplate = [
             ...(isMac ? [{
                 label: app.name,
                 submenu: [
                     { role: 'about' },
-                    ...(app.isPackaged && ownsProfileLock ? [{
-                        label: 'Chrome 单页分享…',
-                        click: async () => {
-                            try {
-                                if (!browserShare) throw Error('BROWSER_SHARE_UNAVAILABLE');
-                                await browserShare.manage({ dialog, shell });
-                            } catch {
-                                dialog.showErrorBox('Chrome 单页分享', '无法安全启用。请确认 Chrome 已安装、目录和本机注册没有冲突。聊天仍可正常使用。');
-                            }
-                        }
-                    }] : []),
+                    ...browserShareMenu(),
                     ...(app.isPackaged && ownsProfileLock ? [require('./modules/bootstrap/mac-update.cjs').localUpdateMenu({
                         app, dialog, profile: APP_DATA_ROOT_IN_PROJECT,
                         canStart: () => startupFinished && !isFinalizingQuit && !quitAdmission.isBusy() &&
@@ -1702,6 +1708,7 @@ if (!gotTheLock) {
             {
                 label: '文件',
                 submenu: [
+                    ...(isMac ? [] : browserShareMenu()),
                     {
                         label: '新建无锁话题',
                         accelerator: 'CommandOrControl+Shift+N',
@@ -2448,15 +2455,17 @@ if (!gotTheLock) {
         if (historyRequired) historyAuthority.assertNativeAdmission();
         finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' });
         markMainRendererStable();
-        if (process.platform === 'darwin' && ownsProfileLock) {
+        if (ownsProfileLock && (app.isPackaged || process.platform === 'darwin')) {
             // Only the owned, opt-in installation is eligible on normal launches.
             // Isolated source tests retain their explicit directory.
             void (async () => {
                 const getAccess = async () => nativeSyncLifecycle?.getNativeWsAccess();
                 const stopping = () => isFinalizingQuit || app.isQuitting;
                 if (app.isPackaged) {
-                    browserShare = require('./modules/services/browserShare/mac.cjs').controller({
-                        app, profile: APP_DATA_ROOT_IN_PROJECT, daily: macDailyProfile, getAccess, stopping
+                    browserShare = require('./modules/services/browserShare/registration.cjs').controller({
+                        app, profile: APP_DATA_ROOT_IN_PROJECT,
+                        // Windows and Linux daily launchers explicitly select their original Profile.
+                        daily: process.platform === 'darwin' ? macDailyProfile : true, getAccess, stopping
                     });
                     await browserShare.start();
                 } else if (process.env.VCPCHAT_BROWSER_BRIDGE_DIR) {

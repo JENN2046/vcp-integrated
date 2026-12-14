@@ -3,10 +3,18 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),{spawn}=require('node:child_process');
 const {setup,until,delay,CHAT,BOX}=require('../native/fixtures/desktopBrowser.cjs');
 const {install}=require(CHAT+'/modules/services/browserShare/install.cjs');
-test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{skip:process.platform!=='darwin',timeout:105000},async t=>{
- const base=fs.mkdtempSync('/private/tmp/vcp-id-');
- const dir=base+'/link',profile=base+'/chrome',data=base+'/app';
- const installed=install(dir,profile);
+const {installFixture,fixturePipe}=require('./native-fixture.cjs');
+const native=!!process.env.BROWSER_TEST_HELPER;
+test('Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{
+ skip:!native&&process.platform!=='darwin',timeout:220000},async t=>{
+ const tmp=process.platform==='darwin'?'/private/tmp':require('node:os').tmpdir();
+ const base=fs.realpathSync(fs.mkdtempSync(path.join(tmp,'vs-')));
+ const data=path.join(base,'app');
+ const installed=native?installFixture(t,path.join(CHAT,'modules/services/browserShare'),base,data):
+     install(base+'/link',base+'/chrome');
+ const dir=installed.root||base+'/link',profile=installed.chrome||base+'/chrome';
+ const pipe=fixturePipe(t);
+ let input;
  const user=path.join(data,'user');
  fs.mkdirSync(user,{recursive:true});
  let browser,desktop,c,web,tab;
@@ -16,16 +24,21 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   const {f,grant}=c;
   report('core',{tls:f.endpoint.startsWith('https://127.0.0.1:'),desktopPairings:1});
   const electron=process.env.BROWSER_TEST_ELECTRON;
+  const env={HOME:data,TMPDIR:base,TEMP:base,TMP:base,PATH:process.env.PATH,BROWSER_TEST_DATA:data};
+  for(const k of ['SystemRoot','WINDIR','ComSpec','DISPLAY','XAUTHORITY','XDG_RUNTIME_DIR','CHROME_DEVEL_SANDBOX','NODE_PATH'])
+    if(process.env[k])env[k]=process.env[k];
+  if(pipe)Object.assign(env,{BROWSER_TEST_PIPE:pipe.name,APPDATA:data,LOCALAPPDATA:data,USERPROFILE:data});
   desktop=spawn(electron,['--user-data-dir='+user,path.join(__dirname,'desktop.cjs')],{
-    env:{...process.env,HOME:data,TMPDIR:base,BROWSER_TEST_DATA:data},stdio:['pipe','pipe','pipe']});
+    env,stdio:['pipe','pipe','pipe']});
   const answers=[];
   desktop.stderr.on('data',()=>{});
-  desktop.stdin.on('error',()=>{});
-  require('node:readline').createInterface({input:desktop.stdout}).on('line',s=>{
+  input=pipe?await pipe.connected:desktop.stdin;
+  input.on('error',()=>{});
+  require('node:readline').createInterface({input:pipe?input:desktop.stdout}).on('line',s=>{
     if(s.startsWith('VCP_RESULT '))answers.push(JSON.parse(s.slice(11)));
   });
   const ask=async m=>{
-    desktop.stdin.write(JSON.stringify(m)+'\n');
+    input.write(JSON.stringify(m)+'\n');
     await until(()=>answers.length||desktop.exitCode!==null,'desktop '+m.cmd,18000);
     assert.ok(answers.length,'desktop stopped '+desktop.exitCode);
     const result=answers.shift();
@@ -43,7 +56,7 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   browser=await require('puppeteer-core').launch({headless:true,executablePath:process.env.CHROME_BIN,userDataDir:profile,pipe:true,
    enableExtensions:[installed.ext],args:['--disable-background-networking','--no-first-run','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
   tab=(await browser.pages())[0]||await browser.newPage();await tab.goto(url);
-  const worker=await(await browser.waitForTarget(t=>t.url()===installed.origin+'share.js',{timeout:6000})).worker();
+  await browser.waitForTarget(t=>t.url()===installed.origin+'share.js',{timeout:6000});
   const extension=(await browser.extensions()).get(installed.id);
   const openPopup=async()=>{
     await tab.bringToFront();await extension.triggerAction(tab);
@@ -105,8 +118,8 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   assert.equal(samples(),2);
   assert.doesNotMatch(JSON.stringify(c.provider.calls),/NEW_TEXT_MUST_NOT_BE_READ/);
   const stats=await ask({cmd:'stats',deviceId:grant.deviceId});
-  assert.deepEqual(stats,{drops:1,sockets:2,ticketFaults:1,same:true,grant:true});
-  report('recovered',{...resumed,...stats});
+  assert.deepEqual(stats,{status:'ready',drops:1,sockets:2,ticketFaults:1,same:true,grant:true});
+  report('recovered',{...resumed,transport:stats});
   await until(async()=>!await visible('#request'),'accepted after retry');
   const navigate=await send('navigated');
   await click('#share');await until(()=>visible('#preview'),'preview before navigation');
@@ -158,6 +171,36 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   assert.doesNotMatch(JSON.stringify(c.provider.calls),/ORIGINAL_RETIRED_TEXT/);
   report('renewed',{...renewed,approvedAgain:true,oldTextSent:false});
   await until(async()=>!await visible('#request'),'renewed finished');
+  if(native){
+   const stats=()=>ask({cmd:'stats',deviceId:grant.deviceId});
+   await popup.close();
+   await ask({cmd:'network-stop',ms:9500});
+   await until(async()=>(await stats()).status==='offline','network drop');
+   await until(async()=>(await stats()).status==='ready','network recovered',26000);
+   await ask({cmd:'host-stop'});
+   await delay(450);
+   await ask({cmd:'start',root:dir});
+   await until(async()=>(await stats()).status==='ready','host recovered');
+   popup=await openPopup();
+   await until(()=>popup.$eval('#state',b=>b.textContent==='已连接'),'reopen after native restart');
+   const active=await stats();
+   assert(active.same);assert.equal(samples(),3);
+   await click('#connect');await delay(1700);
+   assert.equal((await stats()).sockets,active.sockets);
+   assert.equal(await popup.$eval('#state',b=>b.textContent),'未连接');
+   await click('#connect');
+   await until(()=>popup.$eval('#state',b=>b.textContent==='已连接'),'explicit reconnect');
+   const beforeStop=await stats();
+   await ask({cmd:'host-stop',disabled:true});
+   await delay(500);
+   await ask({cmd:'start',root:dir});
+   await delay(2000);
+   assert.equal((await stats()).sockets,beforeStop.sockets);
+   assert.equal(await popup.$eval('#state',b=>b.textContent),'未连接');
+   await click('#connect');
+   await until(()=>popup.$eval('#state',b=>b.textContent==='已连接'),'re-enabled');
+   report('transport',{...active,manualDisconnectPreserved:true,disabledPreserved:true});
+  }
   const revoke=await send('revoked');
   await click('#share');await until(()=>visible('#preview'),'preview before revocation');
   c.change('off');
@@ -165,12 +208,21 @@ test('Mac Chrome + Native Messaging + paired Electron desktop + HTTPS Core',{ski
   const revoked=await c.done(revoke);
   assert.deepEqual(revoked.calls,['error']);
   assert.equal(samples(),3);
+  if(native){
+   await until(()=>popup.$eval('#state',b=>b.textContent==='未获授权'),'revoked status');
+   const blocked=await ask({cmd:'stats'});
+   assert.equal(blocked.status,'blocked');
+   await delay(1700);
+   assert.equal((await ask({cmd:'stats'})).sockets,blocked.sockets);
+  }
   report('revoked',revoked);
   assert.equal(f.core.store.db.prepare("SELECT count(*) AS n FROM mobile_sessions WHERE id=?").get(grant.deviceId).n,1);
   assert.equal(f.core.store.db.prepare('SELECT count(*) AS n FROM core_invocation_observations WHERE reconnected=1').get().n,1);
  }finally{
-  await browser?.close();
-  if(desktop&&desktop.exitCode===null){desktop.stdin.end('{"cmd":"exit"}\n');await until(()=>desktop.exitCode!==null||desktop.signalCode,'quit',8000);}
+  try{
+   await browser?.close();
+   if(input&&desktop&&desktop.exitCode===null){input.end('{"cmd":"exit"}\n');await until(()=>desktop.exitCode!==null||desktop.signalCode,'quit',8000);}
+  }finally{installed.remove?.();}
   web?.closeAllConnections();web?.close();
   await c?.close();
   const stopped=desktop?.exitCode===0 && !fs.existsSync(dir+'/share.sock') && !fs.existsSync(dir+'/channel.key');
