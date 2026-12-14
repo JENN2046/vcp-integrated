@@ -7,7 +7,7 @@ const {layout,inspect,prepare,prepareUpdate,unregister}=require('../modules/serv
 function setup(t){
     const home=fs.realpathSync(fs.mkdtempSync(path.join(process.platform==='darwin'?'/private/tmp':require('node:os').tmpdir(),'vcp-')));
     t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
-    const params={home,profile:home+'/profile',daily:true,resources:home+'/Contents/Resources'};
+    const params={home,profile:home+'/p',daily:true,resources:home+'/Contents/Resources'};
     const l=layout(params);
     for(const target of [l.chrome,l.registry,l.file,l.root,l.source]){
         assert(target.startsWith(home+path.sep),'fixture must stay below its private root');
