@@ -65,6 +65,7 @@ function nativeWrite(t,{f,pluginManager,provider},mode){
             return res.end(JSON.stringify({choices:[{message:{role:'assistant',content},finish_reason:'stop'}]}));
         }
         if(mode==='waiting'){blocked=true;return;}
+        if(typeof mode==='function')return mode(_body,res);
         // Header may have arrived; body never contains a usable final.
         res.end(JSON.stringify({choices:[{message:{role:'assistant',content:''},finish_reason:'stop'}]}));
     });
@@ -156,13 +157,12 @@ test('missing final reply: actual write with unknown outcome keeps the existing 
     assert.equal(provider.calls.length,0);
 });
 
-test('missing final reply: without a tool receipt the conservative layer preserves the old Work-only state',async t=>{
-    const {f,provider,send,desk}=await setup(t);
+test('missing final reply: positively classified empty reply adds one notice without a tool receipt',async t=>{
+    const {f,provider,send,read}=await setup(t);
     provider.setReply((_body,res)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:''},finish_reason:'stop'}]})));
     const {id}=await send();
     await wait(()=>f.core.store.work(id)?.status==='review_required'&&!f.core.runner.running.size,'missing response');
-    assert.equal(f.core.store.work(id).reply_message_id,null);
-    assert.equal((await desk('/messages')).value.messages.length,1);
+    assert.match((await read(id)).content,/上游未返回可见正文.*没有可核实的执行结果/);
     assert.equal(provider.calls.length,1);
 });
 
@@ -248,4 +248,83 @@ test('daily missing reply: ordinary success keeps original response and chosen m
     assert.equal((await desk('/messages')).value.messages.length,2);
     assert.equal(provider.calls.length,1);
     assert.equal((await send()).id,id);
+});
+const unavailable = value => JSON.stringify({choices:[{message:{role:'assistant',content:'',...value},finish_reason:'stop'}]});
+for (const [label,status,payload,want] of [
+    ['empty body',200,'',/上游返回空响应体（HTTP 200）/],
+    ['empty reply',200,unavailable({}),/上游未返回可见正文（HTTP 200）/],
+    ['reasoning only',200,unavailable({reasoning_content:'SYNTHETIC_PRIVATE_REASONING'}),/上游只返回思考，没有可见正文（HTTP 200）/],
+    ['malformed JSON',200,'{"choices":[',/无法解析的 JSON（HTTP 200）/],
+    ['incorrect envelope',200,'null',/正文不符合回复格式（HTTP 200）/],
+    ['explicit output limit',200,'{"choices":[{"message":{"content":"PRIVATE_PARTIAL"},"finish_reason":"length","native_finish_reason":"max_tokens"}]}',/上游明确报告输出达到上限（HTTP 200）/],
+    ['bare HTTP 429',429,'{"error":{"message":"PRIVATE_UPSTREAM https://secret.invalid"}}',/未说明是限速还是额度不足（HTTP 429）/],
+    ['categorical quota',429,'{"error":{"code":"insufficient_quota","message":"PRIVATE_UPSTREAM https://secret.invalid"}}',/上游明确报告额度不足（HTTP 429）/],
+    ['unconfirmed upstream relay',504,'{"error":{"code":"UPSTREAM_UNCONFIRMED","message":"PRIVATE_UPSTREAM https://secret.invalid"}}',/上游说明该请求结果无法确认（HTTP 504）/]
+]) test('daily response diagnostics: '+label+' is factual and safe, no additional model dispatch',async t=>{
+    const api=await setup(t);
+    const {f,provider,send,read,restart}=api;
+    const terminal=(body,res)=>{
+        assert.equal(body.model,'synthetic');
+        res.writeHead(status,{'content-type':'application/json','x-request-id':'PRIVATE_REQUEST_ID'});
+        res.end(payload);
+    };
+    const needsReceipt=status>=300 || label==='explicit output limit';
+    const effect=needsReceipt?nativeWrite(t,api,terminal):null;
+    if(!needsReceipt)provider.setReply(terminal);
+    const {id}=await send();
+    await wait(()=>['review_required','failed'].includes(f.core.store.work(id)?.status)&&!f.core.runner.running.size,'ordinary reply notice');
+    const detail=await read(id), original=f.core.store.work(id);
+    assert.equal(original.reply_message_id,'reply_'+id);
+    assert.match(detail.content,want);
+    assert.match(detail.content,/我不会自动重做/);
+    assert.doesNotMatch(detail.content,/PRIVATE_|secret.invalid|choices/);
+    assert.equal((await send()).id,id);
+    await restart();
+    assert.deepEqual(await read(id),detail);
+    assert.equal(f.core.store.work(id).status,original.status);
+    assert.equal(provider.calls.length,needsReceipt?2:1);
+    if (effect) assert.equal(effect.writes(),1);
+});
+
+test('daily response diagnostics: existing semantic retry remains untouched and final prose wins',async t=>{
+    const {f,chat,provider,send,read,desk}=await setup(t);
+    chat.config.apiRetries=2;
+    provider.setReply((body,res)=>{
+        assert.equal(body.model,'synthetic');
+        if (provider.calls.length===1) return res.end(unavailable({reasoning_content:'PRIVATE_INITIAL_REASONING'}));
+        res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'保留日用正常回答。'},finish_reason:'stop'}]}));
+    });
+    const {id}=await send();
+    await wait(()=>f.core.store.work(id)?.status==='completed','unmodified semantic retry');
+    assert.equal((await read(id)).content,'保留日用正常回答。');
+    assert.equal(provider.calls.length,2);
+    assert.equal((await desk('/messages')).value.messages.length,2);
+});
+
+test('daily response diagnostics: an earlier reasoning-only frame does not explain a newer missing response',async t=>{
+    const api=await setup(t);
+    const {f,chat,provider,send,read}=api;
+    chat.config.apiRetries=2;
+    const effect=nativeWrite(t,api,(_body,res)=>{
+        if (provider.calls.length===2) return res.end(unavailable({reasoning_content:'PRIVATE_INITIAL_REASONING'}));
+        res.destroy();
+    });
+    const {id}=await send();
+    await wait(()=>f.core.store.work(id)?.status==='review_required'&&!f.core.runner.running.size,'latest provider response unavailable');
+    assert.equal(f.core.store.work(id).error_code,'CORE_PROVIDER_OUTCOME_UNKNOWN');
+    assert.equal(provider.calls.length,3);
+    assert.equal(effect.writes(),1);
+    const detail=await read(id);
+    assert.match(detail.content,/收到 1 条原工具回执/);
+    assert.doesNotMatch(detail.content,/原因|思考|PRIVATE_INITIAL_REASONING/);
+});
+
+test('daily response diagnostics: an explicit visibility filter is not an untyped missing reply',async t=>{
+    const {f,provider,send,desk}=await setup(t);
+    provider.setReply((_body,res)=>res.end(JSON.stringify({choices:[{finish_reason:'content_filter',message:{role:'assistant',content:''}}]})));
+    const {id}=await send();
+    await wait(()=>['review_required','failed'].includes(f.core.store.work(id)?.status)&&!f.core.runner.running.size,'provider filter already recorded');
+    assert.equal(f.core.store.work(id).reply_message_id,null);
+    assert.equal((await desk('/messages')).value.messages.length,1);
+    assert.equal(provider.calls.length,1);
 });

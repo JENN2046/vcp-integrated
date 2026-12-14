@@ -249,7 +249,7 @@ class CoreRunner {
         let step = work;
         const group = work.group_ordinal !== null;
         const createSink = () => new CoreTurnSink({
-            signal, observe,
+            signal, observe, replyDiagnostics: config.replyRecovery === 'daily-receipt-notice-v1',
             present: (type, presentation) => {
                 if (config.game) return;
                 const payload = { ...presentation, workId: id };
@@ -464,7 +464,7 @@ class CoreRunner {
         const result = this.store.transaction(() => {
             const outcome = settle();
             if (state.status === 'running' && (!signal.aborted || this.draining) && !external) {
-                const notice = this.store.publishMissingReply(id, w => this.resolveAcceptedTopic(w)?.ownerType === 'agent');
+                const notice = this.store.publishMissingReply(id, w => this.resolveAcceptedTopic(w)?.ownerType === 'agent', sink?.replyDiagnostic);
                 if (notice) return notice;
             }
             return outcome;

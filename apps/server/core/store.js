@@ -551,7 +551,7 @@ class CoreStore {
 
     // This notice is not an execution verdict. Its Work and any unknown tool
     // receipts stay pending human review; a staged original reply wins.
-    publishMissingReply(id, authorize) {
+    publishMissingReply(id, authorize, diagnostic) {
         const work = this.work(id);
         // Existing manual reconciliation requires an unoccupied reply slot
         // when a dispatched action is still unknown, including expired devices.
@@ -573,12 +573,13 @@ class CoreStore {
         const receipts = this.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').all(id);
         // No new reply is inferred for ownership handoffs, an unavailable
         // transport, or any other tool-free turn with no positive evidence.
-        if (!receipts.length) return;
+        const { bodyGap, describeReply } = require('./replyNoticeDiagnostics');
+        if (!receipts.length && !bodyGap(diagnostic)) return;
         const returned = receipts.filter(row => row.status === 'returned').length;
         const details = returned
             ? `收到 ${returned} 条原工具回执。仅凭回执不能确认业务是否办成。`
-            : '有原工具调用记录，但没有返回回执。';
-        const content = '这次没有收到可确认的最终答复。' + details + '我不会自动重做。';
+            : receipts.length ? '有原工具调用记录，但没有返回回执。' : '没有可核实的执行结果。';
+        const content = '这次没有收到可确认的最终答复。' + describeReply(diagnostic) + details + '我不会自动重做。';
         const seq = this.insertMessage({ id: replyId, key: work.conversation_id, role: 'assistant',
             content, after: user.ordinal + 1023, sourceWorkId: id,
             historyMetadata: { missingReplyNotice: true } });
