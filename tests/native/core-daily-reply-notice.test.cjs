@@ -8,11 +8,11 @@ const fs=require('node:fs/promises');
 const {BOX,host,localProvider,coreFixture,wait}=require('./fixtures/coreSingleHarness.cjs');
 const execution=require(BOX+'/modules/requestExecutionContext');
 
-async function setup(t,{previous=false,recoveryAdvice=false}={}){
+async function setup(t,{previous=false,recoveryAdvice=false,streamOutput=false}={}){
     const provider=await localProvider(t);
     const {chat,pluginManager}=host(provider);
     const f=await coreFixture(t,chat,{recoveryAdvice});
-    const {key,route,descriptor}=await f.define({config:{name:'Studio',model:'synthetic',systemPrompt:'Synthetic.',streamOutput:false,
+    const {key,route,descriptor}=await f.define({config:{name:'Studio',model:'synthetic',systemPrompt:'Synthetic.',streamOutput,
         executionPolicy:{enableVcpToolInjection:true}}});
     const token=await f.pair('desktop',['read','execute']);
     let phone=await f.mobile();
@@ -178,6 +178,31 @@ test('missing final reply: an original staged answer wins across a real SQLite r
     assert.equal(f.core.store.work(id).status,'completed');
     assert.equal((await read(id)).content,'core reply');
     assert.equal(provider.calls.length,1);
+});
+
+test('missing final reply: an interrupted stream keeps the terminal slot free after a known tool receipt',async t=>{
+    const {f,chat,send,desk,restart}=await setup(t,{streamOutput:true});
+    let writes=0;
+    chat.executeTurn=async({body})=>{
+        assert.equal(body.stream,true);
+        execution.assertDispatch();
+        await execution.runToolInvocation({pluginName:'StreamFixture'},async()=>{writes++;return 'returned';});
+        throw Object.assign(Error('interrupted synthetic stream'),{code:'FIXTURE_STREAM_INTERRUPTED'});
+    };
+    const {id}=await send();
+    await wait(()=>f.core.store.work(id)?.status==='review_required'&&!f.core.runner.running.size,'stream interrupted');
+    const check=async()=>{
+        const row=f.core.store.work(id);
+        assert.equal(row.reply_message_id,null);
+        assert.equal(row.error_code,'FIXTURE_STREAM_INTERRUPTED');
+        assert.equal(f.core.store.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').get(id).status,'returned');
+        assert.equal((await desk('/messages')).value.messages.length,1);
+        assert.equal(writes,1);
+    };
+    await check();
+    assert.equal((await send()).id,id);
+    await restart();
+    await check();
 });
 
 test('missing final reply: pre-feature unknown history is not backfilled at startup',async t=>{
