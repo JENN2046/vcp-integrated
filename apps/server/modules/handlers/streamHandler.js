@@ -26,6 +26,25 @@ const {
   residentProposalFailureCategory
 } = require('../vcpLoop/residentPresentation.js');
 
+const normalNativeStop = /^(?:stop|end_turn|stop_sequence|completed|eos|eos_token)$/i;
+function terminalTextAfterLastBatch(data, ToolCallParser, pluginManager) {
+  // [DONE] or a closed connection is transport state, not a model verdict.
+  if (!data.completed || data.finishReason !== 'stop' || data.sawToolSignal ||
+      data.malformedFunctionCall || (data.residentFrame && data.residentFrame.kind !== 'NONE')) return null;
+  const text = ToolCallParser.stripReasoningBlocks(data.content);
+  const trimmed = text.trimEnd();
+  if (!trimmed || /(?:^|\n)[ \t]*<\s*\/?\s*(?:tool_call|function|parameter)$/i.test(trimmed)) return null;
+  // A literal example in quoted Markdown is not a tool request.
+  const marker = /<<<\s*\[|\[(?:END_)?TOOL_REQUEST\]|seed:\s*tool_call|<\s*\/?\s*(?:tool_call|function|parameter)(?:\s|=|>)/gi;
+  const protectedRanges = protocolCorrection.collectProtectedRanges(text);
+  for (const match of text.matchAll(marker)) {
+    if (!protectedRanges.some(range => range.start <= match.index && match.index + match[0].length <= range.end)) return null;
+  }
+  const { validCalls, protocolErrors, hasUnclosedBlock } =
+    protocolCorrection.inspectTextToolCalls(text, { ToolCallParser, pluginManager });
+  return validCalls.length || protocolErrors.length || hasUnclosedBlock ? null : text;
+}
+
 async function streamUpstreamErrorAndEnd(sink, nextAiAPIResponse, originalModel, label = 'Tool Loop') {
   let errorBodyText = '';
   try {
@@ -234,7 +253,7 @@ class StreamHandler {
     };
 
     // 辅助函数：处理 AI 响应流 (优化版：直通转发 + 后台解析 + chunk 空闲超时保护)
-    const readAIResponseStream = async (aiResponse, isInitialCall) => {
+    const readAIResponseStream = async (aiResponse, isInitialCall, terminalOnly) => {
       const aborted = () => abortController?.signal.aborted === true;
       return new Promise((resolve, reject) => {
         const decoder = new StringDecoder('utf8');
@@ -333,7 +352,7 @@ class StreamHandler {
             content: collectedContentThisTurn, message, malformedFunctionCall,
             streamAborted, hasPayloadError, sawNativeToolCall: nativeToolCallCommitted,
             ownedNativeTurn, invalidOwnedNativeTurn, nativeRejection,
-            finishReason, nativeFinishReason,
+            finishReason, nativeFinishReason, sawToolSignal: sawNativeToolCall,
             completed: !streamAborted && !invalidPayload && aiResponse.ok && (
               (collectedContentThisTurn.trim().length > 0 &&
                 (finishReason === 'stop' || (!finishReason && sawDone))) ||
@@ -360,6 +379,23 @@ class StreamHandler {
           }
           const delta = choice?.delta;
           const msg = choice?.message;
+          if (terminalOnly && choice) {
+            const reason = choice.finish_reason;
+            const nativeReason = choice.native_finish_reason;
+            const hasText = [delta, msg].some(part => part?.content != null && part.content !== '');
+            const invalidPart = ['delta', 'message'].some(key =>
+              Object.hasOwn(choice, key) && (!choice[key] || typeof choice[key] !== 'object' || Array.isArray(choice[key])));
+            // A later gateway stop cannot repair a truncated, non-text, or
+            // out-of-order terminal payload.
+            if (invalidPart || (sawDone && (hasText || reason != null || nativeReason != null)) ||
+                (finishReason && (hasText || (reason != null && reason !== finishReason))) ||
+                (reason != null && typeof reason !== 'string') ||
+                (nativeReason != null && (typeof nativeReason !== 'string' || !normalNativeStop.test(nativeReason))) ||
+                [delta, msg].some(part =>
+                  (part?.content != null && typeof part.content !== 'string') ||
+                  (part?.role != null && part.role !== 'assistant') ||
+                  (part?.tool_calls != null && !Array.isArray(part.tool_calls)))) invalidPayload = true;
+          }
           if (
             (this.context.ownsNativeVcpTools && [delta, msg].some(p => p?.tool_calls != null && !Array.isArray(p.tool_calls))) ||
             (Array.isArray(delta?.tool_calls) && delta.tool_calls.length > 0) ||
@@ -443,7 +479,7 @@ class StreamHandler {
           const delta = source?.choices?.[0]?.delta;
           const choice = packet.choices?.[0];
           // The loop emits the final stop after it has settled any server-owned tools.
-          if (choice?.finish_reason === 'stop') choice.finish_reason = null;
+          if (choice && (terminalOnly || choice.finish_reason === 'stop')) choice.finish_reason = null;
           writeProviderClientChunk(`data: ${JSON.stringify(packet)}\n`, packet, {
             textDelta: typeof delta?.content === 'string' ? delta.content : '',
             reasoningDelta: extractReasoningText(delta)
@@ -519,7 +555,7 @@ class StreamHandler {
         };
 
         const commitNativeToolFrames = () => {
-          if (!nativeToolFrames.length || !sawNativeToolCall || invalidPayload || streamAborted ||
+          if (terminalOnly || !nativeToolFrames.length || !sawNativeToolCall || invalidPayload || streamAborted ||
               abortController?.signal.aborted || !aiResponse.ok || sink.isClosed() ||
               !(['tool_calls', 'function_call', 'stop'].includes(finishReason) || (!finishReason && sawDone))) return;
           const entries = collectStreamToolCalls(nativeToolFrames);
@@ -592,7 +628,7 @@ class StreamHandler {
           writeProviderClientChunk(`data: ${JSON.stringify(closePayload)}\n\n`, closePayload);
         };
         const canTakeToolTail = () =>
-          !requiresTerminal && !streamSettled && !streamAborted && !hasPayloadError && aiResponse.ok &&
+          !terminalOnly && !requiresTerminal && !streamSettled && !streamAborted && !hasPayloadError && aiResponse.ok &&
           !vcpToolUseForbidden && !abortController?.signal.aborted &&
           !sink.isClosed() &&
           (!finishReason || ['stop', 'tool_calls', 'function_call'].includes(finishReason) || malformedFunctionCall) &&
@@ -908,8 +944,10 @@ class StreamHandler {
     };
 
     // Semantic recovery is per upstream turn, separate from transport retries and tool execution.
-    const processAIResponseStreamHelper = async (aiResponse, isInitialCall) => {
-      let data = await readAIResponseStream(aiResponse, isInitialCall);
+    const processAIResponseStreamHelper = async (aiResponse, isInitialCall, terminalOnly = false) => {
+      let data = await readAIResponseStream(aiResponse, isInitialCall, terminalOnly);
+      // There is no protocol-correction request after the final allowed batch.
+      if (terminalOnly) return data;
       if (data.streamAborted || data.hasPayloadError) return { ...data, content: '', completed: false };
 
       if (!data.malformedFunctionCall) return data;
@@ -1384,7 +1422,7 @@ class StreamHandler {
         );
 
         if (nextAiAPIResponse.ok) {
-          let nextAIResponseData = await processAIResponseStreamHelper(nextAiAPIResponse, false);
+          let nextAIResponseData = await processAIResponseStreamHelper(nextAiAPIResponse, false, recursionDepth + 1 >= maxRecursion);
           currentResidentFrame = nextAIResponseData.residentFrame || null;
           if (currentResidentFrame?.kind === 'INVALID') {
             failResidentProposalStream('PROPOSAL_SEQUENCE_REJECTED');
@@ -1566,7 +1604,7 @@ class StreamHandler {
         break;
       }
 
-      const nextAIResponseData = await processAIResponseStreamHelper(nextAiAPIResponse, false);
+      const nextAIResponseData = await processAIResponseStreamHelper(nextAiAPIResponse, false, recursionDepth + 1 >= maxRecursion);
       lastAIResponseData = nextAIResponseData;
       lastTurnSawNativeToolCall = Boolean(nextAIResponseData.sawNativeToolCall);
       currentResidentFrame = nextAIResponseData.residentFrame || null;
@@ -1618,11 +1656,25 @@ class StreamHandler {
         }
       }
     } else if (recursionDepth >= maxRecursion && !sink.isClosed()) {
+      // The final provider call has already streamed its deltas. Settle only
+      // verified terminal prose; do not emit it again or dispatch new tools.
+      const terminal = validUpstreamTurns && !abortController?.signal.aborted
+        ? terminalTextAfterLastBatch(lastAIResponseData, ToolCallParser, pluginManager) : null;
+      if (terminal !== null) {
+        finalContent = terminal;
+        if (oneRingAssistantTurnParts.at(-1) === currentAIContentForLoop) oneRingAssistantTurnParts.pop();
+        oneRingAssistantTurnParts.push(terminal);
+        completed = true;
+      } else {
+        sink.disableReplay();
+      }
+      const finishReason = completed ? 'stop' : 'length';
       try {
         sink.onProtocolFrame(`data: ${JSON.stringify({
-          id: `chatcmpl-VCP-final-length-${Date.now()}`,
+          id: `chatcmpl-VCP-final-${finishReason}-${Date.now()}`,
           object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta: {}, finish_reason: 'length' }],
+          ...(!completed && { vcp_incomplete: true }),
+          choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
         })}\n\n`);
         sink.endStream('data: [DONE]\n\n');
       } catch (e) { }
