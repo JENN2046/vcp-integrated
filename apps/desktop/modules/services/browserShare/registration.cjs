@@ -32,14 +32,14 @@ function make(p){
     if(!stat(p))fs.mkdirSync(p,{mode:0o700});
     directory(p);
 }
-function layout({home,profile,daily,resources}){
+function layout({home,profile,daily,resources,env={}}){
     // Explicit test profiles always receive a separate synthetic home.
-    const base=daily?(windows?process.env.LOCALAPPDATA:home):path.join(profile,'BrowserShareLab');
+    const base=daily?(windows?env.LOCALAPPDATA:home):path.join(profile,'BrowserShareLab');
     check(path.isAbsolute(base));
     const parent=windows ? path.join(base,'VCPChat-Extensions') :
         linux ? path.join(base,'.local','vcpchat') : path.join(base,'Applications','VCPChat-Extensions');
     const root=path.join(parent,'SinglePage');
-    const chrome=windows ? base : linux ? path.join(daily && process.env.XDG_CONFIG_HOME || path.join(base,'.config'),'google-chrome') :
+    const chrome=windows ? base : linux ? path.join(daily && env.XDG_CONFIG_HOME || path.join(base,'.config'),'google-chrome') :
         path.join(base,'Library','Application Support','Google','Chrome');
     const registry=windows ? parent : path.join(chrome,'NativeMessagingHosts');
     const extension=path.join(root,'extension');
@@ -145,8 +145,16 @@ function unregister(l){
     if(windows)check(registryAction(l,'unregister')==='owned');
     fs.unlinkSync(l.file);
 }
+async function prepareUpdate(l) {
+    const prior=inspect(l);
+    if(prior.update && !windows){
+        await require('./desktop.cjs').releaseStale(path.join(l.root,'share.sock'));
+    }
+    // Recheck the directory and ownership after the asynchronous socket probe.
+    prepare(l);
+}
 function controller({app,profile,daily,getAccess,stopping}){
-    const l=layout({home:app.getPath('home'),profile,daily,resources:process.resourcesPath});
+    const l=layout({home:app.getPath('home'),profile,daily,env:process.env,resources:process.resourcesPath});
     let host,closing=false,busy=false;
     function stop(disabled=false){const h=host;host=null;h?.close({disabled});}
     app.once('will-quit',()=>{closing=true;stop();});
@@ -159,22 +167,33 @@ function controller({app,profile,daily,getAccess,stopping}){
         const next=await require('./desktop.cjs').start({directory:l.root,getAccess});
         if(closing||stopping())next.close();else host=next;
     }
+    async function disable(dialog){
+        stop(true);
+        try{unregister(l);}
+        catch{
+            await dialog.showMessageBox({type:'warning',message:'本机连接已停止，未能移除登记',
+                detail:'登记文件发生冲突或无法修改。请检查本机组件，重启前先在 Chrome 停用「VCP Chrome Control · 单页分享」。'});
+            return;
+        }
+        await dialog.showMessageBox({message:'本机连接已停用',detail:'如需移除扩展，请在 Chrome 扩展管理页移除「VCP Chrome Control · 单页分享」。'});
+    }
     async function manage({dialog,shell}){
         if(busy||closing||stopping())return;
         busy=true;
         try{
             let info;
             try{info=inspect(l);}catch(error){
-                // Allow disabling an exact owned registration even if the
-                // installed assets were subsequently moved or damaged.
-                if(!stat(l.file))throw error;
-                if(stat(l.root)){directory(l.root,true);checkProfile(l);}
-                directory(l.chrome);directory(l.registry);
-                if(regular(l.file).toString()!==l.registration)throw error;
+                // A conflict must never prevent stopping our own live transport.
+                if(!host){
+                    if(!stat(l.file))throw error;
+                    if(stat(l.root)){directory(l.root,true);checkProfile(l);}
+                    directory(l.chrome);directory(l.registry);
+                    if(regular(l.file).toString()!==l.registration)throw error;
+                }
                 const choice=await dialog.showMessageBox({type:'warning',buttons:['取消','停用并移除本机注册'],
                     defaultId:0,cancelId:0,message:'单页分享文件缺失或已更改',
                     detail:'可以停用本机连接。不会覆盖现有文件或改变其他 Chrome 扩展。'});
-                if(choice.response===1){unregister(l);stop(true);}
+                if(choice.response===1)await disable(dialog);
                 return;
             }
             let device='桌面尚未连接 Core';
@@ -190,27 +209,23 @@ function controller({app,profile,daily,getAccess,stopping}){
             if(status)device+='\n'+status;
             const enable=!info.registered||info.update||!host;
             const buttons=['取消',enable?(info.update?'更新本机组件':'启用单页分享'):'显示扩展目录'];
-            if(info.registered)buttons.push('停用并移除本机注册');
+            if(host||info.registered)buttons.push('停用并移除本机注册');
             const {response}=await dialog.showMessageBox({
                 type:'info',buttons,defaultId:0,cancelId:0,title:'Chrome 单页分享',
                 message:device,detail:'仅连接本机 Chrome。每次先在本机预览，再由你确认分享。停用会断开本机连接并保留扩展文件，不改变 Core 的设备权限。'
             });
             if(!response||closing||stopping())return;
-            if(response===2){
-                unregister(l);stop(true);
-                await dialog.showMessageBox({message:'本机连接已停用',detail:'如需移除扩展，请在 Chrome 扩展管理页移除「VCP Chrome Control · 单页分享」。'});
-                return;
-            }
+            if(response===2){await disable(dialog);return;}
             if(enable){
-                prepare(l);
+                await prepareUpdate(l);
                 try{await start();}catch(e){if(!info.registered)unregister(l);throw e;}
             }
             if(!host||closing||stopping())return;
             shell.showItemInFolder(l.extension);
             if(enable)await dialog.showMessageBox({message:'请在 Chrome 中完成确认',
-                detail:'打开 chrome://extensions，加载 Finder 选中的 extension 文件夹。已加载时请重新加载。核对名称和权限后，点击「通过 VCPChat 连接」。\n\n'+l.extension});
+                detail:'打开 chrome://extensions，加载所选的 extension 文件夹。已加载时请重新加载。核对名称和权限后，点击「通过 VCPChat 连接」。\n\n'+l.extension});
         }finally{busy=false;}
     }
     return {start,manage};
 }
-module.exports={layout,inspect,prepare,unregister,controller};
+module.exports={layout,inspect,prepare,prepareUpdate,unregister,controller};

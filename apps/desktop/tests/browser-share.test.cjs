@@ -46,3 +46,30 @@ test('optional share host recovers only private abandoned files and does not dis
     await assert.rejects(start({directory}),/UNSAFE/);
     assert.ok(fs.lstatSync(key).isSymbolicLink());
 });
+
+test('reject and disconnect preempt a pending status poll, stale responses cannot restore the UI',async()=>{
+    const vm=require('node:vm');
+    for(const [button,action] of [['deny','deny'],['connect','disconnect']]){
+        const elements={},sent=[];
+        const el=id=>elements[id]??={};
+        let poll,finish;
+        const online={state:'online',id:'req1',preview:'test-only'};
+        const chrome={runtime:{sendMessage(m){
+            sent.push(m);
+            if(sent.length===1)return Promise.resolve(online);
+            if(sent.length===2)return new Promise(r=>{finish=r;});
+            return Promise.resolve({state:action==='disconnect'?'off':'online'});
+        }}};
+        vm.runInNewContext(fs.readFileSync(path.join(src,'extension/popup.js'),'utf8'),
+            {chrome,document:{getElementById:el},setInterval(fn){poll=fn;}});
+        await new Promise(resolve=>setImmediate(resolve));
+        const slow=poll();
+        await el(button).onclick();
+        assert.equal(sent.at(-1).action,action);
+        assert.equal(sent.at(-1).id,'req1');
+        finish(online);await slow;
+        assert.equal(el('request').hidden,true);
+        assert.equal(el('preview').textContent,'');
+        if(action==='disconnect')assert.equal(el('state').textContent,'未连接');
+    }
+});

@@ -1,12 +1,18 @@
 const el=id=>document.getElementById(id);
-let view={},busy=false;
+let view={state:'off'},pending=null,sequence=0;
 const disconnected=state=>['off','blocked','unreachable','unavailable'].includes(state);
 async function update(action){
-    if(busy)return;
-    busy=true;
+    // Polling must not consume a click. A denial or disconnect takes
+    // precedence even while a preview or an earlier poll is in flight.
+    if(pending && pending!=='status' && !['deny','disconnect'].includes(action))return;
+    if(pending==='status' && action==='status')return;
+    const ticket=++sequence;
+    pending=action;
     try{
         const last=view;
-        view=await chrome.runtime.sendMessage({action,id:view.id});
+        const next=await chrome.runtime.sendMessage({action,id:view.id});
+        if(ticket!==sequence)return;
+        view=next;
         if(view.error)el('notice').textContent='未发送。请确认是普通网页，回到该标签页并重新打开扩展。';
         else if(action!=='status'||view.id)el('notice').textContent='';
         else if(last.id&&!view.id)el('notice').textContent='本次请求已结束。';
@@ -30,12 +36,13 @@ async function update(action){
         el('share').textContent=view.sending?'发送中…':view.preview?'仅分享这一次':'本地预览';
         el('deny').disabled=view.sending;
     }catch{
+        if(ticket!==sequence)return;
         view={state:'off'};
         el('state').textContent='状态未知';
         el('connect').textContent='通过 VCPChat 连接';
         el('request').hidden=true;el('preview').textContent='';
         el('tip').textContent='请重新打开扩展核对连接。';
-    }finally{busy=false;}
+    }finally{if(ticket===sequence)pending=null;}
 }
 el('connect').onclick=()=>update(disconnected(view.state)?'connect':'disconnect');
 el('share').onclick=()=>update(view.preview?'allow':'preview');

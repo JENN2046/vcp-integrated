@@ -54,7 +54,7 @@ async function start({directory,getAccess}) {
             if(ws?.readyState===1)ws.close(1000);
             else ws?.terminate();
             clients.delete(local);
-            if(current===local){current=null;if(status==='ready'||status==='offline')status='waiting';}
+            if(current===local){current=null;if(['connecting','ready','offline'].includes(status))status='waiting';}
         };
         local.on('error',()=>local.destroy()).once('close',stop);
         const end=()=>{ if(pending)emit({type:'end',id:pending});pending=null; };
@@ -190,4 +190,4 @@ async function start({directory,getAccess}) {
         });
     });
 }
-module.exports = {start};
+module.exports = {start,releaseStale};
