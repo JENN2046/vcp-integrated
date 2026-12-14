@@ -2,6 +2,13 @@
 // Only this extension's own popup can grant one read. No content scripts,
 // cookies, storage, persistent site access or connection to a network endpoint.
 let port, state='off', request, generation=0;
+// Only recover a connection that received a real Core ready frame in this
+// worker. No persistent opt-in and no surviving approvals after a host loss.
+let attached=false, reconnectTimer, stableTimer, retries=0;
+function cancelRecovery(){
+    attached=false;
+    clearTimeout(reconnectTimer);clearTimeout(stableTimer);retries=0;
+}
 const now=()=>Date.now();
 function update(next){
     state=next;
@@ -48,9 +55,16 @@ async function publish(r){
     if(state==='online')emit({type:'result',id:r.id,text:r.text});
 }
 async function receive(m){
-    if(m.type==='ready'){update('online');return;}
+    if(m.type==='ready'){
+        attached=true;
+        clearTimeout(stableTimer);
+        stableTimer=setTimeout(()=>{retries=0;},30000);
+        update('online');return;
+    }
     if(m.type==='offline'){update('reconnecting');return;}
-    if(m.type==='blocked'){clear();update('blocked');return;}
+    if(['blocked','unavailable','disabled'].includes(m.type)){
+        cancelRecovery();clear();update(m.type==='disabled'?'off':m.type);return;
+    }
     if(m.type==='request'){
         deny();
         if(typeof m.id!=='string'||!Number.isFinite(m.deadline)||m.deadline<=now())return;
@@ -70,15 +84,22 @@ async function receive(m){
         }
     }catch{if(request===r)deny();}
 }
-function connect(){
+function connect(recovering=false){
     if(port)return;
     const p=port=chrome.runtime.connectNative('com.vcp.desktop.read');
-    update('connecting');
+    update(recovering?'reconnecting':'connecting');
     p.onMessage.addListener(m=>{if(port===p)void receive(m);});
     p.onDisconnect.addListener(()=>{
         void chrome.runtime.lastError;
         if(port!==p)return;
-        port=null;clear();update(state==='blocked'?'blocked':'off');
+        port=null;clear();clearTimeout(stableTimer);
+        if(attached&&retries<5){
+            update('reconnecting');
+            reconnectTimer=setTimeout(()=>connect(true),500*2**retries++);
+            return;
+        }
+        cancelRecovery();
+        if(!['blocked','unavailable','off'].includes(state))update('unreachable');
     });
 }
 // Runs in the isolated world only after a user gesture. The preview is exactly
@@ -114,8 +135,8 @@ function excerpt(){
 async function handle(m){
     const r=request;
     switch(m.action){
-    case 'connect':connect();break;
-    case 'disconnect':deny();port?.disconnect();port=null;update('off');break;
+    case 'connect':if(!port){cancelRecovery();connect();}break;
+    case 'disconnect':cancelRecovery();deny();port?.disconnect();port=null;update('off');break;
     case 'preview':{
         if(!r||r.id!==m.id||!live(r)||r.bound||state!=='online')break;
         const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});

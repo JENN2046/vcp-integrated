@@ -3,7 +3,7 @@ const test=process.platform==='win32'?require('node:test').skip:require('node:te
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const {layout,inspect,prepare,unregister}=require('../modules/services/browserShare/mac.cjs');
+const {layout,inspect,prepare,unregister}=require('../modules/services/browserShare/registration.cjs');
 function setup(t){
     const home=fs.realpathSync(fs.mkdtempSync(path.join(process.platform==='darwin'?'/private/tmp':require('node:os').tmpdir(),'vcp-')));
     t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
@@ -27,6 +27,8 @@ test('host registration is opt-in, specific, repeatable and reversible in an exi
     assert.deepEqual(JSON.parse(fs.readFileSync(l.file)).allowed_origins,[l.origin]);
     assert.equal(inspect(l).registered,true);
     assert.throws(()=>inspect(layout({...params,profile:params.profile+'-other'})),/CONFLICT/);
+    assert.throws(()=>unregister(layout({...params,profile:params.profile+'-other'})),/CONFLICT/);
+    assert.equal(inspect(l).registered,true);
     unregister(l);unregister(l);
     assert.equal(inspect(l).registered,false);
     prepare(l);assert.equal(inspect(l).registered,true);

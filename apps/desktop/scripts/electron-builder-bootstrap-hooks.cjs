@@ -22,12 +22,21 @@ module.exports = async function afterPack(context) {
     const resourcesDirectory = context.electronPlatformName === 'darwin'
         ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
         : path.join(context.appOutDir, 'resources');
-    if (context.electronPlatformName === 'darwin') {
-        for (const suffix of ['desktop.cjs','frames.cjs','mac.cjs','extension/share.js',
-            'extension/popup.js','extension/popup.html','extension/manifest.json']) {
-            if (!manifest.files.some(row=>row.path==='modules/services/browserShare/'+suffix))
-                throw Error('Missing Mac single-page sharing asset: '+suffix);
-        }
+    for (const suffix of ['desktop.cjs','frames.cjs','registration.cjs','extension/share.js',
+        'extension/popup.js','extension/popup.html','extension/manifest.json']) {
+        if (!manifest.files.some(row=>row.path==='modules/services/browserShare/'+suffix))
+            throw Error('Missing single-page sharing asset: '+suffix);
+    }
+    const build = require('node:child_process').execFileSync;
+    if (context.electronPlatformName === 'win32') {
+        build(path.join(process.env.SystemRoot,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'), [
+            '/nologo', '/optimize+', '/target:exe', '/reference:System.Web.Extensions.dll',
+            '/out:'+path.join(resourcesDirectory,'vcp-browser-host.exe'), path.join(__dirname,'windows-browser-host.cs'),
+        ]);
+    } else if (context.electronPlatformName === 'linux') {
+        build('cc', ['-O2', path.join(__dirname,'linux-browser-host.c'), '-o',
+            path.join(resourcesDirectory,'vcp-browser-host'), '-lcrypto']);
+    } else if (context.electronPlatformName === 'darwin') {
         const helper = path.join(resourcesDirectory, '..', 'Helpers', 'vcp-bundle-swap');
         fs.mkdirSync(path.dirname(helper), { recursive: true });
         require('node:child_process').execFileSync('/usr/bin/xcrun', [

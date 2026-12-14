@@ -5,7 +5,7 @@ const assert=require('node:assert/strict');
 const {spawn,execFileSync}=require('node:child_process');
 const path=require('node:path'),fs=require('node:fs'),http=require('node:http');
 const {setup,until,delay,BOX,CHAT}=require('../native/fixtures/desktopBrowser.cjs');
-const mac=require(CHAT+'/modules/services/browserShare/mac.cjs');
+const mac=require(CHAT+'/modules/services/browserShare/registration.cjs');
 const log=(kind,value)=>console.log('PACKED',kind,JSON.stringify(value));
 const executable=process.env.ISOLATED_PACKAGED_EXE;
 const run=(exe,args,opts={})=>execFileSync(exe,args,{stdio:['ignore','pipe','pipe'],...opts});

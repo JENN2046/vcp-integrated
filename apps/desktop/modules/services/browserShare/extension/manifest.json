@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "VCP Chrome Control · 单页分享",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "通过本机 VCPChat 分享一次当前页面的文字。发送前可预览和取消。",
   "permissions": ["activeTab", "scripting", "nativeMessaging"],
   "background": {"service_worker": "share.js"},
