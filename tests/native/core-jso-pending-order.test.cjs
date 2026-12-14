@@ -344,7 +344,7 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
     const setBinding=capabilities=>fs.writeFile(process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE,JSON.stringify({...binding,...(capabilities&&{capabilities})}),
         {mode:0o600});
     await setBinding();
-    const call=(cmd,args,agent=owner)=>native.runCoreTurn({workId:'isolated-work',workspace:f.workspace,clientKind:'desktop',
+    const call=(cmd,args,agent=owner)=>native.runCoreTurn({workId:'isolated-work',workspace:f.workspace,clientKind:'desktop',privateOwnerTurn:true,
         signal:new AbortController().signal,fence(){},observe(){},
         coreNativeAuthority:createWorkAuthority(()=>({jsoResources:[j.resourceId]}),f.workspace,agent,()=>{})},
     ()=>pm.processToolCall(name,{command:cmd,...args}));
@@ -421,4 +421,174 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
     const receipt=await call('ReadOrderEditReceipt',{operationId});
     assert.equal(receipt.requestId,requestId);
     assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+4});
+});
+
+async function stage3Pwa(t,f,target,root){
+    const {X509Certificate}=require('node:crypto');
+    const spki=createHash('sha256').update(new X509Certificate(f.certificate).publicKey.export({type:'spki',format:'der'})).digest('base64');
+    const browser=await require(BOX+'/node_modules/puppeteer').launch({headless:true,executablePath:process.env.CHROME_BIN,
+        userDataDir:join(root,'browser'),args:['--ignore-certificate-errors-spki-list='+spki,
+            '--disable-background-networking','--no-first-run','--no-proxy-server',
+            '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
+    t.after(()=>browser.close());
+    const page=await browser.newPage(),errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    await page.setRequestInterception(true);
+    page.on('request',req=>{
+        const url=new URL(req.url());
+        return !['http:','https:','ws:','wss:'].includes(url.protocol)||url.origin===f.endpoint?req.continue():req.abort();
+    });
+    await page.setViewport({width:430,height:900,isMobile:true,hasTouch:true,deviceScaleFactor:1});
+    const opened=()=>page.waitForFunction(key=>document.querySelector('#topic-select')?.value===key&&
+        !document.querySelector('#message-text')?.disabled,{},target.key);
+    await page.goto(f.endpoint+'/mobile/',{waitUntil:'domcontentloaded'});
+    const {pairingCode}=f.core.remote.sessions.createCode(['shared:personal:read','shared:personal:execute']);
+    await page.waitForSelector('#pair-code',{visible:true});
+    await page.type('#pair-code',pairingCode);
+    await page.waitForSelector('#pair-submit:not([disabled])');
+    await page.click('#pair-submit');
+    await page.waitForSelector(`#topic-select option[value="${target.key}"]`);
+    await page.select('#topic-select',target.key);
+    await opened();
+    return {
+        send:async text=>{
+            const n=f.core.store.db.prepare('SELECT count(*) n FROM works WHERE conversation_id=?').get(target.key).n;
+            await page.type('#message-text',text);
+            await page.waitForSelector('#send:not([disabled])');await page.click('#send');
+            await wait(()=>f.core.store.db.prepare('SELECT count(*) n FROM works WHERE conversation_id=?').get(target.key).n===n+1,'admit real PWA chat');
+            return f.core.store.db.prepare('SELECT id FROM works WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1').get(target.key).id;
+        },
+        waiting:()=>page.waitForFunction(()=>document.querySelector('#history')?.innerText.includes('等待桌面审批')),
+        formal:(workId,match)=>{
+            const row=f.core.store.work(workId);assert.ok(row.reply_message_id);
+            return page.waitForFunction((messageId,text)=>{
+                const list=[...document.querySelectorAll('#history article.assistant[data-message-id]')].filter(node=>node.dataset.messageId===messageId);
+                return list.length===1&&list[0].querySelector('.bubble')?.innerText.includes(text);
+            },{},row.reply_message_id,match);
+        },
+        reload:async()=>{await page.reload({waitUntil:'domcontentloaded'});await opened();},
+        snapshot:async label=>{
+            const folder=process.env.JSO_STAGE3_RENDER_EVIDENCE;
+            if(folder)await page.screenshot({path:join(folder,label+'.png')});
+            assert.deepEqual(errors,[]);
+        }
+    };
+}
+
+test('paired JSO: private reschedule suggestion, independent shooting/registration facts and one owner approval',
+  {timeout:45000,skip:!process.env.JSO_TEST_ROOT&&'Run with the isolated companion JSO checkout'},async t=>{
+    const {fixtureItem3,share,date,abilities}=await import(pathToFileURL(resolve(process.env.JSO_TEST_ROOT,'tests/support/agent-jso-item3-fixture.mjs')).href);
+    const j=await fixtureItem3(t);
+    await j.complete();
+    const root=await fs.mkdtemp(join(tmpdir(),'vcp-jso-progress-delivery-'));
+    const manifest=JSON.parse(await fs.readFile(file));
+    const pluginState=join(root,'plugins');
+    await fs.mkdir(pluginState,{mode:0o700});
+    const owner='fixture-kaka', config=pm.toolApprovalManager.config, ws=pm.webSocketServer;
+    process.env.VCP_JSO_KAKA_OWNER=owner;
+    process.env.VCP_NATIVE_PLUGIN_STATE_DIR=pluginState;
+    process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE=join(root,'binding.json');
+    t.after(async()=>{
+        pm.toolApprovalManager.config=config;
+        pm.webSocketServer=ws;
+        await pm.shutdownAllPlugins();
+        delete process.env.VCP_JSO_KAKA_OWNER;
+        delete process.env.VCP_NATIVE_PLUGIN_STATE_DIR;
+        delete process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE;
+    });
+    await state.write(name,{name,contract:state.contract(manifest),enabled:true});
+    assert.equal((await pm.loadPlugins()).ok,true);
+    pm.toolApprovalManager.config={...config,enabled:true,approveAll:false};
+    const frames=[];
+    pm.webSocketServer={broadcast(frame){if(frame.type==='tool_approval_request')frames.push(frame.data);},cancelVcpLogApprovalCache(){}};
+    const provider=await localProvider(t);
+    const f=await coreFixture(t,host(provider).chat,{root});
+    const human=await trustedHuman(root,f.workspace);t.after(human.close);
+    await fs.writeFile(join(root,'core','native-capability-grants.json'),JSON.stringify({version:2,workspace:f.workspace,
+        agents:{[owner]:{jsoResources:[j.resourceId]},other:{jsoResources:[j.resourceId]}}}),{mode:0o600});
+    const binding={ownerId:owner,endpoint:j.endpoint,privateKeyPkcs8:j.privateKeyPkcs8,
+        resourceIds:[j.resourceId],expiresAt:Date.now()+180000,capabilities:abilities};
+    await fs.writeFile(process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE,JSON.stringify(binding),{mode:0o600});
+    const call=(cmd,args,privateOwnerTurn,agent=owner)=>native.runCoreTurn({workId:'synthetic-followup',workspace:f.workspace,clientKind:'desktop',
+        privateOwnerTurn,signal:new AbortController().signal,fence(){},observe(){},
+        coreNativeAuthority:createWorkAuthority(()=>({jsoResources:[j.resourceId]}),f.workspace,agent,()=>{})},
+    ()=>pm.processToolCall(name,{command:cmd,...args}));
+    await assert.rejects(call('ReadShootingProgress',{requestId:j.linkedId},false),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    await assert.rejects(call('ReadShootingProgress',{requestId:j.linkedId},true,'other'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+
+    const target=await f.define({ownerId:owner,config:{name:'Kaka',model:'synthetic',systemPrompt:'Isolated native JSO tool provider stub',streamOutput:false}});
+    const renderer=process.env.JSO_STAGE3_RENDERER==='1'?await stage3Pwa(t,f,target,root):null;
+    const phone=renderer?null:await f.mobile();
+    const originalCalls=j.calls(), originalSchedule=j.db.prepare('SELECT * FROM schedule_items').all();
+    const originalOutbox=j.db.prepare('SELECT * FROM notification_outbox').all();
+    const inHistory=id=>f.core.store.db.prepare('SELECT content FROM messages WHERE id=?').get(f.core.store.work(id).reply_message_id)?.content;
+    const results=id=>f.core.store.db.prepare('SELECT result_json FROM work_invocations WHERE work_id=? ORDER BY rowid').all(id).map(x=>JSON.parse(x.result_json));
+    async function work(n,text,command,args,final){
+        let round=0;
+        provider.setReply((body,res)=>reply(res,round++===0?nativeRequest(command,args):final(JSON.stringify(body.messages).replaceAll('\\',''))));
+        return renderer?renderer.send(text):(await phone.call(target.route+'/send',{requestId:n,text},202)).workId;
+    }
+    const previewId='SYN-RESCHEDULE-CLIENT-ONLY';
+    const suggest=await work('suggestion-only','看看这一场如果改到北京时间14:00，半小时拍摄加缓冲是否可行，只建议，不动排期。',
+      'PreviewReschedule',{operationId:previewId,query_json:JSON.stringify({operationId:previewId,resourceId:j.resourceId,scheduleItemId:j.reschedule.id,
+        date,timeZone:'北京时间',windowStart:'14:00',windowEnd:'14:30'})},trail=>
+          trail.includes(date+'T06:50:00.000Z')&&/"applied"\s*:\s*false/u.test(trail)
+            ? '建议北京时间 14:00–14:30、缓冲到 14:50；没改排期。':'没有拿到确认的改期建议。');
+    await wait(()=>f.core.store.work(suggest)?.status==='completed','no approved reschedule execution');
+    assert.match(inHistory(suggest),/14:50；没改排期/);
+    await renderer?.formal(suggest,'14:50；没改排期');
+    assert.equal(results(suggest)[0].applied,false);
+    const shot=await work('progress-only','看看正式拍摄和成片路径分别到哪一步。','ReadShootingProgress',{requestId:j.linkedId},
+        trail=>trail.includes('shooting_completed')&&trail.includes('not_recorded')?'已拍完，成片路径尚未登记。':'未核对进度。');
+    await wait(()=>f.core.store.work(shot)?.status==='completed','shooting completed and delivery equivalent explicitly rejected');
+    assert.match(inHistory(shot),/已拍完，成片路径尚未登记/);
+    await renderer?.formal(shot,'已拍完，成片路径尚未登记');
+    const notLinked=await work('ordinary-kaka-created','这张普通单可以登记白色成片吗？','ReadShootingProgress',{requestId:j.standaloneId},
+        trail=>trail.includes('not_tracked_for_order')?'这张工单没有对应的正式颜色来源，不能登记颜色级成片。':'未核对交付范围。');
+    await wait(()=>f.core.store.work(notLinked)?.status==='completed','standalone unlinked answer');
+    assert.match(inHistory(notLinked),/没有对应的正式颜色来源/);
+    await renderer?.formal(notLinked,'没有对应的正式颜色来源');
+    await renderer?.snapshot('01-item3-read-only-chat');
+    assert.equal(frames.length,0);
+    assert.deepEqual(j.calls(),{posts:originalCalls.posts,gets:originalCalls.gets+3});
+
+    const operationId='JSO-DELIVERY:SYNTHETIC-CLIENT-WHITE';
+    const path=share+'/FIXTURE/white-v1';
+    const recorded=await work('register-only','我确认白色成片好了，登记已确认的公司共享盘路径；不通知、不传文件。',
+        'RecordSharedDriveDelivery',{operationId,delivery_json:JSON.stringify({operationId,orderId:j.linkedId,sku:j.sku,color:'白色',version:1,path})},
+        trail=>trail.includes(path)&&trail.includes('not_requested')&&trail.includes('not_verified')
+          ? '白色第 1 版路径已登记。没通知，也没核实同事能否打开。':'没拿到登记回执。');
+    await wait(()=>frames.length===1||['failed','completed'].includes(f.core.store.work(recorded)?.status),'only approval is exact delivery registration');
+    assert.equal(frames.length,1);
+    assert.equal(frames[0].workId,recorded);
+    assert.equal(frames[0].requiresTrustedHumanAuthorization,true);
+    assert.equal(await human.rejectsOrdinary(frames[0]),false);
+    await renderer?.waiting();
+    await renderer?.snapshot('02-delivery-awaits-trusted-desktop');
+    j.drop();
+    assert.equal(await human.approve(frames[0]),true);
+    await wait(()=>f.core.store.work(recorded)?.status==='completed','lost receipt recovered in client conversation');
+    assert.match(inHistory(recorded),/路径已登记。没通知，也没核实同事能否打开/);
+    await renderer?.formal(recorded,'路径已登记。没通知，也没核实同事能否打开');
+    await renderer?.snapshot('03-delivery-authoritative-chat');
+    if(renderer){
+        const providerCalls=provider.calls.length;
+        await renderer.reload();
+        await renderer.formal(recorded,'路径已登记。没通知，也没核实同事能否打开');
+        assert.equal(provider.calls.length,providerCalls);
+        await renderer.snapshot('04-reload-same-delivery-bubble');
+    }
+    const registered=results(recorded)[0];
+    assert.equal(registered.state,'registered');
+    assert.equal(registered.receipt.orderId,j.linkedId);
+    assert.equal(registered.receipt.path,path);
+    assert.equal(registered.receipt.confirmedBy,'Jenn');
+    assert.equal(await human.approve(frames[0]),false);
+    assert.deepEqual(j.calls(),{posts:originalCalls.posts+1,gets:originalCalls.gets+4});
+    const readback=await call('ReadDeliveryRegistrationReceipt',{operationId},true);
+    assert.equal(readback.receipt.path,path);
+    assert.deepEqual(j.db.prepare('SELECT * FROM schedule_items').all(),originalSchedule);
+    assert.deepEqual(j.db.prepare('SELECT * FROM notification_outbox').all(),originalOutbox);
+    assert.equal((await j.applicantView()).delivery,undefined);
+    assert.equal((await j.studio.sendNext(()=>assert.fail('new registration should not enqueue'))).state,'empty');
 });

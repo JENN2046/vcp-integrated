@@ -2,7 +2,7 @@
   "manifestVersion": "1.0.0",
   "name": "JsoPendingOrder",
   "displayName": "JSO 待排工单",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "经原生可信人类批准，将当前工单消息上的原始图片和已核对的需求写入 JSO，仅建待排单。",
   "pluginType": "hybridservice",
   "entryPoint": {
@@ -44,6 +44,26 @@
         "command": "ReadOrderEditReceipt",
         "commandIdentifier": "ReadOrderEditReceipt",
         "description": "仅用原 operationId 读回正式编辑回执；不重发修改。"
+      },
+      {
+        "command": "PreviewReschedule",
+        "commandIdentifier": "PreviewReschedule",
+        "description": "正式 JSO 单场改期建议，只读，不改排期。operationId 和 query_json.operationId 一致；query_json 需 resourceId、scheduleItemId，另择 shiftMinutes（同日平移，保留拍摄时长）或 date、windowStart/windowEnd、timeZone（明确原用户时区和完整拟改时间）。说清原时段、拟改、缓冲及未改；不能改则不要猜替代时段。"
+      },
+      {
+        "command": "ReadShootingProgress",
+        "commandIdentifier": "ReadShootingProgress",
+        "description": "只按 requestId 查正式拍摄状态和独立的成片路径登记。拍摄完成不等于交付；普通工单没有绑定权威颜色时明示未纳入登记。路径从不代表同事有权限访问。"
+      },
+      {
+        "command": "RecordSharedDriveDelivery",
+        "commandIdentifier": "RecordSharedDriveDelivery",
+        "description": "仅为 Jenn 明确确认已完成的成片登记公司共享盘路径，不传文件、不通知。operationId 用 JSO-DELIVERY: 开头的稳定编号，delivery_json 只含 operationId、orderId、sku、color、version、path。仅限已拍完且关联正式 Studio Shooting 原始工单、SKU 和颜色，路径必须现有授权共享根；无来源或颜色不确定不能登记。一次可信人类确认，不重放。"
+      },
+      {
+        "command": "ReadDeliveryRegistrationReceipt",
+        "commandIdentifier": "ReadDeliveryRegistrationReceipt",
+        "description": "仅按原 JSO-DELIVERY: operationId 查询路径登记回执。不写、不通知、不验证路径访问权限。"
       }
     ]
   }
