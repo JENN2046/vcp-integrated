@@ -32,7 +32,14 @@ function terminalTextAfterLastBatch(data, ToolCallParser, pluginManager) {
   if (!data.completed || data.finishReason !== 'stop' || data.sawToolSignal ||
       data.malformedFunctionCall || (data.residentFrame && data.residentFrame.kind !== 'NONE')) return null;
   const text = ToolCallParser.stripReasoningBlocks(data.content);
-  if (!text.trim() || /<<<\s*\[|\[(?:END_)?TOOL_REQUEST\]|seed:\s*tool_call|<\s*\/?\s*(?:tool_call|function|parameter)(?:\s|=|>)/i.test(text)) return null;
+  const trimmed = text.trimEnd();
+  if (!trimmed || /(?:^|\n)[ \t]*<\s*\/?\s*(?:tool_call|function|parameter)$/i.test(trimmed)) return null;
+  // A literal example in quoted Markdown is not a tool request.
+  const marker = /<<<\s*\[|\[(?:END_)?TOOL_REQUEST\]|seed:\s*tool_call|<\s*\/?\s*(?:tool_call|function|parameter)(?:\s|=|>)/gi;
+  const protectedRanges = protocolCorrection.collectProtectedRanges(text);
+  for (const match of text.matchAll(marker)) {
+    if (!protectedRanges.some(range => range.start <= match.index && match.index + match[0].length <= range.end)) return null;
+  }
   const { validCalls, protocolErrors, hasUnclosedBlock } =
     protocolCorrection.inspectTextToolCalls(text, { ToolCallParser, pluginManager });
   return validCalls.length || protocolErrors.length || hasUnclosedBlock ? null : text;
@@ -376,9 +383,11 @@ class StreamHandler {
             const reason = choice.finish_reason;
             const nativeReason = choice.native_finish_reason;
             const hasText = [delta, msg].some(part => part?.content != null && part.content !== '');
+            const invalidPart = ['delta', 'message'].some(key =>
+              Object.hasOwn(choice, key) && (!choice[key] || typeof choice[key] !== 'object' || Array.isArray(choice[key])));
             // A later gateway stop cannot repair a truncated, non-text, or
             // out-of-order terminal payload.
-            if ((sawDone && (hasText || reason != null || nativeReason != null)) ||
+            if (invalidPart || (sawDone && (hasText || reason != null || nativeReason != null)) ||
                 (finishReason && (hasText || (reason != null && reason !== finishReason))) ||
                 (reason != null && typeof reason !== 'string') ||
                 (nativeReason != null && (typeof nativeReason !== 'string' || !normalNativeStop.test(nativeReason))) ||

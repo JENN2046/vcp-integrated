@@ -111,14 +111,19 @@ async function scenario(t, { limit=1 }={}){
 
 for(const variant of [
     {name:'explicit stop and DONE, reconnect before terminal',limit:1,disconnect:true,tail:chunk(undefined,'stop')+done},
-    {name:'explicit stop and clean EOF at the normal five-batch boundary',limit:5,disconnect:false,tail:chunk(undefined,'stop')}
+    {name:'explicit stop and clean EOF at the normal five-batch boundary',limit:5,disconnect:false,tail:chunk(undefined,'stop')},
+    {name:'explicit stop plus usage-only tail reconnects without losing the reply',limit:1,disconnect:true,
+        tail:chunk(undefined,'stop')+'data: {"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":9,"total_tokens":17}}\n\n'+done},
+    {name:'quoted code is not an additional tool request',limit:1,disconnect:true,
+        text:'原操作已核对。示例只是字面量：`<function name="sample">`。',tail:chunk(undefined,'stop')+done}
 ])test('stream boundary: '+variant.name,async t=>{
     const c=await scenario(t,variant);
     const stream=await c.monitor();
     const sent=await c.send(),id=sent.id;
     await wait(()=>c.tailWaiting()&&stream.events.some(e=>e.type==='tool'&&e.payload.status==='returned'),'last receipt before final');
-    await c.delta(finalText);
-    await wait(()=>stream.events.some(e=>e.type==='delta'&&e.payload.textDelta===finalText),'split UTF-8 preview in original Work');
+    const expected=variant.text||finalText;
+    await c.delta(expected);
+    await wait(()=>stream.events.some(e=>e.type==='delta'&&e.payload.textDelta===expected),'split UTF-8 preview in original Work');
     assert.equal(c.f.core.store.work(id).status,'running');
     assert.deepEqual(await c.read(id),[],'streaming preview is not a committed message');
     if(variant.disconnect){
@@ -133,7 +138,7 @@ for(const variant of [
     assert.equal(row.status,'completed');
     const [answer]=await c.read(id);
     assert.equal(answer.id,'reply_'+id);
-    assert.equal(answer.content,finalText);
+    assert.equal(answer.content,expected);
     await wait(()=>resumed.events.some(e=>e.type==='work_state'&&e.payload.workId===id&&e.payload.replyId===answer.id),'official answer event');
     assert.equal(resumed.events.filter(e=>e.type==='work_state'&&e.payload.workId===id&&e.payload.replyId===answer.id).length,1);
     assert.equal((await c.send()).id,id,'duplicate submission resolves original Work');
@@ -155,7 +160,10 @@ for(const [name,frames] of [
     ['no visible answer',chunk('   ','stop')+done],
     ['an additional complete textual tool batch',chunk(prefix+'\n'+toolText('Again'),'stop')+done],
     ['an additional incomplete textual tool marker',chunk(prefix+'\n<<<[TOOL_REQUEST]','stop')+done],
-    ['an additional native function batch',chunk(prefix)+native+done]
+    ['an additional native function batch',chunk(prefix)+native+done],
+    ['a standalone partial native tool tag at EOF',chunk(prefix+'\n<function','stop')+done],
+    ['a malformed terminal delta after a prior preview',chunk(prefix)+
+        'data: {"choices":[{"index":0,"delta":"not an object","finish_reason":"stop"}]}\n\n'+done]
 ])test('stream boundary rejects '+name+' without repeating the side effect',async t=>{
     const c=await scenario(t);
     const stream=await c.monitor();
