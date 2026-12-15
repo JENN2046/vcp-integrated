@@ -133,7 +133,7 @@ const fieldLabel = Object.freeze({sku:'产品型号',name:'产品名称',request
     aspectRatio:'画面比例',reflectivity:'反光程度',note:'补充要求',sampleShelfId:'样品架编号'});
 const unavailableIntakeImage = error => ['CORE_NATIVE_CAPABILITY_DENIED','ATTACHMENT_NOT_ALLOWED',
     'ATTACHMENT_BLOB_MISSING','ATTACHMENT_BLOB_CORRUPT','ATTACHMENT_TYPE_REJECTED'].includes(error?.code);
-const naturalKeys = new Set(['command','attachmentIds','reusePreviousDraftPhotos','deliverableCount','note','sampleShelfId',
+const naturalKeys = new Set(['command','attachmentIds','reusePreviousDraftPhotos','shootingInstructions','deliverableCount','note','sampleShelfId',
     ...Object.keys(intakeFields),...Object.keys(intakeOptions)]);
 const isNaturalCreate = args => args?.command === write &&
     !['submission_json','attachment_ids_json','operationId'].some(key=>Object.hasOwn(args,key));
@@ -148,6 +148,11 @@ function naturalIntake(args, workId) {
     if (!args || Object.getPrototypeOf(args)!==Object.prototype ||
         Object.keys(args).some(key=>!naturalKeys.has(key) && !(args.command===draft&&key==='referenceSelection')))
         throw denied();
+    if (Object.hasOwn(args,'shootingInstructions')) {
+        if (Object.hasOwn(args,'coreBriefSummary') && args.shootingInstructions !== args.coreBriefSummary)
+            why(invalid,'coreBriefSummary');
+        else args={...args,coreBriefSummary:args.shootingInstructions};
+    }
     const data={schemaVersion:3, productionType:'平面', uploadIds:[], note:'',
         kind:'待定',shootingSubtype:'待定',aspectRatio:'待定',reflectivity:'unknown'};
     for (const [key,max] of Object.entries(intakeFields)) {

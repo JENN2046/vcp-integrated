@@ -662,7 +662,8 @@ test('paired JSO natural draft collects all missing facts; flat submission needs
     provider.setReply((body,res)=>{
         if(provider.calls.length===1){
             assert.ok(body.messages.some(x=>typeof x.content==='string'&&x.content.includes('只针对清单用一句话补齐')));
-            return toolReq(res,'PreparePendingOrder',partial);
+            const {coreBriefSummary,...other}=partial;
+            return toolReq(res,'PreparePendingOrder',{...other,shootingInstructions:coreBriefSummary});
         }
         const photoInfo=JSON.parse(body.messages.findLast(m=>m.role==='tool').content);
         if(provider.calls.length===2){
@@ -677,6 +678,7 @@ test('paired JSO natural draft collects all missing facts; flat submission needs
     await wait(()=>f.core.store.work(d.workId)?.status==='completed','local draft returns missing facts');
     const [found,r]=snapshots(d.workId);
     assert.equal(found.availablePhotos[0].name,j.content.name);
+    assert.equal(found.order.coreBriefSummary,partial.coreBriefSummary);
     assert.equal(r.ready,false);assert.equal(r.state,'draft_only');
     assert.deepEqual(r.missing.map(x=>x.field).sort(),['deliverableCount','desiredDate','lightingPreset','priority','requestedBy','sampleStatus']);
     assert.equal(r.photos[0].name,j.content.name); assert.ok(!r.photos[0].data);assert.match(msg(d.workId),/一次补齐/);
