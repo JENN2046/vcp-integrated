@@ -48,7 +48,7 @@ function verifyFiles(app, root, target, read) {
     }
 
     // Integrated-only additions do not change the pinned upstream inventory.
-    const local = app === 'server' ? ['JennShootingOperations'] : [];
+    const local = app === 'server' ? ['JennShootingOperations', 'JsoPendingOrder'] : [];
     for (const folder of [...plugins, ...local]) {
         if (exclusions[folder]) continue;
         const dir = pluginRoot + '/' + folder + '/';

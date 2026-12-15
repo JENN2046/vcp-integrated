@@ -320,6 +320,12 @@ module.exports = {
     withResource: (folder, execute) => local.run({ ...local.getStore(), resourceFolder: folder }, execute),
     isCurrentResource: folder => typeof folder === 'string' && local.getStore()?.resourceFolder === folder,
     isPrivateOwnerTurn: () => local.getStore()?.core === true && local.getStore()?.privateOwnerTurn === true,
+    readWorkAttachment(attachmentId, bytes = false) {
+        const read = local.getStore()?.readWorkAttachment;
+        if (!read) throw require('../core/nativeCapabilityGrants').denied();
+        assertWorkCurrent();
+        return read(attachmentId, bytes);
+    },
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
     authorizeToolRecords(ids) {
         const authorize = local.getStore()?.authorizeToolRecords;
