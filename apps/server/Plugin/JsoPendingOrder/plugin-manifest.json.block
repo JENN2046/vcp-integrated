@@ -18,7 +18,7 @@
       {
         "command": "PreparePendingOrder",
         "commandIdentifier": "PreparePendingOrder",
-        "description": "整理平面待排单草稿，完全本地只读；不会提交 JSO、上传图片、排期或发审批。允许只传已知字段，返回 missing/invalid 的业务标签；只针对清单用一句话补齐，不重复问已知信息。别猜型号、提报人、交图日、张数、样品、光照和优先级。参考图只认本条用户消息的原图，不借历史。草稿不等于建成。 模型不知道本条图片的编号时，先省略 attachmentIds；草稿会仅列出本条可用原图的 availablePhotos（名称和编号）。用户明确说这张或这些是参考时可使用对应编号；不把所有随附图片擅自当参考。若下一条消息补信息，正式建单必须在那条消息重新带原图，不能借历史。 用户明确说「这张图是参考 / 附了一张参考图」且没拿到 ID 时，直接用 referenceSelection=single_current_reference；明确说同条消息里的图全是参考，才用 all_current_references。这会返回选中的原图，不要再问它是不是参考图；没说清、图数不符才问。",
+        "description": "整理平面待排单草稿，完全本地只读；不会提交 JSO、上传图片、排期或发审批。允许只传已知字段，返回 missing/invalid 的业务标签；只针对清单用一句话补齐，不重复问已知信息。别猜型号、提报人、交图日、张数、样品、光照和优先级。参考图优先用本条原图。草稿不等于建成。 模型不知道本条图片的编号时，先省略 attachmentIds；草稿会仅列出本条可用原图的 availablePhotos（名称和编号）。用户明确说这张或这些是参考时可使用对应编号；不把所有随附图片擅自当参考。若用户在紧接的下一条补齐同一型号并确认沿用刚才的图，不用重发：平铺传已知字段和 reusePreviousDraftPhotos=true；可省略 attachmentIds，由草稿工具回读上一份草稿已选 ID。审核写入前必须把这些 ID 传给 CreatePendingOrder。没确认沿用、不在同一草稿、已换图或夹了其他消息时，不引用旧图。 用户明确说「这张图是参考 / 附了一张参考图」且没拿到 ID 时，直接用 referenceSelection=single_current_reference；明确说同条消息里的图全是参考，才用 all_current_references。这会返回选中的原图，不要再问它是不是参考图；没说清、图数不符才问。",
         "parameters": [
           {
             "name": "sku",
@@ -73,6 +73,11 @@
             "type": "string",
             "required": false,
             "description": "p0/p1/p2：仅在明确时传"
+          },
+          {
+            "name": "reusePreviousDraftPhotos",
+            "type": "boolean",
+            "description": "仅用户明确沿用紧接上一条同型号未提交草稿的已选参考图，且本条无新附件时传 true；草稿可省略 ID，由工具回读。否则省略。"
           },
           {
             "name": "attachmentIds",
@@ -123,12 +128,12 @@
             "description": "仅草稿可用：明确指定本条唯一图片是参考，用 single_current_reference；明确指定本条所有图是参考，用 all_current_references。未明确就省略。"
           }
         ],
-        "example": "用户：样帽已经到了，这张图是参考，先整理成待排单。→ PreparePendingOrder，只传明确的样品状态和需求；先从 availablePhotos 识别当前参考图，再看缺项，把缺项一次说明。不调用 CreatePendingOrder。"
+        "example": "用户：样帽已经到了，这张图是参考，先整理成待排单。→ PreparePendingOrder，只传明确的样品状态和需求；用 referenceSelection=single_current_reference 选本条唯一参考图，再看缺项，把缺项一次说明。不调用 CreatePendingOrder。下一条用户明确说「还是用刚才那张参考图」时：PreparePendingOrder 传原型号、已知字段和 reusePreviousDraftPhotos=true，不用先找历史附件 ID。"
       },
       {
         "command": "CreatePendingOrder",
         "commandIdentifier": "CreatePendingOrder",
-        "description": "建一张待排平面工单，不排期。日用先调用 PreparePendingOrder 整理已知内容，缺什么只合并问一次；齐备且用户要建单时，平铺传同一份业务字段和本条消息的参考图 ID，不要填 operationId/schemaVersion/uploadIds。服务端组装工单，原生可信审批一次后写入。旧客户端的 operationId + submission_json + attachment_ids_json 仍兼容，不与新格式混传。没有工单回执只查同一笔，不重提。",
+        "description": "建一张待排平面工单，不排期。日用先调用 PreparePendingOrder 整理已知内容，缺什么只合并问一次；齐备且用户要建单时，平铺传同一份业务字段和本条消息的参考图 ID；若用户明确确认沿用紧接上一条同型号未提交草稿的原图，传上一份草稿已选中的完整 attachmentIds 和 reusePreviousDraftPhotos=true，不用重发原图，不要填 operationId/schemaVersion/uploadIds。服务端组装工单，原生可信审批一次后写入。旧客户端的 operationId + submission_json + attachment_ids_json 仍兼容，不与新格式混传。没有工单回执只查同一笔，不重提。",
         "parameters": [
           {
             "name": "sku",
@@ -183,6 +188,11 @@
             "type": "string",
             "required": true,
             "description": "p0/p1/p2：仅在明确时传"
+          },
+          {
+            "name": "reusePreviousDraftPhotos",
+            "type": "boolean",
+            "description": "仅用户明确沿用紧接上一条同型号未提交草稿的已选参考图，且本条无新附件时传 true；与上一份草稿完整 attachmentIds 一起传。否则省略。"
           },
           {
             "name": "attachmentIds",

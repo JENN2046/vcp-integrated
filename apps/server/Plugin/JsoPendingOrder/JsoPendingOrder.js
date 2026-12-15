@@ -133,7 +133,7 @@ const fieldLabel = Object.freeze({sku:'产品型号',name:'产品名称',request
     aspectRatio:'画面比例',reflectivity:'反光程度',note:'补充要求',sampleShelfId:'样品架编号'});
 const unavailableIntakeImage = error => ['CORE_NATIVE_CAPABILITY_DENIED','ATTACHMENT_NOT_ALLOWED',
     'ATTACHMENT_BLOB_MISSING','ATTACHMENT_BLOB_CORRUPT','ATTACHMENT_TYPE_REJECTED'].includes(error?.code);
-const naturalKeys = new Set(['command','attachmentIds','deliverableCount','note','sampleShelfId',
+const naturalKeys = new Set(['command','attachmentIds','reusePreviousDraftPhotos','deliverableCount','note','sampleShelfId',
     ...Object.keys(intakeFields),...Object.keys(intakeOptions)]);
 const isNaturalCreate = args => args?.command === write &&
     !['submission_json','attachment_ids_json','operationId'].some(key=>Object.hasOwn(args,key));
@@ -178,10 +178,13 @@ function naturalIntake(args, workId) {
         else data.deliverables={type:'flat',count};
     }
     let ids=[];
+    const reuse = args.reusePreviousDraftPhotos === true;
     const readyPhoto=Object.hasOwn(args,'attachmentIds');
     let availablePhotos=[];
     if (!readyPhoto || Array.isArray(args.attachmentIds)&&!args.attachmentIds.length) {
-        if (args.command===draft) {
+        if (args.command===draft && reuse && data.sku) {
+            ids=native.readJsoPreviousDraftImages(data.sku,null) ?? [];
+        } else if (args.command===draft && !reuse) {
             availablePhotos=native.listWorkImageAttachments().filter(id=>imageId.test(id)).slice(0,11)
                 .flatMap(id=>{
                     try{return originals([id],false);}
@@ -202,14 +205,15 @@ function naturalIntake(args, workId) {
         else ids=[...incoming];
     }
     let photos=[];
+    if (Object.hasOwn(args,'reusePreviousDraftPhotos') && !reuse) why(invalid,'attachmentIds');
     if (ids.length) {
-        try { photos = originals(ids, false); }
+        try { photos = originals(ids, false, reuse ? (data.sku ?? '') : undefined); }
         catch (error) {
             if (!unavailableIntakeImage(error)) throw error;
             why(invalid,'attachmentIds');
         }
     }
-    return {missing:absent,invalid, photos, availablePhotos, ids, submission:{...data,
+    return {missing:absent,invalid, photos, availablePhotos, ids, reuse, submission:{...data,
         operationId:'JSO-NATURAL:'+digest({workId,action:'create-pending-order-v1'})}};
 }
 function readyIntake(value) {
@@ -290,10 +294,12 @@ function parseSmall(value){
     }catch{throw denied();}
 }
 
-function originals(ids, bytes) {
+function originals(ids, bytes, previousDraftSku) {
     let total = 0;
-    return ids.map(sourceId => {
-        const item = native.readWorkAttachment(sourceId, bytes);
+    const prior = previousDraftSku === undefined ? undefined : native.readJsoPreviousDraftImages(previousDraftSku, ids, bytes);
+    if (prior === null) throw Object.assign(new Error('ATTACHMENT_NOT_ALLOWED'),{code:'ATTACHMENT_NOT_ALLOWED'});
+    return ids.map((sourceId,index) => {
+        const item = prior ? prior[index] : native.readWorkAttachment(sourceId, bytes);
         const blob = item?.blob, name = item?.attachment?.name;
         if (blob?.hash !== sourceId.slice(11) || !imageType.test(blob?.type ?? '') ||
             !Number.isSafeInteger(blob.size) || blob.size < 1 || blob.size > maxImage ||
@@ -436,7 +442,7 @@ module.exports = {
             // Use the same canonical payload and operation ID for dispatch and lookup.
             native.restrictResultBroadcast();
             return executeWrite({command:write,operationId:value.submission.operationId},context,
-                {submission:value.submission,ids:value.ids});
+                {submission:value.submission,ids:value.ids,previousDraftSku:value.reuse ? value.submission.sku : undefined});
         }
         if (args?.command === calendar) {
             const { cfg } = scope(args);
@@ -456,10 +462,10 @@ module.exports = {
     }
 };
 
-async function executeWrite(args,context,{submission,ids,change}) {
+async function executeWrite(args,context,{submission,ids,change,previousDraftSku}) {
     native.assertTrustedToolApproval(tool);
     if (args.command===write && !native.claimWorkToolWrite(tool)) throw denied();
-    const packet=change??{submission,images:originals(ids,true)};
+    const packet=change??{submission,images:originals(ids,true,previousDraftSku)};
     const approvedIntent=change?digestPacket(packet):intent(packet);
     try {
         return { status: 'success', result: await exchange(args, context, packet, approvedIntent, null, change) };

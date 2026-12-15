@@ -699,34 +699,45 @@ test('paired JSO natural draft collects all missing facts; flat submission needs
     await assert.rejects(direct('CreatePendingOrder',complete,owner,()=>null),{code:'JSO_DRAFT_INCOMPLETE'});
     assert.equal(frames.length,0);assert.deepEqual(j.calls(),counts);
 
-    // Deliberate reattachment keeps the current Work's existing photo boundary.
-    const picked=await phone.call(route+'/attachments/uploads',{requestId:'confirm-draft-image',name:j.content.name,
-        type:j.content.type,size:j.image.length,expectedHash:j.content.sha256},201);
-    await phone.call(route+'/attachments/uploads/'+picked.uploadId+'/chunks',{offset:0,data:j.image.toString('base64')});
-    await phone.call(route+'/attachments/uploads/'+picked.uploadId+'/finish',{});
+    // The follow-up contains no image, but explicitly continues this draft and uses its selected reference.
+    const carry={...complete,reusePreviousDraftPhotos:true};
     let turn=0;
     provider.setReply((body,res)=>{
-        if(turn++===0)return toolReq(res,'PreparePendingOrder',complete);
-        if(turn===2){assert.equal(JSON.parse(body.messages.findLast(m=>m.role==='tool').content).ready,true);return toolReq(res,'CreatePendingOrder',complete);}
+        const result=()=>JSON.parse(body.messages.findLast(m=>m.role==='tool').content);
+        if(turn++===0)return toolReq(res,'PreparePendingOrder',{...carry,sku:'SYNTHETIC-WRONG-SKU'});
+        if(turn===2){
+            assert.equal(result().ready,false);
+            assert.deepEqual(result().invalid.map(x=>x.field),['attachmentIds']);
+            const {attachmentIds,...discover}=carry;
+            return toolReq(res,'PreparePendingOrder',discover);
+        }
         if(turn===3){
-            assert.equal(JSON.parse(body.messages.findLast(m=>m.role==='tool').content).state,'created');
+            assert.equal(result().ready,true);
+            assert.equal(result().photos[0].sourceId,photo);
+            assert.ok(!result().photos[0].data);
+            return toolReq(res,'CreatePendingOrder',carry);
+        }
+        if(turn===4){
+            assert.equal(result().state,'created');
             // Even a different payload must not request a second approval or attempt a POST in this Work.
-            return toolReq(res,'CreatePendingOrder',{...complete,deliverableCount:5});
+            return toolReq(res,'CreatePendingOrder',{...carry,deliverableCount:5});
         }
         const ack=JSON.stringify(body.messages).match(/REQ-[a-f0-9-]{36}/u)?.[0];
         return reply(res,ack?'已建待排工单 '+ack+'，没有排期。':'未收到正式回执。');
     });
-    const created=await phone.call(route+'/send',{requestId:'flat-natural-create',text:'补齐要求后建成待排单，不排期，参考图附上。',attachments:[picked.uploadId]},202);
+    const created=await phone.call(route+'/send',{requestId:'flat-natural-create',text:'补齐刚才的样帽，还是用刚才的参考图，建成待排单，不排期。'},202);
     await wait(()=>frames.length===1||f.core.store.work(created.workId)?.status==='completed','one write approval arrives');
     assert.equal(frames.length,1);assert.equal(frames[0].workId,created.workId);
     assert.equal(frames[0].requiresTrustedHumanAuthorization,true);
     assert.equal(frames[0].args.requestedBy,complete.requestedBy);
     assert.equal(frames[0].args.operationId,undefined);
+    assert.equal(frames[0].args.reusePreviousDraftPhotos,true);
+    assert.deepEqual(frames[0].args.attachmentIds,[photo]);
     assert.equal(await human.rejectsOrdinary(frames[0]),false);
     assert.deepEqual(j.calls(),counts);
     assert.equal(await human.approve(frames[0]),true);
     await wait(()=>f.core.store.work(created.workId)?.status==='completed','flat order is reported');
-    const results=snapshots(created.workId);
+    const results=snapshots(created.workId).slice(1);
     assert.equal(results[0].ready,true);assert.equal(results[1].state,'created');assert.equal(results[1].currentState,'pending_schedule');
     assert.match(results[1].operationId,/^JSO-NATURAL:[a-f0-9]{64}$/);
     assert.deepEqual(results[1].attachments.map(a=>a.name),[j.content.name]);
@@ -736,4 +747,12 @@ test('paired JSO natural draft collects all missing facts; flat submission needs
     assert.equal(j.calls().posts,counts.posts+1);
     assert.equal(j.db.prepare('select count(*) n from schedule_items').get().n,0);
     assert.equal(j.db.prepare('select count(*) n from uploads where claimed_task_id=?').get(results[1].requestId).n,1);
+    let follow=0;
+    provider.setReply((body,res)=>follow++===0 ? toolReq(res,'PreparePendingOrder',carry) : reply(res,'不能跨过已处理的话题引用旧图。'));
+    const later=await phone.call(route+'/send',{requestId:'after-created-no-reuse',text:'再建另一张，沿用之前那张图。'},202);
+    await wait(()=>f.core.store.work(later.workId)?.status==='completed','used old draft is no longer eligible');
+    assert.deepEqual(snapshots(later.workId)[0].invalid.map(x=>x.field),['attachmentIds']);
+    assert.equal(frames.length,1);
+    assert.equal(j.calls().posts,counts.posts+1);
+
 });

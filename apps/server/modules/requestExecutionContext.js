@@ -328,6 +328,12 @@ module.exports = {
         assertWorkCurrent();
         return scope.listWorkImageAttachments();
     },
+    readJsoPreviousDraftImages(sku, ids, bytes = false) {
+        const scope = local.getStore();
+        if (!scope?.privateOwnerTurn || !scope.readJsoPreviousDraftImages) return null;
+        assertWorkCurrent();
+        return scope.readJsoPreviousDraftImages(sku, ids, bytes);
+    },
     readWorkAttachment(attachmentId, bytes = false) {
         const read = local.getStore()?.readWorkAttachment;
         if (!read) throw require('../core/nativeCapabilityGrants').denied();
