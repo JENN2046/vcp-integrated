@@ -31,6 +31,11 @@
         "description": "只读档期，不建单或排期。query_json 必填 resourceId、date（今天/明天/后天或 YYYY-MM-DD）、timeZone（按用户给的工作室时区，不替换用户指定时区）、windowStart/windowEnd（HH:mm）、durationMinutes、mode（exact 核对整个准确时段，find 查窗口内连续时段）。找不到就如实说，不能移到其他日期。"
       },
       {
+        "command": "ReadCalendarRange",
+        "commandIdentifier": "ReadCalendarRange",
+        "description": "看工作室一整天、本周、下周或连续若干天的档期用本只读命令，不要按时段猜、不要循环探测。直接使用平铺参数：command=ReadCalendarRange；mode=day 时 date=今天/明天/后天或 YYYY-MM-DD；mode=week 时 date=本周/下周或这一周内的某一天，结果周一到周日；mode=range 时传 startDate 和 endDate（含首尾，最多七天）。单一已授权工作室可省略 resourceId；用户未指定时区可省略 timeZone（默认北京时间），明确指定则按原值传，不擅自转换。结果每段都是北京时间：booked 已排拍摄、buffer 拍后缓冲、held 草稿临时占用（不是正式已排）、free 营业但未占用、break 营业块间休息、off_hours 非营业。free 不是可承诺的档期；指定时长或时段时仍用 PreviewCalendar 核对，且不能擅自排。无需批准、不建单、不改排。"
+      },
+      {
         "command": "PrepareOrderEdit",
         "commandIdentifier": "PrepareOrderEdit",
         "description": "仅查指定现有待排单是否可编辑及当前版本。输入 operationId（为这次修改生成稳定编号）、requestId（JSO 工单号或现有 ID）。读出版本和可改字段后准备一次正式批准。"

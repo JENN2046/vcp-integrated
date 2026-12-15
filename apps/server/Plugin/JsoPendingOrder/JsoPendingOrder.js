@@ -11,8 +11,9 @@ const { denied } = require('../../core/nativeCapabilityGrants');
 
 const write = 'CreatePendingOrder', read = 'ReadOrderReceipt';
 const edit='EditPendingOrder', editRead='ReadOrderEditReceipt', inspect='PrepareOrderEdit', calendar='PreviewCalendar';
+const calendarRange='ReadCalendarRange';
 const reschedule='PreviewReschedule',progress='ReadShootingProgress',deliver='RecordSharedDriveDelivery',deliveryRead='ReadDeliveryRegistrationReceipt';
-const commands = {[write]:'create',[read]:'create',[edit]:'edit',[editRead]:'edit',[inspect]:'edit',[calendar]:'calendar',
+const commands = {[write]:'create',[read]:'create',[edit]:'edit',[editRead]:'edit',[inspect]:'edit',[calendar]:'calendar',[calendarRange]:'calendar',
     [reschedule]:'reschedule_preview',[progress]:'progress',[deliver]:'record_delivery',[deliveryRead]:'record_delivery'};
 const deliveryOperation=/^JSO-DELIVERY:[A-Za-z0-9_-]{8,100}$/u;
 const orderKey=/^[A-Za-z0-9][A-Za-z0-9._:-]{1,159}$/u;
@@ -77,6 +78,19 @@ function scope(args) {
 
 function normalize(args) {
     if (!args || !Object.hasOwn(commands,args.command)) throw denied();
+    if(args.command===calendarRange){
+        const mode=args.mode;
+        if(!['day','week','range'].includes(mode))throw denied();
+        const fields=mode==='range'?['startDate','endDate']:['date'];
+        const optional=['maid','timeZone','resourceId'].filter(k=>Object.hasOwn(args,k));
+        if(!exactKeys(args,['command','mode',...fields,...optional])||
+          Object.hasOwn(args,'maid')&&args.maid!=='Kaka'||
+          Object.hasOwn(args,'resourceId')&&(typeof args.resourceId!=='string'||!identity.test(args.resourceId))||
+          Object.hasOwn(args,'timeZone')&&!field(args.timeZone,80)||
+          !fields.every(k=>field(args[k],20)))throw denied();
+        return {query:{mode,...Object.fromEntries(fields.map(k=>[k,args[k]])),timeZone:args.timeZone??'Asia/Shanghai',
+            ...(Object.hasOwn(args,'resourceId')&&{resourceId:args.resourceId})}};
+    }
     const base=['command',...(![calendar,progress].includes(args.command)?['operationId']:[]),...(Object.hasOwn(args,'maid')?['maid']:[])];
     const more=args.command===write?['submission_json','attachment_ids_json']:[calendar,reschedule].includes(args.command)?['query_json']:
         args.command===edit?['edit_json']:[inspect,progress].includes(args.command)?['requestId']:args.command===deliver?['delivery_json']:[];
@@ -166,11 +180,65 @@ function originals(ids, bytes) {
     });
 }
 
+function checkedRange(body, query) {
+    const day=86400000, offset=8*3600000;
+    const localMidnight=value=>{
+        if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/u.test(value))return NaN;
+        const ms=Date.parse(value+'T00:00:00+08:00');
+        return Number.isFinite(ms)&&new Date(ms+offset).toISOString().slice(0,10)===value?ms:NaN;
+    };
+    const utc=value=>{
+        const ms=typeof value==='string'?Date.parse(value):NaN;
+        return Number.isFinite(ms)&&new Date(ms).toISOString()===value?ms:NaN;
+    };
+    const observed=utc(body.observedAt), from=localMidnight(body.startDate), to=localMidnight(body.endDate);
+    const n=1+(to-from)/day;
+    if(body.resourceId!==query.resourceId||body.businessTimeZone!=='Asia/Shanghai'||body.mode!==query.mode||body.snapshotOnly!==true||
+      !Number.isFinite(observed)||!Number.isInteger(n)||n<1||n>7||!Array.isArray(body.days)||body.days.length!==n)
+        throw Error('JSO_ORDER_RESULT_UNKNOWN');
+    if(query.mode==='range'){
+        if(body.startDate!==query.startDate||body.endDate!==query.endDate)throw Error('JSO_ORDER_RESULT_UNKNOWN');
+    }else{
+        const today=Math.floor((observed+offset)/day)*day-offset;
+        const dayShift=['今天','明天','后天'].indexOf(query.date);
+        const weekShift=query.mode==='week'?['本周','下周'].indexOf(query.date):-1;
+        const anchor=weekShift>=0?today+weekShift*7*day:dayShift>=0?today+dayShift*day:localMidnight(query.date);
+        const monday=anchor-((new Date(anchor+offset).getUTCDay()+6)%7)*day;
+        if(query.mode==='day'?(n!==1||from!==anchor):(n!==7||from!==monday))throw Error('JSO_ORDER_RESULT_UNKNOWN');
+    }
+    const days=body.days.map((entry,i)=>{
+        const start=from+i*day,end=start+day;
+        if(localMidnight(entry?.date)!==start||!Array.isArray(entry?.segments)||!entry.segments.length)
+            throw Error('JSO_ORDER_RESULT_UNKNOWN');
+        let at=start, previousKind;
+        const label=ms=>ms===end?'24:00':new Date(ms+offset).toISOString().slice(11,23).replace(/:00\.000$/u,'').replace(/\.000$/u,'');
+        const segments=entry.segments.map(span=>{
+            const a=utc(span?.start),b=utc(span?.end),kind=span?.kind;
+            if(!['booked','buffer','held','free','break','off_hours'].includes(kind)||a!==at||!Number.isFinite(b)||b<=a||b>end||kind===previousKind)
+                throw Error('JSO_ORDER_RESULT_UNKNOWN');
+            at=b;previousKind=kind;
+            return {kind,start:label(a),end:label(b)};
+        });
+        if(at!==end)throw Error('JSO_ORDER_RESULT_UNKNOWN');
+        return {date:entry.date,segments};
+    });
+    return {ok:true,mode:query.mode,businessTimeZone:body.businessTimeZone,startDate:body.startDate,endDate:body.endDate,days,
+        observedAt:body.observedAt,snapshotOnly:true};
+}
+
+function scopedQuery(args,query,cfg) {
+    if(args.command===calendarRange&&query.resourceId===undefined&&cfg.resourceIds.length===1)
+        query={...query,resourceId:cfg.resourceIds[0]};
+    if([calendar,calendarRange,reschedule].includes(args.command)&&!cfg.resourceIds.includes(query.resourceId))throw denied();
+    return query;
+}
+
 function checked(body, args, ownerId, query) {
     if (body?.ok === false && /^[A-Z_0-9]{3,100}$/u.test(body.code)) return { ok: false, code: body.code,
         ...(Number.isSafeInteger(body.previousUploads) && { previousUploads: body.previousUploads }) };
     if (body?.ok !== true) throw Error('JSO_ORDER_RESULT_UNKNOWN');
     const unknown = () => {throw Error('JSO_ORDER_RESULT_UNKNOWN');};
+    if(args.command===calendarRange)return checkedRange(body,query);
     if (args.command===calendar){
         if(body.resourceId!==query.resourceId||body.businessTimeZone!=='Asia/Shanghai'||body.estimated!==true||
           typeof body.feasible!=='boolean'||!/^\d{4}-\d{2}-\d{2}$/u.test(body.date)||
@@ -238,17 +306,17 @@ async function exchange(args, context, packet, operationIntent = null, query = n
     const method = packet ? 'POST' : 'GET';
     const editing=args.command===edit||args.command===editRead;
     const registering=args.command===deliver||args.command===deliveryRead;
-    const purpose=args.command===calendar?'jso-calendar-preview-v1':args.command===inspect?'jso-order-inspect-v1':
+    const purpose=[calendar,calendarRange].includes(args.command)?'jso-calendar-preview-v1':args.command===inspect?'jso-order-inspect-v1':
         editing?'jso-order-edit-v1':args.command===reschedule?'jso-reschedule-preview-v1':
         args.command===progress?'jso-shooting-progress-v1':registering?'jso-delivery-registration-v1':'jso-pending-order-v1';
     const base='/'+encodeURIComponent(args.operationId??'calendar-preview');
-    const path=args.command===calendar?'/preview_calendar':args.command===progress?'/shooting_progress':
+    const path=[calendar,calendarRange].includes(args.command)?'/preview_calendar':args.command===progress?'/shooting_progress':
         args.command===reschedule?base+'/preview_reschedule':registering?base+'/delivery_registration':
         base+(editing||args.command===inspect?'/edit':'');
     const url=new URL(cfg.endpoint+path);
     if(query)url.searchParams.set('query',JSON.stringify(query));
     const payload = Buffer.from(JSON.stringify({ purpose, ownerId: cfg.ownerId, workId,
-        operationId: args.operationId??(args.command===progress?'shooting-progress':'calendar-preview'), resourceIds: cfg.resourceIds, method, intentDigest: operationIntent,
+        operationId: args.operationId??(args.command===progress?'shooting-progress':args.command===calendarRange?'calendar-range':'calendar-preview'), resourceIds: cfg.resourceIds, method, intentDigest: operationIntent,
         expiresAt: Math.min(cfg.expiresAt, Date.now() + 60000) }));
     const proof = payload.toString('base64url') + '.' + sign(null, payload, cfg.key).toString('base64url');
     const response = await fetch(url, {
@@ -267,13 +335,13 @@ module.exports = {
     async assertCoreAuthority(args) {
         const { ids,query } = normalize(args);
         const {cfg}=scope(args);
-        if([calendar,reschedule].includes(args.command)&&!cfg.resourceIds.includes(query.resourceId))throw denied();
+        scopedQuery(args,query,cfg);
         if (ids) originals(ids, false);
     },
     async processToolCall(args, context = {}) {
-        const { ids, submission,query,change } = normalize(args);
+        const { ids, submission,query:rawQuery,change } = normalize(args);
         const {cfg}=scope(args);
-        if([calendar,reschedule].includes(args.command)&&!cfg.resourceIds.includes(query.resourceId))throw denied();
+        const query=scopedQuery(args,rawQuery,cfg);
         native.restrictResultBroadcast();
         if ([read,editRead,deliveryRead].includes(args.command)) return {status:'success',result:await exchange(args,context)};
         if(query)return {status:'success',result:await exchange(args,context,undefined,digestPacket(query),query)};
