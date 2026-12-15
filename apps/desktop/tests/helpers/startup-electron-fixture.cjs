@@ -13,7 +13,22 @@ if (mode) {
     const authority = require(path.join(modules, 'services/chatDataService/authorityControl'));
     // Inject at the native executable boundary. The actual CDS lifecycle
     // still launches the child, times out, closes and waits for that PID.
-    authority.verifyAuthorityBinary = async () => {};
+    authority.verifyAuthorityBinary = async binary => {
+        if (mode !== 'cds-failure' || binary !== 'vcp_chat_data_service') return;
+        // Exercise teardown with an audio listener to release. CDS can fail
+        // before its sibling gets scheduled; a spawn is not a listen receipt.
+        // Wait before CDS starts so its own startup timeout is unchanged.
+        const deadline = Date.now() + 5000;
+        while (true) {
+            const rows = await fs.promises.readFile(journal, 'utf8').catch(error => {
+                if (error.code !== 'ENOENT') throw error;
+                return '';
+            });
+            if (rows.split('\n').slice(0, -1).some(row => JSON.parse(row).kind === 'audio')) return;
+            if (Date.now() >= deadline) throw Error('Audio fixture did not acquire its listening socket before CDS failure');
+            await delay(20);
+        }
+    };
     const cp = require('node:child_process');
     const spawn = cp.spawn;
     cp.spawn = (file, args, options) => {
