@@ -544,7 +544,7 @@ class ToolApprovalManager {
         const name = String(toolName).toLowerCase();
         const command = toolArgs?.command;
         const trustedMutation = name === 'dws' && ['ExecuteConfirmed', 'OpenApiConfirmed'].includes(command) ? 'DWS' :
-            name === 'jsopendingorder' && ['CreatePendingOrder','EditPendingOrder','RecordSharedDriveDelivery'].includes(command) ? 'JsoPendingOrder' : null;
+            name === 'jsopendingorder' && ['CreatePendingOrder','EditPendingOrder','RecordSharedDriveDelivery','CommitExactSchedule'].includes(command) ? 'JsoPendingOrder' : null;
         if (trustedMutation) {
             return { ...defaultDecision, requiresApproval: true, requiresTrustedHumanAuthorization: true,
                 matchedRule: trustedMutation + ':' + command, matchedCommand: command, trustedLocalMutation: true };

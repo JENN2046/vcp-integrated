@@ -301,6 +301,21 @@
         "description": "看工作室一整天、本周、下周或连续若干天的档期用本只读命令，不要按时段猜、不要循环探测。直接使用平铺参数：command=ReadCalendarRange；mode=day 时 date=今天/明天/后天或 YYYY-MM-DD；mode=week 时 date=本周/下周或这一周内的某一天，结果周一到周日；mode=range 时传 startDate 和 endDate（含首尾，最多七天）。单一已授权工作室可省略 resourceId；用户未指定时区可省略 timeZone（默认北京时间），明确指定则按原值传，不擅自转换。结果每段都是北京时间：booked 已排拍摄、buffer 拍后缓冲、held 草稿临时占用（不是正式已排）、free 营业但未占用、break 营业块间休息、off_hours 非营业。free 不是可承诺的档期；指定时长或时段时仍用 PreviewCalendar 核对，且不能擅自排。无需批准、不建单、不改排。"
       },
       {
+        "command": "PrepareExactSchedule",
+        "commandIdentifier": "PrepareExactSchedule",
+        "description": "为单个明确的待排工单核对唯一准确时段，只读。平铺参数：requestId、date（YYYY-MM-DD）、windowStart、windowEnd（HH:mm）、timeZone（明确的北京时间，可用 Asia/Shanghai）；resourceId 单一授权时可省。确认是哪张单、哪天、几点；缺关键字段就问，不选替代。仅当 Jenn 明确要求正式排期，才走下一步可信审批；看空闲或询问可不可排时只读。"
+      },
+      {
+        "command": "CommitExactSchedule",
+        "commandIdentifier": "CommitExactSchedule",
+        "description": "仅在 Jenn 明确要求正式排期时，用本 Work 的 PrepareExactSchedule 结果申请一次原生可信人类批准。平铺参数原样带 requestId、resourceId、date、windowStart、windowEnd、timeZone、operationId、previewDigest、expectedScheduleRevision、expectedProjectionRevision、bufferAfterMinutes；无字段可猜、可改或可省。界面会显示待批准。只写这一张单这一时段；拒绝或冲突就停，不擅换时间。拿不到回执只查原 operationId，不重发。回执若显示当前已取消或改期，要与当时排过分开说。"
+      },
+      {
+        "command": "ReadExactScheduleReceipt",
+        "commandIdentifier": "ReadExactScheduleReceipt",
+        "description": "用原 operationId 只查正式排期回执和当前状态。没有正式单号及回执不说已排。无回执不等于没写入，不换编号、不重发、不改时间。"
+      },
+      {
         "command": "PrepareOrderEdit",
         "commandIdentifier": "PrepareOrderEdit",
         "description": "仅查指定现有待排单是否可编辑及当前版本。输入 operationId（为这次修改生成稳定编号）、requestId（JSO 工单号或现有 ID）。读出版本和可改字段后准备一次正式批准。",

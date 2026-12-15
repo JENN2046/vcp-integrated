@@ -12,8 +12,11 @@ const { denied } = require('../../core/nativeCapabilityGrants');
 const write = 'CreatePendingOrder', read = 'ReadOrderReceipt', draft = 'PreparePendingOrder';
 const edit='EditPendingOrder', editRead='ReadOrderEditReceipt', inspect='PrepareOrderEdit', calendar='PreviewCalendar';
 const calendarRange='ReadCalendarRange';
+const prepareSchedule='PrepareExactSchedule', confirmSchedule='CommitExactSchedule', scheduleReceipt='ReadExactScheduleReceipt';
+const scheduleOperation=/^JSO-SCHEDULE:[a-f0-9]{64}$/u;
+const scheduleFence=tool+':'+confirmSchedule;
 const reschedule='PreviewReschedule',progress='ReadShootingProgress',deliver='RecordSharedDriveDelivery',deliveryRead='ReadDeliveryRegistrationReceipt';
-const commands = {[write]:'create',[read]:'create',[draft]:'create',[edit]:'edit',[editRead]:'edit',[inspect]:'edit',[calendar]:'calendar',[calendarRange]:'calendar',
+const commands = {[write]:'create',[read]:'create',[draft]:'create',[edit]:'edit',[editRead]:'edit',[inspect]:'edit',[calendar]:'calendar',[calendarRange]:'calendar',[prepareSchedule]:'calendar',[confirmSchedule]:'schedule_exact',[scheduleReceipt]:'schedule_exact',
     [reschedule]:'reschedule_preview',[progress]:'progress',[deliver]:'record_delivery',[deliveryRead]:'record_delivery'};
 const deliveryOperation=/^JSO-DELIVERY:[A-Za-z0-9_-]{8,100}$/u;
 const orderKey=/^[A-Za-z0-9][A-Za-z0-9._:-]{1,159}$/u;
@@ -239,6 +242,35 @@ function intakeView(value) {
         order,photos:value.photos,availablePhotos:value.availablePhotos,missing:value.missing,invalid:value.invalid};
 }
 
+const isExactSchedule=args=>[prepareSchedule,confirmSchedule,scheduleReceipt].includes(args?.command);
+function normalizeExactSchedule(args,cfg){
+    const {command}=args;
+    const extra=Object.hasOwn(args,'maid')?['maid']:[];
+    if(extra.length&&args.maid!=='Kaka')throw denied();
+    if(command===scheduleReceipt) {
+        if(!exactKeys(args,['command','operationId',...extra])||typeof args.operationId!=='string'||!scheduleOperation.test(args.operationId))throw denied();
+        return {wire:{command,operationId:args.operationId}};
+    }
+    const isWrite=command===confirmSchedule;
+    if(isWrite&&native.hasWorkToolWrite(scheduleFence))throw denied();
+    const common=['requestId','date','windowStart','windowEnd','timeZone'];
+    const verified=['operationId','previewDigest','expectedScheduleRevision','expectedProjectionRevision','bufferAfterMinutes'];
+    const includeResource=Object.hasOwn(args,'resourceId');
+    if(!exactKeys(args,['command',...common,...extra,...(includeResource?['resourceId']:[]),...(isWrite?verified:[])])||
+      typeof args.requestId!=='string'||!orderKey.test(args.requestId)||
+      !['date','windowStart','windowEnd','timeZone'].every(k=>field(args[k],60))||
+      includeResource&&(typeof args.resourceId!=='string'||!identity.test(args.resourceId))||
+      isWrite&&(!includeResource||typeof args.operationId!=='string'||!scheduleOperation.test(args.operationId)||
+        typeof args.previewDigest!=='string'||!/^sha256:[a-f0-9]{64}$/u.test(args.previewDigest)||
+        !verified.slice(2).every(k=>Number.isSafeInteger(args[k])&&args[k]>=0)||
+        args.bufferAfterMinutes>1440))throw denied();
+    const resourceId=includeResource?args.resourceId:cfg.resourceIds.length===1?cfg.resourceIds[0]:null;
+    if(!resourceId) return {issue:'JSO_CALENDAR_RESOURCE_REQUIRED'};
+    if(!cfg.resourceIds.includes(resourceId))throw denied();
+    return {wire:{command,...(isWrite&&{operationId:args.operationId})},
+      commandBody:{...Object.fromEntries([...common,...(isWrite?verified:[])].map(k=>[k,args[k]])),resourceId}};
+}
+
 function normalize(args) {
     if (!args || !Object.hasOwn(commands,args.command)) throw denied();
     if(args.command===calendarRange){
@@ -390,11 +422,51 @@ function scopedQuery(args,query,cfg) {
     return query;
 }
 
+function checkedExactSchedule(body,args,query){
+    const unknown=()=>{throw Error('JSO_ORDER_RESULT_UNKNOWN');};
+    const instant=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
+    const revision=value=>Number.isSafeInteger(value)&&value>=0;
+    if(args.command===prepareSchedule){
+        const p=body.preview;
+        const fields=['requestId','resourceId','timeZone','date','windowStart','windowEnd'];
+        if(body.state!=='exact_preview'||body.requiresOwnerConfirmation!==true||!p||
+            fields.some(k=>p[k]!==query[k])||typeof p.operationId!=='string'||!scheduleOperation.test(p.operationId)||
+            typeof p.previewDigest!=='string'||!/^sha256:[a-f0-9]{64}$/u.test(p.previewDigest)||
+            !['expectedScheduleRevision','expectedProjectionRevision','bufferAfterMinutes'].every(k=>revision(p[k]))||
+            !instant(p.plannedStart)||!instant(p.plannedEnd)||p.bufferAfterMinutes>1440||
+            Date.parse(p.plannedStart)!==Date.parse(query.date+'T'+query.windowStart+':00+08:00')||
+            Date.parse(p.plannedEnd)!==Date.parse(query.date+'T'+query.windowEnd+':00+08:00'))return unknown();
+        return {ok:true,state:'exact_preview',requiresOwnerConfirmation:true,preview:Object.fromEntries([
+            ...fields,'operationId','previewDigest','expectedScheduleRevision','expectedProjectionRevision','bufferAfterMinutes'
+        ].map(k=>[k,p[k]]))};
+    }
+    if(body.state==='not_observed')return {ok:true,confirmed:false,state:'not_observed',operationId:args.operationId};
+    const r=body.receipt;
+    if(body.state!=='scheduled'||body.operationId!==args.operationId||!r||
+        !['resourceId','requestId','scheduleItemId'].every(k=>typeof r[k]==='string'&&orderKey.test(r[k]))||
+        !['plannedStart','plannedEnd','currentStart','currentEnd','decidedAt'].every(k=>instant(r[k]))||r.plannedEnd<=r.plannedStart||
+        !['bufferAfterMinutes','currentBufferAfterMinutes','scheduleRevision'].every(k=>revision(r[k]))||
+        r.bufferAfterMinutes>1440||r.currentBufferAfterMinutes>1440||!['confirmed','cancelled'].includes(r.currentScheduleState)||
+        query&&(r.requestId!==query.requestId||r.resourceId!==query.resourceId||r.bufferAfterMinutes!==query.bufferAfterMinutes||
+          Date.parse(r.plannedStart)!==Date.parse(query.date+'T'+query.windowStart+':00+08:00')||
+          Date.parse(r.plannedEnd)!==Date.parse(query.date+'T'+query.windowEnd+':00+08:00')||
+          r.scheduleRevision!==query.expectedScheduleRevision+1))return unknown();
+    const beijing=iso=>new Date(Date.parse(iso)+8*3600000).toISOString().slice(0,23)+'+08:00';
+    return {ok:true,state:'scheduled',operationId:body.operationId,receipt:{...Object.fromEntries([
+        'resourceId','requestId','scheduleItemId','plannedStart','plannedEnd','bufferAfterMinutes','scheduleRevision',
+        'currentStart','currentEnd','currentBufferAfterMinutes','currentScheduleState','decidedAt'
+    ].map(k=>[k,r[k]])),businessTimeZone:'Asia/Shanghai',
+        localStart:beijing(r.plannedStart),localEnd:beijing(r.plannedEnd),localReservedUntil:beijing(new Date(Date.parse(r.plannedEnd)+r.bufferAfterMinutes*60000).toISOString()),
+        currentLocalStart:beijing(r.currentStart),currentLocalEnd:beijing(r.currentEnd)}};
+
+}
+
 function checked(body, args, ownerId, query) {
     if (body?.ok === false && /^[A-Z_0-9]{3,100}$/u.test(body.code)) return { ok: false, code: body.code,
         ...(Number.isSafeInteger(body.previousUploads) && { previousUploads: body.previousUploads }) };
     if (body?.ok !== true) throw Error('JSO_ORDER_RESULT_UNKNOWN');
     const unknown = () => {throw Error('JSO_ORDER_RESULT_UNKNOWN');};
+    if(isExactSchedule(args))return checkedExactSchedule(body,args,query);
     if(args.command===calendarRange)return checkedRange(body,query);
     if (args.command===calendar){
         if(body.resourceId!==query.resourceId||body.businessTimeZone!=='Asia/Shanghai'||body.estimated!==true||
@@ -463,17 +535,19 @@ async function exchange(args, context, packet, operationIntent = null, query = n
     const method = packet ? 'POST' : 'GET';
     const editing=args.command===edit||args.command===editRead;
     const registering=args.command===deliver||args.command===deliveryRead;
-    const purpose=[calendar,calendarRange].includes(args.command)?'jso-calendar-preview-v1':args.command===inspect?'jso-order-inspect-v1':
+    const purpose=args.command===prepareSchedule?'jso-exact-schedule-preview-v1':isExactSchedule(args)?'jso-exact-schedule-v1':
+        [calendar,calendarRange].includes(args.command)?'jso-calendar-preview-v1':args.command===inspect?'jso-order-inspect-v1':
         editing?'jso-order-edit-v1':args.command===reschedule?'jso-reschedule-preview-v1':
         args.command===progress?'jso-shooting-progress-v1':registering?'jso-delivery-registration-v1':'jso-pending-order-v1';
     const base='/'+encodeURIComponent(args.operationId??'calendar-preview');
-    const path=[calendar,calendarRange].includes(args.command)?'/preview_calendar':args.command===progress?'/shooting_progress':
+    const path=args.command===prepareSchedule?'/preview_exact_schedule':isExactSchedule(args)?base+'/exact_schedule':
+        [calendar,calendarRange].includes(args.command)?'/preview_calendar':args.command===progress?'/shooting_progress':
         args.command===reschedule?base+'/preview_reschedule':registering?base+'/delivery_registration':
         base+(editing||args.command===inspect?'/edit':'');
     const url=new URL(cfg.endpoint+path);
     if(query)url.searchParams.set('query',JSON.stringify(query));
     const payload = Buffer.from(JSON.stringify({ purpose, ownerId: cfg.ownerId, workId,
-        operationId: args.operationId??(args.command===progress?'shooting-progress':args.command===calendarRange?'calendar-range':'calendar-preview'), resourceIds: cfg.resourceIds, method, intentDigest: operationIntent,
+        operationId: args.operationId??(args.command===prepareSchedule?'exact-slot-preview':args.command===progress?'shooting-progress':args.command===calendarRange?'calendar-range':'calendar-preview'), resourceIds: cfg.resourceIds, method, intentDigest: operationIntent,
         expiresAt: Math.min(cfg.expiresAt, Date.now() + 60000) }));
     const proof = payload.toString('base64url') + '.' + sign(null, payload, cfg.key).toString('base64url');
     const response = await fetch(url, {
@@ -490,6 +564,11 @@ async function exchange(args, context, packet, operationIntent = null, query = n
 
 module.exports = {
     async assertCoreAuthority(args) {
+        if(isExactSchedule(args)){
+            const {cfg}=scope(args);
+            normalizeExactSchedule(args,cfg);
+            return;
+        }
         if (args?.command===write && native.hasWorkToolWrite(tool)) throw denied();
         if (args?.command === draft || isNaturalCreate(args)) {
             const {workId}=scope(args);
@@ -508,6 +587,7 @@ module.exports = {
         if (ids) originals(ids, false);
     },
     async processToolCall(args, context = {}) {
+        if(isExactSchedule(args))return exactScheduleCall(args,context);
         if (args?.command === draft) {
             const {workId}=scope(args);
             const value=naturalIntake(args,workId);
@@ -541,6 +621,30 @@ module.exports = {
         return executeWrite(args,context,{submission,ids,change});
     }
 };
+
+async function exactScheduleCall(args,context){
+    const {cfg}=scope(args);
+    const {wire,commandBody,issue}=normalizeExactSchedule(args,cfg);
+    native.restrictResultBroadcast();
+    if(issue)return {status:'success',result:{ok:false,code:issue}};
+    if(args.command===prepareSchedule)return {status:'success',result:await exchange(wire,context,undefined,digestPacket(commandBody),commandBody)};
+    if(args.command===scheduleReceipt)return {status:'success',result:await exchange(wire,context)};
+    native.assertTrustedToolApproval(tool);
+    if(!native.claimWorkToolWrite(scheduleFence))throw denied();
+    const approvedIntent=digestPacket(commandBody);
+    try {
+        return {status:'success',result:await exchange(wire,context,commandBody,approvedIntent,null,commandBody)};
+    } catch {
+        // A lost POST has at most one read-back with the original signed
+        // intent. Never dispatch another POST, even if another model asks.
+        try {
+            const result=await exchange(wire,context,undefined,approvedIntent,null,commandBody);
+            if(result.state==='scheduled')return {status:'success',result};
+        }catch { /* no confirmed outcome */ }
+        return {status:'success',result:{ok:false,state:'unknown',code:'JSO_ORDER_RESULT_UNKNOWN',
+            operationId:wire.operationId,next:'read_original_receipt_only'}};
+    }
+}
 
 async function executeWrite(args,context,{submission,ids,change,previousDraftSku}) {
     native.assertTrustedToolApproval(tool);
