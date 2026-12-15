@@ -341,12 +341,12 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
         agents:{[owner]:{jsoResources:[j.resourceId]},other:{jsoResources:[j.resourceId]}}}),{mode:0o600});
     const binding={ownerId:owner,endpoint:j.endpoint,privateKeyPkcs8:j.privateKeyPkcs8,
         resourceIds:[j.resourceId],expiresAt:Date.now()+180000};
-    const setBinding=capabilities=>fs.writeFile(process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE,JSON.stringify({...binding,...(capabilities&&{capabilities})}),
+    const setBinding=(capabilities,resourceIds=binding.resourceIds)=>fs.writeFile(process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE,JSON.stringify({...binding,resourceIds,...(capabilities&&{capabilities})}),
         {mode:0o600});
     await setBinding();
-    const call=(cmd,args,agent=owner)=>native.runCoreTurn({workId:'isolated-work',workspace:f.workspace,clientKind:'desktop',privateOwnerTurn:true,
+    const call=(cmd,args,agent=owner,resourceIds=[j.resourceId])=>native.runCoreTurn({workId:'isolated-work',workspace:f.workspace,clientKind:'desktop',privateOwnerTurn:true,
         signal:new AbortController().signal,fence(){},observe(){},
-        coreNativeAuthority:createWorkAuthority(()=>({jsoResources:[j.resourceId]}),f.workspace,agent,()=>{})},
+        coreNativeAuthority:createWorkAuthority(()=>({jsoResources:resourceIds}),f.workspace,agent,()=>{})},
     ()=>pm.processToolCall(name,{command:cmd,...args}));
     const requestId=j.requestId;
     const current=()=>j.calls();
@@ -358,26 +358,50 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
     const args={query_json:JSON.stringify(query)};
     await assert.rejects(call('PreviewCalendar',args,'other'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
     await assert.rejects(call('PreviewCalendar',{query_json:JSON.stringify({...query,resourceId:'OUTSIDE'})}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    const flat = {date:'今天', windowStart:'14:00', windowEnd:'15:30',durationMinutes:'90',mode:'exact'};
+    await assert.rejects(call('PreviewCalendar',{...flat,resourceId:'OUTSIDE'}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    await assert.rejects(call('PreviewCalendar',{...flat,...args}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    assert.equal((await call('PreviewCalendar',{...flat,durationMinutes:'90 minutes'})).code,'JSO_CALENDAR_INPUT_INVALID');
+    await setBinding(['calendar','edit'],[j.resourceId,'R2']);
+    const ambiguous=(await call('PreviewCalendar',flat,owner,[j.resourceId,'R2']));
+    assert.deepEqual({ok:ambiguous.ok,code:ambiguous.code,authorizedResourceIds:ambiguous.authorizedResourceIds},{ok:false,code:'JSO_CALENDAR_RESOURCE_REQUIRED',authorizedResourceIds:[j.resourceId,'R2']});
+    await setBinding(['calendar','edit']);
     assert.deepEqual(current(),baseline);
-    const {route}=await f.define({ownerId:owner,config:{name:'Kaka',model:'synthetic',systemPrompt:'Local synthetic preview and edit',streamOutput:false}});
+    const {route}=await f.define({ownerId:owner,config:{name:'Kaka',model:'synthetic',systemPrompt:'Local synthetic preview and edit. {{VCPJsoPendingOrder}}',streamOutput:false,executionPolicy:{enableVcpToolInjection:true}}});
     const phone=await f.mobile();
     const workReply=workId=>f.core.store.db.prepare('SELECT content FROM messages WHERE id=?').get(f.core.store.work(workId).reply_message_id)?.content;
     const ledger=workId=>f.core.store.db.prepare('SELECT status,result_json FROM work_invocations WHERE work_id=? ORDER BY rowid').all(workId)
         .map(row=>({status:row.status,result:JSON.parse(row.result_json)}));
     let round=0;
     provider.setReply((body,res)=>{
-        if(round++===0)return reply(res,nativeRequest('PreviewCalendar',args));
+        if(round++===0) {
+            assert.equal(body.tools?.[0]?.function?.name,'vcptools');
+            assert.ok(body.messages.some(message => typeof message.content === 'string' && message.content.includes('明天下午两点到六点找一个小时拍摄')));
+            const instructions=body.messages.map(message=>message.content).filter(content=>typeof content==='string').join('\n');
+            assert.match(instructions,/date \(string, 必填\)/);
+            assert.match(instructions,/resourceId \(string, 可选\)/);
+            assert.match(instructions,/durationMinutes \(integer, 必填\)/);
+            return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:null,tool_calls:[{
+                id:'call_preview_fixture',type:'function',function:{name:'vcptools',
+                    arguments:JSON.stringify({tool_name:name,command:'PreviewCalendar',...flat,durationMinutes:90})}
+            }]},finish_reason:'tool_calls'}]}));
+        }
         const known=JSON.stringify(body.messages).includes('2026-10-12T06:00:00.000Z')&&
             JSON.stringify(body.messages).includes('2026-10-12T07:30:00.000Z');
         return reply(res,known?'2026-10-12 北京时间 14:00–15:30 可排，尚未排期。':'没有拿到确定的档期。');
     });
     const preview=await phone.call(route+'/send',{requestId:'preview-calendar-fixture',
-        text:'今天北京时间 14:00–15:30 能连拍 90 分钟吗？只查。'},202);
+        text:'今天下午两点到三点半能连拍一个半小时吗？只查。'},202);
     await wait(()=>f.core.store.work(preview.workId)?.status==='completed','read-only preview completes');
     assert.match(workReply(preview.workId),/14:00–15:30 可排，尚未排期/);
     assert.equal(ledger(preview.workId)[0].result.feasible,true);
     assert.equal(frames.length,0);
     assert.deepEqual(current(),{posts:baseline.posts,gets:baseline.gets+1});
+    // Same original legacy wire format, including explicit timezone.
+    assert.equal((await call('PreviewCalendar',args)).feasible,true);
+    // A harmless correlation ID is ignored only by this read command.
+    assert.equal((await call('PreviewCalendar',{...flat,operationId:'calendar-prompt-fixture'})).feasible,true);
+    assert.deepEqual(current(),{posts:baseline.posts,gets:baseline.gets+3});
 
     round=0;
     provider.setReply((body,res)=>{
@@ -401,7 +425,7 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
     assert.equal(frames[0].workId,edited.workId);
     assert.equal(frames[0].requiresTrustedHumanAuthorization,true);
     assert.equal(await human.rejectsOrdinary(frames[0]),false);
-    assert.deepEqual(current(),{posts:baseline.posts,gets:baseline.gets+2});
+    assert.deepEqual(current(),{posts:baseline.posts,gets:baseline.gets+4});
     j.drop();
     assert.equal(await human.approve(frames[0]),true);
     await wait(()=>f.core.store.work(edited.workId)?.status==='completed','formal edit receipt returned and published');
@@ -411,7 +435,7 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
     assert.deepEqual(results.map(row=>row.status),['returned','returned']);
     assert.equal(results[1].result.state,'edited');
     assert.deepEqual(results[1].result.changes,{shootingInstructions:'只改标注区域',deliverableCount:4});
-    assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+3});
+    assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+5});
     if(j.db){
         assert.equal(j.db.prepare("SELECT count(*) n FROM operations WHERE kind='business.order.kaka-edit.v1'").get().n,1);
         assert.equal(j.db.prepare('SELECT count(*) n FROM uploads WHERE claimed_task_id=?').get(requestId).n,1);
@@ -420,7 +444,7 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
     assert.equal(await human.approve(frames[0]),false);
     const receipt=await call('ReadOrderEditReceipt',{operationId});
     assert.equal(receipt.requestId,requestId);
-    assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+4});
+    assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+6});
 });
 
 async function stage3Pwa(t,f,target,root){
@@ -591,4 +615,146 @@ test('paired JSO: private reschedule suggestion, independent shooting/registrati
     assert.deepEqual(j.db.prepare('SELECT * FROM notification_outbox').all(),originalOutbox);
     assert.equal((await j.applicantView()).delivery,undefined);
     assert.equal((await j.studio.sendNext(()=>assert.fail('new registration should not enqueue'))).state,'empty');
+});
+
+test('paired JSO natural draft collects all missing facts; flat submission needs one signed approval', {timeout:35000},async t=>{
+    if (!process.env.JSO_TEST_ROOT) return t.skip('Requires the isolated real JSO service');
+    const j=await syntheticAuthority(t);
+    await j.provision();
+    const owner='fixture-kaka', root=await fs.mkdtemp(join(tmpdir(),'vcp-jso-natural-draft-'));
+    const pluginState=join(root,'plugins'), bind=join(root,'scope.json');
+    await fs.mkdir(pluginState,{mode:0o700});
+    process.env.VCP_JSO_KAKA_OWNER=owner;
+    process.env.VCP_NATIVE_PLUGIN_STATE_DIR=pluginState;
+    process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE=bind;
+    const prior=pm.toolApprovalManager.config, priorWs=pm.webSocketServer;
+    t.after(async()=>{
+        pm.toolApprovalManager.config=prior;pm.webSocketServer=priorWs;
+        await pm.shutdownAllPlugins();
+        delete process.env.VCP_JSO_KAKA_OWNER;delete process.env.VCP_NATIVE_PLUGIN_STATE_DIR;delete process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE;
+    });
+    await fs.writeFile(bind,JSON.stringify({ownerId:owner,endpoint:j.endpoint,privateKeyPkcs8:j.privateKeyPkcs8,
+        resourceIds:[j.resourceId],expiresAt:Date.now()+180000}),{mode:0o600});
+    const manifest=JSON.parse(await fs.readFile(file));
+    await state.write(name,{name,contract:state.contract(manifest),enabled:true});
+    assert.ok((await pm.loadPlugins()).ok);
+    const provider=await localProvider(t), f=await coreFixture(t,host(provider).chat,{root}), human=await trustedHuman(root,f.workspace);
+    t.after(human.close);
+    await fs.writeFile(join(root,'core','native-capability-grants.json'),JSON.stringify({version:2,workspace:f.workspace,
+        agents:{[owner]:{jsoResources:[j.resourceId]},other:{jsoResources:[j.resourceId]}}}),{mode:0o600});
+    pm.toolApprovalManager.config={...prior,enabled:true,approveAll:false};
+    const frames=[];pm.webSocketServer={broadcast(e){if(e.type==='tool_approval_request')frames.push(e.data);},cancelVcpLogApprovalCache(){}};
+    const {route}=await f.define({ownerId:owner,config:{name:'Kaka',model:'synthetic',systemPrompt:'Only synthetic. {{VCPJsoPendingOrder}}',
+        streamOutput:false,executionPolicy:{enableVcpToolInjection:true}}});
+    const phone=await f.mobile();
+    const toolReq=(res,command,args)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:null,
+        tool_calls:[{id:'call_'+command,type:'function',function:{name:'vcptools',arguments:JSON.stringify({tool_name:name,command,...args})}}]},finish_reason:'tool_calls'}]}));
+    const {uploadId}=await phone.call(route+'/attachments/uploads',{requestId:'draft-image',name:j.content.name,
+        type:j.content.type,size:j.image.length,expectedHash:j.content.sha256},201);
+    await phone.call(route+'/attachments/uploads/'+uploadId+'/chunks',{offset:0,data:j.image.toString('base64')});
+    await phone.call(route+'/attachments/uploads/'+uploadId+'/finish',{});
+    const photo=j.content.sourceId;
+    const counts=j.calls();
+    const snapshots=workId=>f.core.store.db.prepare('SELECT result_json FROM work_invocations WHERE work_id=? ORDER BY rowid').all(workId)
+        .map(r=>JSON.parse(r.result_json));
+    const msg=workId=>f.core.store.db.prepare('SELECT content FROM messages WHERE id=?').get(f.core.store.work(workId).reply_message_id)?.content;
+    const partial={sku:'SYNTHETIC-NATURAL-01',name:'合成样帽',coreBriefSummary:'保留织标，只拍内衬',};
+    provider.setReply((body,res)=>{
+        if(provider.calls.length===1){
+            assert.ok(body.messages.some(x=>typeof x.content==='string'&&x.content.includes('只针对清单用一句话补齐')));
+            const {coreBriefSummary,...other}=partial;
+            return toolReq(res,'PreparePendingOrder',{...other,shootingInstructions:coreBriefSummary});
+        }
+        const photoInfo=JSON.parse(body.messages.findLast(m=>m.role==='tool').content);
+        if(provider.calls.length===2){
+            assert.equal(photoInfo.availablePhotos[0].sourceId,photo);
+            return toolReq(res,'PreparePendingOrder',{...partial,attachmentIds:[photo]});
+        }
+        const trail=JSON.stringify(body.messages);
+        assert.match(trail,/期望交图日/); assert.match(trail,/样品状态/);
+        return reply(res,'请一次补齐：提报人、期望交图日、光照、样品状态、优先级和成片张数。');
+    });
+    const d=await phone.call(route+'/send',{requestId:'draft-natural',text:'先整理这单样帽，保留织标，只拍内衬。参考图在这里。',attachments:[uploadId]},202);
+    await wait(()=>f.core.store.work(d.workId)?.status==='completed','local draft returns missing facts');
+    const [found,r]=snapshots(d.workId);
+    assert.equal(found.availablePhotos[0].name,j.content.name);
+    assert.equal(found.order.coreBriefSummary,partial.coreBriefSummary);
+    assert.equal(r.ready,false);assert.equal(r.state,'draft_only');
+    assert.deepEqual(r.missing.map(x=>x.field).sort(),['deliverableCount','desiredDate','lightingPreset','priority','requestedBy','sampleStatus']);
+    assert.equal(r.photos[0].name,j.content.name); assert.ok(!r.photos[0].data);assert.match(msg(d.workId),/一次补齐/);
+    assert.equal(frames.length,0);assert.deepEqual(j.calls(),counts);
+    const base=j.input.submission;
+    const complete={...partial,attachmentIds:[photo],requestedBy:base.requestedBy,desiredDate:base.desiredDate,lightingPreset:base.lightingPreset,
+        priority:base.priority,sampleStatus:base.sampleStatus,deliverableCount:4,kind:base.kind,shootingSubtype:base.shootingSubtype};
+    const lookup=(id)=>id===photo?{blob:{hash:j.content.sha256,type:j.content.type,size:j.image.length},
+        attachment:{name:j.content.name},bytes:j.image}:null;
+    const direct=(command,args,agent=owner,attach=lookup)=>native.runCoreTurn({
+        workId:'natural-intake-check',workspace:f.workspace,clientKind:'desktop',privateOwnerTurn:true,
+        signal:new AbortController().signal,fence(){},observe(){},readWorkAttachment:attach,
+        coreNativeAuthority:createWorkAuthority(()=>({jsoResources:[j.resourceId]}),f.workspace,agent,()=>{})
+    },()=>pm.processToolCall(name,{command,...args}));
+    await assert.rejects(direct('PreparePendingOrder',partial,'other'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    await assert.rejects(direct('CreatePendingOrder',partial),{code:'JSO_DRAFT_INCOMPLETE'});
+    const oldPhoto=await direct('PreparePendingOrder',complete,owner,()=>null);
+    assert.equal(oldPhoto.ready,false);
+    assert.deepEqual(oldPhoto.invalid.map(x=>x.field),['attachmentIds']);
+    await assert.rejects(direct('CreatePendingOrder',complete,owner,()=>null),{code:'JSO_DRAFT_INCOMPLETE'});
+    assert.equal(frames.length,0);assert.deepEqual(j.calls(),counts);
+
+    // The follow-up contains no image, but explicitly continues this draft and uses its selected reference.
+    const carry={...complete,reusePreviousDraftPhotos:true};
+    let turn=0;
+    provider.setReply((body,res)=>{
+        const result=()=>JSON.parse(body.messages.findLast(m=>m.role==='tool').content);
+        if(turn++===0)return toolReq(res,'PreparePendingOrder',{...carry,sku:'SYNTHETIC-WRONG-SKU'});
+        if(turn===2){
+            assert.equal(result().ready,false);
+            assert.deepEqual(result().invalid.map(x=>x.field),['attachmentIds']);
+            const {attachmentIds,...discover}=carry;
+            return toolReq(res,'PreparePendingOrder',discover);
+        }
+        if(turn===3){
+            assert.equal(result().ready,true);
+            assert.equal(result().photos[0].sourceId,photo);
+            assert.ok(!result().photos[0].data);
+            return toolReq(res,'CreatePendingOrder',carry);
+        }
+        if(turn===4){
+            assert.equal(result().state,'created');
+            // Even a different payload must not request a second approval or attempt a POST in this Work.
+            return toolReq(res,'CreatePendingOrder',{...carry,deliverableCount:5});
+        }
+        const ack=JSON.stringify(body.messages).match(/REQ-[a-f0-9-]{36}/u)?.[0];
+        return reply(res,ack?'已建待排工单 '+ack+'，没有排期。':'未收到正式回执。');
+    });
+    const created=await phone.call(route+'/send',{requestId:'flat-natural-create',text:'补齐刚才的样帽，还是用刚才的参考图，建成待排单，不排期。'},202);
+    await wait(()=>frames.length===1||f.core.store.work(created.workId)?.status==='completed','one write approval arrives');
+    assert.equal(frames.length,1);assert.equal(frames[0].workId,created.workId);
+    assert.equal(frames[0].requiresTrustedHumanAuthorization,true);
+    assert.equal(frames[0].args.requestedBy,complete.requestedBy);
+    assert.equal(frames[0].args.operationId,undefined);
+    assert.equal(frames[0].args.reusePreviousDraftPhotos,true);
+    assert.deepEqual(frames[0].args.attachmentIds,[photo]);
+    assert.equal(await human.rejectsOrdinary(frames[0]),false);
+    assert.deepEqual(j.calls(),counts);
+    assert.equal(await human.approve(frames[0]),true);
+    await wait(()=>f.core.store.work(created.workId)?.status==='completed','flat order is reported');
+    const results=snapshots(created.workId).slice(1);
+    assert.equal(results[0].ready,true);assert.equal(results[1].state,'created');assert.equal(results[1].currentState,'pending_schedule');
+    assert.match(results[1].operationId,/^JSO-NATURAL:[a-f0-9]{64}$/);
+    assert.deepEqual(results[1].attachments.map(a=>a.name),[j.content.name]);
+    assert.match(msg(created.workId),/没有排期/);
+    assert.equal(await human.approve(frames[0]),false);
+    assert.equal(frames.length,1);
+    assert.equal(j.calls().posts,counts.posts+1);
+    assert.equal(j.db.prepare('select count(*) n from schedule_items').get().n,0);
+    assert.equal(j.db.prepare('select count(*) n from uploads where claimed_task_id=?').get(results[1].requestId).n,1);
+    let follow=0;
+    provider.setReply((body,res)=>follow++===0 ? toolReq(res,'PreparePendingOrder',carry) : reply(res,'不能跨过已处理的话题引用旧图。'));
+    const later=await phone.call(route+'/send',{requestId:'after-created-no-reuse',text:'再建另一张，沿用之前那张图。'},202);
+    await wait(()=>f.core.store.work(later.workId)?.status==='completed','used old draft is no longer eligible');
+    assert.deepEqual(snapshots(later.workId)[0].invalid.map(x=>x.field),['attachmentIds']);
+    assert.equal(frames.length,1);
+    assert.equal(j.calls().posts,counts.posts+1);
+
 });

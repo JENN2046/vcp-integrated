@@ -12,11 +12,12 @@ test('trusted approval scope is explicit, exact and fails closed on malformed in
     assert.equal(parseApprovalTargets(undefined), null);
     assert.deepEqual([...parseApprovalTargets('[]')], []);
     const targets = [['JsoPendingOrder', 'CreatePendingOrder'], ['JsoPendingOrder', 'EditPendingOrder'],
-        ['JsoPendingOrder', 'RecordSharedDriveDelivery']];
+        ['JsoPendingOrder', 'RecordSharedDriveDelivery'], ['JsoPendingOrder', 'CommitExactSchedule']];
     const config = parseApprovalTargets(JSON.stringify(targets));
     for (const target of targets) assert.equal(config.has(JSON.stringify(target)), true);
     for (const target of [['OtherTool','CreatePendingOrder'], ['JsoPendingOrder','CreatePendingOrderExtra'],
-        ['JsoPendingOrder','PreviewCalendar']]) assert.equal(config.has(JSON.stringify(target)), false);
+        ['JsoPendingOrder','PreviewCalendar'], ['JsoPendingOrder','ReadCalendarRange'],
+        ['JsoPendingOrder','PrepareExactSchedule'], ['JsoPendingOrder','ReadExactScheduleReceipt']]) assert.equal(config.has(JSON.stringify(target)), false);
     for (const invalid of ['', 'null', '{}', '["JsoPendingOrder:CreatePendingOrder"]',
         '[["JsoPendingOrder","Create*"]]', JSON.stringify([targets[0], targets[0]])])
         assert.throws(() => parseApprovalTargets(invalid), { message:'TRUSTED_APPROVAL_SCOPE_INVALID' });

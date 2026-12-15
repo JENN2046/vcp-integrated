@@ -351,6 +351,45 @@ class CoreRunner {
                     ...(this.scheduleTimed && { scheduleTimed: (task, requestId) => this.scheduleTimed(work, task, requestId) }),
                     coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
                     ...(!external && !group && ['desktop','mobile'].includes(topic.actor?.kind) && {
+                        listWorkImageAttachments: () => {
+                            fence();
+                            // No caller-selected message ID: use only this Work's admitted submission.
+                            const row = this.store.db.prepare(
+                                "SELECT * FROM messages WHERE conversation_id=? AND id=? AND role='user' AND deleted=0"
+                            ).get(key, work.user_message_id);
+                            return row ? (this.store.message(row).attachments || []).map(item => item.id) : [];
+                        },
+                        readJsoPreviousDraftImages: (sku, ids, bytes) => {
+                            fence();
+                            const current = this.store.db.prepare(
+                                "SELECT ordinal,attachments_json FROM messages WHERE conversation_id=? AND id=? AND role='user' AND deleted=0"
+                            ).get(key, work.user_message_id);
+                            // Never mix old references with new ones or step past an intervening user message.
+                            if (!current || current.attachments_json !== '[]') return null;
+                            const previous = this.store.db.prepare(
+                                "SELECT id,rev,deleted FROM messages WHERE conversation_id=? AND ordinal<? AND role='user' ORDER BY ordinal DESC LIMIT 1"
+                            ).get(key, current.ordinal);
+                            if (!previous || previous.deleted || previous.rev !== 1) return null;
+                            const candidates = this.store.db.prepare(
+                                "SELECT id FROM works WHERE user_message_id=? AND conversation_id=? AND principal=? AND status='completed' AND created_at>=? LIMIT 2"
+                            ).all(previous.id, key, work.principal, work.created_at - 86400000);
+                            if (candidates.length !== 1) return null;
+                            const invocations = this.store.db.prepare(
+                                "SELECT result_json FROM work_invocations WHERE work_id=? AND plugin_name='JsoPendingOrder' ORDER BY rowid DESC LIMIT 20"
+                            ).all(candidates[0].id);
+                            let results;
+                            try { results = invocations.map(row => JSON.parse(row.result_json)); }
+                            catch { return null; }
+                            // Only a previous draft, never a previously submitted or uncertain order.
+                            if (!results.length || results.length === 20 || results.some(result => result?.state !== 'draft_only')) return null;
+                            const draft = results[0];
+                            if (draft.ok !== true || draft.order?.sku !== sku || !Array.isArray(draft.photos) ||
+                                draft.photos.length < 1 || draft.photos.length > 10) return null;
+                            const selected = draft.photos.map(photo => photo?.sourceId);
+                            if (ids === null) return bytes ? null : selected;
+                            if (selected.length !== ids.length || !ids.every((id,index) => selected[index] === id)) return null;
+                            return ids.map(id => this.attachments.locate(key, previous.id, id, bytes));
+                        },
                         readWorkAttachment: (attachmentId, bytes) => {
                             fence();
                             // Native ownership lookup is pinned to this Work's admitted user

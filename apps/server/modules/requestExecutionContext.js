@@ -322,11 +322,35 @@ module.exports = {
     withResource: (folder, execute) => local.run({ ...local.getStore(), resourceFolder: folder }, execute),
     isCurrentResource: folder => typeof folder === 'string' && local.getStore()?.resourceFolder === folder,
     isPrivateOwnerTurn: () => local.getStore()?.core === true && local.getStore()?.privateOwnerTurn === true,
+    listWorkImageAttachments() {
+        const scope = local.getStore();
+        if (!scope?.privateOwnerTurn || !scope.listWorkImageAttachments) return [];
+        assertWorkCurrent();
+        return scope.listWorkImageAttachments();
+    },
+    readJsoPreviousDraftImages(sku, ids, bytes = false) {
+        const scope = local.getStore();
+        if (!scope?.privateOwnerTurn || !scope.readJsoPreviousDraftImages) return null;
+        assertWorkCurrent();
+        return scope.readJsoPreviousDraftImages(sku, ids, bytes);
+    },
     readWorkAttachment(attachmentId, bytes = false) {
         const read = local.getStore()?.readWorkAttachment;
         if (!read) throw require('../core/nativeCapabilityGrants').denied();
         assertWorkCurrent();
         return read(attachmentId, bytes);
+    },
+    hasWorkToolWrite(toolName) {
+        return local.getStore()?.toolRun?.singleWrites?.has(toolName) ?? false;
+    },
+    claimWorkToolWrite(toolName) {
+        const context = local.getStore();
+        if (!context?.core || !context.toolRun) return false;
+        assertWorkCurrent();
+        const writes = context.toolRun.singleWrites ??= new Set();
+        if (writes.has(toolName)) return false;
+        writes.add(toolName);
+        return true;
     },
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
     authorizeToolRecords(ids) {
