@@ -350,6 +350,14 @@ class CoreRunner {
                     ...(this.sponsor && !config.game && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args, agent) }),
                     ...(this.scheduleTimed && { scheduleTimed: (task, requestId) => this.scheduleTimed(work, task, requestId) }),
                     coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
+                    ...(!external && !group && ['desktop','mobile'].includes(topic.actor?.kind) && {
+                        readWorkAttachment: (attachmentId, bytes) => {
+                            fence();
+                            // Native ownership lookup is pinned to this Work's admitted user
+                            // message. No path, topic, old message or blob URL comes from a tool.
+                            return this.attachments.locate(key, work.user_message_id, attachmentId, bytes);
+                        }
+                    }),
                     authorizeToolRecords: ids => {
                         fence();
                         return ids.every(recordId => this.store.db.prepare(

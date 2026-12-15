@@ -543,9 +543,11 @@ class ToolApprovalManager {
 
         const name = String(toolName).toLowerCase();
         const command = toolArgs?.command;
-        if (name === 'dws' && ['ExecuteConfirmed', 'OpenApiConfirmed'].includes(command)) {
+        const trustedMutation = name === 'dws' && ['ExecuteConfirmed', 'OpenApiConfirmed'].includes(command) ? 'DWS' :
+            name === 'jsopendingorder' && ['CreatePendingOrder','EditPendingOrder','RecordSharedDriveDelivery'].includes(command) ? 'JsoPendingOrder' : null;
+        if (trustedMutation) {
             return { ...defaultDecision, requiresApproval: true, requiresTrustedHumanAuthorization: true,
-                matchedRule: 'DWS:' + command, matchedCommand: command, trustedLocalMutation: true };
+                matchedRule: trustedMutation + ':' + command, matchedCommand: command, trustedLocalMutation: true };
         }
         const diaryMutation = name === 'dailynote' || name === 'dailynotemanager' &&
             this.extractCommands(toolArgs).some(value => value.toLowerCase() === 'organize');

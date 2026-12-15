@@ -35,9 +35,11 @@ function withTrustedToolApproval(assertApproval, execute) {
     return scope ? local.run({ ...scope, assertTrustedToolApproval: assertApproval }, execute) : execute();
 }
 
-function assertTrustedToolApproval() {
-    if (!local.getStore()?.assertTrustedToolApproval) throw toolError('CORE_TRUSTED_APPROVAL_REQUIRED');
-    local.getStore().assertTrustedToolApproval();
+function assertTrustedToolApproval(expectedTool) {
+    const scope = local.getStore();
+    if (!scope?.assertTrustedToolApproval || expectedTool && scope.invocation?.pluginName !== expectedTool)
+        throw toolError('CORE_TRUSTED_APPROVAL_REQUIRED');
+    scope.assertTrustedToolApproval();
 }
 
 function notifyCoreApproval(type, details) {
@@ -320,6 +322,12 @@ module.exports = {
     withResource: (folder, execute) => local.run({ ...local.getStore(), resourceFolder: folder }, execute),
     isCurrentResource: folder => typeof folder === 'string' && local.getStore()?.resourceFolder === folder,
     isPrivateOwnerTurn: () => local.getStore()?.core === true && local.getStore()?.privateOwnerTurn === true,
+    readWorkAttachment(attachmentId, bytes = false) {
+        const read = local.getStore()?.readWorkAttachment;
+        if (!read) throw require('../core/nativeCapabilityGrants').denied();
+        assertWorkCurrent();
+        return read(attachmentId, bytes);
+    },
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
     authorizeToolRecords(ids) {
         const authorize = local.getStore()?.authorizeToolRecords;
