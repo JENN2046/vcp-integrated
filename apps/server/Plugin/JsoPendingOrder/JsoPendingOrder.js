@@ -9,11 +9,11 @@ const intent = ({ submission, images }) => 'sha256:' + digest({ submission, imag
 const native = require('../../modules/requestExecutionContext');
 const { denied } = require('../../core/nativeCapabilityGrants');
 
-const write = 'CreatePendingOrder', read = 'ReadOrderReceipt';
+const write = 'CreatePendingOrder', read = 'ReadOrderReceipt', draft = 'PreparePendingOrder';
 const edit='EditPendingOrder', editRead='ReadOrderEditReceipt', inspect='PrepareOrderEdit', calendar='PreviewCalendar';
 const calendarRange='ReadCalendarRange';
 const reschedule='PreviewReschedule',progress='ReadShootingProgress',deliver='RecordSharedDriveDelivery',deliveryRead='ReadDeliveryRegistrationReceipt';
-const commands = {[write]:'create',[read]:'create',[edit]:'edit',[editRead]:'edit',[inspect]:'edit',[calendar]:'calendar',[calendarRange]:'calendar',
+const commands = {[write]:'create',[read]:'create',[draft]:'create',[edit]:'edit',[editRead]:'edit',[inspect]:'edit',[calendar]:'calendar',[calendarRange]:'calendar',
     [reschedule]:'reschedule_preview',[progress]:'progress',[deliver]:'record_delivery',[deliveryRead]:'record_delivery'};
 const deliveryOperation=/^JSO-DELIVERY:[A-Za-z0-9_-]{8,100}$/u;
 const orderKey=/^[A-Za-z0-9][A-Za-z0-9._:-]{1,159}$/u;
@@ -76,6 +76,169 @@ function scope(args) {
     return { cfg, workId };
 }
 
+// Match VCP's ordinary flat tool arguments. Old clients can still send query_json,
+// but a mixed envelope cannot silently override an explicitly chosen target or time.
+function normalizeCalendar(args, cfg) {
+    const keys = ['date', 'windowStart', 'windowEnd', 'durationMinutes', 'mode'];
+    const optional = ['resourceId', 'timeZone'];
+    const outer = ['command', ...(Object.hasOwn(args, 'maid') ? ['maid'] : [])];
+    if (Object.hasOwn(args, 'maid') && args.maid !== 'Kaka') throw denied();
+    // PreviewCalendar never uses an operation ID to sign or look up a mutation.
+    // A harmless legacy correlation ID can be discarded for this read alone.
+    if (Object.hasOwn(args, 'operationId')) {
+        if (typeof args.operationId !== 'string' || !operation.test(args.operationId)) throw denied();
+        outer.push('operationId');
+    }
+    let query;
+    if (Object.hasOwn(args, 'query_json')) {
+        if (!exactKeys(args, [...outer, 'query_json'])) throw denied();
+        query = parseSmall(args.query_json);
+    } else {
+        if (!exactKeys(args, [...outer, ...keys, ...optional.filter(key => Object.hasOwn(args, key))]))
+            return { issue: 'JSO_CALENDAR_INPUT_INVALID' };
+        query = Object.fromEntries([...keys, ...optional].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]));
+    }
+    if (!query || !exactKeys(query, [...keys, ...optional.filter(key => Object.hasOwn(query, key))]) ||
+        !['date', 'windowStart', 'windowEnd'].every(key => typeof query[key] === 'string') ||
+        (Object.hasOwn(query, 'timeZone') && (typeof query.timeZone !== 'string' || !query.timeZone.trim())) ||
+        !['exact', 'find'].includes(query.mode)) return { issue: 'JSO_CALENDAR_INPUT_INVALID' };
+    if (Object.hasOwn(query, 'resourceId') &&
+        (typeof query.resourceId !== 'string' || !identity.test(query.resourceId) || !cfg.resourceIds.includes(query.resourceId))) throw denied();
+    const durationMinutes = typeof query.durationMinutes === 'string' && /^\d{1,4}$/u.test(query.durationMinutes)
+        ? Number(query.durationMinutes) : query.durationMinutes;
+    if (!Number.isSafeInteger(durationMinutes) || durationMinutes < 1) return { issue: 'JSO_CALENDAR_INPUT_INVALID' };
+    if (!Object.hasOwn(query, 'resourceId') && cfg.resourceIds.length !== 1)
+        return { issue: 'JSO_CALENDAR_RESOURCE_REQUIRED' };
+    return { query: {
+        ...query, durationMinutes,
+        resourceId: query.resourceId ?? cfg.resourceIds[0],
+        timeZone: query.timeZone ?? 'Asia/Shanghai'
+    } };
+}
+
+const intakeFields = Object.freeze({
+    sku: 120, name: 240, requestedBy: 160, desiredDate: 10,
+    coreBriefSummary: 100, lightingPreset: 120
+});
+const intakeOptions = Object.freeze({
+    sampleStatus:['arrivedVerified','inTransit','unavailable'],
+    priority:['p0','p1','p2'],
+    kind:['模特','细节','场景','待定','静物'],
+    shootingSubtype:['模特','细节','场景','待定','产品3D主图','细节图','功能图'],
+    aspectRatio:['待定','1:1','3:4','4:5','9:16','16:9'],
+    reflectivity:['unknown','low','medium','high']
+});
+const fieldLabel = Object.freeze({sku:'产品型号',name:'产品名称',requestedBy:'提报人',desiredDate:'期望交图日',
+    coreBriefSummary:'拍摄简述',lightingPreset:'光照要求',sampleStatus:'样品状态',priority:'优先级',
+    deliverableCount:'成片张数',attachmentIds:'本条消息的原始参考图',kind:'拍摄类别',shootingSubtype:'拍摄子类',
+    aspectRatio:'画面比例',reflectivity:'反光程度',note:'补充要求',sampleShelfId:'样品架编号'});
+const unavailableIntakeImage = error => ['CORE_NATIVE_CAPABILITY_DENIED','ATTACHMENT_NOT_ALLOWED',
+    'ATTACHMENT_BLOB_MISSING','ATTACHMENT_BLOB_CORRUPT','ATTACHMENT_TYPE_REJECTED'].includes(error?.code);
+const intakeAliases = Object.freeze({shootingInstructions:'coreBriefSummary',productName:'name',
+    requester:'requestedBy',deliveryDate:'desiredDate',desiredDeliveryDate:'desiredDate',lighting:'lightingPreset',lightingRequirement:'lightingPreset'});
+const naturalKeys = new Set(['command','attachmentIds','reusePreviousDraftPhotos',...Object.keys(intakeAliases),'deliverableCount','note','sampleShelfId',
+    ...Object.keys(intakeFields),...Object.keys(intakeOptions)]);
+const isNaturalCreate = args => args?.command === write &&
+    !['submission_json','attachment_ids_json','operationId'].some(key=>Object.hasOwn(args,key));
+const validDay = value => {
+    if (!/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+    const t = Date.parse(value+'T00:00:00Z');
+    return Number.isFinite(t) && new Date(t).toISOString().slice(0,10) === value;
+};
+function naturalIntake(args, workId) {
+    const absent=[],invalid=[];
+    const why=(list,k)=>list.push({field:k,label:fieldLabel[k]});
+    if (!args || Object.getPrototypeOf(args)!==Object.prototype) throw denied();
+    const unsupported = Object.keys(args).filter(key=>!naturalKeys.has(key) && !(args.command===draft&&key==='referenceSelection'));
+    if (unsupported.length && args.command!==draft) throw denied();
+    if (unsupported.length) invalid.push({field:'unsupportedFields',label:'工具字段不匹配，请按标准字段重试',
+        acceptedFields:[...Object.keys(intakeFields),...Object.keys(intakeOptions),'deliverableCount','attachmentIds','reusePreviousDraftPhotos']});
+    args={...args};
+    for (const [alias,key] of Object.entries(intakeAliases)) {
+        if (!Object.hasOwn(args,alias)) continue;
+        if (Object.hasOwn(args,key) && args[alias] !== args[key]) why(invalid,key);
+        else args[key]=args[alias];
+    }
+    if (typeof args.priority==='string' && /^P[012]$/u.test(args.priority)) args.priority=args.priority.toLowerCase();
+    if (['样品已核实到场','已核实到场','已确认到场'].includes(args.sampleStatus)) args.sampleStatus='arrivedVerified';
+    const data={schemaVersion:3, productionType:'平面', uploadIds:[], note:'',
+        kind:'待定',shootingSubtype:'待定',aspectRatio:'待定',reflectivity:'unknown'};
+    for (const [key,max] of Object.entries(intakeFields)) {
+        if (!Object.hasOwn(args,key)) why(absent,key);
+        else if (!field(args[key],max) || key==='desiredDate'&&!validDay(args[key])) why(invalid,key);
+        else data[key]=args[key];
+    }
+    for (const [key,values] of Object.entries(intakeOptions)) {
+        if (!Object.hasOwn(args,key)) {
+            if (key==='sampleStatus'||key==='priority') why(absent,key);
+        } else if (!values.includes(args[key])) why(invalid,key);
+        else data[key]=args[key];
+    }
+    if (Object.hasOwn(args,'note')) {
+        const note=args.note;
+        if (typeof note!=='string'||!note.isWellFormed()||Array.from(note).length>2000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(note)) why(invalid,'note');
+        else data.note=note;
+    }
+    if (Object.hasOwn(args,'sampleShelfId')) {
+        if (!field(args.sampleShelfId,160)) why(invalid,'sampleShelfId');
+        else data.sampleShelfId=args.sampleShelfId;
+    }
+    if (!Object.hasOwn(args,'deliverableCount')) why(absent,'deliverableCount');
+    else {
+        const count=typeof args.deliverableCount==='string'&&/^\d{1,3}$/u.test(args.deliverableCount)
+            ? Number(args.deliverableCount) : args.deliverableCount;
+        if (!Number.isSafeInteger(count)||count<1||count>999) why(invalid,'deliverableCount');
+        else data.deliverables={type:'flat',count};
+    }
+    let ids=[];
+    const reuse = args.reusePreviousDraftPhotos === true;
+    const readyPhoto=Object.hasOwn(args,'attachmentIds');
+    let availablePhotos=[];
+    if (!readyPhoto || Array.isArray(args.attachmentIds)&&!args.attachmentIds.length) {
+        if (args.command===draft && reuse && data.sku) {
+            ids=native.readJsoPreviousDraftImages(data.sku,null) ?? [];
+        } else if (args.command===draft && !reuse) {
+            availablePhotos=native.listWorkImageAttachments().filter(id=>imageId.test(id)).slice(0,11)
+                .flatMap(id=>{
+                    try{return originals([id],false);}
+                    catch(error){if(unavailableIntakeImage(error))return [];throw error;}
+                });
+            if (args.referenceSelection==='single_current_reference'&&availablePhotos.length===1)
+                ids=[availablePhotos[0].sourceId];
+            else if (args.referenceSelection==='all_current_references'&&availablePhotos.length<=10)
+                ids=availablePhotos.map(photo=>photo.sourceId);
+        }
+        if (!ids.length) why(absent,'attachmentIds');
+    }
+    else {
+        let incoming=args.attachmentIds;
+        if (typeof incoming==='string'&&Buffer.byteLength(incoming)<1024) { try {incoming=JSON.parse(incoming);} catch { /* invalid below */ } }
+        if (!Array.isArray(incoming)||incoming.length>10||new Set(incoming).size!==incoming.length||
+            !incoming.every(id=>typeof id==='string'&&imageId.test(id))) why(invalid,'attachmentIds');
+        else ids=[...incoming];
+    }
+    let photos=[];
+    if (Object.hasOwn(args,'reusePreviousDraftPhotos') && !reuse) why(invalid,'attachmentIds');
+    if (ids.length) {
+        try { photos = originals(ids, false, reuse ? (data.sku ?? '') : undefined); }
+        catch (error) {
+            if (!unavailableIntakeImage(error)) throw error;
+            why(invalid,'attachmentIds');
+        }
+    }
+    return {missing:absent,invalid, photos, availablePhotos, ids, reuse, submission:{...data,
+        operationId:'JSO-NATURAL:'+digest({workId,action:'create-pending-order-v1'})}};
+}
+function readyIntake(value) {
+    if (value.missing.length||value.invalid.length)
+        throw Object.assign(new Error('JSO_DRAFT_INCOMPLETE'),{code:'JSO_DRAFT_INCOMPLETE'});
+}
+function intakeView(value) {
+    const { operationId, schemaVersion, uploadIds, ...order }=value.submission;
+    return {ok:true,ready:!value.missing.length&&!value.invalid.length, state:'draft_only',
+        order,photos:value.photos,availablePhotos:value.availablePhotos,missing:value.missing,invalid:value.invalid};
+}
+
 function normalize(args) {
     if (!args || !Object.hasOwn(commands,args.command)) throw denied();
     if(args.command===calendarRange){
@@ -123,14 +286,6 @@ function normalize(args) {
         if(typeof args.requestId!=='string'||!operation.test(args.requestId))throw denied();
         return {query:{requestId:args.requestId}};
     }
-    if(args.command===calendar){
-        const query=parseSmall(args.query_json);
-        if(!exactKeys(query,['resourceId','date','timeZone','windowStart','windowEnd','durationMinutes','mode'])||
-          typeof query.resourceId!=='string'||!identity.test(query.resourceId)||
-          !['date','timeZone','windowStart','windowEnd','mode'].every(k=>typeof query[k]==='string')||
-          !Number.isSafeInteger(query.durationMinutes))throw denied();
-        return {query};
-    }
     if(args.command===edit){
         const change=parseSmall(args.edit_json);
         const keys=['operationId','requestId','expectedScheduleRevision','expectedProjectionRevision'];
@@ -165,10 +320,12 @@ function parseSmall(value){
     }catch{throw denied();}
 }
 
-function originals(ids, bytes) {
+function originals(ids, bytes, previousDraftSku) {
     let total = 0;
-    return ids.map(sourceId => {
-        const item = native.readWorkAttachment(sourceId, bytes);
+    const prior = previousDraftSku === undefined ? undefined : native.readJsoPreviousDraftImages(previousDraftSku, ids, bytes);
+    if (prior === null) throw Object.assign(new Error('ATTACHMENT_NOT_ALLOWED'),{code:'ATTACHMENT_NOT_ALLOWED'});
+    return ids.map((sourceId,index) => {
+        const item = prior ? prior[index] : native.readWorkAttachment(sourceId, bytes);
         const blob = item?.blob, name = item?.attachment?.name;
         if (blob?.hash !== sourceId.slice(11) || !imageType.test(blob?.type ?? '') ||
             !Number.isSafeInteger(blob.size) || blob.size < 1 || blob.size > maxImage ||
@@ -176,7 +333,7 @@ function originals(ids, bytes) {
             name.trim() !== name || /[\u0000-\u001f\u007f<>:"/\\|?*]/u.test(name)) throw denied();
         if (bytes && (!Buffer.isBuffer(item.bytes) || item.bytes.length !== blob.size ||
             createHash('sha256').update(item.bytes).digest('hex') !== blob.hash)) throw denied();
-        return bytes ? { sourceId, name, type: blob.type, sha256: blob.hash, data: item.bytes.toString('base64') } : null;
+        return { sourceId, name, type: blob.type, sha256: blob.hash, ...(bytes&&{data:item.bytes.toString('base64')}) };
     });
 }
 
@@ -333,32 +490,77 @@ async function exchange(args, context, packet, operationIntent = null, query = n
 
 module.exports = {
     async assertCoreAuthority(args) {
+        if (args?.command===write && native.hasWorkToolWrite(tool)) throw denied();
+        if (args?.command === draft || isNaturalCreate(args)) {
+            const {workId}=scope(args);
+            const value=naturalIntake(args,workId);
+            if (args.command===write) readyIntake(value);
+            return;
+        }
+        if (args?.command === calendar) {
+            const { cfg } = scope(args);
+            normalizeCalendar(args, cfg);
+            return;
+        }
         const { ids,query } = normalize(args);
         const {cfg}=scope(args);
         scopedQuery(args,query,cfg);
         if (ids) originals(ids, false);
     },
     async processToolCall(args, context = {}) {
+        if (args?.command === draft) {
+            const {workId}=scope(args);
+            const value=naturalIntake(args,workId);
+            native.restrictResultBroadcast();
+            return {status:'success',result:intakeView(value)};
+        }
+        if (isNaturalCreate(args)) {
+            const {workId}=scope(args);
+            const value=naturalIntake(args,workId);
+            readyIntake(value);
+            // The trusted approval still binds original flat arguments and the Work.
+            // Use the same canonical payload and operation ID for dispatch and lookup.
+            native.restrictResultBroadcast();
+            return executeWrite({command:write,operationId:value.submission.operationId},context,
+                {submission:value.submission,ids:value.ids,previousDraftSku:value.reuse ? value.submission.sku : undefined});
+        }
+        if (args?.command === calendar) {
+            const { cfg } = scope(args);
+            const { query, issue } = normalizeCalendar(args, cfg);
+            native.restrictResultBroadcast();
+            if (issue) return { status: 'success', result: { ok: false, code: issue,
+                ...(issue === 'JSO_CALENDAR_RESOURCE_REQUIRED' && { authorizedResourceIds: cfg.resourceIds }) } };
+            return { status: 'success', result: await exchange({ command: calendar },context,undefined,digestPacket(query),query) };
+        }
         const { ids, submission,query:rawQuery,change } = normalize(args);
         const {cfg}=scope(args);
         const query=scopedQuery(args,rawQuery,cfg);
         native.restrictResultBroadcast();
         if ([read,editRead,deliveryRead].includes(args.command)) return {status:'success',result:await exchange(args,context)};
         if(query)return {status:'success',result:await exchange(args,context,undefined,digestPacket(query),query)};
-        native.assertTrustedToolApproval(tool);
-        const packet=change??{submission,images:originals(ids,true)};
-        const approvedIntent=change?digestPacket(packet):intent(packet);
-        try {
-            return { status: 'success', result: await exchange(args, context, packet, approvedIntent, null, change) };
-        } catch {
-            // Never repeat a POST. A missing response permits one read-only
-            // reconciliation, and an unreachable/empty read is not proof of failure.
-            try {
-                const result = await exchange(args, context, undefined, approvedIntent, null, change);
-                if (['created', 'edited', 'registered', 'reconciliation_required'].includes(result.state))
-                    return { status: 'success', result };
-            } catch { /* no known outcome */ }
-            throw Error('JSO_ORDER_RESULT_UNKNOWN');
-        }
+        return executeWrite(args,context,{submission,ids,change});
     }
 };
+
+async function executeWrite(args,context,{submission,ids,change,previousDraftSku}) {
+    native.assertTrustedToolApproval(tool);
+    if (args.command===write && !native.claimWorkToolWrite(tool)) throw denied();
+    const packet=change??{submission,images:originals(ids,true,previousDraftSku)};
+    const approvedIntent=change?digestPacket(packet):intent(packet);
+    try {
+        return { status: 'success', result: await exchange(args, context, packet, approvedIntent, null, change) };
+    } catch {
+        // Never repeat a POST. A missing response permits one read-only
+        // reconciliation, and an unreachable/empty read is not proof of failure.
+        try {
+            const result = await exchange(args, context, undefined, approvedIntent, null, change);
+            if (['created', 'edited', 'registered', 'reconciliation_required'].includes(result.state))
+                return { status: 'success', result };
+        } catch { /* no known outcome */ }
+        if (args.command===write && args.operationId.startsWith('JSO-NATURAL:')) {
+            return {status:'success',result:{ok:false,state:'unknown',code:'JSO_ORDER_RESULT_UNKNOWN',
+                operationId:args.operationId, next:'read_original_receipt_only'}};
+        }
+        throw Error('JSO_ORDER_RESULT_UNKNOWN');
+    }
+}
