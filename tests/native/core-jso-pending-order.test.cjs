@@ -616,3 +616,124 @@ test('paired JSO: private reschedule suggestion, independent shooting/registrati
     assert.equal((await j.applicantView()).delivery,undefined);
     assert.equal((await j.studio.sendNext(()=>assert.fail('new registration should not enqueue'))).state,'empty');
 });
+
+test('paired JSO natural draft collects all missing facts; flat submission needs one signed approval', {timeout:35000},async t=>{
+    if (!process.env.JSO_TEST_ROOT) return t.skip('Requires the isolated real JSO service');
+    const j=await syntheticAuthority(t);
+    await j.provision();
+    const owner='fixture-kaka', root=await fs.mkdtemp(join(tmpdir(),'vcp-jso-natural-draft-'));
+    const pluginState=join(root,'plugins'), bind=join(root,'scope.json');
+    await fs.mkdir(pluginState,{mode:0o700});
+    process.env.VCP_JSO_KAKA_OWNER=owner;
+    process.env.VCP_NATIVE_PLUGIN_STATE_DIR=pluginState;
+    process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE=bind;
+    const prior=pm.toolApprovalManager.config, priorWs=pm.webSocketServer;
+    t.after(async()=>{
+        pm.toolApprovalManager.config=prior;pm.webSocketServer=priorWs;
+        await pm.shutdownAllPlugins();
+        delete process.env.VCP_JSO_KAKA_OWNER;delete process.env.VCP_NATIVE_PLUGIN_STATE_DIR;delete process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE;
+    });
+    await fs.writeFile(bind,JSON.stringify({ownerId:owner,endpoint:j.endpoint,privateKeyPkcs8:j.privateKeyPkcs8,
+        resourceIds:[j.resourceId],expiresAt:Date.now()+180000}),{mode:0o600});
+    const manifest=JSON.parse(await fs.readFile(file));
+    await state.write(name,{name,contract:state.contract(manifest),enabled:true});
+    assert.ok((await pm.loadPlugins()).ok);
+    const provider=await localProvider(t), f=await coreFixture(t,host(provider).chat,{root}), human=await trustedHuman(root,f.workspace);
+    t.after(human.close);
+    await fs.writeFile(join(root,'core','native-capability-grants.json'),JSON.stringify({version:2,workspace:f.workspace,
+        agents:{[owner]:{jsoResources:[j.resourceId]},other:{jsoResources:[j.resourceId]}}}),{mode:0o600});
+    pm.toolApprovalManager.config={...prior,enabled:true,approveAll:false};
+    const frames=[];pm.webSocketServer={broadcast(e){if(e.type==='tool_approval_request')frames.push(e.data);},cancelVcpLogApprovalCache(){}};
+    const {route}=await f.define({ownerId:owner,config:{name:'Kaka',model:'synthetic',systemPrompt:'Only synthetic. {{VCPJsoPendingOrder}}',
+        streamOutput:false,executionPolicy:{enableVcpToolInjection:true}}});
+    const phone=await f.mobile();
+    const toolReq=(res,command,args)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:null,
+        tool_calls:[{id:'call_'+command,type:'function',function:{name:'vcptools',arguments:JSON.stringify({tool_name:name,command,...args})}}]},finish_reason:'tool_calls'}]}));
+    const {uploadId}=await phone.call(route+'/attachments/uploads',{requestId:'draft-image',name:j.content.name,
+        type:j.content.type,size:j.image.length,expectedHash:j.content.sha256},201);
+    await phone.call(route+'/attachments/uploads/'+uploadId+'/chunks',{offset:0,data:j.image.toString('base64')});
+    await phone.call(route+'/attachments/uploads/'+uploadId+'/finish',{});
+    const photo=j.content.sourceId;
+    const counts=j.calls();
+    const snapshots=workId=>f.core.store.db.prepare('SELECT result_json FROM work_invocations WHERE work_id=? ORDER BY rowid').all(workId)
+        .map(r=>JSON.parse(r.result_json));
+    const msg=workId=>f.core.store.db.prepare('SELECT content FROM messages WHERE id=?').get(f.core.store.work(workId).reply_message_id)?.content;
+    const partial={sku:'SYNTHETIC-NATURAL-01',name:'合成样帽',coreBriefSummary:'保留织标，只拍内衬',};
+    provider.setReply((body,res)=>{
+        if(provider.calls.length===1){
+            assert.ok(body.messages.some(x=>typeof x.content==='string'&&x.content.includes('只针对清单用一句话补齐')));
+            return toolReq(res,'PreparePendingOrder',partial);
+        }
+        const photoInfo=JSON.parse(body.messages.findLast(m=>m.role==='tool').content);
+        if(provider.calls.length===2){
+            assert.equal(photoInfo.availablePhotos[0].sourceId,photo);
+            return toolReq(res,'PreparePendingOrder',{...partial,attachmentIds:[photo]});
+        }
+        const trail=JSON.stringify(body.messages);
+        assert.match(trail,/期望交图日/); assert.match(trail,/样品状态/);
+        return reply(res,'请一次补齐：提报人、期望交图日、光照、样品状态、优先级和成片张数。');
+    });
+    const d=await phone.call(route+'/send',{requestId:'draft-natural',text:'先整理这单样帽，保留织标，只拍内衬。参考图在这里。',attachments:[uploadId]},202);
+    await wait(()=>f.core.store.work(d.workId)?.status==='completed','local draft returns missing facts');
+    const [found,r]=snapshots(d.workId);
+    assert.equal(found.availablePhotos[0].name,j.content.name);
+    assert.equal(r.ready,false);assert.equal(r.state,'draft_only');
+    assert.deepEqual(r.missing.map(x=>x.field).sort(),['deliverableCount','desiredDate','lightingPreset','priority','requestedBy','sampleStatus']);
+    assert.equal(r.photos[0].name,j.content.name); assert.ok(!r.photos[0].data);assert.match(msg(d.workId),/一次补齐/);
+    assert.equal(frames.length,0);assert.deepEqual(j.calls(),counts);
+    const base=j.input.submission;
+    const complete={...partial,attachmentIds:[photo],requestedBy:base.requestedBy,desiredDate:base.desiredDate,lightingPreset:base.lightingPreset,
+        priority:base.priority,sampleStatus:base.sampleStatus,deliverableCount:4,kind:base.kind,shootingSubtype:base.shootingSubtype};
+    const lookup=(id)=>id===photo?{blob:{hash:j.content.sha256,type:j.content.type,size:j.image.length},
+        attachment:{name:j.content.name},bytes:j.image}:null;
+    const direct=(command,args,agent=owner,attach=lookup)=>native.runCoreTurn({
+        workId:'natural-intake-check',workspace:f.workspace,clientKind:'desktop',privateOwnerTurn:true,
+        signal:new AbortController().signal,fence(){},observe(){},readWorkAttachment:attach,
+        coreNativeAuthority:createWorkAuthority(()=>({jsoResources:[j.resourceId]}),f.workspace,agent,()=>{})
+    },()=>pm.processToolCall(name,{command,...args}));
+    await assert.rejects(direct('PreparePendingOrder',partial,'other'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    await assert.rejects(direct('CreatePendingOrder',partial),{code:'JSO_DRAFT_INCOMPLETE'});
+    const oldPhoto=await direct('PreparePendingOrder',complete,owner,()=>null);
+    assert.equal(oldPhoto.ready,false);
+    assert.deepEqual(oldPhoto.invalid.map(x=>x.field),['attachmentIds']);
+    await assert.rejects(direct('CreatePendingOrder',complete,owner,()=>null),{code:'JSO_DRAFT_INCOMPLETE'});
+    assert.equal(frames.length,0);assert.deepEqual(j.calls(),counts);
+
+    // Deliberate reattachment keeps the current Work's existing photo boundary.
+    const picked=await phone.call(route+'/attachments/uploads',{requestId:'confirm-draft-image',name:j.content.name,
+        type:j.content.type,size:j.image.length,expectedHash:j.content.sha256},201);
+    await phone.call(route+'/attachments/uploads/'+picked.uploadId+'/chunks',{offset:0,data:j.image.toString('base64')});
+    await phone.call(route+'/attachments/uploads/'+picked.uploadId+'/finish',{});
+    let turn=0;
+    provider.setReply((body,res)=>{
+        if(turn++===0)return toolReq(res,'PreparePendingOrder',complete);
+        if(turn===2){assert.equal(JSON.parse(body.messages.findLast(m=>m.role==='tool').content).ready,true);return toolReq(res,'CreatePendingOrder',complete);}
+        if(turn===3){
+            assert.equal(JSON.parse(body.messages.findLast(m=>m.role==='tool').content).state,'created');
+            // Even a different payload must not request a second approval or attempt a POST in this Work.
+            return toolReq(res,'CreatePendingOrder',{...complete,deliverableCount:5});
+        }
+        const ack=JSON.stringify(body.messages).match(/REQ-[a-f0-9-]{36}/u)?.[0];
+        return reply(res,ack?'已建待排工单 '+ack+'，没有排期。':'未收到正式回执。');
+    });
+    const created=await phone.call(route+'/send',{requestId:'flat-natural-create',text:'补齐要求后建成待排单，不排期，参考图附上。',attachments:[picked.uploadId]},202);
+    await wait(()=>frames.length===1||f.core.store.work(created.workId)?.status==='completed','one write approval arrives');
+    assert.equal(frames.length,1);assert.equal(frames[0].workId,created.workId);
+    assert.equal(frames[0].requiresTrustedHumanAuthorization,true);
+    assert.equal(frames[0].args.requestedBy,complete.requestedBy);
+    assert.equal(frames[0].args.operationId,undefined);
+    assert.equal(await human.rejectsOrdinary(frames[0]),false);
+    assert.deepEqual(j.calls(),counts);
+    assert.equal(await human.approve(frames[0]),true);
+    await wait(()=>f.core.store.work(created.workId)?.status==='completed','flat order is reported');
+    const results=snapshots(created.workId);
+    assert.equal(results[0].ready,true);assert.equal(results[1].state,'created');assert.equal(results[1].currentState,'pending_schedule');
+    assert.match(results[1].operationId,/^JSO-NATURAL:[a-f0-9]{64}$/);
+    assert.deepEqual(results[1].attachments.map(a=>a.name),[j.content.name]);
+    assert.match(msg(created.workId),/没有排期/);
+    assert.equal(await human.approve(frames[0]),false);
+    assert.equal(frames.length,1);
+    assert.equal(j.calls().posts,counts.posts+1);
+    assert.equal(j.db.prepare('select count(*) n from schedule_items').get().n,0);
+    assert.equal(j.db.prepare('select count(*) n from uploads where claimed_task_id=?').get(results[1].requestId).n,1);
+});

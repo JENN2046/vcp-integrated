@@ -351,6 +351,14 @@ class CoreRunner {
                     ...(this.scheduleTimed && { scheduleTimed: (task, requestId) => this.scheduleTimed(work, task, requestId) }),
                     coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
                     ...(!external && !group && ['desktop','mobile'].includes(topic.actor?.kind) && {
+                        listWorkImageAttachments: () => {
+                            fence();
+                            // No caller-selected message ID: use only this Work's admitted submission.
+                            const row = this.store.db.prepare(
+                                "SELECT * FROM messages WHERE conversation_id=? AND id=? AND role='user' AND deleted=0"
+                            ).get(key, work.user_message_id);
+                            return row ? (this.store.message(row).attachments || []).map(item => item.id) : [];
+                        },
                         readWorkAttachment: (attachmentId, bytes) => {
                             fence();
                             // Native ownership lookup is pinned to this Work's admitted user

@@ -16,9 +16,218 @@
   "capabilities": {
     "invocationCommands": [
       {
+        "command": "PreparePendingOrder",
+        "commandIdentifier": "PreparePendingOrder",
+        "description": "整理平面待排单草稿，完全本地只读；不会提交 JSO、上传图片、排期或发审批。允许只传已知字段，返回 missing/invalid 的业务标签；只针对清单用一句话补齐，不重复问已知信息。别猜型号、提报人、交图日、张数、样品、光照和优先级。参考图只认本条用户消息的原图，不借历史。草稿不等于建成。 模型不知道本条图片的编号时，先省略 attachmentIds；草稿会仅列出本条可用原图的 availablePhotos（名称和编号）。用户明确说这张或这些是参考时可使用对应编号；不把所有随附图片擅自当参考。若下一条消息补信息，正式建单必须在那条消息重新带原图，不能借历史。 用户明确说「这张图是参考 / 附了一张参考图」且没拿到 ID 时，直接用 referenceSelection=single_current_reference；明确说同条消息里的图全是参考，才用 all_current_references。这会返回选中的原图，不要再问它是不是参考图；没说清、图数不符才问。",
+        "parameters": [
+          {
+            "name": "sku",
+            "type": "string",
+            "required": false,
+            "description": "型号或 SKU"
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "required": false,
+            "description": "产品名称"
+          },
+          {
+            "name": "requestedBy",
+            "type": "string",
+            "required": false,
+            "description": "原提报人，不猜或改成代提"
+          },
+          {
+            "name": "desiredDate",
+            "type": "string",
+            "required": false,
+            "description": "期望交图日 YYYY-MM-DD，不是拍摄日期"
+          },
+          {
+            "name": "deliverableCount",
+            "type": "integer",
+            "required": false,
+            "description": "用户明确的最终成片张数 1-999"
+          },
+          {
+            "name": "coreBriefSummary",
+            "type": "string",
+            "required": false,
+            "description": "100 字以内拍摄要求，保留硬约束"
+          },
+          {
+            "name": "sampleStatus",
+            "type": "string",
+            "required": false,
+            "description": "arrivedVerified 已到并核实；inTransit 运输中；unavailable 不可用"
+          },
+          {
+            "name": "lightingPreset",
+            "type": "string",
+            "required": false,
+            "description": "明确的光照方案"
+          },
+          {
+            "name": "priority",
+            "type": "string",
+            "required": false,
+            "description": "p0/p1/p2：仅在明确时传"
+          },
+          {
+            "name": "attachmentIds",
+            "type": "array",
+            "required": false,
+            "description": "本条消息中实际作为参考的原图附件 ID 列表；不传文件路径、不借用旧消息的图"
+          },
+          {
+            "name": "kind",
+            "type": "string",
+            "required": false,
+            "description": "明确的平面拍摄类别；没有则保留待定"
+          },
+          {
+            "name": "shootingSubtype",
+            "type": "string",
+            "required": false,
+            "description": "明确的平面拍摄子类；没有则保留待定"
+          },
+          {
+            "name": "aspectRatio",
+            "type": "string",
+            "required": false,
+            "description": "明确的画幅；没有则保留待定"
+          },
+          {
+            "name": "reflectivity",
+            "type": "string",
+            "required": false,
+            "description": "明确的反光程度；没有则保留未知"
+          },
+          {
+            "name": "note",
+            "type": "string",
+            "required": false,
+            "description": "其他拍摄约束和备注"
+          },
+          {
+            "name": "sampleShelfId",
+            "type": "string",
+            "required": false,
+            "description": "有明确编号时才传"
+          },
+          {
+            "name": "referenceSelection",
+            "type": "string",
+            "required": false,
+            "description": "仅草稿可用：明确指定本条唯一图片是参考，用 single_current_reference；明确指定本条所有图是参考，用 all_current_references。未明确就省略。"
+          }
+        ],
+        "example": "用户：样帽已经到了，这张图是参考，先整理成待排单。→ PreparePendingOrder，只传明确的样品状态和需求；先从 availablePhotos 识别当前参考图，再看缺项，把缺项一次说明。不调用 CreatePendingOrder。"
+      },
+      {
         "command": "CreatePendingOrder",
         "commandIdentifier": "CreatePendingOrder",
-        "description": "仅创建获准的一个待排工单。operationId 是已授权的工单操作编号；submission_json 是经确认的 JSO v3 平面工单字段，含相同 operationId、明确成片数和期望交图日期，uploadIds 必须为空；attachment_ids_json 是附在本条用户消息原图 ID 的 JSON 数组。不填默认值，不发起排期、改期或确认。工具若未收到正式工单回执，只查原回执，不重发建单。"
+        "description": "建一张待排平面工单，不排期。日用先调用 PreparePendingOrder 整理已知内容，缺什么只合并问一次；齐备且用户要建单时，平铺传同一份业务字段和本条消息的参考图 ID，不要填 operationId/schemaVersion/uploadIds。服务端组装工单，原生可信审批一次后写入。旧客户端的 operationId + submission_json + attachment_ids_json 仍兼容，不与新格式混传。没有工单回执只查同一笔，不重提。",
+        "parameters": [
+          {
+            "name": "sku",
+            "type": "string",
+            "required": true,
+            "description": "型号或 SKU"
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "required": true,
+            "description": "产品名称"
+          },
+          {
+            "name": "requestedBy",
+            "type": "string",
+            "required": true,
+            "description": "原提报人，不猜或改成代提"
+          },
+          {
+            "name": "desiredDate",
+            "type": "string",
+            "required": true,
+            "description": "期望交图日 YYYY-MM-DD，不是拍摄日期"
+          },
+          {
+            "name": "deliverableCount",
+            "type": "integer",
+            "required": true,
+            "description": "用户明确的最终成片张数 1-999"
+          },
+          {
+            "name": "coreBriefSummary",
+            "type": "string",
+            "required": true,
+            "description": "100 字以内拍摄要求，保留硬约束"
+          },
+          {
+            "name": "sampleStatus",
+            "type": "string",
+            "required": true,
+            "description": "arrivedVerified 已到并核实；inTransit 运输中；unavailable 不可用"
+          },
+          {
+            "name": "lightingPreset",
+            "type": "string",
+            "required": true,
+            "description": "明确的光照方案"
+          },
+          {
+            "name": "priority",
+            "type": "string",
+            "required": true,
+            "description": "p0/p1/p2：仅在明确时传"
+          },
+          {
+            "name": "attachmentIds",
+            "type": "array",
+            "required": true,
+            "description": "本条消息中实际作为参考的原图附件 ID 列表；不传文件路径、不借用旧消息的图"
+          },
+          {
+            "name": "kind",
+            "type": "string",
+            "required": false,
+            "description": "明确的平面拍摄类别；没有则保留待定"
+          },
+          {
+            "name": "shootingSubtype",
+            "type": "string",
+            "required": false,
+            "description": "明确的平面拍摄子类；没有则保留待定"
+          },
+          {
+            "name": "aspectRatio",
+            "type": "string",
+            "required": false,
+            "description": "明确的画幅；没有则保留待定"
+          },
+          {
+            "name": "reflectivity",
+            "type": "string",
+            "required": false,
+            "description": "明确的反光程度；没有则保留未知"
+          },
+          {
+            "name": "note",
+            "type": "string",
+            "required": false,
+            "description": "其他拍摄约束和备注"
+          },
+          {
+            "name": "sampleShelfId",
+            "type": "string",
+            "required": false,
+            "description": "有明确编号时才传"
+          }
+        ],
+        "example": "用户明确要建单、草稿已齐：把已核对的型号、需求、提报人、交图日、张数、样品、光照、优先级和本轮原图平铺交给 CreatePendingOrder。等原生审批，未批准不得说已建单。"
       },
       {
         "command": "ReadOrderReceipt",
