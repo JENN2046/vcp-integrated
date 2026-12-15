@@ -134,7 +134,7 @@ const fieldLabel = Object.freeze({sku:'产品型号',name:'产品名称',request
 const unavailableIntakeImage = error => ['CORE_NATIVE_CAPABILITY_DENIED','ATTACHMENT_NOT_ALLOWED',
     'ATTACHMENT_BLOB_MISSING','ATTACHMENT_BLOB_CORRUPT','ATTACHMENT_TYPE_REJECTED'].includes(error?.code);
 const intakeAliases = Object.freeze({shootingInstructions:'coreBriefSummary',productName:'name',
-    requester:'requestedBy',deliveryDate:'desiredDate',lighting:'lightingPreset'});
+    requester:'requestedBy',deliveryDate:'desiredDate',desiredDeliveryDate:'desiredDate',lighting:'lightingPreset',lightingRequirement:'lightingPreset'});
 const naturalKeys = new Set(['command','attachmentIds','reusePreviousDraftPhotos',...Object.keys(intakeAliases),'deliverableCount','note','sampleShelfId',
     ...Object.keys(intakeFields),...Object.keys(intakeOptions)]);
 const isNaturalCreate = args => args?.command === write &&
