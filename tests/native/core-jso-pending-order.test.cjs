@@ -341,12 +341,12 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
         agents:{[owner]:{jsoResources:[j.resourceId]},other:{jsoResources:[j.resourceId]}}}),{mode:0o600});
     const binding={ownerId:owner,endpoint:j.endpoint,privateKeyPkcs8:j.privateKeyPkcs8,
         resourceIds:[j.resourceId],expiresAt:Date.now()+180000};
-    const setBinding=capabilities=>fs.writeFile(process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE,JSON.stringify({...binding,...(capabilities&&{capabilities})}),
+    const setBinding=(capabilities,resourceIds=binding.resourceIds)=>fs.writeFile(process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE,JSON.stringify({...binding,resourceIds,...(capabilities&&{capabilities})}),
         {mode:0o600});
     await setBinding();
-    const call=(cmd,args,agent=owner)=>native.runCoreTurn({workId:'isolated-work',workspace:f.workspace,clientKind:'desktop',privateOwnerTurn:true,
+    const call=(cmd,args,agent=owner,resourceIds=[j.resourceId])=>native.runCoreTurn({workId:'isolated-work',workspace:f.workspace,clientKind:'desktop',privateOwnerTurn:true,
         signal:new AbortController().signal,fence(){},observe(){},
-        coreNativeAuthority:createWorkAuthority(()=>({jsoResources:[j.resourceId]}),f.workspace,agent,()=>{})},
+        coreNativeAuthority:createWorkAuthority(()=>({jsoResources:resourceIds}),f.workspace,agent,()=>{})},
     ()=>pm.processToolCall(name,{command:cmd,...args}));
     const requestId=j.requestId;
     const current=()=>j.calls();
@@ -358,26 +358,46 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
     const args={query_json:JSON.stringify(query)};
     await assert.rejects(call('PreviewCalendar',args,'other'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
     await assert.rejects(call('PreviewCalendar',{query_json:JSON.stringify({...query,resourceId:'OUTSIDE'})}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    const flat = {date:'今天', windowStart:'14:00', windowEnd:'15:30',durationMinutes:'90',mode:'exact'};
+    await assert.rejects(call('PreviewCalendar',{...flat,resourceId:'OUTSIDE'}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    await assert.rejects(call('PreviewCalendar',{...flat,...args}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    assert.equal((await call('PreviewCalendar',{...flat,durationMinutes:'90 minutes'})).code,'JSO_CALENDAR_INPUT_INVALID');
+    await setBinding(['calendar','edit'],[j.resourceId,'R2']);
+    const ambiguous=(await call('PreviewCalendar',flat,owner,[j.resourceId,'R2']));
+    assert.deepEqual({ok:ambiguous.ok,code:ambiguous.code,authorizedResourceIds:ambiguous.authorizedResourceIds},{ok:false,code:'JSO_CALENDAR_RESOURCE_REQUIRED',authorizedResourceIds:[j.resourceId,'R2']});
+    await setBinding(['calendar','edit']);
     assert.deepEqual(current(),baseline);
-    const {route}=await f.define({ownerId:owner,config:{name:'Kaka',model:'synthetic',systemPrompt:'Local synthetic preview and edit',streamOutput:false}});
+    const {route}=await f.define({ownerId:owner,config:{name:'Kaka',model:'synthetic',systemPrompt:'Local synthetic preview and edit. {{VCPJsoPendingOrder}}',streamOutput:false,executionPolicy:{enableVcpToolInjection:true}}});
     const phone=await f.mobile();
     const workReply=workId=>f.core.store.db.prepare('SELECT content FROM messages WHERE id=?').get(f.core.store.work(workId).reply_message_id)?.content;
     const ledger=workId=>f.core.store.db.prepare('SELECT status,result_json FROM work_invocations WHERE work_id=? ORDER BY rowid').all(workId)
         .map(row=>({status:row.status,result:JSON.parse(row.result_json)}));
     let round=0;
     provider.setReply((body,res)=>{
-        if(round++===0)return reply(res,nativeRequest('PreviewCalendar',args));
+        if(round++===0) {
+            assert.equal(body.tools?.[0]?.function?.name,'vcptools');
+            assert.ok(body.messages.some(message => typeof message.content === 'string' && message.content.includes('明天下午两点到六点找一个小时拍摄')));
+            return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:null,tool_calls:[{
+                id:'call_preview_fixture',type:'function',function:{name:'vcptools',
+                    arguments:JSON.stringify({tool_name:name,command:'PreviewCalendar',...flat,durationMinutes:90})}
+            }]},finish_reason:'tool_calls'}]}));
+        }
         const known=JSON.stringify(body.messages).includes('2026-10-12T06:00:00.000Z')&&
             JSON.stringify(body.messages).includes('2026-10-12T07:30:00.000Z');
         return reply(res,known?'2026-10-12 北京时间 14:00–15:30 可排，尚未排期。':'没有拿到确定的档期。');
     });
     const preview=await phone.call(route+'/send',{requestId:'preview-calendar-fixture',
-        text:'今天北京时间 14:00–15:30 能连拍 90 分钟吗？只查。'},202);
+        text:'今天下午两点到三点半能连拍一个半小时吗？只查。'},202);
     await wait(()=>f.core.store.work(preview.workId)?.status==='completed','read-only preview completes');
     assert.match(workReply(preview.workId),/14:00–15:30 可排，尚未排期/);
     assert.equal(ledger(preview.workId)[0].result.feasible,true);
     assert.equal(frames.length,0);
     assert.deepEqual(current(),{posts:baseline.posts,gets:baseline.gets+1});
+    // Same original legacy wire format, including explicit timezone.
+    assert.equal((await call('PreviewCalendar',args)).feasible,true);
+    // A harmless correlation ID is ignored only by this read command.
+    assert.equal((await call('PreviewCalendar',{...flat,operationId:'calendar-prompt-fixture'})).feasible,true);
+    assert.deepEqual(current(),{posts:baseline.posts,gets:baseline.gets+3});
 
     round=0;
     provider.setReply((body,res)=>{
@@ -401,7 +421,7 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
     assert.equal(frames[0].workId,edited.workId);
     assert.equal(frames[0].requiresTrustedHumanAuthorization,true);
     assert.equal(await human.rejectsOrdinary(frames[0]),false);
-    assert.deepEqual(current(),{posts:baseline.posts,gets:baseline.gets+2});
+    assert.deepEqual(current(),{posts:baseline.posts,gets:baseline.gets+4});
     j.drop();
     assert.equal(await human.approve(frames[0]),true);
     await wait(()=>f.core.store.work(edited.workId)?.status==='completed','formal edit receipt returned and published');
@@ -411,7 +431,7 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
     assert.deepEqual(results.map(row=>row.status),['returned','returned']);
     assert.equal(results[1].result.state,'edited');
     assert.deepEqual(results[1].result.changes,{shootingInstructions:'只改标注区域',deliverableCount:4});
-    assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+3});
+    assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+5});
     if(j.db){
         assert.equal(j.db.prepare("SELECT count(*) n FROM operations WHERE kind='business.order.kaka-edit.v1'").get().n,1);
         assert.equal(j.db.prepare('SELECT count(*) n FROM uploads WHERE claimed_task_id=?').get(requestId).n,1);
@@ -420,7 +440,7 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
     assert.equal(await human.approve(frames[0]),false);
     const receipt=await call('ReadOrderEditReceipt',{operationId});
     assert.equal(receipt.requestId,requestId);
-    assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+4});
+    assert.deepEqual(current(),{posts:baseline.posts+1,gets:baseline.gets+6});
 });
 
 async function stage3Pwa(t,f,target,root){

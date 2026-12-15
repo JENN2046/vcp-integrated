@@ -3,7 +3,7 @@
   "name": "JsoPendingOrder",
   "displayName": "JSO 待排工单",
   "version": "1.2.0",
-  "description": "经原生可信人类批准，将当前工单消息上的原始图片和已核对的需求写入 JSO，仅建待排单。",
+  "description": "在聊天里只读查 JSO 拍摄档期、改期建议、工单及进度；只有用户逐单批准才建或改待排工单。",
   "pluginType": "hybridservice",
   "entryPoint": {
     "type": "nodejs",
@@ -23,17 +23,20 @@
       {
         "command": "ReadOrderReceipt",
         "commandIdentifier": "ReadOrderReceipt",
-        "description": "用原 operationId 只读该笔工单回执、当前状态和原图文件名；不发送建单或上传请求。"
+        "description": "用原 operationId 只读该笔工单回执、当前状态和原图文件名；不发送建单或上传请求。",
+        "example": "用户：刚才那笔到底建好了没？只读原回执，不创建新单。使用对应请求已存在的 operationId，不向用户索要内部编号。"
       },
       {
         "command": "PreviewCalendar",
         "commandIdentifier": "PreviewCalendar",
-        "description": "只读档期，不建单或排期。query_json 必填 resourceId、date（今天/明天/后天或 YYYY-MM-DD）、timeZone（按用户给的工作室时区，不替换用户指定时区）、windowStart/windowEnd（HH:mm）、durationMinutes、mode（exact 核对整个准确时段，find 查窗口内连续时段）。找不到就如实说，不能移到其他日期。"
+        "description": "用户问能不能拍、还有没有空档时直接调用。把 date（今天/明天/后天或 YYYY-MM-DD）、windowStart/windowEnd（HH:mm）、durationMinutes（整数）和 mode 平铺传入，不用 query_json、不带 operationId。问一段完整时间是否可用用 exact，找窗口内连续时间用 find。没指定资源时不传 resourceId，服务端只在有唯一获授权资源时自动选择；没指定时区时按工作室北京时间。明确指定的资源或时区原样保留。查档无须批准，不建单、不排期；只按回执回答。",
+        "example": "用户：明天下午两点到六点找一个小时拍摄。\n原生参数：{\"tool_name\":\"JsoPendingOrder\",\"command\":\"PreviewCalendar\",\"date\":\"明天\",\"windowStart\":\"14:00\",\"windowEnd\":\"18:00\",\"durationMinutes\":60,\"mode\":\"find\"}\n用户：明天14:00到16:00整段能拍吗？\n原生参数：{\"tool_name\":\"JsoPendingOrder\",\"command\":\"PreviewCalendar\",\"date\":\"明天\",\"windowStart\":\"14:00\",\"windowEnd\":\"16:00\",\"durationMinutes\":120,\"mode\":\"exact\"}"
       },
       {
         "command": "PrepareOrderEdit",
         "commandIdentifier": "PrepareOrderEdit",
-        "description": "仅查指定现有待排单是否可编辑及当前版本。输入 operationId（为这次修改生成稳定编号）、requestId（JSO 工单号或现有 ID）。读出版本和可改字段后准备一次正式批准。"
+        "description": "仅查指定现有待排单是否可编辑及当前版本。输入 operationId（为这次修改生成稳定编号）、requestId（JSO 工单号或现有 ID）。读出版本和可改字段后准备一次正式批准。",
+        "example": "用户要修一张未排期的工单时，先用已知工单编号查可编辑性；工具侧生成并保留本次操作编号，不要求用户提供内部编号。"
       },
       {
         "command": "EditPendingOrder",
@@ -53,7 +56,8 @@
       {
         "command": "ReadShootingProgress",
         "commandIdentifier": "ReadShootingProgress",
-        "description": "只按 requestId 查正式拍摄状态和独立的成片路径登记。拍摄完成不等于交付；普通工单没有绑定权威颜色时明示未纳入登记。路径从不代表同事有权限访问。"
+        "description": "只按 requestId 查正式拍摄状态和独立的成片路径登记。拍摄完成不等于交付；普通工单没有绑定权威颜色时明示未纳入登记。路径从不代表同事有权限访问。",
+        "example": "用户：这单拍到哪一步了？已有 JSO 单号时直接查。\n原生参数：{\"tool_name\":\"JsoPendingOrder\",\"command\":\"ReadShootingProgress\",\"requestId\":\"JSO-工单编号\"}"
       },
       {
         "command": "RecordSharedDriveDelivery",

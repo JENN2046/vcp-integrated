@@ -75,6 +75,46 @@ function scope(args) {
     return { cfg, workId };
 }
 
+// Match VCP's ordinary flat tool arguments. Old clients can still send query_json,
+// but a mixed envelope cannot silently override an explicitly chosen target or time.
+function normalizeCalendar(args, cfg) {
+    const keys = ['date', 'windowStart', 'windowEnd', 'durationMinutes', 'mode'];
+    const optional = ['resourceId', 'timeZone'];
+    const outer = ['command', ...(Object.hasOwn(args, 'maid') ? ['maid'] : [])];
+    if (Object.hasOwn(args, 'maid') && args.maid !== 'Kaka') throw denied();
+    // PreviewCalendar never uses an operation ID to sign or look up a mutation.
+    // A harmless legacy correlation ID can be discarded for this read alone.
+    if (Object.hasOwn(args, 'operationId')) {
+        if (typeof args.operationId !== 'string' || !operation.test(args.operationId)) throw denied();
+        outer.push('operationId');
+    }
+    let query;
+    if (Object.hasOwn(args, 'query_json')) {
+        if (!exactKeys(args, [...outer, 'query_json'])) throw denied();
+        query = parseSmall(args.query_json);
+    } else {
+        if (!exactKeys(args, [...outer, ...keys, ...optional.filter(key => Object.hasOwn(args, key))]))
+            return { issue: 'JSO_CALENDAR_INPUT_INVALID' };
+        query = Object.fromEntries([...keys, ...optional].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]));
+    }
+    if (!query || !exactKeys(query, [...keys, ...optional.filter(key => Object.hasOwn(query, key))]) ||
+        !['date', 'windowStart', 'windowEnd'].every(key => typeof query[key] === 'string') ||
+        (Object.hasOwn(query, 'timeZone') && (typeof query.timeZone !== 'string' || !query.timeZone.trim())) ||
+        !['exact', 'find'].includes(query.mode)) return { issue: 'JSO_CALENDAR_INPUT_INVALID' };
+    if (Object.hasOwn(query, 'resourceId') &&
+        (typeof query.resourceId !== 'string' || !identity.test(query.resourceId) || !cfg.resourceIds.includes(query.resourceId))) throw denied();
+    const durationMinutes = typeof query.durationMinutes === 'string' && /^\d{1,4}$/u.test(query.durationMinutes)
+        ? Number(query.durationMinutes) : query.durationMinutes;
+    if (!Number.isSafeInteger(durationMinutes) || durationMinutes < 1) return { issue: 'JSO_CALENDAR_INPUT_INVALID' };
+    if (!Object.hasOwn(query, 'resourceId') && cfg.resourceIds.length !== 1)
+        return { issue: 'JSO_CALENDAR_RESOURCE_REQUIRED' };
+    return { query: {
+        ...query, durationMinutes,
+        resourceId: query.resourceId ?? cfg.resourceIds[0],
+        timeZone: query.timeZone ?? 'Asia/Shanghai'
+    } };
+}
+
 function normalize(args) {
     if (!args || !Object.hasOwn(commands,args.command)) throw denied();
     const base=['command',...(![calendar,progress].includes(args.command)?['operationId']:[]),...(Object.hasOwn(args,'maid')?['maid']:[])];
@@ -108,14 +148,6 @@ function normalize(args) {
     if(args.command===inspect){
         if(typeof args.requestId!=='string'||!operation.test(args.requestId))throw denied();
         return {query:{requestId:args.requestId}};
-    }
-    if(args.command===calendar){
-        const query=parseSmall(args.query_json);
-        if(!exactKeys(query,['resourceId','date','timeZone','windowStart','windowEnd','durationMinutes','mode'])||
-          typeof query.resourceId!=='string'||!identity.test(query.resourceId)||
-          !['date','timeZone','windowStart','windowEnd','mode'].every(k=>typeof query[k]==='string')||
-          !Number.isSafeInteger(query.durationMinutes))throw denied();
-        return {query};
     }
     if(args.command===edit){
         const change=parseSmall(args.edit_json);
@@ -265,15 +297,28 @@ async function exchange(args, context, packet, operationIntent = null, query = n
 
 module.exports = {
     async assertCoreAuthority(args) {
+        if (args?.command === calendar) {
+            const { cfg } = scope(args);
+            normalizeCalendar(args, cfg);
+            return;
+        }
         const { ids,query } = normalize(args);
         const {cfg}=scope(args);
-        if([calendar,reschedule].includes(args.command)&&!cfg.resourceIds.includes(query.resourceId))throw denied();
+        if(args.command===reschedule&&!cfg.resourceIds.includes(query.resourceId))throw denied();
         if (ids) originals(ids, false);
     },
     async processToolCall(args, context = {}) {
+        if (args?.command === calendar) {
+            const { cfg } = scope(args);
+            const { query, issue } = normalizeCalendar(args, cfg);
+            native.restrictResultBroadcast();
+            if (issue) return { status: 'success', result: { ok: false, code: issue,
+                ...(issue === 'JSO_CALENDAR_RESOURCE_REQUIRED' && { authorizedResourceIds: cfg.resourceIds }) } };
+            return { status: 'success', result: await exchange({ command: calendar },context,undefined,digestPacket(query),query) };
+        }
         const { ids, submission,query,change } = normalize(args);
         const {cfg}=scope(args);
-        if([calendar,reschedule].includes(args.command)&&!cfg.resourceIds.includes(query.resourceId))throw denied();
+        if(args.command===reschedule&&!cfg.resourceIds.includes(query.resourceId))throw denied();
         native.restrictResultBroadcast();
         if ([read,editRead,deliveryRead].includes(args.command)) return {status:'success',result:await exchange(args,context)};
         if(query)return {status:'success',result:await exchange(args,context,undefined,digestPacket(query),query)};

@@ -2,6 +2,12 @@
 
 与旧插件 `JennShootingOperations:read_state` 独立。只按一笔明确授权的平面拍摄需求创建开放待排工单，把同一条用户消息的原始图片关联到同一工单，并读回 JSO 单号、原始附件名和正式回执。不改已有工单、不取消、不排期、不调用管理接口。业务事实、状态、图片存储和操作回执仍由 JSO 决定。
 
+## 在 VCP 私聊里怎么用
+
+- 查档直接说「明天下午两点到六点之间，找连续一小时拍摄」，或「明天两点到四点整段都空吗」。前者找窗口内的连续空档，后者核对整段。都只查，不排期、不弹审批。
+- Agent 按其他 VCP 原生工具的方式传平铺参数。只授权了一个摄影资源时，服务端选它；多个资源且没指定时，只提示选哪个，不猜。只有用户没说时区时才用工作室北京时间。旧的 `query_json` 仍兼容；查档不需要操作编号。
+- 知道单号时可直接问「这张单拍到哪一步了？」。建单或改待排单仍需确认，不因查档简化而放开写权限。地址、密钥、资源编号和操作编号都不是日用聊天的操作步骤。
+
 ## 一次接线，一单一次批准
 
 - 初次接线：Core 私有 `VCP_JSO_PENDING_ORDER_BINDING_FILE` 使用 `ownerId,endpoint,privateKeyPkcs8,resourceIds,expiresAt`。JSO 独立的 `JSO_KAKA_ORDER_INTAKE_AUTHORITY` 持有 `ownerId,publicKeySpki,resourceIds,expiresAt`（双方密钥分别为 Ed25519 PKCS#8、SPKI DER 的 base64url 编码；`expiresAt` 是毫秒时间戳）。使用单独的签名密钥，只给这一条业务接口，不复用 V2、登录或管理员凭据。
