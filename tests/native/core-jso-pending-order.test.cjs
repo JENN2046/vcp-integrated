@@ -377,6 +377,10 @@ test('calendar stays unapproved/read-only; exact pending edit single approval an
         if(round++===0) {
             assert.equal(body.tools?.[0]?.function?.name,'vcptools');
             assert.ok(body.messages.some(message => typeof message.content === 'string' && message.content.includes('明天下午两点到六点找一个小时拍摄')));
+            const instructions=body.messages.map(message=>message.content).filter(content=>typeof content==='string').join('\n');
+            assert.match(instructions,/date \(string, 必填\)/);
+            assert.match(instructions,/resourceId \(string, 可选\)/);
+            assert.match(instructions,/durationMinutes \(integer, 必填\)/);
             return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:null,tool_calls:[{
                 id:'call_preview_fixture',type:'function',function:{name:'vcptools',
                     arguments:JSON.stringify({tool_name:name,command:'PreviewCalendar',...flat,durationMinutes:90})}
