@@ -23,22 +23,39 @@ function assertTrustedAnchorDevice(anchorRoot, uuid) {
         { code: 'TRUSTED_CLIENT_ANCHOR_DEVICE_MISMATCH' });
 }
 
+function parseApprovalTargets(value) {
+    if (value === undefined) return null;
+    try {
+        const list = JSON.parse(value);
+        if (!Array.isArray(list) || list.length > 64 || list.some(pair =>
+            !Array.isArray(pair) || pair.length !== 2 || pair.some(part =>
+                typeof part !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(part))))
+            throw Error();
+        const targets = new Set(list.map(pair => JSON.stringify(pair)));
+        if (targets.size !== list.length) throw Error();
+        return targets;
+    } catch {
+        throw Error('TRUSTED_APPROVAL_SCOPE_INVALID');
+    }
+}
+
 function createTrustedHuman({ origin, env, pluginManager, workspace }) {
     const registryRoot = env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
     const anchorRoot = env.VCP_CORE_TRUSTED_CLIENT_ANCHOR;
     const anchorUuid = env.VCP_CORE_TRUSTED_CLIENT_ANCHOR_UUID;
     const fingerprint = env.VCP_CORE_TRUSTED_CLIENT_ENROLLMENT_FINGERPRINT;
-    if (!registryRoot && !anchorRoot && !anchorUuid && !fingerprint) return null;
+    const approvalTargets = parseApprovalTargets(env.VCP_CORE_TRUSTED_APPROVAL_TARGETS);
+    if (!registryRoot && !anchorRoot && !anchorUuid && !fingerprint && !approvalTargets) return null;
     if (!registryRoot || !anchorRoot || !/^[a-f0-9]{64}$/.test(fingerprint || '') ||
         !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(anchorUuid || '')) {
         throw new Error('TRUSTED_CLIENT_HOST_CONFIGURATION_INVALID');
     }
     assertTrustedAnchorDevice(anchorRoot, anchorUuid);
     const store = new TrustedClientAuthorityStore({ registryRoot, anchorRoot });
-    return createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace });
+    return createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets });
 }
 
-function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace }) {
+function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets = null }) {
     const authority = new ApprovalReceiptAuthority();
     const enrollmentIntents = new WeakSet();
     const admission = new HumanClientAdmission({
@@ -107,7 +124,8 @@ function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, w
     };
     const current = () => pluginManager?.pendingWorkApprovals(workspace)
         .map(item => item.data)
-        .filter(item => item.requiresTrustedHumanAuthorization === true)
+        .filter(item => item.requiresTrustedHumanAuthorization === true && (!approvalTargets ||
+            approvalTargets.has(JSON.stringify([item.toolName, item.args?.command]))))
         .map(item => ({ ...item, targetDigest: digest(item.args) })) || [];
 
     router.post('/sessions/:id/approval-challenge', (req, res) => {
@@ -124,7 +142,9 @@ function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, w
                 return res.json({ requests: current().slice(0, 4).map(({ requestId, toolName, args, targetDigest, approvalTtlMs }) =>
                     ({ requestId, toolName, args, targetDigest, approvalTtlMs })) });
             }
-            if (!await pluginManager?.handleSignedHumanApproval(workspace, payload, authority, req)) {
+            if ((approvalTargets && !current().some(item => item.requestId === payload.requestId &&
+                item.targetDigest === payload.targetDigest))
+                || !await pluginManager?.handleSignedHumanApproval(workspace, payload, authority, req)) {
                 return res.status(409).json({ error: { code: 'TRUSTED_APPROVAL_NOT_SETTLED' } });
             }
             return res.json({ settled: true, decision: payload.decision, requestId: payload.requestId,
@@ -138,4 +158,4 @@ function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, w
     return { router, mountPath, authority, admission };
 }
 
-module.exports = { createTrustedHuman, createTrustedHumanRouter };
+module.exports = { createTrustedHuman, createTrustedHumanRouter, parseApprovalTargets };
