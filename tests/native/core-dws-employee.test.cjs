@@ -21,6 +21,12 @@ async function wait(predicate, label = 'DWS fixture state') {
     } while (Date.now() < deadline);
     throw Error('Timed out waiting for ' + label);
 }
+// The pinned real CLI can detach a CLITRACK sender whose cache writes outlive
+// its command. Telemetry is not part of these loopback protocol fixtures.
+const officialFixtureEnv = { DO_NOT_TRACK: '1' };
+async function assertNoDetachedTelemetry(configDir) {
+    await assert.rejects(fs.lstat(path.join(configDir, '.cache', 'dws', 'clitrack')), { code: 'ENOENT' });
+}
 const profile = 'corp:employee';
 const sha = value => createHash('sha256').update(value).digest('hex');
 const protocol = { protocolVersion: 1, agentUuid: 'fixture-agent', dwsProfile: profile, bindingRevision: 1 };
@@ -175,7 +181,7 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     const seed = await f.define({ ownerId: 'kaka', config });
     let dws = new DwsEmployee(f.core, { agentUuid: protocol.agentUuid, profile, binary, configDir, socket,
         owner: 'kaka', seed: seed.key, storageId: f.core.store.storageId,
-        childEnv: { DINGTALK_CHAT_MCP_URL: origin + '/chat', DWS_CHAT_MCP_URL: origin + '/chat',
+        childEnv: { ...officialFixtureEnv, DINGTALK_CHAT_MCP_URL: origin + '/chat', DWS_CHAT_MCP_URL: origin + '/chat',
             DINGTALK_IM_MCP_URL: origin + '/im', DWS_IM_MCP_URL: origin + '/im',
             DWS_TRUSTED_DOMAINS: '127.0.0.1', HTTP_PROXY: origin, HTTPS_PROXY: origin, NO_PROXY: '127.0.0.1' } });
     f.core.dws = dws;
@@ -206,7 +212,7 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
         const duplicateLease = exec(official, ['--profile', profile, 'dingtalk-tag', 'connect', '--channel', 'dsh',
             '--agent-uuid', protocol.agentUuid, '--local-lease', '--binding-revision', '1', '--runtime-instance-id',
             randomUUID(), '--yes', '--format', 'json'], { timeout: 350, env: {
-            HOME: configDir, DWS_CONFIG_DIR: configDir, DWS_KEYCHAIN_DIR: path.join(configDir, 'keychain'),
+            ...officialFixtureEnv, HOME: configDir, DWS_CONFIG_DIR: configDir, DWS_KEYCHAIN_DIR: path.join(configDir, 'keychain'),
             PATH: '/usr/bin:/bin', CI: '1', HTTP_PROXY: origin, HTTPS_PROXY: origin, NO_PROXY: '127.0.0.1'
         } });
         await assert.rejects(duplicateLease, error => !error.stderr.includes('[employee] leased'));
@@ -452,6 +458,7 @@ test('DWS private IPC, original Kaka Work, scoped history, image, replay and unk
     f.core.runner.recoverExternal();
     assert.equal(f.core.store.work(revoked).status, 'cancelled');
     assert.equal(f.core.store.work(workId).status, 'completed');
+    if (official) await assertNoDetachedTelemetry(configDir);
 });
 
 test('official v1.0.71 DWS Tool discovery, preview and confirmation boundary', async t => {
@@ -459,7 +466,7 @@ test('official v1.0.71 DWS Tool discovery, preview and confirmation boundary', a
     if (!binary) return t.skip('Run scripts/test-nhc-isolated.sh with the verified release archives');
     const configDir = await fs.mkdtemp('/tmp/nhc-tool-');
     t.after(() => fs.rm(configDir, { recursive: true, force: true }));
-    const tool = require(BOX + '/Plugin/DWS/DWS').createTool({ binary, configDir, profile });
+    const tool = require(BOX + '/Plugin/DWS/DWS').createTool({ binary, configDir, profile, childEnv: officialFixtureEnv });
     const todo = await tool.execute({ command: 'Schema', cliPath: 'todo task list' });
     assert.equal(todo.effect, 'read');
     const preview = await tool.execute({ command: 'Preview', cliPath: 'todo task list', parameters: { size: '2' } });
@@ -475,6 +482,7 @@ test('official v1.0.71 DWS Tool discovery, preview and confirmation boundary', a
     assert.match(JSON.stringify(rawPreview), /\/v1\.0\/microApp\/allApps/);
     await assert.rejects(tool.execute({ ...raw, command: 'OpenApiRead', method: 'POST' }), /DWS_CONFIRMATION_REQUIRED/);
     await assert.rejects(tool.execute({ ...raw, command: 'OpenApiConfirmed', method: 'POST' }), { code: 'CORE_TRUSTED_APPROVAL_REQUIRED' });
+    await assertNoDetachedTelemetry(configDir);
 });
 
 test('official Skills index and real CLI read and confirmed write against loopback MCP', async t => {
@@ -518,7 +526,7 @@ const proc = cp.spawn(${JSON.stringify(binary)}, ['--token', 'nhc-synthetic-toke
 proc.on('close', code => process.exitCode = code ?? 1);
 `, { mode: 0o700 });
     const tool = require(BOX + '/Plugin/DWS/DWS').createTool({ binary: probe, configDir, profile, childEnv: {
-        DINGTALK_TODO_MCP_URL: local + '/mcp', DWS_TODO_MCP_URL: local + '/mcp', DWS_TRUSTED_DOMAINS: '127.0.0.1',
+        ...officialFixtureEnv, DINGTALK_TODO_MCP_URL: local + '/mcp', DWS_TODO_MCP_URL: local + '/mcp', DWS_TRUSTED_DOMAINS: '127.0.0.1',
         HTTP_PROXY: local, HTTPS_PROXY: local, NO_PROXY: '127.0.0.1'
     } });
     const read = await tool.execute({ command: 'Execute', cliPath: 'todo task list' });
@@ -547,6 +555,7 @@ proc.on('close', code => process.exitCode = code ?? 1);
     const confirmed = await executeSignedDwsWrite(t, configDir, tool, profile, write, calls);
     assert.equal(confirmed.data.fixtureId, 'accepted-by-loopback');
     assert.equal(calls[1].arguments.taskId, 'fixture-task');
+    await assertNoDetachedTelemetry(configDir);
 });
 
 test('SIGKILL after DWS side effect reservation preserves the original delivery fence', { timeout: 12000 }, async t => {
