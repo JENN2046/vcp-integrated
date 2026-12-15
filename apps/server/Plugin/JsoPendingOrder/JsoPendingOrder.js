@@ -147,9 +147,11 @@ const validDay = value => {
 function naturalIntake(args, workId) {
     const absent=[],invalid=[];
     const why=(list,k)=>list.push({field:k,label:fieldLabel[k]});
-    if (!args || Object.getPrototypeOf(args)!==Object.prototype ||
-        Object.keys(args).some(key=>!naturalKeys.has(key) && !(args.command===draft&&key==='referenceSelection')))
-        throw denied();
+    if (!args || Object.getPrototypeOf(args)!==Object.prototype) throw denied();
+    const unsupported = Object.keys(args).filter(key=>!naturalKeys.has(key) && !(args.command===draft&&key==='referenceSelection'));
+    if (unsupported.length && args.command!==draft) throw denied();
+    if (unsupported.length) invalid.push({field:'unsupportedFields',label:'工具字段不匹配，请按标准字段重试',
+        acceptedFields:[...Object.keys(intakeFields),...Object.keys(intakeOptions),'deliverableCount','attachmentIds','reusePreviousDraftPhotos']});
     args={...args};
     for (const [alias,key] of Object.entries(intakeAliases)) {
         if (!Object.hasOwn(args,alias)) continue;

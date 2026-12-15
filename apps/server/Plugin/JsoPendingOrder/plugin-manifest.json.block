@@ -18,7 +18,7 @@
       {
         "command": "PreparePendingOrder",
         "commandIdentifier": "PreparePendingOrder",
-        "description": "整理平面待排单草稿，完全本地只读；不会提交 JSO、上传图片、排期或发审批。允许只传已知字段，返回 missing/invalid 的业务标签；只针对清单用一句话补齐，不重复问已知信息。别猜型号、提报人、交图日、张数、样品、光照和优先级。参考图优先用本条原图。草稿不等于建成。 模型不知道本条图片的编号时，先省略 attachmentIds；草稿会仅列出本条可用原图的 availablePhotos（名称和编号）。用户明确说这张或这些是参考时可使用对应编号；不把所有随附图片擅自当参考。若用户在紧接的下一条补齐同一型号并确认沿用刚才的图，不用重发：平铺传已知字段和 reusePreviousDraftPhotos=true；可省略 attachmentIds，由草稿工具回读上一份草稿已选 ID。审核写入前必须把这些 ID 传给 CreatePendingOrder。没确认沿用、不在同一草稿、已换图或夹了其他消息时，不引用旧图。 用户明确说「这张图是参考 / 附了一张参考图」且没拿到 ID 时，直接用 referenceSelection=single_current_reference；明确说同条消息里的图全是参考，才用 all_current_references。这会返回选中的原图，不要再问它是不是参考图；没说清、图数不符才问。",
+        "description": "整理平面待排单草稿，完全本地只读；不会提交 JSO、上传图片、排期或发审批。允许只传已知字段，返回 missing/invalid 的业务标签；只针对清单用一句话补齐，不重复问已知信息。工具平铺字段固定：sku=型号，name=产品名称，requestedBy=提报人，desiredDate=期望交图日，coreBriefSummary=拍摄简述，lightingPreset=光照要求，sampleStatus=样品状态，priority=优先级，deliverableCount=成片张数。不要自造字段名；例如期望交图日使用 desiredDate，不用 deadline。别猜型号、提报人、交图日、张数、样品、光照和优先级。参考图优先用本条原图。草稿不等于建成。 模型不知道本条图片的编号时，先省略 attachmentIds；草稿会仅列出本条可用原图的 availablePhotos（名称和编号）。用户明确说这张或这些是参考时可使用对应编号；不把所有随附图片擅自当参考。若用户在紧接的下一条补齐同一型号并确认沿用刚才的图，不用重发：平铺传已知字段和 reusePreviousDraftPhotos=true；可省略 attachmentIds，由草稿工具回读上一份草稿已选 ID。审核写入前必须把这些 ID 传给 CreatePendingOrder。没确认沿用、不在同一草稿、已换图或夹了其他消息时，不引用旧图。 用户明确说「这张图是参考 / 附了一张参考图」且没拿到 ID 时，直接用 referenceSelection=single_current_reference；明确说同条消息里的图全是参考，才用 all_current_references。这会返回选中的原图，不要再问它是不是参考图；没说清、图数不符才问。",
         "parameters": [
           {
             "name": "sku",
