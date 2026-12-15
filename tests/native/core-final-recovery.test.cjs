@@ -123,7 +123,7 @@ test('busy staging and busy review transaction keep the topic fenced until settl
 });
 
 for (const mode of ['503','exception','503-no-tool']) test('incomplete turn after a returned tool / '+mode, async t=>{
-    const {f,send,view,calls,provider}=await scenario(t,mode!=='503-no-tool');
+    const {f,topic,phone,send,view,calls,provider}=await scenario(t,mode!=='503-no-tool');
     if(mode==='exception'){
         f.core.runner.chat.executeTurn=async()=>{
             execution.assertDispatch();
@@ -136,11 +136,17 @@ for (const mode of ['503','exception','503-no-tool']) test('incomplete turn afte
     const first=await view(id);
     if(mode==='503-no-tool'){
         assert.equal(first.status,'failed');
+        assert.equal(first.replyId,null);
         assert.equal(calls(),0);
         return;
     }
     assert.equal(first.tools[0].status,'returned');
-    assert.equal(first.replyId,null);
+    assert.equal(first.replyId,'reply_'+id);
+    const notices=(await phone.call(topic.route+'/messages')).messages
+        .filter(message=>message.role==='assistant' && message.sourceWorkId===id);
+    assert.equal(notices.length,1);
+    assert.equal(notices[0].id,first.replyId);
+    assert.match(notices[0].content,/不会自动重做/);
     const next=await send(first.status==='review_required'?409:202);
     if(next.id)await wait(()=>f.core.store.work(next.id).status==='failed','pre-fix duplicate');
     const ledger=()=>f.core.store.db.prepare("SELECT count(*) n FROM work_invocations WHERE plugin_name='FixtureOnce'").get().n;
@@ -152,6 +158,8 @@ for (const mode of ['503','exception','503-no-tool']) test('incomplete turn afte
     assert.equal(ledger(),1);
     await f.restart();
     assert.equal((await view(id)).status,'review_required');
+    assert.deepEqual((await phone.call(topic.route+'/messages')).messages
+        .filter(message=>message.role==='assistant' && message.sourceWorkId===id),notices);
     assert.equal((await send(409)).error.code,'WORK_REVIEW_REQUIRED');
     assert.equal(ledger(),1);
     if(mode==='503')assert.equal(calls(),1);
