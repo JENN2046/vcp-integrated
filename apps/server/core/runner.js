@@ -80,6 +80,7 @@ class CoreRunner {
         const key=target?.conversation_id??null;
         const notify=pendingRecovery.has(key);
         const affected=[];
+        const notices=new Set();
         let reviews;
         // Do not hold the event loop for SQLite's normal 5s busy timeout on
         // each retry. No async operations run while the connection is scoped.
@@ -92,6 +93,9 @@ class CoreRunner {
                     if (this.running.has(work.conversation_id)) return false;
                     if (notify) affected.push(work);
                     return true;
+                }, id => {
+                    if (this.store.publishMissingReply(id, work => this.resolveAcceptedTopic(work)?.ownerType === 'agent'))
+                        notices.add(id);
                 });
         } catch(error) {
             if (!isContention(error) && !notify) throw error;
@@ -102,12 +106,13 @@ class CoreRunner {
         for (const old of affected) {
             const work=this.store.work(old.id);
             this.publish(old.conversation_id,'work_state',{workId:work.id,status:work.status,replyId:work.reply_message_id});
-            if (old.pending_final_json) {
+            if (old.pending_final_json || notices.has(work.id)) {
                 this.publish(old.conversation_id,'change_seq',{seq:this.store.head(old.conversation_id)});
                 this.publish(old.conversation_id,'flowlock_state',{});
             }
         }
         for (const id of reviews) {
+            if (notices.has(id)) continue;
             this.advice?.start(id);
             this.agentAssistant.highlights?.start(id);
         }
@@ -244,7 +249,7 @@ class CoreRunner {
         let step = work;
         const group = work.group_ordinal !== null;
         const createSink = () => new CoreTurnSink({
-            signal, observe,
+            signal, observe, replyDiagnostics: config.replyRecovery === 'daily-receipt-notice-v1',
             present: (type, presentation) => {
                 if (config.game) return;
                 const payload = { ...presentation, workId: id };
@@ -441,7 +446,7 @@ class CoreRunner {
             this.deferRecovery(state,archiveError);
             return;
         }
-        const result = this.store.transaction(() => {
+        const settle = () => {
             if (errorCode === 'WORK_AUTHORITY_PENDING' && !state.dispatched && !signal.aborted) return this.store.setState(id, 'queued');
             if (!config.game) this.flowlock.endWork(work);
             if (errorCode === 'WORK_AUTHORITY_PENDING' && state.dispatched) return this.store.review(id, 'EXECUTION_UNCONFIRMED');
@@ -455,10 +460,19 @@ class CoreRunner {
             }
             if (state.dispatched && !errorCode) return this.store.review(id, 'UPSTREAM_INCOMPLETE');
             return this.store.finishIncomplete(id, errorCode || 'TURN_FAILED', {stagingFailed});
+        };
+        const result = this.store.transaction(() => {
+            const outcome = settle();
+            if (state.status === 'running' && (!signal.aborted || this.draining) && !external) {
+                const notice = this.store.publishMissingReply(id, w => this.resolveAcceptedTopic(w)?.ownerType === 'agent', sink?.replyDiagnostic);
+                if (notice) return notice;
+            }
+            return outcome;
         });
+        if (Number.isSafeInteger(result.seq)) this.publish(key, 'change_seq', { seq: result.seq });
         this.publish(key, 'flowlock_state', {});
         observe('work_state', result);
-        if (result.status === 'review_required' && !signal.aborted && state.status !== 'cancelling') {
+        if (!result.replyId && result.status === 'review_required' && !signal.aborted && state.status !== 'cancelling') {
             this.advice?.start(id);
             this.agentAssistant.highlights?.start(id);
         }

@@ -342,7 +342,12 @@ class CoreService {
                 }
             }
             return {
-                config: actor.kind === 'dws' ? { ...config, externalActor: actor.identity } : config,
+                config: actor.kind === 'dws' ? { ...config, externalActor: actor.identity } :
+                    // A failed stream may contain only an unverified preview.
+                    // Keep its reply slot empty for the stream terminal contract.
+                    !config.streamOutput && topic.ownerType === 'agent' && ['desktop', 'mobile'].includes(actor.kind) &&
+                    !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId
+                        ? { ...config, replyRecovery: 'daily-receipt-notice-v1' } : config,
                 ...(options.externalSource && { externalSource: options.externalSource }),
                 ...(actor.kind === 'dws' && options.externalSpeaker && {
                     senderName: options.externalSpeaker.name, historyMetadata: { externalSpeaker: options.externalSpeaker }

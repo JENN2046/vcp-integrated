@@ -549,6 +549,46 @@ class CoreStore {
         return this.setState(id, 'review_required', code);
     }
 
+    // This notice is not an execution verdict. Its Work and any unknown tool
+    // receipts stay pending human review; a staged original reply wins.
+    publishMissingReply(id, authorize, diagnostic) {
+        const work = this.work(id);
+        // Existing manual reconciliation requires an unoccupied reply slot
+        // when a dispatched action is still unknown, including expired devices.
+        if (!this.db.isTransaction || !work?.dispatched || work.reply_message_id || work.pending_final_json ||
+            this.unresolved(id) || !['review_required', 'failed'].includes(work.status) || work.group_ordinal !== null ||
+            work.external_source_json || work.external_delivery_json ||
+            !/^(desktop|mobile):/.test(work.principal)) return;
+        const config = parse(work.frozen_config_json);
+        if (config.replyRecovery !== 'daily-receipt-notice-v1' || config.privateResult || config.game ||
+            config.regenerateReply || config.sponsoredByWorkId || !authorize(work)) return;
+        const user = this.db.prepare("SELECT ordinal FROM messages WHERE id=? AND conversation_id=? AND role='user' AND deleted=0")
+            .get(work.user_message_id, work.conversation_id);
+        // Native delegation already owns its result/reconciliation path.
+        if (!user || this.db.prepare('SELECT 1 FROM core_aa_tasks WHERE work_id=?').get(id)) return;
+        const replyId = 'reply_' + id;
+        if (this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(replyId)) return;
+        // Only the categorical Core receipt ledger; don't load plugin output
+        // or infer success from a returned effect.
+        const receipts = this.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').all(id);
+        // No new reply is inferred for ownership handoffs, an unavailable
+        // transport, or any other tool-free turn with no positive evidence.
+        const { bodyGap, describeReply } = require('./replyNoticeDiagnostics');
+        if (!receipts.length && !bodyGap(diagnostic)) return;
+        const returned = receipts.filter(row => row.status === 'returned').length;
+        const details = returned
+            ? `收到 ${returned} 条原工具回执。仅凭回执不能确认业务是否办成。`
+            : receipts.length ? '有原工具调用记录，但没有返回回执。' : '没有可核实的执行结果。';
+        const content = '这次没有收到可确认的最终答复。' + describeReply(diagnostic) + details + '我不会自动重做。';
+        const seq = this.insertMessage({ id: replyId, key: work.conversation_id, role: 'assistant',
+            content, after: user.ordinal + 1023, sourceWorkId: id,
+            historyMetadata: { missingReplyNotice: true } });
+        const saved = this.db.prepare(`UPDATE works SET reply_message_id=? WHERE id=? AND status=?
+            AND reply_message_id IS NULL AND pending_final_json IS NULL`).run(replyId, id, work.status);
+        if (saved.changes !== 1) throw failure('WORK_FINAL_FENCED');
+        return { workId: id, status: work.status, errorCode: work.error_code, replyId, seq };
+    }
+
     saveFinal(work, content) {
         const result = this.db.prepare(`UPDATE works SET pending_final_json=? WHERE id=? AND status='running' AND dispatched=1
             AND pending_final_json IS NULL AND group_step=?`).run(json({
@@ -619,7 +659,7 @@ class CoreStore {
         return { workId: id, replyId, seq, status: 'completed' };
     }
 
-    recover(isValid, onFinal, shouldRecover = () => true) {
+    recover(isValid, onFinal, shouldRecover = () => true, onMissingReply) {
         const reviews = [];
         if (!this.db.prepare("SELECT 1 FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') LIMIT 1").get())
             return reviews;
@@ -650,7 +690,10 @@ class CoreStore {
                 }
                 if (this.unresolved(work.id) || work.dispatched) {
                     this.review(work.id, 'EXECUTION_UNCONFIRMED');
-                    if (valid) reviews.push(work.id);
+                    if (valid) {
+                        if (work.status === 'running' && !work.pending_final_json) onMissingReply?.(work.id);
+                        reviews.push(work.id);
+                    }
                 } else if (!valid) {
                     this.finishCancellation(work.id);
                 } else {
