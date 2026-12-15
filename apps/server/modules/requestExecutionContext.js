@@ -35,9 +35,11 @@ function withTrustedToolApproval(assertApproval, execute) {
     return scope ? local.run({ ...scope, assertTrustedToolApproval: assertApproval }, execute) : execute();
 }
 
-function assertTrustedToolApproval() {
-    if (!local.getStore()?.assertTrustedToolApproval) throw toolError('CORE_TRUSTED_APPROVAL_REQUIRED');
-    local.getStore().assertTrustedToolApproval();
+function assertTrustedToolApproval(expectedTool) {
+    const scope = local.getStore();
+    if (!scope?.assertTrustedToolApproval || expectedTool && scope.invocation?.pluginName !== expectedTool)
+        throw toolError('CORE_TRUSTED_APPROVAL_REQUIRED');
+    scope.assertTrustedToolApproval();
 }
 
 function notifyCoreApproval(type, details) {

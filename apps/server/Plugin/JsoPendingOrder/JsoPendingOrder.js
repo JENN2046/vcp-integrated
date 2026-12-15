@@ -2,7 +2,10 @@
 
 const { constants, openSync, fstatSync, readSync, closeSync } = require('node:fs');
 const { isAbsolute } = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, createPrivateKey, sign } = require('node:crypto');
+const { digest } = require('../../modules/approvalReceiptAuthority');
+const tool = 'JsoPendingOrder';
+const intent = ({ submission, images }) => 'sha256:' + digest({ submission, images: images.map(({data,...description}) => description) });
 const native = require('../../modules/requestExecutionContext');
 const { denied } = require('../../core/nativeCapabilityGrants');
 
@@ -29,11 +32,10 @@ function binding() {
         const size = readSync(fd, buffer, 0, buffer.length, 0);
         if (size > 16384) throw denied();
         const data = JSON.parse(buffer.subarray(0, size));
-        if (!exactKeys(data, ['ownerId', 'workId', 'operationId', 'endpoint', 'token', 'resourceIds']) ||
+        if (!exactKeys(data, ['ownerId', 'endpoint', 'privateKeyPkcs8', 'resourceIds', 'expiresAt']) ||
             typeof data.ownerId !== 'string' || !identity.test(data.ownerId) ||
-            typeof data.workId !== 'string' || !identity.test(data.workId) ||
-            typeof data.operationId !== 'string' || !operation.test(data.operationId) ||
-            typeof data.token !== 'string' || !/^[A-Za-z0-9_-]{43,96}$/u.test(data.token) ||
+            typeof data.privateKeyPkcs8 !== 'string' || !/^[A-Za-z0-9_-]+$/u.test(data.privateKeyPkcs8) ||
+            !Number.isSafeInteger(data.expiresAt) || data.expiresAt <= Date.now() ||
             !Array.isArray(data.resourceIds) || !data.resourceIds.length ||
             !data.resourceIds.every(x => typeof x === 'string' && identity.test(x)) ||
             new Set(data.resourceIds).size !== data.resourceIds.length) throw denied();
@@ -41,7 +43,10 @@ function binding() {
         if (endpoint.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(endpoint.hostname) ||
             endpoint.pathname !== '/api/v3/agent/order-intake' || endpoint.username || endpoint.password ||
             endpoint.search || endpoint.hash) throw denied();
-        return { ...data, endpoint: endpoint.href };
+        const der = Buffer.from(data.privateKeyPkcs8, 'base64url');
+        const key = createPrivateKey({ key: der, type: 'pkcs8', format: 'der' });
+        if (key.asymmetricKeyType !== 'ed25519' || der.toString('base64url') !== data.privateKeyPkcs8) throw denied();
+        return { ownerId:data.ownerId, resourceIds:data.resourceIds, endpoint:endpoint.href, expiresAt:data.expiresAt, key };
     } catch { throw denied(); }
     finally { if (fd !== undefined) closeSync(fd); }
 }
@@ -49,10 +54,9 @@ function binding() {
 function scope(args) {
     const scoped = native.currentCoreNativeAuthority();
     const workId = native.currentWork();
-    if (!native.currentCoreClientKind() || !workId || !scoped || native.isInlineAssistant()) throw denied();
+    if (!native.currentCoreClientKind() || !native.isPrivateOwnerTurn() || !workId || !scoped || native.isInlineAssistant()) throw denied();
     const cfg = binding();
-    if (cfg.ownerId !== process.env.VCP_JSO_KAKA_OWNER || scoped.agentId !== cfg.ownerId || args.operationId !== cfg.operationId ||
-        (args.command === write && workId !== cfg.workId)) throw denied();
+    if (cfg.ownerId !== process.env.VCP_JSO_KAKA_OWNER || scoped.agentId !== cfg.ownerId || !identity.test(workId)) throw denied();
     native.assertWorkCurrent();
     scoped.beginResourceRead();
     scoped.assert('jsoResources', cfg.resourceIds);
@@ -63,7 +67,7 @@ function normalize(args) {
     const base = ['command', 'operationId', ...(Object.hasOwn(args, 'maid') ? ['maid'] : [])];
     const allowed = args.command === write ? [...base, 'submission_json', 'attachment_ids_json'] : base;
     if (!exactKeys(args, allowed) || (Object.hasOwn(args, 'maid') && args.maid !== 'Kaka') ||
-        ![read, write].includes(args.command) || typeof args.operationId !== 'string' || !operation.test(args.operationId)) throw denied();
+        ![read, write].includes(args.command) || typeof args.operationId !== 'string' || !operation.test(args.operationId) || args.operationId.startsWith('jso-intake-attempt:')) throw denied();
     if (args.command === read) return {};
     try {
         if (typeof args.submission_json !== 'string' || Buffer.byteLength(args.submission_json) > 8192 ||
@@ -117,14 +121,18 @@ function checked(body, args, ownerId) {
             ...(Number.isSafeInteger(r.scheduleRevision) && {scheduleRevision:r.scheduleRevision}) } };
 }
 
-async function exchange(args, context, packet) {
+async function exchange(args, context, packet, operationIntent = null) {
     const { cfg, workId } = scope(args);
-    if (packet) native.assertTrustedToolApproval();
+    if (packet) native.assertTrustedToolApproval(tool);
+    const method = packet ? 'POST' : 'GET';
+    const payload = Buffer.from(JSON.stringify({ purpose: 'jso-pending-order-v1', ownerId: cfg.ownerId, workId,
+        operationId: args.operationId, resourceIds: cfg.resourceIds, method, intentDigest: operationIntent,
+        expiresAt: Math.min(cfg.expiresAt, Date.now() + 60000) }));
+    const proof = payload.toString('base64url') + '.' + sign(null, payload, cfg.key).toString('base64url');
     const response = await fetch(cfg.endpoint + '/' + encodeURIComponent(args.operationId), {
-        method: packet ? 'POST' : 'GET', redirect: 'error',
+        method, redirect: 'error',
         signal: AbortSignal.any([context.signal, native.currentSignal(), AbortSignal.timeout(packet ? 30000 : 5000)].filter(Boolean)),
-        headers: { authorization: 'Bearer ' + cfg.token, 'x-vcp-owner': cfg.ownerId, 'x-vcp-work': workId,
-            ...(packet && { 'content-type': 'application/json' }) },
+        headers: { authorization: 'Bearer ' + proof, ...(packet && { 'content-type': 'application/json' }) },
         ...(packet && { body: JSON.stringify(packet) })
     });
     if (response.status >= 500) throw Error('JSO_ORDER_RESULT_UNKNOWN');
@@ -144,15 +152,16 @@ module.exports = {
         scope(args);
         native.restrictResultBroadcast();
         if (args.command === read) return { status: 'success', result: await exchange(args, context) };
-        native.assertTrustedToolApproval();
+        native.assertTrustedToolApproval(tool);
         const packet = { submission, images: originals(ids, true) };
+        const approvedIntent = intent(packet);
         try {
-            return { status: 'success', result: await exchange(args, context, packet) };
+            return { status: 'success', result: await exchange(args, context, packet, approvedIntent) };
         } catch {
             // Never repeat a POST. A missing response permits one read-only
             // reconciliation, and an unreachable/empty read is not proof of failure.
             try {
-                const result = await exchange(args, context);
+                const result = await exchange(args, context, undefined, approvedIntent);
                 if (['created', 'reconciliation_required'].includes(result.state))
                     return { status: 'success', result };
             } catch { /* no known outcome */ }

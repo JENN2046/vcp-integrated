@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
-const { randomBytes, createHash, generateKeyPairSync, sign } = require('node:crypto');
+const { randomBytes, createHash, generateKeyPairSync, sign, verify } = require('node:crypto');
 const fs = require('node:fs/promises');
 const { resolve, join } = require('node:path');
 const { tmpdir } = require('node:os');
@@ -65,13 +65,20 @@ async function syntheticAuthority(t) {
     }
     const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAGUlEQVQokWNgWOVCGmIY1eAyGkqrhmnSAABEZO4BnxR3LQAAAABJRU5ErkJggg==', 'base64');
     const original = { sourceId: 'attachment_' + hash(image), name: 'fixture.png', type: 'image/png', sha256: hash(image) };
-    const resourceId = 'R1', key = randomBytes(32).toString('base64url');
+    const resourceId = 'R1', keys = generateKeyPairSync('ed25519');
+    const privateKeyPkcs8 = keys.privateKey.export({type:'pkcs8',format:'der'}).toString('base64url');
     const input = { submission: { schemaVersion: 3, operationId: 'SYNTHETIC-FIXTURE', productionType: '平面', uploadIds: [] } };
     let drop = false, reply, posts = 0, gets = 0;
     const server = createServer(async (req, res) => {
         assert.equal(req.url, '/api/v3/agent/order-intake/' + input.submission.operationId);
-        assert.equal(req.headers.authorization, 'Bearer ' + key);
-        assert.equal(req.headers['x-vcp-owner'], 'fixture-kaka');
+        const [encoded, sig] = req.headers.authorization.slice(7).split('.');
+        const payload = Buffer.from(encoded, 'base64url');
+        assert.equal(verify(null, payload, keys.publicKey, Buffer.from(sig, 'base64url')), true);
+        const claim = JSON.parse(payload);
+        assert.equal(claim.ownerId, 'fixture-kaka');
+        assert.equal(claim.purpose, 'jso-pending-order-v1');
+        assert.equal(claim.method, req.method);
+        assert.deepEqual(claim.resourceIds, [resourceId]);
         if (req.method === 'GET') {
             gets++;
             return res.end(JSON.stringify(reply || { ok: true, state: 'not_observed' }));
@@ -82,6 +89,7 @@ async function syntheticAuthority(t) {
         assert.deepEqual(JSON.parse(Buffer.concat(chunks)), {
             submission: input.submission, images: [{ ...original, data: image.toString('base64') }]
         });
+        assert.equal(claim.intentDigest, 'sha256:' + digest({submission:input.submission,images:[original]}));
         const receipt = { ok: true, actor: 'vcp-kaka:fixture-kaka', operationId: input.submission.operationId,
             requestId: 'REQ-11111111-1111-1111-1111-111111111111' };
         reply = { ...receipt, state: 'created', currentState: 'pending_schedule',
@@ -91,7 +99,7 @@ async function syntheticAuthority(t) {
     }).listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-    return { resourceId, input, image, key, content: original, endpoint: 'http://127.0.0.1:' + server.address().port + '/api/v3/agent/order-intake',
+    return { resourceId, input, image, privateKeyPkcs8, content: original, endpoint: 'http://127.0.0.1:' + server.address().port + '/api/v3/agent/order-intake',
         drop: () => { drop = true; }, calls: () => ({ posts, gets }) };
 }
 
@@ -146,11 +154,10 @@ test('default-off managed plugin; one signed Work upload + pending create, dropp
         attachment_ids_json: JSON.stringify([j.content.sourceId]) };
     await fs.writeFile(join(root, 'core', 'native-capability-grants.json'), JSON.stringify({ version: 2, workspace: f.workspace,
         agents: { [owner]: { jsoResources: [j.resourceId] }, other: { jsoResources: [j.resourceId] } } }), { mode: 0o600 });
-    const bind = async workId => {
-        await fs.writeFile(process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE, JSON.stringify({ ...readArgs,
-            ownerId: owner, workId, endpoint: j.endpoint, token: j.key, resourceIds: [j.resourceId] }), { mode: 0o600 });
-        await j.provision?.({ workId, ownerId: owner });
-    };
+    await fs.writeFile(process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE, JSON.stringify({
+        ownerId: owner, endpoint: j.endpoint, privateKeyPkcs8: j.privateKeyPkcs8,
+        resourceIds: [j.resourceId], expiresAt: Date.now() + 180000 }), { mode: 0o600 });
+    await j.provision?.();
     const { route } = await f.define({ ownerId: owner, config: { name: 'Kaka', model: 'synthetic',
         systemPrompt: 'Isolated fixture', streamOutput: false } });
     const phone = await f.mobile();
@@ -161,19 +168,24 @@ test('default-off managed plugin; one signed Work upload + pending create, dropp
     assert.equal(image.hash, j.content.sha256);
     let configure;
     const configured = new Promise(resolve => { configure = resolve; });
-    provider.setReply((_body, res) => {
-        if (provider.calls.length === 1) configured.then(() => reply(res, nativeRequest('CreatePendingOrder', createArgs)));
-        else reply(res, 'Fixture order receipt checked.');
+    provider.setReply((body, res) => {
+        if (provider.calls.length === 1) {
+            configured.then(() => reply(res, nativeRequest('CreatePendingOrder', createArgs)));
+        } else {
+            const text = JSON.stringify(body.messages);
+            const requestId = text.match(/REQ-[a-f0-9-]{36}/u)?.[0];
+            if (!requestId || !text.includes(j.content.name)) return reply(res, 'Fixture did not receive an order receipt.');
+            return reply(res, '已建待排工单 '+requestId+'，附件 '+j.content.name+'。');
+        }
     });
     const admitted = await phone.call(route + '/send', { requestId: 'pending-order-work',
         text: 'Fixture only: approved image and open order, no schedule.', attachments: [uploadId] }, 202);
     const workId = admitted.workId;
     const auth = (fn, agent = owner, work = workId, overrides = {}) => native.runCoreTurn({
-        workId: work, workspace: f.workspace, clientKind: 'desktop', signal: new AbortController().signal, fence() {}, observe() {},
+        workId: work, workspace: f.workspace, clientKind: 'desktop', privateOwnerTurn: true, signal: new AbortController().signal, fence() {}, observe() {},
         coreNativeAuthority: createWorkAuthority(() => ({ jsoResources: [j.resourceId] }), f.workspace, agent, () => {}),
         ...overrides
     }, fn);
-    await bind(workId);
     const tool = pm.getServiceModule(name);
     const create = { command: 'CreatePendingOrder', ...createArgs };
     await assert.rejects(pm.processToolCall(name, create), { code: 'CORE_TRUSTED_APPROVAL_UNAVAILABLE' });
@@ -202,6 +214,8 @@ test('default-off managed plugin; one signed Work upload + pending create, dropp
     assert.equal(result.currentState, 'pending_schedule');
     assert.deepEqual(result.attachments.map(x => x.name), [j.content.name]);
     assert.match(result.requestId, /^REQ-/);
+    const final = f.core.store.db.prepare('SELECT content FROM messages WHERE id=?').get(f.core.store.work(workId).reply_message_id);
+    assert.ok(final?.content?.includes(result.requestId) && final?.content?.includes(j.content.name));
     assert.deepEqual(j.calls(), { posts: 1, gets: 1 });
     if (j.db) {
         assert.equal(j.db.prepare('SELECT COUNT(*) n FROM requests_v2 WHERE id=?').get(result.requestId).n, 1);
@@ -209,9 +223,24 @@ test('default-off managed plugin; one signed Work upload + pending create, dropp
         assert.equal(j.db.prepare('SELECT COUNT(*) n FROM schedule_items').get().n, 0);
     }
     assert.equal(await human.approve(frame), false);
+    await assert.rejects(auth(() => pm.processToolCall(name, { command: 'ReadOrderReceipt', ...readArgs }), owner, 'non-private-followup',
+        { privateOwnerTurn: false }), { code: 'CORE_NATIVE_CAPABILITY_DENIED' });
     const recovered = await auth(() => pm.processToolCall(name, { command: 'ReadOrderReceipt', ...readArgs }), owner, 'followup-work');
     assert.equal(recovered.receipt.requestId, result.requestId);
     assert.deepEqual(j.calls(), { posts: 1, gets: 2 });
+    // A historical attachment is visible in model context but is not
+    // transferable by a new Work that doesn't attach/authorize the original.
+    const previousCalls = provider.calls.length;
+    provider.setReply((_body, res) => reply(res, provider.calls.length === previousCalls + 1
+        ? nativeRequest('CreatePendingOrder', createArgs) : 'No new order was submitted.'));
+    const second = await phone.call(route + '/send', { requestId: 'wrong-work-same-attachment',
+        text: 'Fixture: rendering history does not authorize reuse.' }, 202);
+    await wait(() => ['completed','failed'].includes(f.core.store.work(second.workId)?.status), 'history-only attachment denied');
+    assert.equal(frames.length, 1);
+    assert.deepEqual(j.calls(), { posts: 1, gets: 2 });
+    await fs.chmod(process.env.VCP_JSO_PENDING_ORDER_BINDING_FILE, 0o644);
+    await assert.rejects(auth(() => pm.processToolCall(name, { command: 'ReadOrderReceipt', ...readArgs })),
+        {code: 'CORE_NATIVE_CAPABILITY_DENIED'});
     await toggle(false);
     assert.ok(!pm.getPlugin(name));
 });
