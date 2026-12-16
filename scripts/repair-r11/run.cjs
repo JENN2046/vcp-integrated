@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs'),net=require('node:net'),path=require('node:path'),https=require('node:https');
-const {spawn}=require('node:child_process'),{once}=require('node:events');
+const {spawn,spawnSync}=require('node:child_process'),{once}=require('node:events');
 const {setTimeout:pause}=require('node:timers/promises');
 const {relay}=require('./relay.cjs');
 process.umask(0o077);
@@ -11,12 +11,23 @@ for(const p of [root,root+'/home',root+'/runtime',root+'/profile',root+'/tmp',ro
     const st=fs.lstatSync(p);
     if(!st.isDirectory()||st.uid!==process.getuid()||(st.mode&0o077)||fs.realpathSync(p)!==p)throw Error('Unsafe isolated directory');
 }
+const lock=fs.openSync(root+'/runtime/launcher.lock',fs.constants.O_CREAT|fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW,0o600);
+const attempt=spawnSync('/usr/bin/flock',['-n','3'],{stdio:['ignore','ignore','ignore',lock]});
+if(attempt.status===1){
+    const c=net.connect(root+'/runtime/control.sock',()=>c.write('focus'));
+    c.on('error',()=>process.exit(0)).on('data',()=>c.end());
+    setTimeout(()=>c.destroy(),1000).unref();
+    console.log('R1.1 已在启动或运行。');
+    return;
+}
+if(attempt.status!==0)throw Error('Cannot lock isolated profile');
 const log=fs.openSync(root+'/logs/launch.log','a',0o600);
 function info(message){fs.writeSync(log,new Date().toISOString()+' '+message+'\n'); console.log(message)}
 const env={R11_ROOT:root,R11_TLS_PORT:port,R11_HTTP_PORT:process.env.R11_HTTP_PORT||'19031',
     HOME:root+'/home',PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LANG:'C.UTF-8',TMPDIR:root+'/tmp',
     XDG_RUNTIME_DIR:root+'/runtime',TZ:'Asia/Taipei'};
 const qa=process.env.R11_TEST_PORT;
+if(qa)env.R11_TEST_PORT=qa;
 const channel=relay(qa&&process.env.R11_FIXTURE?{fixture:require(process.env.R11_FIXTURE)}:{});
 let host,desktop,ending=false,quitting=false;
 function child(command,args,options){

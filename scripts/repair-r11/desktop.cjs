@@ -24,7 +24,8 @@ if (!fs.existsSync(path.join(profile,'.r11-initialized'))) {
         const manifest=path.join(plugins,folder,'plugin-manifest.json');
         const file=path.join(defaults,folder+'.json');
         if(fs.existsSync(file) || (!fs.existsSync(manifest)&&folder!=='FileOperator'))continue;
-        const {name}=JSON.parse(fs.readFileSync(fs.existsSync(manifest)?manifest:manifest+'.block','utf8'));
+        // FileOperator's disabled manifest is inside ASAR. Only its code is unpacked.
+        const name=folder==='FileOperator'?folder:JSON.parse(fs.readFileSync(manifest,'utf8')).name;
         fs.writeFileSync(file,JSON.stringify({name,enabled:['ProjectForge','FileOperator'].includes(folder)}),{flag:'wx'});
     }
     fs.writeFileSync(path.join(profile,'.r11-initialized'),'1',{flag:'wx'});

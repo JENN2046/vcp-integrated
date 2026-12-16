@@ -125,7 +125,7 @@ function createOrFocusMusicWindow() {
             show: false
         });
 
-        musicWindow.loadFile(path.join(__dirname, '..', '..', 'Musicmodules', 'music.html'));
+        musicWindow.loadFile(path.join(__dirname, '..', '..', 'Musicmodules', 'music.html'), process.env.VCPCHAT_REPAIR11 === '1' ? {query:{isolated:'r11'}} : {});
         windowService.attachWindow(WINDOW_APP_IDS.MUSIC, musicWindow);
 
         openChildWindows.push(musicWindow);
