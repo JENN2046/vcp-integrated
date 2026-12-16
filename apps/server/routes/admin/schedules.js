@@ -20,6 +20,7 @@ module.exports = function(options) {
             const newSchedule = await store.save(time, content);
             res.json({ status: 'success', schedule: newSchedule });
         } catch (error) {
+            if (error.code === 'INVALID_SCHEDULE') return res.status(400).json({ error: error.message });
             res.status(500).json({ error: 'Failed' });
         }
     });
@@ -34,6 +35,7 @@ module.exports = function(options) {
             if (!schedule) return res.status(404).json({ error: 'Schedule not found' });
             res.json({ status: 'success', schedule });
         } catch (error) {
+            if (error.code === 'INVALID_SCHEDULE') return res.status(400).json({ error: error.message });
             console.error('[AdminAPI] Error updating schedule:', error);
             res.status(500).json({ error: 'Failed' });
         }

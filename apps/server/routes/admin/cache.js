@@ -108,13 +108,13 @@ module.exports = function(options) {
 
         try {
             const row = hash
-                ? db.prepare('SELECT hash, base64, mime_type FROM multimodal_cache WHERE hash = ?').get(hash)
-                : db.prepare('SELECT hash, base64, mime_type FROM multimodal_cache WHERE base64 = ?').get(base64Key);
+                ? db.prepare('SELECT hash, base64, mime_type, description, timestamp FROM multimodal_cache WHERE hash = ?').get(hash)
+                : db.prepare('SELECT hash, base64, mime_type, description, timestamp FROM multimodal_cache WHERE base64 = ?').get(base64Key);
             if (!row) return res.status(404).json({ error: 'Media content not found for reidentification' });
             const result = await reidentifyMediaByBase64Key(row.base64, row.mime_type);
-            const updated = db.prepare('UPDATE multimodal_cache SET description = ?, timestamp = ? WHERE hash = ?')
-                .run(result.newDescription, result.newTimestamp, row.hash);
-            if (!updated.changes) return res.status(409).json({ error: 'Cache entry removed' });
+            const updated = db.prepare('UPDATE multimodal_cache SET description = ?, timestamp = ? WHERE hash = ? AND description IS ? AND timestamp IS ?')
+                .run(result.newDescription, result.newTimestamp, row.hash, row.description, row.timestamp);
+            if (!updated.changes) return res.status(409).json({ error: 'Cache entry changed or removed' });
 
             res.json({
                 message: '媒体重新识别成功。',

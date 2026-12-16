@@ -30,6 +30,12 @@ function change(mutate) {
 }
 
 function save(time, content, id) {
+    const match = typeof time === 'string' && /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ]([01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?)?$/.exec(time);
+    const date = match && new Date(Date.UTC(+match[1], +match[2] - 1, +match[3]));
+    if (!date || !Number.isFinite(Date.parse(time)) || date.getUTCMonth() !== +match[2] - 1
+        || date.getUTCDate() !== +match[3] || typeof content !== 'string' || !content.trim()) {
+        throw Object.assign(Error('请填写有效日程时间和非空内容'), { code: 'INVALID_SCHEDULE' });
+    }
     return change(items => {
         if (id !== undefined) {
             const item = items.find(s => s.id === id);

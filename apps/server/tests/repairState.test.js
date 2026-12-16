@@ -104,11 +104,18 @@ test('B01 durable configuration, scheduler ownership, conflict and damaged file'
 test('B02 stdio writers and briefing with admin readback', async t => {
     const invoke = async request => JSON.parse(await run('ScheduleManager/ScheduleManager', request));
     const add = time => invoke({ command: 'AddSchedule', time, content: 'demo' });
+    for (const bad of ['2025-02-29 12:00', '2030-04-31', '2029-01-01 24:55']) {
+        assert.match((await add(bad)).error, /有效日程/);
+    }
+    assert.match((await invoke({ command: 'AddSchedule', time: '2099-01-01', content: ' ' })).error, /非空/);
     await add('2000-01-01');
     const app = require('express')();
     app.use(require('express').json());
     app.use(require('../routes/admin/schedules')({}));
     const url = await serve(t, app) + '/schedules';
+    const invalid = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ time: '2100-02-29T01:02', content: 'bad date' }) });
+    assert.equal(invalid.status, 400);
     const results = await Promise.all([
         ...Array.from({ length: 8 }, () => add('2099-12-01')),
         run('ScheduleBriefing/ScheduleBriefing', {})
@@ -179,8 +186,14 @@ test('B04 real SQLite, loopback translator, admin readback, disabled cache', asy
     app.use(require('../routes/admin/cache')({}));
     const media = 'data:image/png;base64,QUJD';
     const calls = [];
-    app.post('/v1/chat/completions', (req, res) => {
+    const arrived = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    app.post('/v1/chat/completions', async (req, res) => {
         calls.push(req.body.messages[0].content[1].image_url.url);
+        if (calls.length === 3) {
+            arrived.resolve();
+            await release.promise;
+        }
         res.json({ choices: [{ message: { content: 'Synthetic media with sufficient descriptive content, description number ' + calls.length } }] });
     });
     const translate = () => image.processMessages([{ role: 'user', content: [{ type: 'image_url', image_url: { url: media } }] }]);
@@ -200,6 +213,16 @@ test('B04 real SQLite, loopback translator, admin readback, disabled cache', asy
     assert.equal(response.status, 200);
     assert.deepEqual(calls, [media, media]);
     assert.match((await read()).items[0].description, /number 2/);
+    const post = (route, fields) => fetch(url + '/multimodal-cache/' + route, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ hash: items[0].hash, ...fields })
+    });
+    const inflight = post('reidentify');
+    await arrived.promise;
+    assert.equal((await post('update', { description: 'manual correction' })).status, 200);
+    release.resolve();
+    assert.equal((await inflight).status, 409);
+    assert.equal((await read()).items[0].description, 'manual correction');
     await image.shutdown();
     const blocked = path.join(root, 'readonly');
     await fs.mkdir(blocked, { mode: 0o500 });
@@ -207,7 +230,7 @@ test('B04 real SQLite, loopback translator, admin readback, disabled cache', asy
     process.env.VCP_PLUGIN_DATA_DIR = blocked;
     try {
         await image.initialize(config);
-        assert.match(JSON.stringify(await translate()), /description number 3/);
+        assert.match(JSON.stringify(await translate()), /description number 4/);
         assert.ok(!logs.mock.calls.some(call => call.arguments.join(' ').includes('SQLite connected')));
     } finally {
         process.env.VCP_PLUGIN_DATA_DIR = root;
@@ -242,6 +265,19 @@ test('B05 mandatory audit failure precedes dispatch, independent shell task stat
     assert.equal(before.status, 'pending');
     assert.equal(after.dispatchId, before.id);
     assert.equal(after.status, 'success');
+    const auditFile = path.join(audit, files[0]);
+    dispatch.mock.mockImplementationOnce(async () => {
+        await fs.chmod(auditFile, 0o400);
+        return { status: 'completed', durationMs: 1, output: 'first' };
+    });
+    const partial = await executor._executeHostCommands('local', ['pwd', 'pwd'], { securityLevel: 'maximum' });
+    await fs.chmod(auditFile, 0o600);
+    assert.equal(partial.status, 'error');
+    assert.equal(partial.auditPending.executionStatus, 'completed');
+    assert.equal(partial.completedCount, 1);
+    assert.equal(partial.notDispatchedCount, 1);
+    assert.equal(dispatch.mock.callCount(), 2);
+    assert.match(partial.note, /审计回执待核/);
 });
 
 test('B05 optional logs, independent preset writes and admin reload', async t => {
@@ -272,4 +308,82 @@ test('B05 optional logs, independent preset writes and admin reload', async t =>
     await interaction.commit();
     assert.ok(JSON.parse(await fs.readFile(path.join(root, 'VCPTavern/access_logs.json')))['sample:X']);
     await tavern.shutdown();
+});
+
+test('B01 reject damaged persisted fields without inferring defaults or truncating history', async t => {
+    const mod = require('../Plugin/VCPTaskAssistant/vcp-task-assistant');
+    const file = path.join(root, 'VCPTaskAssistant/task-center-data.json');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const data = { version: 1, globalEnabled: true, tasks: [], settings: { maxHistory: 300 },
+        history: Array.from({ length: 260 }, (_, i) => ({ id: 'event-' + i })) };
+    await fs.writeFile(file, JSON.stringify(data));
+    t.after(() => mod.shutdown());
+    await mod.initialize({});
+    await mod.createTask({ name: 'sample', agents: ['Synthetic'], type: 'custom_prompt',
+        schedule: { mode: 'interval' }, payload: { promptTemplate: 'test' } });
+    const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.deepEqual(saved.history, data.history);
+    const id = saved.tasks[0].id;
+    await assert.rejects(mod.updateTask(id, { enabled: 'false' }), /无效/);
+    await assert.rejects(mod.updateTask(id, { schedule: { mode: 'cron', cronValue: 'invalid' } }));
+    assert.equal(mod.getStatus().activeTimerCount, 1);
+    for (const change of [
+        (task, state) => state.globalEnabled = 'false',
+        (task, state) => state.settings.maxHistory = -1,
+        task => task.enabled = 'false', task => delete task.enabled, task => task.type = 'missing',
+        task => delete task.runtime, task => delete task.runtime.running, task => task.runtime.running = 'false',
+        task => task.dispatch.taskDelegation = 'false', task => delete task.payload,
+        task => task.schedule.intervalMinutes = -1, task => delete task.targets
+    ]) {
+        const state = structuredClone(saved);
+        change(state.tasks[0], state);
+        const original = JSON.stringify(state);
+        await fs.writeFile(file, original);
+        await mod.initialize({});
+        assert.equal(mod.getStatus().activation, 'unavailable');
+        assert.equal(mod.getStatus().activeTimerCount, 0);
+        await assert.rejects(mod.triggerTask(id), /存储不可用/);
+        assert.equal(await fs.readFile(file, 'utf8'), original);
+    }
+    await fs.writeFile(file, JSON.stringify(saved));
+    await mod.initialize({});
+    const fault = t.mock.method(require('node-schedule'), 'scheduleJob', () => null);
+    await assert.rejects(mod.updateTask(id, { schedule: { mode: 'once', runAt: new Date(Date.now() + 60000).toISOString() } }), /已保存、未激活/);
+    assert.equal(mod.getStatus().activation, 'saved-inactive');
+    assert.equal(mod.getStatus().activeTimerCount, 0);
+    fault.mock.restore();
+    await mod.initialize({});
+    assert.equal(mod.getStatus().activeTimerCount, 1);
+    assert.deepEqual(mod.getConfig().config.history, data.history);
+});
+
+test('B01 Agent timeout remains pending through late success and reload', async t => {
+    const mod = require('../Plugin/VCPTaskAssistant/vcp-task-assistant');
+    const aa = require('../Plugin/AgentAssistant/AgentAssistant');
+    const file = path.join(root, 'VCPTaskAssistant/task-center-data.json');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ version: 1, globalEnabled: true, tasks: [],
+        settings: { maxHistory: 200 }, history: [] }));
+    await mod.initialize({});
+    t.after(() => mod.shutdown());
+    const { id } = await mod.createTask({ name: 'timeout', agents: ['Synthetic', 'Other'], type: 'custom_prompt',
+        schedule: { mode: 'interval' }, payload: { promptTemplate: 'test' } });
+    const late = Promise.withResolvers();
+    const dispatch = t.mock.method(aa, 'processToolCall', () => late.promise);
+    const original = global.setTimeout;
+    t.mock.method(global, 'setTimeout', (fn, ms, ...args) => {
+        if (ms !== 180000) return original(fn, ms, ...args);
+        const timer = original(fn, 1);
+        return { unref() {}, [Symbol.toPrimitive]: () => +timer };
+    });
+    await assert.rejects(mod.triggerTask(id), /执行结果待核/);
+    assert.equal(mod.getStatus().activeTimerCount, 0);
+    assert.deepEqual(mod.getStatus().pendingReview, [id]);
+    assert.deepEqual(mod.getStatus().history[0].unsentAgents, ['Other']);
+    late.resolve({ status: 'success' });
+    await mod.initialize({});
+    assert.equal(mod.getStatus().activeTimerCount, 0);
+    assert.deepEqual(mod.getStatus().pendingReview, [id]);
+    await assert.rejects(mod.triggerTask(id), /待核/);
+    assert.equal(dispatch.mock.callCount(), 1);
 });

@@ -2347,7 +2347,8 @@ class LinuxShellExecutor {
                         ...security.auditEntry, status: 'pending'
                     });
                 } catch (error) {
-                    blocks.push({ hostId, status: 'error', durationMs: 0, output: '未派发: ' + error.message });
+                    blocks.push({ hostId, status: 'error', durationMs: 0, auditDenied: true,
+                        output: '未派发: ' + error.message });
                     break;
                 }
             }
@@ -2384,8 +2385,16 @@ class LinuxShellExecutor {
                 try {
                     await this.auditLogger.log(security.auditEntry);
                 } catch (error) {
-                    block.output = (block.output || '') + '\n已派发，审计回执待核: ' + error.message;
-                    break;
+                    const completedCount = blocks.filter(item => item.status === 'completed').length;
+                    const notDispatchedCount = commands.length - blocks.length;
+                    return {
+                        hostId, status: 'error', terminalId, taskId: block.taskId,
+                        completedCount, notDispatchedCount,
+                        auditPending: { dispatchId: security.auditEntry.dispatchId, executionStatus: block.status },
+                        durationMs: blocks.reduce((sum, item) => sum + item.durationMs, 0),
+                        output: blocks.map(item => item.output).filter(Boolean).join('\n'),
+                        note: `已完成 ${completedCount}，后续未派发 ${notDispatchedCount}。审计回执待核，请勿重发: ${error.message}`
+                    };
                 }
             }
 
@@ -2437,6 +2446,7 @@ class LinuxShellExecutor {
             terminalId,
             note,
             commandCount: blocks.length,
+            ...(last.auditDenied && { auditDenied: true }),
             preset: presetInfo || undefined,
             executionType: hostConfig.type || 'local'
         };
@@ -2713,7 +2723,12 @@ function buildDetachedBody(task, partialLog, waitMs, immediate = false) {
 function makeMultiToolResult(blocks, extra = {}) {
     const normalized = (blocks || []).filter(Boolean);
     const text = HostOutputFormatter.renderBlocks(normalized);
-    return HostOutputFormatter.buildToolResult(text, normalized, extra);
+    const result = HostOutputFormatter.buildToolResult(text, normalized, extra);
+    if (normalized.some(block => block.auditPending || block.auditDenied)) {
+        result.status = 'error';
+        result.error = text;
+    }
+    return result;
 }
 
 function makeToolResult(block, extra = {}) {

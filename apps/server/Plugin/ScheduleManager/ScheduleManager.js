@@ -6,11 +6,6 @@ async function handleRequest(request) {
 
     switch (command) {
         case 'AddSchedule':
-            // 时间格式校验 (简单校验 YYYY-MM-DD HH:mm 或类似格式)
-            if (!request.time || !/^\d{4}-\d{1,2}-\d{1,2}/.test(request.time)) {
-                return { status: 'error', error: `无效的时间格式: ${request.time}。请使用 YYYY-MM-DD HH:mm 格式。` };
-            }
-
             const newSchedule = await store.save(request.time, request.content || request.text || request.title || request.event);
             return { status: 'success', result: `日程已添加。ID: ${newSchedule.id}` };
 
@@ -48,7 +43,7 @@ async function main() {
                 }
                 const request = JSON.parse(inputData);
                 const response = await handleRequest(request).catch(error => ({
-                    status: 'error', error: '日程存储失败: ' + error.message
+                    status: 'error', error: error.code === 'INVALID_SCHEDULE' ? error.message : '日程存储失败: ' + error.message
                 }));
                 console.log(JSON.stringify(response));
             } catch (e) {

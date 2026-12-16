@@ -49,20 +49,6 @@ function broadcastStatusUpdate() {
     logDebug('broadcastStatusUpdate: task state changed');
 }
 
-function ensureDataShape(input) {
-    const data = input && typeof input === 'object' ? input : {};
-    const settings = data.settings && typeof data.settings === 'object' ? data.settings : {};
-    return {
-        version: 1,
-        globalEnabled: !!data.globalEnabled,
-        settings: {
-            maxHistory: Math.max(parseInt(settings.maxHistory, 10) || MAX_HISTORY, 20)
-        },
-        tasks: Array.isArray(data.tasks) ? data.tasks.map(normalizeTask).filter(Boolean) : [],
-        history: Array.isArray(data.history) ? data.history.slice(-MAX_HISTORY) : []
-    };
-}
-
 function slugify(value) {
     return String(value || '')
         .toLowerCase()
@@ -185,14 +171,46 @@ function serial(operation) {
     return result;
 }
 
+// Only new tasks may receive defaults. Never infer execution permissions,
+// dispatch parameters or the previous execution outcome from a damaged file.
+function validateTask(task) {
+    const text = value => typeof value === 'string' && value.trim().length > 0;
+    const positive = value => Number.isSafeInteger(value) && value > 0;
+    const timing = task?.schedule;
+    if (!text(task?.id) || !text(task.name) || typeof task.enabled !== 'boolean'
+        || !['forum_patrol', 'custom_prompt'].includes(task.type)
+        || !['once', 'interval', 'manual', 'cron'].includes(timing?.mode)
+        || !Array.isArray(task.targets?.agents) || !task.targets.agents.length || !task.targets.agents.every(text)
+        || typeof task.runtime?.running !== 'boolean'
+        || !['runCount', 'successCount', 'errorCount'].every(key =>
+            Number.isSafeInteger(task.runtime[key]) && task.runtime[key] >= 0)
+        || !text(task.meta?.createdAt) || !text(task.meta?.updatedAt)
+        || typeof task.dispatch?.temporaryContact !== 'boolean' || typeof task.dispatch.taskDelegation !== 'boolean'
+        || !text(task.dispatch.maid) || !text(task.payload?.promptTemplate)
+        || (task.type === 'forum_patrol' && (typeof task.payload.includeForumPostList !== 'boolean'
+            || !positive(task.payload.maxPosts) || !text(task.payload.forumListPlaceholder)))) {
+        throw Error('任务关键字段损坏，保留原件');
+    }
+    if (timing.mode === 'interval' && (!positive(timing.intervalMinutes) || timing.intervalMinutes < MIN_INTERVAL_MINUTES)) {
+        throw Error('任务间隔无效');
+    }
+    if (timing.mode === 'once' && (!text(timing.runAt) || !Number.isFinite(Date.parse(timing.runAt)))) {
+        throw Error('一次性任务必须指定有效执行时间');
+    }
+    if (timing.mode === 'cron') {
+        if (!text(timing.cronValue)) throw Error('缺少 CRON 表达式');
+        // Validate with the scheduler's own parser without registering a job.
+        require('node:module').createRequire(require.resolve('node-schedule'))('cron-parser')
+            .parseExpression(timing.cronValue);
+    }
+}
+
 function validate(data) {
     if (data?.version !== 1 || !Array.isArray(data.tasks) || !Array.isArray(data.history)
-        || typeof data.globalEnabled !== 'boolean'
-        || data.tasks.some(t => !t?.id || typeof t.id !== 'string' || !t.schedule
-            || !['once', 'interval', 'manual', 'cron'].includes(t.schedule.mode))
-        || new Set(data.tasks.map(t => t.id)).size !== data.tasks.length) {
-        throw Error('任务数据损坏或版本冲突，保留原件');
-    }
+        || typeof data.globalEnabled !== 'boolean' || !Number.isSafeInteger(data.settings?.maxHistory)
+        || data.settings.maxHistory < 20) throw Error('任务数据损坏或版本冲突，保留原件');
+    data.tasks.forEach(validateTask);
+    if (new Set(data.tasks.map(t => t.id)).size !== data.tasks.length) throw Error('重复任务 ID，保留原件');
 }
 
 async function loadData() {
@@ -210,7 +228,7 @@ async function loadData() {
         }
         const parsed = JSON.parse(raw);
         validate(parsed);
-        taskCenterData = ensureDataShape(parsed);
+        taskCenterData = parsed;
         revision = raw;
     });
     rebuildScheduler();
@@ -256,9 +274,10 @@ async function wakeUpAgent(agentName, prompt, dispatchConfig = {}) {
     const temporaryContact = dispatchConfig.temporaryContact !== false ? 'true' : undefined;
     const taskDelegation = dispatchConfig.taskDelegation ? 'true' : undefined;
 
+    let timer;
     const timeoutPromise = new Promise((_, reject) => {
-        const timer = setTimeout(() => {
-            reject(new Error(`唤醒Agent超时 (${WAKEUP_TIMEOUT_MS / 1000}s): ${agentName}`));
+        timer = setTimeout(() => {
+            reject(Object.assign(Error('唤醒超时，执行结果待核: ' + agentName), { code: 'WAKEUP_PENDING', agentName }));
         }, WAKEUP_TIMEOUT_MS);
         if (timer.unref) timer.unref();
     });
@@ -272,7 +291,7 @@ async function wakeUpAgent(agentName, prompt, dispatchConfig = {}) {
             task_delegation: taskDelegation
         }),
         timeoutPromise
-    ]);
+    ]).finally(() => clearTimeout(timer));
 
     return {
         status: 200,
@@ -382,6 +401,20 @@ async function executeTask(taskId, triggerSource = 'scheduler', timer) {
                     });
                 }
             } catch (agentErr) {
+                if (agentErr.code === 'WAKEUP_PENDING') {
+                    clearTaskTimer(taskId);
+                    task.runtime.lastError = agentErr.message;
+                    task.runtime.lastResult = 'pending_review';
+                    task.runtime.nextRunTime = null;
+                    await finish({
+                        id: 'run_' + Date.now(), taskId, taskName: task.name, type: task.type, triggerSource,
+                        startedAt: startedAt.toISOString(), status: 'pending_review', pendingAgent: agentName,
+                        agents: dispatchResults.map(r => r.agentName), failedAgents: dispatchErrors.map(e => e.agentName),
+                        unsentAgents: agentsToExecute.slice(dispatchResults.length + dispatchErrors.length + 1),
+                        originalAgents: task.targets.agents, randomTag, message: agentErr.message
+                    });
+                    throw agentErr;
+                }
                 const errMsg = `Agent ${agentName} 派发异常: ${agentErr.message}`;
                 console.error(`[TaskAssistant] ${errMsg}`);
                 dispatchErrors.push({ agentName, error: errMsg });
@@ -417,8 +450,6 @@ async function executeTask(taskId, triggerSource = 'scheduler', timer) {
                 randomTag,
                 message: errorSummary
             });
-
-
             throw new Error(errorSummary);
         }
 
@@ -450,8 +481,6 @@ async function executeTask(taskId, triggerSource = 'scheduler', timer) {
             randomTag,
             message: resultMsg
         });
-
-
         return {
             success: true,
             message: resultMsg,
@@ -460,7 +489,7 @@ async function executeTask(taskId, triggerSource = 'scheduler', timer) {
         };
     } catch (e) {
         // 仅处理 buildTaskPrompt / 随机过滤 等前置阶段的异常，以及全部 Agent 失败时的 rethrow
-        if (task.runtime.running) {
+        if (task.runtime.running && inFlight.has(taskId)) {
             // 前置阶段异常（prompt构建失败等），需要手动更新 runtime
             const finishedAt = new Date();
             task.runtime.running = false;
@@ -486,8 +515,6 @@ async function executeTask(taskId, triggerSource = 'scheduler', timer) {
                 randomTag,
                 message: e.message
             });
-
-
         }
         throw e;
     }
@@ -546,7 +573,8 @@ function scheduleTask(task) {
                 });
                 task.runtime.nextRunTime = runAt.toISOString();
             } else {
-                task.runtime.nextRunTime = '时间无效或已过';
+                task.runtime.nextRunTime = '执行时间已过';
+                return;
             }
         } else if (mode === 'interval') {
             const intervalMinutes = Math.max(task.schedule.intervalMinutes || 60, MIN_INTERVAL_MINUTES);
@@ -561,7 +589,16 @@ function scheduleTask(task) {
                 }
                 if (activeTimers.get(task.id) !== job) return;
                 const againTime = new Date(Date.now() + intervalMs);
-                job = schedule.scheduleJob(againTime, runAndReschedule);
+                try {
+                    job = schedule.scheduleJob(againTime, runAndReschedule);
+                    if (!job) throw Error('调度器未创建任务');
+                } catch (error) {
+                    activeTimers.delete(task.id);
+                    activation = 'saved-inactive';
+                    getTaskById(task.id).runtime.nextRunTime = '调度错误';
+                    console.error('[TaskAssistant] interval 已保存、未激活:', error.message);
+                    return;
+                }
                 activeTimers.set(task.id, job);
                 getTaskById(task.id).runtime.nextRunTime = againTime.toISOString();
                 broadcastStatusUpdate();
@@ -587,7 +624,7 @@ function scheduleTask(task) {
         }
 
         if (job) activeTimers.set(task.id, job);
-        else if (mode !== 'once') throw Error('调度器未创建任务');
+        else throw Error('调度器未创建任务');
     } catch (err) {
         task.runtime.nextRunTime = '调度错误';
         throw Error('任务 ' + task.id + ': ' + err.message);
@@ -655,6 +692,12 @@ function getTaskTemplate(type = 'forum_patrol') {
 }
 
 function sanitizeTaskInput(input) {
+    if (!input || (input.enabled !== undefined && typeof input.enabled !== 'boolean')
+        || (input.type !== undefined && !['forum_patrol', 'custom_prompt'].includes(input.type))
+        || (input.schedule?.mode !== undefined && !['interval', 'once', 'manual', 'cron'].includes(input.schedule.mode))
+        || (input.dispatch?.taskDelegation !== undefined && typeof input.dispatch.taskDelegation !== 'boolean')) {
+        throw Error('任务类型、调度模式或开关无效');
+    }
     const task = normalizeTask(input);
 
     if (!task.name) {
@@ -693,7 +736,7 @@ function getStatus() {
     return structuredClone({
         activation,
         pendingReview: taskCenterData.tasks.filter(t => t.runtime.running && !inFlight.has(t.id)).map(t => t.id),
-        globalEnabled: taskCenterData.globalEnabled,
+        globalEnabled: activation === 'active' && taskCenterData.globalEnabled,
         activeTimerCount: activeTimers.size,
         activeTimers: Array.from(activeTimers.keys()),
         tasks: taskCenterData.tasks.map(task => ({
@@ -719,6 +762,9 @@ async function updateConfig(newConfig) {
         if (data.tasks.some(t => t.runtime.running)) throw Error('任务执行中或待核，请勿覆盖');
         for (const task of tasks) {
             task.runtime = data.tasks.find(t => t.id === task.id)?.runtime || createDefaultRuntime();
+        }
+        if (newConfig.globalEnabled !== undefined && typeof newConfig.globalEnabled !== 'boolean') {
+            throw Error('全局开关无效');
         }
         data.globalEnabled = !!newConfig.globalEnabled;
         if (newConfig.settings) data.settings.maxHistory = Math.max(parseInt(newConfig.settings.maxHistory, 10) || MAX_HISTORY, 20);
