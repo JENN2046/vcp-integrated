@@ -159,9 +159,14 @@ class Commitments {
         // Never elevate message text into a system prompt. Neutralize template,
         // diary and tool delimiters before the native preprocessor sees them.
         const quote=text=>text.replace(/[{}<>\[\]]/gu,ch=>String.fromCharCode(ch.charCodeAt(0)+0xfee0));
+        const explainRevision=/(?:原(?:始|来|先)?(?:的)?(?:目标|委托|意图|要求)|(?:目标|委托|意图|责任).{0,10}(?:怎么改|如何改|变更|修订|修改)|(?:修订|变更|修改)(?:依据|来源|记录|历史|过程|前|了什么))/u.test(row.text);
         const records=facts.slice(0,12).map(item=>{
             const info=item.progress;
             const row=[item.state==='paused'?'已暂停':info?.label||'已接纳，未取得后台执行权',quote(item.goal.slice(0,240))];
+            if(explainRevision && item.intentVersion>1){
+                row.push('当前目标依据：用户签署的第'+item.intentVersion+'版修订');
+                row.push('原目标（已被替代，仅供追溯） '+quote(item.originalGoal.slice(0,240)));
+            }
             if(info?.decision)row.push('验收说明 '+quote(info.decision.slice(0,220)));
             if(info?.last?.reviewer)row.push('最近一次交付的复核模型 '+info.last.reviewer);
             if(info?.feedback && info.state==='revise')row.push('正在处理的反馈 '+quote(info.feedback.slice(0,180)));
