@@ -107,7 +107,9 @@ async function listClusters({ clusterName, chainName }) {
     let result = `共找到 ${targetFolders.size} 个簇文件夹:\n`;
 
     for (const folderName of [...targetFolders].sort()) {
-        const dirPath = await clusterPathFor(folderName);
+        let dirPath;
+        try { dirPath = await clusterPathFor(folderName); }
+        catch { return { success:false, error:'Invalid thought cluster directory' }; }
 
         try {
             const stat = await fs.stat(dirPath);

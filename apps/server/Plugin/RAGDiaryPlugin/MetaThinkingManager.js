@@ -4,6 +4,7 @@ const diaryAuthority = require('../../modules/nativeDiaryAuthority');
 
 const fs = require('fs').promises;
 const path = require('path');
+const { spaceOf, compatible } = require('./vectorSpace');
 
 class MetaThinkingManager {
     constructor(ragPlugin) {
@@ -47,6 +48,10 @@ class MetaThinkingManager {
                         // Cache not found or corrupt
                     }
 
+                    if (cache && !compatible(this.ragPlugin, cache.space, Object.values(cache.vectors || {}))) {
+                        console.warn('[MetaThinkingManager] 模型签名或维度不匹配，保留原缓存，跳过主题向量。');
+                        return;
+                    }
                     if (cache && cache.sourceHash === currentMetaChainHash) {
                         console.log('[MetaThinkingManager] 元思考链主题向量缓存有效，从磁盘加载...');
                         this.metaChainThemeVectors = cache.vectors;
@@ -70,6 +75,7 @@ class MetaThinkingManager {
         console.log('[MetaThinkingManager] 正在为所有元思考链主题请求 Embedding API...');
         this.metaChainThemeVectors = {}; // 清空旧的内存缓存
 
+        const space = spaceOf(this.ragPlugin);
         const chainNames = Object.keys(this.metaThinkingChains.chains || {});
 
         for (const chainName of chainNames) {
@@ -89,7 +95,12 @@ class MetaThinkingManager {
             }
         }
 
+        if (!compatible(this.ragPlugin, space, Object.values(this.metaChainThemeVectors))) {
+            this.metaChainThemeVectors = {};
+            throw Error('META_CHAIN_VECTOR_DIMENSION_MISMATCH');
+        }
         const newCache = {
+            space,
             sourceHash: configHash,
             createdAt: new Date().toISOString(),
             vectors: this.metaChainThemeVectors,

@@ -96,3 +96,32 @@ test('platform search binaries find synthetic code and diary text and enforce cu
     await grant([folder]);
     assert.doesNotMatch(JSON.stringify(await query()),/sample.md/);
 });
+
+test('mismatched signature or dimensions cannot replace a previous generation of derived vectors',async t=>{
+    const root2=await fs.mkdtemp(path.join(root,'signature-'));
+    const prev=process.env.RAG_NATIVE_STATE_DIR;
+    t.after(()=>{process.env.RAG_NATIVE_STATE_DIR=prev;});
+    process.env.RAG_NATIVE_STATE_DIR=root2;
+    const Groups=require('../Plugin/RAGDiaryPlugin/SemanticGroupManager');
+    const Meta=require('../Plugin/RAGDiaryPlugin/MetaThinkingManager');
+    const write=(name,data)=>fs.writeFile(path.join(root2,name),JSON.stringify(data));
+    await write('meta_thinking_chains.json',{chains:{Ocean:{clusters:['回声簇']}}});
+    await write('semantic_groups.json',{groups:{sea:{words:['beacon']}}});
+    await fs.mkdir(root2+'/semantic_vectors');
+    let calls=0;
+    async function load(modelSig,dimension) {
+        const rag={vectorDBManager:{config:{modelSig,dimension}},getSingleEmbeddingCached:async()=>{calls++;return [0,1];}};
+        const g=new Groups(rag,{defer:true}), m=new Meta(rag);
+        await g.loadGroups();
+        await m.loadConfig();
+        return [g.groupVectorCache.size,Object.keys(m.metaChainThemeVectors).length];
+    }
+    assert.deepEqual(await load('A',2),[1,1]);
+    const bytes=()=>Promise.all(['semantic_groups.json','meta_chain_vector_cache.json'].map(f=>fs.readFile(root2+'/'+f)));
+    const before=await bytes();
+    assert.deepEqual(await load('B',2),[0,0]);
+    assert.deepEqual(await load('A',3),[0,0]);
+    assert.deepEqual(await load('A',2),[1,1]);
+    assert.equal(calls,2);
+    assert.deepEqual(await bytes(),before);
+});
