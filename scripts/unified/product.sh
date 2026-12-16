@@ -15,9 +15,20 @@ const fs=require('node:fs'),net=require('node:net');
 const [root,action]=process.argv.slice(2),path=root+'/runtime/control.sock';
 const c=net.connect(path,()=>c.write(action));
 c.on('error',e=>{if(['ENOENT','ECONNREFUSED'].includes(e.code))console.log('隔离版未运行。');else throw e});
-c.on('data',()=>{
+c.on('data',data=>{
     c.end();
-    if(action!=='stop'){console.log('隔离版正在运行。');return;}
+    if(action!=='stop'){
+        let h;
+        try{h=JSON.parse(data)}catch{console.log('统一隔离版状态暂不可用。');return}
+        const a=h.responsibilities;
+        const mode=h.core!=='online'?'Core 离线':h.background?'仅后台在线':'桌面和 Core 在线';
+        const trust={enrolled:'已登记', 'anchor-lost':'原信任锚不可用，禁止后台推进',unverified:'暂未核实'};
+        console.log('VCP R3 统一隔离版 · '+mode+'\n签署身份 '+(trust[h.authority]||'请在桌面核对登记状态'));
+        if(a)console.log('接纳 '+a.accepted+' · 已暂停 '+a.paused+' · 已到期 '+a.expired+' · 待核 '+a.unconfirmed+' · 阻塞 '+a.blocked+
+            (a.nextDue?'\n下次检查 '+new Date(a.nextDue).toLocaleString('zh-CN',{timeZone:'Asia/Taipei'}):''));
+        console.log('隔离工程 '+h.workspace+'\n资料请投入长期责任卡片标明的对应子目录。');
+        return;
+    }
     const end=Date.now()+30000;
     const watch=setInterval(()=>{
         if(!fs.existsSync(path)){clearInterval(watch);console.log('隔离版已退出。');}

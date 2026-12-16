@@ -17,7 +17,7 @@ if(attempt.status===1){
     const c=net.connect(root+'/runtime/control.sock',()=>c.write('focus'));
     c.on('error',()=>process.exit(0)).on('data',()=>c.end());
     setTimeout(()=>c.destroy(),1000).unref();
-    console.log('R3 统一 已在启动或运行。');
+    console.log('已请求打开统一版原窗口。');
     return;
 }
 if(attempt.status!==0)throw Error('Cannot lock isolated profile');
@@ -34,13 +34,14 @@ if(qa){
 const channel=relay(qa&&process.env.R11_FIXTURE?{fixture:require(process.env.R11_FIXTURE)}:{});
 let host,desktop,ending=false,quitting=false;
 function child(command,args,options){
-    const proc=spawn(command,args,{cwd:root,env:options,stdio:['ignore',log,log]});
+    const proc=spawn(command,args,{cwd:root,env:options,stdio:command===process.execPath?['ignore',log,log,'ipc']:['ignore',log,log]});
     proc.done=once(proc,'exit');
     return proc;
 }
 function startHost(){
     host=child(process.execPath,[path.join(__dirname,'host/start.cjs')],{...env,
         R11_API_URL:'http://127.0.0.1:'+channel.server.address().port,R11_API_KEY:channel.token});
+    host.done.then(()=>{if(!ending&&!qa){info('Core offline');stop()}}).catch(()=>stop());
     return host;
 }
 function ready(){
@@ -55,15 +56,36 @@ async function waitHost(){
     throw Error('Isolated Core not ready');
 }
 const socket=root+'/runtime/control.sock';
+const marker=root+'/profile/.keep-core';
+let finish;
+const stopped=new Promise(resolve=>{finish=resolve});
+async function status(){
+    const core=await ready();
+    let health={authority:'unverified'};
+    if(core&&host.connected){
+        const id=require('node:crypto').randomUUID();
+        health=await new Promise(resolve=>{
+            const done=value=>{clearTimeout(timer);host.off('message',listener);resolve(value)};
+            const listener=msg=>{if(msg?.id===id&&msg.kind==='r3:status-result')done(msg.health)};
+            const timer=setTimeout(()=>done(health),1800);
+            host.on('message',listener);
+            host.send({kind:'r3:status',id},err=>{if(err)done(health)});
+        });
+    }
+    return {core:core?'online':'offline',desktop:desktop?'open':'closed',background:core&&!desktop&&!ending,
+        ...health,materials:root+'/host/responsibility/inbox',workspace:root+'/workspace'};
+}
 const control=net.createServer(c=>{
     c.on('error',()=>{});
     c.once('data',async data=>{
-        const cmd=data.toString().trim();
-        if(cmd==='stop'){c.end('stopping\n');stop();}
-        else if(qa&&cmd==='offline'){host.kill('SIGTERM');await host.done;c.end('offline\n')}
-        else if(qa&&cmd==='online'&&host.exitCode!==null){try{startHost();await waitHost();c.end('online\n')}catch{c.end('error\n')}}
-        else if(cmd==='focus'){if(!ending&&!quitting)request('focus');c.end('running\n')}
-        else c.end('running\n');
+        try{
+            const cmd=data.toString().trim();
+            if(cmd==='stop'){c.end('stopping\n');stop();}
+            else if(qa&&cmd==='offline'){host.kill('SIGTERM');await host.done;c.end('offline\n')}
+            else if(qa&&cmd==='online'&&host.exitCode!==null){startHost();await waitHost();c.end('online\n')}
+            else if(cmd==='focus'){if(!ending&&!quitting)open();c.end('running\n')}
+            else c.end(JSON.stringify(await status())+'\n');
+        }catch{c.end('unavailable\n')}
     });
 });
 function request(action){
@@ -75,28 +97,44 @@ function stop(){
     if(ending||quitting)return;
     if(desktop){
         quitting=true;
-        // Let the application decide whether a guarded quit is safe.
         request('quit');
         setTimeout(()=>{quitting=false},4000).unref();
-    }else ending=true;
+    }else{ending=true;finish()}
 }
+function open(){
+    if(desktop)return request('focus');
+    if(!running)return;
+    fs.rmSync(marker,{force:true});
+    fs.rmSync(root+'/profile/.launcher-request',{force:true});
+    const ui={...env,R11_DESKTOP:dir,DISPLAY:process.env.DISPLAY,XDG_CURRENT_DESKTOP:'GNOME',NO_AT_BRIDGE:'1'};
+    if(process.env.XAUTHORITY)ui.XAUTHORITY=process.env.XAUTHORITY;
+    desktop=child('/usr/bin/dbus-run-session',['--',process.execPath,path.join(__dirname,'desktop.cjs')],ui);
+    desktop.done.then(([code])=>{
+        info('Desktop exit '+code);
+        desktop=null;
+        if(code===0 && !quitting && !ending && fs.existsSync(marker) && fs.readFileSync(marker,'utf8')==='yes'){
+            fs.unlinkSync(marker);
+            info('Background explicitly selected');
+        }else{
+            if(code!==0)process.exitCode=1;
+            finish();
+        }
+    }).catch(()=>{process.exitCode=1;finish()});
+}
+let running=false;
 async function main(){
     fs.rmSync(socket,{force:true});
-    fs.rmSync(root+'/profile/.launcher-request',{force:true});
     control.listen(socket);
-    channel.server.listen(0,'127.0.0.1');
+    // The signed endpoint is part of the grant. Do not rotate it on restart.
+    channel.server.listen(Number(port)+3,'127.0.0.1');
     await once(channel.server,'listening');
     startHost();
     await waitHost();
     if(ending)return;
-    info('Core ready. Opening isolated desktop.');
-    const ui={...env,R11_DESKTOP:dir,DISPLAY:process.env.DISPLAY,XDG_CURRENT_DESKTOP:'GNOME',NO_AT_BRIDGE:'1'};
-    if(process.env.XAUTHORITY)ui.XAUTHORITY=process.env.XAUTHORITY;
-    if(qa)ui.R11_TEST_PORT=qa;
-    desktop=child('/usr/bin/dbus-run-session',['--',process.execPath,path.join(__dirname,'desktop.cjs')],ui);
-    const [code]=await desktop.done;
-    info('Desktop exit '+code);
-    if(code!==0)process.exitCode=1;
+    info('Core ready. Opening unified desktop.');
+    running=true;
+    open();
+    await stopped;
 }
 process.on('SIGTERM',stop).on('SIGINT',stop);
 main().catch(e=>{info(e.message);process.exitCode=1}).finally(async()=>{

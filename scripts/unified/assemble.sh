@@ -30,7 +30,12 @@ for side in desktop server; do
     ln -s ../../../../packages/core-rules "$p/core-rules"
 done
 ln -s ../../../desktop/modules/chat/historyWindow "$dest/apps/server/node_modules/@vcp/native-history-window"
-for dep in axios cheerio turndown; do
+pf=apps/desktop/VCPDistributedServer/Plugin/ProjectForge/bin/linux-x64/projectforge_indexer
+install -D -m700 "$pf" "$dest/$pf"
+mkdir -p "$dest/apps/desktop/node_modules/"{@babel,@eslint}
+cp -a apps/desktop/node_modules/@babel/parser "$dest/apps/desktop/node_modules/@babel/"
+ln -s ../../../server/node_modules/@eslint/js "$dest/apps/desktop/node_modules/@eslint/js"
+for dep in axios cheerio turndown eslint globals diff-match-patch glob; do
     ln -s "../../server/node_modules/$dep" "$dest/apps/desktop/node_modules/$dep"
 done
 (cd "$dest"; "$out/bin/node" apps/desktop/scripts/build-shared-renderer-rules.cjs)

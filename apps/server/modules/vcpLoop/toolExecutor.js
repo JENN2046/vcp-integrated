@@ -595,7 +595,7 @@ class ToolExecutor {
     if (result && typeof result === 'object' && result.__vcpArcheryNoReplySilent) {
       try {
         const vcpLogFunctions = this.pluginManager?.getVCPLogFunctions?.();
-        if (!nativeExecution.isInlineAssistant() && typeof vcpLogFunctions?.pushVcpInfo === 'function') {
+        if (!nativeExecution.isInlineAssistant() && !nativeExecution.currentResearch() && !nativeExecution.currentDelegation() && typeof vcpLogFunctions?.pushVcpInfo === 'function') {
           vcpLogFunctions.pushVcpInfo({
             type: 'TOOL_NO_REPLY_ACCEPTED',
             toolName,
@@ -773,7 +773,7 @@ class ToolExecutor {
   }
 
   _broadcast(toolName, status, content) {
-    if (nativeExecution.isInlineAssistant()) return;
+    if (nativeExecution.isInlineAssistant() || nativeExecution.currentResearch() || nativeExecution.currentDelegation()) return;
     if (nativeExecution.isCoreTurn() && ['AgentAssistant','ToolCallRecordQuery'].includes(toolName)) content = undefined;
     this.webSocketServer?.broadcast?.({
       type: 'vcp_log',

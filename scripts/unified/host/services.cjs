@@ -5,7 +5,7 @@ const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 let ready = 0, stopping = false;
 function launch(file, marker) {
-    const worker = spawn(process.execPath, [file], { stdio: ['ignore','pipe',2] });
+    const worker = spawn(process.execPath, [file], { stdio: file==='server.js' ? ['ignore','pipe',2,3,'ipc'] : ['ignore','pipe',2] });
     const lines = createInterface({ input: worker.stdout });
     lines.on('line', line => {
         console.error(line);
@@ -32,5 +32,11 @@ function stop() {
     admin.kill('SIGTERM');
     core.kill('SIGTERM');
 }
+core.on('message',message=>{
+    if (['registration-ready','r3:status-result'].includes(message?.kind)) console.log(JSON.stringify(message));
+});
+createInterface({input:process.stdin}).on('line',line=>{
+    if(!stopping && core.connected) core.send(JSON.parse(line));
+});
 // bwrap itself does not forward SIGTERM. The outer launcher owns this pipe.
 process.stdin.once('end', stop).resume();

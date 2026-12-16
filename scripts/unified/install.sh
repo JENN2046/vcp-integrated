@@ -10,9 +10,9 @@ for tool in bwrap openssl zstd gnome-keyring-daemon dbus-run-session flock; do c
 test -u /opt/google/chrome/chrome-sandbox
 mkdir -p "$base"
 [[ -O "$base" && "$(realpath "$base")" == "$base" && ! -L "$base" ]]
-if [[ ! -f "$base/.r11" ]]; then
+if [[ ! -f "$base/.unified3" ]]; then
     [[ -z $(ls -A "$base") ]] || { echo '目标目录已有其他内容，保留原状。' >&2;exit 2; }
-    printf 'VCP Integrated R3 统一\n' > "$base/.r11"
+    printf 'VCP Integrated R3 统一\n' > "$base/.unified3"
 fi
 mkdir -p "$base/versions" "$base/state/runtime"
 exec 8>"$base/state/runtime/launcher.lock"

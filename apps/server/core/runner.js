@@ -446,7 +446,7 @@ class CoreRunner {
                             storageId: this.store.storageId, workspace: topic.workspace, deviceId: topic.actor.deviceId
                         }
                     }),
-                    ...(external && { textOnly: true }),
+                    ...((external || config.proposalOnly) && { textOnly: true }),
                     ...(delegated && {delegation:this.followup().delegation(work)}),
                     trajectory: !followup && !external && this.trajectory?.scope(topic, work, {
                         kind: group ? 'group' : 'main', agentId: group ? agent.id : topic.ownerId, agentName: agent.name

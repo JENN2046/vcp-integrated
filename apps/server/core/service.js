@@ -393,7 +393,7 @@ class CoreService {
                 config: actor.kind === 'dws' ? { ...config, externalActor: actor.identity } :
                     this.commitments && topic.ownerType === 'agent' && ['desktop', 'mobile'].includes(actor.kind) &&
                     !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId
-                        ? { ...config, replyRecovery: 'receipt-notice-v1' } : config,
+                        ? { ...config, replyRecovery: 'receipt-notice-v1', ...(this.commitments.isProposal?.(text) && {proposalOnly:true}) } : config,
                 ...(options.externalSource && { externalSource: options.externalSource }),
                 ...(actor.kind === 'dws' && options.externalSpeaker && {
                     senderName: options.externalSpeaker.name, historyMetadata: { externalSpeaker: options.externalSpeaker }

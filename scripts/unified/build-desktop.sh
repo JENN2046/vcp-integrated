@@ -7,6 +7,8 @@ cd "$(dirname "$0")/../../apps/desktop"
 assets=${R11_NATIVE_DIR:?set R11_NATIVE_DIR to verified immutable Linux runtime assets}
 out=${R11_STAGE:?absolute output directory required}
 [[ $out = /* && $assets = /* ]]
+# The unified Rust broker protocol must match this revision.
+echo "64a7e5271fbe5943d26c6d9e3e9644a9ed67bbc155fa0d19a7781f53bbc9eb60  $assets/VCPDistributedServer/Plugin/ProjectForge/bin/linux-x64/projectforge_indexer" | sha256sum --check
 for file in audio_engine/bin/linux-x64/audio_server rust_assistant_engine/runtime/assistant_core_server-Linux-X64/assistant_core_server VCPDistributedServer/Plugin/ProjectForge/bin/linux-x64/projectforge_indexer VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-x86_64-unknown-linux-gnu rust_voice_input_engine/runtime/linux-x64/vcp_voice_input_engine;do
     mkdir -p "$(dirname "$file")"
     if [[ -e $file ]] && git ls-files --error-unmatch "$file" &>/dev/null; then

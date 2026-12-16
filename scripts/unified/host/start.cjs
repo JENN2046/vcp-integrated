@@ -10,9 +10,11 @@ const address = '127.0.0.1';
 const server = host + '/apps/server';
 const source = path.resolve(__dirname, '../../..');
 
-function launch(vault) {
+const signing=require('./signing.cjs');
+function launch(vault,layout) {
     const args = ['--die-with-parent','--new-session','--unshare-pid','--unshare-ipc','--unshare-uts',
-        '--proc','/proc','--dev','/dev','--tmpfs','/tmp','--ro-bind','/usr','/usr','--symlink','usr/bin','/bin',
+        '--ro-bind','/etc/ssl/certs','/etc/ssl/certs','--ro-bind','/etc/resolv.conf','/etc/resolv.conf',
+        '--ro-bind','/etc/nsswitch.conf','/etc/nsswitch.conf','--proc','/proc','--dev','/dev',...layout.mount,'--tmpfs','/tmp','--ro-bind','/usr','/usr','--symlink','usr/bin','/bin',
         '--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64','--ro-bind','/etc/hosts','/etc/hosts',
         '--ro-bind',process.execPath,'/opt/bin/node','--ro-bind',__dirname + '/loopback.cjs','/opt/loopback.cjs',
         '--ro-bind', __dirname + '/services.cjs', '/opt/services.cjs',
@@ -31,7 +33,7 @@ function launch(vault) {
     }
     args.push('--chdir',server,'/opt/bin/node','/opt/services.cjs');
     const env = {
-        ...core, HOME: host + '/home', TMPDIR: host + '/tmp', LANG: 'C.UTF-8', PATH: '/opt/bin:/usr/bin:/bin',
+        ...core, ...layout.env, VCP_FORGE_ISOLATION_FD:'3', HOME: host + '/home', TMPDIR: host + '/tmp', LANG: 'C.UTF-8', PATH: '/opt/bin:/usr/bin:/bin',
         NODE_OPTIONS: '--require=/opt/loopback.cjs', TZ: 'Asia/Taipei', DEFAULT_TIMEZONE: 'Asia/Taipei',
         PORT: String(port), VCP_LOCAL_LISTEN_HOST: address, VCP_LOCAL_TRUST_DIR: vault,
         VCP_CORE_DEFAULT_AGENT_MODEL: model, VCP_CORE_RECOVERY_ADVICE: '1', VCP_CORE_CONTINUITY: '1',
@@ -47,8 +49,10 @@ function launch(vault) {
         ApiRetries: '1', MaxVCPLoopNonStream: '5', MaxVCPLoopStream: '5'
     };
     const log = fs.openSync(host + '/server.log','a');
-    const child = spawn('/usr/bin/bwrap',args,{ env, stdio: ['pipe','pipe',log] });
+    const child = spawn('/usr/bin/bwrap',args,{ env, stdio: ['pipe','pipe',log,'pipe'] });
     fs.closeSync(log);
+    const broker=source+'/apps/server/Plugin/ProjectForge/isolationHost.cjs';
+    require(broker)(child.stdio[3],path.dirname(host)+'/tmp');
     return child;
 }
 
@@ -61,7 +65,7 @@ function proxy() {
         const url = new URL(req.url, origin);
         if (url.origin !== origin || req.headers.host !== url.host || (req.headers.origin && req.headers.origin !== origin) ||
             !/^\/(core\/(api|ws)|mobile|admin_api|AdminPanel)(\/|$)/.test(url.pathname) ||
-            url.pathname.startsWith('/core/api/human-client')) {
+            (url.pathname.startsWith('/core/api/human-client') && !fs.existsSync(path.dirname(host)+'/profile/enrollment.ready'))) {
             return head ? socket.destroy() : socket.writeHead(403).end();
         }
         const headers = { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': url.host, 'x-forwarded-for': address };
@@ -102,19 +106,35 @@ async function start() {
     const fd = fs.openSync(host + '/lock', fs.constants.O_CREAT | fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     execFileSync('/usr/bin/flock', ['-n','3'], { stdio: ['ignore','ignore','ignore',fd] });
     const vault = await require('./prepare.cjs')();
-    const child = launch(vault);
+    const layout=signing.layout();
+    const child = launch(vault,layout);
+    child.stdin.on('error',()=>{});
+    process.on('message',msg=>{
+        if(msg?.kind==='r3:status'&&!child.stdin.destroyed) {
+            if(layout.env.VCP_R3_ANCHOR_LOST)process.send({kind:'r3:status-result',id:msg.id,health:{authority:'anchor-lost'}});
+            else child.stdin.write(JSON.stringify(msg)+'\n');
+        }
+    });
     let close = () => {};
     function stop() { close(); child.stdin.end(); }
     process.once('SIGTERM', stop).once('SIGINT', stop);
     child.once('exit', (code, signal) => {
+        if(process.connected)process.disconnect();
         close();
         fs.rmSync(vault, { recursive: true });
         process.exitCode = code ?? (signal === 'SIGTERM' ? 0 : 1);
     });
-    require('node:readline').createInterface({ input: child.stdout }).once('line', line => {
-        if (line !== 'ready' || child.stdin.writableEnded) return;
-        close = proxy();
-        console.log('Core ' + origin);
+    require('node:readline').createInterface({ input: child.stdout }).on('line', line => {
+        if (child.stdin.writableEnded) return;
+        if(line==='ready') {
+            close=proxy();
+            layout.start(child);
+            console.log('Core ' + origin);
+        } else {
+            const msg=JSON.parse(line);
+            if(msg.kind==='registration-ready')signing.acknowledge(msg.fingerprint);
+            if(msg.kind==='r3:status-result' && process.connected)process.send(msg);
+        }
     });
 }
 start().catch(error => { console.error(error.message); process.exitCode = 1; });

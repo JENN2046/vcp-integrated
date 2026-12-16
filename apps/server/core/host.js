@@ -89,14 +89,45 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
             // Authority recovery failure must close only the trusted surface.
             console.error('[Core] Trusted client admission unavailable:', error.code || error.message);
         }
-        if (env.VCP_CORE_R3_HOME) {
+        if (env.VCP_R3_ANCHOR_LOST==='1') core.commitmentUnavailable=true;
+        const localEnrollment = env.VCP_R3_ISOLATED_ENROLLMENT==='1' && env.VCP_CORE_R3_HOME && process.send &&
+            !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
+        if (env.VCP_CORE_R3_HOME && (!localEnrollment || env.VCP_CORE_R3_FINGERPRINT)) {
             try { require('../modules/commitments/host').attach(core,remoteOrigin,env); }
             catch (error) {
                 core.commitmentUnavailable = true;
                 console.warn('[Core] R3 chat unavailable', error.code || error.name);
             }
         }
-        if (env.VCP_CORE_R3_STATUS_IPC === '1' && env.VCP_CORE_R3_HOME && process.send &&
+        if (localEnrollment) {
+            // Only the private launcher pipe can propose the public fingerprint.
+            // The native keyring holder must still prove possession over HTTPS.
+            core.remote.isolatedEnrollment = true;
+            let fingerprint=env.VCP_CORE_R3_FINGERPRINT;
+            const listen=msg=>{
+                if (!process.connected || core.runner.draining) return;
+                if (msg?.kind==='enrollment' && /^[a-f0-9]{64}$/.test(msg.fingerprint)) {
+                    try {
+                        if (!fingerprint && !core.commitments && !core.remote.trustedHuman) {
+                            const native=require('../modules/commitments/host');
+                            native.provision(core,remoteOrigin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,msg.fingerprint);
+                            fingerprint=msg.fingerprint;
+                            native.attach(core,remoteOrigin,{...env,VCP_CORE_R3_FINGERPRINT:fingerprint});
+                        }
+                        if(core.commitments && fingerprint===msg.fingerprint)
+                            process.send({kind:'registration-ready',fingerprint});
+                    } catch(error) {
+                        core.commitmentUnavailable=true;
+                        console.error('[Core] Isolated enrollment unavailable', error.code||error.name);
+                    }
+                } else if (msg?.kind==='r3:status' && /^[0-9a-f-]{36}$/.test(msg.id)) {
+                    const health=require('../modules/commitments/health').readHealth(core,fingerprint);
+                    process.send({kind:'r3:status-result',id:msg.id,health});
+                }
+            };
+            process.on('message',listen);
+            core.closeIsolatedStatus=()=>process.off('message',listen);
+        } else if (env.VCP_CORE_R3_STATUS_IPC === '1' && env.VCP_CORE_R3_HOME && process.send &&
             !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY) {
             core.closeIsolatedStatus = require('../modules/commitments/health').listen(core, env.VCP_CORE_R3_FINGERPRINT);
         }

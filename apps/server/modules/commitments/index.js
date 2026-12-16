@@ -12,8 +12,8 @@ const transitions = {
 };
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const check = (ok, code='RESPONSIBILITY_INVALID', status=400) => { if (!ok) throw fail(code,status); };
-const inquiry = /(?:你|诺宝).{0,15}(?:还在负责|负责(?:什么|哪些)|答应过|承诺过|在跟进|手里还有|负责着|在忙什么|接手了什么|还有哪些事)|(?:长期责任|长期委托|交代的事|让你(?:跟进|研究|负责|留意)的|哪些事.{0,6}负责)/u;
-const suggest = /持续(?:关注|跟进|跟踪|追踪|负责|观察|研究|留意|探索|核对|验证|测试|评估|检查|维护|修复|开发)|长期(?:负责|跟进|跟踪|观察|研究)|帮我(?:留意|盯着)|等.{1,64}(?:到齐|到了|到达|恢复).{0,18}(?:后|就|再|帮我)/u;
+const inquiry = /(?:你|诺宝).{0,15}(?:还在负责|负责(?:什么|哪些)|答应过|承诺过|在跟进|手里还有|负责着|在忙什么|接手了什么|还有哪些事)|(?:长期责任|长期委托|交代的事|让你(?:跟进|研究|负责|留意)的|哪些事.{0,6}负责|(?:之前|昨天|上次|先前).{0,12}(?:那件事|交代|委托).{0,12}(?:怎么样|进度|进展|结果))/u;
+const suggest = /持续(?:关注|跟进|跟踪|追踪|负责|观察|研究|留意|探索|核对|验证|测试|评估|检查|维护|修复|开发)|长期(?:负责|跟进|跟踪|观察|研究)|(?:请|帮我|替我|交给你)(?:你)?(?:接手|接管|长期跟进)|帮我(?:留意|盯着)|等.{1,64}(?:到齐|到了|到达|恢复).{0,18}(?:后|就|再|帮我)/u;
 
 // All references come from Core. Restrict proposals to direct, unedited user
 // submissions. Neither an assistant reply nor a sponsored turn conveys consent.
@@ -24,6 +24,25 @@ class Commitments {
     permitted(actor,topic) {
         return topic.ownerType === 'agent' && ['desktop','mobile'].includes(actor.kind) &&
             this.core.topic(actor,topic.workspace,topic.key,'execute').ownerId === topic.ownerId;
+    }
+    isProposal(text) {
+        return suggest.test(text);
+    }
+    intent(actor,item) {
+        if (item.state==='revoked') return {goal:null};
+        const goal=this.resolve(actor,item);
+        if(!goal)return {goal:null};
+        const ref=item.current;
+        const originalGoal=this.resolve(actor,{...item,current:item.original});
+        if(!originalGoal)return {goal:null};
+        const intentVersion=this.store.db.prepare('SELECT version FROM sources WHERE message=? AND responsibility=?').get(ref.id,item.id)?.version;
+        // Only show the unedited, visible acknowledgement of this exact proposal.
+        const reply=this.core.store.db.prepare(`SELECT substr(m.content,1,600) AS text FROM works w
+            JOIN messages m ON w.reply_message_id=m.id AND w.conversation_id=m.conversation_id
+            WHERE w.conversation_id=? AND w.user_message_id=? AND w.status='completed'
+            AND json_extract(w.frozen_config_json,'$.proposalOnly')=1
+            AND m.role='assistant' AND m.deleted=0 AND m.rev=1 LIMIT 1`).get(ref.topic,ref.id);
+        return {goal,originalGoal,intentVersion,...(reply?.text && {understanding:reply.text})};
     }
     source(key,id) {
         return this.core.store.db.prepare(`SELECT m.id, m.rev, m.content AS text, m.conversation_id AS topic
@@ -76,15 +95,18 @@ class Commitments {
         let authority='unverified';
         try{authority=this.admission.store.enrollmentStatus(this.fingerprint,'vcp_chat.c2.r3');}
         catch{ /* reading a projection cannot repair or reset the signer */ }
-        const items=this.store.list(topic.ownerId).map(item=>({
+        const items=this.store.list(topic.ownerId).map(item=>{
+            const intent=this.intent(actor,item);
+            return {
             id:item.id, version:item.version, state:item.state, at:item.at,
             proposal:this.proposal(item),
-            goal:item.state==='revoked'?null:this.resolve(actor,item),
+            ...intent,
             ...(actor.kind==='desktop' && {review:this.progress?.review(item)}),
-            ...(item.progress && this.resolve(actor,item) && !['withdrawn','revoked'].includes(item.state) && {
+            ...(item.progress && intent.goal && !['withdrawn','revoked'].includes(item.state) && {
                 progress:this.progress.describe(item,actor)
             })
-        }));
+            };
+        });
         if(authority!=='enrolled'){
             for(const item of items){
                 const p=item.progress;
@@ -118,7 +140,7 @@ class Commitments {
         if (work.steering_count || !work.user_message_id || topic.ownerType!=='agent' || !['desktop','mobile'].includes(topic.actor.kind)) return;
         const row=this.source(topic.key,work.user_message_id);
         if (!row || row.rev!==1) return;
-        if (suggest.test(row.text)) return {instruction:'简短说明你理解的范围。不要推断签名状态。回复只需一句说明目标，一句说明“按长期责任区实际签署的范围生效”。不要要求重复确认，不引导上传私人材料。'};
+        if (suggest.test(row.text)) return {instruction:'[[VCPToolUse=Forbidden]] 本轮仅确认意图，不执行工具。简短说明你理解的范围。不要推断签名状态。回复只需一句说明目标，一句说明“按长期责任区实际签署的范围生效”。不要要求重复确认，不引导上传私人材料。'};
         if (!inquiry.test(row.text)) return;
         const items=this.view(topic.actor,topic)?.items;
         if (!items) return;
@@ -213,7 +235,13 @@ class Commitments {
             return {...base,scope:'dismiss-opportunity-v1',previousDigest:digest(this.resolve(actor,item))};
         }
         if(kind==='enable')check(!item.progress,'R3_RENEWAL_REQUIRED');
-        if(kind==='resume')check(this.resolve(actor,item),'RESPONSIBILITY_SOURCE_INVALID',409);
+        if(kind==='resume'){
+            check(this.resolve(actor,item),'RESPONSIBILITY_SOURCE_INVALID',409);
+            if(item.progress){
+                this.progress.check({...item,state:'accepted'});
+                base.resumeScope=item.progress.policy;
+            }
+        }
         if(release) {
             const review=this.progress.review(item);
             check(review && request.review && digest(request.review)===digest(review),'WORK_REVIEW_STALE',409);
