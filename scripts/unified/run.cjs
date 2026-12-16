@@ -39,16 +39,26 @@ const startupIssue=root+'/runtime/last-start-issue';
 fs.rmSync(startupIssue,{force:true});
 const exists=p=>!!fs.lstatSync(root+'/'+p,{throwIfNoEntry:false});
 if(['host/isolated-binding.json','host/responsibility','profile/.vcp-core','profile/enrollment.fingerprint'].some(exists)){
+    const incomplete=()=>{
+        fs.writeFileSync(startupIssue,'original-data',{flag:'wx',mode:0o600});
+        info('原实例资料缺失或不一致，不会建立替代库。请核对原数据盘及备份。');
+        process.exit(23);
+    };
     for(const name of ['host/core/core.sqlite','host/ca.pem','host/tls.key','workspace']){
         const p=root+'/'+name;
         const st=fs.lstatSync(p,{throwIfNoEntry:false});
         if(!st || fs.realpathSync(p)!==p || st.uid!==process.getuid() ||
             (name==='workspace'?!st.isDirectory():!st.isFile() || st.nlink!==1 || st.size===0)){
-            fs.writeFileSync(startupIssue,'original-data',{flag:'wx',mode:0o600});
-            info('原实例资料缺失或不一致，不会建立替代库。请核对原数据盘及备份。');
-            process.exit(23);
+            incomplete();
         }
     }
+    // CoreStore seeds a missing storage_id, which is correct only at first boot.
+    let db;
+    try{
+        db=new (require('node:sqlite').DatabaseSync)(root+'/host/core/core.sqlite',{readOnly:true});
+        const id=db.prepare("SELECT value FROM core_metadata WHERE key='storage_id'").get()?.value;
+        if(typeof id!=='string'||!id)incomplete();
+    }catch{incomplete()}finally{db?.close()}
 }
 const ui={...env,R11_DESKTOP:dir,DISPLAY:process.env.DISPLAY,XDG_CURRENT_DESKTOP:'GNOME',NO_AT_BRIDGE:'1',
     GIO_USE_VFS:'local',GTK_USE_PORTAL:'0'};
