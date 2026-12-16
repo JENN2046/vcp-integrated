@@ -2,7 +2,7 @@
 // WebDAV 服务器管理模块
 // 管理服务器配置并通过 Rust 音频引擎 HTTP API 进行 WebDAV 操作
 
-const AUDIO_ENGINE_URL = process.env.VCPCHAT_REPAIR11 === '1' ? 'http://127.0.0.1:63869' : 'http://127.0.0.1:63789';
+const AUDIO_ENGINE_URL = process.env.VCPCHAT_REPAIR11 === '1' ? 'http://127.0.0.1:63779' : 'http://127.0.0.1:63789';
 const path = require('path');
 const fs = require('fs-extra');
 

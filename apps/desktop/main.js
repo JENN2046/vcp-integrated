@@ -311,7 +311,7 @@ let audioEngineProcess = null; // To hold the python audio engine process
 let mainWindow;
 const isolatedRepair = process.platform === 'linux' && process.env.VCPCHAT_REPAIR11 === '1';
 const isolatedR3 = isolatedRepair && Boolean(isolatedAppDataRoot) && process.env.VCPCHAT_R3_ISOLATED === '1';
-const audioEnginePort = isolatedR3 ? '63869' : isolatedRepair ? '63989' : '63789';
+const audioEnginePort = isolatedR3 ? '63779' : isolatedRepair ? '63989' : '63789';
 let closeChoiceOpen = false;
 let keepCore = false;
 if (isolatedRepair) {
@@ -937,7 +937,7 @@ function createWindow({ deferLoad = false } = {}) {
                 try {
                     const { response } = await dialog.showMessageBox(mainWindow, {
                         type: 'question', title: '诺宝 · 隔离实例', message: '关闭聊天后，是否让隔离服务继续工作？',
-                        detail: '保持后台时，Core 按已签授权工作。没有可核实的有效后台授权时将停机。桌面工具随窗口退出，电脑休眠时无法推进。可重新打开查看，或用「停止统一版」停机。记录保留，重启会复核授权。',
+                        detail: '保持后台时，Core 按已签授权工作。没有可核实的有效后台授权时将停机。桌面工具随窗口退出，电脑休眠时无法推进。可重新打开查看，或用「停止持久隔离版」停机。记录保留，重启会复核授权。',
                         buttons: ['取消', '关闭窗口并保持后台', '停止整个隔离实例'], defaultId: 0, cancelId: 0, noLink: true
                     });
                     if (app.isQuitting || isFinalizingQuit || ![1,2].includes(response)) return;
@@ -1172,6 +1172,15 @@ async function prepareHumanClientIdentity() {
         if (isolatedR3 && (connection.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
             connection.workspace !== process.env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
             !/^https:\/\/127\.0\.0\.1:\d+$/.test(connection.origin))) return;
+        if (isolatedR3 && process.env.R3_SIGNING_BLOCKED) {
+            const reason = require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+                .recoveryMessage(process.env.R3_SIGNING_BLOCKED);
+            await dialog.showMessageBox(window, {
+                type: 'warning', title: 'R3 持久隔离版', message: '签署与责任派工已暂停',
+                detail: reason + '普通聊天仍可用。修复后请完全停止并重开本实例。', noLink: true
+            });
+            return;
+        }
         const confirmation = await dialog.showMessageBox(window, {
             type: 'question', title: isolatedR3 ? '隔离版 · 可信签署身份' : '准备可信审批身份',
             message: '使用系统密钥库为当前 Core 准备独立的签名身份？',
@@ -1188,7 +1197,7 @@ async function prepareHumanClientIdentity() {
         const action = await dialog.showMessageBox(window, {
             type: 'info', title: isolatedR3 ? '隔离版 · 可信签署身份' : '可信审批身份指纹', message: '本机签名身份',
             detail: connection.origin + '\n' + identity.fingerprint + (isolatedR3 ?
-                '\n首次登记将此指纹绑定到隔离实例。每份责任仍需单独签署。撤销身份后不能自动重新登记。\n信任锚保存在 /dev/shm 隔离目录中。重开应用可复用，整机重启后若信任锚丢失，后台工作会暂停。' : ''),
+                '\n首次登记将此指纹绑定到隔离实例。每份责任仍需单独签署。撤销身份后不能自动重新登记。\n重启后请挂载原数据盘和信任锚盘，解锁原密钥环，再启动持久隔离版。身份或卷无法核实时，责任暂停派工。' : ''),
             buttons: ['关闭', '登记或核实准入', '撤销登记'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (!action.response || window.isDestroyed()) return;

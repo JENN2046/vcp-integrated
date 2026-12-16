@@ -63,4 +63,46 @@ async function prepareEnrollment(profile, fingerprint) {
     throw failure('R3_ENROLLMENT_NOT_READY');
 }
 
-module.exports = { prepareEnrollment, desktopIdentity };
+// Validate both credentials before the isolated launcher resumes signed work.
+// Exit codes cross the private launcher boundary. No secret or pin leaves Electron.
+async function verifyStartupIdentity(profile, origin, safeStorage) {
+    const exists = file => fs.lstat(file).then(() => true, error => {
+        if (error.code !== 'ENOENT') throw error;
+        return false;
+    });
+    const device = path.join(profile, '.vcp-core', 'device.json');
+    if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend() !== 'gnome_libsecret')
+        return 21;
+    if (await exists(device)) {
+        const stat = await fs.lstat(device);
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096 || stat.uid !== process.getuid() ||
+            stat.mode & 0o077 || await fs.realpath(device) !== device) return 21;
+        try {
+            const saved = JSON.parse(await fs.readFile(device, 'utf8'));
+            const token = safeStorage.decryptString(Buffer.from(saved.encrypted, 'base64'));
+            if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return 21;
+        } catch { return 21; }
+    }
+    try {
+        const client = require('./humanClientIdentity.cjs').createHumanClientIdentity({root: profile, safeStorage});
+        const identity = await client.existing(origin);
+        const pin = path.join(profile, 'enrollment.fingerprint');
+        if (await exists(pin)) {
+            if (!identity) return 22;
+            await check(pin, identity.fingerprint);
+        }
+        return 0;
+    } catch { return 22; }
+}
+
+function recoveryMessage(code) {
+    switch (code) {
+        case 'volume-unavailable': return '请挂载本实例原数据盘和信任锚盘。';
+        case 'volume-mismatch': return '卷来源不匹配。请挂载本实例原先绑定的两块盘。';
+        case 'volume-permissions': return '请检查原卷目录的归属和私有权限。';
+        case 'anchor-lost': return '找不到原信任锚。请核对原盘及原锚，切勿重新登记。';
+        default: return '请核对本机原签署身份、登记版本及隔离密钥环，切勿重新登记。';
+    }
+}
+
+module.exports = { prepareEnrollment, desktopIdentity, verifyStartupIdentity, recoveryMessage };

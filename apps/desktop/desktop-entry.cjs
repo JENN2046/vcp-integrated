@@ -1,13 +1,23 @@
 'use strict';
 
 const { app } = require('electron');
-if (process.platform === 'linux' && require('node:path').basename(process.execPath) === 'vcp-unified-r3' &&
+if (process.platform === 'linux' && require('node:path').basename(process.execPath) === 'vcp-cold-r3' &&
     (process.env.VCPCHAT_REPAIR11 !== '1' || !process.env.VCPCHAT_APP_DATA_DIR)) {
-    console.error('请从 R3 统一隔离版启动器打开应用。');
+    console.error('请从 R3 持久隔离版启动器打开应用。');
     process.exit(1);
 }
 if (process.platform === 'linux' && process.env.VCPCHAT_REPAIR11 === '1') {
-    app.setDesktopName('vcp-unified-r3.desktop');
+    app.setDesktopName('vcp-cold-r3.desktop');
+}
+// Use the packaged application's own safeStorage namespace before Core resumes.
+// Do not start the normal desktop, enroll, or make any network requests.
+if (process.env.VCPCHAT_R3_ISOLATED === '1' && process.env.VCPCHAT_R3_CHECK_IDENTITY === '1') {
+    const root = process.env.VCPCHAT_APP_DATA_DIR;
+    app.setPath('userData', root);
+    app.whenReady().then(() => require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+        .verifyStartupIdentity(root, process.env.VCPCHAT_CORE_REMOTE_ORIGIN, require('electron').safeStorage))
+        .then(code => app.exit(code), () => app.exit(21));
+    return;
 }
 const { recordFatal, exitFailedStartup } = require('./modules/bootstrap/startup-failure.cjs');
 

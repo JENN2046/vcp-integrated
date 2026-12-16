@@ -9,7 +9,7 @@ const webdavManager = require('../webdavManager'); // WebDAV support
 const windowService = require('../services/windowService');
 const WINDOW_APP_IDS = require('../services/windowAppIds');
 const { PRELOAD_ROLES, resolveProjectPreload } = require('../services/preloadPaths');
-const AUDIO_ENGINE_URL = process.env.VCPCHAT_REPAIR11 === '1' ? 'http://127.0.0.1:63869' : 'http://127.0.0.1:63789';
+const AUDIO_ENGINE_URL = process.env.VCPCHAT_REPAIR11 === '1' ? 'http://127.0.0.1:63779' : 'http://127.0.0.1:63789';
 const musicGrooveBus = require('../services/musicGrooveBus');
 const { formatCurrentLyrics } = require('../lyrics/lyricsMarkdown');
 const { randomUUID } = require('crypto');
