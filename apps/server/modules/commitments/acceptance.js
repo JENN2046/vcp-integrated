@@ -18,6 +18,29 @@ const proofFor=(model)=>({model,method:'independent-evidence-v1',instruction:dig
 const normalized=s=>s.normalize('NFC').replace(/\s+/gu,' ').trim();
 const phases={draft:'准备初稿',review:'独立复核中',revise:'根据反证修订'};
 
+// A commit identifier can be provenance, or the very thing the user tracks.
+// Only ignore an isolated metadata field for explicit material-change reports.
+function samePublicFinding(p,goal,previous,text) {
+    const {last,pending:t,policy}=p;
+    if(!isPublic(p)||policy.explore||policy.integrated||policy.trial||t.applied||
+        !previous||!last?.head||last.head===t.head||!last.refs?.length||
+        !/(?:^|[。！？；，\n])\s*(?:以后|后续)?(?:仅|只)在[\p{L}\p{N}._/-]{0,64}实质变化时(?:报告|通知|提醒)(?:[。！；\n]|$)/u.test(goal)||
+        /(?:每次|每个|每一|逐个|逐次|一律|都要)/u.test(goal))return false;
+    const evidence=refs=>refs.map(({name,blob,lines})=>[name,blob,lines]);
+    if(!t.refs.every(r=>r.blob&&r.lines?.length)||digest(evidence(last.refs))!==digest(evidence(t.refs)))return false;
+    const parts=(report,head)=>{
+        if(!/^[a-f0-9]{40}$/.test(head))return null;
+        const field=/^[ \t]*(?:[-*][ \t]+)?(?:提交号|commit)[ \t]*[：:][ \t]*(\x60?)([a-f0-9]{40})\1[ \t]*$/gim;
+        const matches=[...report.matchAll(field)];
+        if(matches.length!==1||matches[0][2]!==head)return null;
+        const offset=matches[0].index+matches[0][0].indexOf(head);
+        return [report.slice(0,offset),report.slice(offset+head.length)];
+    };
+    const before=parts(previous,last.head),after=parts(text,t.head);
+    return before&&after&&before[0]===after[0]&&before[1]===after[1]&&
+        t.refs.some(ref=>text.includes(ref.name));
+}
+
 function citations(text,sources) {
     const invalid=new Set();
     const ids=new Set(sources.map(s=>s.id));
@@ -316,7 +339,7 @@ class Acceptance {
         const p=item.progress,t=p.pending;
         const output=this.private(item,work.id,t.phase);
         ensure(work.request_id===t.requestId && work.id===t.work);
-        const {topic}=this.engine.check(item);
+        const {topic,goal}=this.engine.check(item);
         if(t.version!==item.version) return this.retire(item,'INTENT_CHANGED');
         if(t.phase!=='review'){
             if(!t.authors.includes(work.id))t.authors.push(work.id);
@@ -403,6 +426,8 @@ class Acceptance {
         if(result.decision==='wait')return this.hold(item,'R3_MORE_EVIDENCE',result.reason);
         if(result.decision==='quiet'||!t.applied && previous && normalized(previous)===normalized(draft.text))
             return this.hold(item,'R3_NO_CHANGE',result.reason);
+        if(samePublicFinding(p,goal,previous,draft.text))
+            return this.hold(item,'R3_NO_CHANGE','仅提交号变化，已核实的原件、行号和结论相同。');
         if(p.policy.explore){
             const note=exploration.candidate(item,draft,sources,isPublic(p)?null:autonomous.snapshot(p.policy.space));
             ensure(note && digest(t.discovery)===digest(note),'R3_NO_PRIMARY_SOURCE');

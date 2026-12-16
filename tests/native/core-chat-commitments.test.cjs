@@ -495,18 +495,18 @@ test('missed notifications recover from the durable deadline, and a lost admissi
     assert.equal(provider.calls.length,2);
 });
 
-function researchFixture(t,f) {
+function researchFixture(t,f,fixture={}) {
     const {PublicTree}=require(BOX+'/modules/commitments/upstream');
     const pm=f.core.runner.chat.config.pluginManager;
     const manifest=JSON.parse(require('fs').readFileSync(BOX+'/Plugin/R3Source/plugin-manifest.json.block'));
     pm.plugins.set('R3Source',manifest);
     pm.serviceModules.set('R3Source',{module:require(BOX+'/Plugin/R3Source/index.cjs')});
     t.after(()=>{pm.plugins.delete('R3Source');pm.serviceModules.delete('R3Source');});
-    const entries=new Map([['alpha.js','1'.repeat(40)],['beta.md','2'.repeat(40)]]);
+    const entries=fixture.entries||new Map([['alpha.js','1'.repeat(40)],['beta.md','2'.repeat(40)]]);
     const version={head:'a'.repeat(40)};
     t.mock.method(PublicTree.prototype,'observe',async function(){this.check();return version;});
     t.mock.method(PublicTree.prototype,'catalog',async()=>({entries,changed:[]}));
-    t.mock.method(PublicTree.prototype,'read',async (_,name)=>name==='alpha.js'?'see beta.md':'change confirmed');
+    t.mock.method(PublicTree.prototype,'read',fixture.read||(async (_,name)=>name==='alpha.js'?'see beta.md':'change confirmed'));
     return version;
 }
 const requestTool=(cmd,params={})=>['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」R3Source「末」,','command:「始」'+cmd+'「末」,',
@@ -811,6 +811,72 @@ test('I5: interruption after rejection resumes the exact revision; lost publish 
     await until(()=>current().progress.state==='delivered',()=>JSON.stringify(current()));
     assert.equal(provider.calls.length,5);
     assert.equal((await call(a,'messages')).messages.length,3);
+});
+
+test('reviewed public follow-up: unchanged evidence and only the commit field changed',async t=>{
+    const {provider,f,a,control,send,call}=await setup(t,true,'reviewer');
+    // Replay the observed heads, blob, citation and report pair. Other lines are synthetic.
+    const name='server.js',entries=new Map([[name,'5f6861b68c4a63f3c9cc095e84eee7cdf930d80d']]);
+    let source="// entry\nconst trust = require('./modules/trustRuntime');";
+    const version=researchFixture(t,f,{entries,read:async()=>source});
+    version.head='148b6dfbd0d55b4d5e8b6422a602f5a0e8a75405';
+    const report=head=>"- 模块名：`./modules/trustRuntime`\n- 行号：`server.js:2`\n- 提交号：`"+head+"`";
+    const read=requestTool('Read',{path:name}),pass=decision('pass','核实了行号及提交号。','none',['E1']);
+    const id=randomUUID(),messageId=await send(a,'跟踪 server.js。以后仅在相应依赖有实质变化时报告。只读，不执行代码。');
+    const current=()=>f.core.commitments.store.get('nobao',id).progress;
+    const initial=report(version.head);
+    scripted(provider,[read,initial,pass]);
+    await control(a,{kind:'accept',messageId,operationId:id,expected:0,research:{until:Date.now()+100000}});
+    const settled=()=>until(()=>current().head===version.head&&!current().pending,()=>JSON.stringify(current()));
+    await settled();
+    const first=current().last,history=async()=>(await call(a,'messages')).messages;
+    const receipts=()=>f.core.store.db.prepare("SELECT count(*) n FROM idempotency_receipts WHERE principal=? AND op_id GLOB 'deliver_*'").get('r3:'+current().grant).n;
+    assert.equal(receipts(),1);
+    const follow=async(head,answer)=>{
+        version.head=head;
+        scripted(provider,[read,answer||report(head),pass]);
+        f.core.commitments.progress.hint(id);
+        await settled();
+    };
+    await follow('e933a45fdfab7f13473b419838b3b797cddf487d');
+    assert.equal(current().state,'quiet');
+    assert.equal(current().hold.code,'R3_NO_CHANGE');
+    assert.deepEqual(current().last,first);
+    assert.equal((await history()).at(-1).content,initial);
+    assert.equal(receipts(),1);
+    const {checked}=current(),calls=provider.calls.length;
+    f.core.commitments.progress.hint(id);
+    await wait(()=>current().checked>checked,'quiet head is not reprocessed');
+    assert.equal(provider.calls.length,calls);
+    await follow('b'.repeat(40),report('b'.repeat(40))+'\n补充：仅核对入口文件。');
+    assert.equal(receipts(),2);
+    await follow('c'.repeat(40),report('d'.repeat(40))+'\n补充：仅核对入口文件。');
+    assert.equal(receipts(),3,'an unrelated hash is not a version field we can ignore');
+    await follow('e'.repeat(40));
+    entries.set(name,'3'.repeat(40));
+    source+='\n// changed';
+    await follow('f'.repeat(40));
+    assert.equal(receipts(),5,'a changed source is not treated as unchanged evidence');
+    assert.equal((await history()).at(-1).content,report(version.head));
+});
+
+test('reviewed public follow-up: tracking each commit is not a material-change filter',async t=>{
+    const {provider,f,a,control,send}=await setup(t,true,'reviewer');
+    const version=researchFixture(t,f);
+    const id=randomUUID(),messageId=await send(a,'不要只在相关依赖有实质变化时报告，每次提交都要报告。');
+    const current=()=>f.core.commitments.store.get('nobao',id).progress;
+    const turn=()=>scripted(provider,[requestTool('Read',{path:'alpha.js'}),'alpha.js:1 引用 beta.md。\n提交号：'+version.head,
+        decision('pass','核对了版本。','none',['E1'])]);
+    turn();
+    await control(a,{kind:'accept',messageId,operationId:id,expected:0,research:{until:Date.now()+100000}});
+    await wait(()=>current().head===version.head,'initial commit');
+    const first=current().last.reply;
+    version.head='b'.repeat(40);
+    turn();
+    f.core.commitments.progress.hint(id);
+    await wait(()=>current().head===version.head,'second commit');
+    assert.equal(current().state,'delivered');
+    assert.notEqual(current().last.reply,first);
 });
 
 test('reviewed public baseline: correction uses the returned original without another read',async t=>{
