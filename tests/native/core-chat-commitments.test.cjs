@@ -931,6 +931,7 @@ test('reviewed public follow-up: a verified answer can be identical for two requ
         f.core.commitments.progress.hint(id);
         await settle();
     };
+    version.unchanged=true; // New head, no changed path in the allowed catalog.
     await follow('b'.repeat(40),'pass');
     assert.equal(current().state,'delivered');
     const second=current().last;

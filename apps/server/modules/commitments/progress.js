@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const {digest}=require('../approvalReceiptAuthority');
 const {fail}=require('./store');
 const inbox=require('./inbox');
-const {Acceptance,phases}=require('./acceptance');
+const {Acceptance,phases,reportsEachRevision}=require('./acceptance');
 const research=require('./investigation');
 const autonomous=require('./nativeWork');
 const exploration=require('./exploration');
@@ -767,15 +767,15 @@ class Progress {
             controller.signal.throwIfAborted();
             const fresh=this.store.get(owner,id);
             requireValid(fresh?.version===version && fresh.progress?.grant===p.grant && !fresh.progress.pending);
-            this.check(fresh);
-            return fresh;
+            return {fresh,goal:this.check(fresh).goal};
         };
         this.save(item,'observing',Date.now()+30000);
         const tree=new PublicTree(this.root,current,controller.signal);
         tree.observe(p.head).then(({head,unchanged,changed})=>{
-            const fresh=current(),status=fresh.progress;
+            const {fresh,goal}=current(),status=fresh.progress;
             status.checked=Date.now();status.errors=0;status.error=null;
-            if(head===status.head||unchanged) {
+            // An unchanged permitted tree can still have a new, requested head.
+            if(head===status.head||unchanged&&!reportsEachRevision(status,goal)) {
                 status.head=head;
                 return this.save(fresh,status.hold?this.acceptance.heldState(status.hold.code):'delivered',Date.now()+upstreamMs);
             }
