@@ -27,6 +27,22 @@ import {createSubmissionRecovery,rejectedDraftFiles,restoreRejectedDraft,validSe
 import {nativeTaskLabels,toolLabels} from './nativeTasks.js';
 import {consumeSharedEvents} from '../../desktop/modules/services/nativeSync/sharedEventClient.mjs';
 const jobsError=ref('');
+const responsibilities=ref(null);
+const requestNote=ref(null);
+const requestedAction={pause:'暂停',resume:'恢复',withdraw:'停止跟进',revoke:'撤销委托'};
+async function proposeControl(item,action) {
+ const topic=currentTopic.value;
+ if(!topic || topic.key!==responsibilities.value?.key || requestNote.value?.busy)return;
+ const entry={key:topic.key,id:item.id,version:item.version,busy:true,text:'正在发送请求…'};
+ requestNote.value=entry;
+ try {
+  await api(corePath(topic)+'/responsibility-request',
+    {operationId:crypto.randomUUID(),id:item.id,version:item.version,action},
+    {'X-NativeSync-Entry-Id':recoveryContext.value.entryId,'X-NativeSync-Session-Marker':recoveryContext.value.sessionMarker});
+  requestNote.value=null;
+  await refresh();
+ } catch {requestNote.value={...entry,busy:false,text:'请刷新核对请求和最新版本。没有执行控制操作。'};}
+}
 const attachmentStates=ref({}),reviewChecks=ref({}),invitedAgent=ref('');
 const conversationPanel=ref(''), topicToggle=ref(null), workToggle=ref(null);
 const viewportHeight=ref(null), shell=ref(null), composer=ref(null);
@@ -221,7 +237,7 @@ async function refreshCore(topic, readApi, context, current) {
   if(seq!==undefined&&seq!==page.seq)throw Object.assign(Error('会话正在更新，请重试'),{code:'CORE_SNAPSHOT_CHANGED'});
   seq=page.seq;rows.unshift(...page.messages);before=page.hasMore?page.nextBefore:undefined;
  }while(before);
- const {works,flowlock,otherReviews}=await readApi(base+'/works');
+ const {works,flowlock,otherReviews,responsibilities:commitments,responsibilityUnavailable}=await readApi(base+'/works');
  if(!current())return;
  for(const {id,status,replyId} of works)rememberTerminalCoreWork(id,status,replyId);
  if(corePreviews.value.some(work=>terminalCoreWorks.has(work.id)))
@@ -229,6 +245,7 @@ async function refreshCore(topic, readApi, context, current) {
  await displayHistory(rows,current);
  if(!current())return;
  cursor=seq;historyKey=topic.key;baselineReady=true;
+ responsibilities.value=commitments||responsibilityUnavailable?{key:topic.key,items:commitments?.items,authority:commitments?.authority}:null;
  topicFlowlock.value={...(flowlock||{active:false}),otherReviews};
  if(Number.isSafeInteger(seq)&&!works.some(work=>work.persistence))void api(base+'/read-marker',{seq},{},undefined,true).catch(()=>{});
  attachmentStates.value=Object.fromEntries(rows.flatMap(message=>message.attachments.map(item=>[
@@ -2073,6 +2090,8 @@ function executionLabel(j){
  if(j.errorCode==='UPSTREAM_RATE_WAIT')return '上游限流，30 秒后核对并最多继续一次';
  if(j.state==='failed'&&j.errorCode==='UPSTREAM_INCOMPLETE')return '答复未完成，可继续提问';
  if(j.state==='failed'&&j.errorCode==='EXECUTION_UNCONFIRMED')return '回复未保存，上游结果未知，未重发';
+ if(j.responsibilityPhase && j.state==='completed')return j.replyId?'复核通过 · 已交付':
+  ({review:'内部复核已完成',revise:'修订稿已保存 · 未发布',draft:'初稿已保存 · 未发布'})[j.responsibilityPhase];
  if(j.state==='review_required'&&j.errorCode==='WORK_CANCELLED_AFTER_TOOL')return '已停止后续回复，工具可能已生效。请核对原操作，勿重复提交';
  if(j.persistence)return j.persistence.state==='retrying'?'正在恢复':'恢复暂停';
  if(j.state==='review_required'&&j.errorCode==='CORE_FINAL_NOT_STORED')return '工具已调用，回复未保存。请核对实际结果，勿重复提交';
@@ -2445,6 +2464,110 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
     </div>
     <p v-if="!jobs.length && !jobsError && !pendingSubmission && !recoveryBlocker && !acceptedReceipt" class="empty">暂无任务记录</p>
    <section v-if="recoveryBlocker||pendingSubmission||acceptedReceipt||recoveryRecords.length" id="submission-recovery" class="submission-recovery" :class="{'is-receipt':acceptedReceipt&&!pendingSubmission&&!recoveryBlocker}" aria-label="提交确认状态" aria-live="polite"><p v-if="recoveryBlocker" role="alert">{{recoveryBlocker}}</p><div v-if="pendingSubmission" id="pending-submission" :data-request-id="pendingSubmission.requestId"><strong>本地已保存 · 云端接受尚待确认</strong><p>{{pendingSubmission.kind==='invitation'?'邀请成员：'+pendingSubmission.payload.agentId:pendingSubmission.payload.text.slice(0,120)||'附件消息'}}</p><small>提交 {{pendingSubmission.requestId}}<template v-if="pendingSubmission.payload.attachments?.length"> · {{pendingSubmission.payload.attachments.length}} 个附件</template></small><p id="submission-recovery-detail">{{recoveryDetail||'原提交已保留。刷新或重连只核对云端记录，不会自动发送。'}}</p></div><details v-else-if="acceptedReceipt" id="accepted-submission" :data-request-id="acceptedReceipt.requestId"><summary>查看提交回执</summary><p>服务端已接受 · {{acceptedReceipt.requestId}}</p></details><small v-if="recoveryRecords.length>(pendingSubmission?1:0)">此设备另有 {{recoveryRecords.length-(pendingSubmission?1:0)}} 条待确认提交，返回对应入口和话题可核对。</small></section>
+   <section v-if="responsibilities && currentTopic?.key===responsibilities.key" class="executions" aria-label="长期责任">
+    <h3>长期责任</h3>
+    <p v-if="!responsibilities.items || jobsError || coreDisconnected">暂时无法核实，请重新连接。</p>
+    <template v-else>
+     <p v-if="responsibilities.authority && responsibilities.authority!=='enrolled'">签署身份无法核实。请在原宿主检查登记和信任锚。</p>
+     <p v-else>同一 Agent 跨话题可见。请在可信桌面端签署或调整。</p>
+     <p v-if="!responsibilities.items.length">尚未接纳长期责任</p>
+     <article v-for="r in responsibilities.items" :key="r.id">
+      <strong>{{({accepted:'已接纳',paused:'已暂停',withdrawn:'已停止',revoked:'已撤销'})[r.state]}} · 版本 {{r.version}}</strong>
+      <p>{{r.state==='revoked'?'委托已撤销，原文不再展示。':r.goal || '原消息已更改或不可用'}}</p>
+      <template v-if="r.progress">
+       <p>{{r.progress.label}} · 授权至 {{new Date(r.progress.until).toLocaleString('zh-CN')}}</p>
+       <template v-if="r.progress.explore">
+        <p v-if="r.progress.trial">自主验证 · 合成任务 · 隔离运行</p>
+        <p v-else-if="r.progress.integrated">对照 Integrated {{r.progress.integrated.revision.slice(0,10)}} · 只读 · 不自动实施</p>
+        <p v-else>主动探索 · 只读 · 不自动立项</p>
+        <details v-for="o in r.progress.opportunities" :key="o.key">
+         <summary>{{o.experiments?'自主验证 · '+o.judgment:o.judgment?'引入评估 · '+o.judgment:'建议 · '+o.finding}}</summary>
+         <p v-if="o.judgment">{{o.finding}}</p>
+         <p>{{o.value}}</p><p>可验证的下一步 · {{o.next}}</p><p>局限 · {{o.limits}}</p>
+         <template v-if="o.experiments">
+          <p>验证结论 · {{o.reflection}}</p>
+          <details v-for="experiment in o.experiments" :key="experiment.invocation">
+           <summary>{{experiment.summary}}</summary><p>{{experiment.plan.hypothesis}}</p>
+           <p v-for="line in experiment.groups" :key="line">{{line}}</p>
+           <p>测量 Core 上下文中的报告展开。未测客户端显示。程序 {{experiment.program.slice(0,12)}}</p>
+          </details>
+         </template>
+         <template v-if="o.head">
+          <p>VCPToolBox · {{o.head.slice(0,10)}}</p>
+          <details v-for="ref in o.originals" :key="ref.id">
+           <summary>{{ref.id}} · {{ref.name}} · 已读 {{ref.lines.length}} 行</summary>
+           <p>{{ref.local?'隔离源码 SHA-256':'Git 对象'}} {{ref.blob.slice(0,10)}} · 行号 {{ref.lines.join('、')}}</p>
+          </details>
+         </template>
+         <p v-else>{{o.originals.map(x=>x.id+' '+x.name+' ('+x.sha256.slice(0,8)+')').join('、')}}</p>
+         <p>{{new Date(o.until).toLocaleString('zh-CN')}} 到期</p>
+        </details>
+       </template>
+       <p v-else-if="r.progress.native">独立工作区 · {{r.progress.access==='edit'?'可编辑':'只读'}} · {{r.progress.watch?'持续观察':'本期交付后停止'}}</p>
+       <template v-if="r.progress.build">
+        <p>{{r.progress.group?'多文件创造与修复 · 仅整组写入':'创造与修复 · 先验证候选，再写入隔离工程'}}</p>
+        <strong v-if="r.progress.groupOperation">整组待核 · 可能仅部分写入 · 不重发 · {{r.progress.groupOperation.id.slice(0,12)}}</strong>
+        <p v-if="r.progress.heldCandidate">整组未写入 · {{r.progress.heldCandidate.files.join('、')}} · 候选 {{r.progress.heldCandidate.version.slice(0,12)}}</p>
+        <strong v-if="r.progress.written">文件已写入 · {{r.progress.written.slice(0,12)}} · 报告尚未通过验收</strong>
+        <details v-for="attempt in r.progress.last?.builds" :key="attempt.invocation">
+         <summary>{{attempt.id}} · {{attempt.file}} · {{attempt.applied?(attempt.operation==='create'?'已新建':'已修复'):attempt.verified?'无需改动':'未写入'}}</summary>
+         <p>{{attempt.hypothesis}}</p><p>{{attempt.reason}}</p>
+         <template v-for="[title,run,suite] in [['原版',attempt.before,attempt.testsBefore],['候选',attempt.after,attempt.testsAfter]]" :key="title">
+          <template v-if="suite">
+           <strong>{{title}} · 工程测试{{suite.verified?'通过':suite.available===false?'无自带测试':'未通过'}}</strong>
+           <details v-if="!suite.verified && suite.available!==false"><summary>查看工程测试输出</summary>
+            <pre style="white-space:pre-wrap">{{suite.output}}</pre>
+           </details>
+           <p v-if="run?.error">{{run.error}}</p>
+           <p v-for="(c,i) in run?.cases" :key="i">{{c.matched?'相符':'差异'}} · {{c.label}}　输入 {{JSON.stringify(c.input)}}　预期 {{JSON.stringify(c.expected)}}　实测 {{JSON.stringify(c.actual)}}</p>
+          </template>
+         </template>
+         <p v-for="c in attempt.changes" :key="c.path">{{c.path}} · {{c.expectedHash?.slice(0,12)||'新增'}} → {{c.candidateHash?.slice(0,12)||'未组装'}}</p>
+         <p v-if="attempt.batch">ProjectForge {{attempt.batch}} · SHA-256 {{attempt.candidate.slice(0,12)}}</p>
+        </details>
+       </template>
+       <template v-if="r.progress.lab">
+        <p>通用实验 · 断网临时快照 · 原件只读</p>
+        <details v-for="run in r.progress.last?.experiments" :key="run.invocation">
+         <summary>{{run.id}} · {{run.file}} · {{run.error?'执行出错':run.cases.length+' 个用例，'+run.cases.filter(c=>!c.matched).length+' 个差异'}}</summary>
+         <p>{{run.hypothesis}}</p><p v-if="run.error">{{run.error}}</p>
+         <p v-for="(c,i) in run.cases" :key="i">{{c.matched?'相符':'差异'}} · {{c.label}}　输入 {{JSON.stringify(c.input)}}　预期 {{JSON.stringify(c.expected)}}　实测 {{JSON.stringify(c.actual)}}</p>
+         <details><summary>实验代码 · {{run.program.slice(0,10)}}</summary>
+          <strong>生成用例</strong><pre style="white-space:pre-wrap">{{run.design}}</pre>
+          <strong>测量</strong><pre style="white-space:pre-wrap">{{run.probe}}</pre>
+         </details>
+        </details>
+       </template>
+       <p v-if="r.progress.feedback">修订依据 · {{r.progress.feedback}}</p>
+       <p v-if="r.progress.decision">验收说明 · {{r.progress.decision}}</p>
+       <details v-if="r.progress.last?.reviewer">
+        <summary>上次交付已通过独立复核 · {{r.progress.last.reviewer}}</summary>
+        <p v-for="c in r.progress.last.checks" :key="c.candidate">{{c.decision==='pass'?'通过':c.decision==='incomplete'?'补充复核':'退回修订'}} · {{c.reason}}</p>
+       </details>
+       <p v-if="r.progress.due">下次核对 {{new Date(r.progress.due).toLocaleString('zh-CN')}}</p>
+       <template v-if="r.progress.repository">
+        <p>VCPToolBox · main　{{r.progress.head?.slice(0,12) || '正在读取版本'}}</p>
+        <p v-if="r.progress.examined?.length">本轮已读 {{r.progress.examined.length}} 份 · {{r.progress.examined.slice(-3).join('、')}}</p>
+        <details v-if="r.progress.last">
+         <summary>已核查 {{r.progress.last.refs.length}} 份原件 · {{r.progress.last.head.slice(0,10)}}</summary>
+         <p v-for="ref in r.progress.last.refs" :key="ref.name">{{ref.name}} · {{ref.lines.length?'行号 '+ref.lines.join('、'):'所查关键词未命中'}}</p>
+        </details>
+        <section v-for="o in (r.progress.explore?[]:r.progress.opportunities)" :key="o.key">
+         <strong>值得关注 · 仅建议</strong><p>{{o.value}}　{{o.next}}</p><small>{{o.source.name}} · {{o.head.slice(0,10)}} · {{new Date(o.until).toLocaleString('zh-CN')}} 到期</small>
+        </section>
+       </template>
+       <p v-else-if="r.progress.last">已交付至原话题 · {{r.progress.last.refs.map(f=>f.name+' ('+f.sha256.slice(0,8)+')').join('、')}}</p>
+      </template>
+      <p v-else-if="r.state==='accepted'">没有有效的后台安排，请在桌面核对。</p>
+      <p v-if="r.proposal">已提请{{requestedAction[r.proposal.action]}}，等待桌面签名。未签名不生效，15 分钟内有效。</p>
+      <div v-else-if="r.state==='accepted'||r.state==='paused'">
+       <button class="quiet-button" @click="proposeControl(r,r.state==='paused'?'resume':'pause')">提请{{r.state==='paused'?'恢复':'暂停'}}</button>
+       <button class="quiet-button" @click="proposeControl(r,'revoke')">提请撤销委托</button>
+       <p v-if="requestNote?.id===r.id && requestNote.version===r.version && requestNote.key===currentTopic.key">{{requestNote.text}}</p>
+      </div>
+     </article>
+    </template>
+   </section>
    <section class="executions" aria-label="原生执行状态">
     <p v-if="jobsError" role="status">{{jobsError}}</p>
     <small v-if="jobs.length">{{online?'服务端任务记录':'最近已知状态，联网后重新核对'}}</small>

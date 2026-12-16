@@ -310,6 +310,10 @@ let audioEngineReady = false;
 let audioEngineProcess = null; // To hold the python audio engine process
 let mainWindow;
 const isolatedRepair = process.platform === 'linux' && process.env.VCPCHAT_REPAIR11 === '1';
+const isolatedR3 = isolatedRepair && Boolean(isolatedAppDataRoot) && process.env.VCPCHAT_R3_ISOLATED === '1';
+const audioEnginePort = isolatedR3 ? '63869' : isolatedRepair ? '63989' : '63789';
+let closeChoiceOpen = false;
+let keepCore = false;
 if (isolatedRepair) {
     // The private launcher never signals a PID or talks to another profile.
     const command = path.join(APP_DATA_ROOT_IN_PROJECT, '.launcher-request');
@@ -317,7 +321,7 @@ if (isolatedRepair) {
         try {
             const action = fs.readFileSync(command,'utf8');
             fs.unlinkSync(command);
-            if (action === 'quit') { app.isQuitting = true; app.quit(); }
+            if (action === 'quit') { keepCore = false; app.isQuitting = true; app.quit(); }
             if (action === 'focus' && mainWindow && !mainWindow.isDestroyed()) {
                 if (mainWindow.isMinimized()) mainWindow.restore();
                 mainWindow.show(); mainWindow.focus();
@@ -671,7 +675,7 @@ function startAudioEngine() {
         audioEngineStopPromise = null;
         isAudioEngineStopping = false;
 
-        const args = ['--port', isolatedRepair ? '63989' : '63789'];
+        const args = ['--port', audioEnginePort];
         const options = app.isPackaged
             ? { env: {
                 ...process.env,
@@ -740,7 +744,7 @@ async function stopAudioEngine({ startupFailure = false } = {}) {
         const graceful = !startupFailure && audioEngineReady && child.exitCode === null;
         if (graceful) {
             try {
-                await fetch(isolatedRepair ? 'http://127.0.0.1:63989/shutdown' : 'http://127.0.0.1:63789/shutdown', {
+                await fetch('http://127.0.0.1:' + audioEnginePort + '/shutdown', {
                     method: 'POST',
                     signal: AbortSignal.timeout(2000)
                 });
@@ -921,12 +925,26 @@ function createWindow({ deferLoad = false } = {}) {
     // 1. macOS 上始终隐藏而非关闭
     // 2. 当桌面窗口存在时，隐藏到托盘而非退出（偷天换日！）
     // 3. 其他情况正常退出
-    mainWindow.on('close', (event) => {
+    mainWindow.on('close', async (event) => {
         if (quitCleanupSettled) return;
         // Keep the Linux main window until the guarded application quit succeeds.
         // Auxiliary windows must not turn a close request into an invisible app.
         if (process.platform === 'linux') {
             event.preventDefault();
+            if (isolatedR3 && !app.isQuitting) {
+                if (closeChoiceOpen || isFinalizingQuit || humanIdentityPromptOpen) return;
+                closeChoiceOpen = true;
+                try {
+                    const { response } = await dialog.showMessageBox(mainWindow, {
+                        type: 'question', title: '诺宝 · 隔离实例', message: '关闭聊天后，是否让隔离服务继续工作？',
+                        detail: '保持后台时，Core 会按有效授权继续工作。桌面专属工具随窗口退出，电脑休眠时无法推进。重新打开可查看进度，也可从隔离启动器停止整个实例。停止后保留记录，重启时重新核实授权。',
+                        buttons: ['取消', '关闭窗口并保持后台', '停止整个隔离实例'], defaultId: 0, cancelId: 0, noLink: true
+                    });
+                    if (app.isQuitting || isFinalizingQuit || ![1,2].includes(response)) return;
+                    keepCore = response === 1;
+                } catch { return; }
+                finally { closeChoiceOpen = false; }
+            }
             app.isQuitting = true;
             app.quit();
             return;
@@ -1075,6 +1093,22 @@ async function reviewTrustedApproval(window, connection, transport, sessionId, t
     });
 }
 
+const reviewCommitment = require('./modules/services/trustedConversation/commitments.cjs').createCommitmentReview({
+    identityFor: origin => getHumanClientIdentity().existing(origin),
+    async confirm({label,detail}) {
+        if (humanIdentityPromptOpen || !isApprovalWindowForeground()) return false;
+        humanIdentityPromptOpen=true;
+        try {
+            const window=mainWindow;
+            const answer=await dialog.showMessageBox(window,{
+                type:'question',title:'诺宝 · 长期责任',message:label,detail,
+                buttons:['取消','确认签名'],defaultId:0,cancelId:0,noLink:true
+            });
+            return answer.response===1 && mainWindow===window && !window.isDestroyed();
+        } finally {humanIdentityPromptOpen=false;}
+    }
+});
+
 const trustedApprovalDelivery = createTrustedApprovalDelivery({
     isForeground: isApprovalWindowForeground,
     canOpen: () => !humanIdentityPromptOpen && isApprovalWindowForeground(),
@@ -1137,23 +1171,28 @@ async function prepareHumanClientIdentity() {
             await dialog.showMessageBox(window, { type: 'info', message: '请先连接正式 Core，再准备可信审批身份。' });
             return;
         }
+        if (isolatedR3 && (connection.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
+            connection.workspace !== process.env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
+            !/^https:\/\/127\.0\.0\.1:\d+$/.test(connection.origin))) return;
         const confirmation = await dialog.showMessageBox(window, {
-            type: 'question', title: '准备可信审批身份',
+            type: 'question', title: isolatedR3 ? '隔离版 · 可信签署身份' : '准备可信审批身份',
             message: '使用系统密钥库为当前 Core 准备独立的签名身份？',
-            detail: connection.origin, buttons: ['取消', '准备或查看指纹'], defaultId: 0, cancelId: 0, noLink: true
+            detail: isolatedR3 ? connection.origin + ' · ' + connection.workspace +
+                '\n仅供本隔离实例签署长期责任。密钥留在本机，此步不会登记或授权。' : connection.origin, buttons: ['取消', '准备或查看指纹'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (confirmation.response !== 1 || window.isDestroyed()) return;
         const current = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
         if (current?.origin !== connection.origin || !current.configured) return;
         const identity = await getHumanClientIdentity().prepare(connection.origin);
         const action = await dialog.showMessageBox(window, {
-            type: 'info', title: '可信审批身份指纹', message: '本机签名身份',
-            detail: connection.origin + '\n' + identity.fingerprint,
+            type: 'info', title: isolatedR3 ? '隔离版 · 可信签署身份' : '可信审批身份指纹', message: '本机签名身份',
+            detail: connection.origin + '\n' + identity.fingerprint + (isolatedR3 ?
+                '\n首次登记将此指纹绑定到隔离实例。每份责任仍需单独签署。撤销身份后不能自动重新登记。' : ''),
             buttons: ['关闭', '登记或核实准入', '撤销登记'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (!action.response || window.isDestroyed()) return;
         const latest = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
-        if (!latest?.configured || latest.origin !== connection.origin) return;
+        if (!latest?.configured || latest.origin !== connection.origin || latest.workspace !== connection.workspace) return;
         const transport = humanClientTransport(connection.origin, identity);
         if (action.response === 2) {
             const decision = await dialog.showMessageBox(window, {
@@ -1165,12 +1204,24 @@ async function prepareHumanClientIdentity() {
             await dialog.showMessageBox(window, { type: 'info', message: '正式 Core 已确认撤销本机登记。' });
             return;
         }
+        if (isolatedR3) {
+            await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+                .prepareEnrollment(APP_DATA_ROOT_IN_PROJECT, identity.fingerprint);
+            if (window.isDestroyed() || app.isQuitting || !await matchesTrustedApprovalConnection(connection)) return;
+        }
         let receipt;
         try {
             receipt = await transport.authenticate();
         } catch (error) {
             if (error.code !== 'TRUSTED_CLIENT_NOT_ENROLLED') throw error;
             receipt = await transport.enroll();
+        }
+        if (isolatedR3) {
+            if (receipt.client?.implementationProfileId !== 'vcp_chat.c2.r3' || receipt.client.productionAdmission !== 'DENIED')
+                throw Object.assign(Error(), {code:'R3_IDENTITY_REQUIRED'});
+            await dialog.showMessageBox(window, {type:'info', title:'可信签署登记回执',
+                message:'已登记本机签署身份。请回到聊天核对并签署委托。', detail:identity.fingerprint, noLink:true});
+            return;
         }
         await dialog.showMessageBox(window, {
             type: 'info', title: '可信审批登记回执',
@@ -2372,6 +2423,16 @@ if (!gotTheLock) {
             recordStartupFailure: failure => stabilityLog.note('core-startup-failed', failure),
             isolated: Boolean(isolatedAppDataRoot),
             notifyTrustedApproval: trustedApprovalDelivery.onEvent,
+            reviewCommitment: isolatedR3 ? async (context, intent) => {
+                if (context.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
+                    context.workspace !== process.env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
+                    !/^https:\/\/127\.0\.0\.1:\d+$/.test(context.origin) || !context.current()) {
+                    throw Object.assign(Error(), {code:'CORE_CONNECTION_CHANGED'});
+                }
+                if (intent?.kind !== 'identity') return reviewCommitment(context, intent);
+                if (isApprovalWindowForeground()) await prepareHumanClientIdentity();
+                return {};
+            } : undefined,
             withCorePairing: configure => nativeConnections.withCorePairing(configure),
             invalidateAgentCaches: () => require('./modules/ipc/agentHandlers').invalidateCaches(),
         };
@@ -2585,6 +2646,7 @@ if (!gotTheLock) {
         try {
             wasAlreadyClosing = quitAdmission.begin();
             if (!await prepareProjectForgeQuit()) {
+                keepCore = false;
                 app.emit('vcp:update-cancelled');
                 if (!wasAlreadyClosing) quitAdmission.resume();
                 app.isQuitting = false;
@@ -2596,6 +2658,7 @@ if (!gotTheLock) {
             app.quit();
         } catch (error) {
             app.emit('vcp:update-cancelled');
+            keepCore = false;
             // Keep every window and the original instance. A proven pre-teardown
             // busy refusal reopens admission; partial cleanup failures remain closed.
             isFinalizingQuit = false;
@@ -2614,6 +2677,14 @@ if (!gotTheLock) {
     });
 
     app.on('will-quit', () => {
+        if (isolatedR3 && quitCleanupSettled && keepCore) {
+            try {
+                fs.writeFileSync(path.join(APP_DATA_ROOT_IN_PROJECT, '.keep-core'), 'yes', {flag:'wx', mode:0o600});
+            } catch (error) {
+                console.warn('[R3] Could not request background operation', error.code);
+                dialog.showErrorBox('无法保持后台', '未能保存后台选择。请从隔离启动器核对运行状态。');
+            }
+        }
         trustedApprovalDelivery.clear();
         // 0. Clean up the ready signal file for the native splash screen
         removeNativeSplashReady();

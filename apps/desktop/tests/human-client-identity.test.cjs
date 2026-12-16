@@ -41,3 +41,22 @@ test('desktop identity is scoped to the Core origin and persisted only through t
     });
     await assert.rejects(insecure.prepare(origin), { code: 'TRUSTED_CLIENT_KEYRING_REQUIRED' });
 });
+
+test('isolated enrollment pins one public fingerprint and checks the launcher acknowledgement', async t => {
+    const {prepareEnrollment} = require('../modules/services/trustedConversation/isolatedEnrollment.cjs');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'r3-enroll-'));
+    t.after(() => fs.rm(root, {recursive:true, force:true}));
+    const pin = path.join(root, 'enrollment.fingerprint'), ready = path.join(root, 'enrollment.ready');
+    const first = 'a'.repeat(64), second = 'b'.repeat(64);
+    await fs.writeFile(ready, first, {mode:0o600});
+    await prepareEnrollment(root, first);
+    await prepareEnrollment(root, first);
+    assert.equal((await fs.stat(pin)).mode & 0o777, 0o600);
+    await assert.rejects(prepareEnrollment(root, second), {code:'R3_FINGERPRINT_MISMATCH'});
+    assert.equal(await fs.readFile(pin,'utf8'), first);
+    await fs.writeFile(ready, second);
+    await assert.rejects(prepareEnrollment(root, first), {code:'R3_FINGERPRINT_MISMATCH'});
+    await fs.unlink(ready);
+    await fs.symlink(pin, ready);
+    await assert.rejects(prepareEnrollment(root, first), {code:'ELOOP'});
+});

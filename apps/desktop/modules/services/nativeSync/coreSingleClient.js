@@ -477,7 +477,7 @@ class CoreSingleClient {
     async status(descriptor) {
         const mapping = this.mapping(descriptor);
         this.observe(mapping);
-        const { works, flowlock, otherReviews } = await this.runtime.send(this.route(mapping, 'works'));
+        const { works, flowlock, otherReviews, responsibilities, responsibilityUnavailable } = await this.runtime.send(this.route(mapping, 'works'));
         const topic = this.topic(mapping);
         for (const work of works.filter(work => active.has(work.status))) {
             const known = this.previews.get(work.id) || { executionId: work.id, sharedId: mapping.sharedId, text: '',
@@ -486,7 +486,7 @@ class CoreSingleClient {
             this.previews.set(work.id, known);
         }
         return { enabled: true, core: true, readOnly: this.runtime.readOnly === true || this.runtime.canExecute?.() === false,
-            connection: 'online', freshness: 'current', observedAt: Date.now(), topic, coreFlowlock: flowlock, otherReviews,
+            connection: 'online', freshness: 'current', observedAt: Date.now(), topic, coreFlowlock: flowlock, otherReviews, ...(responsibilities && {responsibilities}), ...(responsibilityUnavailable && {responsibilityUnavailable}),
             executions: works.map(work => ({ ...work, shared: true, replyMessageId: work.replyId,
                 toolInvocations: (work.tools || []).map(call => ({
                     invocationId: call.id, pluginName: call.name, state: call.status, errorCode: call.errorCode,

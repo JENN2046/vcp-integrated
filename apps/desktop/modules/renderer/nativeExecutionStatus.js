@@ -1,3 +1,4 @@
+import {agentCommitments} from './agentCommitments.mjs';
 import {continuityLines} from './workContinuity.mjs';
 import {createControlledWorkView} from './controlledWorkView.mjs';
 import {createSharedSessionView} from '../services/nativeSync/sharedSessionView.mjs';
@@ -136,6 +137,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
     refreshBar.append(observed, button);
     panel.append(summary, local, refreshBar, jobs, resultPanel);
     container.before(panel);
+    const responsibilities=api.manageCommitment && agentCommitments(container,api,refresh);
     const recovery = document.createElement('section'); recovery.hidden = true;
     recovery.className = 'native-sync-local-recovery'; recovery.setAttribute('aria-live', 'polite');
     recovery.classList.add('vcp-ui-scope');
@@ -214,6 +216,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         update(); row.append(confirm, abandon);
     }
     function render(value) {
+        responsibilities?.update(value,selection);
         settleSharedFlowlock(value);
         sharedSessionView.update(value);
         controls?.update(value, selection);
@@ -352,7 +355,10 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             row.dataset.workId = job.id;
             row.dataset.workState = job.state;
             const content = document.createDocumentFragment();
-            const completed = job.replyMessageId ? '回复已保存' : '主请求已结束';
+            const completed = job.responsibilityPhase ?
+                (job.replyMessageId ? '复核通过 · 已交付' :
+                    ({review:'内部复核已完成',revise:'修订稿已保存 · 未发布',draft:'初稿已保存 · 未发布'})[job.responsibilityPhase]) :
+                job.replyMessageId ? '回复已保存' : '主请求已结束';
             const state = job.errorCode==='UPSTREAM_RATE_WAIT' ? '上游限流，30 秒后核对并最多继续一次' :
                 job.state==='failed' && job.errorCode==='UPSTREAM_INCOMPLETE' ? '答复未完成，可继续提问' :
                 job.state==='failed' && job.errorCode==='EXECUTION_UNCONFIRMED' ? '回复未保存，上游结果未知，未重发' :
@@ -590,6 +596,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             ownerWindow?.removeEventListener('native-sync:local-input-changed',localChanged);
             container.removeEventListener('native-sync:open-aa-report', openMessageReport);
             closeResult.removeEventListener('click', clearResult); clearResult();
+            responsibilities?.dispose();
             controls?.dispose();
             sharedSessionView.dispose();
             panel.remove(); recovery.remove();

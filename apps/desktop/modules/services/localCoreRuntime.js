@@ -77,7 +77,7 @@ class LocalCoreClient extends CoreSingleClient {
 }
 
 async function openLocalCore({ queue, appDataRoot, workspace, readSettings, readAgent, readGroup,
-    ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, notifyTrustedApproval, storeAttachment, writeOwner, notifyDirectory,
+    ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, notifyTrustedApproval, reviewCommitment, storeAttachment, writeOwner, notifyDirectory,
     remoteOrigin, remoteToken, remotePairCode, expectedStorageId = process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID,
     assertActive = () => {}, connectionStatus, onStartupStage = () => {}, registerRuleProvider }) {
     assertActive();
@@ -624,10 +624,23 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         },
         nativeDeletionContext(scope) { return { success: true, kind: 'shared', core: true, ...(scope?.topicId && { sharedId: mapTopic(scope).sharedId }) }; },
         canExecute: () => !remote || permissions.has('execute'),
+        async manageCommitment(descriptor, intent) {
+            if (!remote || !reviewCommitment || !runtime.canExecute() || descriptor?.itemType!=='agent')
+                throw fail('RESPONSIBILITY_UNAVAILABLE');
+            const deviceId=remoteSession?.deviceId;
+            const topic=mapTopic(descriptor).sharedId;
+            const current=()=>{runtime.assertSharedAccess();return !!deviceId && remoteSession?.deviceId===deviceId && runtime.canExecute();};
+            const send=body=>runtime.send(runtime.coreSingle.route(mapTopic(descriptor),'responsibilities'),{body});
+            return reviewCommitment({origin:endpoint.origin,workspace,owner:descriptor.itemId,topic,
+                storageId,deviceId,current,send},intent);
+        },
         async getExecutionStatus(descriptor) {
             if (!descriptor.itemId || !descriptor.topicId) return { enabled: true, core: true };
             await runtime.define(descriptor);
-            return runtime.coreSingle.status(descriptor);
+            const status = await runtime.coreSingle.status(descriptor);
+            if (remote && reviewCommitment && runtime.canExecute() && descriptor.itemType === 'agent')
+                status.commitmentIdentity = true;
+            return status;
         },
         cancelNativeSession({ descriptor, executionId, operationId }) { return runtime.coreSingle.control(descriptor, executionId, 'cancel', operationId); },
         async submitSharedSteering({ descriptor, message, observedWorkId }) {

@@ -15,6 +15,7 @@ module.exports = {
         acknowledgeDisplayedHistory: invoke('native-sync:read-marker', 'payload'),
         coreCompact: invoke('native-sync:core-compact', 'payload'),
         coreFlowlock: invoke('native-sync:core-flowlock', 'payload'),
+        manageCommitment: invoke('native-sync:commitment', 'payload'),
         coreTimedTool: invoke('native-sync:core-timed-tool', 'payload'),
         stopNativeTask: invoke('native-sync:task-stop', 'payload'),
         onNativeExecutionStatusChanged: on('native-sync:executions-changed'),

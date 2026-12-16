@@ -83,6 +83,97 @@ function createHumanClientTransport(origin, identity, request = fetch) {
             const body = { sessionId };
             return post(path, prove(challenge, 'self-revoke', apiRoot + path, body, body));
         },
+        commitmentProof(target,sessionId,request,d,challenge,text,previous) {
+            const {owner,topic,workspace,storageId,deviceId,controller}=target;
+            const {kind,operationId,expected,id,messageId}=request;
+            const renew=kind==='renew';
+            if(renew && (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(request.grant)||!Number.isSafeInteger(request.from)||
+                !d.background || d.background.until<=request.from))throw failure('R3_RENEWAL_CONFLICT');
+            const latest=Date.now()+(renew?30*86400000:86500000);
+            const source=messageId && {id:messageId,topic,rev:1,
+                digest:hash(canonical({id:messageId,topic,rev:1,text}))};
+            const expectedDecision={owner,topic,workspace,storageId,controller,domain:d.domain,
+                scope:kind==='dismiss'?'dismiss-opportunity-v1':renew?'renew-background-v1':
+                    request.research?.trial?'integrated-experiment-v1':request.research?.integrated?'integrated-comparison-v1':request.research?.explore?'public-exploration-v1':request.native?.group?'workspace-development-group-v1':request.native?.build?'workspace-development-v1':request.native?.lab?'workspace-experiment-v1':request.native?.explore?'native-exploration-v1':kind==='release'?'inbox-review-v1':request.native?'native-workspace-v1':request.research?'agent-public-tree-v1':request.wait?'agent-inbox-v1':'agent-workspace-chat-only-v1',principal:'desktop:'+deviceId,
+                ...(renew&&{grant:request.grant,from:request.from}),kind,operationId,expected,id:kind==='accept'?operationId:id,
+                ...(source && {source}),...(id && {previousDigest:hash(canonical(previous))})};
+            if(kind==='dismiss'){
+                if (!request.candidate || !/^[a-f0-9]{64}$/.test(request.candidate.key) ||
+                    typeof request.candidate.value!=='string' || !previous || d.background)throw failure('R3_CANDIDATE_CHANGED');
+                expectedDecision.candidate=request.candidate;
+            }
+            if (kind==='release')expectedDecision.review=request.review;
+            if(d.background?.review){
+                const r=d.background.review;
+                if(r.method!=='independent-evidence-v1'||r.model===d.background.model||
+                    !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(r.model)||!/^[a-f0-9]{64}$/.test(r.instruction)||
+                    Object.keys(r).sort().join()!=='instruction,method,model')throw failure('R3_REVIEW_MODEL_REQUIRED');
+            }
+            if (request.native) {
+                const g=d.background,n=request.native;
+                if (request.wait || request.research || !['accept','revise','enable','renew'].includes(kind) ||
+                    !g || (g.spaceIdentity!==undefined && !/^[a-f0-9]{64}$/.test(g.spaceIdentity)) ||
+                    (g.providerChain!==undefined && (!n.group || !n.build || !Array.isArray(g.providerChain) ||
+                        g.providerChain.length!==2 || g.providerChain[0]===g.providerChain[1] ||
+                        g.providerChain.some(model=>typeof model!=='string' || !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(model) ||
+                            model===g.review?.model))) ||
+                    g.group!==n.group || n.group!==undefined && (n.group!==true||!n.build) ||
+                    g.build!==n.build || n.build!==undefined && (!g.spaceIdentity || n.access!=='edit' || n.explore!==undefined ||
+                        n.lab!==undefined || typeof n.build!=='string' || !/^[a-f0-9]{64}$/.test(n.build)) ||
+                    g.lab!==n.lab || n.lab!==undefined && (!g.spaceIdentity||n.access!=='read'||n.explore!==undefined||
+                        typeof n.lab!=='string'||!/^[a-f0-9]{64}$/.test(n.lab)) ||
+                    g.explore!==n.explore || n.explore!==undefined && (n.explore!==true ||
+                        n.access!=='read' || !n.watch || !g.spaceIdentity) ||
+                    Object.keys(g).filter(k=>k!=='explore'&&k!=='lab'&&k!=='build'&&k!=='group'&&k!=='providerChain').sort().join()!==(g.spaceIdentity?'access,endpoint,method,model,review,space,spaceIdentity,until,watch':'access,endpoint,method,model,review,space,until,watch') ||
+                    g.method!=='native-workspace-v1' || !g.review || typeof g.space!=='string' ||
+                    !g.space.startsWith('/') || /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/u.test(g.space) ||
+                    !['read','edit'].includes(n.access) || g.access!==n.access || g.watch!==n.watch || typeof n.watch!=='boolean' ||
+                    g.until!==n.until || !Number.isSafeInteger(g.until) || g.until<=Date.now() || g.until>latest ||
+                    !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(g.endpoint) || !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(g.model) ||
+                    (source?d.messageDigest!==source.digest:!previous)) throw failure('R3_GRANT_INVALID');
+                expectedDecision.messageDigest=d.messageDigest;
+                expectedDecision.background=g;
+            }
+            if (request.research) {
+                const grant=d.background;
+                if (request.wait || !['accept','revise','enable','renew'].includes(kind) ||
+                    grant?.trial!==request.research.trial ||
+                    grant?.trial!==undefined && (!grant.integrated || typeof grant.trial!=='string' || !/^[a-f0-9]{64}$/.test(grant.trial)) ||
+                    canonical(grant?.integrated)!==canonical(request.research.integrated) ||
+                    grant?.integrated!==undefined && (!grant.explore || !/^[a-f0-9]{40}$/.test(grant.integrated?.revision) ||
+                        !Object.keys(grant.integrated.files||{}).length ||
+                        !Object.entries(grant.integrated.files).every(([path,sha])=>
+                            /^@integrated\/(?:[a-zA-Z]+\/)+[a-zA-Z]+\.js$/.test(path) && /^[a-f0-9]{64}$/.test(sha))) ||
+                    grant?.explore!==request.research.explore ||
+                    grant?.explore!==undefined && (grant.explore!==true||!grant.review) ||
+                    grant?.method!=='public-tree-v1'||grant.repository!=='https://github.com/lioensky/VCPToolBox.git'||
+                    grant.branch!=='main'||grant.until!==request.research.until||
+                    !Number.isSafeInteger(grant.until)||grant.until<=Date.now()||grant.until>latest||
+                    !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(grant.endpoint)||
+                    !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(grant.model)||
+                    !['R3Source,TopicMemo','R3Source,TopicMemo,AgentAssistant'].includes(grant.capabilities.join())||
+                    (source?d.messageDigest!==source.digest:!previous)) throw failure('R3_GRANT_INVALID');
+                expectedDecision.messageDigest=d.messageDigest;
+                expectedDecision.background=grant;
+            }
+            if (request.wait) {
+                const grant=d.background;
+                if(!grant || !['enable','accept','renew'].includes(kind) || grant.method!=='text-inbox-v1' ||
+                    !Number.isSafeInteger(grant.count) || grant.count<1 || grant.count>12 ||
+                    grant.count!==request.wait.count || grant.until!==request.wait.until ||
+                    !Number.isSafeInteger(grant.until) || grant.until<=Date.now() || grant.until>latest ||
+                    !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(grant.endpoint) ||
+                    !grant.directory?.endsWith('/inbox/'+(renew?request.grant:operationId)) ||
+                    !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(grant.model) ||
+                    (source ? d.messageDigest!==source.digest : !previous)) throw failure('R3_GRANT_INVALID');
+                expectedDecision.messageDigest=d.messageDigest;
+                expectedDecision.background=grant;
+            }
+            if (!identifier.test(sessionId) || !identifier.test(controller) || !/^local_[a-f0-9]{64}$/.test(topic) ||
+                canonical(d)!==canonical(expectedDecision)) throw failure('RESPONSIBILITY_CHANGED');
+            return () => prove(challenge,'http-request', '/core/api/'+workspace+'/'+topic+'/responsibilities',
+                {sessionId},expectedDecision);
+        },
         async pendingApprovals(sessionId) {
             const reply = await approval(sessionId, 'pending', {});
             if (!Array.isArray(reply.requests) || reply.requests.length > 4) throw failure('TRUSTED_APPROVAL_TARGET_INVALID');

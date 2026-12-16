@@ -253,6 +253,8 @@ try {
     for (const action of cleanup.reverse()) {
         try { await action(); } catch (error) { errors.push(error); }
     }
-    await fs.rm(temporary, { recursive: true, force: true });
+    // Chrome helpers can finish writing the temporary profile just after the
+    // browser process exits. Retry transient ENOTEMPTY, still report failures.
+    await fs.rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
     if (errors.length) throw new AggregateError(errors, 'PWA fixture cleanup failed');
 }
