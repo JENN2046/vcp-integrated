@@ -3901,3 +3901,49 @@ test('isolated restart: an enrolled signer receives IPC readiness and can self-r
         try{assert.deepEqual(await exit,[0,null]);}finally{clearTimeout(timeout);}
     }
 });
+
+test('isolated restart: stale authority or a changed binding cannot signal a usable enrollment',async t=>{
+    const {fork}=require('node:child_process');
+    const {once}=require('node:events');
+    const {f,ctx,provider,transport}=await setup(t,true);
+    const anchor=ctx.VCP_CORE_R3_ANCHOR+'/anchor.json';
+    const previous=await fs.readFile(anchor);
+    const ticket=await transport.authenticate();
+    assert.equal((await transport.revoke(ticket.session.sessionId)).revoked,true);
+    const latest=await fs.readFile(anchor);
+    assert.notDeepEqual(previous,latest);
+    await f.stopCore();
+    async function check(config,authority){
+        const child=fork(require.resolve('./fixtures/r3HeadlessChild.cjs'),[],{
+            execArgv:[],stdio:['ignore','ignore','inherit','ipc'],
+            env:{PATH:process.env.PATH,HOME:f.root,TMPDIR:f.root,VCP_TEST_SERVER:BOX}
+        });
+        const exit=once(child,'exit');
+        const message=()=>once(child,'message',{signal:AbortSignal.timeout(10000)});
+        try{
+            const ready=message();
+            const env={...config,VCP_CORE_DATA_DIR:f.directory,VCP_CORE_MODE:'remote',VCP_CORE_WORKSPACE:f.workspace,
+                VCP_CORE_REMOTE_ORIGIN:f.endpoint,VCP_R3_ISOLATED_ENROLLMENT:'1'};
+            child.send({env,url:provider.url});
+            assert.equal((await ready)[0],'ready');
+            const status=message(),id=randomUUID();
+            child.send({kind:'r3:status',id});
+            const [reply]=await status;
+            assert.equal(reply.id,id);
+            assert.equal(reply.health.authority,authority);
+            if(authority==='identity-mismatch')assert.equal(reply.health.responsibilities,'unavailable');
+        }finally{
+            if(child.connected)child.disconnect();
+            const timer=setTimeout(()=>child.kill(),5000);
+            try{assert.deepEqual(await exit,[0,null]);}finally{clearTimeout(timer);}
+        }
+    }
+    await fs.writeFile(anchor,previous);
+    await check(ctx,'identity-mismatch');
+    assert.deepEqual(await fs.readFile(anchor),previous);
+    await fs.writeFile(anchor,latest);
+    await check({...ctx,VCP_CORE_R3_FINGERPRINT:key().fingerprint},'identity-mismatch');
+    await check(ctx,'not-enrolled');
+    assert.deepEqual(await fs.readFile(anchor),latest);
+    assert.equal(provider.calls.length,0);
+});
