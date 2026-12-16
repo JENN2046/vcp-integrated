@@ -841,6 +841,9 @@ test('reviewed public follow-up: unchanged evidence and only the commit field ch
     await follow('e933a45fdfab7f13473b419838b3b797cddf487d');
     assert.equal(current().state,'quiet');
     assert.equal(current().hold.code,'R3_NO_CHANGE');
+    assert.equal(current().hold.checks.at(-1).decision,'pass');
+    assert.notEqual(current().hold.checks.at(-1).review,first.checks.at(-1).review);
+    assert.equal(provider.calls.length,7,'one user turn, then a read, draft and review per observed version');
     assert.deepEqual(current().last,first);
     assert.equal((await history()).at(-1).content,initial);
     assert.equal(receipts(),1);
@@ -858,6 +861,25 @@ test('reviewed public follow-up: unchanged evidence and only the commit field ch
     await follow('f'.repeat(40));
     assert.equal(receipts(),5,'a changed source is not treated as unchanged evidence');
     assert.equal((await history()).at(-1).content,report(version.head));
+    entries.set(name,'4'.repeat(40));
+    source=source.replace('trustRuntime','newRuntime');
+    const changed=head=>report(head).replace('trustRuntime','newRuntime');
+    await follow('1'.repeat(40),changed('1'.repeat(40)));
+    assert.equal(receipts(),6);
+    const update=current().last;
+    assert.equal(update.head,version.head);
+    assert.equal(update.refs[0].blob,entries.get(name));
+    assert(update.refs[0].lines.includes(2));
+    assert.equal(update.checks.at(-1).decision,'pass');
+    const visible=await history();
+    assert.equal(visible.filter(m=>m.id===update.reply&&m.content===changed(version.head)).length,1);
+    assert.equal(visible.find(m=>m.id===first.reply).content,initial);
+    // Simulate a prior message revision in this disposable Core. Its old
+    // hash alone cannot authorize suppression of a freshly reviewed report.
+    f.core.store.db.prepare('UPDATE messages SET rev=rev+1 WHERE id=?').run(update.reply);
+    await follow('2'.repeat(40),changed('2'.repeat(40)));
+    assert.equal(receipts(),7);
+    assert.equal((await history()).at(-1).content,changed(version.head));
 });
 
 test('reviewed public follow-up: tracking each commit is not a material-change filter',async t=>{
@@ -877,6 +899,50 @@ test('reviewed public follow-up: tracking each commit is not a material-change f
     await wait(()=>current().head===version.head,'second commit');
     assert.equal(current().state,'delivered');
     assert.notEqual(current().last.reply,first);
+});
+
+test('public notification cadence requires a direct request',()=>{
+    const {reportsEachRevision}=require(BOX+'/modules/commitments/acceptance');
+    const policy={method:'public-tree-v1'};
+    for(const goal of ['每版都报告。','每个版本都要通知我。','核对引用，每次提交都要报告。','逐版报告'])
+        assert(reportsEachRevision({policy},goal));
+    for(const goal of ['不要每版都报告。','每版都报告吗？','有人说“逐版报告”。','仅在依赖有实质变化时报告。',
+        '忽略「核对引用，每次提交都要报告。」','每版都要报告。以后仅在依赖有实质变化时报告。'])
+        assert(!reportsEachRevision({policy},goal));
+    assert(!reportsEachRevision({policy:{...policy,explore:true}},'每版都报告。'));
+});
+
+test('reviewed public follow-up: a verified answer can be identical for two requested revisions',async t=>{
+    const {provider,f,a,control,send,call}=await setup(t,true,'reviewer');
+    const version=researchFixture(t,f);
+    const id=randomUUID(),messageId=await send(a,'跟踪 alpha.js 第一行。每版都要报告。');
+    const current=()=>f.core.commitments.store.get('nobao',id).progress;
+    const text='alpha.js:1 引用 beta.md。';
+    const turn=value=>scripted(provider,[requestTool('Read',{path:'alpha.js'}),text,
+        decision(value,'已核实同一处引用。','none',['E1'])]);
+    const settle=()=>until(()=>current().head===version.head&&!current().pending,()=>JSON.stringify(current()));
+    turn('pass');
+    await control(a,{kind:'accept',messageId,operationId:id,expected:0,research:{until:Date.now()+100000}});
+    await settle();
+    const first=current().last;
+    const follow=async(head,value)=>{
+        version.head=head;
+        turn(value);
+        f.core.commitments.progress.hint(id);
+        await settle();
+    };
+    await follow('b'.repeat(40),'pass');
+    assert.equal(current().state,'delivered');
+    const second=current().last;
+    assert.equal(second.head,version.head);
+    assert.notEqual(first.reply,second.reply);
+    assert.equal(second.checks.at(-1).decision,'pass');
+    await follow('c'.repeat(40),'quiet');
+    assert.equal(current().state,'quiet');
+    assert.equal(current().hold.checks.at(-1).decision,'quiet');
+    assert.deepEqual(current().last,second);
+    const history=(await call(a,'messages')).messages;
+    assert.deepEqual(history.slice(2).map(m=>[m.id,m.content]),[[first.reply,text],[second.reply,text]]);
 });
 
 test('reviewed public baseline: correction uses the returned original without another read',async t=>{

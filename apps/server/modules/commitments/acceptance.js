@@ -18,6 +18,15 @@ const proofFor=(model)=>({model,method:'independent-evidence-v1',instruction:dig
 const normalized=s=>s.normalize('NFC').replace(/\s+/gu,' ').trim();
 const phases={draft:'准备初稿',review:'独立复核中',revise:'根据反证修订'};
 
+// A new public head can be the requested event even when the finding is
+// identical. Require an affirmative instruction, not a quoted example.
+function reportsEachRevision(p,goal) {
+    if(!isPublic(p)||p.policy.explore||p.policy.integrated||p.policy.trial)return false;
+    const direct=goal.replace(/“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`/gu,'…');
+    if(/(?:^|[。！？；，\n])\s*(?:请|以后|后续)?(?:仅|只)在/u.test(direct))return false;
+    return /(?:^|[。！？；，\n])\s*(?:请|以后|后续)?(?:每一?(?:版本?|个版本|次提交|个提交)|逐版)都?(?:要|必须)?(?:报告|通知|提醒)我?\s*(?:[。！；\n]|$)/u.test(direct);
+}
+
 // A commit identifier can be provenance, or the very thing the user tracks.
 // Only ignore an isolated metadata field for explicit material-change reports.
 function samePublicFinding(p,goal,previous,text) {
@@ -198,6 +207,7 @@ class Acceptance {
             const draft=this.draft(item,sources);
             ensure(draft.hash===t.candidate && digest(sources)===t.manifest);
             data.candidate=draft.text;
+            if(reportsEachRevision(p,goal))data.scope='用户明确要求逐版报告。即使结论相同也需核实本版依据，不能仅因结论未变而选择 quiet。';
             if(p.policy.explore)data.scope='只读主动探索。判断候选是否真正有据、与方向有关且值得打扰。没有新价值时选择 wait，不要求实施建议。';
             if(p.policy.integrated){
                 data.integratedRevision=p.policy.integrated.revision;
@@ -424,7 +434,8 @@ class Acceptance {
         if(result.decision==='revise')return this.revise(item,result,work.id);
         t.checks.push(this.proof(t,result,work.id));
         if(result.decision==='wait')return this.hold(item,'R3_MORE_EVIDENCE',result.reason);
-        if(result.decision==='quiet'||!t.applied && previous && normalized(previous)===normalized(draft.text))
+        const requested=reportsEachRevision(p,goal) && p.last?.head && t.head!==p.last.head;
+        if(result.decision==='quiet'||!requested && !t.applied && previous && normalized(previous)===normalized(draft.text))
             return this.hold(item,'R3_NO_CHANGE',result.reason);
         if(samePublicFinding(p,goal,previous,draft.text))
             return this.hold(item,'R3_NO_CHANGE','仅提交号变化，已核实的原件、行号和结论相同。');
@@ -546,4 +557,4 @@ class Acceptance {
         this.engine.save(item,this.heldState(code),autonomous.native(p)&&!p.policy.watch?null:Date.now()+(isPublic(p)?900000:30000));
     }
 }
-module.exports={Acceptance,citations,verdict,phases,proofFor};
+module.exports={Acceptance,citations,verdict,phases,proofFor,reportsEachRevision};
