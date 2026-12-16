@@ -82,3 +82,26 @@ test('a later scope is bound to the signed version, with no new chat submission'
     render({items:[{...accepted,state:'revoked'}]});
     assert.doesNotMatch(panel.textContent,/旧目标|对话<|两份资料/);
 });
+
+test('precise renewal retains the live grant, duration in seconds and original version',async t=>{
+    const {render,button,calls}=fixture(t);
+    const until=Date.now()+86400000, renewableGrant=crypto.randomUUID();
+    const data={preciseRenew:true,signingOnly:true,items:[{...accepted,progress:{until,renewableGrant,needed:2}}]};
+    render(data);
+    assert.equal(button('renew'),null);
+    button('precise-renew-until').value='2000-01-01T00:00:00';
+    await button('renew-precise').onclick();
+    assert.equal(calls.length,0);
+    const date=new Date(until+3*3600000);
+    const input=new Date(date-date.getTimezoneOffset()*60000).toISOString().slice(0,19);
+    button('precise-renew-until').value=input;
+    await button('renew-precise').onclick();
+    const {intent}=calls[0];
+    assert.equal(intent.expected,accepted.version);
+    assert.equal(intent.grant,renewableGrant);
+    assert.equal(intent.from,until);
+    assert.deepEqual(intent.wait,{count:2,until:new Date(input).getTime()});
+    data.items[0].progress.until=Date.now()-1;
+    render(data);
+    assert.equal(button('renew-precise'),null);
+});

@@ -310,7 +310,8 @@ let audioEngineReady = false;
 let audioEngineProcess = null; // To hold the python audio engine process
 let mainWindow;
 const isolatedRepair = process.platform === 'linux' && process.env.VCPCHAT_REPAIR11 === '1';
-const isolatedR3 = isolatedRepair && Boolean(isolatedAppDataRoot) && process.env.VCPCHAT_R3_ISOLATED === '1';
+const cloud = require('./modules/bootstrap/mac-cloud.cjs').active;
+const isolatedR3 = Boolean(cloud) || (isolatedRepair && Boolean(isolatedAppDataRoot) && process.env.VCPCHAT_R3_ISOLATED === '1');
 const audioEnginePort = isolatedR3 ? '63779' : isolatedRepair ? '63989' : '63789';
 let closeChoiceOpen = false;
 let keepCore = false;
@@ -904,7 +905,7 @@ function createWindow({ deferLoad = false } = {}) {
             spellcheck: true, // Enable spellcheck for input fields
         },
         icon: path.join(__dirname, 'assets', 'icon.png'), // Add an icon
-        title: 'VCP AI 聊天客户端',
+        title: cloud?.title || 'VCP AI 聊天客户端',
         show: false, // Don't show until ready
     });
     browserHandlers.attachToWindow(mainWindow);
@@ -1028,6 +1029,14 @@ function createWindow({ deferLoad = false } = {}) {
         }
     });
 
+    if (cloud) {
+        mainWindow.webContents.on('did-finish-load', () => {
+            void mainWindow.webContents.executeJavaScript(
+                'document.querySelector("#nextUiHomeTab").style.maxWidth = "none";' +
+                'document.title = document.querySelector("#nextUiHomeTab span").textContent = ' + JSON.stringify(cloud.title)
+            ).catch(() => console.error('[Cloud4] 无法显示隔离标识'));
+        });
+    }
     mainWindow.on('focus', () => { void trustedApprovalDelivery.foreground(); });
 
     // Listen for theme changes and notify all relevant windows
@@ -1052,9 +1061,15 @@ function getHumanClientIdentity() {
     return humanClientIdentity;
 }
 
+function cloudSigner(origin) {
+    const runtime = nativeSyncLifecycle?.getRuntime();
+    if (!runtime || origin !== cloud.origin) throw Object.assign(Error(), {code:'CORE_CONNECTION_CHANGED'});
+    return runtime.cloudSigner();
+}
+
 function humanClientTransport(origin, identity) {
     return require('./modules/services/trustedConversation/humanClientTransport.cjs')
-        .createHumanClientTransport(origin, identity);
+        .createHumanClientTransport(origin, identity, cloud && cloudSigner(origin).post);
 }
 
 async function matchesTrustedApprovalConnection({ origin, workspace }) {
@@ -1095,6 +1110,7 @@ async function reviewTrustedApproval(window, connection, transport, sessionId, t
 
 const {showCommitmentReview, ownsReview} = require('./modules/services/trustedConversation/commitmentReviewWindow.cjs');
 const reviewCommitment = require('./modules/services/trustedConversation/commitments.cjs').createCommitmentReview({
+    transportFor: humanClientTransport, cloud,
     identityFor: origin => getHumanClientIdentity().existing(origin),
     async confirm(review) {
         if (humanIdentityPromptOpen || !isApprovalWindowForeground()) return false;
@@ -1194,9 +1210,14 @@ async function prepareHumanClientIdentity() {
             ? await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
                 .desktopIdentity(APP_DATA_ROOT_IN_PROJECT, getHumanClientIdentity(), connection.origin)
             : await getHumanClientIdentity().prepare(connection.origin);
+        const binding = cloud && await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+            .exportCloudBinding(APP_DATA_ROOT_IN_PROJECT, cloud, cloudSigner(connection.origin).target, identity.fingerprint);
         const action = await dialog.showMessageBox(window, {
             type: 'info', title: isolatedR3 ? '隔离版 · 可信签署身份' : '可信审批身份指纹', message: '本机签名身份',
-            detail: connection.origin + '\n' + identity.fingerprint + (isolatedR3 ?
+            detail: connection.origin + '\n' + identity.fingerprint + (binding ?
+                '\n' + cloud.title + ' · ' + binding.workspace + ' · ' + binding.ownerId +
+                '\n设备 ' + binding.deviceId + '\n存储 ' + binding.storageId +
+                '\n已在专属目录生成 enrollment.public.json。首次请先在云端核对并预置公开绑定，再登记。每份委托仍需单独签署。' : isolatedR3 ?
                 '\n首次登记将此指纹绑定到隔离实例。每份责任仍需单独签署。撤销身份后不能自动重新登记。\n重启后请挂载原数据盘和信任锚盘，解锁原密钥环，再启动持久隔离版。身份或卷无法核实时，责任暂停派工。' : ''),
             buttons: ['关闭', '登记或核实准入', '撤销登记'], defaultId: 0, cancelId: 0, noLink: true
         });
@@ -1214,7 +1235,7 @@ async function prepareHumanClientIdentity() {
             await dialog.showMessageBox(window, { type: 'info', message: isolatedR3 ? '隔离服务已撤销本机签署登记。' : '正式 Core 已确认撤销本机登记。' });
             return;
         }
-        if (isolatedR3) {
+        if (isolatedR3 && !cloud) {
             await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
                 .prepareEnrollment(APP_DATA_ROOT_IN_PROJECT, identity.fingerprint);
             if (window.isDestroyed() || app.isQuitting || !await matchesTrustedApprovalConnection(connection)) return;
@@ -1259,7 +1280,7 @@ async function prepareHumanClientIdentity() {
 
 let browserShare;
 function browserShareMenu() {
-    if (!app.isPackaged || !ownsProfileLock) return [];
+    if (cloud || !app.isPackaged || !ownsProfileLock) return [];
     return [{
         label: 'Chrome 单页分享…',
         click: async () => {
@@ -1288,6 +1309,7 @@ function createTray() {
     }
 
     tray = new Tray(icon);
+    if (cloud) tray.setTitle('R3 云');
 
     const toggleMainWindowVisibility = () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1363,7 +1385,7 @@ function createTray() {
         }
     ]);
 
-    tray.setToolTip('VCP AI 聊天客户端');
+    tray.setToolTip(cloud?.title || 'VCP AI 聊天客户端');
     // 平台特定行为调整：macOS 左键点击只显示/隐藏，右键点击才显示菜单
     if (process.platform === 'darwin') {
         // macOS: 左键点击 (tray.on('click')) 负责显示/隐藏窗口
@@ -1396,7 +1418,7 @@ function createTray() {
 
 
 // --- App Lifecycle ---
-const ownsProfileLock = macDailyProfile || !process.argv.includes('--allow-multiple-instances');
+const ownsProfileLock = Boolean(cloud) || macDailyProfile || !process.argv.includes('--allow-multiple-instances');
 const gotTheLock = !ownsProfileLock || app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
@@ -1767,7 +1789,7 @@ if (!gotTheLock) {
                 submenu: [
                     { role: 'about' },
                     ...browserShareMenu(),
-                    ...(app.isPackaged && ownsProfileLock ? [require('./modules/bootstrap/mac-update.cjs').localUpdateMenu({
+                    ...(!cloud && app.isPackaged && ownsProfileLock ? [require('./modules/bootstrap/mac-update.cjs').localUpdateMenu({
                         app, dialog, profile: APP_DATA_ROOT_IN_PROJECT,
                         canStart: () => startupFinished && !isFinalizingQuit && !quitAdmission.isBusy() &&
                             !distributedServer?.nativeConversationClient?.hasPending() &&
@@ -2436,7 +2458,8 @@ if (!gotTheLock) {
             isolated: Boolean(isolatedAppDataRoot),
             notifyTrustedApproval: trustedApprovalDelivery.onEvent,
             reviewCommitment: isolatedR3 ? async (context, intent) => {
-                if (context.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
+                if (cloud && (context.owner !== cloud.ownerId || context.storageId !== cloud.storageId) ||
+                    context.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
                     context.workspace !== process.env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
                     !/^https:\/\/127\.0\.0\.1:\d+$/.test(context.origin) || !context.current()) {
                     throw Object.assign(Error(), {code:'CORE_CONNECTION_CHANGED'});
@@ -2515,7 +2538,7 @@ if (!gotTheLock) {
             });
         }
 
-        const noteMiniShortcutRegistered = isolatedRepair || process.env.VCPCHAT_E2E_TEST === '1' || globalShortcut.register('Super+Alt+Z', () => {
+        const noteMiniShortcutRegistered = cloud || isolatedRepair || process.env.VCPCHAT_E2E_TEST === '1' || globalShortcut.register('Super+Alt+Z', () => {
             notesHandlers.createOrFocusNoteMiniWindow();
         });
         if (!noteMiniShortcutRegistered) {
@@ -2553,7 +2576,7 @@ if (!gotTheLock) {
         if (historyRequired) historyAuthority.assertNativeAdmission();
         finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' });
         markMainRendererStable();
-        if (ownsProfileLock && (app.isPackaged || process.platform === 'darwin')) {
+        if (!cloud && ownsProfileLock && (app.isPackaged || process.platform === 'darwin')) {
             // Only the owned, opt-in installation is eligible on normal launches.
             // Isolated source tests retain their explicit directory.
             void (async () => {

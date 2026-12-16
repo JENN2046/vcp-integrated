@@ -82,6 +82,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     assertActive = () => {}, connectionStatus, onStartupStage = () => {}, registerRuleProvider }) {
     assertActive();
     const settings = await readSettings();
+    const cloud = require('../bootstrap/mac-cloud.cjs').active;
+    if (cloud && (cloud.origin !== remoteOrigin || cloud.workspace !== workspace ||
+        expectedStorageId !== cloud.storageId || remoteToken)) throw fail('CORE_LOCAL_PROFILE_CHANGED');
     const remote = Boolean(remoteOrigin);
     const endpoint = new URL(remoteOrigin || settings.vcpServerUrl);
     let credential = remote ? remoteToken : settings.vcpApiKey;
@@ -95,6 +98,8 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     const dir = path.join(root, '.vcp-core');
     const marker = path.join(dir, 'profile.json');
     const previous = await ownedJson(root, marker, { optional: true });
+    if (cloud && previous && (previous.storageId !== cloud.storageId || remotePairCode))
+        throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
     // This migration is explicit and limited to the two known addresses of
     // the same deployment. A profile never sends its device token elsewhere.
     const allowedMigration = previous?.remote && remote && previous.storageId &&
@@ -125,6 +130,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         try {
             const requestCredential = Object.hasOwn(options, 'credential') ? options.credential : credential;
             const response = await fetch(endpoint.origin + route, {
+                ...(cloud && {dispatcher:cloud.dispatcher}),
                 method: options.method || (options.body ? 'POST' : 'GET'),
                 headers: { ...(storageId && { 'X-VCP-Core-Storage-Id': storageId }), ...(requestCredential && { Authorization: 'Bearer ' + requestCredential }),
                     ...(options.body && { 'Content-Type': 'application/json' }) },
@@ -303,6 +309,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     async function configureConnection({ origin, pairCode }) {
         runtime.assertSharedAccess();
         if (rulePublication) throw fail('CORE_CONFIGURATION_BUSY');
+        if (cloud && pairCode) throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
         if (!remote || origin !== endpoint.origin) throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
         const candidate = pairCode ? await enroll(pairCode) : credential;
         const ticket = pairCode ? null : status.startRequest();
@@ -410,6 +417,20 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 redoPairing = false;
             }
         },
+        cloudSigner() {
+            runtime.assertSharedAccess();
+            if (!cloud || !runtime.canExecute() || !remoteSession?.deviceId) throw fail('R3_IDENTITY_REQUIRED');
+            const target = redoIdentity();
+            return {target, post(url, options) {
+                runtime.assertSharedAccess();
+                const path = new URL(url);
+                if (path.origin !== cloud.origin || !path.pathname.startsWith('/core/api/human-client/') ||
+                    options.method !== 'POST' || target.deviceId !== remoteSession?.deviceId || !runtime.canExecute())
+                    throw fail('CORE_CONNECTION_CHANGED');
+                // Use the native device and database headers without exposing either credential.
+                return request(path.pathname, {body:JSON.parse(options.body),signal:options.signal});
+            }};
+        },
         getNativeWsAccess() {
             if (!remote) return null;
             const deviceId = remoteSession?.deviceId;
@@ -439,7 +460,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                     const current = () => isCurrent() && status.current(ticket) && (options.isCurrent?.() ?? true);
                     return openCoreWs({
                         origin: endpoint.origin, channel, isCurrent: current, WebSocket: require('ws'),
-                        maxPayload: options.maxPayload,
+                        ca: cloud?.ca, maxPayload: options.maxPayload,
                         request: async selected => (await request(workspaceRoute + '/ws-ticket', {
                             body: { channel: selected, deviceName: 'VCPChat-Desktop' },
                             connectionTicket: ticket
@@ -640,6 +661,8 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             const status = await runtime.coreSingle.status(descriptor);
             if (remote && reviewCommitment && runtime.canExecute() && descriptor.itemType === 'agent')
                 status.commitmentIdentity = true;
+            if (cloud && status.commitmentIdentity && status.responsibilities && descriptor.itemId === cloud.ownerId)
+                status.responsibilities = {...status.responsibilities, preciseRenew:true, signingOnly:true};
             return status;
         },
         cancelNativeSession({ descriptor, executionId, operationId }) { return runtime.coreSingle.control(descriptor, executionId, 'cancel', operationId); },

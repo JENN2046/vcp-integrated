@@ -65,3 +65,25 @@ test('resume review shows the bound scope, and cancelling it posts no proof',asy
     assert.equal(calls,1);
     assert.deepEqual(result,{cancelled:true});
 });
+
+test('cloud review binds the isolated owner and shows UTC, device and destination before signing', async()=>{
+    const cloud={origin,workspace,ownerId:owner,storageId,title:'R3 隔离 · 腾讯开发机'};
+    let count=0;
+    const review=createCommitmentReview({cloud,identityFor:async()=>identity,transportFor:()=>({
+        ...client,authenticate:async()=>({session:{sessionId,clientEnrollmentId:controller},
+            client:{implementationProfileId:'vcp_chat.c2.r3',productionAdmission:'DENIED'}})
+    }),confirm:async({paragraphs})=>{
+        const text=paragraphs.map(p=>p.text).join('\n');
+        for(const expected of [cloud.title,storageId,scope.deviceId,controller,policy.endpoint,
+            new Date(policy.until).toISOString(),'退出 Mac 后']) assert.ok(text.includes(expected),expected);
+        assert.ok(!text.includes('保持后台'));
+        return false;
+    }});
+    const context={...scope,current:()=>true,send:async body=>{
+        assert.equal(body.proof,undefined);count++;
+        return {decision,previous,challenge:challengeFor(decision)};
+    }};
+    await assert.rejects(review({...context,owner:'other'},request),{code:'CORE_CONNECTION_CHANGED'});
+    assert.deepEqual(await review(context,request),{cancelled:true});
+    assert.equal(count,1);
+});

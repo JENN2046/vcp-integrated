@@ -1,6 +1,18 @@
 'use strict';
 
 const { app } = require('electron');
+if (require('./package.json').r3Cloud4 || (process.platform === 'darwin' &&
+    app.name === require('./modules/bootstrap/mac-cloud.cjs').productName)) {
+    try {
+        if (process.platform !== 'darwin' || process.arch !== 'arm64') throw Error();
+        const cloud = require('./modules/bootstrap/mac-cloud.cjs');
+        cloud.active = cloud.configure(app, require('./package.json').r3Cloud4);
+    } catch {
+        require('electron').dialog.showErrorBox('R3 隔离 · 腾讯开发机', '无法核实本机隔离配置，请核对原安装包和专属目录。');
+        app.exit(1);
+        return;
+    }
+}
 if (process.platform === 'linux' && require('node:path').basename(process.execPath) === 'vcp-cold-r3' &&
     (process.env.VCPCHAT_REPAIR11 !== '1' || !process.env.VCPCHAT_APP_DATA_DIR)) {
     console.error('请从 R3 持久隔离版启动器打开应用。');

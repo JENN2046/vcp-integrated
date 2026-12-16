@@ -52,6 +52,25 @@ async function desktopIdentity(profile, client, origin) {
     return identity;
 }
 
+// Only a public binding crosses the Mac / server boundary. No launcher's
+// local ready file is consulted. The server checks admission independently.
+async function exportCloudBinding(profile, cloud, target, fingerprint) {
+    const {origin, workspace, storageId, deviceId} = target;
+    if (origin !== cloud.origin || workspace !== cloud.workspace || storageId !== cloud.storageId ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(deviceId)) throw failure('CORE_CONNECTION_CHANGED');
+    const record = {deviceId,storageId,origin,workspace,ownerId:cloud.ownerId,fingerprint};
+    const file = path.join(profile, 'enrollment.public.json');
+    await publishFingerprint(profile, fingerprint);
+    try {
+        await require('../../utils/durableJson').durableJson(file, record, {exclusive:true});
+    } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        const existing = await require('../nativeSync/sharedLocal').ownedJson(profile,file);
+        if (!require('node:util').isDeepStrictEqual(existing,record)) throw failure('R3_FINGERPRINT_MISMATCH');
+    }
+    return record;
+}
+
 async function prepareEnrollment(profile, fingerprint) {
     await publishFingerprint(profile, fingerprint);
     const ready = path.join(profile, 'enrollment.ready');
@@ -105,4 +124,4 @@ function recoveryMessage(code) {
     }
 }
 
-module.exports = { prepareEnrollment, desktopIdentity, verifyStartupIdentity, recoveryMessage };
+module.exports = { exportCloudBinding, prepareEnrollment, desktopIdentity, verifyStartupIdentity, recoveryMessage };

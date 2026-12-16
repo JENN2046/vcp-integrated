@@ -10,11 +10,13 @@ const fail = code => Object.assign(Error(code), {code});
 
 // Keep the private key, authenticated session and proof in the main process.
 // A chat renderer can ask for a review. It cannot decide what the dialog signs.
-function createCommitmentReview({ identityFor, confirm, transportFor=createHumanClientTransport }) {
+function createCommitmentReview({ identityFor, confirm, cloud, transportFor=createHumanClientTransport }) {
     let busy=false;
     return async ({origin,workspace,owner,topic,storageId,deviceId,send,current},request) => {
         if (busy || !current() || !/^https:\/\/127\.0\.0\.1:\d+$/.test(origin) ||
             !Object.hasOwn(labels,request?.kind)) throw fail('RESPONSIBILITY_UNAVAILABLE');
+        if (cloud && (cloud.origin !== origin || cloud.workspace !== workspace || cloud.ownerId !== owner ||
+            cloud.storageId !== storageId)) throw fail('CORE_CONNECTION_CHANGED');
         busy=true;
         try {
             const identity=await identityFor(origin);
@@ -35,6 +37,9 @@ function createCommitmentReview({ identityFor, confirm, transportFor=createHuman
             const autonomous=grant?.method==='native-workspace-v1';
             const label=request.kind==='resume'?'恢复原责任及仍有效的原授权':request.kind==='renew'?labels.renew:grant?.build?'授权诺宝在隔离工程中创造与修复':grant?.lab?'授权诺宝编写并运行隔离实验':grant?.trial?'授权诺宝自主验证异步委托':grant?.integrated?'授权对照 Integrated 隔离版与公开上游':grant?.explore?(publicStudy?'授权诺宝探索 VCPToolBox 公开上游':'授权诺宝只读主动探索'):autonomous?'委托诺宝自主推进':publicStudy?(request.kind==='revise'?'更新目标并重新调查':'授权研究 VCPToolBox 公开上游'):grant && request.kind==='accept'?'接纳并在资料到齐时继续':labels[request.kind];
             const lines=[
+                ...(cloud ? [cloud.title+' · 云端存储 '+storageId, '设备 '+deviceId+' · 签署登记 '+session.clientEnrollmentId,
+                    ...(grant ? ['授权截止（UTC） '+new Date(grant.until).toISOString()] : []),
+                    ...(request.kind==='renew' ? ['原授权 '+request.grant+' · 原截止（UTC） '+new Date(request.from).toISOString()] : [])] : []),
                 'Agent  '+owner+'　·　'+workspace+'　·　'+origin,
                 ...(request.kind==='resume'?['按下列已签署版本恢复。原授权若已到期，需先续权。不会增加权限或延长期限。']:[]),
                 ...(request.kind==='renew'?['原期限 '+new Date(request.from).toLocaleString('zh-CN',{hour12:false})+
@@ -42,7 +47,7 @@ function createCommitmentReview({ identityFor, confirm, transportFor=createHuman
                 ...(request.id ? ['责任 '+request.id+'　版本 '+request.expected,previous||'原文已不可用'] : []),
                 ...(text ? ['本次委托原文（只含文字）',text] : []),
                 '同一工作空间有权查看和执行的设备可跨话题查看。询问责任时会把摘要交给该 Agent 的模型。',
-                ...(grant?['在“长期责任”中可暂停、停止跟进或撤销。关窗时需选择保持后台，桌面专属工具在关窗后不可用。']:[]),
+                ...(grant?[cloud?'可在“长期责任”中暂停、停止跟进或撤销。退出 Mac 后，腾讯开发机仍按签署范围执行，无法调用本机工具。':'在“长期责任”中可暂停、停止跟进或撤销。关窗时需选择保持后台，桌面专属工具在关窗后不可用。']:[]),
                 ...(grant?.review?['独立复核模型 '+grant.review.model+' 可接收本轮目标、同一批原件、稿件和本授权上次交付。按需修订并复核，使用现有模型额度。未通过的稿件不进入对话，无实质变化时不重复交付。']:[]),
                 ...(decision.candidate?['搁置建议 · '+decision.candidate.value,'不再展示或重复提醒同一依据。保留历史和原观察范围，不执行建议。']:decision.review?['原工作 '+decision.review.work+' · '+decision.review.error,
                     '已发出的请求结果仍然未知。只解除原话题排队阻塞，不重新提交，也不认定原工作成功。']:autonomous?[
