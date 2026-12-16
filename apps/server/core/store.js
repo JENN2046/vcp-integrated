@@ -482,8 +482,8 @@ class CoreStore {
                 if (require('./workRecovery').reviewVersion(this,work,undefined,tasks)!==evidenceVersion)
                     throw failure('WORK_REVIEW_STALE',409);
                 const released = this.setState(id, 'review_released', work.error_code);
-                this.reviewNotice?.(id, evidenceVersion);
-                return { ...released,
+                const explained = this.reviewNotice?.(id, evidenceVersion);
+                return { ...released, ...(explained === false && { releaseNoticeDeferred:true }),
                     evidenceVersion, actorType:principal.split(':')[0], reviewedAt:Date.now() };
             }
             return { workId: id, status: work.status };

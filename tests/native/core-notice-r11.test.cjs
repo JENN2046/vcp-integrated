@@ -268,3 +268,30 @@ test('a rolled-back notice stops recovery before later Work can escape the trans
     }
     assert.equal(provider.calls.length, 0);
 });
+
+test('a missed release explanation follows its original owner and receipt without replaying the previous hold', async t=>{
+    const {f,device,provider}=await setup(t);
+    const a=await device(), b=await device();
+    const {store}=f.core, {db}=store;
+    const {key}=await f.define({});
+    const topic=f.core.topic(f.core.liveActor(a.owner),f.workspace,key,'execute');
+    const {workId:id}=store.admit(topic,a.owner,randomUUID(),{text:'one'},()=>({config:{model:'synthetic'}}));
+    store.transaction(()=>store.review(id,'TOOL_EXECUTION_UNCONFIRMED'));
+    const version=reviewVersion(store,store.work(id));
+    db.exec(`CREATE TEMP TRIGGER fail_release BEFORE INSERT ON messages WHEN NEW.id GLOB 'released_*'
+        BEGIN SELECT RAISE(ABORT,'local notice failure'); END`);
+    const result=store.control(key,a.owner,randomUUID(),id,'release',version);
+    assert.equal(result.status,'review_released');
+    assert.equal(store.commandReceipt(principal,'released_'+id),undefined);
+    await f.restart();
+    const {runner,store:reopened}=f.core;
+    runner.advice.resume(b.owner,key);
+    assert.equal(reopened.commandReceipt(principal,'released_'+id),undefined);
+    runner.advice.resume(a.owner,key);
+    runner.advice.resume(a.owner,key);
+    const row=JSON.parse(reopened.commandReceipt(principal,'released_'+id).result_json);
+    assert.equal(row.version,version);
+    assert.equal(row.workId,id);
+    assert.equal(reopened.db.prepare("SELECT count(*) n FROM messages WHERE id IN (?,?)").get('released_'+id,'notice_'+id).n,2);
+    assert.equal(provider.calls.length,0);
+});

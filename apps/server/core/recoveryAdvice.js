@@ -67,6 +67,7 @@ class RecoveryAdvice {
             // A failed notice can wait for reconnect. A lost Work transaction
             // must stop the caller, including every remaining Work in recover().
             if (nested && !store.db.isTransaction) throw error;
+            return false;
         }
     }
 
@@ -109,6 +110,19 @@ class RecoveryAdvice {
                 ? db.prepare(pending+' ORDER BY admitted_seq').all(owner)
                 : db.prepare(pending+' AND conversation_id=? ORDER BY admitted_seq').all(owner, topicKey);
             for (const { id } of rows) this.notice(id);
+            // A failed release savepoint leaves the authoritative manual command
+            // intact. Recover only its explanation, never the earlier fault.
+            if (topicKey === undefined) return;
+            const missed = db.prepare(`SELECT w.id FROM works w WHERE w.principal=? AND w.conversation_id=?
+                AND w.status='review_released' AND NOT EXISTS (SELECT 1 FROM idempotency_receipts r
+                    WHERE r.principal=? AND r.op_id='released_'||w.id)`).all(owner, topicKey, principal);
+            for (const {id} of missed) {
+                const receipt = db.prepare(`SELECT result_json FROM idempotency_receipts WHERE principal=?
+                    AND json_extract(result_json,'$.releaseNoticeDeferred')=1
+                    AND json_extract(result_json,'$.workId')=? AND json_extract(result_json,'$.status')='review_released'
+                    LIMIT 1`).get(owner,id);
+                if (receipt) this.notice(id, JSON.parse(receipt.result_json).evidenceVersion);
+            }
         } catch { /* Optional notices cannot prevent the subscription. */ }
     }
 
