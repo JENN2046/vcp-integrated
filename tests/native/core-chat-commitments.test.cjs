@@ -3366,7 +3366,10 @@ test('R3 live recovery: fresh scoped thoughts, conversation and automatic contin
     const events=[];
     provider.setReply(async (body,res)=>{
         if(events.length===0){events.push('held');return res.writeHead(503).end('controlled unavailable');}
-        const kind=JSON.stringify(body).includes('recoveryEvidence')?'diagnosis':'dialogue';
+        // Both paths carry recoveryEvidence. Distinguish the bounded
+        // discussion by its actual user question, never by request order.
+        assert.match(JSON.stringify(body),/recoveryEvidence/);
+        const kind=body.messages.some(m=>m.role==='user' && String(m.content).includes('6 加 9'))?'dialogue':'diagnosis';
         assert(!JSON.stringify(body).includes('isolated-input-secret'));
         events.push(kind);
         return model(body,res,kind);
