@@ -111,7 +111,10 @@ test('native stdio file scope, config revision, refusal and per-item settlement'
 
 test('authenticated Core WS reaches the Linux desktop file service, preserving target identity and stages', { timeout: 30000 }, async t => {
     const { dir } = fixture(t);
-    const { chat, pluginManager } = host(await localProvider(t));
+    const provider = await localProvider(t);
+    const { chat, pluginManager } = host(provider);
+    t.after(() => pluginManager.toolApprovalManager.shutdown());
+    t.after(() => require(BOX + '/modules/toolCallRecordStore').shutdown());
     const hub = require(BOX + '/WebSocketServer');
     const WebSocket = require(BOX + '/node_modules/ws');
     chat.config.webSocketServer = hub;
@@ -121,11 +124,11 @@ test('authenticated Core WS reaches the Linux desktop file service, preserving t
     hub.setPluginManager(pluginManager);
     t.after(() => hub.shutdown());
     const sockets = [];
-    async function connect() {
-        const paired = await f.pair('desktop', ['read', 'execute', 'distributed-node']);
+    async function connect(channel = 'distributed') {
+        const paired = await f.pair('desktop', ['read', 'execute', ...(channel === 'distributed' ? ['distributed-node'] : ['notifications', 'approve-tools'])]);
         const res = await f.request('/core/api/personal/ws-ticket', {
             headers: { authorization: 'Bearer ' + paired.token, 'x-vcp-core-storage-id': f.core.store.storageId },
-            body: { channel: 'distributed' }
+            body: { channel }
         });
         const ticket = await res.json();
         const ws = new WebSocket(f.endpoint.replace('https:', 'wss:') + ticket.wsPath, {
@@ -148,14 +151,51 @@ test('authenticated Core WS reaches the Linux desktop file service, preserving t
         manager.serviceModules.set(plugin.name, { module: service });
         node.ws = ws;
         node.registerTools();
+        let executions = 0;
         const handler = raw => {
             const frame = JSON.parse(raw);
-            if (frame.type === 'execute_tool') return node.handleToolExecutionRequest(frame.data, null, ws);
+            if (frame.type !== 'execute_tool') return;
+            executions++;
+            return node.handleToolExecutionRequest(frame.data, null, ws);
         };
         ws.on('message', handler);
         await wait(() => pluginManager.getPlugin(plugin.name)?.fileScope, 'authenticated native file adapter');
         const snapshot = pluginManager.captureToolBindings();
         await fileCases(pluginManager, plugin.name, dir);
+        // The real Work path includes pairing, ordinary approval, model feedback,
+        // durable settlement and a second question in the very same topic.
+        const approver = await connect('vcplog');
+        approver.coreWs = true;
+        const { sendCoreApproval } = require(CHAT + '/modules/services/coreWsClient.cjs');
+        let challenge;
+        approver.on('message', raw => {
+            const frame = JSON.parse(raw);
+            if (frame.type === 'tool_approval_request') challenge = frame.data;
+        });
+        const block = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」FileOperator「末」,',
+            'command:「始」ReadFile「末」,', 'path:「始」' + path.join(dir, 'absent') + '「末」',
+            '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+        const before = executions;
+        provider.setReply((body, res) => {
+            const content = provider.calls.length === 1 ? block : provider.calls.length === 2 ? 'file missing' : 'following up';
+            res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+        });
+        const { route } = await f.define({ config: { name: 'Fixture', model: 'synthetic', systemPrompt: 'Synthetic only.', streamOutput: false } });
+        const phone = await f.mobile();
+        const first = await phone.call(route + '/send', { requestId: 'file-read', text: 'Read the synthetic absent file.' }, 202);
+        await wait(() => challenge, 'native approval for file read');
+        const decision = { type: 'tool_approval_response', data: { requestId: challenge.requestId, approved: true } };
+        assert.equal((await sendCoreApproval(approver, decision)).accepted, true);
+        const id = first.id || first.workId;
+        await wait(() => f.core.store.work(id)?.status === 'completed', 'missing file reaches the model');
+        assert.match(JSON.stringify(provider.calls[1].messages), /ENOENT/);
+        const ledger = f.core.store.db.prepare('SELECT status,error_code FROM work_invocations WHERE work_id=?').all(id);
+        assert.deepEqual(ledger.map(row => [row.status, row.error_code]), [['error', 'TOOL_READ_FAILED']]);
+        const next = await phone.call(route + '/send', { requestId: 'file-followup', text: 'What should I check?' }, 202);
+        await wait(() => f.core.store.work(next.id || next.workId)?.status === 'completed', 'same topic follow-up');
+        assert.match(JSON.stringify(provider.calls[2].messages), /file missing/);
+        assert.equal(executions, before + 1);
+        assert.equal((await sendCoreApproval(approver, decision)).accepted, false);
         ws.off('message', handler);
         const other = await connect();
         const args = { command: 'ReadFile', path: path.join(dir, 'missing') };
@@ -173,9 +213,24 @@ test('authenticated Core WS reaches the Linux desktop file service, preserving t
             ws.send(JSON.stringify(frame));
             assert.equal(events.length, 1);
         });
+        // An old client may return the very same error text, without a
+        // verifiable command-level receipt. That remains unresolved.
+        ws.send(JSON.stringify({ type: 'register_tools', data: { tools: [plugin] } }));
+        await wait(() => !pluginManager.getPlugin(plugin.name)?.fileScope, 'legacy registration');
+        await turn(pluginManager, plugin.name, async (invoke, events) => {
+            const pending = invoke(args);
+            const [raw] = await once(ws, 'message');
+            const { data } = JSON.parse(raw);
+            assert.equal(data.fileRequest, undefined);
+            ws.send(JSON.stringify({ type: 'tool_result', data: { requestId: data.requestId,
+                status: 'error', error: 'ENOENT', effect: 'none', evidenceVersion: 1, errorCode: 'TOOL_READ_FAILED' } }));
+            await assert.rejects(pending, /ENOENT/);
+            assert.equal(events.length, 0);
+            await assert.rejects(invoke(args), /UNCONFIRMED/);
+        });
         node.ws = other;
         node.registerTools();
-        await wait(() => pluginManager.captureToolBindings()[plugin.name] !== snapshot[plugin.name], 'new registration');
+        await wait(() => pluginManager.getPlugin(plugin.name)?.fileScope, 'new registration');
         await turn(pluginManager, plugin.name, async (invoke, events, sent) => {
             await assert.rejects(invoke(args), /TARGET_CHANGED/);
             assert.equal(sent.length, 0);
@@ -189,6 +244,13 @@ test('authenticated Core WS reaches the Linux desktop file service, preserving t
             assert.equal(events.length, 0);
             await assert.rejects(invoke(args), /UNCONFIRMED/);
         });
+        pluginManager.registerDistributedTools('offline-fixture', [plugin]);
+        await turn(pluginManager, plugin.name, async (invoke, events) => {
+            await assert.rejects(invoke(args), /no longer available/);
+            assert.equal(events[0].errorCode, 'TOOL_NOT_SENT');
+            assert.equal(events[0].evidenceVersion, 1);
+        });
+        pluginManager.unregisterAllDistributedTools('offline-fixture');
     } finally {
         for (const ws of sockets) ws.terminate();
     }
