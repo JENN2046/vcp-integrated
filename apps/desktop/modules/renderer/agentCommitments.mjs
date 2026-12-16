@@ -83,7 +83,13 @@ export function agentCommitments(container,api,refresh) {
                 option.value=String(i);option.selected=i===2;count.append(option);
             }
             label.append(count);parent.append(label);
-            control(parent,item?'enable':'accept',item,count);
+            const duration=element('select','');
+            duration.setAttribute('aria-label','等待授权时长');
+            for(const [minutes,text] of [[1440,'24 小时'],[480,'8 小时'],[60,'1 小时'],[15,'15 分钟'],[2,'2 分钟']]){
+                const option=element('option',text);option.value=String(minutes);duration.append(option);
+            }
+            const untilLabel=element('label','授权时长 ');untilLabel.append(duration);parent.append(untilLabel);
+            control(parent,item?'enable':'accept',item,count,false,null,null,null,duration);
         }
         function study(parent,kind,item) {
             if(!data.canResearch)return;
@@ -148,7 +154,7 @@ export function agentCommitments(container,api,refresh) {
             label.append(period);parent.append(label);
             control(parent,'renew',item,null,false,null,period);
         }
-        function control(parent,kind,item,count,research=false,native,period,candidate){
+        function control(parent,kind,item,count,research=false,native,period,candidate,duration){
             const trial=research==='trial',compare=trial||research==='compare',scout=compare||research==='explore';
             const button=element('button',native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
             button.type='button';button.disabled=pending;button.dataset.action=period?.type==='datetime-local'?'renew-precise':native?.group?'group-'+kind:native?.build?'build-'+kind:native?.lab?'lab-'+kind:trial?'trial-'+kind:compare?'compare-'+kind:scout?'public-explore-'+kind:native?.explore?'explore-'+kind:native?'native-'+kind:research?'research-'+kind:count&&!item?'accept-wait':kind;
@@ -160,7 +166,7 @@ export function agentCommitments(container,api,refresh) {
                     ...(native&&{native:native.build?{access:'edit',build:native.build,...(native.group&&{group:true}),watch:native.watch.checked,until:Date.now()+86400000}:native.lab?{access:'read',lab:native.lab,watch:native.watch.checked,until:Date.now()+86400000}:native.explore?{access:'read',watch:true,explore:true,until:Date.now()+86400000}:
                         {access:native.access.value,watch:native.watch.checked,until:Date.now()+86400000}}),
                     ...(research&&{research:{until:Date.now()+86400000,...(scout&&{explore:true}),...(compare&&{integrated:data.integrated}),...(trial&&{trial:data.trial})}}),
-                    ...(count&&{wait:{count:Number(count.value),until:Date.now()+86400000}}),
+                    ...(count&&{wait:{count:Number(count.value),until:Date.now()+Number(duration.value)*60000}}),
                     ...(item&&{id:item.id}),...(['accept','revise'].includes(kind)&&{messageId:data.candidate.id})};
                 if(period){
                     const p=item.progress,precise=period.type==='datetime-local',now=Date.now();

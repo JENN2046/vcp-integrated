@@ -931,7 +931,7 @@
     {
       "path": "Musicmodules/music-visualizer.js",
       "size": 20003,
-      "sha256": "5d52a321bded51ee8ca840c7d0978c9ee524f4ac01ca9f0c37927c5990df53b8"
+      "sha256": "fe26ff06bece77a4c7f760ce565f48b1d2858e812c6b80d780bc4536fb42eff8"
     },
     {
       "path": "Musicmodules/music-webdav.js",

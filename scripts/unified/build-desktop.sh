@@ -25,8 +25,8 @@ node scripts/build-portable-agent-owner.cjs .
 node scripts/build-sandbox-preloads.cjs
 node scripts/app-features.cjs package
 export VCPCHAT_BUILD_ID="$(git rev-parse HEAD)"
-node node_modules/electron-builder/cli.js --linux --x64 --dir --publish never -c.npmRebuild=false -c.electronDist=node_modules/electron/dist -c.directories.output="$out" -c.appId=local.vcp.jenn.unified3 -c.extraMetadata.name=vcp-unified-r3 -c.productName="VCP Integrated R3 统一 隔离版" -c.linux.executableName=vcp-unified-r3
+node node_modules/electron-builder/cli.js --linux --x64 --dir --publish never -c.npmRebuild=false -c.electronDist=node_modules/electron/dist -c.directories.output="$out" -c.appId=local.vcp.jenn.cold3 -c.extraMetadata.name=vcp-cold-r3 -c.productName="VCP Integrated R3 持久隔离版" -c.linux.executableName=vcp-cold-r3
 bash ../../scripts/pack-ubuntu-sharp.sh "$out/linux-unpacked"
 test -u /opt/google/chrome/chrome-sandbox
 ln -sfn /opt/google/chrome/chrome-sandbox "$out/linux-unpacked/chrome-sandbox"
-ELECTRON_RUN_AS_NODE=1 "$out/linux-unpacked/vcp-unified-r3" ../../scripts/verify-packed-desktop-abi.cjs "$out/linux-unpacked/resources/app.asar"
+ELECTRON_RUN_AS_NODE=1 "$out/linux-unpacked/vcp-cold-r3" ../../scripts/verify-packed-desktop-abi.cjs "$out/linux-unpacked/resources/app.asar"
