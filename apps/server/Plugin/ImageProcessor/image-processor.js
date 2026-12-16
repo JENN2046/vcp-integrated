@@ -1,8 +1,6 @@
 // Plugin/ImageProcessor/image-processor.js
-const fs = require('fs').promises;
-const path = require('path');
 const crypto = require('crypto');
-const Database = require('better-sqlite3');
+const { openCache } = require('./mediaCache');
 
 // 多模态配置真相源（JSON 优先 > config.env），支持热更新
 let multiModalConfigStore = null;
@@ -59,27 +57,10 @@ async function getFetch() {
     return fetchInstance;
 }
 
-// --- Database Initialization ---
-function initDatabase() {
-    try {
-        const dbPath = path.join(__dirname, 'multimodal_cache.sqlite');
-        db = new Database(dbPath);
-        db.pragma('journal_mode = WAL');
-        db.pragma('synchronous = NORMAL');
-        db.exec(`
-            CREATE TABLE IF NOT EXISTS multimodal_cache (
-                hash TEXT PRIMARY KEY,
-                base64 TEXT NOT NULL,
-                description TEXT,
-                mime_type TEXT,
-                timestamp TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_cache_description ON multimodal_cache(description);
-        `);
-        console.log(`[MultiModalProcessor] SQLite database initialized at ${dbPath}`);
-    } catch (error) {
-        console.error('[MultiModalProcessor] Failed to initialize SQLite database:', error);
-    }
+function disableCache(error) {
+    db?.close();
+    db = null;
+    console.warn('[MultiModalProcessor] SQLite cache disabled:', error.code || error.message);
 }
 
 // --- Debug logging ---
@@ -113,13 +94,13 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
     
     // Check SQLite cache
     try {
-        const cachedRow = db.prepare('SELECT description FROM multimodal_cache WHERE hash = ?').get(hash);
+        const cachedRow = db?.prepare('SELECT description FROM multimodal_cache WHERE hash = ?').get(hash);
         if (cachedRow) {
             console.log(`[MultiModalProcessor] Cache hit (hash: ${hash}) for media ${mediaIndexForLabel + 1}.`);
             return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${cachedRow.description}]`;
         }
     } catch (dbError) {
-        console.error('[MultiModalProcessor] DB Query error:', dbError);
+        disableCache(dbError);
     }
 
     console.log(`[MultiModalProcessor] Translating media ${mediaIndexForLabel + 1} (hash: ${hash})...`);
@@ -175,14 +156,14 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
                 const cleanedDescription = description.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
                 
                 // Save to SQLite
-                try {
+                if (db) try {
                     db.prepare(`
                         INSERT OR REPLACE INTO multimodal_cache (hash, base64, description, mime_type, timestamp)
                         VALUES (?, ?, ?, ?, ?)
                     `).run(hash, base64DataWithPrefix, cleanedDescription, mediaMimeType, new Date().toISOString());
                     debugLog(`Saved to cache: ${hash}`);
                 } catch (dbSaveError) {
-                    console.error('[MultiModalProcessor] DB Save error:', dbSaveError);
+                    disableCache(dbSaveError);
                 }
 
                 return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${cleanedDescription}]`;
@@ -213,9 +194,16 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
 module.exports = {
     async initialize(initialConfig = {}) {
         pluginConfig = initialConfig; 
-        initDatabase();
+        db?.close();
+        db = null;
+        try {
+            db = openCache();
+            console.log('[MultiModalProcessor] SQLite connected.');
+        } catch (error) {
+            disableCache(error);
+        }
         await getFetch(); // Pre-warm fetch instance
-        console.log('[MultiModalProcessor] Initialized and SQLite connected.');
+
     },
 
     async processMessages(messages, requestConfig = {}) {
@@ -275,6 +263,7 @@ module.exports = {
     async shutdown() {
         if (db) {
             db.close();
+            db = null;
             console.log('[MultiModalProcessor] SQLite connection closed.');
         }
     }

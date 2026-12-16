@@ -128,3 +128,65 @@ test('B03 static refresh, locate, edit permissions and immutable prior generatio
     assert.equal((await query('Locate')).result.generatedAt, current.result.generatedAt);
     await fs.chmod(dir, 0o700);
 });
+
+async function serve(t, app) {
+    const server = app.listen(0, '127.0.0.1');
+    await require('node:events').once(server, 'listening');
+    t.after(() => server.close());
+    return 'http://127.0.0.1:' + server.address().port;
+}
+
+test('B04 real SQLite, loopback translator, admin readback, disabled cache', async t => {
+    const image = require('../Plugin/ImageProcessor/image-processor');
+    const express = require('express');
+    const app = express();
+    const url = await serve(t, app);
+    const config = { API_Key: 'synthetic', API_URL: url, MultiModalModel: 'synthetic', MultiModalPrompt: 'describe' };
+    const old = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
+    Object.assign(process.env, config);
+    t.after(async () => {
+        await image.shutdown();
+        for (const [k, v] of Object.entries(old)) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+    });
+    app.use(express.json());
+    app.use(require('../routes/admin/cache')({}));
+    const media = 'data:image/png;base64,QUJD';
+    const calls = [];
+    app.post('/v1/chat/completions', (req, res) => {
+        calls.push(req.body.messages[0].content[1].image_url.url);
+        res.json({ choices: [{ message: { content: 'Synthetic media with sufficient descriptive content, description number ' + calls.length } }] });
+    });
+    const translate = () => image.processMessages([{ role: 'user', content: [{ type: 'image_url', image_url: { url: media } }] }]);
+    await image.initialize(config);
+    assert.match(JSON.stringify(await translate()), /description number 1/);
+    await image.shutdown();
+    await image.initialize(config);
+    assert.match(JSON.stringify(await translate()), /description number 1/);
+    assert.deepEqual(calls, [media]);
+    const read = async () => (await fetch(url + '/multimodal-cache')).json();
+    const { total, items } = await read();
+    assert.equal(total, 1);
+    assert.equal(items[0].base64, media);
+    const response = await fetch(url + '/multimodal-cache/reidentify', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hash: items[0].hash })
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(calls, [media, media]);
+    assert.match((await read()).items[0].description, /number 2/);
+    await image.shutdown();
+    const blocked = path.join(root, 'readonly');
+    await fs.mkdir(blocked, { mode: 0o500 });
+    const logs = t.mock.method(console, 'log', () => {});
+    process.env.VCP_PLUGIN_DATA_DIR = blocked;
+    try {
+        await image.initialize(config);
+        assert.match(JSON.stringify(await translate()), /description number 3/);
+        assert.ok(!logs.mock.calls.some(call => call.arguments.join(' ').includes('SQLite connected')));
+    } finally {
+        process.env.VCP_PLUGIN_DATA_DIR = root;
+        await fs.chmod(blocked, 0o700);
+    }
+});
