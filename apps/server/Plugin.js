@@ -19,6 +19,8 @@ const ToolApprovalManager = require('./modules/toolApprovalManager');
 const nativePluginState = require('./modules/nativePluginState');
 const nativeExecution = require('./modules/requestExecutionContext');
 const { localScope, digest, receiptFor } = require('./modules/fileOperationReceipt');
+const runtimeIssues = new WeakMap();
+const configSources = new WeakMap();
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult, containsProtectedCredentials } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
@@ -300,7 +302,7 @@ class PluginManager extends EventEmitter {
     async _getDecryptedAuthCode() {
         try {
             const authCodePath = path.join(__dirname, 'Plugin', 'UserAuth', 'code.bin');
-            if (nativeExecution.isCoreTurn() && !fsSync.existsSync(authCodePath)) return null;
+            if (nativeExecution.isCoreTurn() && !this._adminConfigured()) return null;
             // 物理文件缺失自愈：通知 UserAuth 插件更新以同步内存占位符与磁盘文件
             if (!fsSync.existsSync(authCodePath)) {
                 console.warn('[PluginManager] Plugin/UserAuth/code.bin 缺失，正在触发自愈生成...');
@@ -376,7 +378,10 @@ class PluginManager extends EventEmitter {
                 const expectedType = (typeof schemaEntry === 'object' && schemaEntry !== null)
                     ? schemaEntry.type
                     : schemaEntry;
-                const resolved = this._resolvePluginEnvRawValue(key, pluginSpecificEnv, (key !== 'ALLOWED_DIRECTORIES' || !Object.hasOwn(pluginSpecificEnv, key)) && allowGlobalEnvFallback && !trust.isReservedEnv(key) ? globalEnv : {});
+                // An explicitly empty resource grant must not inherit a broader host default.
+                const inherit = allowGlobalEnvFallback && !trust.isReservedEnv(key) &&
+                    !(key === 'ALLOWED_DIRECTORIES' && Object.hasOwn(pluginSpecificEnv, key));
+                const resolved = this._resolvePluginEnvRawValue(key, pluginSpecificEnv, inherit ? globalEnv : {});
                 if (!resolved.found) {
                     continue;
                 }
@@ -854,6 +859,8 @@ class PluginManager extends EventEmitter {
                 : record.managedState?.configText !== undefined
                     ? nativePluginState.parseConfig(record.managedState.configText, nativeManifest)
                     : await this._loadPluginEnvConfig(record.pluginPath, manifest.name);
+            configSources.set(manifest, record.source === 'external' ? 'host' :
+                record.managedState?.configText !== undefined ? 'managed' : 'plugin');
             manifests.push(manifest);
         }
 
@@ -910,6 +917,7 @@ class PluginManager extends EventEmitter {
                     this.serviceModules.set(manifest.name, { manifest, module });
                 }
             } catch (error) {
+                runtimeIssues.set(manifest, 'MODULE_LOAD_FAILED');
                 failures.push({ plugin: manifest.name, phase: 'module-load' });
                 console.error(`[PluginManager] Error loading module for ${manifest.name}:`, scrubPluginDiagnosticText(error.message));
             }
@@ -1057,6 +1065,9 @@ class PluginManager extends EventEmitter {
             console.error(`[PluginManager] Error executing static plugin ${plugin.name} script:`, error.message);
             executionError = error;
         }
+
+        if (executionError) runtimeIssues.set(plugin, 'STATIC_REFRESH_FAILED');
+        else runtimeIssues.delete(plugin);
 
         if (plugin.capabilities && plugin.capabilities.systemPromptPlaceholders) {
             plugin.capabilities.systemPromptPlaceholders.forEach(ph => {
@@ -1618,6 +1629,7 @@ class PluginManager extends EventEmitter {
                     }
                     await module.initialize(initialConfig, dependencies);
                 } catch (e) {
+                    runtimeIssues.set(manifest, 'INITIALIZE_FAILED');
                     failures.push({ plugin: manifest.name, phase: 'initialize' });
                     console.error(`[PluginManager] Error initializing module for ${manifest.name}:`,
                         scrubPluginDiagnosticText(e?.message || String(e)));
@@ -1657,8 +1669,16 @@ class PluginManager extends EventEmitter {
         return failures;
     }
 
+    _adminConfigured() {
+        const source = this.plugins.get('UserAuth');
+        return source?.basePath === path.join(__dirname, 'Plugin/UserAuth') &&
+            !source.isDistributed && !this._isExternalPluginManifest(source) &&
+            !runtimeIssues.has(source) && fsSync.existsSync(path.join(source.basePath, 'code.bin'));
+    }
+
     _toolBinding(plugin) {
         if (plugin.isDistributed && plugin.serverId) return plugin.registrationId;
+        if (plugin.requiresAdmin) return this._adminConfigured() ? 'admin-configured' : 'admin-unavailable';
         return localScope(plugin, () => this._getPluginConfig(plugin))?.revision;
     }
 
@@ -1667,15 +1687,25 @@ class PluginManager extends EventEmitter {
             .filter(([, binding]) => binding));
     }
 
-    _toolAvailability(plugin) {
-        const target = plugin.isDistributed
-            ? `桌面连接 ${plugin.registrationId?.slice(0, 8)}，${plugin.platform}，工作区 ${plugin.fileScope?.revision?.slice(0, 8) || '未声明'}`
+    toolAvailability(plugin) {
+        const remote = plugin.isDistributed && plugin.serverId;
+        const scope = remote ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin));
+        const issue = runtimeIssues.get(plugin) ||
+            (plugin.requiresAdmin && !this._adminConfigured() ? 'USER_AUTH_UNAVAILABLE' :
+                scope && scope.state !== 'ready' ? 'FILE_SCOPE_' + scope.state.toUpperCase() : undefined);
+        const target = remote
+            ? `桌面连接 ${digest(plugin.serverId).slice(0, 8)}，${plugin.platform}，工作区 ${scope?.revision?.slice(0, 8) || '未声明'}`
             : this._isExternalPluginManifest(plugin) ? '服务端外部插件' : '服务端';
-        const scope = plugin.isDistributed ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin));
-        const unavailable = plugin.requiresAdmin && !fsSync.existsSync(path.join(__dirname, 'Plugin/UserAuth/code.bin'));
-        return `${target}（已登记，执行时复核权限）` +
-            (scope ? ` 文件范围 ${scope.state}，仅可操作已授权目录。` : '') +
-            (unavailable ? ' 缺少 UserAuth 管理认证，当前不可用，请勿重试。' : plugin.requiresAdmin ? ' 另需管理认证。' : '');
+        const reason = issue === 'USER_AUTH_UNAVAILABLE' ? '缺少 UserAuth 管理认证，普通审批无法替代' :
+            issue?.startsWith('FILE_SCOPE_') ? '缺少有效文件目录授权' : issue;
+        return {
+            source: remote ? 'desktop' : configSources.get(plugin) || 'plugin',
+            location: target, issue, requiresAdmin: !!plugin.requiresAdmin,
+            ...(scope && { scope: scope.state, revision: scope.revision }),
+            summary: `${target}（已登记，执行时复核权限）` +
+                (scope ? ' 仅可操作已授权目录。' : '') +
+                (reason ? ` ${reason}，请先核对配置，勿重复请求。` : plugin.requiresAdmin ? ' 另需管理认证。' : '')
+        };
     }
 
     buildVCPDescription() {
@@ -1717,7 +1747,7 @@ class PluginManager extends EventEmitter {
 
                 if (pluginSpecificDescriptions.length > 0) {
                     const placeholderKey = `VCP${plugin.name}`;
-                    const fullDescriptionForPlugin = this._toolAvailability(plugin) + '\n' + pluginSpecificDescriptions.join('\n\n');
+                    const fullDescriptionForPlugin = this.toolAvailability(plugin).summary + '\n' + pluginSpecificDescriptions.join('\n\n');
                     this.individualPluginDescriptions.set(placeholderKey, fullDescriptionForPlugin);
                     overallLog.push(`  - Generated description for {{${placeholderKey}}} (Length: ${fullDescriptionForPlugin.length})`);
                 }
@@ -2039,13 +2069,18 @@ class PluginManager extends EventEmitter {
         const sameTarget = () => (!binding || (this.plugins.get(toolName) === plugin && this._toolBinding(plugin) === binding)) &&
             (bindings ? (Object.hasOwn(bindings, toolName) ? bindings[toolName] : undefined) === binding
                 : !binding || !nativeExecution.isCoreTurn());
-        if (!sameTarget()) throw new Error('TOOL_TARGET_CHANGED: 原设备或授权目录已变化，未派发。');
+        const refuse = message => {
+            const error = new Error(message);
+            toolCallRecordStore.finishRecord(managedToolCallRecord, { success: false, result: { plugin_execution_error: message }, error });
+            throw error;
+        };
+        if (!sameTarget()) refuse('TOOL_TARGET_CHANGED: 原设备或授权目录已变化，未派发。');
         const attempts = nativeExecution.rejectedToolAttempts();
         const attemptKey = binding && digest([toolName, binding, pluginSpecificArgs]);
-        if (attemptKey && attempts?.has(attemptKey)) throw new Error('TOOL_ALREADY_FAILED: 请核对目标或改用其他已授权路径。');
-        if (plugin.requiresAdmin && nativeExecution.isCoreTurn() &&
-            !fsSync.existsSync(path.join(__dirname, 'Plugin/UserAuth/code.bin'))) {
-            throw new Error('USER_AUTH_UNAVAILABLE: 缺少 UserAuth 管理认证，普通审批无法替代，请勿重复申请。');
+        if (attemptKey && attempts?.has(attemptKey)) refuse('TOOL_ALREADY_FAILED: 请核对目标或改用其他已授权路径。');
+        if (nativeExecution.isCoreTurn()) {
+            const available = this.toolAvailability(plugin);
+            if (available.issue && available.issue !== 'STATIC_REFRESH_FAILED') refuse(available.issue + ': ' + available.summary);
         }
 
         if (maidNameFromArgs && sourceNode) {
@@ -3317,6 +3352,7 @@ class PluginManager extends EventEmitter {
             pluginType: manifest.pluginType || 'unknown',
             enabled,
             status: enabled ? 'enabled' : 'disabled',
+            ...(enabled && { availability: this.toolAvailability(manifest) }),
             origin: isDistributed ? 'cloud' : 'local',
             isDistributed,
             serverId: manifest.serverId || null,

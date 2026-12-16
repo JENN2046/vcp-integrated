@@ -189,7 +189,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
 
 async function runToolInvocation({ pluginName, recordId, unconfirmedError }, fn) {
     assertToolsAllowed(pluginName, null, { indirect: true });
-    return trackToolInvocation({ pluginName, recordId }, dispatch => dispatch(fn), error => error === unconfirmedError);
+    return trackToolInvocation({ pluginName, recordId }, dispatch => dispatch(invocation => fn(invocation)), error => error === unconfirmedError);
 }
 
 async function confirmToolSettlement(bridge, event) {

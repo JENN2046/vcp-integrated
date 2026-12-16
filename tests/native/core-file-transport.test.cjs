@@ -234,6 +234,15 @@ test('authenticated Core WS reaches the Linux desktop file service, preserving t
             assert.equal(events.length, 0);
             await assert.rejects(invoke(args), /UNCONFIRMED/);
         });
+        await turn(pluginManager, plugin.name, async (invoke, events) => {
+            const pending = invoke({ command1: 'ReadFile', path1: args.path });
+            const [raw] = await once(ws, 'message');
+            const { data } = JSON.parse(raw);
+            ws.send(JSON.stringify({ type: 'tool_result', data: { requestId: data.requestId,
+                status: 'success', result: 'Batch completed' } }));
+            await assert.rejects(pending, /FILE_BATCH_RECEIPT_UNCONFIRMED/);
+            assert.equal(events.length, 0);
+        });
         node.ws = other;
         node.registerTools();
         await wait(() => pluginManager.getPlugin(plugin.name)?.fileScope, 'new registration');
@@ -259,5 +268,40 @@ test('authenticated Core WS reaches the Linux desktop file service, preserving t
         pluginManager.unregisterAllDistributedTools('offline-fixture');
     } finally {
         for (const ws of sockets) ws.terminate();
+    }
+});
+
+test('administrative prerequisites and managed file settings are checked before approval', async t => {
+    const { dir } = fixture(t);
+    const manager = require(BOX + '/Plugin');
+    t.after(() => manager.toolApprovalManager.shutdown());
+    const state = require(BOX + '/modules/nativePluginState');
+    for (const folder of ['LinuxShellExecutor', 'MediaRenderer', 'PluginManager', 'FileOperator']) {
+        const basePath = path.join(BOX, 'Plugin', folder);
+        const plugin = { ...JSON.parse(fs.readFileSync(basePath + '/plugin-manifest.json.block')), basePath };
+        manager.plugins.set(plugin.name, plugin);
+        t.after(() => manager.plugins.delete(plugin.name));
+        if (folder === 'FileOperator') {
+            const old = structuredClone(plugin);
+            old.configSchema.ALLOWED_DIRECTORIES.description = '逗号分隔的允许进行文件操作的目录绝对路径列表。留空表示允许所有。';
+            const saved = { name: plugin.name, enabled: true, configText: 'ALLOWED_DIRECTORIES=', contract: state.contract(old) };
+            const record = { name: plugin.name, manifest: plugin };
+            assert.equal(state.apply(record, saved).enabled, true);
+            assert.equal(state.apply({ ...record, manifest: { ...plugin, requiresAdmin: true } }, saved).staleState, true);
+            plugin.pluginSpecificEnvConfig = state.parseConfig(saved.configText, plugin);
+            assert.equal(manager.toolAvailability(plugin).issue, 'FILE_SCOPE_EMPTY');
+            await turn(manager, plugin.name, async (invoke, events, sent) => {
+                await assert.rejects(invoke({ command: 'ReadFile', path: path.join(dir, 'note') }), /FILE_SCOPE_EMPTY/);
+                assert.equal(sent.length, 0);
+            });
+            continue;
+        }
+        assert.equal(plugin.requiresAdmin, true);
+        assert.equal(manager.toolAvailability(plugin).issue, 'USER_AUTH_UNAVAILABLE');
+        await turn(manager, plugin.name, async (invoke, events, sent) => {
+            await assert.rejects(invoke({ command: 'status' }), /USER_AUTH_UNAVAILABLE/);
+            assert.equal(sent.length, 0);
+            assert.equal(manager.pendingApprovals.size, 0);
+        });
     }
 });

@@ -253,12 +253,19 @@ function createDefaultExecutionBridgeRegistry() {
                 `Processing distributed tool call for: ${context.toolName} ` +
                 `on server ${plugin.serverId}`
             );
-            const dispatch = (invocation, report) => context.webSocketServer.executeDistributedTool(
-                plugin.serverId, context.toolName, toolArgs, ...(invocation ? [undefined,
+            const dispatch = async (invocation, report) => {
+                const options = invocation ? [undefined,
                     server => !!server && server.tools.includes(context.toolName), context.signal,
                     { invocationId: invocation.invocationId, plugin, scope: context.fileScope, report }
-                ] : context.signal ? [undefined, undefined, context.signal] : [])
-            );
+                ] : context.signal ? [undefined, undefined, context.signal] : [];
+                const result = await context.webSocketServer.executeDistributedTool(
+                    plugin.serverId, context.toolName, toolArgs, ...options);
+                // Old file batches report success even when every item failed.
+                if (invocation && !context.fileScope && context.toolName === 'FileOperator' && toolArgs.command1) {
+                    throw new Error('FILE_BATCH_RECEIPT_UNCONFIRMED');
+                }
+                return result;
+            };
             const result = await (context.dispatchTransport ? context.dispatchTransport(dispatch) : dispatch());
             return { result };
         }

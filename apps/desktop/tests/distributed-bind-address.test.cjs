@@ -146,7 +146,7 @@ for (const packaged of [true, false]) for (const present of [true, false]) {
         let selected, loaded;
         const noop = {};
         const ctx = { path, console, APP_DATA_ROOT_IN_PROJECT: userData, app:{isPackaged:packaged,isQuitting:false,getPath(name){assert.equal(name,'userData');return userData;}},
-            distributedServerStartPromise:null,distributedServer:null,isFinalizingQuit:false,
+            distributedPluginState:noop,scholarAgent:noop,distributedServerStartPromise:null,distributedServer:null,isFinalizingQuit:false,
             mainWindow:{isDestroyed:()=>false,webContents:{}},appSettingsManager:{readSettings:async()=>({enableDistributedServer:true})},
             musicHandlers:noop,diceHandlers:noop,desktopRemoteHandlers:noop,chatDataService:noop,loomManager:noop,scriptoriumAgentControl:noop,pluginAgentOperationService:noop,chartService:noop,gameService:noop,workspaceHandlers:noop,
             require(id) {

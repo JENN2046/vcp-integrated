@@ -175,22 +175,31 @@ function ensureHeadlessTerminal() {
 }
 
 function detectShell(preferredShell) {
-    if (preferredShell) {
-        try {
-            const { spawnSync } = require("child_process");
-            if (spawnSync("which", [preferredShell]).status === 0) return preferredShell;
-        } catch (_) {}
+    const candidates = preferredShell ? [preferredShell] : [...defaultConfig.shellPriority, process.env.SHELL, '/bin/bash'];
+    for (const shell of candidates.filter(Boolean)) {
+        const paths = path.isAbsolute(shell) ? [shell] :
+            (process.env.PATH || '').split(path.delimiter).filter(Boolean).map(dir => path.join(dir, shell));
+        for (const candidate of paths) {
+            try {
+                fs.accessSync(candidate, fs.constants.X_OK);
+                if (fs.statSync(candidate).isFile()) return candidate;
+            } catch { /* Continue through the user's configured shell order. */ }
+        }
     }
-    for (const sh of defaultConfig.shellPriority) {
-        try {
-            const { spawnSync } = require("child_process");
-            if (spawnSync("which", [sh]).status === 0) return sh;
-        } catch (_) {}
-    }
-    return process.env.SHELL || "/bin/bash";
+    throw new Error('PTY_SHELL_UNAVAILABLE: 目标设备缺少可执行的终端程序。');
 }
 
 function createNewPtySession(preferredShell) {
+    // Check both prerequisites before retiring a working session. An error
+    // here is distinct from an ENOENT produced by a command inside the shell.
+    const shell = detectShell(preferredShell);
+    const cwd = process.env.HOME || os.homedir();
+    try {
+        if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error();
+        fs.accessSync(cwd, fs.constants.X_OK);
+    } catch {
+        throw new Error('PTY_CWD_UNAVAILABLE: 目标设备的终端启动目录不存在或不可进入。');
+    }
     if (pendingCommandCleanup) pendingCommandCleanup();
     interactiveMode = false;
     isExecutingCommand = false;
@@ -207,14 +216,13 @@ function createNewPtySession(preferredShell) {
     headlessTerminal.reset();
     notifyMirrors("onClear");
 
-    const shell = detectShell(preferredShell);
     const args = path.basename(shell) === "bash" ? ["--login"] : [];
 
     ptyProcess = pty.spawn(shell, args, {
         name: "xterm-256color",
         cols: lastKnownSize.cols,
         rows: lastKnownSize.rows,
-        cwd: process.env.HOME || "/home",
+        cwd,
         env: withPagerDisabledEnv({
             ...process.env,
             TERM: "xterm-256color",
@@ -521,7 +529,8 @@ let captureParser = parseCaptureReceipt;
                         resolve(output);
                     } else {
                         const integrity = receipt.truncated ? "truncated" : "complete";
-                        resolve("[execution=" + state + "; output=" + integrity + "; errors=" + receipt.errorCount + "; terminatingError=" + receipt.terminatingError + "; nativeExit=" + (receipt.nativeExitCode ?? "n/a") + "; durationMs=" + receipt.durationMs + "]\\n"
+                        const hint = receipt.nativeExitCode === 127 ? "[PTY_COMMAND_EXIT_127: 请核对命令与 PATH，不能据此排除先前写入]\n" : "";
+                        resolve(hint + "[execution=" + state + "; output=" + integrity + "; errors=" + receipt.errorCount + "; terminatingError=" + receipt.terminatingError + "; nativeExit=" + (receipt.nativeExitCode ?? "n/a") + "; durationMs=" + receipt.durationMs + "]\\n"
                             + (receipt.truncated ? "[输出超过容量限制，仅保留开头内容]\\n" : "")
                             + output);
                     }
