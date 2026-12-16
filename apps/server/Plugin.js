@@ -46,7 +46,7 @@ const {
 const { ToolLifecycleVcpInfo } = require('./modules/toolLifecycleVcpInfo');
 const {
     createDefaultDependencyBridgeRegistry,
-    createDefaultExecutionBridgeRegistry
+    createDefaultExecutionBridgeRegistry, coreHistoryTools
 } = require('./modules/pluginBridgeRegistry');
 const jevThirdPartyRegistry = require('./modules/jevThirdPartyRegistry');
 
@@ -1882,8 +1882,44 @@ class PluginManager extends EventEmitter {
     //     return this.vcpDescription;
     // }
 
+    // The UI and signed turns use the same live native registrations. The
+    // catalog is descriptive. Only the actual resource check authorizes use.
+    scopedRoute(name) {
+        if (coreHistoryTools.includes(name) && nativeExecution.currentCoreMemory()) return {history:true};
+        const plugin=this.getPlugin(name);
+        const service=this.getServiceModule(name);
+        if (plugin?.communication?.protocol==='direct' && !plugin.isDistributed &&
+            typeof service?.assertCoreAuthority==='function') return {plugin,service};
+        return null;
+    }
+
+    describeCoreTools(scope) {
+        const tools=[];
+        for (const name of new Set([...coreHistoryTools,...this.plugins.keys()])) {
+            const route=this.scopedRoute(name);
+            if (!route) continue;
+            if (route.history) {
+                const authority=nativeExecution.currentCoreNativeAuthority();
+                if (authority?.allows(name,authority.agentId,{track:false}))
+                    tools.push({name,info:'当前 Agent 的可读历史',owner:authority.agentId});
+                continue;
+            }
+            const {plugin,service}=route;
+            const info=service.describeScope ? service.describeScope(Object.freeze({...scope})) :
+                plugin.capabilities?.invocationCommands || plugin.description;
+            if (info && (!Array.isArray(info)||info.length)) tools.push({name,info});
+        }
+        return tools;
+    }
+
+    assertScopedTool(name,args,scope) {
+        const route=this.scopedRoute(name);
+        if (!route) throw Object.assign(Error('R3_RESOURCE_UNBOUND'),{code:'R3_RESOURCE_UNBOUND'});
+        route.service?.assertDelegation?.(args,scope);
+    }
+
     getPlugin(name) {
-        const coreMemory = ['DeepMemo', 'TopicMemo'].includes(name) && nativeExecution.currentCoreMemory();
+        const coreMemory = coreHistoryTools.includes(name) && nativeExecution.currentCoreMemory();
         return this.plugins.get(name) || ((name === 'TopicSponsor' && nativeExecution.currentCoreSponsor() || coreMemory)
             ? { name, pluginType: 'hybridservice', isDistributed: true, communication: { protocol: 'direct' } }
             : undefined);
@@ -2015,6 +2051,7 @@ class PluginManager extends EventEmitter {
             throw require('./core/nativeCapabilityGrants').denied();
         }
         nativeExecution.assertToolsAllowed(toolName, toolArgs, { indirect: !!executionOptions?.archeryNoReply });
+        nativeExecution.currentResearch()?.claim(toolName,toolArgs);
         const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
         const managedToolCallRecord = shouldManageToolCallRecord
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
@@ -2117,6 +2154,12 @@ class PluginManager extends EventEmitter {
         const directService = plugin.isDistributed ? null : this.serviceModules?.get(toolName)?.module;
         const resourceAuthority = nativeExecution.isCoreTurn() && typeof directService?.assertCoreAuthority === 'function'
             ? await directService.assertCoreAuthority(pluginSpecificArgs) : null;
+        const delegated = nativeExecution.currentDelegation();
+        if (delegated && !this.scopedRoute(toolName)?.history && (!resourceAuthority || resourceAuthority.space!==delegated.space ||
+            !(resourceAuthority.access==='read'||resourceAuthority.access==='edit'&&delegated.access==='edit'&&
+                (!delegated.mayEdit||delegated.mayEdit(directService))))) {
+            throw require('./core/nativeCapabilityGrants').denied();
+        }
         const personalFolder = plugin.communication?.protocol === 'direct' && this.toolApprovalManager.config?.enabled &&
             resourceAuthority?.folder && nativeExecution.currentCoreNativeAuthority()?.ownsDiary(resourceAuthority.folder)
             ? resourceAuthority.folder : undefined;
@@ -2306,7 +2349,7 @@ class PluginManager extends EventEmitter {
                 }), fileScope: plugin.isDistributed ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin)),
                 }),
                 webSocketServer: this.webSocketServer,
-                ...(['DeepMemo', 'TopicMemo'].includes(toolName) && nativeExecution.currentCoreMemory() && {
+                ...(coreHistoryTools.includes(toolName) && nativeExecution.currentCoreMemory() && {
                     executeCoreMemory: args => invokeDirect(() => nativeExecution.currentCoreMemory()(
                         toolName, args, this._getPluginConfig(plugin)))
                 }),
@@ -2326,6 +2369,14 @@ class PluginManager extends EventEmitter {
                 getServiceModule: name => this.getServiceModule(name),
                 getDecryptedAuthCode: () => this._getDecryptedAuthCode(),
                 executeDirectWithTimeout: (...args) => invokeDirect(() => {
+                    if (delegated) {
+                        const route=this.scopedRoute(toolName);
+                        if (!route || route.service!==directService || args[1]!==toolName ||
+                            args[2]!==directService || args[3]!==pluginSpecificArgs) {
+                            throw require('./core/nativeCapabilityGrants').denied();
+                        }
+                        resourceAuthority.recheck?.();
+                    }
                     const execute = () => this._executeDirectToolCallWithTimeout(...args);
                     if (personalFolder && !assertSignedApproval) {
                         if (args[1] !== toolName || args[2] !== directService || args[3] !== pluginSpecificArgs ||

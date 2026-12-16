@@ -2,6 +2,10 @@
 
 const jevClient = require('./jevClient');
 
+// These are the virtual history transports already owned by Core. The
+// registry, discovery and actual dispatch must agree on their destination.
+const coreHistoryTools=Object.freeze(['TopicMemo','DeepMemo']);
+
 class PluginDependencyBridgeRegistry {
     constructor() {
         this.bridges = [];
@@ -44,7 +48,7 @@ class PluginExecutionBridgeRegistry {
     async execute(plugin, toolArgs, context) {
         const native = require('./requestExecutionContext');
         if (native.isCoreTurn()) {
-            if (['TopicMemo', 'DeepMemo'].includes(plugin.name)) {
+            if (coreHistoryTools.includes(plugin.name)) {
                 if (!context.executeCoreMemory) throw Error('CORE_NATIVE_CAPABILITY_DENIED');
                 return { result: await context.executeCoreMemory(toolArgs) };
             }
@@ -452,6 +456,7 @@ function createDefaultExecutionBridgeRegistry() {
 }
 
 module.exports = {
+    coreHistoryTools,
     PluginDependencyBridgeRegistry,
     PluginExecutionBridgeRegistry,
     createDefaultDependencyBridgeRegistry,

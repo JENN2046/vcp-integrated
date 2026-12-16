@@ -18,6 +18,7 @@ export interface SemanticRouterPreset {
   displayName?: string;
   defaultModel: string;
   fallbackModels?: string[];
+  nativeToolFailover?: boolean;
   matchThreshold?: number;
   contextWeights?: number[];
   routes: SemanticRouterRoute[];

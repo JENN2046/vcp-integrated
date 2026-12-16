@@ -111,7 +111,8 @@ class CoreService {
         this.runner = new CoreRunner({
             recoveryAdvice, continuity, delegateHighlights,
             recoverAuthority: work => this.recoverAuthority(work),
-            isExternalWork: work => work.principal.startsWith('dws:'),
+            isExternalWork: work => work.principal.startsWith('dws:') || work.principal.startsWith('r3:'),
+            followup: () => this.commitments?.progress,
             grantsForTopic: topic => this.grantsForTopic(topic),
             trajectory: this.trajectory,
             store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext,
@@ -184,7 +185,11 @@ class CoreService {
     topic(actor, workspace, key, permission) {
         if (workspace !== this.workspace) throw failure('CORE_WORKSPACE_NOT_ENABLED', 404);
         if (actor?.kind === 'dws') this.dws.assertActor(actor);
-        const row = this.local.topic(actor, workspace, key, permission);
+        const delegated=actor?.kind==='commitment';
+        if(delegated && (permission!=='read' || this.liveActor(actor.principal,'read').ownerId!==actor.ownerId))throw denied();
+        const row=delegated?this.local.row(workspace,key):this.local.topic(actor,workspace,key,permission);
+        if(delegated && (row.owner_type!=='agent'||row.owner_id!==actor.ownerId||
+            /^(?:dws|order|jso-dingtalk):/.test(row.origin_source)))throw denied();
         if (row.id !== key) throw failure('CORE_CONVERSATION_MOVED');
         const topicGame = this.groupMode(row) === 'game';
         if (topicGame && (actor.kind !== 'desktop' || actor.sourceId !== row.origin_source)) {
@@ -197,6 +202,7 @@ class CoreService {
     }
 
     recoverAuthority(work) {
+        if (work.principal.startsWith('r3:')) return this.commitments?.progress?.authority(work);
         if (!work.principal.startsWith('dws:')) return Boolean(this.resolveAcceptedTopic(work));
         if (!this.dws) return undefined;
         const state = this.dws.authority(work);
@@ -210,6 +216,12 @@ class CoreService {
     }
 
     liveActor(principal, permission = 'execute') {
+        if(principal.startsWith('r3:')){
+            const w=this.store.work(native.currentWork());
+            if(!w || w.principal!==principal || !native.currentDelegation())throw denied();
+            native.assertWorkCurrent();
+            return this.commitments.progress.load(w).topic.actor;
+        }
         if (principal === this.local.actor.principal) return this.local.actor;
         if (principal.startsWith('jso-dingtalk:')) {
             const actor = this.jsoDingTalk?.actor(principal);
@@ -224,6 +236,7 @@ class CoreService {
     }
 
     resolveAcceptedTopic(work, speaker) {
+        if (work.principal.startsWith('r3:')) return this.commitments?.progress?.topic(work) ?? null;
         try {
             if (speaker && this.local.ownerRecord('agent', speaker)?.deleted) return null;
             const actor = work.principal.startsWith('dws:') ? this.dws?.acceptedActor(work) : this.liveActor(work.principal);
@@ -246,7 +259,9 @@ class CoreService {
 
     async buildPacket(topic, work, config, previousTurn) {
         if (topic.actor.kind === 'studioCoordination') return this.studioCoordination.packet(work, config);
-        const rows = this.store.history(work);
+        const delegated=topic.actor.kind==='commitment' && config.nativeWorkspace===true;
+        const rows = delegated ? [{id:work.user_message_id,role:'user',content:
+            require('../modules/commitments/nativeWork').context(this.commitments.progress,work)}] : this.store.history(work);
         if (['order', 'jsoDingTalk'].includes(topic.actor.kind)) {
             return {
                 requestId: work.id, model: config.model, stream: false,
@@ -292,8 +307,30 @@ class CoreService {
             return this.desktopContext.appendReferences(message, parts);
         });
         if (config.sponsoredByWorkId) messages.push({ role: 'user', content: '[系统提示:] 本话题收到伙伴留言。请结合上下文回应。' });
-        await this.desktopContext.prompt(topic, messages);
-        this.runner.agentAssistant.expandResults(topic.key, messages);
+        if(!delegated){
+            await this.desktopContext.prompt(topic, messages);
+            this.runner.agentAssistant.expandResults(topic.key, messages);
+        }
+        if (!delegated && this.commitments && !config.sponsoredByWorkId && !config.game && !config.regenerateReply) {
+            try {
+                const note=this.commitments.context(topic,work);
+                const current=messages.at(-1);
+                const progress=this.commitments.progress;
+                if(!note && topic.actor.kind==='desktop' && progress?.space && progress.spaceOwner===topic.ownerId &&
+                    current?.role==='user' && Array.isArray(current.content)) {
+                    const tools=this.runner.chat.config.pluginManager.describeCoreTools({
+                        space:progress.space,access:'read',model:config.model
+                    });
+                    const {protocol,clean}=require('../modules/commitments/nativeWork');
+                    if(tools.length)current.content.push({type:'text',text:'\n当前隔离空间的原生能力（仅供选择，仍按原生权限核验）。\n'+
+                        clean(JSON.stringify(tools))+'\n'+protocol});
+                }
+                if (note && current?.role==='user' && Array.isArray(current.content)) {
+                    messages.unshift({role:'system',content:note.instruction});
+                    if (note.excerpt) current.content.push({type:'text',text:note.excerpt});
+                }
+            } catch { /* A domain outage must not prevent normal conversation. */ }
+        }
         const prepared = sanitize(messages, config.executionPolicy, true);
         assertPortableContext(prepared);
         return nativePacket(prepared, { agentId: topic.ownerId, agentName: config.name, topicId: topic.key }, work.id, {
@@ -353,7 +390,10 @@ class CoreService {
                 }
             }
             return {
-                config: actor.kind === 'dws' ? { ...config, externalActor: actor.identity } : config,
+                config: actor.kind === 'dws' ? { ...config, externalActor: actor.identity } :
+                    this.commitments && topic.ownerType === 'agent' && ['desktop', 'mobile'].includes(actor.kind) &&
+                    !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId
+                        ? { ...config, replyRecovery: 'receipt-notice-v1' } : config,
                 ...(options.externalSource && { externalSource: options.externalSource }),
                 ...(actor.kind === 'dws' && options.externalSpeaker && {
                     senderName: options.externalSpeaker.name, historyMetadata: { externalSpeaker: options.externalSpeaker }
@@ -703,6 +743,14 @@ class CoreService {
             return result;
         }
         const { processToolCall } = require(path.join(plugins, 'TopicMemo/TopicMemo'));
+        // A topic ID is not a grant. For a direct read with no owner hint,
+        // keep the authenticated agent as the only candidate. Explicit selectors,
+        // other operations and the existing per-topic ACL checks stay intact.
+        if (authorized.ownerType === 'agent' && args?.command === 'GetTopicContent' &&
+            typeof args.topic_id === 'string' && args.topic_id.trim() &&
+            !['maid', 'group', 'query'].some(key => Object.hasOwn(args, key))) {
+            args = { ...args, maid: authorized.ownerId };
+        }
         const result = await processToolCall(args, null, {
             userName: '用户',
             findAgent: query => this.memoryAgent(query, authority, name, caller()),
@@ -722,7 +770,8 @@ class CoreService {
         if (typeof query !== 'string' || !query.trim() || query.length > 4096) throw failure('INVALID_MEMORY_QUERY', 400);
         const readTopics = () => {
             actor = this.liveActor(actor.principal, 'read');
-            const rows = actor.kind === 'dws'
+            if(actor.kind==='commitment' && (topic.ownerId!==actor.ownerId || topic.ownerType!=='agent'))throw denied();
+            const rows = actor.kind==='commitment' ? this.local.topicRows(topic.ownerType,topic.ownerId) : actor.kind === 'dws'
                 ? [this.local.topic(actor, topic.workspace, actor.topicKey, 'read')]
                 : (this.local.authorize(actor, topic.workspace, 'read'), this.local.topicRows(topic.ownerType, topic.ownerId));
             return rows.flatMap(row => {
@@ -1059,11 +1108,29 @@ class CoreService {
             if (work.principal !== actor.principal) throw failure('WORK_CONTROL_FORBIDDEN', 403);
             res.json(await this.runner.agentAssistant.stop(work, req.params.taskId));
         }));
+        router.post('/:workspace/:key/responsibility-request', route((req,res)=>{
+            const {actor,topic}=scope(req,'execute');
+            if(actor.kind!=='mobile'||!this.commitments||this.runner.draining)
+                throw failure('RESPONSIBILITY_UNAVAILABLE',403);
+            this.remote.requireSubmissionContext(req);
+            res.json(this.commitments.controlRequest(actor,topic,req.body));
+        }));
+        router.post('/:workspace/:key/responsibilities', route((req,res)=>{
+            const {actor,topic}=scope(req,'execute');
+            if (actor.kind!=='desktop'||!this.commitments||this.runner.draining ||
+                req.get('x-vcp-core-storage-id')!==this.store.storageId)
+                throw failure('RESPONSIBILITY_UNAVAILABLE',403);
+            const path='/core/api/'+this.workspace+'/'+topic.key+'/responsibilities';
+            if(req.originalUrl!==path) throw failure('TRUSTED_CLIENT_PATH_MISMATCH',403);
+            res.json(this.commitments.handle(actor,topic,req.body,path));
+        }));
         router.get('/:workspace/:key/works', route(async (req, res) => {
             const { actor, topic } = scope(req, 'read');
             const list = () => this.store.db.prepare(`SELECT id, principal, status, user_message_id AS messageId,
                 reply_message_id AS replyId, error_code AS errorCode, created_at AS createdAt,
-                json_extract(frozen_config_json,'$.model') AS model
+                json_extract(frozen_config_json,'$.model') AS model,
+                CASE WHEN principal GLOB 'r3:*' AND json_extract(frozen_config_json,'$.privateResult')=1
+                    THEN json_extract(frozen_config_json,'$.phase') END AS internalPhase
                 FROM works WHERE conversation_id=? AND (status IN ('review_required','running','waiting_approval','cancelling') OR id IN (
                     SELECT id FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100
                 )) ORDER BY admitted_seq DESC,rowid DESC`).all(topic.key,topic.key);
@@ -1082,11 +1149,14 @@ class CoreService {
                     catch (error) { if (![403,404].includes(error.status)) throw error; }
                 }
             }
-            res.json({ ...(otherReviews && {otherReviews}), works: list().map(({ principal, ...work }) => ({
-                ...work, owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
+            const responsibilities=this.commitments?.visible(actor,topic);
+            res.json({ ...(otherReviews && {otherReviews}), ...(responsibilities && { responsibilities }),
+                ...(this.commitmentUnavailable && { responsibilityUnavailable:true }),
+                works: list().map(({ principal,internalPhase, ...work }) => ({
+                ...work, ...(internalPhase&&{responsibilityPhase:internalPhase}), owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
                 persistence:this.runner.persistenceStatus(topic.key,work),
                 continuity:this.runner.continuity?.describe(work,tasks.get(work.id)||[]),
-                recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[], topic),
+                recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[],topic),
                 tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id)
             })),
                 flowlock: this.runner.flowlock.state(topic.key, actor.principal) });
@@ -1369,6 +1439,7 @@ class CoreService {
     beginDrain() {
         this.jsoDingTalk?.close();
         this.dws?.beginDrain();
+        this.commitments?.progress?.drain();
         this.compaction.beginDrain();
         this.runner.beginDrain();
         this.investigationsClosed ??= this.studioCoordination?.checks?.close();
@@ -1378,6 +1449,7 @@ class CoreService {
         this.observers.clear();
     }
     async close() {
+        this.closeIsolatedStatus?.();
         this.beginDrain();
         this.unregisterTrustedHuman?.();
         await this.dws?.close();
@@ -1389,6 +1461,7 @@ class CoreService {
         await jev;
         await this.cds.close();
         await this.attachments.close();
+        this.commitments?.close();
         this.store.db.close();
     }
 }

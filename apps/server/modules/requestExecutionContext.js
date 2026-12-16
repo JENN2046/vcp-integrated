@@ -98,6 +98,8 @@ function assertToolsAllowed(pluginName, args) {
     assertToolOutcomeKnown();
     throwIfCancelled();
     const scope = local.getStore();
+    scope?.research?.allowed(pluginName,args);
+    scope?.delegation?.allowed(pluginName,args);
     if (scope?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
     if (scope?.core && (pluginName === 'TopicSponsor' && !scope.coreSponsor || Object.hasOwn(args || {}, 'timely_contact') && !scope.scheduleTimed)) {
         throw toolError('CORE_TOOL_NOT_MIGRATED');
@@ -105,6 +107,13 @@ function assertToolsAllowed(pluginName, args) {
 }
 
 function assertToolBatch(calls) {
+    const delegation=local.getStore()?.delegation;
+    if(delegation)for(const call of calls)delegation.allowed(call.name,call.args);
+    const research=local.getStore()?.research;
+    if (research) for(const call of calls) {
+        if (call.archeryNoReply || call.river || call.vref) throw toolError('RESEARCH_SCOPE_DENIED');
+        research.allowed(call.name,call.args);
+    }
     if (calls.length && local.getStore()?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
 }
 
@@ -120,6 +129,10 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
     const context = local.getStore();
     if (!context?.bridge) return process(fn => fn());
     let receipt;
+    // Share live read identifiers only inside this research turn. The durable
+    // invocation ledger still owns dispatch and settlement, including unknowns.
+    const reads = context.core && context.research && pluginName === 'R3Source'
+        ? (context.toolRun.sourceCalls ??= new Set()) : null;
     let invocation, began = false, unconfirmed = false, deniedCode = null;
     const dispatch = async fn => {
         assertToolOutcomeKnown();
@@ -129,7 +142,9 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
             invocationId: randomUUID(), pluginName,
             recordId: typeof recordId === 'string' && recordId ? recordId : null
         });
-        await context.bridge.onToolDispatch(identity);
+        reads?.add(identity.invocationId);
+        try { await context.bridge.onToolDispatch(identity); }
+        catch (error) { reads?.delete(identity.invocationId); throw error; }
         invocation = identity;
         return local.run({ ...context, invocation, resourceFolder: undefined }, async () => {
             assertToolOutcomeKnown();
@@ -165,6 +180,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
         errorCode = began ? deniedCode || error?.code || 'NATIVE_TOOL_ERROR' : 'NATIVE_CANCELLED_BEFORE_EXECUTION';
         throw error;
     } finally {
+        if (invocation) reads?.delete(invocation.invocationId);
         if (invocation && !unconfirmed) {
             if (receipt) {
                 errorCode = outcome === 'error' && !receipt.errorCode ? 'TOOL_PARTIAL' : receipt.errorCode;
@@ -291,6 +307,8 @@ module.exports = {
         const parent = local.getStore();
         return runCoreTurn({ ...scope, bridge: parent?.bridge, observe: parent?.observe,
             phase: parent?.phase, toolBindings: parent?.toolBindings, coreMemory: parent?.coreMemory,
+            ...(parent?.delegation && {delegation:parent.delegation,textOnly:true,coreMemory:undefined}),
+            ...(parent?.research && {textOnly:true,coreMemory:undefined}),
             inlineAssistant: true }, async () => {
             try {
                 return await execute();
@@ -381,6 +399,17 @@ module.exports = {
         const authorize = local.getStore()?.authorizeToolRecords;
         if (!authorize || !ids.length || !authorize(ids)) throw require('../core/nativeCapabilityGrants').denied();
     },
+    currentResearch: () => local.getStore()?.research,
+    ownsResearchReads(session, rows) {
+        const scope = local.getStore();
+        if (!session || scope?.research !== session || !scope.core ||
+            scope.workId !== session.work?.id || scope.invocation?.pluginName !== 'R3Source' ||
+            scope.toolRun?.unconfirmed || scope.signal?.aborted) return false;
+        return rows.some(row => row.id === scope.invocation.invocationId) &&
+            rows.every(row => row.status === 'dispatched' && row.plugin_name === 'R3Source' &&
+                scope.toolRun.sourceCalls?.has(row.id));
+    },
+    currentDelegation: () => local.getStore()?.delegation,
     currentCoreMemory: () => local.getStore()?.coreMemory,
     currentCoreGame: () => local.getStore()?.coreGame,
     currentCoreSponsor: () => local.getStore()?.coreSponsor,

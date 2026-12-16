@@ -90,6 +90,7 @@ function normalizeConfig(rawConfig) {
             displayName: asNonEmptyString(preset.displayName, safeName === normalized.defaultPreset ? normalized.autoModelName : safeName),
             defaultModel: asNonEmptyString(preset.defaultModel),
             fallbackModels: uniqueStrings(preset.fallbackModels),
+            ...(preset.nativeToolFailover===true && {nativeToolFailover:true}),
             matchThreshold: Number.isFinite(Number(preset.matchThreshold))
                 ? Number(preset.matchThreshold)
                 : normalized.matchThreshold,

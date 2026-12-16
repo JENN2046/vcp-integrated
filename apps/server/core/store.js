@@ -314,14 +314,16 @@ class CoreStore {
             if (cancelling.some(work=>this.hasEffects(work.id,true))) throw failure('WORK_REVIEW_REQUIRED');
             const blocked = this.db.prepare(`SELECT 1 FROM works b WHERE b.conversation_id=? AND b.status='review_required'
                 AND NOT (?='jsostudio:coordination' AND (${isolatedStudioResponseReview}))`).get(topic.key,principal);
-            if (blocked && (!allowDiscussion || topic.ownerType!=='agent' || !/^(desktop|mobile):/.test(principal))) {
-                throw failure('WORK_REVIEW_REQUIRED');
-            }
+            if (blocked && (!allowDiscussion || topic.ownerType!=='agent' ||
+                !/^(desktop|mobile):/.test(principal))) throw failure('WORK_REVIEW_REQUIRED');
             if (this.db.prepare('SELECT count(*) AS n FROM works WHERE principal=? AND created_at>?').get(principal, Date.now() - 60000).n >= 20) {
                 throw failure('SUBMISSION_RATE_LIMIT', 429);
             }
-            const { attachments, config, link, recovery, desktopReferences, senderName, senderRole, historyMetadata, externalSource } = prepare();
+            const { attachments, config, link, recovery, desktopReferences, senderName, senderRole, historyMetadata, externalSource, sourceMessageId } = prepare();
             if (Object.hasOwn(config,'reviewDiscussion')) throw failure('INVALID_CORE_SUBMISSION',400);
+            if (blocked && (config.game || config.group || config.sponsoredByWorkId || config.regenerateReply ||
+                externalSource || sourceMessageId || desktopReferences?.length || attachments?.length))
+                throw failure('WORK_REVIEW_REQUIRED');
             const frozen = blocked ? {reviewDiscussion:1,model:config.model} :
                 {...config,toolBindings:this.captureToolBindings?.()};
             const group = topic.ownerType === 'group';
@@ -338,8 +340,14 @@ class CoreStore {
             const invitation = Boolean(input.inviteAgentId);
             const anchor = regeneration ? this.regenerationAnchor(topic.key, regeneration) : invitation && this.db.prepare(`SELECT id FROM messages
                 WHERE conversation_id=? AND deleted=0 ORDER BY role='user' DESC,ordinal DESC LIMIT 1`).get(topic.key);
-            const existingUser = invitation || Boolean(regeneration);
-            const userId = existingUser ? anchor?.id ?? null : randomUUID();
+            // A signed follow-up references an existing message. Never synthesize
+            // another user utterance or insert the result beside an old reply.
+            if (sourceMessageId !== undefined && (group || invitation || regeneration ||
+                !principal.startsWith('r3:') || !this.db.prepare(
+                    "SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND role='user' AND deleted=0")
+                    .get(sourceMessageId,topic.key))) throw failure('INVALID_FOLLOWUP_SOURCE');
+            const existingUser = invitation || Boolean(regeneration) || sourceMessageId !== undefined;
+            const userId = existingUser ? sourceMessageId ?? anchor?.id ?? null : randomUUID();
             const workId = randomUUID();
             const seq = existingUser ? this.head(topic.key) : this.insertMessage({
                 id: userId, key: topic.key, role: senderRole || 'user', content: input.text,
@@ -495,6 +503,7 @@ class CoreStore {
             const work = this.work(id);
             if (!work || work.conversation_id !== key) throw failure('WORK_NOT_FOUND', 404);
             const config = parse(work.frozen_config_json);
+            if (config.reviewDiscussion) throw failure('WORK_REVIEW_REQUIRED');
             if (this.pendingRecovery.has(null) || this.pendingRecovery.has(key)) throw failure('WORK_PERSISTENCE_PENDING');
             if (config.reviewDiscussion) throw failure('WORK_REVIEW_REQUIRED');
             if (active.has(work.status) && config.regenerateReply) {
@@ -574,6 +583,68 @@ class CoreStore {
         return held;
     }
 
+    // Called only inside the original settlement transaction. A public notice
+    // is not an execution verdict and never releases an unknown tool outcome.
+    publishMissingReply(id, authorize, signed) {
+        const work = this.work(id);
+        const deadline = signed?.issue.category === 'local_grant_deadline';
+        const preDispatchNotice = deadline || signed?.issue.category === 'local_context_budget';
+        if (!this.db.isTransaction || !work || (!work.dispatched && !preDispatchNotice) || work.reply_message_id ||
+            work.pending_final_json || !['review_required', 'failed', ...(deadline ? ['cancelled'] : [])].includes(work.status) || work.group_ordinal !== null ||
+            work.external_source_json || work.external_delivery_json) return;
+        // R1.1 owns the review notice and its replay protection.
+        if (!signed && work.status === 'review_required' && this.reviewNotice) return;
+        const config = parse(work.frozen_config_json);
+        if (signed ? !work.principal.startsWith('r3:') || !config.privateResult || config.r3ProviderReceipt !== 1
+            : !/^(desktop|mobile):/.test(work.principal) || config.replyRecovery !== 'receipt-notice-v1' ||
+                config.privateResult || config.game || config.regenerateReply || config.sponsoredByWorkId) return;
+        if (!authorize(work)) return;
+        const user = this.db.prepare("SELECT ordinal FROM messages WHERE id=? AND conversation_id=? AND role='user' AND deleted=0")
+            .get(work.user_message_id, work.conversation_id);
+        if (!user) return;
+        // An accepted child already has a native outcome path. Do not turn
+        // active delegation into a final notice or poll it from here. A
+        // signed deadline is an explicit stop; its notice claims no outcome.
+        if (!signed?.scopeEnded && this.db.prepare(`SELECT 1 FROM core_aa_tasks WHERE work_id=?
+            AND state IN ('accepted','waiting','running','cancelling')`).get(id)) return;
+        const replyId = 'reply_' + id;
+        if (this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(replyId)) return;
+        const receipts = require('./workRecovery').readEvidence(this, id);
+        const returned = receipts.filter(row => row.state === 'returned').length;
+        const details = returned
+            ? `收到 ${returned} 条原工具回执。${receipts.length > returned ? '还有调用结果待核对。' : ''}仅凭回执不能确认业务是否办成。`
+            : receipts.length ? '还没有可确认的工具回执，操作结果未知。' : '没有可核实的执行结果。';
+        const content = signed
+            ? require('../modules/providerFailure').explain(signed.issue) +
+                (signed.unknown ? '原操作结果仍待核对。'
+                 : signed.applied ? '已确认这次有一笔整组写入，但尚未完成交付。'
+                 : details) + '我不会自动重做。'
+            : '这次没有收到可确认的最终答复。' + details + '我不会自动重做。';
+        const seq = this.insertMessage({ id: replyId, key: work.conversation_id, role:'assistant',
+            content, ...(signed ? {} : {after: user.ordinal + 1023}), sourceWorkId: id,
+            historyMetadata: { missingReplyNotice: true } });
+        const saved = this.db.prepare(`UPDATE works SET reply_message_id=? WHERE id=? AND status=?
+            AND reply_message_id IS NULL AND pending_final_json IS NULL`).run(replyId, id, work.status);
+        if (saved.changes !== 1) throw failure('WORK_FINAL_FENCED');
+        return { workId:id, status:work.status, errorCode:work.error_code, replyId, seq };
+    }
+
+    providerIssue(work) {
+        return this.replay(work.principal, 'provider_failure_' + work.id, { work: work.id, source: work.user_message_id });
+    }
+
+    recordProviderIssue(work, issue) {
+        if (parse(work.frozen_config_json).r3ProviderReceipt !== 1 || !work.principal.startsWith('r3:')) return;
+        const record=()=>{
+            const prior=this.providerIssue(work);
+            if(prior)return prior;
+            this.db.prepare('INSERT INTO idempotency_receipts VALUES(?,?,?,?)').run(
+                work.principal,'provider_failure_'+work.id,digest({work:work.id,source:work.user_message_id}),json(issue));
+            return issue;
+        };
+        return this.db.isTransaction ? record() : this.transaction(record);
+    }
+
     saveFinal(work, content) {
         const result = this.db.prepare(`UPDATE works SET pending_final_json=? WHERE id=? AND status='running' AND dispatched=1
             AND pending_final_json IS NULL AND group_step=?`).run(json({
@@ -581,6 +652,35 @@ class CoreStore {
                 userId: work.user_message_id, content, ...(work.group_ordinal !== null && { step: work.group_step })
             }), work.id, work.group_step ?? 0);
         if (result.changes !== 1) throw failure('WORK_FINAL_FENCED');
+    }
+
+    // An intermediate result is a private Core receipt, not conversation
+    // history. Only an authenticated follow-up can request this output mode.
+    privateOutput(work) {
+        if(!work || work.status!=='completed' || !work.principal.startsWith('r3:') ||
+            !parse(work.frozen_config_json).privateResult) throw failure('PRIVATE_RESULT_NOT_READY');
+        const result=this.replay(work.principal,'output_'+work.id,
+            {work:work.id,request:work.request_id,topic:work.conversation_id});
+        if(!result || result.hash!==digest(result.content))throw failure('PRIVATE_RESULT_UNCONFIRMED');
+        return result;
+    }
+
+    publishResult({principal,topic,workId,reviewId,output,verdict,content,operation},authorize) {
+        const input={topic,workId,reviewId,output,verdict,contentHash:digest(content)};
+        return this.command(principal,operation,input,()=>{
+            const work=this.work(workId), review=this.work(reviewId);
+            if (!work || !review || workId===reviewId || work.principal!==principal ||
+                review.principal!==principal || work.conversation_id!==topic || review.conversation_id!==topic ||
+                work.reply_message_id || review.reply_message_id || this.privateOutput(work).hash!==output ||
+                this.privateOutput(review).hash!==verdict || !content?.trim()) throw failure('PUBLICATION_MISMATCH');
+            authorize();
+            const replyId='reply_'+workId;
+            const seq=this.insertMessage({id:replyId,key:topic,role:'assistant',content,sourceWorkId:workId});
+            const saved=this.db.prepare("UPDATE works SET reply_message_id=? WHERE id=? AND status='completed' AND reply_message_id IS NULL")
+                .run(replyId,workId);
+            if(saved.changes!==1)throw failure('PUBLICATION_MISMATCH');
+            return {workId,reviewId,replyId,seq,contentHash:input.contentHash,at:Date.now()};
+        });
     }
 
     finish(id) {
@@ -634,8 +734,16 @@ class CoreStore {
                 group_step=group_step+1,dispatched=0 WHERE id=?`).run(status, replyId, id);
             return { workId: id, replyId, seq, status, step: work.group_step, speaker: member.id };
         }
+        if(config.privateResult===true && work.principal.startsWith('r3:')){
+            const target={work:id,request:work.request_id,topic:work.conversation_id};
+            const output={content:final.content,hash:digest(final.content)};
+            this.db.prepare('INSERT INTO idempotency_receipts VALUES(?,?,?,?)')
+                .run(work.principal,'output_'+id,digest(target),json(output));
+            this.db.prepare("UPDATE works SET status='completed',pending_final_json=NULL,error_code=NULL WHERE id=?").run(id);
+            return {workId:id,status:'completed'};
+        }
         // Regeneration creates a new Work-bound reply; the old row retains its ordinal.
-        const after = config.regenerateReply ? undefined : user.ordinal + 1023;
+        const after = config.regenerateReply || work.principal.startsWith('r3:') ? undefined : user.ordinal + 1023;
         const replyId = 'reply_' + id;
         const seq = this.insertMessage({ id: replyId, key: work.conversation_id, role: 'assistant',
             content: final.content, after, sourceWorkId: id });
@@ -644,7 +752,7 @@ class CoreStore {
         return { workId: id, replyId, seq, status: 'completed' };
     }
 
-    recover(isValid, onFinal, shouldRecover = () => true, onInterrupted) {
+    recover(isValid, onFinal, shouldRecover = () => true, onInterrupted, onMissingReply) {
         const reviews = [];
         if (!this.db.prepare("SELECT 1 FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') LIMIT 1").get())
             return reviews;
@@ -657,6 +765,9 @@ class CoreStore {
                     continue;
                 }
                 const valid = isValid(work);
+                if (work.status==='running' && work.dispatched && !work.pending_final_json &&
+                    work.principal.startsWith('r3:') && parse(work.frozen_config_json).r3ProviderReceipt===1)
+                    this.recordProviderIssue(work,require('../modules/providerFailure').interrupted());
                 if (valid === undefined) {
                     if (!work.pending_final_json && (this.unresolved(work.id) || work.dispatched)) {
                         this.review(work.id, 'EXECUTION_UNCONFIRMED');
@@ -682,9 +793,13 @@ class CoreStore {
                 if (valid && work.dispatched && !work.pending_final_json && work.group_ordinal === null &&
                     /^(desktop|mobile):/.test(work.principal) && !this.hasEffects(work.id)) {
                     this.setState(work.id, 'failed', 'EXECUTION_UNCONFIRMED');
+                    if (work.status === 'running') onMissingReply?.(work.id);
                 } else if (this.unresolved(work.id) || work.dispatched || this.hasEffects(work.id)) {
                     this.review(work.id, 'EXECUTION_UNCONFIRMED');
-                    if (valid) reviews.push(work.id);
+                    if (valid) {
+                        if (work.status === 'running' && !work.pending_final_json) onMissingReply?.(work.id);
+                        reviews.push(work.id);
+                    }
                 } else if (!valid) {
                     this.finishCancellation(work.id);
                 } else {

@@ -204,6 +204,7 @@ class SemanticModelRouter {
         displayName: asNonEmptyString(preset.displayName, safeName === normalized.defaultPreset ? normalized.autoModelName : safeName),
         defaultModel: asNonEmptyString(preset.defaultModel),
         fallbackModels: uniqueStrings(preset.fallbackModels),
+        ...(preset.nativeToolFailover===true && {nativeToolFailover:true}),
         matchThreshold: Number.isFinite(Number(preset.matchThreshold))
           ? Number(preset.matchThreshold)
           : normalized.matchThreshold,
@@ -389,6 +390,18 @@ class SemanticModelRouter {
     models.push(...preset.fallbackModels);
 
     return uniqueStrings(models);
+  }
+
+  // The existing ordered pool can be bound to a signed native-tool packet
+  // without an embedding request or introducing a second routing algorithm.
+  nativeToolFailover(requestedModel) {
+    const presetName = this.resolvePresetName(requestedModel);
+    const preset = this.config.enabled && presetName && this.config.presets[presetName];
+    if (preset?.nativeToolFailover !== true || preset.routes.length ||
+        !preset.defaultModel || preset.fallbackModels.length !== 1) return null;
+    const chain = this.buildFallbackPlan(preset);
+    if (chain.length !== 2 || chain.some(model => this.isRoutingModel(model))) return null;
+    return chain;
   }
 
   buildDefaultPlan({ requestedModel, presetName, preset, reason }) {

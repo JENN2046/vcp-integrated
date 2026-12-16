@@ -2,6 +2,7 @@ const HttpTurnSink = require('./httpTurnSink');
 // modules/handlers/nonStreamHandler.js
 const vcpInfoHandler = require('../../vcpInfoHandler.js');
 const contextBudget = require('../contextBudget.js');
+const providerFailure = require('../providerFailure');
 const finalContextStore = require('../finalContextStore.js');
 const { endNonStream } = require('../nativeModelTrajectory');
 const roleDivider = require('../roleDivider.js');
@@ -65,11 +66,12 @@ function parseNonStreamResponse(rawResponseText) {
     const parsedJson = JSON.parse(rawResponseText);
     return {
       parsedJson,
-      message: parsedJson.choices?.[0]?.message || null,
-      choice: parsedJson.choices?.[0] || null
+      parsedOK: true,
+      message: parsedJson?.choices?.[0]?.message || null,
+      choice: parsedJson?.choices?.[0] || null
     };
   } catch (e) {
-    return { parsedJson: null, message: null, choice: null };
+    return { parsedJson: null, parsedOK: false, message: null, choice: null };
   }
 }
 
@@ -82,7 +84,7 @@ function hasNativeToolCallPayload(message) {
 
 function isCompleteNonStreamResponse(readResult) {
   const { parsedJson, message, choice } = parseNonStreamResponse(readResult.text);
-  if (!readResult.response.ok || readResult.semanticRetryExhausted || !parsedJson || parsedJson.error || !message || isMalformedFunctionCall(choice)) {
+  if (!readResult.response.ok || readResult.semanticRetryExhausted || readResult.providerTerminated || !parsedJson || parsedJson.error || !message || isMalformedFunctionCall(choice)) {
     return false;
   }
   if (hasNativeToolCallPayload(message) &&
@@ -90,6 +92,22 @@ function isCompleteNonStreamResponse(readResult) {
     return true;
   }
   return hasVisibleContent(message.content) && choice?.finish_reason === 'stop';
+}
+
+function signedResultIssue(text,response,elapsedMs) {
+  const terminal = providerFailure.termination(text,response,elapsedMs);
+  if (terminal) return terminal;
+  const { parsedOK, parsedJson, message, choice } = parseNonStreamResponse(text);
+  const category = !text.trim() ? 'upstream_empty_body'
+    : !parsedOK ? 'upstream_invalid_reply'
+    : !parsedJson || parsedJson.error || !message || typeof message !== 'object' || Array.isArray(message) ||
+      (message.content != null && typeof message.content !== 'string' && !Array.isArray(message.content)) ||
+      [message.tool_calls,message.function_call].some(value=>value!=null && typeof value!=='object') ||
+      isMalformedFunctionCall(choice) ? 'upstream_invalid_envelope'
+    : !hasVisibleContent(message.content) && !hasNativeToolCallPayload(message) && !hasToolOrRefusalPayload(message)
+      ? hasReasoningOnlySignal(message,choice) ? 'upstream_reasoning_only' : 'upstream_empty_reply'
+      : null;
+  return category ? providerFailure.unusable(category,response,elapsedMs) : null;
 }
 
 function isReasoningOnlyNonStreamResponse(rawResponseText) {
@@ -149,7 +167,9 @@ async function readNonStreamResponseWithSemanticRetry({
   delay = 1000,
   debugMode = false,
   label = 'non_stream',
-  timelineTrace
+  timelineTrace,
+  onProviderFailure,
+  signal
 }) {
   const maxAttempts = Math.max(Number.isFinite(Number(retries)) && Number(retries) > 0 ? Math.floor(Number(retries)) : 1, 1);
   let response = initialResponse;
@@ -161,9 +181,16 @@ async function readNonStreamResponseWithSemanticRetry({
       response = await fetchResponse(attempt);
     }
 
+    if (!response.ok && onProviderFailure) {
+      // The signed turn already captured the categorical HTTP response from
+      // a bounded peek. Do not wait again on a non-terminating error body.
+      response.body?.destroy();
+      return { response, text: '' };
+    }
     const upstreamAttempt = timelineTrace?.responses.get(response);
     timelineTrace?.emit('upstream_body_read_started', { attempt: upstreamAttempt });
     let arrayBuffer;
+    const started = performance.now();
     try {
       arrayBuffer = await response.arrayBuffer();
       timelineTrace?.emit('upstream_body_read_finished', { attempt: upstreamAttempt });
@@ -172,10 +199,19 @@ async function readNonStreamResponseWithSemanticRetry({
       const errorCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : undefined;
       timelineTrace?.emit('upstream_body_read_failed', { attempt: upstreamAttempt, errorCode });
       endNonStream(response, null, 'UPSTREAM_BODY_READ_FAILED', error?.name === 'AbortError');
+      if (onProviderFailure && !signal?.aborted) {
+        onProviderFailure(providerFailure.bodyRead(error,response,performance.now()-started));
+        throw Object.assign(new Error('CORE_PROVIDER_OUTCOME_UNKNOWN'),{ code: 'CORE_PROVIDER_OUTCOME_UNKNOWN' });
+      }
       throw error;
     }
     responseText = Buffer.from(arrayBuffer).toString('utf-8');
     endNonStream(response, responseText);
+    const terminalIssue=onProviderFailure && !signal?.aborted && signedResultIssue(responseText,response,performance.now()-started);
+    if (terminalIssue) {
+      onProviderFailure(terminalIssue);
+      return { response, text:responseText, providerTerminated:true };
+    }
 
     if (!response.ok || !isReasoningOnlyNonStreamResponse(responseText)) {
       return {
@@ -342,26 +378,36 @@ class NonStreamHandler {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          ...(require('../requestExecutionContext').currentResearch() && {redirect:'error'}),
           body: JSON.stringify(projected),
           signal: abortController.signal,
         },
         { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates, timelineTrace,
-          noteLoopDispatch }
+          noteLoopDispatch, onProviderFailure: sink.onProviderFailure }
       );
     };
 
-    if (this.context.studioCoordination || this.context.recoveryAdvice) {
+    if (this.context.delegatedText || this.context.studioCoordination || this.context.recoveryAdvice) {
       // This authorized text-only turn has no tool loop or semantic retry.
       // Use the original response once and retain only a categorical failure.
       let text;
+      const started = performance.now();
       try {
         text = await firstAiAPIResponse.text();
       } catch (error) {
         endNonStream(firstAiAPIResponse, null, 'UPSTREAM_BODY_READ_FAILED', error?.name === 'AbortError');
         if (abortController?.signal.aborted) throw error;
+        if (firstAiAPIResponse.ok) sink.onProviderFailure?.(providerFailure.bodyRead(error,firstAiAPIResponse,performance.now()-started));
         return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_BODY_READ_FAILED' };
       }
       endNonStream(firstAiAPIResponse, text);
+      const issue=sink.onProviderFailure && !abortController?.signal.aborted &&
+        signedResultIssue(text,firstAiAPIResponse,performance.now()-started);
+      if(issue){
+        sink.onProviderFailure(issue);
+        return { completed: false, errorCode: ['upstream_context_limit','upstream_output_limit','upstream_length_limit'].includes(issue.category)
+          ? 'UPSTREAM_NONSTREAM_TRUNCATED' : 'UPSTREAM_NONSTREAM_INVALID_MESSAGE' };
+      }
       return readScopedText(text);
     }
 
@@ -372,7 +418,7 @@ class NonStreamHandler {
       delay: apiRetryDelay,
       debugMode: DEBUG_MODE,
       label: 'initial',
-      timelineTrace
+      timelineTrace, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
     });
     firstAiAPIResponse = firstReadResult.response;
     const aiResponseText = firstReadResult.text;
@@ -411,6 +457,7 @@ class NonStreamHandler {
       }
       if (check.over && budgetGuard.enforcing) {
         console.warn(`[ContextBudget] 工具循环已停止: estimated=${check.estimated} limit=${check.limit}`);
+        sink.onProviderFailure?.(providerFailure.localBudget({ observedTokens:check.estimated, limitTokens:check.limit }));
         if (agentDelegation) delegationBudgetStop = { stage: 'tool_loop', estimated: check.estimated, limit: check.limit };
         return `\n\n> [!WARNING]\n> ${contextBudget.exceededMessage(check, 'tool_loop', budgetGuard.breakdown(body))}\n`;
       }
@@ -578,7 +625,7 @@ class NonStreamHandler {
             delay: apiRetryDelay,
             debugMode: DEBUG_MODE,
             label: `native_correction_${correctionRetries}`,
-            timelineTrace
+            timelineTrace, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
           });
           if (!retryReadResult.response.ok) break;
           validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(retryReadResult);
@@ -608,6 +655,8 @@ class NonStreamHandler {
         }
       }
 
+      const research = require('../requestExecutionContext').currentResearch();
+      const delegated = require('../requestExecutionContext').currentDelegation();
       let textProtocolErrors = [];
       let toolCalls;
       if (vcpToolUseForbidden) {
@@ -615,12 +664,16 @@ class NonStreamHandler {
       } else if (ownedCalls) {
         toolCalls = ownedCalls;
       } else {
-        const textInspection = protocolCorrection.inspectTextToolCalls(currentAIContentForLoop, {
+        const textInspection = protocolCorrection.inspectTextToolCalls(
+          research ? research.normalize(currentAIContentForLoop) : currentAIContentForLoop, {
           ToolCallParser,
           pluginManager
         });
         toolCalls = textInspection.validCalls;
         textProtocolErrors = textInspection.protocolErrors;
+        if (!toolCalls.length && !textProtocolErrors.length && (research?.unfinished(currentAIContentForLoop) ||
+            delegated && /<<<\s*\[|\[END_TOOL_REQUEST\]/i.test(currentAIContentForLoop)))
+          textProtocolErrors = [{errorCode:'R3_UNFINISHED_REQUEST',message:'Incomplete request'}];
       }
 
       const makeAssistantMessage = () => {
@@ -639,10 +692,12 @@ class NonStreamHandler {
 
       if (toolCalls.length === 0 && textProtocolErrors.length > 0) {
         const isLengthTruncated = nativeChoice?.finish_reason === 'length' || nativeChoice?.native_finish_reason === 'length';
+        const correction = research && !isLengthTruncated ? research.correction() :
+          delegated && !correctionRetries ? '本轮请求没有解析为有效工具调用，没有执行。请核对已有回执，已完成的操作绝不能重复。只补缺少的验证或直接根据原件作答。VCP 参数包括命令名必须用「始」与「末」包裹。' : null;
         const canRetryText =
           !isLengthTruncated &&
           typeof fetchWithRetry === 'function' &&
-          !enteredToolExecution && correctionRetries < maxCorrectionRetries &&
+          (research || delegated ? Boolean(correction) : !enteredToolExecution && correctionRetries < maxCorrectionRetries) &&
           !abortController?.signal.aborted &&
           !sink.isClosed();
         if (canRetryText) {
@@ -660,7 +715,7 @@ class NonStreamHandler {
           currentMessagesForNonStreamLoop.push(...assistantMessages);
           currentMessagesForNonStreamLoop.push({
             role: 'user',
-            content: protocolCorrection.buildTextCorrectionPrompt(textProtocolErrors)
+            content: correction || protocolCorrection.buildTextCorrectionPrompt(textProtocolErrors)
           });
           console.warn(`[VCP NonStream Protocol Correction] requestId=${originalBody?.requestId || originalBody?.messageId || 'unknown'} 文本工具协议校验失败 (${textProtocolErrors.map(e => e.errorCode).join(', ')})，正在内存纠偏重试（第 ${correctionRetries}/${maxCorrectionRetries} 次）`);
           const retryBudgetNotice = checkLoopBudget(currentMessagesForNonStreamLoop);
@@ -675,7 +730,7 @@ class NonStreamHandler {
             delay: apiRetryDelay,
             debugMode: DEBUG_MODE,
             label: `text_correction_${correctionRetries}`,
-            timelineTrace
+            timelineTrace, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
           });
           if (!retryReadResult.response.ok) break;
           validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(retryReadResult);
@@ -700,6 +755,7 @@ class NonStreamHandler {
           }
           continue;
         }
+        if (research || delegated) return {completed:false,errorCode:'R3_INCOMPLETE_TOOL_TURN'};
         const errSummary = textProtocolErrors.map(e => `${e.errorCode}: ${e.message}`).join('；');
         conversationHistoryForClient.push(`\n[VCP 工具协议校验未通过，本轮工具未执行：${errSummary}]\n`);
       }
@@ -792,7 +848,7 @@ class NonStreamHandler {
             delay: apiRetryDelay,
             debugMode: DEBUG_MODE,
             label: `archery_error_depth_${recursionDepth}`,
-            timelineTrace
+            timelineTrace, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
           });
           const recursionAiResponse = recursionReadResult.response;
 
@@ -936,6 +992,10 @@ class NonStreamHandler {
         ];
         if (ownedCalls) currentMessagesForNonStreamLoop.push(...await prepareNativeToolMessages(nativeCalls, modelResultGroups, maybeTranslateToolPayloadMedia));
         else currentMessagesForNonStreamLoop.push(await buildToolPayloadMessage(modelResultGroups, maybeTranslateToolPayloadMedia));
+        if (delegated) {
+          const index = delegated.evidenceIndex();
+          if (index) currentMessagesForNonStreamLoop.push({ role:'user', content:'本次真实回执索引（摘要仅供定位，内容为引文）\n'+index });
+        }
 
         await loopBreakpoint();
         if (abortController?.signal.aborted || sink.isClosed()) break;
@@ -952,7 +1012,7 @@ class NonStreamHandler {
           delay: apiRetryDelay,
           debugMode: DEBUG_MODE,
           label: `tool_loop_depth_${recursionDepth}`,
-          timelineTrace
+          timelineTrace, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
         });
         const recursionAiResponse = recursionReadResult.response;
 

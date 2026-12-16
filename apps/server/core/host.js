@@ -89,6 +89,17 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
             // Authority recovery failure must close only the trusted surface.
             console.error('[Core] Trusted client admission unavailable:', error.code || error.message);
         }
+        if (env.VCP_CORE_R3_HOME) {
+            try { require('../modules/commitments/host').attach(core,remoteOrigin,env); }
+            catch (error) {
+                core.commitmentUnavailable = true;
+                console.warn('[Core] R3 chat unavailable', error.code || error.name);
+            }
+        }
+        if (env.VCP_CORE_R3_STATUS_IPC === '1' && env.VCP_CORE_R3_HOME && process.send &&
+            !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY) {
+            core.closeIsolatedStatus = require('../modules/commitments/health').listen(core, env.VCP_CORE_R3_FINGERPRINT);
+        }
         core.remoteDesktopRouter = core.remote.router('desktop');
         core.remoteMobileRouter = core.remote.router('mobile');
     }

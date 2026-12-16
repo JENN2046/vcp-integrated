@@ -1,0 +1,70 @@
+'use strict';
+
+const path = require('node:path');
+const fs = require('node:fs');
+const { TrustedClientAuthorityStore } = require('../trustedClientAuthorityStore');
+const { createTrustedHumanRouter } = require('../../core/trustedHuman');
+const { CommitmentStore, fail } = require('./store');
+const { Commitments } = require('./index');
+
+function options(core, origin, root, anchorRoot, fingerprint, registryRoot=path.join(root,'signers')) {
+    if (!path.isAbsolute(registryRoot) || !/^https:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f0-9]{64}$/.test(fingerprint) ||
+        !path.isAbsolute(root) || !path.isAbsolute(anchorRoot)) throw fail('R3_ISOLATED_CONFIG_INVALID');
+    return {
+        registryRoot, anchorRoot, file:path.join(root,'responsibilities.sqlite'),
+        binding:{workspace:core.workspace,storageId:core.store.storageId,origin,fingerprint}
+    };
+}
+
+// Explicit offline provisioning only. Missing state on startup never means a
+// new workspace, and a general trusted tool registration is never inherited.
+function provision(core, origin, root, anchor, fingerprint, registryRoot) {
+    const opts=options(core,origin,root,anchor,fingerprint,registryRoot);
+    for (const dir of [root,opts.registryRoot,anchor]) fs.mkdirSync(dir,{mode:0o700});
+    const registry=TrustedClientAuthorityStore.initialize(opts);
+    new CommitmentStore({...opts,create:true},{
+        ...opts.binding,authority:registry.snapshot().hostAuthorityId
+    }).close();
+}
+function attach(core,origin,env) {
+    if (core.remote.trustedHuman || env.VCP_CORE_TRUSTED_CLIENT_REGISTRY || env.VCP_CORE_PUBLIC_ORIGIN)
+        throw fail('R3_ISOLATED_ONLY');
+    const fingerprint=env.VCP_CORE_R3_FINGERPRINT;
+    const opts=options(core,origin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,fingerprint,env.VCP_CORE_R3_REGISTRY);
+    const registry=new TrustedClientAuthorityStore(opts);
+    const signer=createTrustedHumanRouter({ origin,store:registry,fingerprint,isolatedResearch:true });
+    const snapshot=registry.snapshot();
+    // A signer may need to revoke itself while the work database is offline.
+    // Only expose the isolated session router early for an existing, matching
+    // enrollment. An occupied registry rejects enrollment and never grants
+    // production access. Missing or mismatched authority still fails closed.
+    if(snapshot.clients.length===1 && snapshot.clients[0].implementationProfileId==='vcp_chat.c2.r3' &&
+        snapshot.clients[0].publicKeyFingerprint===fingerprint)core.remote.trustedHuman=signer;
+    const store=new CommitmentStore(opts,{...opts.binding,authority:snapshot.hostAuthorityId});
+    core.commitments=new Commitments(core,store,signer.admission,fingerprint);
+    const {Progress}=require('./progress');
+    core.commitments.progress=new Progress(core.commitments,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_REVIEW_MODEL);
+    core.remote.trustedHuman=signer;
+    if(env.VCP_CORE_R3_NATIVE_SPACE && env.VCP_CORE_R3_NATIVE_OWNER && env.VCP_CORE_R3_REVIEW_MODEL) {
+        const space=env.VCP_CORE_R3_NATIVE_SPACE;
+        try{
+            const stat=fs.lstatSync(space);
+            if(path.isAbsolute(space) && fs.realpathSync(space)===space && stat.isDirectory() &&
+                stat.uid===process.getuid() && !(stat.mode&0o077)){
+                core.commitments.progress.space=space;
+                core.commitments.progress.spaceOwner=env.VCP_CORE_R3_NATIVE_OWNER;
+            }
+        }catch(error){
+            // Remember the configured location, never recreate a missing mount.
+            // Every use revalidates the signed directory identity.
+            if(path.isAbsolute(space) && ['ENOENT','ESTALE','EIO','EACCES'].includes(error.code)){
+                core.commitments.progress.space=space;
+                core.commitments.progress.spaceOwner=env.VCP_CORE_R3_NATIVE_OWNER;
+            }
+        }
+    }
+    core.commitments.progress.reference=env.VCP_CORE_R3_INTEGRATED;
+    if(env.VCP_CORE_R3_INTEGRATED)core.commitments.progress.trial=JSON.parse(env.VCP_CORE_R3_INTEGRATED).trial;
+    core.commitments.progress.start();
+}
+module.exports={provision,attach};

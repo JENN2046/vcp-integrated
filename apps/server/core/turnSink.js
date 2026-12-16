@@ -1,11 +1,12 @@
 'use strict';
 
 class CoreTurnSink {
-    constructor({ signal, observe, present, commit }) {
+    constructor({ signal, observe, present, commit, providerFailure }) {
         this.signal = signal;
         this.observe = observe;
         this.commit = commit;
         this.present = present;
+        if (providerFailure) this.onProviderFailure = providerFailure;
     }
 
     isClosed() { return this.signal.aborted; }
@@ -40,7 +41,8 @@ class CoreTurnSink {
     async beginUpstream(response) {
         if (response.ok) return true;
         this.onUpstreamError({ status: response.status, phase: 'initial' });
-        await response.text();
+        if (this.onProviderFailure) response.body?.destroy();
+        else await response.text();
         return false;
     }
 

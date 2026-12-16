@@ -1,0 +1,42 @@
+'use strict';
+
+// Only the process that loaded the signer and the responsibility store can
+// say whether it can still run. Export counts, never messages or identities.
+function readHealth(core, fingerprint) {
+    const result = { authority: 'unverified', responsibilities: 'unavailable' };
+    try {
+        const admission = core.remote.trustedHuman?.admission;
+        if (admission && fingerprint)
+            result.authority = admission.store.enrollmentStatus(fingerprint, 'vcp_chat.c2.r3');
+    } catch { /* A missing anchor blocks execution, not a count of stored responsibilities. */ }
+    try {
+        if (core.commitmentUnavailable || !core.commitments || core.runner.draining) return result;
+        const counts = {accepted:0, paused:0, expired:0, unconfirmed:0, blocked:0, nextDue:null};
+        const now = Date.now();
+        // Read the same connection as Progress, not a separately opened file.
+        for (const row of core.commitments.store.db.prepare('SELECT body,due FROM responsibilities').iterate()) {
+            const {state,progress:p} = JSON.parse(row.body);
+            if (state==='paused') counts.paused++;
+            if (state!=='accepted') continue;
+            counts.accepted++;
+            if (!p) continue;
+            if (p.state==='unknown' || p.unresolved) counts.unconfirmed++;
+            if (p.policy.until<=now) { counts.expired++; continue; }
+            if (result.authority!=='enrolled' || p.state==='blocked') { counts.blocked++; continue; }
+            if (row.due!=null && (counts.nextDue===null || row.due<counts.nextDue)) counts.nextDue=row.due;
+        }
+        result.responsibilities=counts;
+    } catch { /* Read failure cannot produce a positive health claim. */ }
+    return result;
+}
+
+function listen(core,fingerprint,channel=process) {
+    const handle=message=>{
+        if (!channel.connected || message?.kind!=='r3:status' ||
+            typeof message.id!=='string' || !/^[a-f0-9-]{36}$/.test(message.id)) return;
+        channel.send({kind:'r3:status-result',id:message.id,health:readHealth(core,fingerprint)},()=>{});
+    };
+    channel.on('message',handle);
+    return ()=>channel.off('message',handle);
+}
+module.exports={readHealth,listen};

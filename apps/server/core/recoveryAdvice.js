@@ -131,7 +131,8 @@ class RecoveryAdvice {
     start(id) {
         if (this.runner.draining || this.pending.has(id)) return;
         const controller = new AbortController();
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+        const signed=this.runner.store.work(id)?.principal.startsWith('r3:');
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(signed?90000:15000)]);
         const done = Promise.resolve().then(() => this.inspect(id, signal))
             .catch(() => { /* Advice is optional and cannot change Work settlement. */ })
             .finally(() => this.pending.delete(id));
@@ -152,18 +153,23 @@ class RecoveryAdvice {
         const { store, chat } = runner;
         signal.throwIfAborted();
         const work = store.work(id);
+        const signed=work?.principal.startsWith('r3:');
         if (work?.status !== 'review_required' || work.group_ordinal !== null || work.pending_final_json ||
-            work.reply_message_id || !/^(desktop|mobile):/.test(work.principal)) return;
+            (signed ? !runner.followup()?.recoveryEnabled : work.reply_message_id || !/^(desktop|mobile):/.test(work.principal))) return;
         const topic = runner.resolveAcceptedTopic(work);
         const config = JSON.parse(work.frozen_config_json);
         if (topic?.ownerType !== 'agent' || !config.model || config.game || config.sponsoredByWorkId) return;
         const evidence = readEvidence(store, id);
         const { key, tasks } = snapshot(store, work, evidence);
         // No inference is needed for a missing reply with no tool or task to investigate.
-        if (!tasks.length && !evidence.some(row => row.state === 'unknown')) return;
+        if (!signed && !tasks.length && !evidence.some(row => row.state === 'unknown')) return;
+        if (signed) {
+            const {p}=runner.followup().load(work);
+            if(config.phase!=='review')config.model=p.policy.providerChain?.[0]||p.policy.model;
+        }
         this.pending.get(id).key = key;
         const current = () => {
-            if (runner.draining) return false;
+            if (runner.draining || signed && !runner.followup()?.recoveryEnabled) return false;
             const row = store.work(id);
             return row?.status === 'review_required' && row.principal === work.principal &&
                 row.conversation_id === topic.key && runner.resolveAcceptedTopic(row)?.ownerId === topic.ownerId &&
@@ -173,13 +179,22 @@ class RecoveryAdvice {
             signal.throwIfAborted();
             if (!current()) throw Error('ADVICE_FENCED');
         };
-        let claimed = false;
+        // Commit the one-time notice with the diagnostic claim. A late model
+        // response cannot settle or release the original Work.
+        let claimed = false, noticeSeq;
         store.command(principal, 'claim_' + key, { key }, () => {
             fence();
+            if (signed && !work.reply_message_id &&
+                !store.db.prepare('SELECT 1 FROM messages WHERE id=?').get('notice_'+id)) {
+                noticeSeq=store.insertMessage({id:'notice_'+id,key:topic.key,role:'assistant',
+                    content:'这项责任的上次执行结果还无法确认。我已停止重发。请核对原执行记录，期间可以继续在这里讨论。',
+                    historyMetadata:{missingReplyNotice:true}});
+            }
             claimed = true;
             return { claimed: true };
         });
         if (!claimed) return;
+        if (noticeSeq) runner.publish(topic.key,'change_seq',{seq:noticeSeq});
         let response;
         const sink = new CoreTurnSink({ signal, observe() {}, commit: text => {
             fence();
@@ -188,7 +203,8 @@ class RecoveryAdvice {
         let result = { state: 'unavailable' };
         try {
             const choices = await withRecoveryCapacity(signal,()=>advise({ chat, config, signal, fence, workspace: topic.workspace,
-                workId: 'advice_' + key, evidence, tasks, sink }));
+                workId: 'advice_' + key, evidence, tasks, sink, signed,
+                providerIssue:signed?store.providerIssue(work)?.category:undefined }));
             if (!signal.aborted && sink.committed && choices.includes(response)) {
                 result = { state: 'ready', action: response };
             }

@@ -1390,7 +1390,34 @@ async function sendDelegationCallback(delegationId, status, report, agentName) {
     }
 }
 
+// An isolated handoff can use a configured peer on the signed model. The
+// peer gets the explicit prompt, not an existing session or injected tools.
+function assertDelegation(args,scope) {
+    const target=Object.hasOwn(AGENTS,args?.agent_name) && AGENTS[args.agent_name];
+    if (!target || target.id!==scope.model ||
+        !(String(args.temporary_contact)==='true'||String(args.task_delegation)==='true') ||
+        args.inject_tools || args.session_id || args.timely_contact || args.query_delegation ||
+        args.cancel_delegation || args.river_context || args.__vcp_timed_call) {
+        throw Object.assign(Error('R3_DELEGATION_UNSUPPORTED'),{code:'R3_DELEGATION_UNSUPPORTED'});
+    }
+    return target;
+}
+
 module.exports = {
+    describeScope(scope) {
+        const peers=Object.values(AGENTS).filter(a=>a.id===scope.model).map(a=>a.name);
+        if (!peers.length) return null;
+        return {peers,usage:'agent_name 选一位伙伴，prompt 附最少必要原文。临时咨询 temporary_contact true 或异步委派 task_delegation true。伙伴不会自动获得工作区或会话。异步受理后结束本轮，归档后再继续。'};
+    },
+    assertDelegation,
+    assertCoreAuthority(args) {
+        const scope=nativeExecution.currentDelegation();
+        if (!scope) return null;
+        const peer=assertDelegation(args,scope);
+        return {space:scope.space,access:'read',recheck(){
+            if (assertDelegation(args,scope)!==peer)throw Error('CORE_AA_REQUEST_FENCED');
+        }};
+    },
     initialize,
     shutdown,
     processToolCall,

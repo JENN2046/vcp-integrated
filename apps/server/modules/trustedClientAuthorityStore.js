@@ -154,15 +154,29 @@ class TrustedClientAuthorityStore {
 
   get testOnly() { return this.#testOnly; }
 
-  snapshot() {
+  #verifiedPair() {
     if (this.#locked) fail();
+    if (fs.existsSync(path.join(this.#root, 'authority.lock'))) fail();
+    const registry = read(path.join(this.#root, 'authority.json'), this.#testOnly);
+    const anchor = read(path.join(this.#anchorRoot, 'anchor.json'), this.#testOnly);
+    validatePair(registry, anchor, this.#testOnly, this.#lastHead !== anchor.authorityHeadCommitment);
+    if (registry.epoch < this.#lastEpoch
+      || (registry.epoch === this.#lastEpoch && this.#lastHead !== null && this.#lastHead !== anchor.authorityHeadCommitment)) fail();
+    return { registry, anchor };
+  }
+
+  // A status probe must not advance the authority cursor, retire an identity,
+  // or clear a recovery lock held by this particular live instance.
+  enrollmentStatus(fingerprint, profile) {
+    const { registry } = this.#verifiedPair();
+    return registry.clients.some(client => client.publicKeyFingerprint === fingerprint &&
+      client.implementationProfileId === profile && client.enrollmentState === 'ENROLLED')
+      ? 'enrolled' : 'not-enrolled';
+  }
+
+  snapshot() {
     try {
-      if (fs.existsSync(path.join(this.#root, 'authority.lock'))) fail();
-      const registry = read(path.join(this.#root, 'authority.json'), this.#testOnly);
-      const anchor = read(path.join(this.#anchorRoot, 'anchor.json'), this.#testOnly);
-      validatePair(registry, anchor, this.#testOnly, this.#lastHead !== anchor.authorityHeadCommitment);
-      if (registry.epoch < this.#lastEpoch
-        || (registry.epoch === this.#lastEpoch && this.#lastHead !== null && this.#lastHead !== anchor.authorityHeadCommitment)) fail();
+      const { registry, anchor } = this.#verifiedPair();
       this.#lastEpoch = registry.epoch;
       this.#lastHead = anchor.authorityHeadCommitment;
       return registry;

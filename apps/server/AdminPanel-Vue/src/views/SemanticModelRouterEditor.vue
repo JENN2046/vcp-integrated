@@ -168,6 +168,11 @@
               <UiField label="容灾模型（每行一个，按顺序尝试）" data-settings-span="full">
                 <UiTextarea v-model="fallbackModelsText" rows="3" placeholder="gpt-5.5&#10;DeepSeek-V4-Pro" @blur="syncFallbackModels" />
               </UiField>
+              <UiField label="允许签署 R3 原生工具容灾" data-settings-span="full">
+                <AppCheckbox :model-value="selectedPreset.nativeToolFailover === true" label="已核实默认模型和唯一备援兼容相同的 VCP 工具与上下文"
+                  @update:model-value="selectedPreset.nativeToolFailover = $event" />
+                <p class="text-xs">仅用于未配置语义路由项、且恰好有一个备援的预设；具体模型须在新签署中确认。</p>
+              </UiField>
             </UiSettingsForm>
 
             <UiSection title="语义路由项" description="描述越具体，embedding 匹配越稳定；关闭 enabled 后该项不会参与匹配。">
@@ -445,6 +450,7 @@ function normalizePreset(preset: SemanticRouterPreset): SemanticRouterPreset {
     displayName: preset.displayName ?? "",
     defaultModel: preset.defaultModel ?? "",
     fallbackModels: Array.isArray(preset.fallbackModels) ? preset.fallbackModels : [],
+    ...(preset.nativeToolFailover === true && { nativeToolFailover: true }),
     matchThreshold: Number.isFinite(Number(preset.matchThreshold)) ? Number(preset.matchThreshold) : config.value.matchThreshold,
     contextWeights: Array.isArray(preset.contextWeights) && preset.contextWeights.length > 0
       ? preset.contextWeights

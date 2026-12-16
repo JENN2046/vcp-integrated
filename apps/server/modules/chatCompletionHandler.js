@@ -6,6 +6,7 @@ const contextBudget = require('./contextBudget.js');
 const roleDivider = require('./roleDivider.js');
 const { projectToolBatchForUpstream } = require('./toolResultBatch.js');
 const nativeContext = require('./requestExecutionContext');
+const providerFailure = require('./providerFailure');
 const diaryAuthority = require('./nativeDiaryAuthority');
 const { isAgentDelegation, delegationLimit } = require('./agentDelegationBudget');
 const { resolveNativeVcpTools } = require('./nativeToolDebug.js');
@@ -494,11 +495,15 @@ async function fetchWithRetry(
     onRetry = null,
     connectionTimeout = 900000,
     modelFallbackCandidates = null,
-    beforeProviderAttempt = null, initialRateLimit, timelineTrace, trajectory, noteLoopDispatch
+    beforeProviderAttempt = null, initialRateLimit, authorizeTextAttempt, timelineTrace, trajectory, noteLoopDispatch, onProviderFailure
   } = {},
 ) {
   const { default: fetch } = await import('node-fetch');
-  const maxAttempts = Math.max(
+  const delegated = nativeContext.currentDelegation();
+  const providerCheckpoint = delegated?.providerCheckpoint;
+  const checkpointFailover = providerCheckpoint && delegated.modelFailover;
+  if (providerCheckpoint) modelFallbackCandidates = checkpointFailover?.candidates() ?? null;
+  const maxAttempts = providerCheckpoint ? (modelFallbackCandidates?.length || 1) : Math.max(
     Number.isFinite(Number(retries)) && Number(retries) > 0 ? Math.floor(Number(retries)) : 1,
     Array.isArray(modelFallbackCandidates) ? modelFallbackCandidates.length : 0
   );
@@ -555,6 +560,15 @@ async function fetchWithRetry(
 
     try { initialRateLimit?.before(url,attemptOptions.body,modelFallbackCandidates?.length>1); }
     catch (error) { cleanup(); throw error; }
+    // Reject before the transport try/catch: a local denial is not an
+    // unknown remote effect. No asynchronous gap before the actual fetch.
+    if (authorizeTextAttempt || nativeContext.currentDelegation()) {
+      try {
+        nativeContext.currentDelegation()?.provider(url,attemptOptions.body);
+        authorizeTextAttempt?.(url,attemptOptions.body);
+      }
+      catch (error) { cleanup(); throw error; }
+    }
 
     // Provider connection timeout starts only after the local authority seal.
     timeoutId = connectionTimeout > 0
@@ -562,6 +576,7 @@ async function fetchWithRetry(
       : null;
 
     const trace = !beforeProviderAttempt && modelTrajectory.beginAttempt(trajectory, attemptOptions.body);
+    const started = performance.now();
     try {
       attempt = timelineTrace?.nextAttempt();
       timelineTrace?.emit('upstream_fetch_started', { attempt });
@@ -569,6 +584,7 @@ async function fetchWithRetry(
         attemptOptions.body, bodyBeforeImageNormalization);
       const response = await fetch(url, {
         ...attemptOptions,
+        ...(providerCheckpoint && { redirect: 'error' }),
         agent: getFetchAgent, // 注入防御性长连接池
         signal: externalSignal ? AbortSignal.any([attemptController.signal, externalSignal]) : attemptController.signal,
       });
@@ -586,6 +602,23 @@ async function fetchWithRetry(
         timelineTrace.emit('upstream_headers_received', { attempt, status: response.status });
       }
 
+      if (providerCheckpoint && !response.ok) {
+        const issue = await providerFailure.upstream(response, performance.now() - started);
+        const eligible = (issue.status === 503 && issue.category === 'upstream_http_error') ||
+          (issue.status === 429 && issue.category === 'upstream_rate_limit');
+        if (eligible && i+1 < maxAttempts && !externalSignal?.aborted && checkpointFailover?.promote(issue)) {
+          response.body?.destroy();
+          await new Promise(resolve => setTimeout(resolve, delay));
+          continue;
+        }
+        onProviderFailure?.({ ...issue, fallback: checkpointFailover
+          ? (i > 0 || modelFallbackCandidates.length === 1) ? 'exhausted' : 'withheld' : 'not_authorized' });
+        return response;
+      }
+      if (onProviderFailure && authorizeTextAttempt && !response.ok) {
+        onProviderFailure(await providerFailure.upstream(response, performance.now() - started));
+        return response;
+      }
       // Only the trusted initial provider response can reserve a continuation.
       // An opaque 429 is not proof that another attempt is safe.
       if (nativeContext.isPrivateOwnerTurn() && response.status===429) {
@@ -622,6 +655,7 @@ async function fetchWithRetry(
           if (debugMode) {
             console.warn(`[Fetch Retry] Received status ${response.status}. All retries exhausted (${i + 1}/${maxAttempts}). Returning last response.`);
           }
+          if (onProviderFailure) onProviderFailure(await providerFailure.upstream(response, performance.now() - started));
           return response;
         }
         const currentDelay = delay * (i + 1);
@@ -636,6 +670,7 @@ async function fetchWithRetry(
         await new Promise(resolve => setTimeout(resolve, currentDelay));
         continue;
       }
+      if (onProviderFailure && !response.ok) onProviderFailure(await providerFailure.upstream(response, performance.now() - started));
       return response;
     } catch (error) {
       cleanup();
@@ -647,7 +682,10 @@ async function fetchWithRetry(
           : externalSignal?.aborted ? 'upstream_fetch_cancelled' : 'upstream_fetch_failed', { attempt, errorCode });
       }
       if (nativeContext.isCoreTurn() && !externalSignal?.aborted) {
-        throw Object.assign(new Error('CORE_PROVIDER_OUTCOME_UNKNOWN', { cause: error }), { code: 'CORE_PROVIDER_OUTCOME_UNKNOWN' });
+        const issue = providerFailure.transport(error, { timeout: didTimeout, elapsedMs: performance.now() - started, limitMs: connectionTimeout });
+        onProviderFailure?.({ ...issue, ...(providerCheckpoint && { fallback:checkpointFailover
+          ? (i > 0 || modelFallbackCandidates.length === 1) ? 'exhausted' : 'withheld' : 'not_authorized' }) });
+        throw Object.assign(new Error('CORE_PROVIDER_OUTCOME_UNKNOWN', onProviderFailure ? undefined : { cause: error }), { code: 'CORE_PROVIDER_OUTCOME_UNKNOWN' });
       }
 
       // 区分超时中止和外部中止
@@ -893,8 +931,12 @@ class ChatCompletionHandler {
     }
   }
 
-  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedAgentAssistant = false, admittedDelegation = false, authorizeProvider, studioCoordination = false, jsoDingTalk = false, recoveryAdvice = false }, sink) {
-    const scopedText = nativeContext.isCoreTurn() && typeof authorizeProvider === 'function';
+  async executeTurn({ body, clientIp, userAgent, acceptHeader, forceShowVCP = false, signal, timelineTrace, handoffGate, touchRequestActivity, admittedAgentAssistant = false, admittedDelegation = false, authorizeTextAttempt, authorizeProvider, studioCoordination = false, jsoDingTalk = false, recoveryAdvice = false }, sink) {
+    const delegatedText = typeof authorizeTextAttempt === 'function';
+    const research = delegatedText && nativeContext.currentResearch();
+    if (delegatedText && (!nativeContext.isCoreTurn() || body.stream !== false || authorizeProvider))
+      throw Error('DELEGATED_TEXT_ONLY');
+    const scopedText = nativeContext.isCoreTurn() && (delegatedText || typeof authorizeProvider === 'function');
     if (recoveryAdvice && (!scopedText || body.stream !== false)) throw Error('RECOVERY_TEXT_ONLY');
     const {
       apiUrl,
@@ -1046,7 +1088,7 @@ class ChatCompletionHandler {
 
       await writeDebugLog('LogInput', originalBody);
 
-      const vcpToolUseForbidden = scopedText || consumeVcpToolUseForbiddenPlaceholder(originalBody.messages);
+      const vcpToolUseForbidden = scopedText && !research || consumeVcpToolUseForbiddenPlaceholder(originalBody.messages);
       let processedMessages = originalBody.messages, beforeDiaryMessages;
       let semanticModelFallbackCandidates = null, isTextOnlyForceTranslateModel = false;
       let shouldProcessMedia = false, shouldProcessMediaPlus = false;
@@ -1112,7 +1154,12 @@ class ChatCompletionHandler {
       // 1) 路由依据已经包含 Tavern 注入的最新 user/assistant 上下文，更贴近真实意图。
       // 2) 在变量替换前完成，使后续的 SarPrompt、ChinaModel 等模型相关注入能针对真实路由模型生效。
       let semanticRoutePlan = null;
-      if (semanticModelRouter && typeof semanticModelRouter.isRoutingModel === 'function' && semanticModelRouter.isRoutingModel(originalBody.model)) {
+      const signedProvider = nativeContext.currentDelegation();
+      if (signedProvider?.modelFailover) {
+        semanticModelFallbackCandidates = signedProvider.modelFailover.candidates();
+        originalBody = { ...originalBody, model: semanticModelFallbackCandidates[0] };
+        applyChinaModelThinkingControl(originalBody);
+      } else if (!signedProvider?.providerCheckpoint && semanticModelRouter && typeof semanticModelRouter.isRoutingModel === 'function' && semanticModelRouter.isRoutingModel(originalBody.model)) {
         semanticRoutePlan = await semanticModelRouter.resolveRoute({
           requestedModel: originalBody.model,
           messages: tavernProcessedMessages,
@@ -1473,6 +1520,7 @@ class ChatCompletionHandler {
         console.log(`[ContextBudget] 展开前估算 ${budgetGuard.scale(inboundBudgetEstimate)}，展开后估算 ${budgetCheck.estimated}，上限 ${budgetCheck.limit}`);
       }
       if (budgetCheck.over && budgetGuard.enforcing) {
+        sink.onProviderFailure?.(providerFailure.localBudget({ observedTokens: budgetCheck.estimated, limitTokens: budgetCheck.limit }));
         const budgetBreakdown = budgetGuard.breakdown(finalUpstreamBody);
         throw Object.assign(new Error(contextBudget.exceededMessage(budgetCheck, 'outbound', budgetBreakdown)), {
           name: 'ContextBudgetExceededError',
@@ -1492,12 +1540,15 @@ class ChatCompletionHandler {
 
       await writeDebugLog('LogOutputAfterProcessing', inspectBody);
 
-      const fetchForTurn = trajectory
-        ? (url, options, retryOptions) => fetchUpstreamWithUsage(url, options, { ...retryOptions, trajectory })
+      const fetchForTurn = trajectory || sink.onProviderFailure
+        ? (url, options, retryOptions) => fetchUpstreamWithUsage(url, options, {
+          ...retryOptions, trajectory, onProviderFailure: sink.onProviderFailure
+        })
         : fetchUpstreamWithUsage;
       const requestFetchWithRetry = scopedText
         ? (url, options, retryOptions) => fetchForTurn(url, options, { ...retryOptions, retries: 1, debugMode: false,
-          beforeProviderAttempt: async (_url, attemptOptions) => {
+          authorizeTextAttempt,
+          beforeProviderAttempt: delegatedText ? null : async (_url, attemptOptions) => {
             const facts = await authorizeProvider(_url, attemptOptions.body);
             const outbound = JSON.parse(attemptOptions.body);
             const factsKey = recoveryAdvice ? 'recoveryEvidence' : jsoDingTalk ? 'latestAuthorizedJsoFacts'
@@ -1519,7 +1570,7 @@ class ChatCompletionHandler {
             Accept: willStreamResponse ? 'text/event-stream' : acceptHeader || 'application/json',
           },
           body: JSON.stringify(finalUpstreamBody),
-          ...((jsoDingTalk || recoveryAdvice) && { redirect: 'error' }),
+          ...((delegatedText || jsoDingTalk || recoveryAdvice) && { redirect: 'error' }),
           signal: abortController.signal,
         },
         {
@@ -1550,6 +1601,9 @@ class ChatCompletionHandler {
       const context = {
         ...this.config, writeDebugLog, writeChatLog,
         ...(scopedText && { DEBUG_MODE: false, SHOW_VCP_OUTPUT: false, apiRetries: 1 }),
+        ...(nativeContext.currentDelegation()?.providerCheckpoint && { apiRetries: 1 }),
+        delegatedText: delegatedText && !research,
+        ...(research && { maxVCPLoopNonStream:Infinity, RAGMemoRefresh:false, enableRoleDividerInLoop:false }),
         studioCoordination: scopedText && studioCoordination,
         recoveryAdvice: scopedText && recoveryAdvice,
         touchRequestActivity, handoffGate, loopCompaction,
@@ -1581,7 +1635,7 @@ class ChatCompletionHandler {
         ? await new StreamHandler(context).execute(sink, firstAiAPIResponse)
         : await new NonStreamHandler(context).execute(sink, firstAiAPIResponse);
       if (outcome?.completed && !signal.aborted) sink.onModelFinal?.(outcome);
-      if (scopedText && (studioCoordination || recoveryAdvice) && outcome?.errorCode) sink.onModelIncomplete?.(outcome.errorCode);
+      if (scopedText && (delegatedText || studioCoordination || recoveryAdvice) && outcome?.errorCode) sink.onModelIncomplete?.(outcome.errorCode);
       if (outcome?.completed && !signal.aborted) loopCompaction?.atBreakpoint({ kind: 'reply_end', gateBusy: gateBusyAt({ handoffGate }) });
       interactionCompletion.accept(outcome);
       interactionOutcomeAccepted = true;
