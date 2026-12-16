@@ -331,6 +331,8 @@ class CoreService {
                 }
             } catch { /* A domain outage must not prevent normal conversation. */ }
         }
+        if(config.proposalOnly && !this.commitments)messages.unshift({role:'system',
+            content:'[[VCPToolUse=Forbidden]] 本轮仅确认意图。请用户在长期责任区核对签署身份，不访问文件，不执行工作，不声称已接纳。'});
         const prepared = sanitize(messages, config.executionPolicy, true);
         assertPortableContext(prepared);
         return nativePacket(prepared, { agentId: topic.ownerId, agentName: config.name, topicId: topic.key }, work.id, {
@@ -391,9 +393,11 @@ class CoreService {
             }
             return {
                 config: actor.kind === 'dws' ? { ...config, externalActor: actor.identity } :
-                    this.commitments && topic.ownerType === 'agent' && ['desktop', 'mobile'].includes(actor.kind) &&
+                    (this.commitments || this.remote?.isolatedEnrollment || this.commitmentUnavailable) &&
+                    topic.ownerType === 'agent' && ['desktop', 'mobile'].includes(actor.kind) &&
                     !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId
-                        ? { ...config, replyRecovery: 'receipt-notice-v1', ...(this.commitments.isProposal?.(text) && {proposalOnly:true}) } : config,
+                        ? { ...config, ...(this.commitments && {replyRecovery:'receipt-notice-v1'}),
+                            ...(require('../modules/commitments').isProposal(text) && {proposalOnly:true}) } : config,
                 ...(options.externalSource && { externalSource: options.externalSource }),
                 ...(actor.kind === 'dws' && options.externalSpeaker && {
                     senderName: options.externalSpeaker.name, historyMetadata: { externalSpeaker: options.externalSpeaker }

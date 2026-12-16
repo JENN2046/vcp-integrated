@@ -13,7 +13,7 @@ const transitions = {
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const check = (ok, code='RESPONSIBILITY_INVALID', status=400) => { if (!ok) throw fail(code,status); };
 const inquiry = /(?:你|诺宝).{0,15}(?:还在负责|负责(?:什么|哪些)|答应过|承诺过|在跟进|手里还有|负责着|在忙什么|接手了什么|还有哪些事)|(?:长期责任|长期委托|交代的事|让你(?:跟进|研究|负责|留意)的|哪些事.{0,6}负责|(?:之前|昨天|上次|先前).{0,12}(?:那件事|交代|委托).{0,12}(?:怎么样|进度|进展|结果))/u;
-const suggest = /持续(?:关注|跟进|跟踪|追踪|负责|观察|研究|留意|探索|核对|验证|测试|评估|检查|维护|修复|开发)|长期(?:负责|跟进|跟踪|观察|研究)|(?:请|帮我|替我|交给你)(?:你)?(?:接手|接管|长期跟进)|帮我(?:留意|盯着)|等.{1,64}(?:到齐|到了|到达|恢复).{0,18}(?:后|就|再|帮我)/u;
+const suggest = /(?:暂不|先不|先别|不要|禁止)(?:实际|立即|自动)?(?:执行|操作|调用工具|启动后台)|(?:委托|责任|目标).{0,12}(?:改为|改成|调整为|更新为|变更为)|(?:修改|调整|更新|变更).{0,12}(?:原委托|长期责任|委托目标)|持续(?:关注|跟进|跟踪|追踪|负责|观察|研究|留意|探索|核对|验证|测试|评估|检查|维护|修复|开发)|长期(?:负责|跟进|跟踪|观察|研究)|(?:请|帮我|替我|交给你)(?:你)?(?:接手|接管|长期跟进)|帮我(?:留意|盯着)|等.{1,64}(?:到齐|到了|到达|恢复).{0,18}(?:后|就|再|帮我)/u;
 
 // All references come from Core. Restrict proposals to direct, unedited user
 // submissions. Neither an assistant reply nor a sponsored turn conveys consent.
@@ -24,9 +24,6 @@ class Commitments {
     permitted(actor,topic) {
         return topic.ownerType === 'agent' && ['desktop','mobile'].includes(actor.kind) &&
             this.core.topic(actor,topic.workspace,topic.key,'execute').ownerId === topic.ownerId;
-    }
-    isProposal(text) {
-        return suggest.test(text);
     }
     intent(actor,item) {
         if (item.state==='revoked') return {goal:null};
@@ -324,4 +321,4 @@ class Commitments {
     }
     close(){this.progress?.drain();this.store.close();}
 }
-module.exports={Commitments};
+module.exports={Commitments,isProposal:text=>suggest.test(text)};

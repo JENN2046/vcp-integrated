@@ -3819,12 +3819,13 @@ test('a natural handoff is a proposal only; the acknowledgement and revision bel
     assert.equal(item.originalGoal,goal);
     assert.equal(item.intentVersion,1);
     assert.ok(item.understanding);
-    const revision=await send(b,'请改为只验证现有行为。');
+    const revision=await send(b,'把校对目标改成只核实资料的版本和来源，暂不执行。');
+    assert.equal(JSON.parse(f.core.store.db.prepare('SELECT frozen_config_json FROM works WHERE user_message_id=?').get(revision).frozen_config_json).proposalOnly,true);
     await control(b,{kind:'revise',messageId:revision,operationId:randomUUID(),expected:1,id:itemId});
     const [revised]=(await state(a)).items;
     assert.equal(revised.originalGoal,goal);
     assert.equal(revised.intentVersion,2);
-    assert.equal(revised.understanding,undefined);
+    assert.ok(revised.understanding);
     f.core.store.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(messageId);
     const [redacted]=(await state(b)).items;
     assert.equal(redacted.goal,null);
