@@ -3842,3 +3842,58 @@ test('only the isolated resolver read can be added to the old ProjectForge catal
     assert.equal(state.apply(record,old).enabled,false);
     assert.equal(state.apply(record,{...old,contract:state.contract(without('Develop'))}).staleState,true);
 });
+test('isolated restart: an enrolled signer receives IPC readiness and can self-revoke over HTTPS during a responsibility store outage',async t=>{
+    const {fork}=require('node:child_process');
+    const {once}=require('node:events');
+    const {f,ctx,provider,transport}=await setup(t,true);
+    await f.stopCore();
+    f.server.closeAllConnections();
+    await new Promise(resolve=>f.server.close(resolve));
+    const db=ctx.VCP_CORE_R3_HOME+'/responsibilities.sqlite';
+    await fs.rename(db,db+'.offline');
+    const child=fork(require.resolve('./fixtures/r3HeadlessChild.cjs'),[],{
+        execArgv:[],stdio:['ignore','ignore','inherit','ipc'],
+        env:{PATH:process.env.PATH,HOME:f.root,TMPDIR:f.root,VCP_TEST_SERVER:BOX}
+    });
+    const exit=once(child,'exit');
+    try{
+        const ready=once(child,'message',{signal:AbortSignal.timeout(10000)});
+        const env={...ctx,VCP_CORE_DATA_DIR:f.directory,VCP_CORE_MODE:'remote',VCP_CORE_WORKSPACE:f.workspace,
+            VCP_CORE_REMOTE_ORIGIN:f.endpoint,VCP_R3_ISOLATED_ENROLLMENT:'1'};
+        child.send({env,url:provider.url,serveTLS:true});
+        assert.equal((await ready)[0],'ready');
+        // The ordered status response is a barrier for the enrollment
+        // event, so a negative result does not depend on a sleep.
+        const probe=async fingerprint=>{
+            const id=randomUUID(),events=[];
+            const done=Promise.withResolvers();
+            const timeout=setTimeout(()=>done.reject(Error('status timeout')),5000);
+            const onMessage=message=>{
+                if(message.kind==='registration-ready')events.push(message.fingerprint);
+                if(message.id===id && message.kind==='r3:status-result')done.resolve(message.health);
+            };
+            child.on('message',onMessage);
+            try{
+                child.send({kind:'enrollment',fingerprint});
+                child.send({kind:'r3:status',id});
+                const health=await done.promise;
+                assert.equal(health.responsibilities,'unavailable');
+                return {events,authority:health.authority};
+            }finally{clearTimeout(timeout);child.off('message',onMessage);}
+        };
+        const original=ctx.VCP_CORE_R3_FINGERPRINT;
+        assert.deepEqual(await probe(key().fingerprint),{events:[],authority:'enrolled'});
+        assert.deepEqual(await probe(original),{events:[original],authority:'enrolled'});
+        const ticket=await transport.authenticate();
+        assert.equal(ticket.client.productionAdmission,'DENIED');
+        assert.equal((await transport.revoke(ticket.session.sessionId)).revoked,true);
+        assert.deepEqual(await probe(original),{events:[],authority:'not-enrolled'});
+        await assert.rejects(transport.enroll(),{code:'TRUSTED_CLIENT_NOT_PROVISIONED'});
+        await assert.rejects(fs.stat(db),{code:'ENOENT'});
+        assert.equal(provider.calls.length,0);
+    }finally{
+        if(child.connected)child.disconnect();
+        const timeout=setTimeout(()=>child.kill(),5000);
+        try{assert.deepEqual(await exit,[0,null]);}finally{clearTimeout(timeout);}
+    }
+});
