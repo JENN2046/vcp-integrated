@@ -1,6 +1,6 @@
 'use strict';
 const path = require('node:path');
-const { R11_ROOT: root, R11_TLS_PORT = '19646', R11_HTTP_PORT = '19647' } = process.env;
+const { R11_ROOT: root, R11_TLS_PORT = '19836', R11_HTTP_PORT = '19837' } = process.env;
 if (!root || !path.isAbsolute(root) || path.resolve(root) !== root || root === '/' || /[\n\r,#"\\]/.test(root))
     throw Error('Private absolute R11_ROOT required');
 const tls = Number(R11_TLS_PORT), http = Number(R11_HTTP_PORT);
@@ -9,7 +9,7 @@ const host = path.join(root, 'host');
 const origin = 'https://127.0.0.1:' + tls;
 const core = {
     VCP_CORE_DATA_DIR: path.join(host, 'core'), VCP_CORE_REMOTE_ORIGIN: origin,
-    VCP_CORE_MODE: 'remote', VCP_CORE_WORKSPACE: 'unified3'
+    VCP_CORE_MODE: 'remote', VCP_CORE_WORKSPACE: 'cold3'
 };
 const testPort = Number(process.env.R11_TEST_PORT);
 const qa = Number.isInteger(testPort) && testPort >= 1024 && testPort <= 65535;

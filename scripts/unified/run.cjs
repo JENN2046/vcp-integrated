@@ -4,8 +4,10 @@ const {spawn,spawnSync}=require('node:child_process'),{once}=require('node:event
 const {setTimeout:pause}=require('node:timers/promises');
 const {relay}=require('./relay.cjs');
 process.umask(0o077);
-const root=process.env.R11_ROOT,dir=process.env.R11_DESKTOP,port=process.env.R11_TLS_PORT||'19646';
+const root=process.env.R11_ROOT,dir=process.env.R11_DESKTOP,port=process.env.R11_TLS_PORT||'19836';
 if(!path.isAbsolute(root)||!path.isAbsolute(dir)||root.length>80)throw Error('Short isolated installation paths required');
+try{require('./host/volumes.cjs').assertData(root);}
+catch(error){console.error(error.message);process.exit(20);}
 for(const p of [root,root+'/home',root+'/runtime',root+'/profile',root+'/tmp',root+'/logs']){
     fs.mkdirSync(p,{recursive:true,mode:0o700});
     const st=fs.lstatSync(p);
@@ -17,13 +19,13 @@ if(attempt.status===1){
     const c=net.connect(root+'/runtime/control.sock',()=>c.write('focus'));
     c.on('error',()=>process.exit(0)).on('data',()=>c.end());
     setTimeout(()=>c.destroy(),1000).unref();
-    console.log('已请求打开统一版原窗口。');
+    console.log('已请求打开持久版原窗口。');
     return;
 }
 if(attempt.status!==0)throw Error('Cannot lock isolated profile');
 const log=fs.openSync(root+'/logs/launch.log','a',0o600);
 function info(message){fs.writeSync(log,new Date().toISOString()+' '+message+'\n'); console.log(message)}
-const env={R11_ROOT:root,R11_TLS_PORT:port,R11_HTTP_PORT:process.env.R11_HTTP_PORT||'19647',
+const env={R11_ROOT:root,R11_TLS_PORT:port,R11_HTTP_PORT:process.env.R11_HTTP_PORT||'19837',
     HOME:root+'/home',PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LANG:'C.UTF-8',TMPDIR:root+'/tmp',
     XDG_RUNTIME_DIR:root+'/runtime',TZ:'Asia/Taipei'};
 const qa=process.env.R11_TEST_PORT;
@@ -31,7 +33,19 @@ if(qa){
     if (!/^\d+$/.test(qa)||Number(qa)<1024||Number(qa)>65535)throw Error('Invalid QA port');
     env.R11_TEST_PORT=qa;
 }
-const channel=relay(qa&&process.env.R11_FIXTURE?{fixture:require(process.env.R11_FIXTURE)}:{});
+const ui={...env,R11_DESKTOP:dir,DISPLAY:process.env.DISPLAY,XDG_CURRENT_DESKTOP:'GNOME',NO_AT_BRIDGE:'1',
+    GIO_USE_VFS:'local',GTK_USE_PORTAL:'0'};
+if(process.env.XAUTHORITY)ui.XAUTHORITY=process.env.XAUTHORITY;
+const desktopEntry=['--',process.execPath,path.join(__dirname,'desktop.cjs')];
+// Validate both the original device and the signer before starting the scheduler.
+const probe=spawnSync('/usr/bin/dbus-run-session',[...desktopEntry,'--check-identity'],
+    {cwd:root,env:ui,stdio:['ignore',log,log],timeout:35000});
+if(probe.status===22)env.R3_SIGNING_BLOCKED='identity-mismatch';
+else if(probe.status!==0){
+    info('原隔离密钥环或设备资料不可用，已停派。请登录原账户，解锁并核对原密钥环后重开。');
+    process.exit(21);
+}
+const channel=relay({guest:true,...(qa&&process.env.R11_FIXTURE?{fixture:require(process.env.R11_FIXTURE)}:{})});
 let host,desktop,ending=false,quitting=false;
 function child(command,args,options){
     const proc=spawn(command,args,{cwd:root,env:options,stdio:command===process.execPath?['ignore',log,log,'ipc']:['pipe',log,log]});
@@ -121,9 +135,7 @@ function open(){
     if(!running)return;
     fs.rmSync(marker,{force:true});
     fs.rmSync(root+'/profile/.launcher-request',{force:true});
-    const ui={...env,R11_DESKTOP:dir,DISPLAY:process.env.DISPLAY,XDG_CURRENT_DESKTOP:'GNOME',NO_AT_BRIDGE:'1'};
-    if(process.env.XAUTHORITY)ui.XAUTHORITY=process.env.XAUTHORITY;
-    desktop=child('/usr/bin/dbus-run-session',['--',process.execPath,path.join(__dirname,'desktop.cjs')],ui);
+    desktop=child('/usr/bin/dbus-run-session',desktopEntry,ui);
     desktop.done.then(([code])=>{
         info('Desktop exit '+code);
         desktop=null;
@@ -147,6 +159,11 @@ async function main(){
     await waitHost();
     if(ending)return;
     info('Core ready. Opening unified desktop.');
+    const {authority}=await status();
+    if(!['enrolled','not-enrolled'].includes(authority)){
+        ui.R3_SIGNING_BLOCKED=authority||'unverified';
+        info('签署暂停 '+ui.R3_SIGNING_BLOCKED+'。请检查原盘、原锚及身份后完整重开。');
+    }
     running=true;
     open();
     await stopped;

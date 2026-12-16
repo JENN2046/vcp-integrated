@@ -19,12 +19,12 @@ function hostKey(){
     if(!/^[A-Za-z0-9_.\/+=-]{8,512}$/.test(key))throw Error('Invalid host binding');
     return key;
 }
-function relay({fixture}={}){
+function relay({fixture,guest=false,managed=false}={}){
     const token=randomBytes(32).toString('hex');
     let seq=0;
     const server=http.createServer(async(req,res)=>{
         const finish=(code,error)=>{if(!res.headersSent)res.writeHead(code,{'Content-Type':'application/json'}).end(JSON.stringify({error:{code:error}}));else res.destroy()};
-        if(req.headers.authorization!=='Bearer '+token)return finish(401,'denied');
+        if((!managed || typeof server.address()!=="string") && req.headers.authorization!=='Bearer '+token)return finish(401,'denied');
         if(req.method==='GET'&&req.url==='/v1/models')return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({object:'list',data:models.map(id=>({id,object:'model',owned_by:'isolated'}))}));
         const embed=req.url==='/v1/embeddings';
         if(req.method!=='POST'||(!embed&&req.url!=='/v1/chat/completions'))return finish(404,'not_found');
@@ -40,10 +40,11 @@ function relay({fixture}={}){
             if(fixture && await fixture(body,res,req))return;
             const id=++seq;
             const log=(status,tokens)=>console.log(JSON.stringify({at:Date.now(),id,model:body.model,status,tokens}));
-            const key=hostKey();
+            const key=guest?null:hostKey();
+            const endpoint=guest?{socketPath:'/run/user/'+process.getuid()+'/cold3-model.sock'}:{host:'127.0.0.1',port:3000};
             log('sent');
-            const run=http.request({host:'127.0.0.1',port:3000,method:'POST',path:req.url,agent:false,
-                headers:{authorization:'Bearer '+key,'content-type':'application/json','content-length':data.length},
+            const run=http.request({...endpoint,method:'POST',path:req.url,agent:false,
+                headers:{...(key&&{authorization:'Bearer '+key}),'content-type':'application/json','content-length':data.length},
                 signal:AbortSignal.timeout(240000)},async upstream=>{
                 const code=upstream.statusCode;
                 if(code>=300&&code<400){ upstream.resume(); log('redirect refused');return finish(502,'upstream_redirect'); }
@@ -56,7 +57,7 @@ function relay({fixture}={}){
                     const chunks=[]; let n=0;
                     for await (const chunk of upstream){ n+=chunk.length; if(n>32*1024*1024)throw Error();chunks.push(chunk); }
                     const out=Buffer.concat(chunks);
-                    if(out.includes(key)||!upstream.complete)throw Error();
+                    if((key&&out.includes(key))||!upstream.complete)throw Error();
                     const parsed=JSON.parse(out);
                     log(code,parsed.usage?.total_tokens);
                     if(code>=400) return finish(code,/^[a-z0-9_]{1,64}$/i.test(parsed.error?.code||'')?parsed.error.code:'upstream_refused');

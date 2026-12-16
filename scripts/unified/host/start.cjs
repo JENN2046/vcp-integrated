@@ -100,18 +100,19 @@ function proxy() {
 }
 
 async function start() {
+    require('./volumes.cjs').assertData(path.dirname(host));
     fs.mkdirSync(host, { recursive: true });
     if (fs.realpathSync(host) !== host || fs.statSync(host).uid !== process.getuid() || fs.statSync(host).mode & 0o077)
         throw Error('Private host directory required');
     const fd = fs.openSync(host + '/lock', fs.constants.O_CREAT | fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     execFileSync('/usr/bin/flock', ['-n','3'], { stdio: ['ignore','ignore','ignore',fd] });
     const vault = await require('./prepare.cjs')();
-    const layout=signing.layout();
+    const layout=signing.layout(process.env.R3_SIGNING_BLOCKED);
     const child = launch(vault,layout);
     child.stdin.on('error',()=>{});
     process.on('message',msg=>{
         if(msg?.kind==='r3:status'&&!child.stdin.destroyed) {
-            if(layout.env.VCP_R3_ANCHOR_LOST)process.send({kind:'r3:status-result',id:msg.id,health:{authority:'anchor-lost'}});
+            if(layout.authority)process.send({kind:'r3:status-result',id:msg.id,health:{authority:layout.authority}});
             else child.stdin.write(JSON.stringify(msg)+'\n');
         }
     });

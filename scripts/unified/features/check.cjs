@@ -17,7 +17,7 @@ const fromServer = require('node:module').createRequire(path.join(server, 'packa
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const { username, password } = read(path.join(host, 'admin.json'));
 const ca = fs.readFileSync(path.join(host, 'ca.pem'));
-const port = Number(process.env.R11_TLS_PORT || 19646);
+const port = Number(process.env.R11_TLS_PORT || 19836);
 const report = data => console.log(JSON.stringify(data));
 
 function admin(route, body, method = body ? 'POST' : 'GET') {

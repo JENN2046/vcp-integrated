@@ -19,11 +19,17 @@ c.on('data',data=>{
     c.end();
     if(action!=='stop'){
         let h;
-        try{h=JSON.parse(data)}catch{console.log('统一隔离版状态暂不可用。');return}
+        try{h=JSON.parse(data)}catch{console.log('持久隔离版状态暂不可用。');return}
         const a=h.responsibilities;
         const mode=h.core!=='online'?'Core 离线':h.background?'仅后台在线':'桌面和 Core 在线';
-        const trust={enrolled:'已登记', 'anchor-lost':'原信任锚不可用，禁止后台推进',unverified:'暂未核实'};
-        console.log('VCP R3 统一隔离版 · '+mode+'\n签署身份 '+(trust[h.authority]||'请在桌面核对登记状态'));
+        const trust={enrolled:'已核对原登记','not-enrolled':'尚未登记，请在桌面本人确认',
+            'anchor-lost':'原信任锚缺失，保留原资料，禁止重新登记',
+            'identity-mismatch':'原身份或版本不匹配，请恢复原成套资料后重开',
+            'volume-unavailable':'原持久卷未就绪，挂载原盘后完整重开',
+            'volume-mismatch':'挂载来源不符，请核对原盘和 UUID',
+            'volume-permissions':'原卷权限或归属异常，请恢复私有权限后重开',
+            unverified:'无法核实，后台暂停，请核对原盘和登记'};
+        console.log('VCP R3 持久隔离版 · '+mode+'\n签署身份 '+(trust[h.authority]||'请在桌面核对登记状态'));
         if(a && typeof a==='object')console.log('接纳 '+a.accepted+' · 已暂停 '+a.paused+' · 已到期 '+a.expired+' · 待核 '+a.unconfirmed+' · 阻塞 '+a.blocked+
             (a.nextDue?'\n下次检查 '+new Date(a.nextDue).toLocaleString('zh-CN',{timeZone:'Asia/Taipei'}):''));
         console.log('隔离工程 '+h.workspace+'\n资料请投入长期责任卡片标明的对应子目录。');
@@ -45,9 +51,12 @@ if [[ -z ${DISPLAY:-} ]]; then echo '请在 Jenn 的 Linux 图形桌面启动。
 args=(PATH="$dir/bin:/usr/bin:/bin" LANG=C.UTF-8 HOME="$state/home" DISPLAY="$DISPLAY" R11_ROOT="$state" R11_DESKTOP="$dir/linux-unpacked")
 if [[ -n ${XAUTHORITY:-} ]]; then args+=(XAUTHORITY="$XAUTHORITY"); elif [[ -f "$HOME/.Xauthority" ]]; then args+=(XAUTHORITY="$HOME/.Xauthority"); fi
 cd "$dir"
-if ! /usr/bin/env -i "${args[@]}" "$node" vcp-integrated/scripts/unified/run.cjs; then
+if /usr/bin/env -i "${args[@]}" "$node" vcp-integrated/scripts/unified/run.cjs; then exit 0; else
+    code=$?
     msg="隔离版启动或运行出错，请查看 $state/logs/launch.log 。不会重置消息和设备身份。"
+    if [[ $code == 21 ]]; then msg="请解锁原隔离密钥环，核对原设备和密钥环文件。未启动 Core，不会重建身份。";fi
+    if [[ $code == 20 ]]; then msg="数据卷不可用或来源异常，请恢复本实例的原盘及私有权限后重开。";fi
     echo "$msg" >&2
-    if [[ -x /usr/bin/zenity && ! -t 2 ]]; then /usr/bin/zenity --error --text="$msg" --title='VCP R3 统一 隔离版' --timeout=12 || :; fi
-    exit 1
+    if [[ -x /usr/bin/zenity && ! -t 2 ]]; then /usr/bin/zenity --error --text="$msg" --title='VCP R3 持久隔离版' --timeout=12 || :; fi
+    exit "$code"
 fi
