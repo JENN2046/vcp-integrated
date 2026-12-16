@@ -16,7 +16,7 @@ const sessionId='s'.repeat(43), previous='持续跟进公开变化。';
 const request={kind:'resume',id:randomUUID(),operationId:randomUUID(),expected:4};
 const policy={method:'public-tree-v1',repository:'https://github.com/lioensky/VCPToolBox.git',branch:'main',
     capabilities:['TopicMemo','R3Source','MeasureTool','AgentAssistant'],reads:[{name:'MeasureTool',commands:['Measure']}],peers:[{name:'伙伴甲',baseName:'peerA'}],
-    instruction:'c'.repeat(64),model:'primary',endpoint:'http://127.0.0.1:2222/v1/chat/completions',until:Date.now()+900000};
+    maxOutputTokens:14000,instruction:'c'.repeat(64),model:'primary',endpoint:'http://127.0.0.1:2222/v1/chat/completions',until:Date.now()+900000};
 const {workspace,topic,owner,storageId,controller}=scope;
 const decision={workspace,topic,owner,storageId,controller,domain:randomUUID(),principal:'desktop:'+scope.deviceId,
     ...request,scope:'agent-workspace-chat-only-v1',previousDigest:digest(previous),resumeScope:policy};
@@ -34,7 +34,7 @@ test('resume proof covers peer names and authorized public resources, without is
     const receipt=prepare(decision)();
     const data=Buffer.concat([Buffer.from('VCP-HUMAN-CLIENT\0v1\0http-request\0'),Buffer.from(challenge.boundFieldDigest,'hex')]);
     assert.ok(verify(null,data,publicKey,Buffer.from(receipt.signature,'base64url')));
-    for(const change of [{reads:undefined},{reads:[{name:'R3Source',commands:['Measure']}]},
+    for(const change of [{maxOutputTokens:0},{maxOutputTokens:1.5},{maxOutputTokens:2000001},{reads:undefined},{reads:[{name:'R3Source',commands:['Measure']}]},
         {reads:[{name:'MeasureTool',commands:['<bad>']}]},{peers:[]},{peers:undefined},{peers:[...policy.peers,...policy.peers]},
         {peers:[{name:'<malformed>',baseName:'peer'}]},{capabilities:['R3Source']},{capabilities:['AgentAssistant']},
         {repository:'https://example.invalid/data'},{instruction:'invalid'}]){
@@ -52,7 +52,7 @@ test('resume review shows the bound scope, and cancelling it posts no proof',asy
             client:{implementationProfileId:'vcp_chat.c2.r3',productionAdmission:'DENIED'}})
     }),confirm:async({paragraphs})=>{
         const text=paragraphs.map(p=>p.text).join('\n');
-        for(const expected of [previous,'伙伴甲','peerA',policy.endpoint,policy.repository,'MeasureTool · Measure','临时咨询','暂停','撤销'])
+        for(const expected of [previous,'伙伴甲','peerA',policy.endpoint,policy.repository,'14000','MeasureTool · Measure','临时咨询','暂停','撤销'])
             assert.ok(text.includes(expected),expected);
         assert.ok(paragraphs.find(p=>p.quote && p.text===previous));
         return false;

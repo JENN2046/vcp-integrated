@@ -19,7 +19,9 @@ function failure(code) {
     return Object.assign(new Error(code), { code });
 }
 
-function validPublicResources({capabilities, peers, reads, instruction}) {
+function validPublicResources({capabilities, peers, reads, instruction, maxOutputTokens}) {
+    if (maxOutputTokens !== undefined && (!Number.isSafeInteger(maxOutputTokens) ||
+        maxOutputTokens < 1 || maxOutputTokens > 2_000_000)) return false;
     if (!Array.isArray(capabilities) || !capabilities.includes('R3Source') ||
         new Set(capabilities).size !== capabilities.length ||
         !capabilities.every(id => typeof id === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(id)) ||

@@ -61,6 +61,7 @@ function createCommitmentReview({ identityFor, confirm, transportFor=createHuman
                     ...(grant.explore?['自主选题、查找反证，仅有新价值且通过独立复核才提出建议。建议最多保留 7 天，可搁置。不会安装、改动工程或新增委托。']:[]),
                     grant.repository+' · main　每 15 分钟检查版本。上游仅读取公开源码和文档，不运行上游代码。',
                     '本次目标、公开摘录及本次授权内的历史报告可发送给 '+grant.model+'（'+grant.endpoint+'）。允许按需多轮取证并暂存有来源的机会线索，不自动增加委托。',
+                    ...(grant.maxOutputTokens?['沿用话题设置，每次调查回复最多输出 '+grant.maxOutputTokens+' 个 token。']:[]),
                     ...(grant.peers?.length?['仅可临时咨询同模型伙伴 '+grant.peers.map(p=>p.name+'（'+p.baseName+'）').join('、')+'，仅传递本次获准的调查材料。']:['未授权咨询其他伙伴。']),
                     ...(grant.reads?.length?['允许只读分析本次公开摘录，限以下操作。',...grant.reads.map(r=>r.name+' · '+r.commands.join('、'))]:[]),
                     '可用能力 '+grant.capabilities.join('、')+'。使用已有模型额度，授权截止 '+new Date(grant.until).toLocaleString('zh-CN',{hour12:false})+'。'
