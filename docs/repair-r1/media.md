@@ -12,3 +12,5 @@ env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH="$PATH" \
 - CapturePreprocessor 复用环境 MediaRendererFfmpegPath，缺省仍为 PATH 上的 ffmpeg。合成 ScreenPilot 图像由真实 FFmpeg 从 160×100 缩为 80×50。缺二进制时保留用户文本，注入失败说明，避免将未缩原图误送。未使用真实 ScreenPilot、截屏或业务会话。
 - 服务器和桌面 FileOperator 原生 stdio、两端 fileKit 读取 GB18030 和 Big5 样本得到“中文”。Node 内建 TextDecoder 可按来源明确指定 encoding。原 chardet 只提供探测提示，不决定解码。本次隔离依赖未装该可选包，未拉取外网包。未指定编码的无效 UTF-8 返回指明编码的提示，下一次 UTF-8 读取正常。仅修改纯文本读取，未扩展旧编码写入、文档导入或目录权限。
 - manifest 的 requiresAdmin 保持不变。独立渲染模块的合成测试不代表真实管理审批通过，未启用 UserAuth，未派发正式 Work。D03 单独核实管理前提。
+
+补测 WebP 输入时，mini 按 FFmpeg 的 MJPEG 实际输出标注 image/jpeg，使用 sharp 复核字节格式为 JPEG。

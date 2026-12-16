@@ -82,7 +82,7 @@ function resizeImageHalf(base64WithPrefix) {
             return reject(new Error('Invalid base64 format'));
         }
 
-        const mimeType = matches[1];
+        const mimeType = matches[1].toLowerCase() === 'image/png' ? 'image/png' : 'image/jpeg';
         const base64Data = matches[2];
         let inputBuffer = Buffer.from(base64Data, 'base64');
 

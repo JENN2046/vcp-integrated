@@ -40,10 +40,11 @@ test('G03 synthetic ScreenPilot, actual mini resize, no full image after failure
         const sharp = require('sharp');
         const capture = require('../Plugin/CapturePreprocessor/CapturePreprocessor');
         const frame = await sharp({ create: { width: 160, height: 100, channels: 3, background: '#a36480' } }).png().toBuffer();
+        let source = 'data:image/png;base64,' + frame.toString('base64');
         capture.initialize({}, { pluginManager: {
             getPlugin: () => ({ isDistributed: true, serverId: 'synthetic' }),
             processToolCall: async () => ({ content: [{ type: 'image_url', image_url: {
-                url: 'data:image/png;base64,' + frame.toString('base64')
+                url: source
             } }] })
         } });
         const render = () => capture.processMessages([{ role: 'system', content: '{{VCPScreenShotMini}}' },
@@ -52,6 +53,10 @@ test('G03 synthetic ScreenPilot, actual mini resize, no full image after failure
         const output = Buffer.from(result[1].content[1].image_url.url.split(',')[1], 'base64');
         const meta = await sharp(output).metadata();
         assert.deepEqual([meta.width, meta.height], [80, 50]);
+        source = 'data:image/webp;base64,' + (await sharp(frame).webp().toBuffer()).toString('base64');
+        const jpeg = (await render())[1].content[1].image_url.url;
+        assert.match(jpeg, /^data:image\/jpeg;base64,/);
+        assert.equal((await sharp(Buffer.from(jpeg.split(',')[1], 'base64')).metadata()).format, 'jpeg');
         process.env.MediaRendererFfmpegPath = path.join(root, 'missing');
         try {
             const failed = await render();
