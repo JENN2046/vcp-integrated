@@ -84,3 +84,27 @@ if (process.argv[2] === '--exercise') {
         assert.equal(fs.readFileSync(tmp+'/outside','utf8'),'private synthetic data');
     });
 }
+
+// The shipped AA probe uses fsync, so this mode deliberately lacks Node's
+// permission guard. Verify that the underlying OS boundary stands on its own.
+if (process.argv[2] !== '--exercise') test('read-only mount, isolated network and process filter hold without Node permissions', {
+    skip:process.platform !== 'linux' || process.arch !== 'x64',
+}, async t => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'forge-boundary-'));
+    t.after(() => fs.rmSync(tmp,{recursive:true,force:true}));
+    const dir = tmp+'/trial';
+    fs.mkdirSync(dir+'/modules/commitments',{recursive:true});
+    fs.writeFileSync(tmp+'/private','outside');
+    fs.writeFileSync(dir+'/modules/commitments/aaProbe.cjs',`
+        const a = require('node:assert/strict'), fs = require('node:fs');
+        a.match(fs.readFileSync('/proc/self/status','utf8'),/^Seccomp:\\s+2$/m);
+        a.throws(()=>fs.writeFileSync('/project/new','out'), {code:'EROFS'});
+        a.throws(()=>fs.readFileSync(${JSON.stringify(tmp+'/private')}), {code:'ENOENT'});
+        const p = require('node:child_process').spawnSync('/bin/node',['-v'],{stdio:'ignore'});
+        a.equal(p.error.code,'EPERM');
+        const socket = require('node:net').connect(3456,'127.0.0.1');
+        socket.once('error', e => { a.equal(e.code,'EPERM'); console.log('confined'); });
+    `);
+    const receipt = await require(forge+'/isolationHost.cjs').run(dir,new AbortController().signal,'trial');
+    assert.equal(receipt.output.trim(),'confined');
+});

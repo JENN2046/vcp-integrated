@@ -19,6 +19,7 @@ const binaryName = process.platform === 'win32' ? 'projectforge_indexer.exe' : '
 const debugBinary = path.join(root, 'rust_projectforge_indexer', 'target', 'debug', binaryName);
 run(process.execPath, ['--test',
     'tests/project-forge-service.test.js',
+    'tests/projectforge-apply-group.test.cjs',
     'tests/project-forge-validation-worker.test.cjs',
     'tests/project-forge.test.js',
     'tests/project-forge-robustness.test.js',

@@ -147,7 +147,7 @@ class ProjectServiceClient {
         return new ServiceError(reason, waiter.operationId ? 'OUTCOME_UNKNOWN' : 'CONNECTION_LOST', waiter.operationId);
     }
 
-    async request(method, params = {}, { timeoutMs = this.timeoutMs } = {}) {
+    async request(method, params = {}, { timeoutMs = this.timeoutMs, beforeSend } = {}) {
         if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new ServiceError('Invalid timeout', 'INVALID_TIMEOUT');
         const mutation = MUTATIONS.has(method);
         const operationId = mutation ? params.operationId : null;
@@ -170,6 +170,9 @@ class ProjectServiceClient {
             await this.start();
             if (this.closed || !this.ready) throw new ServiceError('Service unavailable', 'CLOSED');
             if (this.blocked) throw new ServiceError('Storage pipe busy', 'BUSY');
+            // Startup and queue admission can outlive a signed work grant.
+            // Check synchronously after the final await, before registering a waiter.
+            if (beforeSend && beforeSend() !== true) throw new ServiceError('Dispatch refused', 'NOT_SENT');
             return await new Promise((resolve, reject) => {
                 const waiter = { resolve, reject, operationId, timer: null };
                 waiter.timer = setTimeout(() => {

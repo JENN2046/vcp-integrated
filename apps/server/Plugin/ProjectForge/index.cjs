@@ -109,7 +109,13 @@ async function processToolCall(args){
     reads.delete(key);
     assertCoreAuthority(args);
     const edit=await forge.processToolCall({command,projectId,path:file,expectedHash:src.sha256,target:args.target,content:args.content,
-        reason:'Signed isolated work',maid:'Nobao'});
+        reason:'Signed isolated work',maid:'Nobao'},{
+        beforeFileDispatch(params,dir){
+            assertCoreAuthority(args);
+            return dir===root && params.projectId===projectId && params.filePath===file &&
+                params.expectedHash===src.sha256 && snapshot(root).version===version;
+        }
+    });
     const after=snapshot(root);
     return result({projectId,batch:edit.details.batchId,file,previous:src.sha256,
         sha256:after.files.find(x=>x.name===file)?.sha256,version:after.version});

@@ -141,11 +141,11 @@ function createNativeService(options = {}) {
     if (!runtime.resolver) throw new Error('createNativeService 需要 resolver（WorkspaceResolver）。');
 
     function store() { return runtime.store; }
-    function clientRequest(method, params = {}) {
+    function clientRequest(method, params = {}, options) {
         if (!runtime.client || typeof runtime.client.request !== 'function') {
             throw new Error(`${P} 原生服务 client 不可用，无法发送 ${method}。`);
         }
-        return runtime.client.request(method, params);
+        return runtime.client.request(method, params, options);
     }
     function emitProjectChanged(payload = {}) {
         try { runtime.events.emit('changed', { timestamp: Date.now(), ...payload }); }
@@ -908,7 +908,9 @@ function createNativeService(options = {}) {
             if (context.resumeApplyGroup === true) request.method = 'file.resumeGroup';
         }
         assertWritableRequest(ctx, request);
-        const result = await clientRequest(request.method, request.params);
+        const result = await clientRequest(request.method, request.params, {
+            beforeSend: context.beforeFileDispatch && (() => context.beforeFileDispatch(request.params, ctx.rootInfo.root)),
+        });
         const rendered = nativeFiles.renderFileResult(command, result, {
             projectId: ctx.project.id, operationId, reason, maid, params: request.params,
         });
@@ -936,7 +938,7 @@ function createNativeService(options = {}) {
             },
         };
     }
-    async function editCode(args) {
+    async function editCode(args, context = {}) {
         const reason = A.requireReason(args, 'EditCode');
         const ctx = await projectOf(args, { write: true });
         const rawPath = A.str(args, 'path', 'file', 'filePath');
@@ -949,7 +951,9 @@ function createNativeService(options = {}) {
         const request = nativeEdit.buildEditRequest({
             projectId: ctx.project.id, filePath: rawPath, reason, maid, todo: todo.value, operationId,
         }, args);
-        const result = await clientRequest(request.method, request.params);
+        const result = await clientRequest(request.method, request.params, {
+            beforeSend: context.beforeFileDispatch && (() => context.beforeFileDispatch(request.params, ctx.rootInfo.root)),
+        });
         const diff = await committedDiff(result, ctx.project.id);
         const rendered = nativeEdit.renderEditResult(result, {
             command: 'EditCode', projectId: ctx.project.id, filePath: result.filePath || file.rel,
@@ -1013,7 +1017,7 @@ function createNativeService(options = {}) {
         editcode: editCode,
         resolveedit: resolveEdit,
         applygroup: (args, context) => runFileCommand('ApplyGroup', args, context),
-        createfile: args => runFileCommand('CreateFile', args),
+        createfile: (args, context) => runFileCommand('CreateFile', args, context),
         removefile: args => runFileCommand('RemoveFile', args),
         movefile: args => runFileCommand('MoveFile', args),
         movecode: args => runFileCommand('MoveCode', args),

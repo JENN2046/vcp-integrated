@@ -187,3 +187,28 @@ test('discard the actual commit response and reconcile by operation ID after own
     assert.equal(fs.readFileSync(file, 'utf8'), after);
     assert.equal(fs.readFileSync(created, 'utf8'), newFile);
 });
+
+test('final dispatch fence applies to edit, create and group after native admission', async t => {
+    const {args, root, file, created} = await fixture(t);
+    const common = {maid:'Nobao',reason:'test',projectId:args.projectId};
+    const calls = [
+        {...common,command:'EditCode',path:'a.cjs',target:'17',content:'29',expectedHash:hash(before)},
+        {...common,command:'CreateFile',path:'b.cjs',content:newFile},
+        args,
+    ];
+    const attempts = [];
+    for (const call of calls) {
+        await assert.rejects(forge.processToolCall(call,{
+            ...permit,
+            beforeFileDispatch(params,dir) {
+                assert.equal(dir,root);
+                assert.equal(params.projectId,args.projectId);
+                attempts.push(params.filePath || params.kind);
+                return false;
+            }
+        }), {code:'NOT_SENT'});
+        assert.equal(fs.readFileSync(file,'utf8'),before);
+        assert.equal(fs.existsSync(created),false);
+    }
+    assert.deepEqual(attempts,['a.cjs','b.cjs','applyGroup']);
+});

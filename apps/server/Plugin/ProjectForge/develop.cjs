@@ -85,12 +85,15 @@ async function applyGroup({root,forge,attempt,grant,check,fence,signal}){
     };
     let admitted=false;
     try{
-        await forge.processToolCall(request,{beforeGroupDispatch:(params,dir)=>{
-            fence();
-            if(admitted||!bound(params,dir))return false;
-            admitted=true;
-            return true;
-        }});
+        await forge.processToolCall(request,{
+            beforeGroupDispatch:bound,
+            beforeFileDispatch:(params,dir)=>{
+                fence();
+                if(admitted||!bound(params,dir))return false;
+                admitted=true;
+                return true;
+            }
+        });
     }catch(e){
         if(!admitted)throw e;
         // Never infer success from exception text or from matching files alone.
@@ -100,24 +103,27 @@ async function applyGroup({root,forge,attempt,grant,check,fence,signal}){
     if(s.state==='prepared' && typeof forge.resumeApplyGroup==='function'){
         let resumed=false;
         try{
-            await forge.resumeApplyGroup(request,{beforeGroupDispatch:(params,dir)=>{
-                signal.throwIfAborted();check();
-                if(resumed||!bound(params,dir))return false;
-                const now=snapshot(root);
-                if(now.directories!==directories)return false;
-                // Reconstruct only the original inventory in memory. A changed
-                // dependency or a third version of any target blocks recovery.
-                const before=[];
-                for(const f of now.files){
-                    const c=changes.find(x=>x.path===f.name);
-                    if(!c){before.push(f);continue;}
-                    if(f.sha256!==c.expectedHash && f.sha256!==c.candidateHash)return false;
-                    if(c.expectedHash)before.push({name:f.name,sha256:c.expectedHash});
+            await forge.resumeApplyGroup(request,{
+                beforeGroupDispatch:bound,
+                beforeFileDispatch:(params,dir)=>{
+                    signal.throwIfAborted();check();
+                    if(resumed||!bound(params,dir))return false;
+                    const now=snapshot(root);
+                    if(now.directories!==directories)return false;
+                    // Reconstruct only the original inventory in memory. A changed
+                    // dependency or a third version of any target blocks recovery.
+                    const before=[];
+                    for(const f of now.files){
+                        const c=changes.find(x=>x.path===f.name);
+                        if(!c){before.push(f);continue;}
+                        if(f.sha256!==c.expectedHash && f.sha256!==c.candidateHash)return false;
+                        if(c.expectedHash)before.push({name:f.name,sha256:c.expectedHash});
+                    }
+                    if(digest(before)!==base)return false;
+                    resumed=true;
+                    return true;
                 }
-                if(digest(before)!==base)return false;
-                resumed=true;
-                return true;
-            }});
+            });
         }catch(e){if(!resumed)throw e;}
         if(!resumed)unknown();
         s=await status();
@@ -236,7 +242,13 @@ module.exports=async({root,state,src,args,projectId,forge,signal,grant,check,has
         const change=src?{command:'EditCode',target,expectedHash:src.sha256}:
             {command:'CreateFile',overwrite:false};
         const edited=await forge.processToolCall({...change,projectId,path:file,content,
-            reason:'Signed isolated development',maid:'Nobao'});
+            reason:'Signed isolated development',maid:'Nobao'},{
+            beforeFileDispatch(params,dir){
+                fence();
+                return dir===root && params.projectId===projectId && params.filePath===file &&
+                    (src?params.expectedHash===src.sha256:params.overwrite===false);
+            }
+        });
         check();
         const after=snapshot(root);
         if(after.version!==attempt.candidateVersion||after.files.find(x=>x.name===file)?.sha256!==attempt.candidate)
