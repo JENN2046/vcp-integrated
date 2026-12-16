@@ -144,19 +144,35 @@ function models(root, since) {
     }
     return result;
 }
-function product(root, dir) {
+function product(root, dir, expected) {
+    check(typeof expected === 'string' && /^[a-f0-9]{40}$/.test(expected), 'cloud-version');
     check(path.isAbsolute(dir) && path.dirname(dir) === path.dirname(root) && path.basename(dir) === 'current'
         && path.basename(root) === 'state', 'product-layout');
     const release = fs.realpathSync(dir);
     return action => {
-        check(fs.realpathSync(dir) === release, 'candidate-changed');
+        check(fs.realpathSync(dir) === release && fs.readFileSync(dir + '/VERSION','utf8').trim() === expected,
+            'candidate-changed');
         const run = spawnSync(dir + '/product.sh', [action], { encoding: 'utf8', timeout: 120000 });
         if (action !== 'status') return check(run.status === 0, action + '-unconfirmed');
-        const { root: reported, core, authority, pid } = JSON.parse(run.stdout);
+        const { root: reported, core, authority, pid, version, model, responsibilities } = JSON.parse(run.stdout);
         check(reported === root && ((run.status === 0 && core === 'online' && Number.isInteger(pid) && pid > 0)
             || (run.status === 3 && core === 'offline')), 'instance-status');
-        return { core, enrolled: authority === 'enrolled', pid };
+        if (core === 'online') check(version === expected, 'daemon-version');
+        return { core, enrolled: authority === 'enrolled', pid, configured: model === 'configured',
+            available: Number.isSafeInteger(responsibilities?.accepted) };
     };
+}
+function ready(service) {
+    check(service.core === 'online' && service.enrolled && service.configured && service.available, 'service');
+}
+function busy(root) {
+    // The stop affects the entire dedicated Core, including work outside A/B/C.
+    return read(root + '/host/core/core.sqlite', db => {
+        check(!db.prepare("SELECT 1 FROM works WHERE status='review_required' LIMIT 1").get() &&
+            !db.prepare("SELECT 1 FROM core_aa_tasks WHERE state='unknown' LIMIT 1").get(), 'unsettled');
+        return !!(db.prepare("SELECT 1 FROM works WHERE status IN ('queued','running','cancelling','waiting_approval') LIMIT 1").get() ||
+            db.prepare("SELECT 1 FROM core_aa_tasks WHERE state IN ('accepted','waiting','running','cancelling') LIMIT 1").get());
+    });
 }
 function waiting(row, count) {
     check(row.progress === 'waiting' && row.checked && row.count === count && !row.works.length && !row.deliveries.length,
@@ -168,7 +184,7 @@ function prepare(root, rows, env) {
     const now = Date.now();
     const plan = schedule(now, C.until);
     check(new Set(rows.map(r => r.identity)).size === 1 && rows.every(r => r.state === 'accepted' && r.review
-        && Number.isSafeInteger(r.until) && !r.unknown), 'scope');
+        && Number.isSafeInteger(r.until) && !r.unknown && !['unknown','blocked'].includes(r.progress)), 'scope');
     check(A.upstream && A.renewed && A.until >= plan.end.at, 'A-term-or-scope');
     check(B.until >= plan.events[3].at + hour, 'B-review-margin');
     check(!C.renewed && now < C.until && C.until <= now + hour, 'C-term');
@@ -196,22 +212,25 @@ function unchanged(rows, plan) {
     check(rows.every((r,i) => ['version','identity','grant','until','state'].every(k => r[k] === plan.rows[i][k])),
         'responsibility-changed');
 }
-async function restart(call, log, delay = sleep) {
+async function restart(root, call, log) {
     const before = call('status');
-    check(before.core === 'online' && before.enrolled, 'offline-before-stop');
+    ready(before);
+    if (busy(root)) return false;
     log('stopping', before);
     call('stop');
     const stopped = call('status');
-    check(stopped.core === 'offline', 'stop-unconfirmed');
+    check(stopped.core === 'offline' && stopped.pid === undefined, 'stop-unconfirmed');
     const down = Date.now();
     log('offline', stopped);
-    await delay(2 * minute);
-    check(call('status').core === 'offline', 'already-online');
+    await sleep(2 * minute);
+    const current = call('status');
+    check(current.core === 'offline' && current.pid === undefined, 'already-online');
     log('starting');
     call('start');
     const after = call('status');
-    check(after.core === 'online' && after.enrolled, 'reopen-unconfirmed');
+    ready(after);
     log('reopened', { ...after, observedOfflineMs: Date.now() - down });
+    return true;
 }
 async function run(root, plan, call, log) {
     const ids = plan.rows.map(r => r.id);
@@ -239,15 +258,14 @@ async function run(root, plan, call, log) {
                 if (action === 'restart') {
                     check(rows.every(r => !r.unknown && r.progress !== 'unknown'
                         && !r.works.some(w => w.status === 'review_required')), 'unsettled');
-                    if (rows.some(r => r.pending || r.progress === 'observing'
-                        || r.works.some(w => ['queued','running','cancelling','waiting_approval'].includes(w.status)))) {
+                    if (rows.some(r => r.pending || r.progress === 'observing') || !await restart(root, call, log)) {
                         check(Date.now() + minute < plan.t0.at + 12 * hour, 'busy');
                         queue.unshift({ action, at: Date.now() + minute });
                         log('deferred', { action, reason: 'busy' });
                         continue;
                     }
-                    await restart(call, log);
                 } else {
+                    ready(call('status'));
                     const kind = action[0], i = kind === 'B' ? 1 : 2;
                     const repeat = action.endsWith('repeat');
                     const existing = repeat ? 2 : i === 1 ? 1 : 0;
@@ -282,6 +300,7 @@ async function main([command, ...ids], env) {
     if (command === 'summary') return summary(file);
     if (command === 'list') return ledger(root);
     if (['short-first','short','first'].includes(command)) {
+        check(!fs.existsSync(file), 'formal-clock-exists');
         check(ids.length === 1, 'one-id');
         const [row] = ledger(root, ids);
         if (command !== 'short') {
@@ -297,15 +316,15 @@ async function main([command, ...ids], env) {
         console.log(JSON.stringify({ scheduled: stamp(at) }));
         await sleep(at - Date.now());
         check(Date.now() >= at && Date.now() < at + 2 * minute, 'missed-slot');
+        check(!fs.existsSync(file), 'formal-clock-exists');
         const fresh = ledger(root, ids);
         unchanged(fresh, { rows: [row] });
         check(privateDir(inbox(root, fresh[0], 'short', 1)) === dir, 'inbox-replaced');
         return drop(root, fresh[0], 'short', 1);
     }
     check(['run','plan'].includes(command) && ids.length === 3 && new Set(ids).size === 3, 'usage');
-    const call = product(root, env.PRODUCT);
-    const status = call('status');
-    check(status.core === 'online' && status.enrolled, 'service');
+    const call = product(root, env.PRODUCT, env.R3_CLOUD_VERSION);
+    ready(call('status'));
     const checks = command === 'run' ? verifiedChecks(root, ids, env) : undefined;
     const plan = { ...prepare(root, ledger(root, ids), env), checks };
     if (command === 'plan') return { preview: plan };

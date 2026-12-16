@@ -7,16 +7,19 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { main, restart, schedule, run, ledger, models } = require('./clock.cjs');
 const hour = 3600000;
+const sha = 'a'.repeat(40);
+const healthy = { core:'online', enrolled:true, configured:true, available:true };
 
 function fixture(t) {
     const base = fs.mkdtempSync(os.tmpdir() + '/synthetic-clock-');
     t.after(() => fs.rmSync(base, { recursive: true, force: true }));
     const root = base + '/state', product = base + '/current', store = root + '/host/responsibility';
-    const env = { R3_ROOT: root, PRODUCT: product, R3_CLOUD_VERSION: 'test', R3_MAC_VERSION: 'test-mac' };
+    const env = { R3_ROOT: root, PRODUCT: product, R3_CLOUD_VERSION: sha, R3_MAC_VERSION: 'test-mac' };
     for (const p of [store, root + '/host/core', root + '/logs', product]) fs.mkdirSync(p, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(product + '/VERSION', sha + '\n');
     fs.writeFileSync(product + '/product.sh', `#!/bin/sh
 [ "$1" = status ] || exit 42
-echo '{"root":"${root}","core":"online","authority":"enrolled","pid":42}'
+echo '{"root":"${root}","core":"online","authority":"enrolled","pid":42,"version":"${sha}","model":"configured","responsibilities":{"accepted":3}}'
 `, { mode: 0o700 });
     const db = new DatabaseSync(store + '/responsibilities.sqlite');
     db.exec(`CREATE TABLE responsibilities(id,owner,body); CREATE TABLE binding(id); INSERT INTO binding VALUES('domain');
@@ -45,6 +48,7 @@ echo '{"root":"${root}","core":"online","authority":"enrolled","pid":42}'
     const core = new DatabaseSync(root + '/host/core/core.sqlite');
     core.exec(`CREATE TABLE core_metadata(key,value); INSERT INTO core_metadata VALUES('storage_id','storage');
         CREATE TABLE works(id,status,dispatched,created_at,frozen_config_json,conversation_id,principal);
+        CREATE TABLE core_aa_tasks(state);
         CREATE TABLE messages(source_work_id,role,content); CREATE TABLE work_invocations(work_id);
         CREATE TABLE idempotency_receipts(principal,op_id,result_json);
         INSERT INTO works VALUES('private-marker','completed',1,100,'{"phase":"draft"}','secret-topic','r3:${ids[0]}');
@@ -76,13 +80,13 @@ test('isolated synthetic SQLite, mocked clock and service only', async t => {
     assert.equal(preview.rows[0].works[0].replies, 1);
     assert.doesNotMatch(JSON.stringify(preview), /private-marker|secret-/);
     await assert.rejects(main(['run',...ids],env), /ENOENT/);
-    fs.writeFileSync(root + '/cloud-ready.json', JSON.stringify({ ids, mac:'test-mac', cloud:'test', checks:{} }));
+    fs.writeFileSync(root + '/cloud-ready.json', JSON.stringify({ ids, mac:'test-mac', cloud:sha, checks:{} }));
     await assert.rejects(main(['run',...ids],env), /missing-evidence-short/);
     assert.ok(!fs.existsSync(root + '/cloud-26h.ndjson'));
     const events = [], changes = [];
     let online = true;
     const call = action => {
-        if (action === 'status') return { core: online ? 'online' : 'offline', enrolled:online };
+        if (action === 'status') return online ? healthy : { core:'offline' };
         changes.push(action);
         online = action === 'start';
     };
@@ -99,10 +103,11 @@ test('isolated synthetic SQLite, mocked clock and service only', async t => {
     assert.deepEqual(ledger(root, ids), initial);
     assert.equal(fs.readdirSync(store + '/inbox/' + ids[2]).length, 2);
 });
-test('unverified stop never triggers start, downtime excludes stop command', async () => {
+test('unverified stop never triggers start', async t => {
+    const { root } = fixture(t);
     const actions = [];
-    const call = a => { actions.push(a); return { core:'online', enrolled:true }; };
-    await assert.rejects(restart(call,()=>{}), /stop-unconfirmed/);
+    const call = a => { actions.push(a); return healthy; };
+    await assert.rejects(restart(root,call,()=>{}), /stop-unconfirmed/);
     assert.deepEqual(actions,['status','stop','status']);
 });
 test('missing and malformed model evidence distinguished from zero', t => {
@@ -128,4 +133,51 @@ test('no first delivery to a changed directory or an unbound workspace', async t
     db.close();
     await assert.rejects(main(['first',ids[2]],env), /wrong-instance/);
     assert.deepEqual(fs.readdirSync(store + '/inbox/' + ids[2]),[]);
+});
+test('cloud-ready, installation, live release and authority must all match', async t => {
+    const { root, env, ids } = fixture(t);
+    const script = env.PRODUCT + '/product.sh', original = fs.readFileSync(script, 'utf8');
+    const evidence = { ids, mac:env.R3_MAC_VERSION, cloud:sha, checks:{} };
+    fs.writeFileSync(root + '/cloud-ready.json', JSON.stringify({ ...evidence, cloud:'b'.repeat(40) }));
+    await assert.rejects(main(['run',...ids],env), /wrong-evidence/);
+    await assert.rejects(main(['plan',...ids],{ ...env, R3_CLOUD_VERSION:'test' }), /cloud-version/);
+    await assert.rejects(main(['plan',...ids],{ ...env, R3_CLOUD_VERSION:'c'.repeat(40) }), /candidate-changed/);
+    for (const [from,to,why] of [[sha,'b'.repeat(40),/daemon-version/], ['configured','absent',/service/],
+        ['{"accepted":3}','"unavailable"',/service/], ['enrolled','unverified',/service/]]) {
+        fs.writeFileSync(script,original.replace(from,to));
+        await assert.rejects(main(['plan',...ids],env),why);
+    }
+    assert.ok(!fs.existsSync(root + '/cloud-26h.ndjson'));
+});
+test('conflicting manual drops do not enter an existing formal window', async t => {
+    const { root, env, ids } = fixture(t);
+    fs.writeFileSync(root + '/cloud-26h.ndjson','kept');
+    for (const command of ['short-first','short','first'])
+        await assert.rejects(main([command,ids[1]],env), /formal-clock-exists/);
+    assert.equal(fs.readFileSync(root + '/cloud-26h.ndjson','utf8'),'kept');
+});
+test('non-test active work defers stop and unknown outcomes block it', async t => {
+    const { root } = fixture(t);
+    const db = new DatabaseSync(root + '/host/core/core.sqlite');
+    t.after(() => db.close());
+    const call = action => { assert.equal(action,'status'); return healthy; };
+    db.exec("INSERT INTO works(status, principal) VALUES('running','desktop:synthetic')");
+    assert.equal(await restart(root,call,()=>{}),false);
+    db.exec("UPDATE works SET status='review_required' WHERE principal='desktop:synthetic'");
+    await assert.rejects(restart(root,call,()=>{}),/unsettled/);
+    db.exec("UPDATE works SET status='completed' WHERE principal='desktop:synthetic'; INSERT INTO core_aa_tasks VALUES('waiting')");
+    assert.equal(await restart(root,call,()=>{}),false);
+    db.exec("UPDATE core_aa_tasks SET state='unknown'");
+    await assert.rejects(restart(root,call,()=>{}),/unsettled/);
+});
+test('restart with missing responsibility health cannot claim recovery', async t => {
+    t.mock.timers.enable({ apis:['setTimeout'] });
+    const { root } = fixture(t);
+    const states = [healthy, {core:'offline'}, {core:'offline'}, {...healthy,available:false}];
+    const actions = [], events = [];
+    const task = restart(root,a => { actions.push(a); if (a === 'status') return states.shift(); }, event => events.push(event));
+    t.mock.timers.tick(120000);
+    await assert.rejects(task,/service/);
+    assert.deepEqual(actions,['status','stop','status','status','start','status']);
+    assert.ok(!events.includes('reopened'));
 });
