@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>诺宝 · 长期责任</title>
+<style>
+:root {color-scheme:light dark; font:15px/1.6 system-ui,sans-serif; color:CanvasText; background:Canvas}
+body {display:flex;flex-direction:column;margin:0;height:100vh;overflow:hidden}
+header,footer {padding:16px 24px;flex:none;background:color-mix(in srgb,CanvasText 4%,Canvas)}
+header {border-bottom:1px solid color-mix(in srgb,CanvasText 15%,Canvas)}
+h1 {font-size:20px;line-height:1.4;margin:0}
+main {min-height:0;flex:1;overflow:auto;padding:0 24px;white-space:pre-wrap;overflow-wrap:anywhere}
+p,blockquote {margin:12px 0}
+blockquote {padding:10px 16px;border-inline-start:4px solid #388778;background:color-mix(in srgb,#388778 10%,Canvas)}
+footer {display:flex;align-items:center;flex-wrap:wrap;gap:12px;border-top:1px solid color-mix(in srgb,CanvasText 15%,Canvas)}
+small {flex:1;min-width:140px}
+button {padding:7px 18px;font:inherit;border:1px solid #89928f;border-radius:8px;background:Canvas;cursor:pointer}
+#sign {background:#146656;color:white;border-color:#146656}
+:focus-visible {outline:2px solid #369684;outline-offset:2px}
+button:disabled {opacity:.5;cursor:default}
+</style>
+</head>
+<body>
+<header><h1></h1></header>
+<main aria-label="签署内容"></main>
+<footer><small>请核对目标与授权范围。取消不会更改责任。</small><button id="cancel">取消</button><button id="sign">确认签名</button></footer>
+</body>
+</html>

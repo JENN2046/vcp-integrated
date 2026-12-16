@@ -19,6 +19,32 @@ function failure(code) {
     return Object.assign(new Error(code), { code });
 }
 
+function validPublicResources({capabilities, peers, reads, instruction}) {
+    if (!Array.isArray(capabilities) || !capabilities.includes('R3Source') ||
+        new Set(capabilities).size !== capabilities.length ||
+        !capabilities.every(id => typeof id === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(id)) ||
+        !/^[a-f0-9]{64}$/.test(instruction)) return false;
+    // Additional providers must describe the actual read commands the user
+    // sees. No plugin inherits permission merely by being installed.
+    const extensions = capabilities.filter(id => !['R3Source','TopicMemo','AgentAssistant'].includes(id));
+    if (extensions.length || reads !== undefined) {
+        if (!Array.isArray(reads) || !reads.length || reads.length !== extensions.length ||
+            !reads.every(read => read && Object.keys(read).sort().join() === 'commands,name' &&
+                extensions.includes(read.name) && Array.isArray(read.commands) && read.commands.length &&
+                new Set(read.commands).size === read.commands.length &&
+                read.commands.every(command => typeof command === 'string' && /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(command))) ||
+            new Set(reads.map(read => read.name)).size !== reads.length) return false;
+    }
+    if (!capabilities.includes('AgentAssistant')) return peers === undefined;
+    const display = value => typeof value === 'string' && value === value.trim() && value.length > 0 &&
+        value.length <= 128 && !/[\p{Cc}{}<>\[\]\u202a-\u202e\u2066-\u2069]/u.test(value);
+    return Array.isArray(peers) && peers.length > 0 &&
+        peers.every(peer => peer && Object.keys(peer).sort().join() === 'baseName,name' &&
+            display(peer.name) && display(peer.baseName)) &&
+        new Set(peers.map(peer => peer.name)).size === peers.length &&
+        new Set(peers.map(peer => peer.baseName)).size === peers.length;
+}
+
 function createHumanClientTransport(origin, identity, request = fetch) {
     if (new URL(origin).origin !== origin || !origin.startsWith('https://')) throw failure('TRUSTED_CORE_HTTPS_REQUIRED');
     async function post(path, body) {
@@ -103,15 +129,24 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                 expectedDecision.candidate=request.candidate;
             }
             if (kind==='release')expectedDecision.review=request.review;
-            if(d.background?.review){
-                const r=d.background.review;
-                if(r.method!=='independent-evidence-v1'||r.model===d.background.model||
+            // Resume verifies and displays the prior policy. It cannot introduce
+            // a new grant, extend its duration or change the signed control kind.
+            const resume=kind==='resume' && d.resumeScope;
+            if (resume && (request.native || request.wait || request.research || d.background || !previous))
+                throw failure('R3_GRANT_INVALID');
+            const grant=resume || d.background;
+            const native=resume?.method==='native-workspace-v1'?resume:request.native;
+            const research=resume?.method==='public-tree-v1'?resume:request.research;
+            const wait=resume?.method==='text-inbox-v1'?resume:request.wait;
+            if(grant?.review){
+                const r=grant.review;
+                if(r.method!=='independent-evidence-v1'||r.model===grant.model||
                     !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(r.model)||!/^[a-f0-9]{64}$/.test(r.instruction)||
                     Object.keys(r).sort().join()!=='instruction,method,model')throw failure('R3_REVIEW_MODEL_REQUIRED');
             }
-            if (request.native) {
-                const g=d.background,n=request.native;
-                if (request.wait || request.research || !['accept','revise','enable','renew'].includes(kind) ||
+            if (native) {
+                const g=grant,n=native;
+                if (wait || research || !resume && !['accept','revise','enable','renew'].includes(kind) ||
                     !g || (g.spaceIdentity!==undefined && !/^[a-f0-9]{64}$/.test(g.spaceIdentity)) ||
                     (g.providerChain!==undefined && (!n.group || !n.build || !Array.isArray(g.providerChain) ||
                         g.providerChain.length!==2 || g.providerChain[0]===g.providerChain[1] ||
@@ -128,46 +163,48 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                     g.method!=='native-workspace-v1' || !g.review || typeof g.space!=='string' ||
                     !g.space.startsWith('/') || /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/u.test(g.space) ||
                     !['read','edit'].includes(n.access) || g.access!==n.access || g.watch!==n.watch || typeof n.watch!=='boolean' ||
-                    g.until!==n.until || !Number.isSafeInteger(g.until) || g.until<=Date.now() || g.until>latest ||
+                    g.until!==n.until || !Number.isSafeInteger(g.until) || !resume && (g.until<=Date.now() || g.until>latest) ||
                     !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(g.endpoint) || !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(g.model) ||
                     (source?d.messageDigest!==source.digest:!previous)) throw failure('R3_GRANT_INVALID');
-                expectedDecision.messageDigest=d.messageDigest;
-                expectedDecision.background=g;
             }
-            if (request.research) {
-                const grant=d.background;
-                if (request.wait || !['accept','revise','enable','renew'].includes(kind) ||
-                    grant?.trial!==request.research.trial ||
+            if (research) {
+                if (wait || !resume && !['accept','revise','enable','renew'].includes(kind) ||
+                    grant?.trial!==research.trial ||
                     grant?.trial!==undefined && (!grant.integrated || typeof grant.trial!=='string' || !/^[a-f0-9]{64}$/.test(grant.trial)) ||
-                    canonical(grant?.integrated)!==canonical(request.research.integrated) ||
+                    canonical(grant?.integrated)!==canonical(research.integrated) ||
                     grant?.integrated!==undefined && (!grant.explore || !/^[a-f0-9]{40}$/.test(grant.integrated?.revision) ||
                         !Object.keys(grant.integrated.files||{}).length ||
                         !Object.entries(grant.integrated.files).every(([path,sha])=>
                             /^@integrated\/(?:[a-zA-Z]+\/)+[a-zA-Z]+\.js$/.test(path) && /^[a-f0-9]{64}$/.test(sha))) ||
-                    grant?.explore!==request.research.explore ||
+                    grant?.explore!==research.explore ||
                     grant?.explore!==undefined && (grant.explore!==true||!grant.review) ||
                     grant?.method!=='public-tree-v1'||grant.repository!=='https://github.com/lioensky/VCPToolBox.git'||
-                    grant.branch!=='main'||grant.until!==request.research.until||
-                    !Number.isSafeInteger(grant.until)||grant.until<=Date.now()||grant.until>latest||
+                    grant.branch!=='main'||grant.until!==research.until||
+                    !Number.isSafeInteger(grant.until)||!resume && (grant.until<=Date.now()||grant.until>latest)||
                     !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(grant.endpoint)||
                     !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(grant.model)||
-                    !['R3Source,TopicMemo','R3Source,TopicMemo,AgentAssistant'].includes(grant.capabilities.join())||
+                    !validPublicResources(grant)||
                     (source?d.messageDigest!==source.digest:!previous)) throw failure('R3_GRANT_INVALID');
-                expectedDecision.messageDigest=d.messageDigest;
-                expectedDecision.background=grant;
             }
-            if (request.wait) {
-                const grant=d.background;
-                if(!grant || !['enable','accept','renew'].includes(kind) || grant.method!=='text-inbox-v1' ||
+            if (wait) {
+                if(!grant || !resume && !['enable','accept','renew'].includes(kind) || grant.method!=='text-inbox-v1' ||
                     !Number.isSafeInteger(grant.count) || grant.count<1 || grant.count>12 ||
-                    grant.count!==request.wait.count || grant.until!==request.wait.until ||
-                    !Number.isSafeInteger(grant.until) || grant.until<=Date.now() || grant.until>latest ||
+                    grant.count!==wait.count || grant.until!==wait.until ||
+                    !Number.isSafeInteger(grant.until) || !resume && (grant.until<=Date.now() || grant.until>latest) ||
                     !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(grant.endpoint) ||
-                    !grant.directory?.endsWith('/inbox/'+(renew?request.grant:operationId)) ||
+                    typeof grant.directory!=='string' || !grant.directory.startsWith('/') ||
+                    /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(grant.directory) ||
+                    !(resume ? /\/inbox\/[a-f0-9-]{36}$/.test(grant.directory) :
+                        grant.directory.endsWith('/inbox/'+(renew?request.grant:operationId))) ||
                     !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(grant.model) ||
                     (source ? d.messageDigest!==source.digest : !previous)) throw failure('R3_GRANT_INVALID');
-                expectedDecision.messageDigest=d.messageDigest;
-                expectedDecision.background=grant;
+            }
+            if (native || research || wait) {
+                if (resume) expectedDecision.resumeScope=grant;
+                else {
+                    expectedDecision.messageDigest=d.messageDigest;
+                    expectedDecision.background=grant;
+                }
             }
             if (!identifier.test(sessionId) || !identifier.test(controller) || !/^local_[a-f0-9]{64}$/.test(topic) ||
                 canonical(d)!==canonical(expectedDecision)) throw failure('RESPONSIBILITY_CHANGED');

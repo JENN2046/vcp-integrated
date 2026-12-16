@@ -60,3 +60,17 @@ test('isolated enrollment pins one public fingerprint and checks the launcher ac
     await fs.symlink(pin, ready);
     await assert.rejects(prepareEnrollment(root, first), {code:'ELOOP'});
 });
+
+test('reopening a pinned profile never creates another identity if its key is missing', async t => {
+    const {desktopIdentity} = require('../modules/services/trustedConversation/isolatedEnrollment.cjs');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'r3-reopen-'));
+    t.after(() => fs.rm(root, {recursive:true, force:true}));
+    const origin = 'https://127.0.0.1:24901', fingerprint = 'c'.repeat(64);
+    await fs.writeFile(path.join(root,'enrollment.fingerprint'),fingerprint,{mode:0o600});
+    const client = {prepare: () => assert.fail('must not re-key'), existing: async () => null};
+    await assert.rejects(desktopIdentity(root,client,origin), {code:'R3_ORIGINAL_IDENTITY_REQUIRED'});
+    client.existing = async () => ({fingerprint:'b'.repeat(64)});
+    await assert.rejects(desktopIdentity(root,client,origin), {code:'R3_FINGERPRINT_MISMATCH'});
+    client.existing = async () => ({fingerprint});
+    assert.deepEqual(await desktopIdentity(root,client,origin), {fingerprint});
+});

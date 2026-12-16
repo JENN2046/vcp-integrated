@@ -1288,7 +1288,7 @@ function draftImageError(event){
 function downloadAttachment(){const item=attachmentPreview.value;if(item?.blob)saveAttachment(item.blob,item.name);}
 const steerableStates=['running','waiting_approval'];
 const coreSteeringWork=computed(()=>currentTopic.value?.coreSingle && currentTopic.value.groupMode!=='game'
- ? jobs.value.find(work=>!terminalCoreWorks.has(work.id)&&steerableStates.includes(work.state)) : null);
+ ? jobs.value.find(work=>!work.responsibilityWork&&!terminalCoreWorks.has(work.id)&&steerableStates.includes(work.state)) : null);
 const taskQuote=computed(()=>composerDraft.value.taskQuote||null);
 const quotedWork=computed(()=>jobs.value.find(work=>work.id===taskQuote.value?.id));
 const modelPicker=ref(null);
@@ -1763,7 +1763,8 @@ async function confirmSteering(context,intent,receipt){
 }
 async function rejectSteering(context,intent,error){
  const regenerating=error.status===409&&error.code==='CORE_REGENERATION_STEERING_FORBIDDEN';
- const definite=regenerating||error.status===409&&error.code==='WORK_STEERING_WINDOW_CLOSED'||
+ const definite=regenerating||error.status===403&&error.code==='WORK_CONTROL_FORBIDDEN'||
+  error.status===409&&error.code==='WORK_STEERING_WINDOW_CLOSED'||
   error.status===404&&error.code==='WORK_NOT_FOUND'||
   error.status===429&&error.code==='WORK_STEERING_LIMIT';
  if(!definite)return;
@@ -2473,7 +2474,14 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <p v-if="!responsibilities.items.length">尚未接纳长期责任</p>
      <article v-for="r in responsibilities.items" :key="r.id">
       <strong>{{({accepted:'已接纳',paused:'已暂停',withdrawn:'已停止',revoked:'已撤销'})[r.state]}} · 版本 {{r.version}}</strong>
-      <p>{{r.state==='revoked'?'委托已撤销，原文不再展示。':r.goal || '原消息已更改或不可用'}}</p>
+      <p v-if="r.state==='revoked'">委托已撤销，原文不再展示。</p>
+      <template v-else>
+       <p v-if="r.goal">已签目标{{r.intentVersion?' · 意图版本 '+r.intentVersion:''}}　{{r.goal}}</p>
+       <p v-else>原消息已更改或不可用，请重新核实。</p>
+       <details v-if="r.originalGoal && r.originalGoal!==r.goal"><summary>最初的委托原文</summary><p>{{r.originalGoal}}</p></details>
+       <details v-if="r.goal && r.understanding"><summary>当时的理解 · 对话摘录，不授予权限</summary><p>{{r.understanding}}</p></details>
+       <p v-if="r.state==='accepted' && r.goal && !r.progress">已接纳，尚未授权后台工作。可在可信桌面端直接授权，无需重发原文。</p>
+      </template>
       <template v-if="r.progress">
        <p>{{r.progress.label}} · 授权至 {{new Date(r.progress.until).toLocaleString('zh-CN')}}</p>
        <template v-if="r.progress.explore">

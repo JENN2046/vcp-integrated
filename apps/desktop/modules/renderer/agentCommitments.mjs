@@ -67,7 +67,7 @@ export function agentCommitments(container,api,refresh) {
         const count=data.items.filter(row=>['accepted','paused'].includes(row.state)).length;
         const requestCount=data.items.filter(item=>item.proposal).length;
         const blocked=data.items.filter(i=>i.review||['blocked','expired','stalled','invalidReview'].includes(i.progress?.state)).length;
-        const title=element('summary','长期责任 · '+count+(identity && data.authority!=='enrolled'?'　登记签署身份':'')+(requestCount?'　有 '+requestCount+' 项操作待确认':'')+(blocked?'　'+blocked+' 项需核对':'')+(data.mode==='offer'?'　可以接纳刚才的交代':''));
+        const title=element('summary','长期责任'+(value.responsibilities?' · '+count:'')+(identity && data.authority!=='enrolled'?'　登记签署身份':'')+(requestCount?'　有 '+requestCount+' 项操作待确认':'')+(blocked?'　'+blocked+' 项需核对':'')+(data.mode==='offer'?'　可以接纳刚才的交代':''));
         panel.hidden=false;panel.replaceChildren(title);
         if(data.messageId!==seen){
             seen=data.messageId;
@@ -75,7 +75,7 @@ export function agentCommitments(container,api,refresh) {
         }
         function waiting(parent,item) {
             if(!data.canWait)return;
-            const label=element('label','资料到齐　');
+            const label=element('label','等资料到齐　');
             const count=element('select','');
             count.setAttribute('aria-label','资料份数');
             for(let i=1;i<=12;i++){
@@ -95,7 +95,7 @@ export function agentCommitments(container,api,refresh) {
         function autonomous(parent,kind,item){
             if(!data.nativeSpace)return;
             const row=element('div','');
-            row.append(element('p','独立工作区 · '+data.nativeSpace));
+            row.append(element('p','隔离工作区 · '+data.nativeSpace));
             const access=element('select','');
             access.setAttribute('aria-label','工作区范围');
             for(const [value,label] of [['read','只读与验证'],['edit','可编辑与验证']]){
@@ -103,8 +103,9 @@ export function agentCommitments(container,api,refresh) {
             }
             const watch=element('input','');watch.type='checkbox';
             const label=element('label','');label.append(watch,' 交付后继续观察变化 ');
-            row.append(access,label);
+            row.append(label,element('br',''),access);
             control(row,kind,item,null,false,{access,watch});
+            if(data.lab || data.build)row.append(element('br',''));
             if(data.lab)control(row,kind,item,null,false,{lab:data.lab,watch});
             if(data.build){
                 control(row,kind,item,null,false,{build:data.build,watch});
@@ -149,7 +150,7 @@ export function agentCommitments(container,api,refresh) {
         }
         function control(parent,kind,item,count,research=false,native,period,candidate){
             const trial=research==='trial',compare=trial||research==='compare',scout=compare||research==='explore';
-            const button=element('button',native?.group?'多文件创造与修复':native?.build?(kind==='revise'?'修订并开发':'创造与修复'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
+            const button=element('button',native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
             button.type='button';button.disabled=pending;button.dataset.action=period?.type==='datetime-local'?'renew-precise':native?.group?'group-'+kind:native?.build?'build-'+kind:native?.lab?'lab-'+kind:trial?'trial-'+kind:compare?'compare-'+kind:scout?'public-explore-'+kind:native?.explore?'explore-'+kind:native?'native-'+kind:research?'research-'+kind:count&&!item?'accept-wait':kind;
             button.onclick=async()=>{
                 if(selected!==current||!button.isConnected||pending)return;
@@ -196,19 +197,35 @@ export function agentCommitments(container,api,refresh) {
         panel.append(element('p','同一 Agent 的有权话题共享。只有签署授权后，才会在后台工作。'));
         if(data.candidate){
             const next=element('div','');
-            next.append(element('p','刚才的消息　'+data.candidate.text));
-            autonomous(next,'accept');
-            study(next,'accept');
-            waiting(next);
+            next.className='r3-offer';
+            next.append(element('p','待核对的原话　'+data.candidate.text));
+            next.append(element('p','普通对话和即时工作无需签署。只接纳会记录目标，之后可以再授权。'));
             control(next,'accept');
+            waiting(next);
+            study(next,'accept');
+            autonomous(next,'accept');
             panel.append(next);
         }
         if(!data.items.length)panel.append(element('p','还没有接纳的责任。可直接在聊天中交代，再确认接纳。'));
         for(const item of data.items) {
             const row=element('section','');
             row.dataset.responsibility=item.id;
-            row.append(element('strong',states[item.state]+'　·　版本 '+item.version),
-                element('p',item.state==='revoked'?'委托已撤销，原文不再展示。':item.goal||'原消息已更改或不可用，请重新核实。'));
+            row.append(element('strong',states[item.state]+'　·　版本 '+item.version));
+            if(item.state==='revoked')row.append(element('p','委托已撤销，原文不再展示。'));
+            else {
+                const version=item.intentVersion?' · 意图版本 '+item.intentVersion:'';
+                row.append(element('p',item.goal?'已签目标'+version+'　'+item.goal:'原消息已更改或不可用，请重新核实。'));
+                if(item.originalGoal && item.originalGoal!==item.goal){
+                    const original=element('details','');
+                    original.append(element('summary','最初的委托原文'),element('p',item.originalGoal));
+                    row.append(original);
+                }
+                if(item.goal && typeof item.understanding==='string' && item.understanding){
+                    const understanding=element('details','');
+                    understanding.append(element('summary','当时的理解 · 对话摘录，不授予权限'),element('p',item.understanding));
+                    row.append(understanding);
+                }
+            }
             if(item.proposal){
                 row.append(element('p','PWA 提请「'+actions[item.proposal.action]+'」 · 尚未生效。请核对责任后签名，或等待请求到期。'));
             }
@@ -330,6 +347,7 @@ export function agentCommitments(container,api,refresh) {
                     field.setAttribute('aria-label','独立资料目录');field.onclick=()=>field.select();
                     row.append(element('span','独立资料目录 · 单击选中路径'),field);
                 }
+                if(info.checked)row.append(element('p','最近核对 '+fmt(info.checked)));
                 if(info.due)row.append(element('p','下次核对 '+fmt(info.due)));
                 if(info.repository) {
                     row.append(element('p','VCPToolBox · main　'+(info.head?.slice(0,12)||'正在读取版本')));
@@ -359,8 +377,9 @@ export function agentCommitments(container,api,refresh) {
             }
             if(info?.renewableGrant && item.goal && !(info.state==='delivered' && info.watch===false))renewal(row,item);
             if(item.state==='accepted'&&item.goal&&!info){
+                row.append(element('p','已接纳，尚未授权后台工作。可直接选择范围，无需重发原文。'));
+                waiting(row,item);study(row,'enable',item);
                 autonomous(row,'enable',item);
-                study(row,'enable',item);waiting(row,item);
             }
             if(['accepted','paused'].includes(item.state)) {
                 if(item.state==='accepted'||item.goal)control(row,item.state==='paused'?'resume':'pause',item);

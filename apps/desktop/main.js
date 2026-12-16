@@ -1093,18 +1093,16 @@ async function reviewTrustedApproval(window, connection, transport, sessionId, t
     });
 }
 
+const {showCommitmentReview, ownsReview} = require('./modules/services/trustedConversation/commitmentReviewWindow.cjs');
 const reviewCommitment = require('./modules/services/trustedConversation/commitments.cjs').createCommitmentReview({
     identityFor: origin => getHumanClientIdentity().existing(origin),
-    async confirm({label,detail}) {
+    async confirm(review) {
         if (humanIdentityPromptOpen || !isApprovalWindowForeground()) return false;
         humanIdentityPromptOpen=true;
         try {
             const window=mainWindow;
-            const answer=await dialog.showMessageBox(window,{
-                type:'question',title:'诺宝 · 长期责任',message:label,detail,
-                buttons:['取消','确认签名'],defaultId:0,cancelId:0,noLink:true
-            });
-            return answer.response===1 && mainWindow===window && !window.isDestroyed();
+            return await showCommitmentReview(window,review) && mainWindow===window &&
+                !window.isDestroyed() && !app.isQuitting && !isFinalizingQuit;
         } finally {humanIdentityPromptOpen=false;}
     }
 });
@@ -1183,11 +1181,14 @@ async function prepareHumanClientIdentity() {
         if (confirmation.response !== 1 || window.isDestroyed()) return;
         const current = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
         if (current?.origin !== connection.origin || !current.configured) return;
-        const identity = await getHumanClientIdentity().prepare(connection.origin);
+        const identity = isolatedR3
+            ? await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+                .desktopIdentity(APP_DATA_ROOT_IN_PROJECT, getHumanClientIdentity(), connection.origin)
+            : await getHumanClientIdentity().prepare(connection.origin);
         const action = await dialog.showMessageBox(window, {
             type: 'info', title: isolatedR3 ? '隔离版 · 可信签署身份' : '可信审批身份指纹', message: '本机签名身份',
             detail: connection.origin + '\n' + identity.fingerprint + (isolatedR3 ?
-                '\n首次登记将此指纹绑定到隔离实例。每份责任仍需单独签署。撤销身份后不能自动重新登记。' : ''),
+                '\n首次登记将此指纹绑定到隔离实例。每份责任仍需单独签署。撤销身份后不能自动重新登记。\n信任锚保存在 /dev/shm 隔离目录中。重开应用可复用，整机重启后若信任锚丢失，后台工作会暂停。' : ''),
             buttons: ['关闭', '登记或核实准入', '撤销登记'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (!action.response || window.isDestroyed()) return;
@@ -1201,7 +1202,7 @@ async function prepareHumanClientIdentity() {
             });
             if (decision.response !== 1 || window.isDestroyed()) return;
             await transport.revoke((await transport.authenticate()).session.sessionId);
-            await dialog.showMessageBox(window, { type: 'info', message: '正式 Core 已确认撤销本机登记。' });
+            await dialog.showMessageBox(window, { type: 'info', message: isolatedR3 ? '隔离服务已撤销本机签署登记。' : '正式 Core 已确认撤销本机登记。' });
             return;
         }
         if (isolatedR3) {
@@ -1237,7 +1238,9 @@ async function prepareHumanClientIdentity() {
             event ? () => event.expiresAt > Date.now() : undefined);
     } catch (error) {
         await dialog.showMessageBox({
-            type: 'error', title: '可信审批身份', message: '可信审批身份暂不可用。', detail: trustedApprovalErrorCode(error)
+            type: 'error', title: isolatedR3 ? '隔离版 · 签署身份' : '可信审批身份',
+            message: isolatedR3 ? '暂时无法确认签署身份。请核对本机原密钥库、签署登记及隔离服务。' : '可信审批身份暂不可用。',
+            detail: trustedApprovalErrorCode(error)
         });
     } finally {
         humanIdentityPromptOpen = false;
@@ -1463,7 +1466,7 @@ if (!gotTheLock) {
             setImmediate(() => {
                 // WebContentsView 不由 BrowserWindow.fromWebContents() 解析，
                 // 因此可与普通 VChat 壳窗口可靠区分。
-                if (contents.isDestroyed() || !BrowserWindow.fromWebContents(contents)) return;
+                if (contents.isDestroyed() || ownsReview(contents) || !BrowserWindow.fromWebContents(contents)) return;
                 // <webview> guests (side-pane browser) route their popups through modules/ipc/browserHandlers.js
                 if (contents.getType() === 'webview' || desktopHandlers.ownsNativeAdminWindow(contents)) return;
                 protectApplicationNavigation(contents);

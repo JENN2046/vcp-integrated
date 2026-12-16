@@ -38,6 +38,20 @@ async function check(file, fingerprint) {
     }
 }
 
+// Never generate a replacement key when a previously pinned identity is missing.
+async function desktopIdentity(profile, client, origin) {
+    const pin = path.join(profile, 'enrollment.fingerprint');
+    const pinned = await fs.lstat(pin).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+    });
+    if (!pinned) return client.prepare(origin);
+    const identity = await client.existing(origin);
+    if (!identity) throw failure('R3_ORIGINAL_IDENTITY_REQUIRED');
+    await check(pin, identity.fingerprint);
+    return identity;
+}
+
 async function prepareEnrollment(profile, fingerprint) {
     await publishFingerprint(profile, fingerprint);
     const ready = path.join(profile, 'enrollment.ready');
@@ -49,4 +63,4 @@ async function prepareEnrollment(profile, fingerprint) {
     throw failure('R3_ENROLLMENT_NOT_READY');
 }
 
-module.exports = { prepareEnrollment };
+module.exports = { prepareEnrollment, desktopIdentity };
