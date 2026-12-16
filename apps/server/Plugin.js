@@ -2066,7 +2066,12 @@ class PluginManager extends EventEmitter {
         const pluginSpecificArgs = { ...toolArgs };
         const binding = this._toolBinding(plugin);
         const bindings = nativeExecution.toolBindings();
-        const sameTarget = () => (!binding || (this.plugins.get(toolName) === plugin && this._toolBinding(plugin) === binding)) &&
+        // These Core routes never send to a registered desktop. A registration
+        // change cannot replace their server-authorized memory or topic owner.
+        const localRoute = nativeExecution.isCoreTurn() && (
+            (['DeepMemo', 'TopicMemo'].includes(toolName) && nativeExecution.currentCoreMemory()) ||
+            (toolName === 'TopicSponsor' && nativeExecution.currentCoreSponsor()));
+        const sameTarget = () => !!localRoute || (!binding || (this.plugins.get(toolName) === plugin && this._toolBinding(plugin) === binding)) &&
             (bindings ? (Object.hasOwn(bindings, toolName) ? bindings[toolName] : undefined) === binding
                 : !binding || !nativeExecution.isCoreTurn());
         const refuse = message => {

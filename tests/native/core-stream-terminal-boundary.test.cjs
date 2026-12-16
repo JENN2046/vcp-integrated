@@ -161,6 +161,8 @@ for(const [name,frames] of [
     ['an additional complete textual tool batch',chunk(prefix+'\n'+toolText('Again'),'stop')+done],
     ['an additional incomplete textual tool marker',chunk(prefix+'\n<<<[TOOL_REQUEST]','stop')+done],
     ['an additional native function batch',chunk(prefix)+native+done],
+    ['a malformed legacy function marker',chunk(prefix)+
+        'data: {"choices":[{"index":0,"delta":{"function_call":false},"finish_reason":"stop"}]}\n\n'+done],
     ['a standalone partial native tool tag at EOF',chunk(prefix+'\n<function','stop')+done],
     ['a malformed terminal delta after a prior preview',chunk(prefix)+
         'data: {"choices":[{"index":0,"delta":"not an object","finish_reason":"stop"}]}\n\n'+done]

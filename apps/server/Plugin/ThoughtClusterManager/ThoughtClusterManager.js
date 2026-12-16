@@ -7,6 +7,7 @@ const chainSource = require('../RAGDiaryPlugin/chainSource');
 const { resolveSafePath, assertSafePath } = require('../../modules/safeFilePath');
 
 async function clusterPathFor(name) {
+    if (typeof name !== 'string' || !name.endsWith('簇')) throw Error('Expected a thought cluster folder');
     return assertSafePath(DAILYNOTE_DIR, resolveSafePath(DAILYNOTE_DIR, name, {singleSegment:true}));
 }
 

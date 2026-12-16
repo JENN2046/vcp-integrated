@@ -588,12 +588,12 @@ async function fetchWithRetry(
 
       // Only the trusted initial provider response can reserve a continuation.
       // An opaque 429 is not proof that another attempt is safe.
-      if (nativeContext.isPrivateOwnerTurn() && response.status===429 && !(modelFallbackCandidates?.length>1)) {
-        if (initialRateLimit && i===0 && !response.redirected && rate.has(await providerCode(response)))
+      if (nativeContext.isPrivateOwnerTurn() && response.status===429) {
+        if (initialRateLimit && !(modelFallbackCandidates?.length>1) && i===0 && !response.redirected && rate.has(await providerCode(response)))
           initialRateLimit.refused(url,attemptOptions.body);
         return response;
       }
-      if (nativeContext.isPrivateOwnerTurn() && response.status>=500) return response;
+      if (nativeContext.isPrivateOwnerTurn() && (response.status===401 || response.status>=500)) return response;
       let shouldRetryStatus = response.status === 500 || response.status === 502 || response.status === 503 || response.status === 504 || response.status === 429;
       let retryMessage = response.statusText;
 

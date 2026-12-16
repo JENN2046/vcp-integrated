@@ -56,6 +56,7 @@ async function fileCases(manager, name, dir) {
             command2: 'ReadFile', path2: missing.path };
         await assert.rejects(invoke(mixed), /ENOENT/);
         assert.equal(events[3].errorCode, 'TOOL_PARTIAL');
+        assert.equal(events[3].outcome, 'unknown');
         assert.deepEqual(events[3].value.items.map(item => item.effect), ['accepted', 'none']);
         await assert.rejects(invoke(mixed), /UNCONFIRMED/);
         assert.equal(dispatches.length, 4);

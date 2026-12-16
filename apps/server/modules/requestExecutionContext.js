@@ -172,7 +172,12 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
                 else if (receipt.value?.items && value && typeof value === 'object') {
                     value = { ...value, fileReceipt: receipt.value };
                 }
-                if (errorCode === 'TOOL_PARTIAL') context.toolRun.unconfirmed = toolError('NATIVE_TOOL_RESULT_UNCONFIRMED');
+                if (errorCode === 'TOOL_PARTIAL') {
+                    // A failed write can coexist with accepted siblings. Persist
+                    // the unresolved effect independently of the live ALS fence.
+                    outcome = 'unknown';
+                    context.toolRun.unconfirmed = toolError('NATIVE_TOOL_RESULT_UNCONFIRMED');
+                }
             } else if (began && !deniedCode && /^TOOL_(READ_FAILED|READ_RETURNED|NOT_SENT|PARTIAL)$/.test(errorCode)) {
                 errorCode = 'NATIVE_TOOL_ERROR';
             }

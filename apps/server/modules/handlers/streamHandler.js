@@ -382,7 +382,7 @@ class StreamHandler {
                 (nativeReason != null && (typeof nativeReason !== 'string' || !normalNativeStop.test(nativeReason))) ||
                 [delta, msg].some(part =>
                   (part?.content != null && typeof part.content !== 'string') ||
-                  (part?.role != null && part.role !== 'assistant') ||
+                  (part?.role != null && part.role !== 'assistant') || part?.function_call != null ||
                   (part?.tool_calls != null && !Array.isArray(part.tool_calls)))) invalidPayload = true;
           }
           if (

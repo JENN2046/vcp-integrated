@@ -40,6 +40,7 @@ test('Admin, RAG and ThoughtClusterManager resolve one generation while optional
     assert.deepEqual(manager.metaThinkingChains,body);
     await fs.mkdir(path.join(diary,'回声簇'),{recursive:true});
     await fs.writeFile(path.join(diary,'回声簇','note.md'),'SYNTHETIC-LIGHTHOUSE');
+    assert.equal(plugin('ThoughtClusterManager',{command:'ListClusters',clusterName:'Other'}).status,'error');
     const list=()=>plugin('ThoughtClusterManager',{command:'ListClusters',chainName:'default'});
     assert.match(list().result,/SYNTHETIC-LIGHTHOUSE/);
     await fs.unlink(path.join(diary,'回声簇','note.md'));

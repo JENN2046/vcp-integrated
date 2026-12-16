@@ -797,9 +797,6 @@ class NonStreamHandler {
           const recursionAiResponse = recursionReadResult.response;
 
           if (recursionAiResponse.ok) {
-            if (!recursionReadResult.response.ok) sink.onUpstreamError?.({
-              status: recursionReadResult.response.status, phase: 'tool_loop'
-            });
             validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(recursionReadResult);
             const recursionText = recursionReadResult.text;
             noteUpstreamUsage(recursionText);
@@ -826,6 +823,7 @@ class NonStreamHandler {
             recursionDepth++;
             continue;
           }
+          sink.onUpstreamError?.({status: recursionAiResponse.status, phase: 'tool_loop'});
           break; // 后续上游失败，不提交交互时间。
         }
 
@@ -958,11 +956,10 @@ class NonStreamHandler {
         });
         const recursionAiResponse = recursionReadResult.response;
 
-        if (!recursionAiResponse.ok) break;
-
-        if (!recursionReadResult.response.ok) sink.onUpstreamError?.({
-          status: recursionReadResult.response.status, phase: 'tool_loop'
-        });
+        if (!recursionAiResponse.ok) {
+          sink.onUpstreamError?.({status: recursionAiResponse.status, phase: 'tool_loop'});
+          break;
+        }
         validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(recursionReadResult);
         const recursionText = recursionReadResult.text;
         noteUpstreamUsage(recursionText);

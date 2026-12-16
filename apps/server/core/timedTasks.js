@@ -92,6 +92,7 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
             fence();
             const result = await execution.runCoreTurn({
                 ...nativeContext?.(work, topic, signal, fence, identity),
+                toolBindings: identity.config.toolBindings,
                 workId: work.id, requestId: task.taskId, workspace: topic.workspace,
                 clientKind: topic.actor?.kind, signal, fence,
                 agentAlias: agent.agentAlias, agentPrompt: agent.systemPrompt,
@@ -115,6 +116,7 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
                 coreNativeAuthority: createWorkAuthority(grantsForTopic?.(topic) || readNativeGrants, topic.workspace,
                     speaker || topic.ownerId, fence, { kind: 'owner', ...(agent.promptPolicy === 'native-alias-snapshot' && agent.agentAlias && { alias: agent.agentAlias }) })
             }, () => pluginManager.processToolCall(task.tool_call.tool_name, args, null, 'scheduler'));
+            if (settled?.outcome === 'unknown') return { state: 'unknown', code: 'CORE_TIMED_RESULT_UNCONFIRMED' };
             if (!settled || settled.outcome !== 'returned') {
                 return { state: 'rejected', code: settled?.errorCode || 'NATIVE_TOOL_REJECTED' };
             }

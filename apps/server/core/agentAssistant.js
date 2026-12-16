@@ -189,6 +189,7 @@ class CoreAgentAssistant {
         const body = structuredClone(packet);
         try {
             await native.runCoreTurn({
+                toolBindings: JSON.parse(work.frozen_config_json || '{}').toolBindings,
                 coreNativeAuthority: createWorkAuthority(grantReader, topic.workspace,
                     'aa:' + identity.agentBaseName, fence, persona),
                 ...(persona?.prompt !== undefined && { agentAlias: persona.alias, agentPrompt: persona.prompt }),
@@ -203,7 +204,8 @@ class CoreAgentAssistant {
                         this.store.db.prepare("INSERT INTO core_aa_attempts VALUES(?,?,'dispatched')")
                             .run(invocationId, taskId);
                     },
-                    onToolSettled: ({ invocationId }) => {
+                    onToolSettled: ({ invocationId, outcome }) => {
+                        if (outcome === 'unknown') return; // retain the task's original dispatched attempt
                         const saved = this.store.db.prepare(
                             "UPDATE core_aa_attempts SET state='settled' WHERE id=? AND task_id=? AND state='dispatched'"
                         ).run(invocationId, taskId);

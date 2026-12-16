@@ -292,3 +292,67 @@ test('SIGKILL after an explicit refusal leaves one original Work and no free rep
         assert.equal(reopened.work(id).status,'cancelled');
     }finally{reopened.db.close();}
 });
+
+test('ordinary Work never cycles through fallback candidates after auth, ambiguous or ineligible rate rejection', async t => {
+    const provider = await localProvider(t);
+    const {chat} = host(provider);
+    chat.config.apiRetries = 4;
+    chat.config.semanticModelRouter = { isRoutingModel:()=>true, resolveRoute:async()=>({
+        active:true, candidates:['synthetic-a','synthetic-b'], selectedModel:'synthetic-a'
+    }) };
+    const f = await coreFixture(t,chat);
+    const phone = await f.mobile();
+    for (const [i,code] of [undefined,'insufficient_quota','rate_limit_exceeded','invalid_token'].entries()) {
+        const before = provider.calls.length;
+        provider.setReply((_body,res)=>res.writeHead(code==='invalid_token'?401:429)
+            .end(JSON.stringify({error:{code}})));
+        const {route}=await f.define({topicId:'fallback-'+i});
+        const {id}=await phone.call(route+'/send',{requestId:randomUUID(),text:'one attempt'},202);
+        await wait(()=>f.core.store.work(id).status==='failed','rejection settled');
+        assert.deepEqual(provider.calls.slice(before).map(c=>c.model),['synthetic-a']);
+    }
+});
+
+test('mixed write receipts survive restart as unresolved with child evidence, discussion cannot replay', async t=>{
+    const native=require(BOX+'/modules/requestExecutionContext');
+    const {receiptFor}=require(BOX+'/modules/fileOperationReceipt');
+    const provider=await localProvider(t);
+    const {chat}=host(provider);
+    let calls=0;
+    const turn=chat.executeTurn.bind(chat);
+    chat.executeTurn=async (...args)=>{
+        if (calls) return turn(...args);
+        native.assertDispatch();
+        return native.trackToolInvocation({pluginName:'Mixed'}, dispatch=>dispatch((invocation,report)=>{
+            calls++;
+            report(receiptFor({command1:'WriteFile',command2:'WriteFile'},[
+                {index:1,command:'WriteFile',status:'success'}, {index:2,command:'WriteFile',status:'error'}
+            ],'error','stdio'));
+            throw Error('fixture unknown write');
+        }));
+    };
+    const f=await coreFixture(t,chat);
+    const topic=await f.define({});
+    const phone=await f.mobile();
+    const send=text=>phone.call(topic.route+'/send',{requestId:randomUUID(),text},202);
+    const {id}=await send('mix');
+    await wait(()=>f.core.store.work(id).status==='review_required','unknown write held');
+    const read=()=>{
+        const {store}=f.core;
+        assert.ok(store.unresolved(id));
+        const row=store.db.prepare('SELECT * FROM work_invocations WHERE work_id=?').get(id);
+        assert.equal(row.status,'unknown');
+        assert.equal(row.error_code,'TOOL_PARTIAL');
+        assert.deepEqual(JSON.parse(row.result_json).items.map(x=>x.effect),['accepted','unknown']);
+        assert.equal(require(BOX+'/core/workRecovery').readEvidence(store,id)[0].state,'unknown');
+        assert.equal(store.work(id).reply_message_id,null);
+    };
+    read();
+    await f.restart();
+    read();
+    const ask=await send('what happened?');
+    await wait(()=>f.core.store.work(ask.id).status==='completed','discussion');
+    assert.match(JSON.stringify(provider.calls[0]),/unknownTools.*1/);
+    assert.equal(calls,1);
+    read();
+});
