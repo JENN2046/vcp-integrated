@@ -1,0 +1,79 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomBytes } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+const { host, core, model, files } = require('./settings.cjs');
+const token = () => randomBytes(32).toString('hex');
+const server = path.resolve(__dirname, '../../../apps/server');
+
+function create(file, data) {
+    if (!fs.existsSync(file)) fs.writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data, null, 2),
+        { mode: 0o600, flag: 'wx', flush: true });
+}
+
+async function seed() {
+    const { CoreStore } = require('../../../apps/server/core/store');
+    const { LocalWorkspace, localTopicKey } = require('../../../apps/server/core/localWorkspace');
+    const store = new CoreStore(path.join(core.VCP_CORE_DATA_DIR, 'core.sqlite'), core.VCP_CORE_WORKSPACE);
+    try {
+        const local = new LocalWorkspace(store, core.VCP_CORE_WORKSPACE);
+        const ownerId = 'nobao', topicId = 'default', ownerType = 'agent';
+        const key = localTopicKey(ownerType, ownerId, topicId);
+        const config = {
+            name: '诺宝 · R1.1', model, streamOutput: true,
+            systemPrompt: '你是诺宝，和 Jenn 一起在 Linux 隔离工作区协作。仅处理合成资料，禁止外部访问。工作区绝对路径为 ' + files +
+                '。使用 ServerFileOperator 操作其中的文件，先检查再写入。需要工具时使用 VCP 原生格式，等待真实回执再报告。' +
+                '\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerFileOperator「末」,\ncommand:「始」ListAllowedDirectories「末」\n<<<[END_TOOL_REQUEST]>>>' +
+                '\n可联系小竹 (AgentAssistant)，使用 VCPTaskAssistant、ScheduleManager、LightMemo。日记本为 nobao。',
+            executionPolicy: { userName: 'Jenn', enableVcpToolInjection: true }
+        };
+        if (!local.ownerRecord(ownerType, ownerId)) await local.defineAgent(ownerId, { config }, () => {});
+        if (!store.db.prepare('SELECT 1 FROM core_topics WHERE id=?').get(key))
+            await local.define(key, { ownerId, topicId, ownerType, name: '主要对话', config, createdAt: Date.now() });
+    } finally { store.db.close(); }
+}
+
+async function prepare() {
+    const { R11_API_URL: url, R11_API_KEY: key } = process.env;
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url) || new URL(url).origin !== url || !key) throw Error('Local provider required');
+    for (const dir of [host, files, ...['core','apps/server','home','tmp','plugin-state','plugins','diary','vector','aa','rag','onering']
+        .map(name => path.join(host, name))]) {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        if (fs.realpathSync(dir) !== dir || fs.statSync(dir).uid !== process.getuid() ||
+            (dir !== files && fs.statSync(dir).mode & 0o077)) throw Error('Private directory required: ' + dir);
+    }
+    const env = { PATH: '/usr/bin:/bin', HOME: host + '/home', TMPDIR: host + '/tmp' };
+    if (!fs.existsSync(host + '/ca.pem') && !fs.existsSync(host + '/tls.key'))
+        execFileSync('openssl', ['req','-x509','-newkey','rsa:3072','-nodes','-days','365','-subj','/CN=127.0.0.1',
+            '-addext','subjectAltName=IP:127.0.0.1','-keyout',host + '/tls.key','-out',host + '/ca.pem'], { env, stdio: 'ignore' });
+    create(host + '/admin.json', { username: 'repair11', password: token() });
+    const admin = JSON.parse(fs.readFileSync(host + '/admin.json'));
+    create(host + '/apps/server/config.env', '# R1.1 isolated ToolBox\n');
+    create(host + '/aa/config.json', { agents: [{ baseName: 'ZHU', chineseName: '小竹', modelId: model,
+        systemPrompt: '你是小竹，协助诺宝核对合成任务。仅处理本机隔离资料。', maxOutputTokens: 4096 }] });
+    create(host + '/core/native-capability-grants.json', { version: 3, workspace: core.VCP_CORE_WORKSPACE,
+        agents: { nobao: { diaries: ['nobao'] } }, personalMemory: { nobao: 'nobao' } });
+    create(host + '/records.json', { enabled: true, captureMultimodal: false, autoCleanupEnabled: false });
+    process.env.VCP_NATIVE_PLUGIN_STATE_DIR = host + '/plugin-state';
+    const state = require('../../../apps/server/modules/nativePluginState');
+    const { discoverLegacyManifestRecordsFromRoot } = require('../../../apps/server/modules/pluginRootResolver');
+    const { records } = await discoverLegacyManifestRecordsFromRoot({ rootPath: server + '/Plugin', source: 'core' });
+    const defaults = ['FileOperator','VCPLog','AgentAssistant','VCPTaskAssistant','ScheduleManager','ScheduleBriefing',
+        'TimedTaskQuery','ImageProcessor','DailyNote','DailyNoteManager','LightMemo','RAGDiaryPlugin','OneRing',
+        'ToolCallRecordQuery','DynamicToolBridge','VCPTavern','VCPSleep'];
+    for (const folder of defaults) {
+        const record = records.find(r => r.folderName === folder);
+        if (!record) throw Error('Missing native manifest: ' + folder);
+        if (await state.read(folder)) continue;
+        const configText = folder === 'FileOperator' ? 'ALLOWED_DIRECTORIES="' + files + '"\nDEFAULT_DOWNLOAD_DIR="' + files + '"\n' : '';
+        await state.write(folder, { enabled: true, name: record.name, contract: state.contract(record.manifest), configText });
+    }
+    await seed();
+    // Native trust holds the upstream port. Issue an isolated vault for each relay lifetime.
+    const vaultDir = fs.mkdtempSync(host + '/tmp/relay-');
+    require('../../../apps/server/modules/localTrustVault').initializeLocalTrust({ vaultDir, password: admin.password,
+        fields: { API_URL: url, API_Key: key, Key: token(), VCP_Key: token(), AdminUsername: admin.username } });
+    return vaultDir;
+}
+module.exports = prepare;

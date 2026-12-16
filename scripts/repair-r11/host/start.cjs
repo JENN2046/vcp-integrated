@@ -1,0 +1,118 @@
+'use strict';
+process.umask(0o077);
+const fs = require('node:fs');
+const path = require('node:path');
+const https = require('node:https');
+const http = require('node:http');
+const { spawn, execFileSync } = require('node:child_process');
+const { host, core, origin, tls, http: port, files, model } = require('./settings.cjs');
+const address = '127.0.0.1';
+const server = host + '/apps/server';
+const source = path.resolve(__dirname, '../../..');
+
+function launch(vault) {
+    const args = ['--die-with-parent','--new-session','--unshare-pid','--unshare-ipc','--unshare-uts',
+        '--proc','/proc','--dev','/dev','--tmpfs','/tmp','--ro-bind','/usr','/usr','--symlink','usr/bin','/bin',
+        '--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64','--ro-bind','/etc/hosts','/etc/hosts',
+        '--ro-bind',process.execPath,'/opt/bin/node','--ro-bind',__dirname + '/loopback.cjs','/opt/loopback.cjs',
+        '--bind',host,host,'--bind',files,files,'--ro-bind',source + '/apps/desktop',host + '/apps/desktop',
+        '--ro-bind',source + '/packages',host + '/packages'];
+    // Keep relative native imports and hard-coded data paths (including VCPTimedContacts)
+    // intact. Only the writable layout persists outside this mount namespace.
+    fs.cpSync(source + '/apps/server/ToolConfigs', server + '/ToolConfigs', {recursive: true, force: false});
+    for (const name of fs.readdirSync(source + '/apps/server')) {
+        if (/\.(js|cjs)$/.test(name) || ['Plugin','node_modules','AdminPanel-Vue','rust-vexus-lite','shared','vendor',
+            'modules','core','routes','TVStxt','ShootingOperationsPackages','package.json'].includes(name))
+            args.push('--ro-bind',source + '/apps/server/' + name,server + '/' + name);
+        if (['SemanticModelRouter.json','preprocessor_order.json','rag_params.json','toolApprovalConfig.json',
+            'toolbox_map.json','pluginStoreSources.json'].includes(name) && !fs.existsSync(server + '/' + name))
+            fs.copyFileSync(source + '/apps/server/' + name, server + '/' + name, fs.constants.COPYFILE_EXCL);
+    }
+    args.push('--chdir',server,'/opt/bin/node','server.js');
+    const env = {
+        ...core, HOME: host + '/home', TMPDIR: host + '/tmp', LANG: 'C.UTF-8', PATH: '/opt/bin:/usr/bin:/bin',
+        NODE_OPTIONS: '--require=/opt/loopback.cjs', TZ: 'Asia/Taipei', DEFAULT_TIMEZONE: 'Asia/Taipei',
+        PORT: String(port), VCP_LOCAL_LISTEN_HOST: address, VCP_LOCAL_TRUST_DIR: vault,
+        VCP_CORE_DEFAULT_AGENT_MODEL: model, VCP_CORE_RECOVERY_ADVICE: '1', VCP_CORE_CONTINUITY: '1',
+        VCP_CORE_AA_HIGHLIGHTS: '1', VCP_CORE_REMOTE_SESSION_HOURS: '720',
+        VCP_CORE_CDS_BINARY: host + '/apps/desktop/modules/services/chatDataService/bin/linux-x64/vcp_chat_data_service',
+        VCP_PLUGIN_DATA_DIR: host + '/plugins', VCP_NATIVE_PLUGIN_STATE_DIR: host + '/plugin-state',
+        VCP_TOOL_CALL_RECORDS_CONFIG_PATH: host + '/records.json', VCP_TOOL_CALL_RECORDS_DB_PATH: host + '/records.sqlite',
+        AA_NATIVE_STATE_DIR: host + '/aa', RAG_NATIVE_STATE_DIR: host + '/rag', ONERING_NATIVE_STATE_DIR: host + '/onering',
+        KNOWLEDGEBASE_ROOT_PATH: host + '/diary', KNOWLEDGEBASE_STORE_PATH: host + '/vector',
+        WhitelistEmbeddingModel: 'gemini-embedding-2', VECTORDB_DIMENSION: '3072', TDB_KNOWLEDGE_ENABLED: 'false',
+        MultiModalModel: model, MultiModalPrompt: 'Describe both colors and layout of this synthetic test pattern in English in at least 30 words.',
+        ApiRetries: '1', MaxVCPLoopNonStream: '5', MaxVCPLoopStream: '5'
+    };
+    const log = fs.openSync(host + '/server.log','a');
+    const child = spawn('/usr/bin/bwrap',args,{ env, stdio: ['pipe',log,log] });
+    fs.closeSync(log);
+    return child;
+}
+
+function proxy() {
+    const front = https.createServer({ key: fs.readFileSync(host + '/tls.key'), cert: fs.readFileSync(host + '/ca.pem') });
+    const sockets = new Set();
+    front.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
+    function forward(req, socket, head) {
+        const url = new URL(req.url, origin);
+        if (url.origin !== origin || req.headers.host !== url.host || (req.headers.origin && req.headers.origin !== origin) ||
+            !/^\/(core\/(api|ws)|mobile|admin_api|AdminPanel)(\/|$)/.test(url.pathname) ||
+            url.pathname.startsWith('/core/api/human-client')) {
+            return head ? socket.destroy() : socket.writeHead(403).end();
+        }
+        const headers = { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': url.host, 'x-forwarded-for': address };
+        const back = http.request({ host: address, port, method: req.method, path: url.pathname + url.search, headers });
+        back.on('error', () => head || socket.headersSent ? socket.destroy() : socket.writeHead(502).end());
+        socket.on('close', () => back.destroy());
+        back.on('response', response => {
+            if (head) { socket.destroy(); return response.destroy(); }
+            socket.writeHead(response.statusCode, response.headers);
+            response.on('error', () => socket.destroy()).pipe(socket);
+        });
+        if (!head) return req.pipe(back);
+        back.on('upgrade', (response, remote, remainder) => {
+            socket.write('HTTP/1.1 101 Switching Protocols\r\n');
+            for (const [name,value] of Object.entries(response.headers)) socket.write(name + ': ' + value + '\r\n');
+            socket.write('\r\n');
+            if (head.length) remote.write(head);
+            if (remainder.length) socket.write(remainder);
+            socket.on('error', () => remote.destroy()).on('close', () => remote.destroy());
+            remote.on('error', () => socket.destroy()).on('close', () => socket.destroy());
+            remote.pipe(socket).pipe(remote);
+        });
+        back.end();
+    }
+    front.on('request', forward).on('upgrade', forward);
+    front.listen(tls, address);
+    return () => { front.close(); for (const s of sockets) s.destroy(); };
+}
+
+async function start() {
+    fs.mkdirSync(host, { recursive: true });
+    const fd = fs.openSync(host + '/lock','a');
+    execFileSync('/usr/bin/flock', ['-n','3'], { stdio: ['ignore','ignore','ignore',fd] });
+    const vault = await require('./prepare.cjs')();
+    const child = launch(vault);
+    let close = () => {};
+    function stop() { close(); child.stdin.end(); }
+    process.once('SIGTERM', stop).once('SIGINT', stop);
+    child.once('exit', (code, signal) => {
+        clearInterval(timer);
+        close();
+        fs.rmSync(vault, { recursive: true });
+        process.exitCode = code ?? (signal === 'SIGTERM' ? 0 : 1);
+    });
+    const timer = setInterval(() => {
+        const req = http.get({ host: address, port, path: '/mobile/api/connection',
+            headers: { host: new URL(origin).host, 'x-forwarded-proto': 'https' } }, res => {
+            res.resume();
+            if (res.statusCode !== 200 || child.exitCode !== null || child.stdin.writableEnded) return;
+            clearInterval(timer);
+            close = proxy();
+            console.log('Core ' + origin);
+        });
+        req.on('error', () => {});
+    }, 300);
+}
+start().catch(error => { console.error(error.message); process.exitCode = 1; });
