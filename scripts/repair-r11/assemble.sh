@@ -1,0 +1,38 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+stage=$(realpath -e "${1:?packaged linux-unpacked path}")
+out=${2:?destination}
+test ! -e "$out" && [[ "$out" = /* ]] || exit 2
+git diff --quiet HEAD -- apps packages scripts
+mkdir -p "$out/bin" "$out/vcp-integrated"
+install -m700 "$(node -p process.execPath)" "$out/bin/node"
+install -m600 "$(dirname "$(node -p process.execPath)")/../LICENSE" "$out/bin/LICENSE.node"
+cp -a "$stage" "$out/linux-unpacked"
+install -m700 scripts/repair-r11/product.sh "$out/product.sh"
+git archive HEAD apps/server apps/desktop/scripts/build-shared-renderer-rules.cjs apps/desktop/modules apps/desktop/VCPDistributedServer apps/desktop/package.json apps/desktop/package-lock.json packages scripts/repair-r11 |tar xf - -C "$out/vcp-integrated"
+dest=$out/vcp-integrated
+for rel in apps/server/Plugin/NativeSync/mobile-dist apps/server/AdminPanel-Vue/dist apps/desktop/modules/services/chatDataService/bin/linux-x64; do
+    mkdir -p "$dest/$rel"
+    cp -a "$rel/." "$dest/$rel/"
+done
+for file in apps/server/rust-vexus-lite/vexus-lite.linux-x64-gnu.node apps/server/Plugin/{CodeSearcher/CodeSearcher,DailyNoteSearcher/DailyNoteSearcher}-x86_64-unknown-linux-gnu; do
+    install -D -m700 "$file" "$dest/$file"
+done
+for rel in apps/server/node_modules apps/server/Plugin/FileOperator/node_modules; do
+    mkdir -p "$dest/$rel"
+    rsync -a --safe-links --exclude=.cache --exclude=.npmrc --exclude=.env "$rel/" "$dest/$rel/"
+done
+for side in desktop server; do
+    p="$dest/apps/$side/node_modules/@vcp"
+    mkdir -p "$p"
+    ln -s ../../../../packages/core-rules "$p/core-rules"
+done
+ln -s ../../../desktop/modules/chat/historyWindow "$dest/apps/server/node_modules/@vcp/native-history-window"
+for dep in axios cheerio turndown; do
+    ln -s "../../server/node_modules/$dep" "$dest/apps/desktop/node_modules/$dep"
+done
+(cd "$dest"; "$out/bin/node" apps/desktop/scripts/build-shared-renderer-rules.cjs)
+git rev-parse HEAD > "$out/VERSION"
+(cd "$out"; find . -type f ! -path ./FILES.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > FILES.sha256)

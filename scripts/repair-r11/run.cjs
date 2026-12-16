@@ -27,7 +27,10 @@ const env={R11_ROOT:root,R11_TLS_PORT:port,R11_HTTP_PORT:process.env.R11_HTTP_PO
     HOME:root+'/home',PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LANG:'C.UTF-8',TMPDIR:root+'/tmp',
     XDG_RUNTIME_DIR:root+'/runtime',TZ:'Asia/Taipei'};
 const qa=process.env.R11_TEST_PORT;
-if(qa)env.R11_TEST_PORT=qa;
+if(qa){
+    if (!/^\d+$/.test(qa)||Number(qa)<1024||Number(qa)>65535)throw Error('Invalid QA port');
+    env.R11_TEST_PORT=qa;
+}
 const channel=relay(qa&&process.env.R11_FIXTURE?{fixture:require(process.env.R11_FIXTURE)}:{});
 let host,desktop,ending=false,quitting=false;
 function child(command,args,options){
@@ -37,7 +40,7 @@ function child(command,args,options){
 }
 function startHost(){
     host=child(process.execPath,[path.join(__dirname,'host/start.cjs')],{...env,
-        ...(qa&&{R11_TEST_PORT:qa}),R11_API_URL:'http://127.0.0.1:'+channel.server.address().port,R11_API_KEY:channel.token});
+        R11_API_URL:'http://127.0.0.1:'+channel.server.address().port,R11_API_KEY:channel.token});
     return host;
 }
 function ready(){
@@ -59,7 +62,7 @@ const control=net.createServer(c=>{
         if(cmd==='stop'){c.end('stopping\n');stop();}
         else if(qa&&cmd==='offline'){host.kill('SIGTERM');await host.done;c.end('offline\n')}
         else if(qa&&cmd==='online'&&host.exitCode!==null){try{startHost();await waitHost();c.end('online\n')}catch{c.end('error\n')}}
-        else if(cmd==='focus'){request('focus');c.end('running\n')}
+        else if(cmd==='focus'){if(!ending&&!quitting)request('focus');c.end('running\n')}
         else c.end('running\n');
     });
 });

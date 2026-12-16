@@ -114,3 +114,6 @@ coverage.xml
 /modules/renderer/toolBatchRegions.js
 /modules/renderer/toolResultRegions.js
 /VCPDistributedServer/Plugin/CodeSearcher/CodeSearcher-*
+
+# Generated Linux assistant runtime staged by the native release build.
+/rust_assistant_engine/runtime/

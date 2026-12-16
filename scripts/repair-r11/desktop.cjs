@@ -13,7 +13,7 @@ execFileSync('/usr/bin/gnome-keyring-daemon',['--unlock','--components=secrets']
 const settings=path.join(profile,'settings.json'), workspace=path.join(root,'workspace');
 if (!fs.existsSync(settings)) fs.writeFileSync(settings,JSON.stringify({
     userName:'Jenn',nativeWsAuthMode:'core',enableDistributedServer:true,enableVcpNotifications:true,
-    enableVcpToolInjection:true,enableContextCompaction:false,enableAssistant:false,
+    enableVcpToolInjection:true,enableContextCompaction:false,assistantEnabled:false,
     workspaces:[{id:'r11',alias:'R11',path:workspace,enabled:true}],activeWorkspaceId:'r11'
 },null,2),{flag:'wx',mode:0o600});
 const defaults=path.join(profile,'VCPDistributedServer/plugin-state');
@@ -38,7 +38,7 @@ if(!fs.existsSync(profile+'/.vcp-core/device.json')&&!fs.existsSync(profile+'/.v
     env.VCPCHAT_CORE_PAIR_CODE=JSON.parse(raw).pairingCode;
 }
 const args=['--password-store=gnome-libsecret','--disable-background-networking','--ozone-platform=x11','--disable-gpu'];
-if(process.env.R11_TEST_PORT)args.push('--remote-debugging-port='+Number(process.env.R11_TEST_PORT));
+if(require('./host/settings.cjs').qa)args.push('--remote-debugging-port='+Number(process.env.R11_TEST_PORT));
 const app=spawn(dir+'/vcp-integrated-r11',args,{env,cwd:profile,stdio:'inherit'});
 process.on('SIGTERM',()=>app.kill('SIGTERM'));
 process.on('SIGINT',()=>app.kill('SIGTERM'));
