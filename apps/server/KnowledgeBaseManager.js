@@ -3075,6 +3075,8 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
             }),
             diagnostics: { reason: 'memo-unavailable', retrievalEngine: 'warped_ann', degraded: true }
         });
+        const fallbackEnabled = options.fallbackToLegacy
+            ?? this.config.nativeRiverQueryFallbackToLegacy;
         const isStaleMemo = error => /(?:MEMO_ARTIFACT_UNAVAILABLE|MEMO_RUNTIME_UNAVAILABLE|TAGMEMO_ARTIFACT_UNAVAILABLE|KNOWLEDGE_STORE_DERIVED_DEPENDENCY_CONFLICT|observation.*(?:not found|expired|unavailable|mismatch))/i
             .test(String(error.code || '') + ' ' + String(error.message || ''));
         let prepared;
@@ -3085,7 +3087,11 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
                     { ...options, tagRoutingMode: 'warped_ags', queryText: String(query?.text || ''), vector: queryVector }
                 );
         } catch (error) {
-            if (!isStaleMemo(error)) throw error;
+            // A fresh diary can have indexed chunks but fewer than two usable tags.
+            // Keep the scoped ANN path available without swallowing other Rust errors.
+            const insufficientTags = fallbackEnabled && error.code === 'GenericFailure'
+                && error.message === 'warped insufficient joint coverage';
+            if (!insufficientTags && !isStaleMemo(error)) throw error;
             return confirmScope(await degradedKnn());
         }
         try {
@@ -3107,8 +3113,6 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         };
         const jointEnabled = options.enabled
             ?? this.config.nativeRiverQueryEnabled;
-        const fallbackEnabled = options.fallbackToLegacy
-            ?? this.config.nativeRiverQueryFallbackToLegacy;
 
         if (jointEnabled) {
             try {

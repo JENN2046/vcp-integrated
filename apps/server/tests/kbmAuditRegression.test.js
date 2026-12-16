@@ -355,6 +355,39 @@ test('Memo unavailability degrades to scoped KNN but unrelated errors remain vis
     }
 });
 
+test('A new diary without tag coverage uses scoped ANN only for the exact recoverable error', async () => {
+    const kb = require('../KnowledgeBaseManager');
+    const execute = Object.getPrototypeOf(kb).executeNativeRiverQuery;
+    let calls = 0;
+    const owner = {
+        config: { dimension: 2, nativeRiverQueryFallbackToLegacy: true },
+        async getFileIdsByDiaries() { return [1, 2]; },
+        async prepareUnifiedMemoObservation() {
+            throw Object.assign(new Error('warped insufficient joint coverage'), { code: 'GenericFailure' });
+        },
+        async searchKnn(names, vector, k, options) {
+            calls++;
+            assert.deepEqual(names, ['test']);
+            assert.deepEqual(options.allowedFileIds, [2]);
+            assert.deepEqual(options.deniedFileIds, [3]);
+            return [{ id: 2 }];
+        }
+    };
+    const query = { vector: [1, 0] };
+    const scope = { diaryNames: ['test'], allowedFileIds: [2, 3], deniedFileIds: [3] };
+    const result = await execute.call(owner, query, scope);
+    assert.equal(result.diagnostics.degraded, true);
+    assert.deepEqual(result.results, [{ id: 2 }]);
+    await assert.rejects(execute.call(owner, query, { ...scope, fallbackToLegacy: false }), /joint coverage/);
+    await assert.rejects(execute.call(owner, { vector: [1] }, scope), RangeError);
+    await assert.rejects(execute.call(owner, query, { diaryNames: [] }), /explicit diary scope/);
+    owner.prepareUnifiedMemoObservation = async () => {
+        throw Object.assign(new Error('warped insufficient joint coverage'), { code: 'EACCES' });
+    };
+    await assert.rejects(execute.call(owner, query, scope), { code: 'EACCES' });
+    assert.equal(calls, 1);
+});
+
 test('Tag-only repair embeds missing Tags without replacing complete stored chunks', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kbm-tag-only-'));
     const file = path.join(root, 'repair.txt');

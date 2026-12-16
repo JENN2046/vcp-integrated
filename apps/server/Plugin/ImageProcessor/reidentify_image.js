@@ -19,8 +19,7 @@ try {
 }
 
 function resolveMultiModalConfig() {
-    const apiKey = process.env.API_Key;
-    const apiUrl = process.env.API_URL;
+    const { apiKey, apiUrl } = require('../../modules/trustRuntime').upstream();
     let multiModalModelName = process.env.MultiModalModel;
     let multiModalPromptText = process.env.MultiModalPrompt;
     let multiModalModelOutputMaxTokens = parseInt(process.env.MultiModalModelOutputMaxTokens, 10) || 50000;
