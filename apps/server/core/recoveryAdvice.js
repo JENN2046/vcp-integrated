@@ -37,7 +37,13 @@ class RecoveryAdvice {
             const released = work.status === 'review_released';
             const id = (released ? 'released_' : 'notice_') + workId;
             const prior = store.commandReceipt(principal, id);
-            if (prior) return this.deliver(work, topic, id, JSON.parse(prior.result_json).seq);
+            if (prior) {
+                // Older hosts could send before recording any device receipt.
+                // Absence of that receipt cannot prove an unsent notification.
+                const saved = JSON.parse(prior.result_json);
+                if (saved.claimBeforeSend) this.deliver(work, topic, id, saved.seq);
+                return;
+            }
             const key = version || snapshot(store, work, readEvidence(store, workId)).key;
             const text = released ? '原请求已解除暂停。没有重新提交，解除也不能确认原操作是否生效。' :
                 store.unresolved(workId) ? '工具执行回执未确认。已停止重发，请先核对原操作记录。可以继续文字讨论。' :
@@ -46,7 +52,7 @@ class RecoveryAdvice {
                 if (store.work(workId)?.status !== work.status) throw Error('NOTICE_STALE');
                 const seq = store.insertMessage({ id, key:topic.key, role:'assistant', content:'【状态提醒】'+text,
                     senderName:'任务状态', historyMetadata:{missingReplyNotice:true, workId} });
-                return { seq, workId, status:work.status, version:key, at:Date.now() };
+                return { seq, workId, status:work.status, version:key, claimBeforeSend:true, at:Date.now() };
             }, { nested:store.db.isTransaction });
             // Never publish a rolled-back message or send from the writer transaction.
             queueMicrotask(() => {
@@ -93,8 +99,10 @@ class RecoveryAdvice {
         if (this.runner.draining) return;
         try {
             const { db } = this.runner.store;
-            const rows = db.prepare(`SELECT id FROM works WHERE principal=? AND status='review_required'
-                AND (? IS NULL OR conversation_id=?) ORDER BY admitted_seq`).all(owner, topicKey ?? null, topicKey ?? null);
+            const pending = "SELECT id FROM works WHERE principal=? AND status='review_required'";
+            const rows = topicKey === undefined
+                ? db.prepare(pending+' ORDER BY admitted_seq').all(owner)
+                : db.prepare(pending+' AND conversation_id=? ORDER BY admitted_seq').all(owner, topicKey);
             for (const { id } of rows) this.notice(id);
         } catch { /* Optional notices cannot prevent the subscription. */ }
     }

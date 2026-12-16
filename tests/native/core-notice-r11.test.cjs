@@ -121,6 +121,15 @@ test('release, lost permissions, disabled subscription, deleted topic and uncert
     const released = await hold(a, 'released');
     const version = reviewVersion(store,store.work(released.id));
     store.control(released.key,a.owner,randomUUID(),released.id,'release',version);
+    // Construct the R1 receipt shape before committing the synthetic fixture.
+    const command = store.command.bind(store);
+    store.command = (actor, op, payload, apply, options) => command(actor, op, payload, () => {
+        const value = apply();
+        if (op.startsWith('notice_')) delete value.claimBeforeSend;
+        return value;
+    }, options);
+    const legacy = await hold(a, 'legacy');
+    store.command = command;
     const hidden = await hold(a, 'hidden');
     db.prepare('UPDATE core_topics SET deleted=1 WHERE id=?').run(hidden.key);
     const revoked = await hold(b, 'revoked');
@@ -140,7 +149,7 @@ test('release, lost permissions, disabled subscription, deleted topic and uncert
         assert.equal((await c.ticket()).status, 403);
         await d.connect();
         assert.equal(d.frames.length, 0);
-        for (const { id } of [released, hidden, revoked, disabled, lost])
+        for (const { id } of [released, legacy, hidden, revoked, disabled, lost])
             assert.equal(store.commandReceipt(principal,'sending_notice_'+id), undefined);
         // Drop the local receipt *after* native socket.send returned.
         db.exec(`CREATE TEMP TRIGGER reject_proof BEFORE INSERT ON idempotency_receipts
