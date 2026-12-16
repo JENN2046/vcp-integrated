@@ -33,6 +33,23 @@ if(qa){
     if (!/^\d+$/.test(qa)||Number(qa)<1024||Number(qa)>65535)throw Error('Invalid QA port');
     env.R11_TEST_PORT=qa;
 }
+// A previously initialized instance must never fall through to new
+// Core, TLS or workspace creation after a partial state restore.
+const startupIssue=root+'/runtime/last-start-issue';
+fs.rmSync(startupIssue,{force:true});
+const exists=p=>!!fs.lstatSync(root+'/'+p,{throwIfNoEntry:false});
+if(['host/isolated-binding.json','host/responsibility','profile/.vcp-core','profile/enrollment.fingerprint'].some(exists)){
+    for(const name of ['host/core/core.sqlite','host/ca.pem','host/tls.key','workspace']){
+        const p=root+'/'+name;
+        const st=fs.lstatSync(p,{throwIfNoEntry:false});
+        if(!st || fs.realpathSync(p)!==p || st.uid!==process.getuid() ||
+            (name==='workspace'?!st.isDirectory():!st.isFile() || st.nlink!==1 || st.size===0)){
+            fs.writeFileSync(startupIssue,'original-data',{flag:'wx',mode:0o600});
+            info('原实例资料缺失或不一致，不会建立替代库。请核对原数据盘及备份。');
+            process.exit(23);
+        }
+    }
+}
 const ui={...env,R11_DESKTOP:dir,DISPLAY:process.env.DISPLAY,XDG_CURRENT_DESKTOP:'GNOME',NO_AT_BRIDGE:'1',
     GIO_USE_VFS:'local',GTK_USE_PORTAL:'0'};
 if(process.env.XAUTHORITY)ui.XAUTHORITY=process.env.XAUTHORITY;
@@ -43,6 +60,7 @@ const probe=spawnSync('/usr/bin/dbus-run-session',[...desktopEntry,'--check-iden
 if(probe.status===22)env.R3_SIGNING_BLOCKED='identity-mismatch';
 else if(probe.status!==0){
     info('原隔离密钥环或设备资料不可用，已停派。请登录原账户，解锁并核对原密钥环后重开。');
+    fs.writeFileSync(startupIssue,'locked',{flag:'wx',mode:0o600});
     process.exit(21);
 }
 const channel=relay({guest:true,...(qa&&process.env.R11_FIXTURE?{fixture:require(process.env.R11_FIXTURE)}:{})});

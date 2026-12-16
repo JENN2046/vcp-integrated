@@ -133,6 +133,13 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
                     const health=require('../modules/commitments/health').readHealth(core,fingerprint);
                     if(enrollmentFailure)health.authority=enrollmentFailure;
                     else if(!fingerprint)health.authority='not-enrolled';
+                    else if(env.VCP_CORE_R3_PERSISTENT==='1' && health.authority==='not-enrolled'){
+                        try{
+                            if(core.remote.trustedHuman?.admission.store.snapshot().clients.some(client=>
+                                client.publicKeyFingerprint===fingerprint && client.enrollmentState==='REVOKED'))
+                                health.authority='revoked';
+                        }catch{health.authority='unverified';}
+                    }
                     process.send({kind:'r3:status-result',id:msg.id,health});
                 }
             };
