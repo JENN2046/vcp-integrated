@@ -37,7 +37,7 @@ async function seed() {
 async function prepare() {
     const { R11_API_URL: url, R11_API_KEY: key } = process.env;
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url) || new URL(url).origin !== url || !key) throw Error('Local provider required');
-    for (const dir of [host, files, ...['core','apps/server','home','tmp','plugin-state','plugins','diary','vector','aa','rag','onering']
+    for (const dir of [host, files, ...['core','apps/server','home','emoji','tmp','plugin-state','plugins','diary','vector','aa','rag','onering']
         .map(name => path.join(host, name))]) {
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         if (fs.realpathSync(dir) !== dir || fs.statSync(dir).uid !== process.getuid() ||

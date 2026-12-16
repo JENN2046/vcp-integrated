@@ -16,7 +16,3 @@ dns.lookup = function (host, ...args) {
     check(host);
     return lookup.call(this, host, ...args);
 };
-// bwrap itself does not forward SIGTERM. Its parent owns this pipe.
-if (process.argv[1] === process.cwd() + '/server.js' && require('node:worker_threads').isMainThread) {
-    process.stdin.once('end', () => process.kill(process.pid, 'SIGTERM')).resume();
-}

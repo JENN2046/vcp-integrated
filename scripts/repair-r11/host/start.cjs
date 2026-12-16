@@ -15,6 +15,7 @@ function launch(vault) {
         '--proc','/proc','--dev','/dev','--tmpfs','/tmp','--ro-bind','/usr','/usr','--symlink','usr/bin','/bin',
         '--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64','--ro-bind','/etc/hosts','/etc/hosts',
         '--ro-bind',process.execPath,'/opt/bin/node','--ro-bind',__dirname + '/loopback.cjs','/opt/loopback.cjs',
+        '--ro-bind', __dirname + '/services.cjs', '/opt/services.cjs',
         '--bind',host,host,'--bind',files,files,'--ro-bind',source + '/apps/desktop',host + '/apps/desktop',
         '--ro-bind',source + '/packages',host + '/packages'];
     // Keep relative native imports and hard-coded data paths (including VCPTimedContacts)
@@ -28,7 +29,7 @@ function launch(vault) {
             'toolbox_map.json','pluginStoreSources.json'].includes(name) && !fs.existsSync(server + '/' + name))
             fs.copyFileSync(source + '/apps/server/' + name, server + '/' + name, fs.constants.COPYFILE_EXCL);
     }
-    args.push('--chdir',server,'/opt/bin/node','server.js');
+    args.push('--chdir',server,'/opt/bin/node','/opt/services.cjs');
     const env = {
         ...core, HOME: host + '/home', TMPDIR: host + '/tmp', LANG: 'C.UTF-8', PATH: '/opt/bin:/usr/bin:/bin',
         NODE_OPTIONS: '--require=/opt/loopback.cjs', TZ: 'Asia/Taipei', DEFAULT_TIMEZONE: 'Asia/Taipei',
@@ -36,7 +37,7 @@ function launch(vault) {
         VCP_CORE_DEFAULT_AGENT_MODEL: model, VCP_CORE_RECOVERY_ADVICE: '1', VCP_CORE_CONTINUITY: '1',
         VCP_CORE_AA_HIGHLIGHTS: '1', VCP_CORE_REMOTE_SESSION_HOURS: '720',
         VCP_CORE_CDS_BINARY: host + '/apps/desktop/modules/services/chatDataService/bin/linux-x64/vcp_chat_data_service',
-        VCP_PLUGIN_DATA_DIR: host + '/plugins', VCP_NATIVE_PLUGIN_STATE_DIR: host + '/plugin-state',
+        VCP_EMOJI_LIST_DIR: host + '/emoji', VCP_PLUGIN_DATA_DIR: host + '/plugins', VCP_NATIVE_PLUGIN_STATE_DIR: host + '/plugin-state',
         VCP_TOOL_CALL_RECORDS_CONFIG_PATH: host + '/records.json', VCP_TOOL_CALL_RECORDS_DB_PATH: host + '/records.sqlite',
         AA_NATIVE_STATE_DIR: host + '/aa', RAG_NATIVE_STATE_DIR: host + '/rag', ONERING_NATIVE_STATE_DIR: host + '/onering',
         KNOWLEDGEBASE_ROOT_PATH: host + '/diary', KNOWLEDGEBASE_STORE_PATH: host + '/vector',
@@ -45,7 +46,7 @@ function launch(vault) {
         ApiRetries: '1', MaxVCPLoopNonStream: '5', MaxVCPLoopStream: '5'
     };
     const log = fs.openSync(host + '/server.log','a');
-    const child = spawn('/usr/bin/bwrap',args,{ env, stdio: ['pipe',log,log] });
+    const child = spawn('/usr/bin/bwrap',args,{ env, stdio: ['pipe','pipe',log] });
     fs.closeSync(log);
     return child;
 }
@@ -55,6 +56,7 @@ function proxy() {
     const sockets = new Set();
     front.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
     function forward(req, socket, head) {
+        if (!req.url.startsWith('/') || !URL.canParse(req.url, origin)) return socket.destroy();
         const url = new URL(req.url, origin);
         if (url.origin !== origin || req.headers.host !== url.host || (req.headers.origin && req.headers.origin !== origin) ||
             !/^\/(core\/(api|ws)|mobile|admin_api|AdminPanel)(\/|$)/.test(url.pathname) ||
@@ -62,11 +64,15 @@ function proxy() {
             return head ? socket.destroy() : socket.writeHead(403).end();
         }
         const headers = { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': url.host, 'x-forwarded-for': address };
-        const back = http.request({ host: address, port, method: req.method, path: url.pathname + url.search, headers });
+        const target = url.pathname.startsWith('/AdminPanel') ? port + 1 : port;
+        const back = http.request({ host: address, port: target, method: req.method, path: url.pathname + url.search, headers });
         back.on('error', () => head || socket.headersSent ? socket.destroy() : socket.writeHead(502).end());
         socket.on('close', () => back.destroy());
         back.on('response', response => {
-            if (head) { socket.destroy(); return response.destroy(); }
+            if (head) {
+                socket.end('HTTP/1.1 ' + response.statusCode + ' Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+                return response.destroy();
+            }
             socket.writeHead(response.statusCode, response.headers);
             response.on('error', () => socket.destroy()).pipe(socket);
         });
@@ -90,7 +96,9 @@ function proxy() {
 
 async function start() {
     fs.mkdirSync(host, { recursive: true });
-    const fd = fs.openSync(host + '/lock','a');
+    if (fs.realpathSync(host) !== host || fs.statSync(host).uid !== process.getuid() || fs.statSync(host).mode & 0o077)
+        throw Error('Private host directory required');
+    const fd = fs.openSync(host + '/lock', fs.constants.O_CREAT | fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     execFileSync('/usr/bin/flock', ['-n','3'], { stdio: ['ignore','ignore','ignore',fd] });
     const vault = await require('./prepare.cjs')();
     const child = launch(vault);
@@ -98,21 +106,14 @@ async function start() {
     function stop() { close(); child.stdin.end(); }
     process.once('SIGTERM', stop).once('SIGINT', stop);
     child.once('exit', (code, signal) => {
-        clearInterval(timer);
         close();
         fs.rmSync(vault, { recursive: true });
         process.exitCode = code ?? (signal === 'SIGTERM' ? 0 : 1);
     });
-    const timer = setInterval(() => {
-        const req = http.get({ host: address, port, path: '/mobile/api/connection',
-            headers: { host: new URL(origin).host, 'x-forwarded-proto': 'https' } }, res => {
-            res.resume();
-            if (res.statusCode !== 200 || child.exitCode !== null || child.stdin.writableEnded) return;
-            clearInterval(timer);
-            close = proxy();
-            console.log('Core ' + origin);
-        });
-        req.on('error', () => {});
-    }, 300);
+    require('node:readline').createInterface({ input: child.stdout }).once('line', line => {
+        if (line !== 'ready' || child.stdin.writableEnded) return;
+        close = proxy();
+        console.log('Core ' + origin);
+    });
 }
 start().catch(error => { console.error(error.message); process.exitCode = 1; });
