@@ -5,12 +5,12 @@ const path = require('node:path');
 const https = require('node:https');
 const http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
-const { qa, host, core, origin, tls, http: port, files, model } = require('./settings.cjs');
+const { cloud, qa, host, core, origin, tls, http: port, files, model } = require('./settings.cjs');
 const address = '127.0.0.1';
 const server = host + '/apps/server';
 const source = path.resolve(__dirname, '../../..');
 
-const signing=require('./signing.cjs');
+const signing=cloud?require('../../cloud/authority.cjs'):require('./signing.cjs');
 function launch(vault,layout) {
     const args = ['--die-with-parent','--new-session','--unshare-pid','--unshare-ipc','--unshare-uts',
         '--ro-bind','/etc/ssl/certs','/etc/ssl/certs','--ro-bind','/etc/resolv.conf','/etc/resolv.conf',
@@ -56,7 +56,7 @@ function launch(vault,layout) {
     return child;
 }
 
-function proxy() {
+function proxy(layout) {
     const front = https.createServer({ key: fs.readFileSync(host + '/tls.key'), cert: fs.readFileSync(host + '/ca.pem') });
     const sockets = new Set();
     front.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
@@ -65,7 +65,7 @@ function proxy() {
         const url = new URL(req.url, origin);
         if (url.origin !== origin || req.headers.host !== url.host || (req.headers.origin && req.headers.origin !== origin) ||
             !/^\/(core\/(api|ws)|mobile|admin_api|AdminPanel)(\/|$)/.test(url.pathname) ||
-            (url.pathname.startsWith('/core/api/human-client') && !fs.existsSync(path.dirname(host)+'/profile/enrollment.ready'))) {
+            (url.pathname.startsWith('/core/api/human-client') && (cloud?!layout.env.VCP_CORE_R3_DEVICE_ID:!fs.existsSync(path.dirname(host)+'/profile/enrollment.ready')))) {
             return head ? socket.destroy() : socket.writeHead(403).end();
         }
         const headers = { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': url.host, 'x-forwarded-for': address };
@@ -100,12 +100,13 @@ function proxy() {
 }
 
 async function start() {
-    require('./volumes.cjs').assertData(path.dirname(host));
+    (cloud?require('../../cloud/volumes.cjs'):require('./volumes.cjs')).assertData(path.dirname(host));
     fs.mkdirSync(host, { recursive: true });
     if (fs.realpathSync(host) !== host || fs.statSync(host).uid !== process.getuid() || fs.statSync(host).mode & 0o077)
         throw Error('Private host directory required');
     const fd = fs.openSync(host + '/lock', fs.constants.O_CREAT | fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     execFileSync('/usr/bin/flock', ['-n','3'], { stdio: ['ignore','ignore','ignore',fd] });
+    if(cloud)signing.verifyOriginal();
     const vault = await require('./prepare.cjs')();
     const layout=signing.layout(process.env.R3_SIGNING_BLOCKED);
     const child = launch(vault,layout);
@@ -137,12 +138,12 @@ async function start() {
     require('node:readline').createInterface({ input: child.stdout }).on('line', line => {
         if (child.stdin.writableEnded) return;
         if(line==='ready') {
-            close=proxy();
+            close=proxy(layout);
             layout.start(child);
             console.log('Core ' + origin);
         } else {
             const msg=JSON.parse(line);
-            if(msg.kind==='registration-ready')signing.acknowledge(msg.fingerprint);
+            if(!cloud && msg.kind==='registration-ready')signing.acknowledge(msg.fingerprint);
             if(msg.kind==='r3:status-result' && process.connected)process.send(msg);
         }
     });

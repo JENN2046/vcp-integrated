@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const cloud=process.env.R3_CLOUD_INSTANCE==='cloud4';
 const { R11_ROOT: root, R11_TLS_PORT = '19836', R11_HTTP_PORT = '19837' } = process.env;
 if (!root || !path.isAbsolute(root) || path.resolve(root) !== root || root === '/' || /[\n\r,#"\\]/.test(root))
     throw Error('Private absolute R11_ROOT required');
@@ -9,8 +10,9 @@ const host = path.join(root, 'host');
 const origin = 'https://127.0.0.1:' + tls;
 const core = {
     VCP_CORE_DATA_DIR: path.join(host, 'core'), VCP_CORE_REMOTE_ORIGIN: origin,
-    VCP_CORE_MODE: 'remote', VCP_CORE_WORKSPACE: 'cold3'
+    VCP_CORE_MODE: 'remote', VCP_CORE_WORKSPACE: cloud?'cloud4':'cold3'
 };
 const testPort = Number(process.env.R11_TEST_PORT);
 const qa = Number.isInteger(testPort) && testPort >= 1024 && testPort <= 65535;
-module.exports = { qa, root, host, core, origin, tls, http, model: 'doubao-seed-2.1-pro', files: path.join(root, 'workspace') };
+if(cloud && (qa || tls!==20146 || http!==20147 || root!==require('../../cloud/volumes.cjs').root))throw Error('CLOUD_INSTANCE_MISMATCH');
+module.exports = { cloud, qa, root, host, core, origin, tls, http, model: 'doubao-seed-2.1-pro', files: path.join(root, 'workspace') };

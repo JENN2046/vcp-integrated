@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
-const { host, core, model, files, qa } = require('./settings.cjs');
+const { host, core, model, files, qa, cloud } = require('./settings.cjs');
 const token = () => randomBytes(32).toString('hex');
 const server = path.resolve(__dirname, '../../../apps/server');
 
@@ -21,8 +21,8 @@ async function seed() {
         const ownerId = 'nobao', topicId = 'default', ownerType = 'agent';
         const key = localTopicKey(ownerType, ownerId, topicId);
         const config = {
-            name: '诺宝 · R3 持久', model, maxOutputTokens: 16384, streamOutput: true,
-            systemPrompt: '你是诺宝，和 Jenn 一起在 Linux 隔离工作区协作。本机持久隔离版。只处理合成或公开资料。公开上游只在签署后按范围读取。普通聊天不建责，长期请求简述理解和验收目标，请用户查看长期责任区，未经签署不得宣称接受、派发或修改工程。工作区绝对路径为 ' + files +
+            name: cloud ? '诺宝 · R3 隔离 · 腾讯开发机' : '诺宝 · R3 持久', model, maxOutputTokens: 16384, streamOutput: true,
+            systemPrompt: (cloud?'你是诺宝，运行于腾讯开发机隔离工作区，云端和 Mac 资源分开。Mac 离线时不要改投其他设备。':'你是诺宝，和 Jenn 一起在 Linux 隔离工作区协作。本机持久隔离版。')+'只处理合成或公开资料。公开上游只在签署后按范围读取。普通聊天不建责，长期请求简述理解和验收目标，请用户查看长期责任区，未经签署不得宣称接受、派发或修改工程。工作区绝对路径为 ' + files +
                 '。使用 ServerFileOperator 操作其中的文件，先检查再写入。需要工具时使用 VCP 原生格式，等待真实回执再报告。' +
                 '\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerFileOperator「末」,\ncommand:「始」ListAllowedDirectories「末」\n<<<[END_TOOL_REQUEST]>>>' +
                 '\n可联系小竹 (AgentAssistant)，使用 VCPTaskAssistant、ScheduleManager、LightMemo。仅读取合成日记本 nobao，不写入长期记忆。',
@@ -47,9 +47,9 @@ async function prepare() {
     if (!fs.existsSync(host + '/ca.pem') && !fs.existsSync(host + '/tls.key'))
         execFileSync('openssl', ['req','-x509','-newkey','rsa:3072','-nodes','-days','365','-subj','/CN=127.0.0.1',
             '-addext','subjectAltName=IP:127.0.0.1','-keyout',host + '/tls.key','-out',host + '/ca.pem'], { env, stdio: 'ignore' });
-    create(host + '/admin.json', { username: 'cold3', password: token() });
+    create(host + '/admin.json', { username: core.VCP_CORE_WORKSPACE, password: token() });
     const admin = JSON.parse(fs.readFileSync(host + '/admin.json'));
-    create(host + '/apps/server/config.env', '# R3 持久 isolated ToolBox\n');
+    create(host + '/apps/server/config.env', '# R3 isolated ToolBox\n');
     create(host + '/aa/config.json', { agents: [{baseName:'AUDITOR',chineseName:'核查员',modelId:model,systemPrompt:'查找已提供的合成或公开材料中的反例与证据缺口，不写入，不自动发起新委托。'}, { baseName: 'ZHU', chineseName: '小竹', modelId: model,
         systemPrompt: '你是小竹，协助诺宝核对合成任务。仅处理本机隔离资料。', maxOutputTokens: 4096 }] });
     // v3 implicitly admits a personal write domain. This profile needs explicit reads only.
@@ -77,7 +77,7 @@ async function prepare() {
         const configText = folder === 'FileOperator' ? 'ALLOWED_DIRECTORIES="' + files + '"\nDEFAULT_DOWNLOAD_DIR="' + files + '"\n' : '';
         await state.write(folder, { enabled: true, name: record.name, contract: state.contract(record.manifest), configText });
     }
-    await seed();
+    if(!cloud || !fs.existsSync(core.VCP_CORE_DATA_DIR+'/core.sqlite'))await seed();
     // Native trust holds the upstream port. Issue an isolated vault for each relay lifetime.
     const vaultDir = fs.mkdtempSync(host + '/tmp/relay-');
     require('../../../apps/server/modules/localTrustVault').initializeLocalTrust({ vaultDir, password: admin.password,

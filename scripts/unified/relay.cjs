@@ -19,13 +19,13 @@ function hostKey(){
     if(!/^[A-Za-z0-9_.\/+=-]{8,512}$/.test(key))throw Error('Invalid host binding');
     return key;
 }
-function relay({fixture,guest=false,managed=false}={}){
+function relay({fixture,guest=false,managed=false,cloud}={}){
     const token=randomBytes(32).toString('hex');
     let seq=0;
     const server=http.createServer(async(req,res)=>{
         const finish=(code,error)=>{if(!res.headersSent)res.writeHead(code,{'Content-Type':'application/json'}).end(JSON.stringify({error:{code:error}}));else res.destroy()};
         if((!managed || typeof server.address()!=="string") && req.headers.authorization!=='Bearer '+token)return finish(401,'denied');
-        if(req.method==='GET'&&req.url==='/v1/models')return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({object:'list',data:models.map(id=>({id,object:'model',owned_by:'isolated'}))}));
+        if(req.method==='GET'&&req.url==='/v1/models')return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({object:'list',data:models.filter(id=>!cloud||cloud.models.includes(id)).map(id=>({id,object:'model',owned_by:'isolated'}))}));
         const embed=req.url==='/v1/embeddings';
         if(req.method!=='POST'||(!embed&&req.url!=='/v1/chat/completions'))return finish(404,'not_found');
         let size=0,parts=[];
@@ -38,12 +38,18 @@ function relay({fixture,guest=false,managed=false}={}){
             if(embed ? body.model!==embedding || (body.dimensions!=null && body.dimensions!==3072) :
                 !models.includes(body.model)||!Array.isArray(body.messages))return finish(400,'model_not_available');
             if(fixture && await fixture(body,res,req))return;
-            const id=++seq;
-            const log=(status,tokens)=>console.log(JSON.stringify({at:Date.now(),id,model:body.model,status,tokens}));
-            const key=guest?null:hostKey();
-            const endpoint=guest?{socketPath:'/run/user/'+process.getuid()+'/cold3-model.sock'}:{host:'127.0.0.1',port:3000};
+            const id=cloud?require('node:crypto').randomUUID():++seq;
+            const log=(status,tokens)=>{
+                const data={at:Date.now(),id,model:body.model,status,tokens};
+                if(cloud)cloud.record(data);else console.log(JSON.stringify(data));
+            };
+            if(cloud&&!cloud.models.includes(body.model))return finish(400,'model_not_available');
+            const {key,endpoint,request}=cloud?cloud.connect():{
+                key:guest?null:hostKey(),request:http.request,
+                endpoint:guest?{socketPath:'/run/user/'+process.getuid()+'/cold3-model.sock'}:{host:'127.0.0.1',port:3000}
+            };
             log('sent');
-            const run=http.request({...endpoint,method:'POST',path:req.url,agent:false,
+            const run=request({...endpoint,method:'POST',path:req.url,agent:false,
                 headers:{...(key&&{authorization:'Bearer '+key}),'content-type':'application/json','content-length':data.length},
                 signal:AbortSignal.timeout(240000)},async upstream=>{
                 const code=upstream.statusCode;

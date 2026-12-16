@@ -2,16 +2,24 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
-stage=$(realpath -e "${1:?packaged linux-unpacked path}")
+if [[ ${1:-} = --headless ]];then
+    stage=cloud
+else
+    stage=$(realpath -e "${1:?packaged linux-unpacked path}")
+fi
 out=${2:?destination}
 test ! -e "$out" && [[ "$out" = /* ]] || exit 2
 git diff --quiet HEAD -- apps packages scripts
 mkdir -p "$out/bin" "$out/vcp-integrated"
 install -m700 "$(node -p process.execPath)" "$out/bin/node"
 install -m600 "$(dirname "$(node -p process.execPath)")/../LICENSE" "$out/bin/LICENSE.node"
-cp -a "$stage" "$out/linux-unpacked"
-install -m700 scripts/unified/product.sh "$out/product.sh"
-git archive HEAD apps/server apps/desktop/scripts/build-shared-renderer-rules.cjs apps/desktop/modules apps/desktop/VCPDistributedServer apps/desktop/package.json apps/desktop/package-lock.json packages scripts/unified |tar xf - -C "$out/vcp-integrated"
+if [[ $stage = cloud ]];then
+    install -m700 scripts/cloud/product.sh "$out/product.sh"
+else
+    cp -a "$stage" "$out/linux-unpacked"
+    install -m700 scripts/unified/product.sh "$out/product.sh"
+fi
+git archive HEAD apps/server apps/desktop/scripts/build-shared-renderer-rules.cjs apps/desktop/modules apps/desktop/VCPDistributedServer apps/desktop/package.json apps/desktop/package-lock.json packages scripts/unified scripts/cloud scripts/cloud-acceptance |tar xf - -C "$out/vcp-integrated"
 dest=$out/vcp-integrated
 for rel in apps/server/Plugin/NativeSync/mobile-dist apps/server/AdminPanel-Vue/dist apps/desktop/modules/services/chatDataService/bin/linux-x64; do
     mkdir -p "$dest/$rel"
