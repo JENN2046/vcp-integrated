@@ -200,7 +200,7 @@ class CoreStore {
         return parse(prior.result_json);
     }
 
-    command(principal, requestId, data, apply) {
+    command(principal, requestId, data, apply, { nested = false } = {}) {
         const execute = () => {
             const prior = this.replay(principal, requestId, data);
             if (prior) return prior;
@@ -208,7 +208,7 @@ class CoreStore {
             this.db.prepare('INSERT INTO idempotency_receipts VALUES(?,?,?,?)').run(principal, requestId, digest(data), json(result));
             return result;
         };
-        if (!this.batchActive) return this.transaction(execute);
+        if (!this.batchActive && !nested) return this.transaction(execute);
         this.db.exec('SAVEPOINT core_command');
         try {
             const result = execute();
@@ -478,7 +478,9 @@ class CoreStore {
                     throw failure('WORK_REVIEW_VERSION_REQUIRED',400);
                 if (require('./workRecovery').reviewVersion(this,work,undefined,tasks)!==evidenceVersion)
                     throw failure('WORK_REVIEW_STALE',409);
-                return { ...this.setState(id, 'review_released', work.error_code),
+                const released = this.setState(id, 'review_released', work.error_code);
+                this.reviewNotice?.(id, evidenceVersion);
+                return { ...released,
                     evidenceVersion, actorType:principal.split(':')[0], reviewedAt:Date.now() };
             }
             return { workId: id, status: work.status };
@@ -564,7 +566,9 @@ class CoreStore {
 
     review(id, code) {
         this.db.prepare("UPDATE work_invocations SET status='unknown' WHERE work_id=? AND status='dispatched'").run(id);
-        return this.setState(id, 'review_required', code);
+        const held = this.setState(id, 'review_required', code);
+        this.reviewNotice?.(id);
+        return held;
     }
 
     saveFinal(work, content) {

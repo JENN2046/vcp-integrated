@@ -21,35 +21,82 @@ class RecoveryAdvice {
         this.pending = new Map();
     }
 
-    // A deterministic, visibly labelled status notice is distinct from the
-    // Work's reply. The existing per-principal read cursor covers this sequence.
-    // Claim before optional WS enqueue. Missing delivery evidence stays unknown.
-    notice(work, topic, key) {
-        const {store,chat}=this.runner;
-        if (!canDiscuss(topic,topic?.actor)) return;
-        const released=work.status==='review_released';
-        const id=(released?'released_':'notice_')+work.id;
-        if (released && !store.commandReceipt(principal,'notice_'+work.id)) return;
-        if (store.commandReceipt(principal,id)) return;
-        const text=released ? '原请求已解除暂停。没有重新提交，解除也不能确认原操作是否生效。' :
-            store.unresolved(work.id) ? '工具执行回执未确认。已停止重发，请先核对原操作记录。可以继续文字讨论。' :
-            '原请求没有交付完整答复。请先核对原始记录，期间可以继续文字讨论。';
-        let seq;
-        store.command(principal,id,{key},()=>{
-            if (store.work(work.id)?.status!==work.status) throw Error('NOTICE_STALE');
-            seq=store.insertMessage({id,key:topic.key,role:'assistant',content:'【状态提醒】'+text,
-                senderName:'任务状态',historyMetadata:{missingReplyNotice:true}});
-            return {seq,workId:work.id,status:work.status,version:key,at:Date.now()};
+    // Run inside the Work transition. The command savepoint isolates optional
+    // message failures. The original status remains recoverable on subscription.
+    notice(workId, version) {
+        try {
+            const { store } = this.runner;
+            const work = store.work(workId);
+            if (!['review_required', 'review_released'].includes(work?.status) ||
+                work.group_ordinal !== null || work.pending_final_json || work.reply_message_id ||
+                !/^(desktop|mobile):/.test(work.principal)) return;
+            const config = JSON.parse(work.frozen_config_json);
+            if (!config.model || config.game || config.sponsoredByWorkId) return;
+            const topic = this.visibleTopic(work);
+            if (!canDiscuss(topic, topic?.actor) || topic.actor.principal !== work.principal) return;
+            const released = work.status === 'review_released';
+            const id = (released ? 'released_' : 'notice_') + workId;
+            const prior = store.commandReceipt(principal, id);
+            if (prior) return this.deliver(work, topic, id, JSON.parse(prior.result_json).seq);
+            const key = version || snapshot(store, work, readEvidence(store, workId)).key;
+            const text = released ? '原请求已解除暂停。没有重新提交，解除也不能确认原操作是否生效。' :
+                store.unresolved(workId) ? '工具执行回执未确认。已停止重发，请先核对原操作记录。可以继续文字讨论。' :
+                '原请求没有交付完整答复。请先核对原始记录，期间可以继续文字讨论。';
+            const { seq } = store.command(principal, id, { key }, () => {
+                if (store.work(workId)?.status !== work.status) throw Error('NOTICE_STALE');
+                const seq = store.insertMessage({ id, key:topic.key, role:'assistant', content:'【状态提醒】'+text,
+                    senderName:'任务状态', historyMetadata:{missingReplyNotice:true, workId} });
+                return { seq, workId, status:work.status, version:key, at:Date.now() };
+            }, { nested:store.db.isTransaction });
+            // Never publish a rolled-back message or send from the writer transaction.
+            queueMicrotask(() => {
+                try {
+                    if (this.runner.draining || !store.commandReceipt(principal, id)) return;
+                    this.runner.publish(topic.key, 'change_seq', { seq });
+                    this.deliver(work, topic, id, seq);
+                } catch { /* The durable change is still readable after reconnect. */ }
+            });
+        } catch { /* A missing notice can be completed without replaying the Work. */ }
+    }
+
+    deliver(work, topic, id, seq) {
+        const { store, chat } = this.runner;
+        if (topic.actor.kind !== 'desktop' || store.db.isTransaction ||
+            store.commandReceipt(principal, 'device_'+id) || store.commandReceipt(principal, 'sending_'+id)) return;
+        const current = store.work(work.id);
+        if (current.status !== work.status || current.principal !== work.principal ||
+            this.visibleTopic(current)?.key !== topic.key) return;
+        const row = store.db.prepare(`SELECT content FROM messages WHERE id=? AND conversation_id=?
+            AND created_seq=? AND deleted=0 AND rev=1 AND NOT EXISTS
+            (SELECT 1 FROM core_topic_reads WHERE topic_id=? AND principal=? AND read_seq>=?)`)
+            .get(id, topic.key, seq, topic.key, work.principal, seq);
+        if (!row) return;
+        const target = { storageId:store.storageId, workspace:topic.workspace, deviceId:topic.actor.deviceId };
+        // Only claim after locating the live, authorized socket. A crash after
+        // claim leaves the external outcome unknown. Never infer delivery or retry.
+        const queued = chat.config?.webSocketServer?.sendCoreUserNotification?.(target, 'Core', row.content, () => {
+            let claimed = false;
+            store.command(principal, 'sending_'+id, { seq }, () => {
+                if (store.work(work.id)?.status !== work.status) throw Error('NOTICE_STALE');
+                claimed = true;
+                return { workId:work.id, seq, at:Date.now() };
+            });
+            return claimed;
         });
-        if (!seq) return;
-        this.runner.publish(topic.key,'change_seq',{seq});
-        const actor=topic.actor;
-        let device='unavailable';
-        if (actor.kind==='desktop' && this.runner.resolveAcceptedTopic(work)?.actor.principal===work.principal) {
-            const target={storageId:store.storageId,workspace:topic.workspace,deviceId:actor.deviceId};
-            if (chat.config?.webSocketServer?.sendCoreUserNotification?.(target,'Core',text)) device='queued';
-        }
-        store.command(principal,'device_'+id,{key},()=>({device,at:Date.now()}));
+        if (queued) store.command(principal, 'device_'+id, { seq }, () =>
+            ({ device:'queued', workId:work.id, seq, at:Date.now() }));
+    }
+
+    // Original subject only. A released Work is never a pending fault.
+    // This path must not call start(), inspect(), model or tool code.
+    resume(owner, topicKey) {
+        if (this.runner.draining) return;
+        try {
+            const { db } = this.runner.store;
+            const rows = db.prepare(`SELECT id FROM works WHERE principal=? AND status='review_required'
+                AND (? IS NULL OR conversation_id=?) ORDER BY admitted_seq`).all(owner, topicKey ?? null, topicKey ?? null);
+            for (const { id } of rows) this.notice(id);
+        } catch { /* Optional notices cannot prevent the subscription. */ }
     }
 
     // Only called for a new transition, including an interrupted Work fenced
@@ -85,7 +132,6 @@ class RecoveryAdvice {
         if (topic?.ownerType !== 'agent' || !config.model || config.game || config.sponsoredByWorkId) return;
         const evidence = readEvidence(store, id);
         const { key, tasks } = snapshot(store, work, evidence);
-        try { this.notice(work,topic,key); } catch { /* no resend on uncertain delivery */ }
         // No inference is needed for a missing reply with no tool or task to investigate.
         if (!tasks.length && !evidence.some(row => row.state === 'unknown')) return;
         this.pending.get(id).key = key;

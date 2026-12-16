@@ -136,6 +136,14 @@ class CoreService {
             sourceHash: (...args) => this.compactionSource(...args),
             publish: (key, type, event) => this.runner.publish(key, type, event),
             onBusy: () => this.runner.flowlock.schedule() });
+        if (this.runner.advice) {
+            this.runner.advice.visibleTopic = work => {
+                const topic = this.resolveAcceptedTopic(work);
+                if (topic) this.topic(topic.actor, topic.workspace, topic.key, 'read');
+                return topic;
+            };
+            this.store.reviewNotice = (id, version) => this.runner.advice.notice(id, version);
+        }
         this.runner.recover();
     }
 
@@ -1013,6 +1021,7 @@ class CoreService {
             const before = req.query.before === undefined ? Number.MAX_SAFE_INTEGER : Number(req.query.before);
             if (!Number.isFinite(before) || before < 1 || before > Number.MAX_SAFE_INTEGER ||
                 !Number.isInteger((before % 1) * 16)) throw failure('INVALID_CORE_CURSOR', 400);
+            if (req.query.before === undefined) this.runner.advice?.resume(actor.principal, topic.key);
             const rows = this.store.snapshot(topic.key, before, limit);
             const messages = actor.kind === 'mobile' ? rows.map(message => projectMessage(message, this.nativeStickers))
                 : actor.kind === 'desktop' && this.nativeStickers?.root ? rows.map(desktopStickerReferences) : rows;
@@ -1103,6 +1112,7 @@ class CoreService {
         router.get('/:workspace/:key/observe', route((req, res) => {
             const { actor, topic } = scope(req, 'read');
             if (this.runner.draining) throw failure('HOST_DRAINING', 503);
+            this.runner.advice?.resume(actor.principal, topic.key);
             this.observers.add(res);
             res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
             res.flushHeaders();
@@ -1275,12 +1285,6 @@ class CoreService {
             const result = this.store.control(topic.key,actor.principal,req.body?.requestId,id,action,req.body?.evidenceVersion,tasks);
             if (result.status === 'review_released') {
                 this.runner.advice?.cancel(id);
-                if (this.runner.advice && result.evidenceVersion) {
-                    try {
-                        const work=this.store.work(id);
-                        this.runner.advice.notice(work,this.resolveAcceptedTopic(work),result.evidenceVersion);
-                    } catch { /* A notice cannot invalidate an already committed release. */ }
-                }
                 this.runner.agentAssistant.highlights?.cancel(id);
             }
             if (result.status === 'cancelling') this.runner.cancel(topic.key, id);

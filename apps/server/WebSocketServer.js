@@ -545,6 +545,9 @@ function initialize(httpServer, config) {
         // 发送连接确认消息给特定类型的客户端
         if (ws.clientType === 'VCPLog') {
             ws.send(JSON.stringify({ type: 'connection_ack', message: 'WebSocket connection successful for VCPLog.' }));
+            if (ws.coreWsBinding?.channel === 'vcplog' && checkCoreSocket(ws)) {
+                serverConfig.coreWsAccess.core?.runner?.advice?.resume('desktop:' + ws.coreWsBinding.deviceId);
+            }
             for (const request of pluginManager?.pendingWorkApprovals?.(ws.coreWsBinding?.workspace) || []) {
                 if (approvalVisible(ws, request)) ws.send(JSON.stringify(request));
             }
@@ -911,7 +914,7 @@ function broadcast(data, targetClientType = null, abortController = null, sensit
 }
 
 // User notifications from a formal Work belong to its originating desktop.
-function sendCoreUserNotification(target, toolName, message) {
+function sendCoreUserNotification(target, toolName, message, beforeSend) {
     if (!target?.deviceId) return false;
     const key = coreBindingKey({ ...target, channel: 'vcplog' });
     const recipient = [...clients.values()].find(ws => ws.coreWsBinding?.channel === 'vcplog' &&
@@ -927,6 +930,7 @@ function sendCoreUserNotification(target, toolName, message) {
         content: JSON.stringify({ original_plugin_output: { message } })
     } });
     try {
+        if (beforeSend && !beforeSend()) return false;
         recipient.send(frame);
         return true;
     } catch {
