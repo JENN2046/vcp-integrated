@@ -28,9 +28,19 @@ const trialGuide=comparisonGuide+`
 command 为 Experiment，hypothesis 为简短中文假设，initial 为实验前引入判断 adopt、covered 或 defer，control 与 variant 分别为两组不同的英文步骤列表（英文逗号分隔，每组最多十步），predict 为你在运行前预测两组能否展开报告（按顺序各写 visible 或 hidden，用英文逗号分隔）。
 步骤任选：offline 停止接收事件，online 恢复接收，finish 成功并正常归档，fail 失败并归档，hide 暂时移走合成报告，restore 还原，reopen 关闭并重开数据库与任务读取器，refresh 重新核验。每组最多结束一次，结束应在 reopen 之前，至少一组要结束。必要时可换条件复验，不重复同一对照。返回 events 是实验接收端收到的状态，verified 表示归档校验，visible 仅表示 Core 模型上下文中报告展开，不能当作界面渲染或用户收到消息。禁止推断真实推送链路或外部回调已测。
 看到实测结果后再交付，JSON 额外提供 reflection 字段，写明原预测、观测结果和为什么改变或保留判断。basis 仍只列两边已读文件，程序另附实验回执。没有新线索可在实验前静默，做过实验不得以静默代替判断。`;
-const guide=policy=>policy.trial?trialGuide:policy.integrated?comparisonGuide:policy.explore?exploreGuide:instruction;
+const reviewedGuide=instruction+`
+previous 为 null 表示首次建立基线，缺少可比较的上一版本。只报告 head 对应的当前事实与证据范围，不得据此称“未变化”或“本次新增”。有 previous 时，changes 是两次观察之间的路径变化，结论仍须核实原件。
+修订时，evidence 是本轮已读取的真实原件回执，含路径、版本和行号，已满足原件核对要求。对照 correction 和 previousDraft 逐项纠错。已有行足够时直接给出修订后的答复，不要再调用工具。没有比较依据就撤去变化判断，不必重复读取同一文件。只有缺少必要事实时才补读新的行或文件。不得把旧稿或评审意见当作证据。`;
 const legacyPeer={name:'核查员',baseName:'R3SPECIALIST'};
 const readGuideExtra='只读辅助工具仅能分析已由 Read 取证的公开 path。按 command 和 path 调用，不接受其他参数。';
+const guideDigest=(scope,text)=>digest([text,scope.peers?.length?aa:legacyAA,memory,...(scope.reads?.length?[readGuideExtra]:[])]);
+function guide(scope,signed) {
+    if(scope.trial)return trialGuide;
+    if(scope.integrated)return comparisonGuide;
+    if(scope.explore)return exploreGuide;
+    // Renewals and pending turns retain the exact guide of their original grant.
+    return scope.review && (!signed || signed.instruction===guideDigest(scope,reviewedGuide))?reviewedGuide:instruction;
+}
 function policy(common,signed,manager) {
     const tools=manager.describeResearchTools({repository:remote,branch:'main',model:common.model});
     const live=new Map(tools.map(({name,info})=>[name,info]));
@@ -53,9 +63,9 @@ function policy(common,signed,manager) {
     // Never import a newly available route into an existing grant. Legacy
     // signatures bind the original single configured peer and exact prompt.
     const selected=signed?signed.capabilities.filter(name=>capabilities.includes(name)):capabilities.sort();
-    return {...common,method:'public-tree-v1',repository:remote,branch:'main',capabilities:selected,
-        ...(!legacy && peers?.length && {peers}),...(reads.length && {reads}),
-        instruction:digest([guide(common),!legacy && peers?.length?aa:legacyAA,memory,...(reads.length?[readGuideExtra]:[])])};
+    const scope={...common,method:'public-tree-v1',repository:remote,branch:'main',capabilities:selected,
+        ...(!legacy && peers?.length && {peers}),...(reads.length && {reads})};
+    return {...scope,instruction:guideDigest(scope,guide(scope,signed))};
 }
 
 // An optional suggestion in the final text is data, never a tool request.
@@ -108,15 +118,17 @@ class Investigation {
             for(const [name,sha] of Object.entries(p.policy.integrated.files))this.catalog.entries.set(name,sha);
         }
         const roots=[...new Set([...this.catalog.entries.keys()].map(n=>n.split('/')[0]))];
+        const prompt=guide(p.policy,p.policy);
         this.first={model:p.policy.model,stream:false,max_tokens:p.policy.maxOutputTokens??3200,messages:[
-            {role:'system',content:[guide(p.policy),p.policy.peers?.length?aa+JSON.stringify(p.policy.peers.map(peer=>clean(peer.name))):
+            {role:'system',content:[prompt,p.policy.peers?.length?aa+JSON.stringify(p.policy.peers.map(peer=>clean(peer.name))):
                 p.policy.capabilities.includes('AgentAssistant')?legacyAA:'',
                 p.policy.reads?.length?readGuideExtra+JSON.stringify(p.policy.reads):'',
                 p.last&&p.policy.capabilities.includes('TopicMemo')?memory:''].filter(Boolean).join('\n')},
             {role:'user',content:JSON.stringify({goal:clean(goal),head,previous:base||null,...revision,...(p.policy.integrated&&{integrated:p.policy.integrated}),
                 ...(p.policy.explore&&{active:this.engine.opportunities(item).slice(-4).map(o=>clean(o.finding))}),
                 roots:roots.slice(0,90).map(clean),available:this.catalog.entries.size,
-                changes:this.catalog.changed.slice(0,80).map(clean),changedCount:this.catalog.changed.length})}
+                ...(!base && prompt===reviewedGuide?{changes:null,changedCount:null}:
+                    {changes:this.catalog.changed.slice(0,80).map(clean),changedCount:this.catalog.changed.length})})}
         ]};
         return structuredClone(this.first);
     }

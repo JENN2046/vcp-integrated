@@ -813,6 +813,85 @@ test('I5: interruption after rejection resumes the exact revision; lost publish 
     assert.equal((await call(a,'messages')).messages.length,3);
 });
 
+test('reviewed public baseline: correction uses the returned original without another read',async t=>{
+    const {provider,f,a,control,send,call}=await setup(t,true,'reviewer');
+    const version=researchFixture(t,f);
+    const messageId=await send(a,'持续研究公开版本。'),id=randomUUID();
+    const draft='alpha.js:1 未变化。',correction='首次没有比较版本，去掉变化判断。';
+    const report='当前基线 alpha.js:1 提到了 beta.md，未核实此前版本。';
+    const pass=decision('pass','核对基线及行号。','none',['E1']);
+    scripted(provider,[requestTool('Read',{path:'alpha.js'}),draft,decision('revise',correction,'version',['E1']),report,pass]);
+    await control(a,{kind:'accept',messageId,operationId:id,expected:0,research:{until:Date.now()+90000}});
+    const current=()=>f.core.commitments.store.get('nobao',id).progress;
+    await until(()=>['delivered','unknown','invalidReview','blocked'].includes(current().state),()=>JSON.stringify(current()));
+    assert.equal(current().state,'delivered');
+    const [,first,,review,revision,recheck]=provider.calls;
+    const packet=call=>JSON.parse(call.messages[1].content);
+    for(const request of [first,revision]){
+        assert.match(request.messages[0].content,/首次建立基线/);
+        assert.match(request.messages[0].content,/已有行足够时直接给出修订后的答复/);
+        assert.equal(packet(request).head,version.head);
+        for(const key of ['previous','changes','changedCount'])assert.equal(packet(request)[key],null);
+    }
+    assert.equal(packet(revision).previousDraft,draft);
+    assert.equal(packet(revision).correction,correction);
+    assert.deepEqual(packet(revision).evidence,packet(review).sources);
+    assert.deepEqual(packet(recheck).sources,packet(review).sources);
+    assert.equal(packet(recheck).candidate,report);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM work_invocations WHERE plugin_name='R3Source'").get().n,1);
+    const {messages}=await call(a,'messages');
+    assert.equal(messages.length,3);
+    assert.equal(messages.at(-1).content,report);
+    assert.equal(provider.calls.length,6);
+});
+
+test('reviewed public baseline: old grants keep their signed guide for renewal and pending turns',async t=>{
+    const {f}=await setup(t,true,'reviewer');
+    const {head}=researchFixture(t,f);
+    const {policy,Investigation}=require(BOX+'/modules/commitments/investigation');
+    const manager=f.core.runner.chat.config.pluginManager;
+    const common={model:'synthetic',review:f.core.commitments.progress.acceptance.binding('synthetic')};
+    const current=policy(common,undefined,manager);
+    const old={...current,instruction:'6140edb5c3e436c86ba996ab9322f854ebf12ac6cbade0928da9b3c3d01130cb'};
+    assert.notEqual(current.instruction,old.instruction);
+    for(const signed of [old,current]){
+        assert.deepEqual(policy({...common,until:1234},signed,manager),{...signed,until:1234});
+    }
+    const pending={head,base:null,phase:'draft'};
+    const engine={load:()=>({p:{policy:old,pending},goal:'公开版本'}),root:f.root};
+    const investigation=new Investigation(engine,{},new AbortController().signal,()=>{});
+    const packet=await investigation.packet();
+    assert.doesNotMatch(packet.messages[0].content,/首次建立基线/);
+    assert.equal(JSON.parse(packet.messages[1].content).changedCount,0);
+
+    const base='b'.repeat(40);
+    engine.load=()=>({p:{policy:current,pending:{...pending,base}},goal:'公开版本'});
+    const followup=new Investigation(engine,{},new AbortController().signal,()=>{});
+    followup.tree.catalog=async()=>({entries:new Map(),changed:['beta.md']});
+    const data=JSON.parse((await followup.packet()).messages[1].content);
+    assert.equal(data.previous,base);
+    assert.deepEqual(data.changes,['beta.md']);
+    assert.equal(data.changedCount,1);
+});
+
+test('reviewed public baseline: repeated revision reads remain fenced without delivery',async t=>{
+    const {provider,f,a,control,send,call}=await setup(t,true,'reviewer');
+    researchFixture(t,f);
+    const messageId=await send(a,'持续研究公开版本。'),id=randomUUID();
+    const read=requestTool('Read',{path:'alpha.js'});
+    scripted(provider,[read,'alpha.js:1 未变化。',decision('revise','去掉变化判断。','version',['E1']),
+        read,requestTool('Read',{path:'alpha.js',query:'beta'}),'不应交付']);
+    await control(a,{kind:'accept',messageId,operationId:id,expected:0,research:{until:Date.now()+90000}});
+    const current=()=>f.core.commitments.store.get('nobao',id).progress;
+    await until(()=>['unknown','blocked','delivered'].includes(current().state),()=>JSON.stringify(current()));
+    const work=f.core.store.work(current().pending.work);
+    assert.equal(work.error_code,'R3_NO_NEW_EVIDENCE');
+    assert.equal(work.status,'review_required');
+    assert.equal(current().last,undefined);
+    assert.equal((await call(a,'messages')).messages.length,2);
+    assert.equal(provider.calls.length,6);
+});
+
 test('I5: public research reviews original tool receipts and a rejected claim can seek additional sources',async t=>{
     const {provider,f,a,control,send,call}=await setup(t,true,'reviewer');
     researchFixture(t,f);
