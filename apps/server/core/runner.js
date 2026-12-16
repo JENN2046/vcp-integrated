@@ -3,7 +3,7 @@
 const { createWorkAuthority } = require('./nativeCapabilityGrants');
 
 const native = require('../modules/requestExecutionContext');
-const { retryContention, isContention } = require('./workRecovery');
+const { retryContention, isContention, initialRateLimit, pendingRefusal, rateWait, canDiscuss } = require('./workRecovery');
 const { CoreTurnSink } = require('./turnSink');
 const { failure, isolatedStudioResponseReview } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
@@ -87,7 +87,7 @@ class CoreRunner {
         try {
             db.exec('PRAGMA busy_timeout=25');
             reviews=this.store.recover(this.recoverAuthority,
-                (work,content)=>this.flowlock.afterFinal(work,content),work=>{
+                (work,content)=>!JSON.parse(work.frozen_config_json).reviewDiscussion && this.flowlock.afterFinal(work,content),work=>{
                     if (target && target.id!==work.id) return false;
                     if (this.running.has(work.conversation_id)) return false;
                     if (notify) affected.push(work);
@@ -180,11 +180,13 @@ class CoreRunner {
                     AND NOT EXISTS(SELECT 1 FROM works b WHERE b.conversation_id=q.conversation_id
                         AND (b.status IN ('running','waiting_approval','cancelling') OR
                             (b.status='review_required'
+                            AND NOT (json_extract(q.frozen_config_json,'$.reviewDiscussion') IS 1
+                                AND (q.principal GLOB 'desktop:*' OR q.principal GLOB 'mobile:*'))
                             AND NOT (q.principal='jsostudio:coordination' AND (${isolatedStudioResponseReview})))))
                     ORDER BY admitted_seq,q.rowid`).all();
                 for (const work of queue) {
                     if (this.store.pendingRecovery.has(work.conversation_id) || this.running.has(work.conversation_id) || this.isExternalWork(work) && this.recoverAuthority(work) === undefined) continue;
-                    const claimed = this.store.db.prepare("UPDATE works SET status='running' WHERE id=? AND status='queued' AND dispatched=0").run(work.id);
+                    const claimed = this.store.db.prepare("UPDATE works SET status='running' WHERE id=? AND status='queued' AND (dispatched=0 OR error_code='UPSTREAM_RATE_WAIT')").run(work.id);
                     if (!claimed.changes) continue;
                     const controller = new AbortController();
                     const runtime = { id: work.id, controller, text: '', approvals: new Map(), presentations: new Map() };
@@ -214,6 +216,7 @@ class CoreRunner {
         const { id, conversation_id: key } = work;
         const { signal } = runtime.controller;
         const config = JSON.parse(work.frozen_config_json);
+        const discussion = config.reviewDiscussion===1;
         const coordination = work.principal === 'jsostudio:coordination';
         const jsoDingTalk = work.principal.startsWith('jso-dingtalk:');
         const external = coordination || jsoDingTalk || work.principal.startsWith('order:');
@@ -254,6 +257,7 @@ class CoreRunner {
             commit: content => {
                 fence();
                 if ((!config.game && (typeof content !== 'string' || !content.trim())) || this.store.unresolved(id)) throw failure('WORK_FINAL_UNSETTLED');
+                if (discussion && /<<<\s*\[TOOL_REQUEST\]/i.test(content)) throw failure('DISCUSSION_TOOL_REQUEST_DENIED');
                 if (this.store.work(id).steering_count > includedCount) {
                     continuation = { content, includedCount };
                     return false;
@@ -277,7 +281,7 @@ class CoreRunner {
                     result = retryContention(() => this.store.transaction(() => {
                         flowlockChanged = false;
                         const receipt = this.store.finish(id);
-                        if (!config.game) {
+                        if (!config.game && !discussion) {
                             if (receipt.status === 'completed') flowlockChanged = this.flowlock.afterFinal(work, content);
                             else if (receipt.status === 'failed' || receipt.status === 'review_required') {
                                 this.flowlock.endWork(work);
@@ -305,6 +309,9 @@ class CoreRunner {
                 body = { ...body, ...fields, vcpchatExtensions: { ...body.vcpchatExtensions, ...fields.vcpchatExtensions } };
             }
             sink = createSink();
+            if (!group && !external && /^(desktop|mobile):/.test(work.principal) && !previousTurn &&
+                (work.error_code===rateWait || !this.store.work(id).dispatched))
+                sink.initialRateLimit = initialRateLimit(this,work,fence);
             return this.chat.executeTurn({ body, signal, clientIp: null, ...(external && {
                 ...(coordination && { studioCoordination: true }),
                 ...(jsoDingTalk && { jsoDingTalk: true }),
@@ -321,8 +328,22 @@ class CoreRunner {
         try {
             const topic = this.resolveAcceptedTopic(work);
             if (!topic) throw failure(this.isExternalWork(work) && this.recoverAuthority(work) === undefined ? 'WORK_AUTHORITY_PENDING' : 'WORK_AUTHORITY_REVOKED');
+            if (work.error_code===rateWait) {
+                const saved=pendingRefusal(this.store,this.store.work(id));
+                if (!saved || !canDiscuss(topic,topic.actor)) throw failure('REFUSAL_SOURCE_CHANGED');
+                await require('node:timers/promises').setTimeout(Math.max(0,saved.notBefore-Date.now()),null,{signal});
+                fence();
+                if (!pendingRefusal(this.store,this.store.work(id))) throw failure('REFUSAL_SOURCE_CHANGED');
+            }
+            if (discussion) {
+                sink = createSink();
+                const { discuss } = require('./recoveryAdvice');
+                await discuss({ runner:this, topic, work, config, signal, fence, sink });
+                if (this.store.work(id).status==='completed') return;
+                throw failure(sink.errorCode || 'UPSTREAM_INCOMPLETE');
+            }
             if (config.game) this.desktopContext.gameNode(topic);
-            if (!external && !config.game && !config.regenerateReply) await this.automaticCompaction(topic, work, config, signal, fence);
+            if (work.error_code!==rateWait && !external && !config.game && !config.regenerateReply) await this.automaticCompaction(topic, work, config, signal, fence);
             const execute = async (agent, turn) => {
                 // Admission fixed this Work's identity and prompt together. Native
                 // persona edits affect later Work, not this Work's stable authority.
@@ -331,6 +352,7 @@ class CoreRunner {
                 fence();
                 return native.runCoreTurn({
                     workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
+                    toolBindings:config.toolBindings,
                     privateOwnerTurn: !external && !group,
                     ...(topic.actor?.kind === 'desktop' && {
                         notificationTarget: {
@@ -412,10 +434,12 @@ class CoreRunner {
                                 .run(invocationId, id, pluginName, recordId);
                             observe('tool', { invocationId, pluginName, status: 'dispatched' });
                         },
-                        onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode }) => {
+                        onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode, evidenceVersion }) => {
+                            const noEffect = evidenceVersion===1 && (outcome==='returned' ? errorCode==='TOOL_READ_RETURNED' :
+                                outcome==='error' && errorCode!=='TOOL_PARTIAL');
                             const serialized = value === undefined ? null : JSON.stringify(value);
-                            const saved = retryContention(() => this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'")
-                                .run(outcome, serialized, errorCode, invocationId, id), () => {
+                            const saved = retryContention(() => this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=?,effect_evidence=? WHERE id=? AND work_id=? AND status='dispatched'")
+                                .run(outcome, serialized, errorCode, noEffect ? 1 : null, invocationId, id), () => {
                                     fence();
                                     return !this.draining && !this.store.db.isTransaction;
                                 });
@@ -490,8 +514,13 @@ class CoreRunner {
             return;
         }
         const result = this.store.transaction(() => {
+            if (state.error_code===rateWait && state.status==='running' && (!signal.aborted || this.draining) &&
+                (this.draining || work.error_code!==rateWait) && pendingRefusal(this.store,state))
+                return this.store.setState(id,'queued',rateWait);
+            if (state.error_code===rateWait && state.status==='running' && !this.store.hasEffects(id))
+                return this.store.setState(id,'failed',errorCode || 'REFUSAL_SOURCE_CHANGED');
             if (errorCode === 'WORK_AUTHORITY_PENDING' && !state.dispatched && !signal.aborted) return this.store.setState(id, 'queued');
-            if (!config.game) this.flowlock.endWork(work);
+            if (!config.game && !discussion) this.flowlock.endWork(work);
             if (errorCode === 'WORK_AUTHORITY_PENDING' && state.dispatched) return this.store.review(id, 'EXECUTION_UNCONFIRMED');
             if (this.store.unresolved(id)) return this.store.review(id, 'TOOL_EXECUTION_UNCONFIRMED');
             if (['CORE_PROVIDER_OUTCOME_UNKNOWN', 'CORE_COMPACTION_OUTCOME_UNKNOWN'].includes(errorCode)) return this.store.review(id, errorCode);
@@ -501,7 +530,10 @@ class CoreRunner {
             if (coordination && state.dispatched && (errorCode === 'CORE_FINAL_ARCHIVE_FAILED' || errorCode?.startsWith('UPSTREAM_NONSTREAM_'))) {
                 return this.store.review(id, errorCode);
             }
-            if (state.dispatched && !errorCode) return this.store.review(id, 'UPSTREAM_INCOMPLETE');
+            if (state.dispatched && !errorCode) {
+                if (group || external || !/^(desktop|mobile):/.test(work.principal)) return this.store.review(id,'UPSTREAM_INCOMPLETE');
+                errorCode = 'UPSTREAM_INCOMPLETE';
+            }
             return this.store.finishIncomplete(id, errorCode || 'TURN_FAILED', {stagingFailed});
         });
         this.publish(key, 'flowlock_state', {});

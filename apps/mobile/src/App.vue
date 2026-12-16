@@ -2467,8 +2467,9 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
       <button v-if="task.resultRef" class="native-result-read" @click="showNativeResult(j,task)">查看已核对报告</button>
      </details>
      <p v-if="agentAdvice(j)" class="work-meta recovery-advice" role="status">{{agentAdvice(j)}}</p>
-     <p v-if="j.recovery?.independentCoordination" class="work-meta">旧建议未完成，不影响独立的新协调申请。普通聊天请新建话题。</p>
-     <p v-else-if="needsReview(j)&&(!j.own||j.recovery?.canRelease===false)" class="work-meta">{{j.recovery?.ownerAvailable===false?'原设备已无法处理，请联系管理员核对。':'仅原发起方可核对解除。'}}可先新建话题继续。</p>
+     <p v-if="j.recovery?.canDiscuss" class="work-meta">可以继续文字对话。请勿重复提交原操作。讨论不会调用工具或重发请求。</p>
+     <p v-if="j.recovery?.independentCoordination"  class="work-meta">旧建议未完成，不影响独立的新协调申请。普通聊天请新建话题。</p>
+     <p v-else-if="needsReview(j)&&(!j.own||j.recovery?.canRelease===false)" class="work-meta">{{j.recovery?.ownerAvailable===false?'原设备已无法处理，请联系管理员核对。':'仅原发起方可核对解除。'}}{{j.recovery?.canDiscuss?'':'可先新建话题继续。'}}</p>
      <div v-else-if="j.own&&needsReview(j)" class="review-state"><p>工具是否已经生效仍需核对。解除暂停不会批准工具、重跑旧请求、取消 AA 或撤回副作用。</p><p v-if="!canResolveReview(j)" role="status">请先联网核对最新状态，并等待当前任务稳定暂停。</p><label><input type="checkbox" v-model="reviewChecks[j.id]" :disabled="!canResolveReview(j)">我已核对，放弃本次未完成的后续工作</label><button @click="abandon(j)" :disabled="!canResolveReview(j)||!reviewChecks[j.id]">记录核对并解除暂停</button></div>
      <p v-else-if="j.reviewResolved" class="review-state">已记录人工核对；这不表示已取消 AA 或撤回工具副作用。</p>
     </article>

@@ -31,7 +31,7 @@ function readEvidence(store, id) {
 // Host records are optional and can settle independently of the Core ledger.
 function reviewVersion(store,work,evidence=readEvidence(store,work.id),tasks=[]) {
     const db=store.db;
-    const calls=db.prepare(`SELECT id,record_id,error_code FROM work_invocations
+    const calls=db.prepare(`SELECT id,record_id,error_code,effect_evidence,result_json FROM work_invocations
         WHERE work_id=? ORDER BY rowid`).all(work.id);
     const observed=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_invocation_observations'").get()
         ? db.prepare(`SELECT o.key,o.kind,o.status,o.reconnected FROM core_invocation_observations o
@@ -58,7 +58,12 @@ function reviewImpact(store, workId, principal) {
 
 // A projection for the authenticated caller. Never expose another principal,
 // its session, or the original tool request/response through this view.
-function describeRecovery(core, work, actor, tasks) {
+function canDiscuss(topic, actor) {
+    return topic?.ownerType==='agent' && !topic.game && ['desktop','mobile'].includes(actor?.kind) &&
+        !/^(dws|order|jso-dingtalk):/.test(topic.originSource||'');
+}
+
+function describeRecovery(core, work, actor, tasks, topic) {
     if (work.status === 'review_released') return { kind: 'released', blocksSubmission: false,
         requiresHuman: false, canRelease: false, canReconcile: false };
     if (work.status !== 'review_required') return undefined;
@@ -76,11 +81,16 @@ function describeRecovery(core, work, actor, tasks) {
             ownerAvailable = false;
         }
     }
+    let discussion = false;
+    if (canDiscuss(topic,actor) && !impact.independentCoordination) {
+        try { discussion = !!core.liveActor(actor.principal,'execute'); }
+        catch (error) { if (![401,403].includes(error.status)) throw error; }
+    }
     const owner = actor.principal === work.principal;
     const evidence = owner && ownerAvailable ? readEvidence(core.store, work.id) : null;
     const advice = evidence && core.runner.advice?.read(work, evidence);
     return {
-        ...impact, source, ownerAvailable, ...(advice && { advice }),
+        ...impact, ...(discussion && {canDiscuss:true}), source, ownerAvailable, ...(advice && { advice }),
         kind: impact.independentCoordination ? 'history' : 'review',
         requiresHuman: !impact.independentCoordination,
         canRelease: device && owner && ownerAvailable === true,
@@ -90,4 +100,66 @@ function describeRecovery(core, work, actor, tasks) {
     };
 }
 
-module.exports = { describeRecovery, reviewVersion, reviewImpact, readEvidence, retryContention, isContention };
+// An explicit initial HTTP refusal is the only persisted permission to
+// continue this Work. Neither a manual release nor a matching body suffices.
+const ratePrincipal = 'internal:initial-rate-v1';
+const rateWait = 'UPSTREAM_RATE_WAIT';
+function refusalVersion(store, work) {
+    if (!work || !/^(desktop|mobile):/.test(work.principal) || work.group_ordinal!==null ||
+        work.external_source_json || work.pending_final_json || work.reply_message_id || work.steering_count ||
+        !work.dispatched || store.head(work.conversation_id)!==work.admitted_seq ||
+        store.db.prepare('SELECT 1 FROM work_invocations WHERE work_id=?').get(work.id) ||
+        store.db.prepare('SELECT 1 FROM core_aa_tasks WHERE work_id=?').get(work.id)) return;
+    const config=JSON.parse(work.frozen_config_json);
+    if (config.sponsoredByWorkId || config.reviewDiscussion || config.regenerateReply || config.game) return;
+    const source=store.db.prepare(`SELECT id,rev,created_seq FROM messages
+        WHERE id=? AND conversation_id=? AND deleted=0 AND role='user' AND created_seq=?
+        AND attachments_json='[]' AND desktop_refs_json IS NULL`).get(work.user_message_id,work.conversation_id,work.admitted_seq);
+    if (!source || source.rev!==1) return;
+    return createHash('sha256').update(JSON.stringify([store.storageId, work.id, work.request_id, work.principal,
+        work.conversation_id, work.frozen_config_json, source])).digest('hex');
+}
+
+function pendingRefusal(store, work) {
+    if (work?.error_code!==rateWait || !['running','queued'].includes(work.status)) return;
+    const row=store.commandReceipt(ratePrincipal,'wait_'+work.id);
+    const saved=row && JSON.parse(row.result_json);
+    if (saved?.version && saved.version===refusalVersion(store,work) && saved.status===429 &&
+        saved.category==='upstream_rate_limit' && !store.commandReceipt(ratePrincipal,'attempt_'+work.id))
+        return saved;
+}
+
+function initialRateLimit(runner,work,fence) {
+    const {store}=runner;
+    let attempts=0;
+    return {
+        before(url,raw,fallback) {
+            attempts++;
+            if (work.error_code!==rateWait || attempts!==1) return;
+            fence();
+            const saved=pendingRefusal(store,store.work(work.id));
+            if (!saved || fallback || saved.notBefore>Date.now() || saved.packet!==packet(url,raw))
+                throw Object.assign(Error('REFUSAL_SOURCE_CHANGED'),{code:'REFUSAL_SOURCE_CHANGED'});
+            store.command(ratePrincipal,'attempt_'+work.id,{version:saved.version},()=>{
+                store.setState(work.id,'running');
+                return {workId:work.id,at:Date.now(),version:saved.version};
+            });
+        },
+        refused(url,raw) {
+            if (attempts!==1 || work.dispatched) return;
+            fence();
+            const version=refusalVersion(store,store.work(work.id));
+            if (!version) return;
+            store.command(ratePrincipal,'wait_'+work.id,{version},()=>{
+                store.setState(work.id,'running',rateWait);
+                return {workId:work.id,category:'upstream_rate_limit',status:429,version,
+                    packet:packet(url,raw),notBefore:Date.now()+30000};
+            });
+        }
+    };
+    function packet(url,raw) {
+        return createHash('sha256').update(JSON.stringify([url,raw])).digest('hex');
+    }
+}
+
+module.exports = { rateWait, pendingRefusal, initialRateLimit, canDiscuss, describeRecovery, reviewVersion, reviewImpact, readEvidence, retryContention, isContention };

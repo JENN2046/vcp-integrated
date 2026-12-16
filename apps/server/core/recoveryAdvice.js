@@ -4,7 +4,7 @@ const { withRecoveryCapacity } = require('./recoveryCapacity');
 
 const { createHash } = require('node:crypto');
 const { CoreTurnSink } = require('./turnSink');
-const { readEvidence } = require('./workRecovery');
+const { canDiscuss, readEvidence } = require('./workRecovery');
 const { advise } = require('../modules/workRecoveryAdvice');
 
 const principal = 'internal:work-advice-v1';
@@ -111,4 +111,44 @@ class RecoveryAdvice {
     }
 }
 
-module.exports = { RecoveryAdvice };
+// Literal text uses the native scoped provider path. Only this principal's
+// own discussion turns may enter the packet, even after an operator release.
+async function discuss({ runner, topic, work, config, signal, fence, sink }) {
+    const { db } = runner.store;
+    const check = () => {
+        fence();
+        const live = runner.resolveAcceptedTopic(work);
+        if (!canDiscuss(live,live?.actor) || live.key!==topic.key || live.actor.principal!==work.principal)
+            throw Error('DISCUSSION_AUTHORITY_CHANGED');
+    };
+    check();
+    const recent = () => db.prepare(`SELECT m.role,m.content FROM messages m
+        JOIN works w ON (m.id=w.user_message_id OR m.id=w.reply_message_id)
+        WHERE w.conversation_id=? AND m.conversation_id=w.conversation_id AND w.principal=?
+          AND json_extract(w.frozen_config_json,'$.reviewDiscussion')=1 AND m.deleted=0
+          AND (w.id=? OR (w.status='completed' AND w.admitted_seq<?))
+        ORDER BY m.ordinal DESC LIMIT 12`).all(topic.key,work.principal,work.id,work.admitted_seq);
+    const rows = recent();
+    if (rows[0]?.role !== 'user') throw Error('DISCUSSION_SOURCE_CHANGED');
+    const body = { model:config.model, stream:false, messages:[
+        {role:'system',content:'只作文字讨论，分析原因和建议。没有执行操作，不调用工具、不声称已处理、解除或重试。你仅能看到近期文字讨论和待核工作数量。'},
+        ...rows.slice().reverse()
+    ] };
+    const expected = JSON.stringify(body.messages);
+    return require('../modules/requestExecutionContext').runCoreTurn({
+        signal, workId:work.id, workspace:topic.workspace, fence:check, textOnly:true, observe(){}
+    }, () => runner.chat.executeTurn({ body, signal, recoveryAdvice:true,
+        authorizeProvider: (url,raw) => {
+            check();
+            const sent = JSON.parse(raw);
+            if (sent.stream!==false || sent.tools || sent.functions || JSON.stringify(sent.messages)!==expected ||
+                url!==runner.chat.config.apiUrl+'/v1/chat/completions' || JSON.stringify(recent())!==JSON.stringify(rows) ||
+                db.prepare("UPDATE works SET dispatched=1 WHERE id=? AND status='running' AND dispatched=0").run(work.id).changes!==1)
+                throw Error('DISCUSSION_OUTBOUND_MISMATCH');
+            const held = db.prepare("SELECT id FROM works WHERE conversation_id=? AND status='review_required'").all(topic.key);
+            return {pending:held.length, unknownTools:held.filter(row=>runner.store.unresolved(row.id)).length};
+        }
+    },sink));
+}
+
+module.exports = { RecoveryAdvice, discuss };

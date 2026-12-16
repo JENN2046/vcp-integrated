@@ -18,7 +18,7 @@ async function scenario(t,tool=true){
         await execution.runToolInvocation({pluginName:'FixtureOnce'},async()=>{calls++;return 'returned';});
         return original(...args);
     };
-    const send=(expected=202)=>phone.call(topic.route+'/send',{requestId:randomUUID(),text:'synthetic once'},expected);
+    const send=(expected=202)=>phone.call(topic.route+'/send',{requestId:randomUUID(),text:'synthetic once',...(expected===409&&{attachments:['blocked']})},expected);
     const view=async id=>(await phone.call(topic.route+'/works')).works.find(w=>w.id===id);
     return {f,topic,phone,send,view,provider,calls:()=>calls};
 }

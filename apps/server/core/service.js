@@ -9,7 +9,7 @@ const { nativeGamePrompts } = require('../modules/nativeGamePrompts');
 const { CoreJev, configuredJev } = require('./jev');
 const { CoreCdsIndex } = require('./cdsIndex');
 const { CoreRunner } = require('./runner');
-const { describeRecovery } = require('./workRecovery');
+const { describeRecovery, canDiscuss } = require('./workRecovery');
 const { createGrantReader, denied } = require('./nativeCapabilityGrants');
 const native = require('../modules/requestExecutionContext');
 const { isCoreGroupMode } = require('./group');
@@ -68,6 +68,7 @@ class CoreService {
         this.defaultAgentModel = defaultAgentModel?.trim() || null;
         this.observers = new Set();
         this.store = new CoreStore(filename, workspace);
+        this.store.captureToolBindings = () => chat?.config?.pluginManager?.captureToolBindings?.();
         try {
             this.local = new (require('./localWorkspace').LocalWorkspace)(this.store, workspace, agentManager);
             if (remoteConfig) {
@@ -361,7 +362,7 @@ class CoreService {
                     }
                 }
             };
-        });
+        }, canDiscuss(topic, actor) && !hasModel && !attachments.length && !refs.length && !Object.keys(options).length);
         this.runner.publish(topic.key, 'change_seq', { seq: result.seq });
         if (admitted && config.group?.mode === 'jev') this.jev.input(topic, actor, config, { id: result.messageId, content: text });
         this.runner.wake();
@@ -1063,7 +1064,7 @@ class CoreService {
                 ...work, owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
                 persistence:this.runner.persistenceStatus(topic.key,work),
                 continuity:this.runner.continuity?.describe(work,tasks.get(work.id)||[]),
-                recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[]),
+                recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[], topic),
                 tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id)
             })),
                 flowlock: this.runner.flowlock.state(topic.key, actor.principal) });

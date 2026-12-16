@@ -99,6 +99,7 @@ function agentAdvice(job) {
 
 function reviewAdvice(value, job) {
     if (value.connection !== 'online' || value.freshness !== 'current') return '这是上次记录。请先重新核对云端状态。';
+    if (job.recovery?.canDiscuss && !value.readOnly) return '可以继续文字对话。不会执行工具，也不会重发原操作。';
     if (job.recovery?.independentCoordination) return '旧的工作室建议未完成，不影响独立的新协调申请。普通聊天请另开话题。';
     if (job.recovery?.ownerAvailable === false) return '原设备已无法处理此请求。请联系管理员核对，或新建话题继续。';
     if (job.owner === false) return '本机无权解除。请由原发起设备或业务系统核对。也可以新建话题继续。';
@@ -298,7 +299,8 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         if (panel.hidden) panel.open = false;
         const network = value.connection === 'offline' ? ' · 离线' : !current ? ' · 暂未更新' : '';
         const responsibility = current && attention.length && !actionable
-            ? (value.readOnly ? ' · 本机只读' : attention.some(job => job.recovery?.ownerAvailable === false)
+            ? (value.readOnly ? ' · 本机只读' : attention.every(job=>job.recovery?.canDiscuss)
+                ? ' · 可继续文字对话' : attention.some(job => job.recovery?.ownerAvailable === false)
                 ? ' · 需管理员核对' : ' · 需原发起方处理') : '';
         summary.textContent = '任务状态' + network +
             (attention.length ? ' · ' + attention.length + ' 项待核对' + responsibility :
@@ -310,7 +312,8 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             const notice = document.createElement('div');
             notice.className = 'native-sync-review-notice';
             const text = document.createElement('span');
-            text.textContent = reviewReason(actionable) + '。此话题已暂停，请勿重复发送。';
+            text.textContent = reviewReason(actionable) + (actionable.recovery?.canDiscuss
+                ? '。可以继续文字对话，请勿重复提交原操作。' : '。此话题已暂停，请勿重复发送。');
             const open = document.createElement('button');
             open.type = 'button'; open.textContent = '查看并核对原请求';
             open.addEventListener('click', () => {

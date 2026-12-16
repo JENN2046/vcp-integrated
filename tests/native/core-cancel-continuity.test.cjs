@@ -33,7 +33,7 @@ for(const mode of ['returned','mixed','with-aa','name-only','no-tools']){
             return normal(...args);
         };
         const f=await coreFixture(t,chat),topic=await f.define({}),phone=await f.mobile();
-        const send=(status=202)=>phone.call(topic.route+'/send',{requestId:randomUUID(),text:'same synthetic intent'},status);
+        const send=(status=202)=>phone.call(topic.route+'/send',{requestId:randomUUID(),text:'same synthetic intent',...(status===409&&{attachments:['blocked']})},status);
         const {id}=await send();
         const row=()=>f.core.store.work(id);
         const ledger=()=>f.core.store.db.prepare('SELECT status FROM work_invocations WHERE work_id=? ORDER BY rowid').all(id).map(x=>x.status);

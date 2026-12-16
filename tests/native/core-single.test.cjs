@@ -870,7 +870,7 @@ test('Core never commits a client-owned FC response as its Work final', async t 
     for (const streamOutput of [true, false]) {
         const { key, route } = await f.define({ topicId: 'fc-' + streamOutput, config: { ...fixtureConfig, streamOutput } });
         const { workId } = await phone.call(route + '/send', { requestId: 'client-fc-' + streamOutput, text: 'fixture input' }, 202);
-        await wait(() => f.core.store.work(workId).status === 'review_required', 'unsettled client FC');
+        await wait(() => f.core.store.work(workId).status === 'failed', 'unsettled client FC');
         assert.equal(f.core.store.work(workId).reply_message_id, null);
         assert.equal(f.core.store.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE conversation_id=? AND role='assistant'").get(key).n, 0);
         assert.equal(f.core.store.db.prepare('SELECT COUNT(*) AS n FROM work_invocations WHERE work_id=?').get(workId).n, 0);
@@ -897,7 +897,7 @@ test('a provider-marked malformed FC cannot dispatch a Core tool or commit a rep
     }] })));
     const { key, route } = await f.define({ config: { ...fixtureConfig, streamOutput: false } });
     const { workId } = await phone.call(route + '/send', { requestId: 'malformed-owned-fc', text: 'fixture input' }, 202);
-    await wait(() => f.core.store.work(workId).status === 'review_required', 'malformed native tool result');
+    await wait(() => f.core.store.work(workId).status === 'failed', 'malformed native tool result');
     assert.equal(provider.calls.length, 1);
     assert.equal(provider.calls[0].tools[0].function.name, 'vcptools');
     assert.equal(f.core.store.work(workId).reply_message_id, null);

@@ -460,6 +460,30 @@ function createTimelineTrace(req, res) {
 // connectionTimeout: 连接超时安全网，防止上游 API 静默挂起导致永久等待（仅覆盖到收到响应头为止）
 const modelTrajectory = require('./nativeModelTrajectory');
 
+const rate = new Set(['rate_limit_exceeded','too_many_requests','rate_limit_reached','requests_limit_reached']);
+// Provider error bodies are a source of recognized categorical codes only.
+// A small bounded peek of a cloned body cannot delay the Work indefinitely.
+async function providerCode(response) {
+    let timer, source;
+    try {
+        source = response.clone().body;
+        if(!source) return null;
+        const chunks = [];
+        let size = 0;
+        const read = (async () => {
+            for await (const chunk of source) {
+                if ((size += chunk.length) > 4096) return null;
+                chunks.push(chunk);
+            }
+            const v = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            if (typeof v?.error?.code === 'string') return v.error.code.toLowerCase();
+            return null;
+        })().catch(() => null);
+        return await Promise.race([read, new Promise(resolve => {timer = setTimeout(resolve, 300, null);})]);
+    } catch { return null; }
+    finally { clearTimeout(timer); source?.destroy(); }
+}
+
 async function fetchWithRetry(
   url,
   options,
@@ -470,7 +494,7 @@ async function fetchWithRetry(
     onRetry = null,
     connectionTimeout = 900000,
     modelFallbackCandidates = null,
-    beforeProviderAttempt = null, timelineTrace, trajectory, noteLoopDispatch
+    beforeProviderAttempt = null, initialRateLimit, timelineTrace, trajectory, noteLoopDispatch
   } = {},
 ) {
   const { default: fetch } = await import('node-fetch');
@@ -529,6 +553,9 @@ async function fetchWithRetry(
       });
     }
 
+    try { initialRateLimit?.before(url,attemptOptions.body,modelFallbackCandidates?.length>1); }
+    catch (error) { cleanup(); throw error; }
+
     // Provider connection timeout starts only after the local authority seal.
     timeoutId = connectionTimeout > 0
       ? setTimeout(() => { didTimeout = true; attemptController.abort(); }, connectionTimeout)
@@ -559,6 +586,14 @@ async function fetchWithRetry(
         timelineTrace.emit('upstream_headers_received', { attempt, status: response.status });
       }
 
+      // Only the trusted initial provider response can reserve a continuation.
+      // An opaque 429 is not proof that another attempt is safe.
+      if (nativeContext.isPrivateOwnerTurn() && response.status===429 && !(modelFallbackCandidates?.length>1)) {
+        if (initialRateLimit && i===0 && !response.redirected && rate.has(await providerCode(response)))
+          initialRateLimit.refused(url,attemptOptions.body);
+        return response;
+      }
+      if (nativeContext.isPrivateOwnerTurn() && response.status>=500) return response;
       let shouldRetryStatus = response.status === 500 || response.status === 502 || response.status === 503 || response.status === 504 || response.status === 429;
       let retryMessage = response.statusText;
 
@@ -1463,7 +1498,7 @@ class ChatCompletionHandler {
       const requestFetchWithRetry = scopedText
         ? (url, options, retryOptions) => fetchForTurn(url, options, { ...retryOptions, retries: 1, debugMode: false,
           beforeProviderAttempt: async (_url, attemptOptions) => {
-            const facts = await authorizeProvider();
+            const facts = await authorizeProvider(_url, attemptOptions.body);
             const outbound = JSON.parse(attemptOptions.body);
             const factsKey = recoveryAdvice ? 'recoveryEvidence' : jsoDingTalk ? 'latestAuthorizedJsoFacts'
               : studioCoordination ? 'latestAuthorizedStudioFacts' : 'latestAuthorizedOrderFacts';
@@ -1488,6 +1523,7 @@ class ChatCompletionHandler {
           signal: abortController.signal,
         },
         {
+          initialRateLimit: sink.initialRateLimit,
           retries: apiRetries,
           delay: apiRetryDelay,
           debugMode: DEBUG_MODE,

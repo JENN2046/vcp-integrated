@@ -92,6 +92,9 @@ class CoreStore {
                 result_json TEXT NOT NULL, PRIMARY KEY(principal, op_id)
             );
         `);
+        if (!this.db.prepare('PRAGMA table_info(work_invocations)').all().some(column => column.name === 'effect_evidence')) {
+            this.db.exec('ALTER TABLE work_invocations ADD COLUMN effect_evidence INTEGER');
+        }
         if (!this.db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'checkpoint_json')) {
             this.db.exec('ALTER TABLE messages ADD COLUMN checkpoint_json TEXT');
         }
@@ -285,7 +288,7 @@ class CoreStore {
             () => ({ redoSettled: true }));
     }
 
-    admit(topic, principal, requestId, input, prepare) {
+    admit(topic, principal, requestId, input, prepare, allowDiscussion = false) {
         const command={key:topic.key,op:'send',input};
         if (this.pendingRecovery.has(null) || this.pendingRecovery.has(topic.key)) {
             const prior=this.replay(principal,requestId,command);
@@ -305,14 +308,18 @@ class CoreStore {
             // still needs review. A later release must not activate it.
             const cancelling=this.db.prepare("SELECT id FROM works WHERE conversation_id=? AND status='cancelling'").all(topic.key);
             if (cancelling.some(work=>this.hasEffects(work.id,true))) throw failure('WORK_REVIEW_REQUIRED');
-            if (this.db.prepare(`SELECT 1 FROM works b WHERE b.conversation_id=? AND b.status='review_required'
-                AND NOT (?='jsostudio:coordination' AND (${isolatedStudioResponseReview}))`).get(topic.key,principal)) {
+            const blocked = this.db.prepare(`SELECT 1 FROM works b WHERE b.conversation_id=? AND b.status='review_required'
+                AND NOT (?='jsostudio:coordination' AND (${isolatedStudioResponseReview}))`).get(topic.key,principal);
+            if (blocked && (!allowDiscussion || topic.ownerType!=='agent' || !/^(desktop|mobile):/.test(principal))) {
                 throw failure('WORK_REVIEW_REQUIRED');
             }
             if (this.db.prepare('SELECT count(*) AS n FROM works WHERE principal=? AND created_at>?').get(principal, Date.now() - 60000).n >= 20) {
                 throw failure('SUBMISSION_RATE_LIMIT', 429);
             }
             const { attachments, config, link, recovery, desktopReferences, senderName, senderRole, historyMetadata, externalSource } = prepare();
+            if (Object.hasOwn(config,'reviewDiscussion')) throw failure('INVALID_CORE_SUBMISSION',400);
+            const frozen = blocked ? {reviewDiscussion:1,model:config.model} :
+                {...config,toolBindings:this.captureToolBindings?.()};
             const group = topic.ownerType === 'group';
             const ordinal = group ? this.nextGroupOrdinal(topic.key) : null;
             if (input.redo && !config.regenerateReply) {
@@ -338,7 +345,7 @@ class CoreStore {
             if (!existingUser) link?.(userId);
             this.db.prepare(`INSERT INTO works
                 (id,conversation_id,principal,request_id,status,admitted_seq,user_message_id,frozen_config_json,created_at,group_ordinal,external_source_json)
-                VALUES(?,?,?,?,'queued',?,?,?,?,?,?)`).run(workId, topic.key, principal, requestId, seq, userId, json(config), Date.now(), ordinal, externalSource ? json(externalSource) : null);
+                VALUES(?,?,?,?,'queued',?,?,?,?,?,?)`).run(workId, topic.key, principal, requestId, seq, userId, json(frozen), Date.now(), ordinal, externalSource ? json(externalSource) : null);
             return { workId, messageId: userId, seq, ...(recovery && { recovery }) };
         });
     }
@@ -468,7 +475,8 @@ class CoreStore {
                     throw failure('WORK_REVIEW_VERSION_REQUIRED',400);
                 if (require('./workRecovery').reviewVersion(this,work,undefined,tasks)!==evidenceVersion)
                     throw failure('WORK_REVIEW_STALE',409);
-                return this.setState(id, 'review_released');
+                return { ...this.setState(id, 'review_released', work.error_code),
+                    evidenceVersion, actorType:principal.split(':')[0], reviewedAt:Date.now() };
             }
             return { workId: id, status: work.status };
         });
@@ -480,6 +488,7 @@ class CoreStore {
             if (!work || work.conversation_id !== key) throw failure('WORK_NOT_FOUND', 404);
             const config = parse(work.frozen_config_json);
             if (this.pendingRecovery.has(null) || this.pendingRecovery.has(key)) throw failure('WORK_PERSISTENCE_PENDING');
+            if (config.reviewDiscussion) throw failure('WORK_REVIEW_REQUIRED');
             if (active.has(work.status) && config.regenerateReply) {
                 throw failure('CORE_REGENERATION_STEERING_FORBIDDEN');
             }
@@ -528,8 +537,14 @@ class CoreStore {
     }
 
     hasEffects(id,excludeHandoffs=false) {
-        const calls=this.db.prepare('SELECT id,status FROM work_invocations WHERE work_id=?').all(id);
-        return calls.some(call=>!excludeHandoffs || call.status!=='returned' || !this.independentHandoff?.(id,call.id));
+        const calls=this.db.prepare('SELECT id,status,effect_evidence FROM work_invocations WHERE work_id=?').all(id);
+        return calls.some(call=>{
+            // Versioned evidence is written only by the host settlement bridge.
+            // Historical plugin errors and matching error strings are insufficient.
+            if (call.effect_evidence === 1 &&
+                ['returned','error'].includes(call.status)) return false;
+            return !excludeHandoffs || call.status!=='returned' || !this.independentHandoff?.(id,call.id);
+        });
     }
 
     finishIncomplete(id,code,{cancelled=false,stagingFailed=false}={}) {
@@ -639,6 +654,10 @@ class CoreStore {
                     }
                     continue;
                 }
+                if (valid && work.error_code==='UPSTREAM_RATE_WAIT' && require('./workRecovery').pendingRefusal(this,work)) {
+                    this.setState(work.id,'queued',work.error_code);
+                    continue;
+                }
                 if (valid && work.status === 'running' && work.pending_final_json) {
                     try {
                         const result = this.finish(work.id);
@@ -648,7 +667,10 @@ class CoreStore {
                     }
                     catch (error) { if (error.code !== 'WORK_FINAL_UNSETTLED') throw error; }
                 }
-                if (this.unresolved(work.id) || work.dispatched) {
+                if (valid && work.dispatched && !work.pending_final_json && work.group_ordinal === null &&
+                    /^(desktop|mobile):/.test(work.principal) && !this.hasEffects(work.id)) {
+                    this.setState(work.id, 'failed', 'EXECUTION_UNCONFIRMED');
+                } else if (this.unresolved(work.id) || work.dispatched || this.hasEffects(work.id)) {
                     this.review(work.id, 'EXECUTION_UNCONFIRMED');
                     if (valid) reviews.push(work.id);
                 } else if (!valid) {
