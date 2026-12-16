@@ -108,7 +108,7 @@ class Investigation {
             for(const [name,sha] of Object.entries(p.policy.integrated.files))this.catalog.entries.set(name,sha);
         }
         const roots=[...new Set([...this.catalog.entries.keys()].map(n=>n.split('/')[0]))];
-        this.first={model:p.policy.model,stream:false,max_tokens:3200,messages:[
+        this.first={model:p.policy.model,stream:false,max_tokens:p.policy.maxOutputTokens??3200,messages:[
             {role:'system',content:[guide(p.policy),p.policy.peers?.length?aa+JSON.stringify(p.policy.peers.map(peer=>clean(peer.name))):
                 p.policy.capabilities.includes('AgentAssistant')?legacyAA:'',
                 p.policy.reads?.length?readGuideExtra+JSON.stringify(p.policy.reads):'',
@@ -199,7 +199,7 @@ class Investigation {
     }
     allowed(name,args) {
         const {p}=this.assert();
-        ensure(p.policy.capabilities.includes(name)&&args&&typeof args==='object'&&
+        ensure(!this.concluding && p.policy.capabilities.includes(name)&&args&&typeof args==='object'&&
             !['timely_contact','inject_tools','task_delegation','session_id','river_context','query_delegation','cancel_delegation',
                 'group','maid','topic_id','owner','agentId'].some(k=>Object.hasOwn(args,k)));
         if(name==='AgentAssistant'){
@@ -234,7 +234,7 @@ class Investigation {
     // when multiple reads started before the first one returned.
     reserve(result) {
         const cost=Buffer.byteLength(JSON.stringify(JSON.stringify(result)))+512;
-        if(this.usedBytes+cost>110000)return false;
+        if(this.seen.has('evidence-window-full')||this.usedBytes+cost>110000)return false;
         this.usedBytes+=cost;
         return true;
     }
@@ -246,6 +246,7 @@ class Investigation {
         this.assert();
         const {command,path:name,query='',line}=args;
         ensure(typeof query==='string'&&query.length<=360);
+        if(this.seen.has('evidence-window-full'))return this.finishReading();
         if(command==='Experiment')return this.experiment(args);
         if(command==='Find'){
             const paths=find(this.catalog,query).map(clean);
@@ -342,11 +343,12 @@ class Investigation {
         const body=JSON.parse(raw);
         ensure(url===p.policy.endpoint && body.model===p.policy.model && body.stream===false &&
             !body.functions && !body.tools && Buffer.byteLength(raw)<=160000 && body.max_tokens>0 &&
-            body.max_tokens<=3200 && Array.isArray(body.messages),'R3_OUTBOUND_MISMATCH');
+            (child?body.max_tokens<=3200:body.max_tokens===this.first.max_tokens) && Array.isArray(body.messages),'R3_OUTBOUND_MISMATCH');
         if(child) {
             ensure(p.policy.capabilities.includes('AgentAssistant') && this.actions.has('AgentAssistant'));
             this.seen.add('aa');
         } else {
+            this.concluding=this.seen.has('evidence-window-full');
             this.usedBytes=Buffer.byteLength(raw);
             ensure(digest(body.messages.slice(0,2))===digest(this.first.messages),'R3_OUTBOUND_MISMATCH');
         }
@@ -367,7 +369,7 @@ class Investigation {
         this.assert();
         // Only the parser's unexecuted request may enter this branch. A failed
         // HTTP call, a partly executed batch or a lost receipt cannot.
-        if(this.seen.has('unexecuted-protocol-error'))return null;
+        if(this.concluding||this.seen.has('unexecuted-protocol-error'))return null;
         this.seen.add('unexecuted-protocol-error');
         return [...this.refs.values()].some(ref=>ref.lines.length) ?
             '上一条工具请求格式有误，没有执行。现在只根据之前已返回的原文给出最稳妥的结论与局限，遗漏的部分注明未验证，不要再输出任何工具标记或虚构结果。':

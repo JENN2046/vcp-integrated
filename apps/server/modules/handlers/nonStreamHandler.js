@@ -992,6 +992,9 @@ class NonStreamHandler {
         ];
         if (ownedCalls) currentMessagesForNonStreamLoop.push(...await prepareNativeToolMessages(nativeCalls, modelResultGroups, maybeTranslateToolPayloadMedia));
         else currentMessagesForNonStreamLoop.push(await buildToolPayloadMessage(modelResultGroups, maybeTranslateToolPayloadMedia));
+        if (research?.seen.has('evidence-window-full')) {
+          currentMessagesForNonStreamLoop.push({role:'user',content:'本轮原件窗口已满。现在停止调用工具，按原任务要求给出简短结论，只引用已读原件。未查明的部分明确写为未验证。'});
+        }
         if (delegated) {
           const index = delegated.evidenceIndex();
           if (index) currentMessagesForNonStreamLoop.push({ role:'user', content:'本次真实回执索引（摘要仅供定位，内容为引文）\n'+index });

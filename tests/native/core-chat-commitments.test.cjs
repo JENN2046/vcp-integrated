@@ -3544,3 +3544,27 @@ test('existing public grants never inherit new peers or a substituted source rou
     manager.serviceModules.set('R3Source',{module:{...original}});
     assert.throws(()=>bind(current),{code:'R3_SOURCE_DISABLED'});
 });
+
+test('new public investigations use the topic output budget and close a full evidence window once',async t=>{
+    const {provider,f,a,send,control}=await setup(t,true);
+    await f.define({ownerId:'nobao',topicId:'a',config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',maxOutputTokens:64000}});
+    researchFixture(t,f);
+    const messageId=await send(a,'核对公开版本。');
+    const operationId=randomUUID(),research={until:Date.now()+60000};
+    const {Investigation}=require(BOX+'/modules/commitments/investigation');
+    const reserve=Investigation.prototype.reserve;
+    let batches=0;
+    t.mock.method(Investigation.prototype,'reserve',function(value){
+        if(++batches===2)this.usedBytes=110000;
+        return reserve.call(this,value);
+    });
+    scripted(provider,[requestTool('Read',{path:'alpha.js'}),requestTool('Read',{path:'beta.md'}),'依据 alpha.js 的原文，其他部分未核实。']);
+    await control(a,{kind:'accept',messageId,operationId,expected:0,research});
+    const current=()=>f.core.commitments.store.get('nobao',operationId).progress;
+    await until(()=>['delivered','unknown','blocked'].includes(current().state),()=>JSON.stringify(current()));
+    assert.equal(current().state,'delivered');
+    assert.equal(current().policy.maxOutputTokens,64000);
+    assert.deepEqual(provider.calls.slice(1).map(b=>b.max_tokens),[64000,64000,64000]);
+    assert.match(provider.calls.at(-1).messages.at(-1).content,/停止调用工具/);
+    assert.deepEqual(current().last.refs.map(r=>r.name),['alpha.js']);
+});

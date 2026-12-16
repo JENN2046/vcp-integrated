@@ -97,7 +97,9 @@ class Progress {
                     digest(reference)===digest(integrated),'R3_REFERENCE_CHANGED');
             }
             const pm=this.core.runner.chat.config.pluginManager;
-            return research.policy({until,model,endpoint:api.href,...review,...(publicExploration&&{explore:true}),...(integrated&&{integrated}),...(trial&&{trial})},signedPolicy,pm);
+            // Never increase a previously signed output budget on renewal.
+            const maxOutputTokens=signedPolicy?signedPolicy.maxOutputTokens:config.maxOutputTokens;
+            return research.policy({until,model,endpoint:api.href,...review,...(maxOutputTokens&&{maxOutputTokens}),...(publicExploration&&{explore:true}),...(integrated&&{integrated}),...(trial&&{trial})},signedPolicy,pm);
         }
         return {count,until,model,endpoint:api.href,...review,directory:inbox.directory(this.root,op),
             method:'text-inbox-v1',instruction:digest(system)};
