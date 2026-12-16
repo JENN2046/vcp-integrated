@@ -18,16 +18,15 @@ let broadcastVCPInfoFunction = null; // 新增：用于存储 WebSocketServer �
 // 并且 pushVcpLog 的调用者 (server.js) 会负责调用 WebSocketServer.broadcast
 
 async function ensureLogDirAndFile(basePath) {
+    logFilePath = null;
     const pluginLogDirPath = path.join(basePath, LOG_DIR_NAME);
     try {
-        await fs.mkdir(pluginLogDirPath, { recursive: true });
+        await fs.mkdir(pluginLogDirPath, { recursive: true, mode: 0o700 });
         logFilePath = path.join(pluginLogDirPath, LOG_FILE_NAME);
-        // 确保文件存在，如果不存在则创建
-        await fs.access(logFilePath).catch(async () => {
-            await fs.writeFile(logFilePath, `Log initialized at ${new Date().toISOString()}\n`, 'utf-8');
-        });
+        await fs.appendFile(logFilePath, '', { mode: 0o600 });
         console.log(`[VCPLog] Log directory and file ensured at: ${logFilePath}`);
     } catch (error) {
+        logFilePath = null;
         console.error(`[VCPLog] Error ensuring log directory/file: ${pluginLogDirPath}`, error);
         // 如果日志目录创建失败，后续的日志写入会失败，但服务应继续运行
     }
@@ -35,7 +34,6 @@ async function ensureLogDirAndFile(basePath) {
 
 async function writeToLog(message) {
     if (!logFilePath) {
-        console.error('[VCPLog] Log file path not initialized. Cannot write log.');
         return;
     }
     const timestamp = new Date().toISOString();
@@ -54,42 +52,15 @@ async function writeToLog(message) {
 // 暴露一个函数供 server.js 调用来推送 VCP 信息
 // server.js 会负责调用 WebSocketServer.broadcast
 function pushVcpLog(vcpData) {
-    if (pluginConfigInstance && pluginConfigInstance.DebugMode) {
-        console.log('[VCPLog] Received VCP data for logging:', vcpData);
-    }
-
-    let logPrefix = "";
-    let mainLogContent = `VCP Event: ${JSON.stringify(vcpData)}`;
-
-    if (vcpData && typeof vcpData.content === 'string') {
-        try {
-            const parsedContent = JSON.parse(vcpData.content);
-            if (parsedContent && typeof parsedContent === 'object') {
-                if (parsedContent.MaidName) {
-                    logPrefix += `[Maid: ${parsedContent.MaidName}] `;
-                }
-                if (parsedContent.timestamp) {
-                    logPrefix += `[EventTime: ${parsedContent.timestamp}] `;
-                }
-                // 可选：如果希望主日志内容不重复显示已提取的MaidName和timestamp，
-                // 可以从parsedContent中删除它们再重新stringify，但这会改变原始vcpData的记录。
-                // 目前保持vcpData的完整性，将提取信息作为前缀。
-            }
-        } catch (e) {
-            if (pluginConfigInstance && pluginConfigInstance.DebugMode) {
-                console.warn('[VCPLog] Failed to parse vcpData.content for MaidName/timestamp extraction:', e.message);
-            }
-            // 解析失败，则不添加额外前缀，只记录原始vcpData
-        }
-    }
-    
-    writeToLog(logPrefix + mainLogContent);
+    const type = typeof vcpData?.type === 'string' && /^[a-zA-Z0-9_.-]{1,64}$/.test(vcpData.type)
+        ? vcpData.type : 'event';
+    return writeToLog(type);
 }
 
 // 新增：暴露一个函数供 server.js 调用来推送 VCP Info 信息
 function pushVcpInfo(infoData) {
     if (pluginConfigInstance && pluginConfigInstance.DebugMode) {
-        console.log('[VCPLog] Received VCP Info data for broadcast:', infoData);
+        console.log('[VCPLog] Broadcasting event');
     }
     
     if (broadcastVCPInfoFunction) {
@@ -112,7 +83,7 @@ function initialize(config) {
     pluginConfigInstance = config; // 存储配置
     // vcpKey = pluginConfigInstance.VCP_Key; // VCP_Key 的使用移至 WebSocketServer
     if (pluginConfigInstance.DebugMode) {
-        console.log('[VCPLog] Initializing with config:', pluginConfigInstance);
+        console.log('[VCPLog] Initializing');
         // if (vcpKey) { // VCP_Key 检查移至 WebSocketServer
         //     console.log('[VCPLog] VCP_Key configured (though WebSocketServer will manage its use).');
         // } else {
@@ -126,14 +97,10 @@ function registerRoutes(app, config, projectBasePath) {
     if (!pluginConfigInstance) pluginConfigInstance = config;
     // if (!vcpKey) vcpKey = config.VCP_Key; //不再需要
 
-    const pluginBasePath = path.join(projectBasePath, 'Plugin', 'VCPLog');
-    ensureLogDirAndFile(pluginBasePath); // 初始化日志目录和文件
-
-    // WebSocket 服务器的创建和管理已移至 WebSocketServer.js
-    // attachWebSocketServer 方法也不再需要
-    if (pluginConfigInstance.DebugMode) {
-        console.log('[VCPLog] registerRoutes called. Log file initialized. WebSocket setup is handled by WebSocketServer.js.');
-    }
+    const pluginBasePath = process.env.VCP_PLUGIN_DATA_DIR
+        ? require('../../modules/pluginData').pluginDir('VCPLog')
+        : path.join(projectBasePath, 'Plugin', 'VCPLog');
+    return ensureLogDirAndFile(pluginBasePath);
 }
 
 // attachWebSocketServer 函数不再需要，其功能已移至 WebSocketServer.js

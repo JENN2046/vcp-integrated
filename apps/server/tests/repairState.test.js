@@ -40,7 +40,26 @@ test('B01 durable configuration, scheduler ownership, conflict and damaged file'
     await mod.initialize({});
     assert.equal(mod.getConfig().config.settings.maxHistory, 127);
     assert.equal(mod.getStatus().activeTimerCount, 1);
+    const restarted = require('node:child_process').execFileSync(process.execPath, ['-e', `
+        const tasks = require('./Plugin/VCPTaskAssistant/vcp-task-assistant');
+        tasks.initialize({}).then(async () => {
+            require('node:assert/strict').equal(tasks.getConfig().config.settings.maxHistory, 127);
+            await tasks.shutdown();
+        });
+    `], { cwd: path.join(__dirname, '..'), env: { HOME: root, TMPDIR: root, VCP_PLUGIN_DATA_DIR: root } });
+    assert.match(String(restarted), /初始化完成/);
     const original = await fs.readFile(file, 'utf8');
+    const write = fs.writeFile;
+    const faultWrite = t.mock.method(fs, 'writeFile', async (target, ...rest) => {
+        if (target.startsWith(file + '.') && !target.startsWith(file + '.bak')) {
+            throw Object.assign(Error('ENOSPC'), { code: 'ENOSPC' });
+        }
+        return write(target, ...rest);
+    });
+    await assert.rejects(mod.updateTask('one', { name: 'not-saved' }), /ENOSPC/);
+    faultWrite.mock.restore();
+    assert.equal(mod.getStatus().tasks[0].name, 'one');
+    assert.equal(await fs.readFile(file, 'utf8'), original);
     await fs.chmod(dir, 0o500);
     await assert.rejects(mod.deleteTask('one'), /EACCES/);
     await assert.rejects(mod.triggerTask('one'), /EACCES/);
@@ -82,16 +101,21 @@ test('B01 durable configuration, scheduler ownership, conflict and damaged file'
     assert.equal(await fs.readFile(file, 'utf8'), '{');
 });
 
-test('B02 stdio writers and briefing with admin readback', async () => {
+test('B02 stdio writers and briefing with admin readback', async t => {
     const invoke = async request => JSON.parse(await run('ScheduleManager/ScheduleManager', request));
     const add = time => invoke({ command: 'AddSchedule', time, content: 'demo' });
     await add('2000-01-01');
+    const app = require('express')();
+    app.use(require('express').json());
+    app.use(require('../routes/admin/schedules')({}));
+    const url = await serve(t, app) + '/schedules';
     const results = await Promise.all([
         ...Array.from({ length: 8 }, () => add('2099-12-01')),
         run('ScheduleBriefing/ScheduleBriefing', {})
     ]);
     const store = require('../Plugin/ScheduleManager/store');
     assert.equal((await store.read()).length, 8);
+    assert.equal((await (await fetch(url)).json()).length, 8);
     const id = results[0].result.split('ID: ')[1];
     assert.ok((await invoke({ command: 'ListSchedules' })).result.includes(id));
     assert.equal((await invoke({ command: 'DeleteSchedule', id })).status, 'success');
@@ -189,4 +213,63 @@ test('B04 real SQLite, loopback translator, admin readback, disabled cache', asy
         process.env.VCP_PLUGIN_DATA_DIR = root;
         await fs.chmod(blocked, 0o700);
     }
+});
+
+test('B05 mandatory audit failure precedes dispatch, independent shell task state', async t => {
+    process.env.AUDIT_LOG_DIR = path.join(root, 'LinuxShellExecutor/logs/audit');
+    const shell = require('../Plugin/LinuxShellExecutor/LinuxShellExecutor');
+    const executor = await shell.__testing.getExecutor();
+    const { taskStore } = shell.__testing;
+    const { TaskStore } = require('../Plugin/LinuxShellExecutor/core/TaskStore');
+    const audit = process.env.AUDIT_LOG_DIR;
+    delete process.env.AUDIT_LOG_DIR;
+    t.after(async () => { await fs.chmod(audit, 0o700); await shell.shutdown(); });
+    const dispatch = t.mock.method(executor, '_executeDetachedCommand', async () => ({ status: 'completed' }));
+    const execute = () => executor._executeHostCommands('local', ['pwd'], { securityLevel: 'maximum' });
+    await fs.chmod(audit, 0o500);
+    const denied = await execute();
+    assert.match(denied.output, /未派发.*审计写入失败/);
+    assert.equal(dispatch.mock.callCount(), 0);
+    const task = taskStore.createTask({ hostId: 'local', command: 'pwd' });
+    await taskStore.flush();
+    assert.equal(new TaskStore().getTask(task.runId).command, 'pwd');
+    await fs.chmod(audit, 0o700);
+    await execute();
+    assert.equal(dispatch.mock.callCount(), 1);
+    const files = await fs.readdir(audit);
+    const lines = await fs.readFile(path.join(audit, files[0]), 'utf8');
+    const [before, after] = lines.trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(before.status, 'pending');
+    assert.equal(after.dispatchId, before.id);
+    assert.equal(after.status, 'success');
+});
+
+test('B05 optional logs, independent preset writes and admin reload', async t => {
+    const log = require('../Plugin/VCPLog/VCPLog');
+    await log.registerRoutes(null, {}, root);
+    const file = path.join(root, 'VCPLog/log/VCPlog.txt');
+    await log.pushVcpLog({ type: 'reply', content: 'sensitive' });
+    assert.doesNotMatch(await fs.readFile(file, 'utf8'), /sensitive/);
+    await fs.chmod(file, 0o400);
+    await log.pushVcpLog({ type: 'next' });
+    await fs.chmod(file, 0o600);
+    const express = require('express');
+    const app = express();
+    process.env.VCP_TAVERN_PRESETS_DIR = path.join(root, 'presets');
+    t.after(() => { delete process.env.VCP_TAVERN_PRESETS_DIR; });
+    const tavern = require('../Plugin/VCPTavern/VCPTavern');
+    await tavern.initialize({});
+    tavern.registerRoutes(null, app);
+    const url = await serve(t, app) + '/vcptavern/presets/sample';
+    const preset = { rules: [{ enabled: true, type: 'embed', target: 'last_user', position: 'before', content: '{{LastChatTime}}' }] };
+    const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(preset) });
+    assert.equal(response.status, 200);
+    await tavern.initialize({});
+    assert.deepEqual(await (await fetch(url)).json(), preset);
+    const interaction = {};
+    await tavern.processMessages([{ role: 'system', content: '{{VCPTavern::sample::X}}' },
+        { role: 'user', content: 'test' }], { tavernInteraction: interaction });
+    await interaction.commit();
+    assert.ok(JSON.parse(await fs.readFile(path.join(root, 'VCPTavern/access_logs.json')))['sample:X']);
+    await tavern.shutdown();
 });

@@ -4,8 +4,12 @@ const path = require('path');
 const { safeFilePath } = require('../../modules/safeFilePath');
 const express = require('express');
 
-const PRESETS_DIR = path.join(__dirname, 'presets');
-const ACCESS_LOG_FILE = path.join(__dirname, 'access_logs.json');
+const managed = Boolean(process.env.VCP_PLUGIN_DATA_DIR);
+const PRESETS_DIR = process.env.VCP_TAVERN_PRESETS_DIR || path.join(__dirname, 'presets');
+if (!path.isAbsolute(PRESETS_DIR)) throw Error('VCP_TAVERN_PRESETS_DIR requires an absolute directory');
+const readOnlyPresets = managed && !process.env.VCP_TAVERN_PRESETS_DIR;
+const DATA_DIR = managed ? require('../../modules/pluginData').pluginDir('VCPTavern') : __dirname;
+const ACCESS_LOG_FILE = path.join(DATA_DIR, 'access_logs.json');
 const REPORT_TIMEZONE = process.env.REPORT_TIMEZONE || 'Asia/Shanghai';
 
 class VCPTavern {
@@ -32,7 +36,8 @@ class VCPTavern {
     _saveAccessLogs() {
         this.accessLogSaveQueue = this.accessLogSaveQueue.then(async () => {
             const logs = Object.fromEntries(this.accessLogs);
-            await fs.writeFile(ACCESS_LOG_FILE, JSON.stringify(logs, null, 2));
+            if (managed) await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
+            await fs.writeFile(ACCESS_LOG_FILE, JSON.stringify(logs, null, 2), { mode: 0o600 });
         }).catch(error => {
             console.error('[VCPTavern] 保存访问日志失败:', error);
         });
@@ -299,7 +304,7 @@ class VCPTavern {
 
     async _loadPresets() {
         try {
-            await fs.mkdir(PRESETS_DIR, { recursive: true });
+            if (!readOnlyPresets) await fs.mkdir(PRESETS_DIR, { recursive: true, mode: 0o700 });
             const presetFiles = await fs.readdir(PRESETS_DIR);
             this.presets.clear();
             for (const file of presetFiles) {
@@ -688,6 +693,7 @@ class VCPTavern {
 
         // 保存/更新预设
         router.post('/presets/:name', async (req, res) => {
+            if (readOnlyPresets) return res.status(403).json({ error: 'Preset directory is read-only' });
             const presetName = req.params.name.replace(/[^a-zA-Z0-9_-]/g, ''); // Sanitize
             if (!presetName) {
                 return res.status(400).json({ error: 'Invalid preset name.' });
@@ -695,7 +701,7 @@ class VCPTavern {
             const presetData = req.body;
             try {
                 const filePath = await safeFilePath(PRESETS_DIR, `${presetName}.json`, { singleSegment: true });
-                await fs.writeFile(filePath, JSON.stringify(presetData, null, 2));
+                await require('../../modules/pluginData').replaceFile(filePath, JSON.stringify(presetData, null, 2));
                 this.presets.set(presetName, presetData);
                 if (this.debugMode) console.log(`[VCPTavern] 预设已保存: ${presetName}`);
                 res.status(200).json({ message: 'Preset saved', name: presetName });
@@ -707,6 +713,7 @@ class VCPTavern {
 
         // 删除预设
         router.delete('/presets/:name', async (req, res) => {
+            if (readOnlyPresets) return res.status(403).json({ error: 'Preset directory is read-only' });
             const presetName = req.params.name;
             try {
                 const filePath = await safeFilePath(PRESETS_DIR, `${presetName}.json`, { singleSegment: true });

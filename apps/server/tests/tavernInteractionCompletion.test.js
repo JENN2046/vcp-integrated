@@ -291,6 +291,7 @@ test('OneRing：显式失败禁止 insert/update/摘要，成功及旧入口兼�
       if (name === './OneRingMemo.js') return { DEFAULT_CONFIG: {}, scheduleAutoGenerate: () => calls.push(['memo']) };
       if (name === './OneRingSnapshot.js') return { contentHash: text => text };
       if (name === './OneRingFuzzy.js') return { extractText: text => text };
+      if (name.startsWith('./nativeState')) return require('node:module').createRequire(filename)(name);
       if (name.startsWith('./') || name === 'chokidar') return {};
       return require('node:module').createRequire(filename)(name);
     }

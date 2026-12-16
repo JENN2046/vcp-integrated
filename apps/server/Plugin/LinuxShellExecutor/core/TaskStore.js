@@ -16,11 +16,11 @@
  */
 
 const fs = require('fs');
-const fsp = fs.promises;
+const { pluginDir, replaceFile, withFileLock, readOptional } = require('../../../modules/pluginData');
 const path = require('path');
 const crypto = require('crypto');
 
-const DEFAULT_STATE_DIR = path.join(__dirname, '..', 'state');
+const DEFAULT_STATE_DIR = path.join(pluginDir('LinuxShellExecutor'), 'state');
 const STATE_VERSION = 1;
 const MAX_TASKS = 300;
 const FINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'error']);
@@ -95,6 +95,7 @@ class TaskStore {
         this.tasks = new Map();
         this._persistTimer = null;
         this._persistQueue = Promise.resolve();
+        this._revision = null;
         this._loaded = false;
         if (options.autoLoad !== false) {
             this.load();
@@ -105,9 +106,15 @@ class TaskStore {
         if (this._loaded) return;
         this._loaded = true;
         try {
+            if (process.env.VCP_PLUGIN_DATA_DIR && this.stateDir === DEFAULT_STATE_DIR && !fs.existsSync(this.stateFile)
+                && fs.existsSync(path.join(__dirname, '..', 'state', 'tasks.json'))) throw Error('旧任务尚未迁移');
             const raw = fs.readFileSync(this.stateFile, 'utf8');
             const parsed = JSON.parse(raw);
-            const list = Array.isArray(parsed?.tasks) ? parsed.tasks : [];
+            if (parsed?.version !== STATE_VERSION || !Array.isArray(parsed.tasks) || parsed.tasks.some(t => !t?.runId)) {
+                throw Error('任务文件损坏或版本不符');
+            }
+            this._revision = raw;
+            const list = parsed.tasks;
             for (const item of list) {
                 if (!item || !item.runId) continue;
                 const task = normalizeTask(item);
@@ -116,6 +123,7 @@ class TaskStore {
             this.prune();
         } catch (error) {
             if (error && error.code !== 'ENOENT') {
+                this._loadError = error;
                 warn(`加载任务状态失败: ${error.message}`);
             }
         }
@@ -149,17 +157,14 @@ class TaskStore {
             null,
             2
         );
-        this._persistQueue = this._persistQueue
-            .then(async () => {
-                await fsp.mkdir(this.stateDir, { recursive: true });
-                const tempFile = `${this.stateFile}.tmp`;
-                await fsp.writeFile(tempFile, payload, 'utf8');
-                await fsp.rename(tempFile, this.stateFile);
-            })
-            .catch((error) => {
-                warn(`持久化任务状态失败: ${error.message}`);
-            });
-        return this._persistQueue;
+        const result = this._persistQueue.then(() => withFileLock(this.stateFile, async () => {
+            if (this._loadError) throw this._loadError;
+            if (await readOptional(this.stateFile) !== this._revision) throw Error('任务文件版本冲突');
+            await replaceFile(this.stateFile, payload);
+            this._revision = payload;
+        }));
+        this._persistQueue = result.catch(error => warn('持久化任务状态失败: ' + error.message));
+        return result;
     }
 
     async flush() {
@@ -167,8 +172,7 @@ class TaskStore {
             clearTimeout(this._persistTimer);
             this._persistTimer = null;
         }
-        this._persistNow();
-        await this._persistQueue;
+        await this._persistNow();
     }
 
     prune() {
@@ -182,13 +186,6 @@ class TaskStore {
                     this.tasks.delete(task.runId);
                     continue;
                 }
-                finished.push(task);
-            } else if (now - task.startTime > STALE_TASK_MAX_AGE_MS) {
-                // 长期未更新的非终态任务视为失联，保留记录但标记 error
-                task.status = 'error';
-                task.endTime = task.lastCheckedAt || now;
-                task.durationMs = Math.max(0, task.endTime - task.startTime);
-                task.updatedAt = now;
                 finished.push(task);
             } else {
                 active.push(task);
