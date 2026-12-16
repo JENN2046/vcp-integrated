@@ -1816,9 +1816,9 @@ class MetaThinkingManager {
         if (normalizedDiaries.length === 0) return null;
         if (!this._v3StarPoolCache) this._v3StarPoolCache = new Map();
         const scopeKey = `${dbPath}\0${normalizedDiaries.join('\0')}`;
-        // Public visibility includes the current source, not only the DB revision.
-        if (normalizedDiaries.some(diaryAuthority.usesPublicDiary)) {
-            return this._v3ReadStarPool(vdb, normalizedDiaries, manifold, { ...options, ttlMs: 0 }, scopeKey + '\0core-public');
+        // Core visibility depends on the current source as well as the DB revision.
+        if (diaryAuthority.isCoreTurn()) {
+            return this._v3ReadStarPool(vdb, normalizedDiaries, manifold, { ...options, ttlMs: 0 }, scopeKey + '\0core');
         }
         if (!this._v3StarPoolReads) this._v3StarPoolReads = new Map();
         const pending = this._v3StarPoolReads;
@@ -2181,7 +2181,7 @@ class MetaThinkingManager {
             return pool;
         } catch (err) {
             console.warn('[MetaThinkingManager][V3] 读取星池张量缓存失败，回退动态候选池:', err.message);
-            if (cached && cached.manifoldKey === manifoldKey) {
+            if (!diaryAuthority.isCoreTurn() && cached && cached.manifoldKey === manifoldKey) {
                 cached.checkedAt = now;
                 return cached;
             }
