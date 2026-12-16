@@ -937,7 +937,7 @@ function createWindow({ deferLoad = false } = {}) {
                 try {
                     const { response } = await dialog.showMessageBox(mainWindow, {
                         type: 'question', title: '诺宝 · 隔离实例', message: '关闭聊天后，是否让隔离服务继续工作？',
-                        detail: '保持后台时，Core 会按有效授权继续工作。桌面专属工具随窗口退出，电脑休眠时无法推进。重新打开可查看进度，也可从隔离启动器停止整个实例。停止后保留记录，重启时重新核实授权。',
+                        detail: '保持后台时，Core 按已签授权工作。没有可核实的有效后台授权时将停机。桌面工具随窗口退出，电脑休眠时无法推进。可重新打开查看，或用「停止统一版」停机。记录保留，重启会复核授权。',
                         buttons: ['取消', '关闭窗口并保持后台', '停止整个隔离实例'], defaultId: 0, cancelId: 0, noLink: true
                     });
                     if (app.isQuitting || isFinalizingQuit || ![1,2].includes(response)) return;

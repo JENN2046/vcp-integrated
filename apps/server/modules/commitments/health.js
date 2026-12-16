@@ -13,6 +13,7 @@ function readHealth(core, fingerprint) {
         if (core.commitmentUnavailable || !core.commitments || core.runner.draining) return result;
         const counts = {accepted:0, paused:0, expired:0, unconfirmed:0, blocked:0, nextDue:null};
         const now = Date.now();
+        let until=0;
         // Read the same connection as Progress, not a separately opened file.
         for (const row of core.commitments.store.db.prepare('SELECT body,due FROM responsibilities').iterate()) {
             const {state,progress:p} = JSON.parse(row.body);
@@ -23,9 +24,11 @@ function readHealth(core, fingerprint) {
             if (p.state==='unknown' || p.unresolved) counts.unconfirmed++;
             if (p.policy.until<=now) { counts.expired++; continue; }
             if (result.authority!=='enrolled' || p.state==='blocked') { counts.blocked++; continue; }
+            if(row.due!=null && Number.isSafeInteger(p.policy.until))until=Math.max(until,p.policy.until);
             if (row.due!=null && (counts.nextDue===null || row.due<counts.nextDue)) counts.nextDue=row.due;
         }
         result.responsibilities=counts;
+        if(until)result.backgroundUntil=until;
     } catch { /* Read failure cannot produce a positive health claim. */ }
     return result;
 }

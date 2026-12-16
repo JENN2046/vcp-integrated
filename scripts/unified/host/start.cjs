@@ -116,9 +116,18 @@ async function start() {
         }
     });
     let close = () => {};
-    function stop() { close(); child.stdin.end(); }
+    let stopping=false;
+    function stop() {
+        if(stopping)return;
+        stopping=true;
+        close();
+        child.stdin.end();
+    }
+    process.once('disconnect',stop);
+    if(!process.connected)stop();
     process.once('SIGTERM', stop).once('SIGINT', stop);
     child.once('exit', (code, signal) => {
+        process.off('disconnect',stop);
         if(process.connected)process.disconnect();
         close();
         fs.rmSync(vault, { recursive: true });

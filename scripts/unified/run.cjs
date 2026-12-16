@@ -34,7 +34,7 @@ if(qa){
 const channel=relay(qa&&process.env.R11_FIXTURE?{fixture:require(process.env.R11_FIXTURE)}:{});
 let host,desktop,ending=false,quitting=false;
 function child(command,args,options){
-    const proc=spawn(command,args,{cwd:root,env:options,stdio:command===process.execPath?['ignore',log,log,'ipc']:['ignore',log,log]});
+    const proc=spawn(command,args,{cwd:root,env:options,stdio:command===process.execPath?['ignore',log,log,'ipc']:['pipe',log,log]});
     proc.done=once(proc,'exit');
     return proc;
 }
@@ -101,7 +101,22 @@ function stop(){
         setTimeout(()=>{quitting=false},4000).unref();
     }else{ending=true;finish()}
 }
+let lease;
+async function stayInBackground(){
+    const health=await status();
+    if(desktop || ending)return;
+    const remaining=health.backgroundUntil-Date.now();
+    if(health.authority!=='enrolled' || !(remaining>0)){
+        info('No verified background grant, closing this instance.');
+        return stop();
+    }
+    info('Background explicitly selected, grant verified.');
+    // Only bound this instance's lifetime. Core owns all work scheduling.
+    lease=setTimeout(()=>stayInBackground().catch(()=>{if(!desktop)stop()}),Math.min(remaining,2147483647));
+    lease.unref();
+}
 function open(){
+    clearTimeout(lease);
     if(desktop)return request('focus');
     if(!running)return;
     fs.rmSync(marker,{force:true});
@@ -114,7 +129,7 @@ function open(){
         desktop=null;
         if(code===0 && !quitting && !ending && fs.existsSync(marker) && fs.readFileSync(marker,'utf8')==='yes'){
             fs.unlinkSync(marker);
-            info('Background explicitly selected');
+            stayInBackground().catch(()=>{if(!desktop)stop()});
         }else{
             if(code!==0)process.exitCode=1;
             finish();

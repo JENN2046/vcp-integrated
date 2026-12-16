@@ -42,4 +42,6 @@ if(require('./host/settings.cjs').qa)args.push('--remote-debugging-port='+Number
 const app=spawn(dir+'/vcp-unified-r3',args,{env,cwd:profile,stdio:'inherit'});
 process.on('SIGTERM',()=>app.kill('SIGTERM'));
 process.on('SIGINT',()=>app.kill('SIGTERM'));
-app.on('exit',(code,signal)=>{process.exitCode=code??1;});
+// An inherited pipe follows the launcher even through dbus-run-session.
+process.stdin.once('end',()=>app.kill('SIGTERM')).resume();
+app.on('exit',code=>{process.stdin.destroy();process.exitCode=code??1;});
