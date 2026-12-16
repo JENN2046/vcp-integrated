@@ -86,7 +86,8 @@ function resizeImageHalf(base64WithPrefix) {
         const base64Data = matches[2];
         let inputBuffer = Buffer.from(base64Data, 'base64');
 
-        const ffmpeg = spawn('ffmpeg', [
+        const executable = process.env.MediaRendererFfmpegPath?.trim() || 'ffmpeg';
+        const ffmpeg = spawn(executable, [
             '-i', 'pipe:0',
             '-vf', 'scale=iw/2:ih/2',
             '-f', 'image2pipe',
@@ -122,7 +123,7 @@ function resizeImageHalf(base64WithPrefix) {
         });
 
         ffmpeg.on('close', (code) => {
-            if (code === 0) {
+            if (code === 0 && outputChunks.length > 0) {
                 const finalBuffer = Buffer.concat(outputChunks);
                 const resizedBase64 = finalBuffer.toString('base64');
                 resolve(`data:${mimeType};base64,${resizedBase64}`);
@@ -302,7 +303,7 @@ class CapturePreprocessor {
                                     try {
                                         item.image_url.url = await resizeImageHalf(item.image_url.url);
                                     } catch (e) {
-                                        console.error(`[CapturePreprocessor] Resize failed: ${e.message}`);
+                                        throw Error('Mini 缩图失败，未附加原图: ' + e.message);
                                     }
                                 }
                             }

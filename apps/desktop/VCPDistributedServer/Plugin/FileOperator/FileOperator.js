@@ -274,35 +274,7 @@ function applyDiffLogic(originalContent, diffContent) {
   return replaceResult.result;
 }
 
-/**
- * Detect file encoding from raw buffer.
- * Progressive: BOM detection (zero-dep) → chardet (if installed) → fallback utf-8.
- */
-function detectEncoding(buffer) {
-  // 1. BOM detection (zero dependency)
-  if (buffer.length >= 3 && buffer[0] === 0xEF && buffer[1] === 0xBB && buffer[2] === 0xBF) {
-    return { encoding: 'utf-8', bom: true, confidence: 'bom' };
-  }
-  if (buffer.length >= 2 && buffer[0] === 0xFF && buffer[1] === 0xFE) {
-    return { encoding: 'utf-16le', bom: true, confidence: 'bom' };
-  }
-  if (buffer.length >= 2 && buffer[0] === 0xFE && buffer[1] === 0xFF) {
-    return { encoding: 'utf-16be', bom: true, confidence: 'bom' };
-  }
-
-  // 2. Try chardet if available (progressive upgrade)
-  try {
-    const chardet = require('chardet');
-    const sample = buffer.slice(0, 4096);
-    const detected = chardet.detect(sample);
-    return { encoding: detected || 'utf-8', bom: false, confidence: 'chardet' };
-  } catch (_e) {
-    // chardet not installed — fallback
-  }
-
-  // 3. Fallback: assume utf-8
-  return { encoding: 'utf-8', bom: false, confidence: 'fallback' };
-}
+const { detectEncoding, decodeText } = fileKit.text;
 
 // Normalize user-provided paths (including local file:// URLs) via shared fileKit.paths,
 // keeping relative roots, virtual root "/xxx", and KeyedLockQueue lock keys strictly consistent.
@@ -602,7 +574,7 @@ async function readFile(filePath, encoding = 'utf8', lines) {
       isExtracted = true;
     } else {
       // Fallback for plain text files
-      content = fileBuffer.toString(encoding);
+      content = decodeText(fileBuffer, encoding);
     }
 
     // Detect encoding for text files (non-extracted, non-binary)
