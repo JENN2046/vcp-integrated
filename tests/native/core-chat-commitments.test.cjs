@@ -2284,6 +2284,43 @@ test('I17: failed candidates stay private, frozen counterexamples survive and th
     assert.equal(await fs.readFile(root+'/fee.cjs','utf8'),'module.exports=x=>x>=10?0:5;\n');
 });
 
+test('I17: only an explicit measurement wrapper can be removed, retaining frozen cases and both receipts',async t=>{
+    const {a,root,control,provider,current,intent,read,submit,code}=await buildFixture(t);
+    await fs.writeFile(root+'/fee.cjs',code+'module.exports.quote=module.exports;\n');
+    const wrapped='return {order:input, cost:subject.quote(input)};';
+    const repair=submit('x>=10',{probe:wrapped});
+    const corrected=submit('x>=10',{probe:'return subject.quote(input);',
+        design:'check("changed",7,7);check("wrong",10,5);'});
+    scripted(provider,[read,repair,corrected,read,'先纠正测量返回形状，再验证修复 [E1][E2][E3][E4]',
+        decision('pass','复核原测量与两次回执','none',['E1','E2','E3','E4'])]);
+    await control(a,intent);
+    await until(()=>['unknown','invalidReview','delivered','stalled','blocked'].includes(current().state),
+        ()=>JSON.stringify(current()).slice(0,500));
+    const p=current();assert.equal(p.state,'delivered',JSON.stringify(p).slice(0,500));
+    const [first,last]=p.last.builds;
+    assert.equal(first.applied,false);
+    assert.match(first.reason,/仅更正 probe/);
+    assert(first.before.cases.every(c=>!c.matched));
+    assert(first.after.cases.every(c=>!c.matched));
+    assert.equal(last.original,first.original);
+    assert.deepEqual(last.before.cases.map(c=>[c.input,c.expected,c.actual,c.matched]),
+        [[9,5,5,true],[10,0,5,false]]);
+    assert(last.after.cases.every(c=>c.matched));
+    assert(last.applied && last.verified && last.batch && last.testsAfter.verified);
+});
+
+test('I17: mismatched values, module-returned objects and partial matches cannot relax a frozen probe',()=>{
+    const {wrappedProbe}=require(BOX+'/Plugin/ProjectForge/develop.cjs');
+    const row={input:2,expected:4,actual:{source:2,result:5},matched:false};
+    const original={probe:'return {source:input, result:subject(input)};',rows:[row,row],
+        before:{stage:'observed',cases:[row,row]}};
+    assert.equal(wrappedProbe(original).call,'subject(input)');
+    assert(!wrappedProbe({...original,probe:'return subject(input);'}));
+    assert(!wrappedProbe({...original,probe:'return {source:input, result:5};'}));
+    for(const other of [{...row,actual:7},{...row,expected:{result:5}}, {...row,matched:true}])
+        assert(!wrappedProbe({...original,after:{stage:'observed',cases:[row,other]}}));
+});
+
 test('I17: a new module is created only after passing the original tests and its generated cases',async t=>{
     const {a,cmd,root,control,provider,current,intent,read,submit}=await buildFixture(t,true);
     scripted(provider,[cmd('ReadCode',{path:'task.md'}),submit('module.exports=x=>x>=10?0:5;'),read,

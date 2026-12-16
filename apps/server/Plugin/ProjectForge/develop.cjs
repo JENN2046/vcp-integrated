@@ -22,6 +22,31 @@ function summary(t){
 }
 
 
+// Accept only an explicit object wrapper around a direct call. An object
+// returned by the module itself can be the defect; never project it away.
+// The author must submit the unwrapped call and reproduce every old value.
+function wrappedProbe(attempt){
+    if(attempt?.before?.stage!=='observed'||attempt.applied||attempt.verified)return;
+    const body=/^return\s*\{([^{}]+)\}\s*;?$/.exec(attempt.probe.trim());
+    if(!body)return;
+    const fields=body[1].split(',').map(s=>s.trim());
+    if(fields.at(-1)==='')fields.pop();
+    let key,call;
+    for(const field of fields){
+        if(/^(?:[\w$]+\s*:\s*)?input$/.test(field))continue;
+        const match=/^([\w$]+)\s*:\s*(subject(?:\.[\w$]+)*\s*\(\s*input\s*\))$/.exec(field);
+        if(!match||call)return;
+        [,key,call]=match;
+    }
+    if(!call)return;
+    const observed=[attempt.before,attempt.after].filter(run=>run?.stage==='observed');
+    if(!observed.every(run=>run.cases.length===attempt.rows.length && run.cases.every(row=>
+        row.matched===false && ['number','string','boolean'].includes(typeof row.expected) &&
+        row.actual && typeof row.actual==='object' && !Array.isArray(row.actual) &&
+        Object.hasOwn(row.actual,key) && typeof row.actual[key]===typeof row.expected)))return;
+    return {key,call,reason:'测量值全部多包了一层对象。保留原用例与预期，仅更正 probe，直接返回原调用的值：return '+call+'; 再重测原件与候选。'};
+}
+
 // Plan against the immutable inventory, never paths obtained from a generated
 // program. Only the private verified copy will be modified during regression.
 function groupPlan(args,state,hasRead){
@@ -167,7 +192,12 @@ module.exports=async({root,state,src,args,projectId,forge,signal,grant,check,has
     if(start.reason)return reject(start.reason);
     try{
         const previous=start.frozen;
-        const {hypothesis,design,probe}=previous||args;
+        const {hypothesis,design}=previous||args;
+        const correction=wrappedProbe(previous);
+        const probe=correction?args.probe:(previous||args).probe;
+        if(correction && (typeof probe!=='string' || !/^return[ \t]+/.test(probe.trim()) ||
+            probe.replace(/\s/g,'').replace(/;$/,'')!=='return'+correction.call.replace(/\s/g,'')))
+            return reject(correction.reason);
         if(![hypothesis,design,probe].every(v=>typeof v==='string'&&v.trim()&&v.length<=4000)||hypothesis.length>400)
             return reject('需要 hypothesis、design、probe，代码每段最多 4000 字符。');
         let rows=previous?.rows;
@@ -198,8 +228,11 @@ module.exports=async({root,state,src,args,projectId,forge,signal,grant,check,has
                 {stage:experiment.stage,error:experiment.error};
         }
         if(src)attempt.before=await measure(root,state);
+        if(correction && (attempt.before?.stage!=='observed' ||
+            !previous.before.cases.every((row,i)=>row.actual[correction.key]===attempt.before.cases[i]?.actual)))
+            return reject('更正后的 probe 未复现原件的逐项观测值，保留原用例，不写入。');
         const finish=(reason,after=state)=>{
-            const receipt={version:after.version,file,development:{...attempt,reason}};
+            const receipt={version:after.version,file,development:{...attempt,reason:wrappedProbe(attempt)?.reason||reason}};
             grant.recordBuild(receipt);
             return receipt;
         };
@@ -261,3 +294,4 @@ module.exports=async({root,state,src,args,projectId,forge,signal,grant,check,has
 };
 module.exports.eligible=eligible;
 module.exports.groupPlan=groupPlan;
+module.exports.wrappedProbe=wrappedProbe;
