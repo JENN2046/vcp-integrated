@@ -206,7 +206,7 @@ class Commitments {
         const owner=topic.ownerId;
         const base={...(dismiss&&{candidate:request.candidate}),...(renew&&{grant:request.grant,from:request.from}),workspace:topic.workspace,storageId:this.core.store.storageId,domain:this.store.id,
             principal:actor.principal,controller,owner,topic:topic.key,operationId,kind,expected,id:accepting?operationId:id};
-        const prior=this.store.prior(operationId);
+        const prior=this.store.prior(operationId) || (release && this.progress.released(request)?.decision);
         if(prior) {
             check(Object.entries(base).every(([k,v])=>k==='candidate'?digest(prior[k]||null)===digest(v):prior[k]===v) && prior.source?.id===messageId &&
                 (!release||digest(prior.review)===digest(request.review)) && prior.background?.group===native?.group && prior.background?.build===native?.build && prior.background?.lab===native?.lab && prior.background?.access===native?.access && prior.background?.watch===native?.watch && prior.background?.explore===background?.explore &&
@@ -275,6 +275,10 @@ class Commitments {
         const d=this.prepare(actor,topic,request,controller);
         if(body.receiptOnly===true) {
             check(!proof,'RESPONSIBILITY_INVALID');
+            if(d.kind==='release' && !this.store.prior(d.operationId)){
+                const recovered=this.progress.released(d);
+                if(recovered && digest(recovered.decision)===digest(d))return recovered.receipt;
+            }
             return this.store.receipt(d);
         }
         const target={method:'POST',path,bodyDigest:digest(d)};

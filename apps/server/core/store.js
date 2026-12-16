@@ -469,7 +469,7 @@ class CoreStore {
         return { id, revision: rev, seq };
     }
 
-    control(key, principal, requestId, id, action, evidenceVersion, tasks) {
+    control(key, principal, requestId, id, action, evidenceVersion, tasks, signedRelease) {
         const input = {key,id,action,...(action==='release' && {evidenceVersion:evidenceVersion??null})};
         return this.command(principal, requestId, input, () => {
             const work = this.work(id);
@@ -491,7 +491,8 @@ class CoreStore {
                     throw failure('WORK_REVIEW_STALE',409);
                 const released = this.setState(id, 'review_released', work.error_code);
                 const explained = this.reviewNotice?.(id, evidenceVersion);
-                return { ...released, ...(explained === false && { releaseNoticeDeferred:true }),
+                return { ...released, ...(signedRelease && principal.startsWith('r3:') && {signedRelease}),
+                    ...(explained === false && { releaseNoticeDeferred:true }),
                     evidenceVersion, actorType:principal.split(':')[0], reviewedAt:Date.now() };
             }
             return { workId: id, status: work.status };
@@ -754,12 +755,32 @@ class CoreStore {
         return { workId: id, replyId, seq, status: 'completed' };
     }
 
+    // A loss of authority can occur between staging a private draft and
+    // archiving it. Keep the exact sealed bytes in the original Core ledger.
+    // No message, successful Work or new dispatch can result from this receipt.
+    preserveFencedDraft(work) {
+        if (!work.pending_final_json || !work.dispatched || work.reply_message_id ||
+            !work.principal.startsWith('r3:') || parse(work.frozen_config_json).privateResult !== true) return;
+        const draft = parse(work.pending_final_json);
+        if (draft.id !== work.id || draft.principal !== work.principal || draft.key !== work.conversation_id ||
+            draft.requestId !== work.request_id || draft.userId !== work.user_message_id ||
+            typeof draft.content !== 'string' || !draft.content.trim()) return;
+        const input = { work:work.id, request:work.request_id, topic:work.conversation_id, hash:digest(work.pending_final_json) };
+        this.command(work.principal, 'fenced_draft_'+work.id, input, () => {
+            const result = this.db.prepare('UPDATE works SET pending_final_json=NULL WHERE id=? AND pending_final_json=?')
+                .run(work.id, work.pending_final_json);
+            if (result.changes !== 1) throw failure('WORK_FINAL_FENCED');
+            return { staged:work.pending_final_json };
+        }, { nested:true });
+    }
+
     recover(isValid, onFinal, shouldRecover = () => true, onInterrupted, onMissingReply) {
         const reviews = [];
-        if (!this.db.prepare("SELECT 1 FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') LIMIT 1").get())
-            return reviews;
+        const candidates = `status IN ('queued','running','waiting_approval','cancelling') OR
+            (status='review_required' AND pending_final_json IS NOT NULL AND principal GLOB 'r3:*')`;
+        if (!this.db.prepare('SELECT 1 FROM works WHERE '+candidates+' LIMIT 1').get()) return reviews;
         this.transaction(() => {
-            for (const work of this.db.prepare("SELECT * FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') ORDER BY admitted_seq,rowid").all()) {
+            for (const work of this.db.prepare('SELECT * FROM works WHERE '+candidates+' ORDER BY admitted_seq,rowid').all()) {
                 if (!shouldRecover(work)) continue;
                 if (work.status === 'cancelling') {
                     onInterrupted?.(work);
@@ -767,6 +788,8 @@ class CoreStore {
                     continue;
                 }
                 const valid = isValid(work);
+                if (valid === false) this.preserveFencedDraft(work);
+                if (work.status === 'review_required') continue;
                 if (work.status==='running' && work.dispatched && !work.pending_final_json &&
                     work.principal.startsWith('r3:') && parse(work.frozen_config_json).r3ProviderReceipt===1)
                     this.recordProviderIssue(work,require('../modules/providerFailure').interrupted());

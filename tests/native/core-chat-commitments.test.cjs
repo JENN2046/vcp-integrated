@@ -135,12 +135,12 @@ test('chat commitments require explicit signed consent and follow the Agent acro
     await assert.rejects(control(b,change('pause',6)));
 });
 
-async function waiting(t,count=2,reviewer,recovery=false) {
+async function waiting(t,count=2,reviewer,recovery=false,duration=180000) {
     const fixture=await setup(t,true,reviewer,recovery);
     const {f,a,b,send,state,control}=fixture;
     const messageId=await send(a,'等资料到齐后请帮我检查两个版本的交付日期。');
     const operationId=randomUUID();
-    const request={kind:'accept',messageId,operationId,expected:0,wait:{count,until:Date.now()+180000}};
+    const request={kind:'accept',messageId,operationId,expected:0,wait:{count,until:Date.now()+duration}};
     await control(a,request);
     const info=async()=> (await state(b)).items[0]?.progress;
     const current=()=>f.core.commitments.store.get('nobao',operationId);
@@ -152,6 +152,107 @@ async function waiting(t,count=2,reviewer,recovery=false) {
         const engine=f.core.commitments.progress;engine.hint(operationId);
     }};
 }
+
+test('R3 settlement: a failed responsibility commit still returns the exact signed Core release receipt',async t=>{
+    const {provider,f,b,dir,current,works,mount,control,state,request,call,transport}=await waiting(t,1);
+    provider.setReply((_body,res)=>res.writeHead(503).end('unavailable'));
+    await fs.writeFile(dir+'/one.md','source');
+    await until(()=>current().progress.state==='unknown',()=>JSON.stringify(current().progress));
+    const review=(await state(b)).items[0].review;
+    const release={kind:'release',id:request.operationId,expected:1,operationId:randomUUID(),review};
+    const ledger=f.core.commitments.store;
+    const save=ledger.save.bind(ledger);
+    t.mock.method(ledger,'save',item=>{
+        if(works()[0].status==='review_released')throw Error('interrupt after Core COMMIT');
+        return save(item);
+    });
+    const steps=[];
+    const result=await control(b,release,async body=>{
+        steps.push(body.proof?'signed':body.receiptOnly?'inspect':'preview');
+        return call(b,'responsibilities',body);
+    });
+    assert.deepEqual(steps,['preview','signed','inspect']);
+    assert.equal(result.receipt.released,true);
+    assert(!ledger.prior(release.operationId));
+    assert.equal(current().progress.due,null);
+    await f.restart();mount();
+    await until(()=>current().progress.state==='unresolved',()=>JSON.stringify(current().progress));
+    const {session}=await transport.authenticate();
+    const inspect=request=>call(b,'responsibilities',{request,sessionId:session.sessionId,receiptOnly:true});
+    assert.deepEqual(await inspect(release),result.receipt);
+    await assert.rejects(inspect({...release,expected:2}),{code:'COMMITMENT_COMMAND_CONFLICT'});
+    await assert.rejects(inspect({...release,operationId:randomUUID()}),{code:'WORK_REVIEW_STALE'});
+    assert.equal(works().length,1);
+    assert.equal(works()[0].status,'review_released');
+    assert.equal(provider.calls.length,2);
+});
+
+for(const queued of [false,true])test('R3 settlement: expired first draft renews only before dispatch, queued='+queued,async t=>{
+    const {f,a,dir,current,works,control,info,request,provider}=await waiting(t,1,'review',true,3000);
+    const engine=f.core.commitments.progress;
+    if(queued)t.mock.method(f.core.runner,'backgroundUntil',()=>Date.now()+60000);
+    else t.mock.method(engine,'busy',item=>!!item.progress.pending);
+    await fs.writeFile(dir+'/one.txt','waiting');
+    await until(()=>current().progress.pending?.phase==='draft',()=>JSON.stringify(current().progress));
+    await until(()=>current().progress.state==='expired',()=>JSON.stringify(current().progress));
+    assert.equal(works().length,queued?1:0);
+    if(queued)assert.equal(works()[0].status,'cancelled');
+    assert.equal(provider.calls.length,1);
+    assert(!current().progress.pending);
+    const view=await info();
+    assert.equal(view.renewableGrant,request.operationId);
+    const result=await control(a,{kind:'renew',id:request.operationId,operationId:randomUUID(),
+        expected:1,grant:view.renewableGrant,from:view.until,wait:{count:1,until:Date.now()+60000}});
+    assert.equal(result.receipt.version,2);
+});
+
+test('R3 settlement: expiry waits for in-flight cancellation without a timer spin',async t=>{
+    const {f,dir,current,works,provider}=await waiting(t,1,'review',true,3000);
+    provider.setReply(()=>{});
+    const runner=f.core.runner,cancel=runner.cancel.bind(runner);
+    const calls=[];
+    t.mock.method(runner,'cancel',(...args)=>{
+        calls.push(Date.now());
+        if(calls.length===1)setTimeout(()=>cancel(...args),750);
+    });
+    await fs.writeFile(dir+'/one.txt','waiting');
+    await until(()=>!!works()[0]?.reply_message_id,()=>JSON.stringify(current().progress));
+    assert(calls.length>0);
+    assert(calls.every((at,i)=>!i || at-calls[i-1]>=400),JSON.stringify(calls));
+    assert.equal(current().progress.state,'expired');
+    assert.equal(current().progress.due,null);
+    assert.equal(provider.calls.length,2);
+});
+
+test('R3 settlement: expiration after private staging retains bytes and permits signed release without publication',async t=>{
+    const {f,a,b,dir,current,works,request,provider,control,state,call,mount}=await waiting(t,1,'review',true,3000);
+    provider.setReply((_body,res)=>res.end(JSON.stringify({
+        choices:[{message:{role:'assistant',content:'PRIVATE_STAGED_DRAFT_72'},finish_reason:'stop'}]
+    })));
+    t.mock.method(f.core.store,'finish',()=>{throw Error('interrupted after staging');});
+    t.mock.method(f.core.runner,'deferRecovery',()=>{});
+    await fs.writeFile(dir+'/one.txt','waiting');
+    await until(()=>!!works()[0]?.pending_final_json,()=>JSON.stringify(current().progress));
+    const w=works()[0];
+    await f.stopCore();
+    await delay(Math.max(0,request.wait.until-Date.now()+30));
+    await f.restart();mount();
+    await until(()=>works()[0]?.status==='review_required',()=>JSON.stringify(current().progress));
+    const preserved=()=>JSON.parse(f.core.store.commandReceipt(w.principal,'fenced_draft_'+w.id).result_json);
+    assert.equal(preserved().staged,w.pending_final_json);
+    assert.equal(works()[0].pending_final_json,null);
+    const review=(await state(b)).items[0].review;
+    const result=await control(b,{kind:'release',id:request.operationId,expected:1,operationId:randomUUID(),review});
+    assert.equal(result.receipt.released,true);
+    await f.restart();mount();
+    assert.equal(works()[0].status,'review_released');
+    assert.equal(preserved().staged,w.pending_final_json);
+    assert.equal(provider.calls.length,2);
+    assert.match(preserved().staged,/PRIVATE_STAGED_DRAFT_72/);
+    assert.doesNotMatch(JSON.stringify((await call(a,'messages')).messages),/PRIVATE_STAGED_DRAFT_72/);
+    const notice=f.core.store.db.prepare('SELECT history_metadata_json FROM messages WHERE id=?').get('reply_'+w.id);
+    if(notice)assert.equal(JSON.parse(notice.history_metadata_json).missingReplyNotice,true);
+});
 
 test('I6: a missing responsibility store preserves chat and independent signer revocation',async t=>{
     const {f,a,ctx,call,send,mount,transport,works,current,dir}=await waiting(t,1);

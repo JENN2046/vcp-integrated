@@ -305,7 +305,9 @@ class Progress {
     save(item,state,due=null) {
         const p=item.progress;
         p.state=state;
-        p.due=due===null?null:Math.min(due,p.policy.until);
+        // Post-deadline cancellation settlement must not be clamped back
+        // to a past deadline. Only the expired state may wait past it.
+        p.due=due===null || state==='expired'?due:Math.min(due,p.policy.until);
         this.store.save(item);
         if(state==='unknown' && this.recoveryEnabled && p.pending?.work){
             const work=this.core.store.work(p.pending.work);
@@ -322,12 +324,31 @@ class Progress {
             grant.domain===this.store.id && grant.storageId===this.core.store.storageId && grant.background);
         return {work:work.id,error:work.error_code,version:require('../../core/workRecovery').reviewVersion(this.core.store,work)};
     }
+    // Core can have committed a signed release immediately before the
+    // responsibility DB transaction was interrupted. Read the original
+    // receipt only; never infer success from a released Work alone.
+    released(request) {
+        if(request.kind!=='release' || typeof request.review?.work!=='string')return;
+        const core=this.core.store,w=core.work(request.review.work);
+        if(w?.status!=='review_released' || !w.principal.startsWith(prefix))return;
+        const result=core.replay(w.principal,request.operationId,{
+            key:w.conversation_id,id:w.id,action:'release',evidenceVersion:request.review.version
+        });
+        if(result?.status==='review_released' && result.workId===w.id && result.signedRelease)
+            return result.signedRelease;
+    }
     release(item,d) {
+        const recovered=this.released(d);
+        if(recovered){
+            requireValid(digest(recovered.decision)===digest(d),'WORK_REVIEW_STALE');
+            return recovered.receipt;
+        }
         const review=this.review(item);
         requireValid(review && digest(review)===digest(d.review));
         const work=this.core.store.work(review.work);
-        const result=this.core.store.control(work.conversation_id,work.principal,d.operationId,
-            work.id,'release',review.version);
+        const receipt={id:item.id,operationId:d.operationId,version:item.version,state:item.state,released:true};
+        const {signedRelease, ...result}=this.core.store.control(work.conversation_id,work.principal,d.operationId,
+            work.id,'release',review.version,undefined,{decision:d,receipt});
         requireValid(result.status==='review_released');
         this.core.runner.publish(work.conversation_id,'work_state',result);
         this.core.runner.wake();
@@ -336,7 +357,7 @@ class Progress {
             this.store.save(item);
             this.schedule();
         }
-        return {id:item.id,operationId:d.operationId,version:item.version,state:item.state,released:true};
+        return receipt;
     }
     opportunities(item){return exploration.active(this,item);}
     describe(item,actor) {
@@ -432,21 +453,18 @@ class Progress {
         this.core.runner.recoverExternal();
         // Old holds have no due time. Revisit the exact original receipt once
         // through advance(), not through a new submission or a polling loop.
-        if(this.recoveryEnabled){
-            const held=this.store.db.prepare(`SELECT id, json_extract(body,'$.progress.pending.work') AS work
-                FROM responsibilities WHERE due IS NULL AND json_extract(body,'$.state')='accepted'
-                AND json_extract(body,'$.progress.state')='unknown'
-                AND json_type(body,'$.progress.pending.work')='text'`).all();
-            for(const {id,work} of held){
-                const core=this.core.store,w=core.work(work);
-                if(!w?.principal.startsWith(prefix) || this.authority(w)!==true)continue;
-                const released=w.status==='review_released' && core.commandReceipt(w.principal,'recover_'+w.id);
-                if(w.status!=='review_required' && !released)continue;
-                // Only wake this responsibility if the current grant still owns
-                // the Work. An operator release is never a request to replay.
-                if(JSON.parse(w.frozen_config_json).responsibility!==id)continue;
-                this.store.db.prepare('UPDATE responsibilities SET due=? WHERE id=? AND due IS NULL').run(Date.now(),id);
-            }
+        const held=this.store.db.prepare(`SELECT id, json_extract(body,'$.progress.pending.work') AS work
+            FROM responsibilities WHERE due IS NULL AND json_extract(body,'$.state')='accepted'
+            AND json_type(body,'$.progress.pending.work')='text'
+            AND json_extract(body,'$.progress.state') IN ('unknown','expired','blocked')`).all();
+        for(const {id,work} of held){
+            const w=this.core.store.work(work);
+            if(!w?.principal.startsWith(prefix) || JSON.parse(w.frozen_config_json).responsibility!==id)continue;
+            // A manual release only retires the pending pointer. A rate-limit
+            // continuation still requires the exact automatic release receipt.
+            if(w.status!=='review_released' &&
+                !(this.recoveryEnabled && w.status==='review_required' && this.authority(w)===true))continue;
+            this.store.db.prepare('UPDATE responsibilities SET due=? WHERE id=? AND due IS NULL').run(Date.now(),id);
         }
         this.store.db.prepare('UPDATE responsibilities SET due=? WHERE due IS NOT NULL').run(Date.now());
         this.schedule();
@@ -535,9 +553,10 @@ class Progress {
         if(issue?.category!=='upstream_rate_limit' || issue.status!==429 || !issue.initialPacket ||
             work.steering_count || core.db.prepare('SELECT 1 FROM work_invocations WHERE work_id=?').get(work.id) ||
             core.db.prepare('SELECT 1 FROM core_aa_tasks WHERE work_id=?').get(work.id))return false;
+        const op='recover_'+work.id;
+        if(work.status==='review_released' && !core.commandReceipt(work.principal,op))return false;
         const {topic}=this.load(work);
         if(work.id!==task.work || work.conversation_id!==topic.key)return false;
-        const op='recover_'+work.id;
         if(work.status==='review_required'){
             const review=this.review(item);
             if(!review || review.work!==work.id)return false;
@@ -592,6 +611,17 @@ class Progress {
         if(p.pending) {
             const task=p.pending;
             const receipt=core.commandReceipt(principal,task.requestId);
+            // A first draft can expire while waiting for admission. No Work,
+            // refusal or earlier round may be discarded to permit a renewal.
+            const firstDraft=task.phase==='draft' && !task.rejectedWork && !task.authors?.length &&
+                !task.checks?.length && !task.groupOperation && !task.applied;
+            if(now>=p.policy.until && firstDraft && !receipt && !task.work){
+                if(core.db.prepare('SELECT 1 FROM works WHERE principal=? AND request_id=?').get(principal,task.requestId))
+                    return this.save(item,'unknown');
+                this.unwatch(item.id);
+                delete p.pending;
+                return this.save(item,'expired');
+            }
             if (receipt) {
                 const id=JSON.parse(receipt.result_json).workId;
                 const w=core.work(id);
@@ -603,6 +633,15 @@ class Progress {
                 task.work=id;
                 if(active.includes(w.status)){
                     if(now>=p.policy.until) {
+                        if(w.status==='queued' && !w.dispatched && !core.hasEffects(id)){
+                            const cancelled=core.control(item.current.topic,principal,'expire_'+id,id,'cancel');
+                            requireValid(cancelled.status==='cancelled');
+                            this.core.runner.publish(item.current.topic,'work_state',cancelled);
+                            this.core.runner.wake();
+                            this.unwatch(item.id);
+                            if(firstDraft)delete p.pending;
+                            return this.save(item,'expired');
+                        }
                         if(frozen.r3ProviderReceipt===1){
                             this.load(w,true);
                             const issue=providerFailure.deadline(now-w.created_at,p.policy.until-w.created_at);
