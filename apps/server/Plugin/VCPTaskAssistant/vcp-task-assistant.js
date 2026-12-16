@@ -1,13 +1,12 @@
 // vcp-task-assistant.js — VCP任务派发中心 (hybridservice)
 
 const path = require('path');
-const fs = require('fs');
-const fsPromises = require('fs').promises;
+const { pluginDir, readOptional, withFileLock, replaceFile } = require('../../modules/pluginData');
 const schedule = require('node-schedule');
 const ForumEngine = require('./lib/forum-engine');
 const agentAssistant = require('../AgentAssistant/AgentAssistant.js');
 
-const DATA_FILE = path.join(__dirname, 'task-center-data.json');
+const DATA_FILE = path.join(pluginDir('VCPTaskAssistant'), 'task-center-data.json');
 const MIN_INTERVAL_MINUTES = 10;
 const MAX_HISTORY = 200;
 const DEFAULT_FORUM_PROMPT = `[论坛小助手:]现在是论坛时间~ 你可以选择分享一个感兴趣的话题/趣味性话题/亦或者分享一些互联网新鲜事/或者发起一个最近几天想要讨论的话题作为新帖子；或者单纯只是先阅读一些别人的你感兴趣帖子，然后做出你的回复(先读帖再回复是好习惯)~
@@ -174,118 +173,68 @@ function getTaskById(taskId) {
     return taskCenterData.tasks.find(task => task.id === taskId) || null;
 }
 
-const BAK_FILE = path.join(__dirname, 'task-center-data.json.bak');
-let saveDisabled = false; // 熔断安全锁：一旦处于损坏或怀疑状态，禁止写盘抹杀
-let saveQueue = Promise.resolve(); // FIFO 互斥串行队列，彻底消除并发写入撕裂
+const BAK_FILE = DATA_FILE + '.bak';
+const inFlight = new Set();
+let revision;
+let activation = 'unavailable';
+let saveQueue = Promise.resolve();
 
-async function loadData() {
-    const tryParse = async (filePath) => {
-        if (!fs.existsSync(filePath)) return null;
-        const raw = await fsPromises.readFile(filePath, 'utf-8');
-        if (!raw || !raw.trim()) return null;
-        const parsed = JSON.parse(raw);
-        const shaped = ensureDataShape(parsed);
-        // 如果文件非空，但 tasks 数量为 0 且文件体积大于 1KB，怀疑解析坍缩
-        if (raw.length > 1024 && (!shaped.tasks || shaped.tasks.length === 0)) {
-            throw new Error(`文件体积异常(${raw.length}B)但无有效任务，触发安全拦截`);
-        }
-        return shaped;
-    };
+function serial(operation) {
+    const result = saveQueue.then(operation);
+    saveQueue = result.catch(() => {});
+    return result;
+}
 
-    try {
-        let loaded = null;
-        try {
-            loaded = await tryParse(DATA_FILE);
-        } catch (err) {
-            console.error(`[TaskAssistant] ⚠️ 主文件 ${DATA_FILE} 读取损坏:`, err.message);
-            console.warn(`[TaskAssistant] 🛡️ 尝试从镜像备份恢复: ${BAK_FILE}`);
-            loaded = await tryParse(BAK_FILE);
-        }
-
-        if (!loaded) {
-            if (!fs.existsSync(DATA_FILE) && !fs.existsSync(BAK_FILE)) {
-                taskCenterData = createDefaultData();
-                await saveData();
-                return;
-            } else {
-                throw new Error('主数据与备份数据均无法有效解析，触发系统保护！');
-            }
-        }
-
-        taskCenterData = loaded;
-
-        // 🛡️ 启动时清理：重置所有卡死的 running 标志
-        let staleCount = 0;
-        for (const task of taskCenterData.tasks) {
-            if (task.runtime && task.runtime.running) {
-                task.runtime.running = false;
-                task.runtime.lastResult = `error: 服务器重启时发现任务卡死，已自动重置`;
-                task.runtime.lastError = '服务器重启自动重置 running 标志';
-                staleCount++;
-            }
-        }
-        if (staleCount > 0) {
-            console.warn(`[TaskAssistant] 🛡️ 启动清理: 重置了 ${staleCount} 个卡死的任务状态`);
-            await saveData();
-        }
-    } catch (e) {
-        console.error('[TaskAssistant] 🚨 致命错误：拒绝降级为空壳！开启写盘熔断锁定！原因:', e.message);
-        saveDisabled = true; // 绝对不允许把内存默认空壳写回磁盘
-        taskCenterData = createDefaultData();
+function validate(data) {
+    if (data?.version !== 1 || !Array.isArray(data.tasks) || !Array.isArray(data.history)
+        || typeof data.globalEnabled !== 'boolean'
+        || data.tasks.some(t => !t?.id || typeof t.id !== 'string' || !t.schedule
+            || !['once', 'interval', 'manual', 'cron'].includes(t.schedule.mode))
+        || new Set(data.tasks.map(t => t.id)).size !== data.tasks.length) {
+        throw Error('任务数据损坏或版本冲突，保留原件');
     }
 }
 
-async function saveData() {
-    if (saveDisabled) {
-        console.warn('[TaskAssistant] 🔒 熔断锁生效中，已拒绝执行 saveData()，保护磁盘物理现场！');
-        return;
-    }
+async function loadData() {
+    stopAllTimers();
+    activation = 'unavailable';
+    revision = undefined;
+    await withFileLock(DATA_FILE, async () => {
+        let raw = await readOptional(DATA_FILE);
+        if (raw === null) {
+            if (process.env.VCP_PLUGIN_DATA_DIR && (await readOptional(path.join(__dirname, 'task-center-data.json')) !== null
+                || await readOptional(path.join(__dirname, 'task-center-data.json.bak')) !== null)) throw Error('旧任务尚未迁移');
+            if (await readOptional(BAK_FILE) !== null) throw Error('主文件缺失，请核对备份');
+            raw = JSON.stringify(createDefaultData(), null, 2);
+            await replaceFile(DATA_FILE, raw);
+        }
+        const parsed = JSON.parse(raw);
+        validate(parsed);
+        taskCenterData = ensureDataShape(parsed);
+        revision = raw;
+    });
+    rebuildScheduler();
+}
 
-    return new Promise((resolve) => {
-        saveQueue = saveQueue.then(async () => {
-            const randTag = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-            const tmpFile = path.join(__dirname, `task-center-data.json.${randTag}.tmp`);
-
-            try {
-                taskCenterData.history = (taskCenterData.history || []).slice(-(taskCenterData.settings?.maxHistory || MAX_HISTORY));
-                const serialized = JSON.stringify(taskCenterData, null, 2);
-
-                // 🛡️ 严防空壳反向覆写大文件：如果原磁盘文件大于 10KB，但当前待写入内容小于 1KB 且没有任务，拦截！
-                if (fs.existsSync(DATA_FILE)) {
-                    try {
-                        const stat = await fsPromises.stat(DATA_FILE);
-                        if (stat.size > 10240 && serialized.length < 1024 && (!taskCenterData.tasks || taskCenterData.tasks.length === 0)) {
-                            console.error(`[TaskAssistant] 🚨 拦截到恶性覆写攻击：原文件 ${stat.size}B，当前试图写入 ${serialized.length}B 的空壳！已熔断！`);
-                            saveDisabled = true;
-                            resolve(false);
-                            return;
-                        }
-                        // 每次安全落盘前，轮转镜像一份 .bak
-                        await fsPromises.copyFile(DATA_FILE, BAK_FILE);
-                    } catch (statErr) {
-                        logDebug(`copyFile .bak warning: ${statErr.message}`);
-                    }
-                }
-
-                // 🛡️ 1. 写入独立随机临时文件（彻底规避跨请求并发冲突）
-                await fsPromises.writeFile(tmpFile, serialized, 'utf-8');
-
-                // 🛡️ 2. 操作系统级原子重命名替换（零重尾残渣，瞬间指针替换）
-                await fsPromises.rename(tmpFile, DATA_FILE);
-                resolve(true);
-            } catch (e) {
-                console.error('[TaskAssistant] 保存 task-center-data.json 失败:', e.message);
-                try {
-                    if (fs.existsSync(tmpFile)) await fsPromises.unlink(tmpFile);
-                } catch (unlinkErr) {
-                    logDebug(`unlink tmpFile warning: ${unlinkErr.message}`);
-                }
-                resolve(false);
-            }
-        }).catch((queueErr) => {
-            console.error('[TaskAssistant] 队列排队写入出现未捕获异常:', queueErr.message);
-            resolve(false);
+// All mutations, including execution receipts, read the latest committed version in FIFO order.
+function saveData(change, reschedule = false) {
+    return serial(async () => {
+        if (revision === undefined) throw Error('任务存储不可用');
+        const candidate = structuredClone(taskCenterData);
+        const result = change(candidate);
+        if (result?.skipped) return result;
+        validate(candidate);
+        candidate.history = candidate.history.slice(-candidate.settings.maxHistory);
+        const text = JSON.stringify(candidate, null, 2);
+        await withFileLock(DATA_FILE, async () => {
+            if (await readOptional(DATA_FILE) !== revision) throw Error('任务版本冲突，请重新加载');
+            await replaceFile(BAK_FILE, revision);
+            await replaceFile(DATA_FILE, text);
         });
+        revision = text;
+        taskCenterData = candidate;
+        if (reschedule) rebuildScheduler();
+        return structuredClone(result);
     });
 }
 
@@ -347,51 +296,37 @@ async function buildTaskPrompt(task) {
     });
 }
 
-function appendHistory(record) {
-    taskCenterData.history.push(record);
-    const maxHistory = taskCenterData.settings.maxHistory || MAX_HISTORY;
-    taskCenterData.history = taskCenterData.history.slice(-maxHistory);
-}
-
-async function executeTask(taskId, triggerSource = 'scheduler') {
-    if (!taskCenterData.globalEnabled && triggerSource === 'scheduler') {
-        return { skipped: true, reason: 'global-disabled' };
-    }
-
-    const task = getTaskById(taskId);
-    if (!task) {
-        throw new Error(`任务不存在: ${taskId}`);
-    }
-
-    if (!task.enabled && triggerSource === 'scheduler') {
-        return { skipped: true, reason: 'task-disabled' };
-    }
-
-    if (!Array.isArray(task.targets.agents) || task.targets.agents.length === 0) {
-        throw new Error('任务未配置目标 Agent');
-    }
-
-    if (task.runtime.running) {
-        // 🛡️ 卡死检测：如果 running=true 但距上次开始运行已超过 10 分钟，强制重置
-        const STALE_RUNNING_TIMEOUT_MS = 10 * 60 * 1000; // 10 分钟
-        const lastRunAt = task.runtime.lastRunTime ? new Date(task.runtime.lastRunTime).getTime() : 0;
-        if (Date.now() - lastRunAt > STALE_RUNNING_TIMEOUT_MS) {
-            console.warn(`[TaskAssistant] 🛡️ 检测到任务 "${task.name}" 卡死 (running=true 但已过 ${Math.round((Date.now() - lastRunAt) / 60000)} 分钟)，强制重置`);
-            task.runtime.running = false;
-            task.runtime.lastError = '任务执行超时，已自动重置 running 标志';
-        } else {
-            return { skipped: true, reason: 'already-running' };
-        }
-    }
-
+async function executeTask(taskId, triggerSource = 'scheduler', timer) {
     const startedAt = new Date();
-    task.runtime.running = true;
-    task.runtime.lastRunTime = startedAt.toISOString();
-    task.runtime.lastError = null;
-    task.runtime.lastResult = `running via ${triggerSource}`;
-    task.runtime.runCount += 1;
-    task.meta.updatedAt = new Date().toISOString();
-    await saveData();
+    const task = await saveData(data => {
+        const current = data.tasks.find(t => t.id === taskId);
+        if (!current) throw Error('任务不存在: ' + taskId);
+        if (triggerSource !== 'manual-trigger' &&
+            (!data.globalEnabled || !current.enabled || activeTimers.get(taskId) !== timer)) {
+            return { skipped: true, reason: 'scheduler-disabled-or-replaced' };
+        }
+        if (!current.targets.agents.length) throw Error('任务未配置目标 Agent');
+        if (current.runtime.running) throw Error('任务正在运行或上次执行结果待核，拒绝重复派发');
+        current.runtime.running = true;
+        current.runtime.lastRunTime = startedAt.toISOString();
+        current.runtime.lastError = null;
+        current.runtime.lastResult = 'running via ' + triggerSource;
+        current.runtime.runCount++;
+        current.meta.updatedAt = startedAt.toISOString();
+        if (triggerSource === 'once-scheduler') current.enabled = false;
+        return current;
+    });
+    if (task.skipped) return task;
+    inFlight.add(taskId);
+    const finish = record => saveData(data => {
+        const current = data.tasks.find(t => t.id === taskId);
+        current.runtime = task.runtime;
+        current.meta = task.meta;
+        data.history.push(record);
+    }).catch(error => {
+        clearTaskTimer(taskId);
+        throw Error('任务执行结果待核，回执未保存: ' + error.message);
+    }).finally(() => inFlight.delete(taskId));
 
     let agentsToExecute = [...task.targets.agents];
     let randomTag = null;
@@ -467,7 +402,7 @@ async function executeTask(taskId, triggerSource = 'scheduler') {
             task.runtime.errorCount += 1;
             task.meta.updatedAt = finishedAt.toISOString();
 
-            appendHistory({
+            await finish({
                 id: `run_${Date.now()}`,
                 taskId: task.id,
                 taskName: task.name,
@@ -483,7 +418,7 @@ async function executeTask(taskId, triggerSource = 'scheduler') {
                 message: errorSummary
             });
 
-            await saveData();
+
             throw new Error(errorSummary);
         }
 
@@ -499,7 +434,7 @@ async function executeTask(taskId, triggerSource = 'scheduler') {
         task.runtime.lastError = hasPartialErrors ? dispatchErrors.map(e => e.error).join('; ') : null;
         task.meta.updatedAt = finishedAt.toISOString();
 
-        appendHistory({
+        await finish({
             id: `run_${Date.now()}`,
             taskId: task.id,
             taskName: task.name,
@@ -516,7 +451,7 @@ async function executeTask(taskId, triggerSource = 'scheduler') {
             message: resultMsg
         });
 
-        await saveData();
+
         return {
             success: true,
             message: resultMsg,
@@ -525,7 +460,7 @@ async function executeTask(taskId, triggerSource = 'scheduler') {
         };
     } catch (e) {
         // 仅处理 buildTaskPrompt / 随机过滤 等前置阶段的异常，以及全部 Agent 失败时的 rethrow
-        if (!task.runtime.lastFinishTime || task.runtime.running) {
+        if (task.runtime.running) {
             // 前置阶段异常（prompt构建失败等），需要手动更新 runtime
             const finishedAt = new Date();
             task.runtime.running = false;
@@ -536,7 +471,7 @@ async function executeTask(taskId, triggerSource = 'scheduler') {
             task.runtime.errorCount += 1;
             task.meta.updatedAt = finishedAt.toISOString();
 
-            appendHistory({
+            await finish({
                 id: `run_${Date.now()}`,
                 taskId: task.id,
                 taskName: task.name,
@@ -552,7 +487,7 @@ async function executeTask(taskId, triggerSource = 'scheduler') {
                 message: e.message
             });
 
-            await saveData();
+
         }
         throw e;
     }
@@ -584,24 +519,9 @@ function stopAllTimers() {
     activeTimers.clear();
 }
 
-function computeNextRunTime(task) {
-    if (!taskCenterData.globalEnabled || !task.enabled) return null;
-    if (task.schedule.mode === 'manual') return null;
-
-    if (task.schedule.mode === 'once') {
-        return task.schedule.runAt || null;
-    }
-
-    if (task.schedule.mode === 'cron') {
-        return '由 CRON 引擎调度';
-    }
-
-    const intervalMs = Math.max(task.schedule.intervalMinutes || 60, MIN_INTERVAL_MINUTES) * 60 * 1000;
-    return new Date(Date.now() + intervalMs).toISOString();
-}
-
 function scheduleTask(task) {
-    if (!task.enabled) return;
+    task.runtime.nextRunTime = null;
+    if (!taskCenterData.globalEnabled || !task.enabled || (task.runtime.running && !inFlight.has(task.id))) return;
 
     clearTaskTimer(task.id);
 
@@ -618,17 +538,11 @@ function scheduleTask(task) {
             if (!isNaN(runAt.getTime()) && runAt > new Date()) {
                 job = schedule.scheduleJob(runAt, async () => {
                     try {
-                        await executeTask(task.id, 'once-scheduler');
+                        await executeTask(task.id, 'once-scheduler', job);
                     } catch (e) {
                         console.error(`[TaskAssistant] once-scheduler 执行失败 (${task.id}):`, e.message);
                     }
-                    // 一次性任务执行后禁用
-                    const t = taskCenterData.tasks.find(i => i.id === task.id);
-                    if (t) {
-                        t.enabled = false;
-                        await saveData();
-                        broadcastStatusUpdate();
-                    }
+                    if (activeTimers.get(task.id) === job) activeTimers.delete(task.id);
                 });
                 task.runtime.nextRunTime = runAt.toISOString();
             } else {
@@ -641,15 +555,15 @@ function scheduleTask(task) {
             const nextTime = new Date(Date.now() + intervalMs);
             job = schedule.scheduleJob(nextTime, async function runAndReschedule() {
                 try {
-                    await executeTask(task.id, 'interval-scheduler');
+                    await executeTask(task.id, 'interval-scheduler', job);
                 } catch (e) {
                     console.error(`[TaskAssistant] interval-scheduler 执行失败 (${task.id}):`, e.message);
                 }
-                // 无论任务成功与否，都继续调度下一轮
+                if (activeTimers.get(task.id) !== job) return;
                 const againTime = new Date(Date.now() + intervalMs);
-                const nextJob = schedule.scheduleJob(againTime, runAndReschedule);
-                activeTimers.set(task.id, nextJob);
-                task.runtime.nextRunTime = againTime.toISOString();
+                job = schedule.scheduleJob(againTime, runAndReschedule);
+                activeTimers.set(task.id, job);
+                getTaskById(task.id).runtime.nextRunTime = againTime.toISOString();
                 broadcastStatusUpdate();
             });
             task.runtime.nextRunTime = nextTime.toISOString();
@@ -658,11 +572,12 @@ function scheduleTask(task) {
             if (cronValue) {
                 job = schedule.scheduleJob(cronValue, async () => {
                     try {
-                        await executeTask(task.id, 'cron-scheduler');
+                        await executeTask(task.id, 'cron-scheduler', job);
                     } catch (e) {
                         console.error(`[TaskAssistant] cron-scheduler 执行失败 (${task.id}):`, e.message);
                     }
-                    task.runtime.nextRunTime = job.nextInvocation()?.toISOString() || null;
+                    if (activeTimers.get(task.id) !== job) return;
+                    getTaskById(task.id).runtime.nextRunTime = job.nextInvocation()?.toISOString() || null;
                     broadcastStatusUpdate();
                 });
                 task.runtime.nextRunTime = job.nextInvocation()?.toISOString() || null;
@@ -671,21 +586,24 @@ function scheduleTask(task) {
             }
         }
 
-        if (job) {
-            activeTimers.set(task.id, job);
-        }
+        if (job) activeTimers.set(task.id, job);
+        else if (mode !== 'once') throw Error('调度器未创建任务');
     } catch (err) {
-        console.error(`[TaskAssistant] Error scheduling task ${task.id}:`, err);
         task.runtime.nextRunTime = '调度错误';
+        throw Error('任务 ' + task.id + ': ' + err.message);
     }
 }
 
-async function rebuildScheduler() {
+function rebuildScheduler() {
     stopAllTimers();
-    for (const task of taskCenterData.tasks) {
-        scheduleTask(task);
+    try {
+        for (const task of taskCenterData.tasks) scheduleTask(task);
+        activation = 'active';
+    } catch (error) {
+        stopAllTimers();
+        activation = 'saved-inactive';
+        throw Error('已保存、未激活: ' + error.message);
     }
-    await saveData();
 }
 
 function getAvailableTaskTypes() {
@@ -751,7 +669,7 @@ function sanitizeTaskInput(input) {
         throw new Error('通用提示词任务必须填写提示词模板');
     }
 
-    if (task.schedule.mode === 'once' && !task.schedule.runAt) {
+    if (task.schedule.mode === 'once' && !Number.isFinite(Date.parse(task.schedule.runAt))) {
         throw new Error('一次性任务必须指定执行时间');
     }
 
@@ -759,8 +677,10 @@ function sanitizeTaskInput(input) {
 }
 
 function getConfig() {
+    if (!revision) throw Error('任务存储不可用');
     return {
-        config: taskCenterData,
+        activation,
+        config: structuredClone(taskCenterData),
         availableTaskTypes: getAvailableTaskTypes(),
         taskTemplates: {
             forum_patrol: getTaskTemplate('forum_patrol'),
@@ -770,7 +690,9 @@ function getConfig() {
 }
 
 function getStatus() {
-    return {
+    return structuredClone({
+        activation,
+        pendingReview: taskCenterData.tasks.filter(t => t.runtime.running && !inFlight.has(t.id)).map(t => t.id),
         globalEnabled: taskCenterData.globalEnabled,
         activeTimerCount: activeTimers.size,
         activeTimers: Array.from(activeTimers.keys()),
@@ -784,75 +706,53 @@ function getStatus() {
             targets: task.targets
         })),
         history: taskCenterData.history.slice(-20).reverse()
-    };
+    });
 }
 
 async function updateConfig(newConfig) {
-    const globalEnabled = !!newConfig.globalEnabled;
-    const settings = newConfig.settings && typeof newConfig.settings === 'object'
-        ? { maxHistory: Math.max(parseInt(newConfig.settings.maxHistory, 10) || MAX_HISTORY, 20) }
-        : taskCenterData.settings;
-
-    const tasks = Array.isArray(newConfig.tasks)
-        ? newConfig.tasks.map(sanitizeTaskInput)
-        : [];
-
-    // 🛡️ 防前端误传空数组抹空库（Anti-Empty Collapse Guard）
-    // 如果当前已有有效任务（>=1），且前端提交的任务数组为空，且未显式带有 forceEmpty 确认标记，则拒绝全量清空
-    if (taskCenterData.tasks && taskCenterData.tasks.length > 0 && tasks.length === 0 && !newConfig.forceEmpty) {
-        console.warn('[TaskAssistant] 🛡️ 拦截到可疑的全量清空配置请求：当前存在任务且未指定 forceEmpty，已拒绝覆盖以防数据意外丢失！');
-        throw new Error('检测到清空所有任务的危险操作。如确需清空，请逐个删除任务或提供 forceEmpty 参数确认。');
-    }
-
-    taskCenterData = {
-        version: 1,
-        globalEnabled,
-        settings,
-        tasks,
-        history: Array.isArray(taskCenterData.history) ? taskCenterData.history : []
-    };
-
-    await rebuildScheduler();
+    return saveData(data => {
+        if (!Array.isArray(newConfig.tasks)) throw Error('缺少任务列表');
+        const tasks = newConfig.tasks.map(sanitizeTaskInput);
+        if (data.tasks.length && !tasks.length && newConfig.forceEmpty !== true) {
+            throw Error('请逐个删除任务或提供 forceEmpty 参数确认。');
+        }
+        if (data.tasks.some(t => t.runtime.running)) throw Error('任务执行中或待核，请勿覆盖');
+        for (const task of tasks) {
+            task.runtime = data.tasks.find(t => t.id === task.id)?.runtime || createDefaultRuntime();
+        }
+        data.globalEnabled = !!newConfig.globalEnabled;
+        if (newConfig.settings) data.settings.maxHistory = Math.max(parseInt(newConfig.settings.maxHistory, 10) || MAX_HISTORY, 20);
+        data.tasks = tasks;
+    }, true);
 }
 
 async function createTask(taskInput) {
-    const task = sanitizeTaskInput({
-        ...taskInput,
-        id: undefined
-    });
-    task.id = createTaskId(task.type, task.name);
-    taskCenterData.tasks.push(task);
-    await rebuildScheduler();
-    return task;
+    return saveData(data => {
+        const task = sanitizeTaskInput({ ...taskInput, id: undefined, runtime: undefined });
+        data.tasks.push(task);
+        return task;
+    }, true);
 }
 
 async function updateTask(taskId, taskInput) {
-    const index = taskCenterData.tasks.findIndex(task => task.id === taskId);
-    if (index === -1) {
-        throw new Error(`任务不存在: ${taskId}`);
-    }
-
-    const task = sanitizeTaskInput({
-        ...taskCenterData.tasks[index],
-        ...taskInput,
-        id: taskId,
-        runtime: taskCenterData.tasks[index].runtime,
-        meta: taskCenterData.tasks[index].meta
-    });
-    taskCenterData.tasks[index] = task;
-    await rebuildScheduler();
-    return task;
+    return saveData(data => {
+        const task = data.tasks.find(t => t.id === taskId);
+        if (!task) throw Error('任务不存在: ' + taskId);
+        if (task.runtime.running) throw Error('任务执行中或待核，请勿覆盖');
+        Object.assign(task, sanitizeTaskInput({
+            ...task, ...taskInput, id: taskId, runtime: task.runtime, meta: task.meta
+        }));
+        return task;
+    }, true);
 }
 
 async function deleteTask(taskId) {
-    const index = taskCenterData.tasks.findIndex(task => task.id === taskId);
-    if (index === -1) {
-        throw new Error(`任务不存在: ${taskId}`);
-    }
-    clearTaskTimer(taskId);
-    const [removed] = taskCenterData.tasks.splice(index, 1);
-    await saveData();
-    return removed;
+    return saveData(data => {
+        const index = data.tasks.findIndex(t => t.id === taskId);
+        if (index === -1) throw Error('任务不存在: ' + taskId);
+        if (data.tasks[index].runtime.running) throw Error('任务执行中或待核，请勿删除');
+        return data.tasks.splice(index, 1)[0];
+    }, true);
 }
 
 async function triggerTask(taskId) {
@@ -876,8 +776,7 @@ function initialize(config) {
     forumEngine = new ForumEngine(PROJECT_BASE_PATH);
 
     console.log(`[TaskAssistant] 初始化 | PORT=${VCP_PORT} | Key=${VCP_KEY ? 'FOUND' : 'NOT FOUND'} | AgentAssistant=direct-call`);
-    loadData()
-        .then(() => rebuildScheduler())
+    return serial(loadData)
         .then(() => {
             console.log(`[TaskAssistant] 初始化完成 | 全局开关: ${taskCenterData.globalEnabled} | 任务数: ${taskCenterData.tasks.length} | 活跃定时器: ${activeTimers.size}`);
         })
@@ -889,9 +788,11 @@ function initialize(config) {
 function shutdown() {
     console.log('[TaskAssistant] 正在关闭...');
     stopAllTimers();
+    return serial(() => stopAllTimers());
 }
 
 async function processToolCall(args) {
+    await saveQueue;
     const command = args.command;
 
     switch (command) {

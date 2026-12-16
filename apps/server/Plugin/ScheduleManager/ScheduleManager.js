@@ -1,27 +1,8 @@
-const fs = require('fs').promises;
-const path = require('path');
-
-const SCHEDULE_FILE = path.join(__dirname, 'schedules.json');
-
-async function readSchedules() {
-    try {
-        const data = await fs.readFile(SCHEDULE_FILE, 'utf-8');
-        return JSON.parse(data);
-    } catch (error) {
-        if (error.code === 'ENOENT') {
-            return [];
-        }
-        throw error;
-    }
-}
-
-async function writeSchedules(schedules) {
-    await fs.writeFile(SCHEDULE_FILE, JSON.stringify(schedules, null, 2), 'utf-8');
-}
+const store = require('./store');
 
 async function handleRequest(request) {
     const { command } = request;
-    let schedules = await readSchedules();
+
 
     switch (command) {
         case 'AddSchedule':
@@ -30,29 +11,17 @@ async function handleRequest(request) {
                 return { status: 'error', error: `无效的时间格式: ${request.time}。请使用 YYYY-MM-DD HH:mm 格式。` };
             }
 
-            const newSchedule = {
-                id: Date.now().toString(),
-                time: request.time,
-                content: request.content || request.text || request.title || request.event
-            };
-            schedules.push(newSchedule);
-            
-            // 自动排序：按时间升序排列
-            schedules.sort((a, b) => new Date(a.time) - new Date(b.time));
-            
-            await writeSchedules(schedules);
+            const newSchedule = await store.save(request.time, request.content || request.text || request.title || request.event);
             return { status: 'success', result: `日程已添加。ID: ${newSchedule.id}` };
 
         case 'DeleteSchedule':
-            const initialLength = schedules.length;
-            schedules = schedules.filter(s => s.id !== request.id);
-            if (schedules.length === initialLength) {
+            if (!await store.remove(request.id)) {
                 return { status: 'error', error: `未找到 ID 为 ${request.id} 的日程。` };
             }
-            await writeSchedules(schedules);
             return { status: 'success', result: `日程 ${request.id} 已删除。` };
 
         case 'ListSchedules':
+            const schedules = await store.read();
             if (schedules.length === 0) {
                 return { status: 'success', result: '当前没有日程。' };
             }
@@ -78,7 +47,9 @@ async function main() {
                     process.exit(0);
                 }
                 const request = JSON.parse(inputData);
-                const response = await handleRequest(request);
+                const response = await handleRequest(request).catch(error => ({
+                    status: 'error', error: '日程存储失败: ' + error.message
+                }));
                 console.log(JSON.stringify(response));
             } catch (e) {
                 console.log(JSON.stringify({ status: 'error', error: `解析输入失败: ${e.message}` }));
