@@ -1893,6 +1893,33 @@ class PluginManager extends EventEmitter {
         return null;
     }
 
+    // Discovery can only narrow the signed scope. Direct tools still need
+    // a live resource grant at the actual dispatch, after ordinary approval.
+    describeResearchTools(scope) {
+        const tools=[];
+        const request=Object.freeze({...scope,access:'read'});
+        for(const [name,plugin] of this.plugins) {
+            if(!/^[a-zA-Z0-9_.-]{1,128}$/.test(name) || coreHistoryTools.includes(name) || plugin.name!==name || plugin.isDistributed ||
+                plugin.communication?.protocol!=='direct')continue;
+            const service=this.scopedRoute(name)?.service;
+            if(typeof service?.describeResearchScope!=='function' || typeof service.processToolCall!=='function' ||
+                this.toolAvailability(plugin).issue)continue;
+            // These two transports own native evidence and peer identity.
+            // A matching manifest name cannot substitute a different module.
+            if(name==='R3Source' && service!==require.cache[require.resolve('./Plugin/R3Source/index.cjs')]?.exports ||
+                name==='AgentAssistant' && service!==require.cache[require.resolve('./Plugin/AgentAssistant/AgentAssistant')]?.exports)
+                continue;
+            try {
+                const info=service.describeResearchScope(request);
+                if(info)tools.push({name,info});
+            } catch { /* An unavailable extension cannot supply a grant. */ }
+        }
+        // This virtual transport resolves the previous report of the same
+        // grant, never the desktop's unrestricted history search.
+        if(coreHistoryTools.includes('TopicMemo'))tools.push({name:'TopicMemo',info:{previousReport:true}});
+        return tools;
+    }
+
     describeCoreTools(scope) {
         const tools=[];
         for (const name of new Set([...coreHistoryTools,...this.plugins.keys()])) {
@@ -2154,6 +2181,8 @@ class PluginManager extends EventEmitter {
         const directService = plugin.isDistributed ? null : this.serviceModules?.get(toolName)?.module;
         const resourceAuthority = nativeExecution.isCoreTurn() && typeof directService?.assertCoreAuthority === 'function'
             ? await directService.assertCoreAuthority(pluginSpecificArgs) : null;
+        const research = nativeExecution.currentResearch();
+        research?.checkRoute(toolName,pluginSpecificArgs,directService,resourceAuthority);
         const delegated = nativeExecution.currentDelegation();
         if (delegated && !this.scopedRoute(toolName)?.history && (!resourceAuthority || resourceAuthority.space!==delegated.space ||
             !(resourceAuthority.access==='read'||resourceAuthority.access==='edit'&&delegated.access==='edit'&&
@@ -2369,6 +2398,7 @@ class PluginManager extends EventEmitter {
                 getServiceModule: name => this.getServiceModule(name),
                 getDecryptedAuthCode: () => this._getDecryptedAuthCode(),
                 executeDirectWithTimeout: (...args) => invokeDirect(() => {
+                    research?.checkRoute(args[1],args[3],args[2],resourceAuthority,true);
                     if (delegated) {
                         const route=this.scopedRoute(toolName);
                         if (!route || route.service!==directService || args[1]!==toolName ||

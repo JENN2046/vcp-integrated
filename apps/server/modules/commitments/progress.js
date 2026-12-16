@@ -48,7 +48,7 @@ class Progress {
         requireValid(stat.isDirectory() && stat.uid===BigInt(process.getuid()) && !(stat.mode&0o077n),'R3_SPACE_CHANGED');
         return digest([String(stat.dev),String(stat.ino),String(stat.birthtimeNs)]);
     }
-    policy(topic,op,count,until,verified=!!this.acceptance,native,publicExploration,integrated,trial) {
+    policy(topic,op,count,until,verified=!!this.acceptance,native,publicExploration,integrated,trial,signedPolicy) {
         const config=this.core.configuration(topic);
         const model=config.model;
         const api=new URL(this.core.runner.chat.config.apiUrl+'/v1/chat/completions');
@@ -97,10 +97,7 @@ class Progress {
                     digest(reference)===digest(integrated),'R3_REFERENCE_CHANGED');
             }
             const pm=this.core.runner.chat.config.pluginManager;
-            requireValid(pm.getPlugin('R3Source') && pm.getServiceModule('R3Source'),'R3_SOURCE_DISABLED');
-            const capabilities=['R3Source','TopicMemo'];
-            if(pm.getServiceModule('AgentAssistant'))capabilities.push('AgentAssistant');
-            return research.policy({until,model,endpoint:api.href,...review,...(publicExploration&&{explore:true}),...(integrated&&{integrated}),...(trial&&{trial})},capabilities);
+            return research.policy({until,model,endpoint:api.href,...review,...(publicExploration&&{explore:true}),...(integrated&&{integrated}),...(trial&&{trial})},signedPolicy,pm);
         }
         return {count,until,model,endpoint:api.href,...review,directory:inbox.directory(this.root,op),
             method:'text-inbox-v1',instruction:digest(system)};
@@ -132,7 +129,7 @@ class Progress {
         requireValid(source && digest(source)===item.current.digest,'SOURCE_UNAVAILABLE');
         const topic={workspace:this.core.workspace,key,ownerType:'agent',ownerId:item.owner,topicId:row.topic_id,
             originSource:row.origin_source,actor:{kind:'commitment',principal:prefix+p.grant,ownerId:item.owner}};
-        requireValid(digest(this.policy(topic,p.grant,p.policy.count,p.policy.until,!!p.policy.review,autonomous.native(p)?p.policy:undefined,isPublic(p)&&p.policy.explore,p.policy.integrated,p.policy.trial))===digest(p.policy),'R3_MODEL_CHANGED');
+        requireValid(digest(this.policy(topic,p.grant,p.policy.count,p.policy.until,!!p.policy.review,autonomous.native(p)?p.policy:undefined,isPublic(p)&&p.policy.explore,p.policy.integrated,p.policy.trial,p.policy))===digest(p.policy),'R3_MODEL_CHANGED');
         return {topic,goal:source.text};
     }
     load(work,allowExpiredForNotice=false) {

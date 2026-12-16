@@ -442,11 +442,11 @@ test('the same public commit supports different Agent-selected sources, follow-u
 test('public investigation can consult native AA and revisit its previous report with TopicMemo',async t=>{
     const {provider,f,a,control,state,send}=await setup(t,true);
     const version=researchFixture(t,f);
-    await specialist(t,f);
+    await specialist(t,f,'交叉复核');
     const messageId=await send(a,'持续关注上游，发现证据时核实。');
     const id=randomUUID();
     const tool=(name,args)=>requestTool('check',args).replace('R3Source',name).replace('command:「始」check「末」,','');
-    const aa=tool('AgentAssistant',{agent_name:'核查员',temporary_contact:'true',prompt:'check alpha.js'});
+    const aa=tool('AgentAssistant',{agent_name:'交叉复核',temporary_contact:'true',prompt:'check alpha.js'});
     scripted(provider,[requestTool('Read',{path:'alpha.js'}),aa,'核查员返回反证','第一份已交付的结论，依据 alpha.js。']);
     await control(a,{kind:'accept',messageId,operationId:id,expected:0,research:{until:Date.now()+100000}});
     const current=()=>f.core.commitments.store.get('nobao',id).progress;
@@ -455,6 +455,9 @@ test('public investigation can consult native AA and revisit its previous report
     await wait(()=>current().state==='delivered'||current().state==='unknown','AA');
     assert.equal(current().state,'delivered',debug());
     assert.match(JSON.stringify(provider.calls.at(-1).messages),/核查员返回反证/);
+    assert.deepEqual(current().policy.peers,[{name:'交叉复核',baseName:'SECOND_READER'}]);
+    assert.match(provider.calls[1].messages[0].content,/交叉复核/);
+    assert.doesNotMatch(provider.calls[1].messages[0].content,/其他渠道|歧义伙伴/);
     version.head='b'.repeat(40);
     scripted(provider,[tool('TopicMemo',{command:'GetTopicContent'}),requestTool('Read',{path:'beta.md'}),'第二份结论，依据 beta.md。']);
     f.core.commitments.progress.hint(id);
@@ -909,13 +912,16 @@ test('native delegation runs real ProjectForge, reads before editing and verifie
     assert(read);
 });
 
-async function specialist(t,f){
+async function specialist(t,f,name='核查员'){
     const pm=f.core.runner.chat.config.pluginManager;
     const dir=await fs.mkdtemp(require('path').join(require('os').tmpdir(),'research-aa-'));
     const old=process.env.AA_NATIVE_STATE_DIR;
     process.env.AA_NATIVE_STATE_DIR=dir;
     await fs.writeFile(dir+'/config.json',JSON.stringify({maxHistoryRounds:1,agents:[
-        {baseName:'R3SPECIALIST',modelId:'synthetic',chineseName:'核查员',maxOutputTokens:1200,systemPrompt:'只阅读所给材料。'}]}));
+        {baseName:'SECOND_READER',modelId:'synthetic',chineseName:name,maxOutputTokens:1200,systemPrompt:'只阅读所给材料。'},
+        {baseName:'PRIVATE',modelId:'other-model',chineseName:'其他渠道'},
+        {baseName:'AMBIGUOUS',modelId:'synthetic',chineseName:'歧义伙伴甲'},
+        {baseName:'AMBIGUOUS',modelId:'synthetic',chineseName:'歧义伙伴乙'}]}));
     // Native AA resolves its dedicated state path when loaded. Never reuse another fixture's archive.
     delete require.cache[require.resolve(BOX+'/Plugin/AgentAssistant/AgentAssistant')];
     const assistant=require(BOX+'/Plugin/AgentAssistant/AgentAssistant');
@@ -1760,7 +1766,7 @@ test('I13: a made-up path cannot become an upstream opportunity',async t=>{
 test('I13: the old signed public instruction stays identical, and a reviewer is required for open exploration',async t=>{
     const {f,a,control,send,state}=await setup(t,true);
     researchFixture(t,f);
-    const legacy=require(BOX+'/modules/commitments/investigation').policy({},['R3Source','TopicMemo','AgentAssistant']);
+    const legacy=require(BOX+'/modules/commitments/investigation').policy({model:'synthetic'},undefined,f.core.runner.chat.config.pluginManager);
     assert.equal(legacy.instruction,'6140edb5c3e436c86ba996ab9322f854ebf12ac6cbade0928da9b3c3d01130cb');
     assert.equal((await state(a)).canExplorePublic,false);
     const messageId=await send(a,'请持续留意上游');
@@ -3471,4 +3477,70 @@ test('signed first refusal is not permission to send changed context',async t=>{
     assert.equal(works()[1].error_code,'REFUSAL_SOURCE_CHANGED');
     assert.equal(works()[1].dispatched,0);
     assert.equal(provider.calls.length,2);
+});
+
+for(const mode of ['authorized','advertisement alone','unread path','late route replacement'])
+test('public direct tool on verified excerpts only: '+mode,async t=>{
+    const {provider,f,a,send,control}=await setup(t,true);
+    researchFixture(t,f);
+    const manager=f.core.runner.chat.config.pluginManager;
+    const name='Inspect'+randomUUID().replaceAll('-','').slice(0,10);
+    const runtime=require(BOX+'/modules/requestExecutionContext');
+    const receipts=new WeakMap();
+    const effects=[];
+    const service={
+        describeResearchScope({repository}){
+            return {repository,access:'read',commands:['Measure']};
+        },
+        assertCoreAuthority(args){
+            const grant=runtime.currentResearch().authorizeRead(args);
+            receipts.set(args,grant);
+            if(mode==='late route replacement')manager.serviceModules.set(name,{module:{...service}});
+            return mode==='advertisement alone'?{...grant}:grant;
+        },
+        processToolCall(args){
+            const receipt=receipts.get(args);
+            effects.push(receipt);
+            return {status:'success',result:'excerpts:'+receipt.lines.length};
+        }
+    };
+    manager.plugins.set(name,{name,pluginType:'hybridservice',communication:{protocol:'direct'}});
+    manager.serviceModules.set(name,{module:service});
+    t.after(()=>{manager.plugins.delete(name);manager.serviceModules.delete(name);});
+    const messageId=await send(a,'核对上游文本。');
+    const operationId=randomUUID(),research={until:Date.now()+60000};
+    const read=requestTool('Read',{path:'alpha.js'});
+    const inspect=requestTool('Measure',{path:mode==='unread path'?'beta.md':'alpha.js'}).replace('R3Source',name);
+    scripted(provider,[read,inspect,'依据 alpha.js 的已核实原件。']);
+    await control(a,{kind:'accept',messageId,operationId,expected:0,research});
+    const current=()=>f.core.commitments.store.get('nobao',operationId).progress;
+    await until(()=>['unknown','delivered','blocked'].includes(current().state),()=>JSON.stringify(current()));
+    assert.match(provider.calls[1].messages[0].content,new RegExp(name));
+    assert.deepEqual(current().policy.reads,[{name,commands:['Measure']}]);
+    if(mode==='authorized'){
+        assert.equal(current().state,'delivered');
+        assert.equal(effects.length,1);
+        assert.equal(effects[0].head,'a'.repeat(40));
+        assert.equal(effects[0].blob,'1'.repeat(40));
+        assert.deepEqual(effects[0].lines,[[1,'see beta.md']]);
+        assert.match(JSON.stringify(provider.calls.at(-1).messages),/excerpts:1/);
+    }else assert.equal(effects.length,0);
+});
+
+test('existing public grants never inherit new peers or a substituted source route',async t=>{
+    const {f}=await setup(t,true);
+    researchFixture(t,f);
+    const manager=f.core.runner.chat.config.pluginManager;
+    const bind=signed=>require(BOX+'/modules/commitments/investigation').policy({model:'synthetic'},signed,manager);
+    const prior=bind();
+    assert(!prior.capabilities.includes('AgentAssistant'));
+    await specialist(t,f,'替代伙伴');
+    assert.deepEqual(bind(prior),prior);
+    const current=bind();
+    assert.deepEqual(current.peers,[{name:'替代伙伴',baseName:'SECOND_READER'}]);
+    const old={...prior,capabilities:[...prior.capabilities,'AgentAssistant']};
+    assert(!bind(old).capabilities.includes('AgentAssistant'));
+    const original=manager.getServiceModule('R3Source');
+    manager.serviceModules.set('R3Source',{module:{...original}});
+    assert.throws(()=>bind(current),{code:'R3_SOURCE_DISABLED'});
 });

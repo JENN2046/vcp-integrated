@@ -50,7 +50,8 @@ class CoreAgentAssistant {
         const research=native.currentResearch();
         const body = structuredClone(packet);
         if (research) {
-            if (agent.baseName!=='R3SPECIALIST')throw failure('RESEARCH_SCOPE_DENIED');
+            research.assertPeer(agent);
+            body.max_tokens=Math.min(body.max_tokens,3200);
             body.stream=false;
         }
         fence();
@@ -69,7 +70,7 @@ class CoreAgentAssistant {
             })
         }, async () => {
             await this.chat.executeTurn({ body, signal, clientIp: null, admittedAgentAssistant: true,
-                ...(research&&{authorizeTextAttempt:(url,raw)=>{fence();research.seal(url,raw,true);}})
+                ...(research&&{authorizeTextAttempt:(url,raw)=>{fence();research.assertPeer(agent);research.seal(url,raw,true);}})
             }, sink);
             if (typeof committed !== 'string') throw failure(sink.errorCode || 'CORE_AA_REQUEST_UNCONFIRMED');
             return { data: { model: packet.model, choices: [{ message: { content: committed } }] } };

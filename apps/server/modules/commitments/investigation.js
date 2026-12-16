@@ -16,7 +16,8 @@ Find 按任意关键词匹配路径。Read 使用 path 指定找到的一个完�
 `;
 const instruction=readGuide+`如果发现目标之外的有价值线索，可用 Opportunity 命令，传 path（已读文件）、value（具体价值）、next（建议核查的下一步）。候选不会授权执行。没有合适的线索就不要创建。
 资料够用时直接简短中文回答目标，给出依据（路径及行号）、未知项和建议。区分当前版本的已有行为和本轮新增变化，不能把源码当作生产运行证明。Find 只能找文件名，不能用于断言全仓调用关系。未命中只能说明指定文件与搜索范围内未找到。只写结论，不复述工具请求。`;
-const aa='需要反证时可调用 AgentAssistant，agent_name 为 核查员，temporary_contact 为 true，prompt 为具体核查问题及必要的已读公开摘录。仅可临时咨询。';
+const legacyAA='需要反证时可调用 AgentAssistant，agent_name 为 核查员，temporary_contact 为 true，prompt 为具体核查问题及必要的已读公开摘录。仅可临时咨询。';
+const aa='需要反证时可临时咨询 AgentAssistant。agent_name 必须是所列伙伴的名字，temporary_contact 为 true，prompt 为具体问题和必要的已读摘录。不复用会话，不可委派、定时或注入工具。可选伙伴 ';
 const memory='可用 TopicMemo，command 为 GetTopicContent，回顾本次授权下前一期的报告；旧判断必须重新核实。';
 const exploreGuide=readGuide+`这是只读开放探索。用户只给出希望改善的方向。首次自行选一项切实有用的机会核实，之后优先结合变化和已有判断找新证据、反例或已经解决的问题。只在有值得用户知道的新发现时提出一条具体建议，不为汇报而工作。不能把已有代码说成新增功能，不能推断用户实际环境已经启用。只调查公开源码，禁止执行、写入和创建委托。
 没有实质新价值时只返回 {"kind":"quiet"}。有价值时只返回 JSON {"kind":"suggest","finding":"已核实的事实及行号","value":"与用户困扰的联系","next":"可验证的下一步","limits":"证据边界","basis":["实际读取的完整文件路径"]}。basis 每一项使用 Read 返回的原始路径，不带行号，不能引用 Find 列表。核实关键事实即可收尾。`;
@@ -28,8 +29,34 @@ command 为 Experiment，hypothesis 为简短中文假设，initial 为实验前
 步骤任选：offline 停止接收事件，online 恢复接收，finish 成功并正常归档，fail 失败并归档，hide 暂时移走合成报告，restore 还原，reopen 关闭并重开数据库与任务读取器，refresh 重新核验。每组最多结束一次，结束应在 reopen 之前，至少一组要结束。必要时可换条件复验，不重复同一对照。返回 events 是实验接收端收到的状态，verified 表示归档校验，visible 仅表示 Core 模型上下文中报告展开，不能当作界面渲染或用户收到消息。禁止推断真实推送链路或外部回调已测。
 看到实测结果后再交付，JSON 额外提供 reflection 字段，写明原预测、观测结果和为什么改变或保留判断。basis 仍只列两边已读文件，程序另附实验回执。没有新线索可在实验前静默，做过实验不得以静默代替判断。`;
 const guide=policy=>policy.trial?trialGuide:policy.integrated?comparisonGuide:policy.explore?exploreGuide:instruction;
-const policy=(common,capabilities)=>({...common,method:'public-tree-v1',repository:remote,branch:'main',
-    capabilities,instruction:digest([guide(common),aa,memory])});
+const legacyPeer={name:'核查员',baseName:'R3SPECIALIST'};
+const readGuideExtra='只读辅助工具仅能分析已由 Read 取证的公开 path。按 command 和 path 调用，不接受其他参数。';
+function policy(common,signed,manager) {
+    const tools=manager.describeResearchTools({repository:remote,branch:'main',model:common.model});
+    const live=new Map(tools.map(({name,info})=>[name,info]));
+    ensure(live.get('R3Source')?.source,'R3_SOURCE_DISABLED');
+    const legacy=signed?.capabilities.includes('AgentAssistant') && !signed.peers;
+    const targets=legacy?[legacyPeer]:signed?.peers;
+    const peers=live.get('AgentAssistant')?.peers?.filter(peer=>!signed ||
+        targets?.some(p=>p.name===peer.name && p.baseName===peer.baseName));
+    const reads=[];
+    for(const {name,info} of tools){
+        if(signed && !signed.capabilities.includes(name))continue;
+        if(info.access!=='read' || info.repository!==remote || !Array.isArray(info.commands))continue;
+        const commands=info.commands.filter(c=>typeof c==='string' && /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(c));
+        if(commands.length)reads.push({name,commands:[...new Set(commands)].sort()});
+    }
+    reads.sort((a,b)=>a.name.localeCompare(b.name));
+    const capabilities=tools.filter(({name,info})=>info.previousReport && name==='TopicMemo' ||
+        info.source && name==='R3Source' || name==='AgentAssistant' && peers?.length ||
+        reads.some(tool=>tool.name===name)).map(tool=>tool.name);
+    // Never import a newly available route into an existing grant. Legacy
+    // signatures bind the original single configured peer and exact prompt.
+    const selected=signed?signed.capabilities.filter(name=>capabilities.includes(name)):capabilities.sort();
+    return {...common,method:'public-tree-v1',repository:remote,branch:'main',capabilities:selected,
+        ...(!legacy && peers?.length && {peers}),...(reads.length && {reads}),
+        instruction:digest([guide(common),!legacy && peers?.length?aa:legacyAA,memory,...(reads.length?[readGuideExtra]:[])])};
+}
 
 // An optional suggestion in the final text is data, never a tool request.
 // Only a complete, unambiguous note tied to material actually read is eligible.
@@ -52,6 +79,7 @@ function suggestion(text,refs,head) {
 }
 
 class Investigation {
+    #readGrants=new WeakMap();
     constructor(engine,work,signal,fence) {
         this.engine=engine;
         this.work=work;
@@ -81,8 +109,10 @@ class Investigation {
         }
         const roots=[...new Set([...this.catalog.entries.keys()].map(n=>n.split('/')[0]))];
         this.first={model:p.policy.model,stream:false,max_tokens:3200,messages:[
-            {role:'system',content:[guide(p.policy),p.policy.capabilities.includes('AgentAssistant')?aa:'',
-                p.last?memory:''].filter(Boolean).join('\n')},
+            {role:'system',content:[guide(p.policy),p.policy.peers?.length?aa+JSON.stringify(p.policy.peers.map(peer=>clean(peer.name))):
+                p.policy.capabilities.includes('AgentAssistant')?legacyAA:'',
+                p.policy.reads?.length?readGuideExtra+JSON.stringify(p.policy.reads):'',
+                p.last&&p.policy.capabilities.includes('TopicMemo')?memory:''].filter(Boolean).join('\n')},
             {role:'user',content:JSON.stringify({goal:clean(goal),head,previous:base||null,...revision,...(p.policy.integrated&&{integrated:p.policy.integrated}),
                 ...(p.policy.explore&&{active:this.engine.opportunities(item).slice(-4).map(o=>clean(o.finding))}),
                 roots:roots.slice(0,90).map(clean),available:this.catalog.entries.size,
@@ -116,22 +146,87 @@ class Investigation {
             return block.replace(/^(\s*line:\s*)([1-9]\d{0,6})(\s*,?\s*)$/m,'$1「始」$2「末」$3');
         });
     }
+    // Only a real, returned source receipt can supply an auxiliary direct
+    // tool's input. Never hand it a path to a checkout, a private file or
+    // a reference from another request. The service must bind these exact
+    // arguments through its native assertCoreAuthority.
+    authorizeRead(args) {
+        const {p}=this.assert();
+        const ref=this.refs.get(args.path);
+        ensure(ref?.lines.length && !ref.local && ref.blob===this.catalog.entries.get(args.path));
+        const rows=this.engine.core.store.db.prepare(`SELECT result_json FROM work_invocations
+            WHERE work_id=? AND plugin_name='R3Source' AND status='returned' ORDER BY rowid`).all(this.work.id);
+        const lines=[];
+        for(const row of rows){
+            const result=JSON.parse(row.result_json);
+            if(result?.status!=='success'||typeof result.result!=='string')continue;
+            const read=JSON.parse(result.result);
+            if(read.path===ref.name && read.blob===ref.blob && Array.isArray(read.lines))lines.push(...read.lines);
+        }
+        ensure(lines.length && lines.every(([n])=>ref.lines.includes(n)));
+        const grant=Object.freeze({repository:remote,head:p.pending.head,path:ref.name,blob:ref.blob,access:'read',
+            lines:Object.freeze(lines.map(pair=>Object.freeze(pair)))});
+        this.#readGrants.set(grant,Object.freeze(args));
+        return grant;
+    }
+    checkRoute(name,args,service,grant,dispatch=false) {
+        const {p}=this.assert();
+        if(name==='TopicMemo' && !dispatch)return this.allowed(name,args);
+        const route=this.engine.core.runner.chat.config.pluginManager.scopedRoute(name);
+        ensure(service && route?.service===service && grant?.access==='read');
+        this.allowed(name,args);
+        if(name==='R3Source'||name==='AgentAssistant'){
+            ensure(grant.session===this);
+            if(dispatch)grant.recheck?.();
+            return;
+        }
+        ensure(this.#readGrants.get(grant)===args && grant.head===p.pending.head && grant.path===args.path &&
+            grant.repository===p.policy.repository && grant.blob===this.catalog.entries.get(args.path));
+        if(dispatch){
+            this.#readGrants.delete(grant);
+            this.seen.add(digest([name,args.command,args.path,grant.blob]));
+        }
+    }
+    peer(args,policy) {
+        const service=this.engine.core.runner.chat.config.pluginManager.scopedRoute('AgentAssistant')?.service;
+        const peer=service?.assertDelegation?.(args,{model:policy.model});
+        ensure(peer && (policy.peers||[legacyPeer]).some(p=>p.name===args.agent_name && p.baseName===peer.baseName));
+        return peer;
+    }
+    assertPeer(agent) {
+        const {p}=this.assert();
+        ensure(this.contact && this.contact.agent===agent && this.peer(this.contact.args,p.policy)===agent);
+    }
     allowed(name,args) {
         const {p}=this.assert();
         ensure(p.policy.capabilities.includes(name)&&args&&typeof args==='object'&&
             !['timely_contact','inject_tools','task_delegation','session_id','river_context','query_delegation','cancel_delegation',
                 'group','maid','topic_id','owner','agentId'].some(k=>Object.hasOwn(args,k)));
-        if(name==='AgentAssistant')ensure([...this.refs.values()].some(r=>r.lines.length) && args.agent_name==='核查员' &&
-            String(args.temporary_contact)==='true' && typeof args.prompt==='string' && args.prompt.length<=4000);
-        if(name==='R3Source' && args.command==='Experiment')ensure(p.policy.trial && p.policy.integrated);
-        if(name==='TopicMemo')ensure(p.last && args.command==='GetTopicContent');
+        if(name==='AgentAssistant'){
+            ensure([...this.refs.values()].some(r=>r.lines.length) && !Object.hasOwn(args,'__vcp_timed_call') &&
+                String(args.temporary_contact)==='true' && typeof args.prompt==='string' && args.prompt.length<=4000);
+            return this.peer(args,p.policy);
+        }
+        if(name==='R3Source'){
+            if(args.command==='Experiment')ensure(p.policy.trial && p.policy.integrated);
+            return;
+        }
+        if(name==='TopicMemo'){
+            ensure(p.last && args.command==='GetTopicContent');
+            return;
+        }
+        const read=p.policy.reads?.find(tool=>tool.name===name);
+        const ref=this.refs.get(args.path);
+        ensure(read?.commands.includes(args.command) && Object.keys(args).sort().join()==='command,path' &&
+            ref?.lines.length && !ref.local && this.catalog.entries.get(args.path)===ref.blob);
     }
     claim(name,args) {
-        this.allowed(name,args);
+        const agent=this.allowed(name,args);
         const id=name==='R3Source' && args.command==='Experiment'?digest([args.control||'',args.variant||'']):
             name==='R3Source'?digest([args.command, String(args.path||''),String(args.query||'').trim().toLowerCase(),
-            Number(args.line)||1]):name;
+            Number(args.line)||1]):(agent||name==='TopicMemo')?name:digest([name,args.command,args.path]);
         ensure(!this.actions.has(id),'R3_DUPLICATE_REQUEST');
+        if(agent)this.contact={agent,args:{...args}};
         this.actions.add(id);
     }
     // Leave space for the tool envelope, parallel replies and a final answer

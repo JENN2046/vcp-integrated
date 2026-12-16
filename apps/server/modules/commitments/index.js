@@ -232,7 +232,7 @@ class Commitments {
                 this.progress.check(item,true);
             }
             grant={background:this.progress.policy(origin,renew?request.grant:operationId,background.count,background.until,
-                    renew?!!item.progress.policy.review:undefined,renew&&native?item.progress.policy:native,investigate?.explore,investigate?.integrated,investigate?.trial),
+                    renew?!!item.progress.policy.review:undefined,renew&&native?item.progress.policy:native,investigate?.explore,investigate?.integrated,investigate?.trial,renew?item.progress.policy:undefined),
                 messageDigest:(source||item.current).digest};
             if(renew) check(digest(grant.background)===digest({...item.progress.policy,until:background.until}),'R3_RENEWAL_CONFLICT');
         }
