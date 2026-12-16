@@ -37,7 +37,7 @@ if(!fs.existsSync(profile+'/.vcp-core/device.json')&&!fs.existsSync(profile+'/.v
     const raw=execFileSync(process.execPath,[path.join(__dirname,'host/device.cjs'),'pair','desktop','--notifications','--approve-tools','--distributed'],{encoding:'utf8'});
     env.VCPCHAT_CORE_PAIR_CODE=JSON.parse(raw).pairingCode;
 }
-const args=['--password-store=gnome-libsecret','--disable-background-networking','--ozone-platform=x11','--disable-gpu'];
+const args=['--class=VCP-Integrated-R11','--password-store=gnome-libsecret','--disable-background-networking','--ozone-platform=x11','--disable-gpu'];
 if(require('./host/settings.cjs').qa)args.push('--remote-debugging-port='+Number(process.env.R11_TEST_PORT));
 const app=spawn(dir+'/vcp-integrated-r11',args,{env,cwd:profile,stdio:'inherit'});
 process.on('SIGTERM',()=>app.kill('SIGTERM'));

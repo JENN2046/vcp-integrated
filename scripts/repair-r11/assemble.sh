@@ -22,7 +22,7 @@ for file in apps/server/rust-vexus-lite/vexus-lite.linux-x64-gnu.node apps/serve
 done
 for rel in apps/server/node_modules apps/server/Plugin/FileOperator/node_modules; do
     mkdir -p "$dest/$rel"
-    rsync -a --safe-links --exclude=.cache --exclude=.npmrc --exclude=.env "$rel/" "$dest/$rel/"
+    rsync -a --safe-links --exclude=.cache --exclude=.npmrc --exclude=.env --exclude=/ssh2/test "$rel/" "$dest/$rel/"
 done
 for side in desktop server; do
     p="$dest/apps/$side/node_modules/@vcp"
