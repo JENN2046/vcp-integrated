@@ -92,10 +92,14 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
         if (env.VCP_R3_ANCHOR_LOST==='1') core.commitmentUnavailable=true;
         const localEnrollment = env.VCP_R3_ISOLATED_ENROLLMENT==='1' && env.VCP_CORE_R3_HOME && process.send &&
             !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
+        let enrollmentFailure;
         if (env.VCP_CORE_R3_HOME && (!localEnrollment || env.VCP_CORE_R3_FINGERPRINT)) {
             try { require('../modules/commitments/host').attach(core,remoteOrigin,env); }
             catch (error) {
                 core.commitmentUnavailable = true;
+                // Preserve independent revocation if only the responsibility database
+                // is absent. A rejected authority pair or source cannot report ready.
+                if (error.code!=='COMMITMENT_STORE_MISSING') enrollmentFailure='identity-mismatch';
                 console.warn('[Core] R3 chat unavailable', error.code || error.name);
             }
         }
@@ -108,7 +112,7 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
                 if (!process.connected || core.runner.draining) return;
                 if (msg?.kind==='enrollment' && /^[a-f0-9]{64}$/.test(msg.fingerprint)) {
                     try {
-                        if (!fingerprint && !core.commitments && !core.remote.trustedHuman) {
+                        if (!fingerprint && !core.commitmentUnavailable && !core.commitments && !core.remote.trustedHuman) {
                             const native=require('../modules/commitments/host');
                             native.provision(core,remoteOrigin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,msg.fingerprint);
                             fingerprint=msg.fingerprint;
@@ -121,10 +125,13 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
                             process.send({kind:'registration-ready',fingerprint});
                     } catch(error) {
                         core.commitmentUnavailable=true;
+                        enrollmentFailure='identity-mismatch';
                         console.error('[Core] Isolated enrollment unavailable', error.code||error.name);
                     }
                 } else if (msg?.kind==='r3:status' && /^[0-9a-f-]{36}$/.test(msg.id)) {
                     const health=require('../modules/commitments/health').readHealth(core,fingerprint);
+                    if(enrollmentFailure)health.authority=enrollmentFailure;
+                    else if(!fingerprint)health.authority='not-enrolled';
                     process.send({kind:'r3:status-result',id:msg.id,health});
                 }
             };
