@@ -101,3 +101,30 @@ test('B02 stdio writers and briefing with admin readback', async () => {
     await fs.chmod(path.join(root, 'ScheduleManager'), 0o700);
     assert.equal((await store.read()).length, 7);
 });
+
+test('B03 static refresh, locate, edit permissions and immutable prior generation', async () => {
+    const project = path.join(root, 'sample');
+    await fs.mkdir(project);
+    const env = { PLACEHOLDER_SCAN_ROOT: project };
+    const file = path.join(project, 'config.env');
+    await fs.writeFile(file, 'VarSample=sample\n');
+    const query = async (command, extra = {}) => JSON.parse(await run(
+        'PlaceholderExplorerCommand/PlaceholderExplorerCommand',
+        { command, placeholder: 'VarSample', newValue: 'updated' }, { ...env, ...extra }));
+    const refresh = () => run('PlaceholderExplorer/PlaceholderExplorer', {}, env);
+    const first = await query('Locate');
+    assert.equal(first.status, 'success', first.error);
+    await Promise.all([refresh(), query('Locate'), query('CheckDeadLinks')]);
+    assert.match((await query('Edit')).error, /未授权/);
+    assert.equal(await fs.readFile(file, 'utf8'), 'VarSample=sample\n');
+    const edit = await query('Edit', { PLACEHOLDER_ALLOW_EDIT: 'true' });
+    assert.equal(edit.status, 'success', edit.error);
+    assert.match(await fs.readFile(file, 'utf8'), /updated/);
+    const current = await query('Locate');
+    assert.notEqual(current.result.generatedAt, first.result.generatedAt);
+    const dir = path.join(root, 'PlaceholderExplorer/generated');
+    await fs.chmod(dir, 0o500);
+    assert.match((await query('Scan')).error, /EACCES.*沿用索引/);
+    assert.equal((await query('Locate')).result.generatedAt, current.result.generatedAt);
+    await fs.chmod(dir, 0o700);
+});

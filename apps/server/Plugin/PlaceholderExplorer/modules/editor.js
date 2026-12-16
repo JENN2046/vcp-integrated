@@ -39,11 +39,15 @@ async function atomicValidatedWrite(targetPath, newContent, options = {}) {
     if (!isPathInside(projectRoot, target)) throw new Error('拒绝写入扫描根目录之外的路径');
     if (!(await pathExists(target))) throw new Error(`目标文件不存在：${toRelative(projectRoot, target)}`);
 
+    if (await fs.realpath(target) !== target) throw Error('拒绝编辑符号链接');
     const originalContent = await fs.readFile(target, 'utf8');
     const stat = await fs.stat(target);
     const tempPath = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
     const backupRoot = path.resolve(options.backupRoot);
-    if (!isPathInside(options.pluginDir, backupRoot)) throw new Error('备份目录必须位于 PlaceholderExplorer 插件目录内');
+    if (!isPathInside(options.pluginDir, backupRoot) || backupRoot === path.resolve(options.pluginDir)
+        || isPathInside(backupRoot, options.indexPath || target)) throw Error('需要占位符专用备份子目录');
+    await fs.mkdir(backupRoot, { recursive: true, mode: 0o700 });
+    if (await fs.realpath(backupRoot) !== backupRoot) throw Error('拒绝备份到符号链接');
     const relativeTarget = toRelative(projectRoot, target);
     const backupPath = path.join(backupRoot, timestampForPath(), ...relativeTarget.split('/'));
 
