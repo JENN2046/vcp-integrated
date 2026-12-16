@@ -17,11 +17,13 @@ class MetaThinkingManager {
         if (this._loadPromise) return this._loadPromise;
 
         this._loadPromise = (async () => {
-            // --- 加载元思考链配置 ---
+            let currentMetaChainHash;
             try {
-                const metaChainPath = path.join(__dirname, 'meta_thinking_chains.json');
+                const metaChainPath = await require('./chainSource')();
                 const metaChainData = await fs.readFile(metaChainPath, 'utf-8');
                 this.metaThinkingChains = JSON.parse(metaChainData);
+                // Hash the bytes we actually parsed, even across an atomic Admin replacement.
+                currentMetaChainHash = require('node:crypto').createHash('sha256').update(metaChainData).digest('hex');
                 console.log(`[MetaThinkingManager] 成功加载元思考链配置，包含 ${Object.keys(this.metaThinkingChains.chains || {}).length} 个链定义。`);
             } catch (error) {
                 if (error.code === 'ENOENT') {
@@ -34,9 +36,7 @@ class MetaThinkingManager {
 
             // --- 加载并缓存元思考链主题向量 ---
             try {
-                const metaChainPath = path.join(__dirname, 'meta_thinking_chains.json');
                 const metaChainCachePath = path.join(process.env.RAG_NATIVE_STATE_DIR || __dirname, 'meta_chain_vector_cache.json');
-                const currentMetaChainHash = await this.ragPlugin._getFileHash(metaChainPath);
 
                 if (currentMetaChainHash) {
                     let cache = null;

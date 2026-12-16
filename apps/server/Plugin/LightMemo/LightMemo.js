@@ -63,8 +63,7 @@ class LightMemoPlugin {
         }
 
         this.loadConfig(); // Load config after dependencies are set
-        this.loadSemanticGroups();
-        console.log('[LightMemo] Plugin initialized successfully as a hybrid service.');
+        return this.loadSemanticGroups();
     }
 
     loadConfig() {

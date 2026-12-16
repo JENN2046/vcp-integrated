@@ -2,7 +2,19 @@ const fs = require('fs').promises;
 const path = require('path');
 
 const DAILYNOTE_DIR = process.env.KNOWLEDGEBASE_ROOT_PATH || path.join(__dirname, '../../dailynote');
-const META_CHAINS_PATH = path.join(__dirname, '..', 'RAGDiaryPlugin', 'meta_thinking_chains.json');
+const chainSource = require('../RAGDiaryPlugin/chainSource');
+
+const { resolveSafePath, assertSafePath } = require('../../modules/safeFilePath');
+
+async function clusterPathFor(name) {
+    return assertSafePath(DAILYNOTE_DIR, resolveSafePath(DAILYNOTE_DIR, name, {singleSegment:true}));
+}
+
+async function clusterFile(dir, file) {
+    const target = await assertSafePath(DAILYNOTE_DIR, path.join(dir, file));
+    if ((await fs.lstat(target)).nlink !== 1) throw Error('Invalid cluster entry');
+    return target;
+}
 
 async function main() {
     try {
@@ -49,7 +61,7 @@ async function listClusters({ clusterName, chainName }) {
     // 模式3：通过链名解析簇文件夹列表
     if (chainName) {
         try {
-            const chainsData = JSON.parse(await fs.readFile(META_CHAINS_PATH, 'utf8'));
+            const chainsData = JSON.parse(await fs.readFile(await chainSource(), 'utf8'));
             const chainNames = chainName.split(/[,，|]/).map(n => n.trim()).filter(Boolean);
             for (const name of chainNames) {
                 const chain = chainsData.chains?.[name];
@@ -94,7 +106,7 @@ async function listClusters({ clusterName, chainName }) {
     let result = `共找到 ${targetFolders.size} 个簇文件夹:\n`;
 
     for (const folderName of [...targetFolders].sort()) {
-        const dirPath = path.join(DAILYNOTE_DIR, folderName);
+        const dirPath = await clusterPathFor(folderName);
 
         try {
             const stat = await fs.stat(dirPath);
@@ -113,7 +125,7 @@ async function listClusters({ clusterName, chainName }) {
         result += `${'═'.repeat(50)}\n`;
 
         for (const file of files.sort()) {
-            const filePath = path.join(dirPath, file);
+            const filePath = await clusterFile(dirPath, file);
             const content = await fs.readFile(filePath, 'utf8');
             result += `\n┌── 📄 ${file}\n`;
             result += `${content}\n`;
@@ -135,14 +147,14 @@ async function createClusterFile({ clusterName, content }) {
     }
 
     try {
-        const clusterPath = path.join(DAILYNOTE_DIR, cleanedClusterName);
+        const clusterPath = await clusterPathFor(cleanedClusterName);
         await fs.mkdir(clusterPath, { recursive: true });
 
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
         const fileName = `${timestamp}.md`;
         const filePath = path.join(clusterPath, fileName);
 
-        await fs.writeFile(filePath, content, 'utf8');
+        await fs.writeFile(filePath, content, { flag: 'wx', mode: 0o600 });
 
         return { success: true, message: `File created successfully at ${filePath}` };
     } catch (error) {
@@ -177,12 +189,12 @@ async function editClusterFile({ clusterName, targetText, replacementText }) {
             if (!cleanedClusterName.endsWith('簇')) {
                 return { success: false, error: "Folder name must end with '簇'." };
             }
-            searchPaths.push(path.join(DAILYNOTE_DIR, cleanedClusterName));
+            searchPaths.push(await clusterPathFor(cleanedClusterName));
         } else {
             const allDirs = await fs.readdir(DAILYNOTE_DIR, { withFileTypes: true });
             for (const dirent of allDirs) {
                 if (dirent.isDirectory() && dirent.name.endsWith('簇')) {
-                    searchPaths.push(path.join(DAILYNOTE_DIR, dirent.name));
+                    searchPaths.push(await clusterPathFor(dirent.name));
                 }
             }
         }
@@ -194,7 +206,7 @@ async function editClusterFile({ clusterName, targetText, replacementText }) {
         for (const dirPath of searchPaths) {
             const files = await fs.readdir(dirPath);
             for (const file of files) {
-                const filePath = path.join(dirPath, file);
+                const filePath = await clusterFile(dirPath, file);
                 const stat = await fs.stat(filePath);
                 if (stat.isFile()) {
                     const content = await fs.readFile(filePath, 'utf8');
