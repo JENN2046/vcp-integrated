@@ -21,6 +21,22 @@ function privateEntry(file, directory=false) {
         st.mode&0o077 || st.uid!==process.getuid() || fs.realpathSync(file)!==file)
         throw Error('UNSAFE_KEYRING');
 }
+const collection=['call','--session','--dest','org.freedesktop.secrets',
+    '--object-path','/org/freedesktop/secrets/collection/login','--method','org.freedesktop.DBus.Properties.Get',
+    'org.freedesktop.Secret.Collection'];
+const query={encoding:'utf8',timeout:5000,stdio:['ignore','pipe','ignore']};
+function inspectOriginalRing() {
+    // --unlock can create login_1.keyring alongside a corrupt login.keyring.
+    // Ask a separate, locked Secret Service to parse the original first.
+    const runtime=root+'/runtime/i';
+    fs.mkdirSync(runtime,{recursive:true,mode:0o700});
+    privateEntry(runtime,true);
+    const items=execFileSync('/usr/bin/dbus-run-session',['--','/bin/sh','-ec',
+        '/usr/bin/gnome-keyring-daemon --start --components=secrets >/dev/null; exec /usr/bin/gdbus "$@"',
+        'inspect',...collection,'Items'],{...query,env:{...process.env,XDG_RUNTIME_DIR:runtime}});
+    if((paired || signed) && !items.includes('/org/freedesktop/secrets/collection/login/'))
+        throw Error('EMPTY_KEYRING');
+}
 function unlock() {
     const home=root+'/home',seed=home+'/keyring-unlock',ring=home+'/.local/share/keyrings/login.keyring';
     if(process.env.HOME!==home || process.env.XDG_RUNTIME_DIR!==root+'/runtime' || !process.env.DBUS_SESSION_BUS_ADDRESS)
@@ -31,17 +47,16 @@ function unlock() {
         fs.writeFileSync(seed,randomBytes(32).toString('hex'),{flag:'wx',mode:0o600,flush:true});
     } else {
         privateEntry(ring);
+        inspectOriginalRing();
     }
     privateEntry(seed);
     const input=fs.readFileSync(seed);
     if(input.length!==64 || !/^[a-f0-9]{64}$/.test(input.toString()))throw Error('INVALID_SEED');
     execFileSync('/usr/bin/gnome-keyring-daemon',['--unlock','--components=secrets'],{input,stdio:['pipe','ignore','ignore'],timeout:8000});
-    privateEntry(ring);
     // A wrong password also exits zero. Inspect the actual login collection.
-    const locked=execFileSync('/usr/bin/gdbus',['call','--session','--dest','org.freedesktop.secrets',
-        '--object-path','/org/freedesktop/secrets/collection/login','--method','org.freedesktop.DBus.Properties.Get',
-        'org.freedesktop.Secret.Collection','Locked'],{encoding:'utf8',timeout:5000,stdio:['ignore','pipe','ignore']});
+    const locked=execFileSync('/usr/bin/gdbus',[...collection,'Locked'],query);
     if(locked.trim()!=='(<false>,)')throw Error('LOCKED');
+    privateEntry(ring);
 }
 try {
     if ((paired || signed) && !(exists(device) && exists(marker))) throw Error('ORIGINAL_DEVICE_REQUIRED');
