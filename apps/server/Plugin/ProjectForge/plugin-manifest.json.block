@@ -4,6 +4,7 @@
  "version":"1.0.0","pluginType":"hybridservice",
  "entryPoint":{"script":"index.cjs"},"communication":{"protocol":"direct","timeout":45000},
  "capabilities":{"invocationCommands":[
+  {"command":"ListWorkspaces","description":"查询该执行节点已绑定的独立工作区和目录。"},
   {"command":"ListFiles","description":"查看本项目相对文件名和版本。"},
   {"command":"Outline","description":"查看源码符号与行号，path 为相对路径。"},
   {"command":"ReadCode","description":"读取一个文件，path 指定相对路径。"},

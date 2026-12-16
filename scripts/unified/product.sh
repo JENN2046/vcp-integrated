@@ -24,7 +24,7 @@ c.on('data',data=>{
         const mode=h.core!=='online'?'Core 离线':h.background?'仅后台在线':'桌面和 Core 在线';
         const trust={enrolled:'已登记', 'anchor-lost':'原信任锚不可用，禁止后台推进',unverified:'暂未核实'};
         console.log('VCP R3 统一隔离版 · '+mode+'\n签署身份 '+(trust[h.authority]||'请在桌面核对登记状态'));
-        if(a)console.log('接纳 '+a.accepted+' · 已暂停 '+a.paused+' · 已到期 '+a.expired+' · 待核 '+a.unconfirmed+' · 阻塞 '+a.blocked+
+        if(a && typeof a==='object')console.log('接纳 '+a.accepted+' · 已暂停 '+a.paused+' · 已到期 '+a.expired+' · 待核 '+a.unconfirmed+' · 阻塞 '+a.blocked+
             (a.nextDue?'\n下次检查 '+new Date(a.nextDue).toLocaleString('zh-CN',{timeZone:'Asia/Taipei'}):''));
         console.log('隔离工程 '+h.workspace+'\n资料请投入长期责任卡片标明的对应子目录。');
         return;

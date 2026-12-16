@@ -54,6 +54,11 @@ async function processToolCall(args){
     const {forge,projectId}=await project();
     assertCoreAuthority(args);
     const {command,path:file}=args;
+    if(command==='ListWorkspaces'){
+        const view=await forge.processToolCall({command});
+        assertCoreAuthority(args);
+        return result(view.details);
+    }
     const state=snapshot(root);
     const version=state.version;
     if(command==='ListFiles')return result({projectId,version,files:state.files});
