@@ -6,6 +6,13 @@ if (process.platform === 'linux' && require('node:path').basename(process.execPa
     console.error('请从 R1.1 隔离版启动器打开应用。');
     process.exit(1);
 }
+if (process.platform === 'linux' && process.env.VCPCHAT_REPAIR11 === '1') {
+    // Linux safeStorage keys are scoped to the original app name. An earlier
+    // R1.1 test profile must keep that name, even after the package ID changes.
+    const marker = require('node:path').join(process.env.VCPCHAT_APP_DATA_DIR, '.r11-initialized');
+    if (require('node:fs').readFileSync(marker,'utf8') === '1') app.setName('vcp-chat-desktop');
+    app.setDesktopName('vcp-integrated-r11.desktop');
+}
 const { recordFatal, exitFailedStartup } = require('./modules/bootstrap/startup-failure.cjs');
 
 // Electron's default main-module load error dialog can keep the process alive.

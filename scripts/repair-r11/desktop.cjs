@@ -28,7 +28,7 @@ if (!fs.existsSync(path.join(profile,'.r11-initialized'))) {
         const name=folder==='FileOperator'?folder:JSON.parse(fs.readFileSync(manifest,'utf8')).name;
         fs.writeFileSync(file,JSON.stringify({name,enabled:['ProjectForge','FileOperator'].includes(folder)}),{flag:'wx'});
     }
-    fs.writeFileSync(path.join(profile,'.r11-initialized'),'1',{flag:'wx'});
+    fs.writeFileSync(path.join(profile,'.r11-initialized'),'2',{flag:'wx'});
 }
 const env={...process.env,VCPCHAT_REPAIR11:'1',VCPCHAT_APP_DATA_DIR:profile,VCPCHAT_CORE_REMOTE_ORIGIN:'https://127.0.0.1:'+port,
     NODE_EXTRA_CA_CERTS:root+'/host/ca.pem',VCPCHAT_LOCAL_CORE_WORKSPACE:'repair11',VCP_LAUNCHER_PROTOCOL:'1',
