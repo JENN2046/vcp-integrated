@@ -67,6 +67,7 @@ function runSuite(suite, args) {
                 TMPDIR: run,
                 FIX03_FIXTURE_ROOT: run,
                 ...(fs.existsSync(cds) && { VCP_CORE_CDS_BINARY: cds }),
+                ...(process.env.VCP_TEST_R3_PUBLIC_HISTORY === '1' && { VCP_TEST_R3_PUBLIC_HISTORY:'1' }),
                 VCP_TEST_SERVER: server,
                 VCP_COLLABORATION_SERVER: server,
             },

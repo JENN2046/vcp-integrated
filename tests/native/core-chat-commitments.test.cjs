@@ -3669,3 +3669,102 @@ test('new public investigations use the topic output budget and close a full evi
     assert.match(provider.calls.at(-1).messages.at(-1).content,/停止调用工具/);
     assert.deepEqual(current().last.refs.map(r=>r.name),['alpha.js']);
 });
+
+// Opt in to GitHub HTTPS reads. Only the branch advertisement is replayed.
+// The native observer, Git objects, tool receipts, signer and Work are real.
+// Model output is synthetic. A restart wakes the observer via normal startup.
+test('public Git history replay: same revision stays quiet and a changed original invalidates its prior finding',
+    {skip:process.env.VCP_TEST_R3_PUBLIC_HISTORY!=='1',timeout:220000},async t=>{
+    const {f,provider,a,send,control,call,mount,ctx}=await setup(t,true,'review-model');
+    const {PublicTree,remote}=require(BOX+'/modules/commitments/upstream');
+    const manager=f.core.runner.chat.config.pluginManager;
+    const manifest=JSON.parse(await fs.readFile(BOX+'/Plugin/R3Source/plugin-manifest.json.block'));
+    manager.plugins.set(manifest.name,manifest);
+    manager.serviceModules.set(manifest.name,{module:require(BOX+'/Plugin/R3Source/index.cjs')});
+    t.after(()=>{manager.plugins.delete(manifest.name);manager.serviceModules.delete(manifest.name);});
+    const revisions=[
+        {head:'3090534ce02d34cc2c633e9679c8671aac4db2ce',blob:'4f78a3a59a98032780401c9753c90290de58d51c',listed:true},
+        {head:'661e40006ac551c650b04b85de489b539c15d684',blob:'f7bed09f7f69d7fd6e4c077f7c11e83e3d4068e8',listed:false}
+    ];
+    let target=revisions[0];
+    const advertised=[],gitCalls=[];
+    const git=PublicTree.prototype.git;
+    t.mock.method(PublicTree.prototype,'git',async function(...args){
+        if(args[0]!=='ls-remote'){
+            const result=await git.call(this,...args);
+            gitCalls.push(args[0]);
+            return result;
+        }
+        this.signal.throwIfAborted();
+        this.check();
+        assert.deepEqual(args,['ls-remote','--exit-code',remote,'refs/heads/main']);
+        advertised.push(target.head);
+        return target.head+'\trefs/heads/main\n';
+    });
+    const messageId=await send(a,'持续观察公开上游 Plugin.js 第 22 行的配置消费者清单变化，仅依据公开代码。');
+    const id=randomUUID();
+    const current=()=>f.core.commitments.store.get('nobao',id).progress;
+    const waitFor=async check=>{
+        const end=Date.now()+90000;
+        while(Date.now()<end){
+            const p=current();
+            if(check(p))return p;
+            if(['unknown','blocked','invalidReview','needsEvidence','retry'].includes(p.state))
+                assert.fail(JSON.stringify({state:p.state,error:p.error,hold:p.hold?.code}));
+            await delay(100);
+        }
+        assert.fail('native observer deadline exceeded');
+    };
+    const evidence=[];
+    const turns=revisions.flatMap(({listed})=>[
+        requestTool('Read',{path:'Plugin.js',query:'CORE_API_CONFIG_CONSUMERS ='}),
+        JSON.stringify({kind:'suggest',finding:'Plugin.js 第 22 行'+(listed?'列出了':'未列出')+' CapturePreprocessor。',
+            value:'复查服务依赖范围。',next:'检查实际用到的配置。',limits:'仅核对公开源码，没有运行上游。',basis:['Plugin.js']}),
+        decision('pass','仅核对指定位置。','none',['E1'])
+    ]);
+    scripted(provider,turns);
+    await control(a,{kind:'accept',expected:0,messageId,operationId:id,research:{explore:true,until:Date.now()+300000}});
+    for(const version of revisions){
+        if(version!==target){
+            target=version;
+            await f.restart();mount();
+        }
+        const p=await waitFor(p=>p.head===version.head && p.state==='delivered');
+        const work=f.core.store.work(p.last.work);
+        const rows=f.core.store.db.prepare('SELECT id,plugin_name,status,result_json FROM work_invocations WHERE work_id=?').all(work.id);
+        assert.equal(rows.length,1);
+        assert.equal(rows[0].plugin_name,'R3Source');
+        assert.equal(rows[0].status,'returned');
+        const read=JSON.parse(JSON.parse(rows[0].result_json).result);
+        assert.equal(read.path,'Plugin.js');
+        assert.equal(read.blob,version.blob);
+        const match=read.lines.find(([line])=>line===22);
+        assert(match && match[1].includes('CORE_API_CONFIG_CONSUMERS'));
+        assert.equal(match[1].includes('CapturePreprocessor'),version.listed);
+        assert.equal(p.last.checks[0].decision,'pass');
+        assert.equal(p.opportunities.length,1);
+        assert.equal(p.opportunities[0].originals[0].blob,version.blob);
+        assert.equal(work.user_message_id,messageId);
+        assert.equal(work.status,'completed');
+        const history=(await call(a,'messages')).messages;
+        assert.equal(history.filter(m=>m.id===p.last.reply).length,1);
+        assert.equal(history.filter(m=>m.role==='user').length,1);
+        evidence.push({...version,line:22,work:work.id,invocation:rows[0].id,reply:p.last.reply});
+        const count=provider.calls.length;
+        await f.restart();mount();
+        const still=await waitFor(row=>row.checked>p.checked && row.state==='delivered');
+        assert.deepEqual(still.last,p.last);
+        assert.equal(provider.calls.length,count);
+        assert.deepEqual((await call(a,'messages')).messages,history);
+    }
+    assert.deepEqual(advertised,revisions.flatMap(row=>[row.head,row.head]));
+    assert.equal(provider.calls.length,7);
+    assert.equal(turns.length,0);
+    assert.equal(new Set(evidence.map(row=>row.reply)).size,2);
+    assert.equal(r3Rows(f).length,4);
+    assert(gitCalls.every(op=>['init','cat-file','fetch','merge-base','diff','ls-tree'].includes(op)));
+    assert(gitCalls.includes('merge-base') && gitCalls.includes('diff'));
+    assert.equal((await fs.stat(ctx.VCP_CORE_R3_HOME+'/upstream.git/Plugin.js').catch(e=>e.code)),'ENOENT');
+    t.diagnostic(JSON.stringify({source:remote,mode:'historical ls-remote replay, synthetic model',id,evidence,
+        observations:advertised.length,workCount:r3Rows(f).length,modelCalls:provider.calls.length,gitCalls}));
+});
