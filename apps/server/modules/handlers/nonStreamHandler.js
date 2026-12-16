@@ -437,9 +437,11 @@ class NonStreamHandler {
      * 仍然超则返回说明文字（调用方把它交给客户端并退出循环）；可以发送时返回 null。
      */
     let delegationBudgetStop;
-    const checkLoopBudget = (messages) => {
+    const makeLoopRequest = (messages, terminalOnly) => protocolCorrection.terminalRequest(
+      { ...originalBody, messages, stream: false }, terminalOnly, this.context.ownsNativeVcpTools);
+    const checkLoopBudget = (messages, terminalOnly = false) => {
       if (!budgetGuard?.active) return null;
-      const build = () => projectToolBatchForUpstream({ ...originalBody, messages, stream: false });
+      const build = () => projectToolBatchForUpstream(makeLoopRequest(messages, terminalOnly));
       let body = build();
       let check = budgetGuard.check(body, 'tool_loop', { silent: budgetGuard.enforcing });
       if (check.over && budgetGuard.enforcing) {
@@ -835,12 +837,12 @@ class NonStreamHandler {
 
           await loopBreakpoint();
           if (abortController?.signal.aborted || sink.isClosed()) break;
-          const archeryBudgetNotice = checkLoopBudget(currentMessagesForNonStreamLoop);
+          const archeryBudgetNotice = checkLoopBudget(currentMessagesForNonStreamLoop, recursionDepth + 1 >= maxRecursion);
           if (archeryBudgetNotice) {
             conversationHistoryForClient.push(archeryBudgetNotice);
             break;
           }
-          const recursionBody = { ...originalBody, messages: currentMessagesForNonStreamLoop, stream: false };
+          const recursionBody = makeLoopRequest(currentMessagesForNonStreamLoop, recursionDepth + 1 >= maxRecursion);
           if (sink.isClosed() || abortController?.signal.aborted) break;
           const recursionReadResult = await readNonStreamResponseWithSemanticRetry({
             fetchResponse: () => fetchNonStreamCompletion(recursionBody, `archery_error_depth_${recursionDepth}`, recursionDepth + 2),
@@ -1002,12 +1004,12 @@ class NonStreamHandler {
 
         await loopBreakpoint();
         if (abortController?.signal.aborted || sink.isClosed()) break;
-        const loopBudgetNotice = checkLoopBudget(currentMessagesForNonStreamLoop);
+        const loopBudgetNotice = checkLoopBudget(currentMessagesForNonStreamLoop, recursionDepth + 1 >= maxRecursion);
         if (loopBudgetNotice) {
           conversationHistoryForClient.push(loopBudgetNotice);
           break;
         }
-        const recursionBody = { ...originalBody, messages: currentMessagesForNonStreamLoop, stream: false };
+        const recursionBody = makeLoopRequest(currentMessagesForNonStreamLoop, recursionDepth + 1 >= maxRecursion);
         if (sink.isClosed() || abortController?.signal.aborted) break;
         const recursionReadResult = await readNonStreamResponseWithSemanticRetry({
           fetchResponse: () => fetchNonStreamCompletion(recursionBody, `tool_loop_depth_${recursionDepth}`, recursionDepth + 2),

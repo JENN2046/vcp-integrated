@@ -893,8 +893,9 @@ class StreamHandler {
       round, sentCount: body.messages?.length ?? 0, loopCount: currentMessagesForLoop.length, body,
     });
 
-    const prepareLoopRequest = (roundStartIndex) => {
-      const build = () => projectToolBatchForUpstream({ ...originalBody, messages: currentMessagesForLoop, stream: true });
+    const prepareLoopRequest = (roundStartIndex, terminalOnly = false) => {
+      const build = () => projectToolBatchForUpstream(protocolCorrection.terminalRequest(
+        { ...originalBody, messages: currentMessagesForLoop, stream: true }, terminalOnly, this.context.ownsNativeVcpTools));
       let body = build();
       if (!budgetGuard?.active) return body;
       let check = budgetGuard.check(body, 'tool_loop', { silent: budgetGuard.enforcing });
@@ -1392,7 +1393,7 @@ class StreamHandler {
         if (abortController.signal.aborted || sink.isClosed()) break;
         const archeryRoundStart = await loopBreakpoint(roundStartIndex);
         if (abortController.signal.aborted || sink.isClosed()) break;
-        const archeryLoopBody = prepareLoopRequest(archeryRoundStart);
+        const archeryLoopBody = prepareLoopRequest(archeryRoundStart, recursionDepth + 1 >= maxRecursion);
         if (!archeryLoopBody) { completed = false; break; }
         const nextAiAPIResponse = await fetchWithRetry(
           `${apiUrl}/v1/chat/completions`,
@@ -1569,7 +1570,7 @@ class StreamHandler {
       if (sink.isClosed() || abortController?.signal.aborted) break;
       const loopRoundStart = await loopBreakpoint(roundStartIndex);
       if (sink.isClosed() || abortController?.signal.aborted) break;
-      const loopBody = prepareLoopRequest(loopRoundStart);
+      const loopBody = prepareLoopRequest(loopRoundStart, recursionDepth + 1 >= maxRecursion);
       if (!loopBody) break;
       const nextAiAPIResponse = await fetchWithRetry(
         `${apiUrl}/v1/chat/completions`,

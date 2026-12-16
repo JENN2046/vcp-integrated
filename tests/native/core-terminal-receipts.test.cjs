@@ -62,6 +62,9 @@ async function run(t, {stream=false, batches=1, tail=prose(answer), fault}={}) {
     assert.equal(effects.length,batches*2);
     await f.restart();
     assert.equal(provider.calls.length,batches+1);
+    assert(provider.calls.slice(0,batches).every(body=>body.tool_choice==='auto'));
+    assert.equal(provider.calls.at(-1).tool_choice,'none');
+    assert.match(provider.calls.at(-1).messages.at(-1).content,/不再调用工具/);
     assert.equal(effects.length,batches*2);
     const saved=snapshot();
     if (first.length) assert.deepEqual(saved,first);
