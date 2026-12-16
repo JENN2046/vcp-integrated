@@ -17,8 +17,11 @@ function load(){
     }finally{fs.closeSync(fd)}
 }
 function binding(){try{load();return 'configured'}catch(e){return e.code==='ENOENT'?'absent':'invalid'}}
+// The observed TCP handshake is close to Node's 250 ms address budget.
+// Give a candidate address time to connect. Never issue a second HTTP POST.
+const endpoint=Object.freeze({hostname:host,port:443,autoSelectFamily:true,autoSelectFamilyAttemptTimeout:2500});
 function connect(){
-    return {key:load(),endpoint:{hostname:host,port:443},request:https.request};
+    return {key:load(),endpoint,request:https.request};
 }
 function record(data){
     fs.appendFileSync(root+'/logs/models.ndjson',JSON.stringify(data)+'\n',{mode:0o600});
@@ -41,4 +44,4 @@ async function probe(mode){
     }
     return results;
 }
-module.exports={binding,connect,record,probe,models};
+module.exports={binding,connect,record,probe,models,endpoint};

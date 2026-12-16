@@ -39,8 +39,16 @@ function relay({fixture,guest=false,managed=false,cloud}={}){
                 !models.includes(body.model)||!Array.isArray(body.messages))return finish(400,'model_not_available');
             if(fixture && await fixture(body,res,req))return;
             const id=cloud?require('node:crypto').randomUUID():++seq;
-            const log=(status,tokens)=>{
+            let settled=false,stage='connect',attempts=0,timeouts=0,upstreamStatus;
+            const log=(status,tokens,error)=>{
+                if(settled)return;
+                settled=status!=='sent';
                 const data={at:Date.now(),id,model:body.model,status,tokens};
+                if(cloud&&settled){
+                    // Only record phases and counts. Never log requests, host IPs or error text.
+                    const code=typeof error?.code==='string'&&/^E[A-Z0-9_]{1,48}$/.test(error.code)?error.code:undefined;
+                    Object.assign(data,{stage,attempts,timeouts,upstreamStatus,code});
+                }
                 if(cloud)cloud.record(data);else console.log(JSON.stringify(data));
             };
             if(cloud&&!cloud.models.includes(body.model))return finish(400,'model_not_available');
@@ -52,6 +60,7 @@ function relay({fixture,guest=false,managed=false,cloud}={}){
             const run=request({...endpoint,method:'POST',path:req.url,agent:false,
                 headers:{...(key&&{authorization:'Bearer '+key}),'content-type':'application/json','content-length':data.length},
                 signal:AbortSignal.timeout(240000)},async upstream=>{
+                stage='response';upstreamStatus=upstream.statusCode;
                 const code=upstream.statusCode;
                 if(code>=300&&code<400){ upstream.resume(); log('redirect refused');return finish(502,'upstream_redirect'); }
                 const mime=upstream.headers['content-type']||'';
@@ -68,10 +77,10 @@ function relay({fixture,guest=false,managed=false,cloud}={}){
                     log(code,parsed.usage?.total_tokens);
                     if(code>=400) return finish(code,/^[a-z0-9_]{1,64}$/i.test(parsed.error?.code||'')?parsed.error.code:'upstream_refused');
                     res.writeHead(code,{'content-type':'application/json'}).end(out);
-                }catch{log('unconfirmed');res.destroy();}
+                }catch(e){log('unconfirmed',undefined,e);res.destroy();}
             });
             res.once('close',()=>{if(!res.writableFinished)run.destroy();});
-            run.once('error',()=>{log('unconfirmed');res.destroy()});
+            run.once('error',e=>{log('unconfirmed',undefined,e);res.destroy()});
             run.end(data);
         }catch{finish(503,'binding_unavailable');}
     });
