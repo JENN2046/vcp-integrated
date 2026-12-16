@@ -50,6 +50,8 @@ codesign --verify --deep --strict --verbose=2 "$app" 2>"$out/verification.txt"
 codesign -dv --verbose=4 "$app" 2>"$out/signature.txt"
 grep -q '^Signature=adhoc' "$out/signature.txt"
 resources="$app/Contents/Resources"
+cmp "cloud-stage/mac-arm64/${app##*/}/Contents/Resources/vcp-runtime-closure.json" "$resources/vcp-runtime-closure.json"
+node ../../scripts/cloud-mac/signed-closure.cjs "$resources"
 ELECTRON_RUN_AS_NODE=1 "$exe" ../../scripts/verify-packed-desktop-abi.cjs "$resources/app.asar" | tee "$out/native-abi.json"
 ELECTRON_RUN_AS_NODE=1 "$exe" ../../scripts/verify-native-plugin-deployment.cjs desktop "$resources/app.asar" darwin-arm64 | tee "$out/plugins.txt"
 ELECTRON_RUN_AS_NODE=1 "$exe" -e '

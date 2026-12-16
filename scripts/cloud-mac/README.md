@@ -18,7 +18,7 @@ scripts/cloud-mac/build.sh "$STORAGE_ID" "$HOME/R3-Cloud4/public-ca.pem"
 cd output && shasum -a 256 -c SHA256SUMS
 ```
 
-`output/installed/VCP Integrated Cloud4.app` 是从最终 ZIP 解压并验证的候选。脚本做本机 ad-hoc 签名、严格签名验证、ARM64 和原生模块加载检查。未公证、未发布。系统拦截时保留错误，禁止关闭系统保护。脚本不安装全局证书、浏览器宿主或自启项。独立版本沿用产品名 `VCP Integrated Cloud4`、包名 `local.vcp.jenn.cloud4` 和原生 safeStorage。候选更换使用并列新目录，保留原程序和唯一原 Profile，禁止覆盖数据库、配对、登记和密钥。
+`output/installed/VCP Integrated Cloud4.app` 是从最终 ZIP 解压并验证的候选。脚本做本机 ad-hoc 签名、严格签名验证、ARM64 和原生模块加载检查。签前检查原始 CDS 及运行清单，内部二进制签署后只更新包内对应哈希，保留源码摘要和启动状态，再签最外层应用。最终 ZIP 展开后复核 CDS 与完整运行清单。未公证、未发布。系统拦截时保留错误，禁止关闭系统保护。脚本不安装全局证书、浏览器宿主或自启项。独立版本沿用产品名 `VCP Integrated Cloud4`、包名 `local.vcp.jenn.cloud4` 和原生 safeStorage。候选更换使用并列新目录，保留原程序和唯一原 Profile，禁止覆盖数据库、配对、登记和密钥。
 
 1. 由已有获准私有通道将 Mac 的 127.0.0.1:20146 转发到腾讯开发机 127.0.0.1:20146。应用本身不启动 SSH 或 Core。打开上面的 .app，核对「R3 隔离 · 腾讯开发机」和菜单栏「R3 云」。在连接设置中使用 `https://127.0.0.1:20146`、工作空间 `cloud4` 的本批一次性配对。首次配对后不重复输入配对码。需要通知时在连接设置中明确选择 Core 通知通道并核对托盘，保持分布式节点关闭。
 2. 在长期责任卡选择「登记或查看签署身份」，确认准备专属身份。公开文件在 `~/Library/Application Support/local.vcp.jenn.cloud4/profile/enrollment.public.json`。只转交此文件，核对 origin、workspace、storageId、ownerId、deviceId、fingerprint，在云端预置后再选「登记或核实准入」。重新打开使用原身份。遇到设备、密钥或数据库不匹配时暂停，保留原目录排查。本人登记、钥匙串解锁和本人签署只由 Jenn 操作。

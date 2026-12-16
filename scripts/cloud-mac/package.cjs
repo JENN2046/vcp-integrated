@@ -19,9 +19,6 @@ build({
     // Pass an explicit ad-hoc identity directly to the same Electron signing tool.
     // Builder's identity search treats '-' as a substring of installed names.
     const entitlements = desktop.resolve('app-builder-lib/templates/entitlements.mac.plist');
-    return desktop('@electron/osx-sign').signAsync({
-        app:path.resolve('cloud-stage/mac-arm64',productName+'.app'), platform:'darwin',
-        identity:'-', identityValidation:false, preEmbedProvisioningProfile:false, preAutoEntitlements:false,
-        optionsForFile:()=>({entitlements,hardenedRuntime:true})
-    });
+    return require('./signed-closure.cjs').signPackage(path.resolve('cloud-stage/mac-arm64',productName+'.app'),
+        desktop('@electron/osx-sign').signAsync, entitlements);
 }).catch(error => {console.error(error);process.exitCode=1;});
