@@ -23,7 +23,7 @@ node scripts/build-portable-agent-owner.cjs .
 node scripts/build-sandbox-preloads.cjs
 node scripts/app-features.cjs package
 export VCPCHAT_BUILD_ID="$(git rev-parse HEAD)"
-node node_modules/electron-builder/cli.js --linux --x64 --dir --publish never -c.npmRebuild=false -c.electronDist=node_modules/electron/dist -c.directories.output="$out" -c.appId=local.vcp.jenn.repair11 -c.productName="VCP Integrated R1.1 隔离版" -c.linux.executableName=vcp-integrated-r11
+node node_modules/electron-builder/cli.js --linux --x64 --dir --publish never -c.npmRebuild=false -c.electronDist=node_modules/electron/dist -c.directories.output="$out" -c.appId=local.vcp.jenn.repair11 -c.extraMetadata.name=vcp-integrated-r11 -c.productName="VCP Integrated R1.1 隔离版" -c.linux.executableName=vcp-integrated-r11
 bash ../../scripts/pack-ubuntu-sharp.sh "$out/linux-unpacked"
 test -u /opt/google/chrome/chrome-sandbox
 ln -sfn /opt/google/chrome/chrome-sandbox "$out/linux-unpacked/chrome-sandbox"
