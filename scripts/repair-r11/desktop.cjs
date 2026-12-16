@@ -1,0 +1,44 @@
+'use strict';
+// Runs inside the candidate's private D-Bus session. Its keyring and device
+// enrollment are new for this profile and survive a normal app restart.
+const fs=require('node:fs'),path=require('node:path');
+const {spawn,execFileSync}=require('node:child_process');
+const {randomBytes}=require('node:crypto');
+const {R11_ROOT:root,R11_TLS_PORT:port,R11_DESKTOP:dir}=process.env;
+process.umask(0o077);
+const profile=path.join(root,'profile');
+const seed=path.join(root,'home','keyring-unlock');
+if(!fs.existsSync(seed))fs.writeFileSync(seed,randomBytes(32).toString('hex'),{flag:'wx',mode:0o600});
+execFileSync('/usr/bin/gnome-keyring-daemon',['--unlock','--components=secrets'],{input:fs.readFileSync(seed),stdio:['pipe','ignore','inherit']});
+const settings=path.join(profile,'settings.json'), workspace=path.join(root,'workspace');
+if (!fs.existsSync(settings)) fs.writeFileSync(settings,JSON.stringify({
+    userName:'Jenn',nativeWsAuthMode:'core',enableDistributedServer:true,enableVcpNotifications:true,
+    enableVcpToolInjection:true,enableContextCompaction:false,enableAssistant:false,
+    workspaces:[{id:'r11',alias:'R11',path:workspace,enabled:true}],activeWorkspaceId:'r11'
+},null,2),{flag:'wx',mode:0o600});
+const defaults=path.join(profile,'VCPDistributedServer/plugin-state');
+if (!fs.existsSync(path.join(profile,'.r11-initialized'))) {
+    fs.mkdirSync(defaults,{recursive:true,mode:0o700});
+    const plugins=path.join(dir,'resources/app.asar.unpacked/VCPDistributedServer/Plugin');
+    for(const folder of fs.readdirSync(plugins)){
+        const manifest=path.join(plugins,folder,'plugin-manifest.json');
+        const file=path.join(defaults,folder+'.json');
+        if(fs.existsSync(file) || (!fs.existsSync(manifest)&&folder!=='FileOperator'))continue;
+        const {name}=JSON.parse(fs.readFileSync(fs.existsSync(manifest)?manifest:manifest+'.block','utf8'));
+        fs.writeFileSync(file,JSON.stringify({name,enabled:['ProjectForge','FileOperator'].includes(folder)}),{flag:'wx'});
+    }
+    fs.writeFileSync(path.join(profile,'.r11-initialized'),'1',{flag:'wx'});
+}
+const env={...process.env,VCPCHAT_REPAIR11:'1',VCPCHAT_APP_DATA_DIR:profile,VCPCHAT_CORE_REMOTE_ORIGIN:'https://127.0.0.1:'+port,
+    NODE_EXTRA_CA_CERTS:root+'/host/ca.pem',VCPCHAT_LOCAL_CORE_WORKSPACE:'repair11',VCP_LAUNCHER_PROTOCOL:'1',
+    ALLOWED_DIRECTORIES:workspace,DEFAULT_DOWNLOAD_DIR:workspace,LOUDNESS_DB_PATH:profile+'/loudness_cache.db'};
+if(!fs.existsSync(profile+'/.vcp-core/device.json')&&!fs.existsSync(profile+'/.vcp-core/profile.json')){
+    const raw=execFileSync(process.execPath,[path.join(__dirname,'host/device.cjs'),'pair','desktop','--notifications','--approve-tools','--distributed'],{encoding:'utf8'});
+    env.VCPCHAT_CORE_PAIR_CODE=JSON.parse(raw).pairingCode;
+}
+const args=['--password-store=gnome-libsecret','--disable-background-networking','--ozone-platform=x11','--disable-gpu'];
+if(process.env.R11_TEST_PORT)args.push('--remote-debugging-port='+Number(process.env.R11_TEST_PORT));
+const app=spawn(dir+'/vcp-integrated-r11',args,{env,cwd:profile,stdio:'inherit'});
+process.on('SIGTERM',()=>app.kill('SIGTERM'));
+process.on('SIGINT',()=>app.kill('SIGTERM'));
+app.on('exit',(code,signal)=>{process.exitCode=code??1;});

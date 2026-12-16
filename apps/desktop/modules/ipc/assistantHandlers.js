@@ -729,6 +729,7 @@ function stopRustHealthMonitor() {
 }
 
 function registerRustSuspendHotkey() {
+    if (process.env.VCPCHAT_REPAIR11 === '1') return;
     if (rustSuspendHotkeyRegistered) {
         return;
     }

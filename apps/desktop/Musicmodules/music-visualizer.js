@@ -112,7 +112,7 @@ function setupVisualizer(app) {
             || app.ws.readyState === WebSocket.CONNECTING
         )) return;
 
-        const socket = new WebSocket("ws://127.0.0.1:63789/ws");
+        const socket = new WebSocket("ws://127.0.0.1:63989/ws");
         app.ws = socket;
 
         socket.onopen = () => {

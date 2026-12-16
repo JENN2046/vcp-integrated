@@ -309,6 +309,31 @@ const NOTES_AGENT_ID = 'notes_attachments_agent';
 let audioEngineReady = false;
 let audioEngineProcess = null; // To hold the python audio engine process
 let mainWindow;
+const isolatedRepair = process.platform === 'linux' && process.env.VCPCHAT_REPAIR11 === '1';
+if (isolatedRepair) {
+    // The private launcher never signals a PID or talks to another profile.
+    const command = path.join(APP_DATA_ROOT_IN_PROJECT, '.launcher-request');
+    const consume = () => {
+        try {
+            const action = fs.readFileSync(command,'utf8');
+            fs.unlinkSync(command);
+            if (action === 'quit') { app.isQuitting = true; app.quit(); }
+            if (action === 'focus' && mainWindow && !mainWindow.isDestroyed()) {
+                if (mainWindow.isMinimized()) mainWindow.restore();
+                mainWindow.show(); mainWindow.focus();
+            }
+        } catch (error) {
+            if (error.code !== 'ENOENT') console.warn('[R1.1] Launcher request unavailable', error.code);
+        }
+    };
+    app.whenReady().then(() => {
+        const watch = fs.watch(APP_DATA_ROOT_IN_PROJECT, {persistent:false}, (_,name) => {
+            if (name === '.launcher-request') consume();
+        });
+        app.once('will-quit', () => watch.close());
+        consume();
+    });
+}
 let tray = null;
 let vcpLogWebSocket;
 let nativeConnections = null;
@@ -646,7 +671,7 @@ function startAudioEngine() {
         audioEngineStopPromise = null;
         isAudioEngineStopping = false;
 
-        const args = ['--port', '63789'];
+        const args = ['--port', isolatedRepair ? '63989' : '63789'];
         const options = app.isPackaged
             ? { env: {
                 ...process.env,
@@ -715,7 +740,7 @@ async function stopAudioEngine({ startupFailure = false } = {}) {
         const graceful = !startupFailure && audioEngineReady && child.exitCode === null;
         if (graceful) {
             try {
-                await fetch('http://127.0.0.1:63789/shutdown', {
+                await fetch(isolatedRepair ? 'http://127.0.0.1:63989/shutdown' : 'http://127.0.0.1:63789/shutdown', {
                     method: 'POST',
                     signal: AbortSignal.timeout(2000)
                 });
@@ -2411,13 +2436,13 @@ if (!gotTheLock) {
             }
         });
 
-        if (process.platform !== 'darwin') {
+        if (!isolatedRepair && process.platform !== 'darwin') {
             globalShortcut.register('Control+Shift+I', () => {
                 toggleDevToolsForWindow(BrowserWindow.getFocusedWindow());
             });
         }
 
-        const noteMiniShortcutRegistered = process.env.VCPCHAT_E2E_TEST === '1' || globalShortcut.register('Super+Alt+Z', () => {
+        const noteMiniShortcutRegistered = isolatedRepair || process.env.VCPCHAT_E2E_TEST === '1' || globalShortcut.register('Super+Alt+Z', () => {
             notesHandlers.createOrFocusNoteMiniWindow();
         });
         if (!noteMiniShortcutRegistered) {
