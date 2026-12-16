@@ -1,0 +1,154 @@
+'use strict';
+
+const test = require('node:test');
+const {once} = require('node:events');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { mkdtempSync, realpathSync, symlinkSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const current = require('./fixtures/coreSingleHarness.cjs');
+
+function r11() {
+    const root = mkdtempSync(join(tmpdir(), 'unified-compat-'));
+    const tar = execFileSync('git', ['archive', 'baf349ddbc85e6f033605dcd1d3355fd360396ad', '--',
+        'apps/server', 'apps/desktop/modules', 'apps/desktop/VCPDistributedServer', 'apps/desktop/package.json',
+        'tests/native/fixtures/coreSingleHarness.cjs'], { cwd:resolve(__dirname, '../..'), maxBuffer:256*1024*1024 });
+    execFileSync('tar', ['xf', '-', '-C', root], { input:tar });
+    const server = join(root,'apps/server');
+    for (const [source,target] of [[current.BOX,server],[current.CHAT,join(root,'apps/desktop')]]) {
+        symlinkSync(realpathSync(join(source,'node_modules')),join(target,'node_modules'));
+    }
+    const dist = 'Plugin/NativeSync/mobile-dist';
+    symlinkSync(realpathSync(join(current.BOX,dist)),join(server,dist));
+    // Both fixtures resolve their own Core and desktop at import. Start with
+    // R1.1 so the first schema and all initial facts come from that revision.
+    const previous = process.env.VCP_TEST_SERVER;
+    process.env.VCP_TEST_SERVER = server;
+    try { return require(join(root,'tests/native/fixtures/coreSingleHarness.cjs')); }
+    finally { process.env.VCP_TEST_SERVER = previous; }
+}
+
+test('one R1.1 ledger survives unified upgrade, rollback and re-upgrade without replaying a held effect or notice',
+    {skip:process.env.VCP_TEST_VERSION_ROLLBACK!=='1', timeout:60000}, async t=>{
+    assert.ok(process.env.VCP_TEST_SERVER);
+    const old = r11();
+    const Legacy = require(old.BOX+'/core/service').CoreService;
+    const Unified = require(current.BOX+'/core/service').CoreService;
+    assert.notEqual(Legacy,Unified);
+    const provider = await old.localProvider(t);
+    let effects=0;
+    const frames=[];
+    const legacy = old.host(provider,{webSocketServer:require(old.BOX+'/WebSocketServer')});
+    const modern = current.host(provider,{webSocketServer:require(current.BOX+'/WebSocketServer')});
+    let hub;
+    t.after(async()=>{await hub?.shutdown();});
+    const f = await old.coreFixture(t,legacy.chat,{recoveryAdvice:true,continuity:true});
+    t.after(()=>{
+        legacy.pluginManager.toolApprovalManager?.shutdown();
+        require(old.BOX+'/modules/toolCallRecordStore').shutdown();
+    });
+    assert.ok(f.core instanceof Legacy);
+    const held = await f.define({topicId:'held'});
+    const free = await f.define({topicId:'sibling'});
+    const enrollment=await f.pair('desktop',['read','execute','config','notifications']);
+    const WebSocket=require(current.BOX+'/node_modules/ws');
+    async function connect(client) {
+        hub=client.chat.config.webSocketServer;
+        hub.initialize(f.server,{coreWsAccess:f.core.remote,vcpKey:'fixture-only',heartbeatEnabled:false});
+        hub.setPluginManager(client.pluginManager);
+        const headers={authorization:'Bearer '+enrollment.token,'x-vcp-core-storage-id':f.core.store.storageId};
+        const response=await f.request('/core/api/personal/ws-ticket',{headers,body:{channel:'vcplog'}});
+        assert.equal(response.status,200);
+        const {wsPath,ticket}=await response.json();
+        const socket=new WebSocket(f.endpoint.replace('https:','wss:')+wsPath,
+            {ca:f.certificate,headers:{Origin:f.endpoint,'X-VCP-WS-Ticket':ticket}});
+        socket.on('message',data=>{
+            const frame=JSON.parse(data);
+            if(frame.data?.tool_name==='Core')frames.push(frame.data.message);
+        });
+        await once(socket,'open');
+        socket.ping();
+        await once(socket,'pong');
+    }
+    await connect(legacy);
+    const owner = await f.desktop('owner',enrollment);
+    const send = async (client,topic,content) => {
+        const sent=await client.runtime.prepareSharedSend({descriptor:topic.descriptor,serverSession:true,
+            message:{id:randomUUID(),role:'user',content}});
+        return sent.serverSession.executionId;
+    };
+    const ordinary=await send(owner,free,'R1.1 history');
+    await old.wait(()=>f.core.store.work(ordinary).status==='completed','R1.1 answer');
+    const execution = require(old.BOX+'/modules/requestExecutionContext');
+    const normal = legacy.chat.executeTurn.bind(legacy.chat);
+    legacy.chat.executeTurn = async (...args) => {
+        if (args[0].recoveryAdvice || effects) return normal(...args);
+        execution.assertDispatch();
+        const lost=Error('synthetic lost receipt');
+        return execution.runToolInvocation({pluginName:'FixtureWriter',unconfirmedError:lost}, async ()=>{
+            effects++;
+            throw lost;
+        });
+    };
+    const id=await send(owner,held,'keep original operation');
+    await old.wait(()=>f.core.store.work(id).status==='review_required' && frames.length===1 &&
+        !f.core.runner.advice.pending.size,'R1.1 held receipt and notice');
+    await owner.close();
+    await hub.shutdown();
+
+    function snapshot() {
+        const {store}=f.core, db=store.db;
+        assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+        assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+        assert.ok(store.unresolved(id));
+        return {
+            storage:store.storageId,
+            held:store.work(id),
+            ordinary:store.work(ordinary),
+            calls:db.prepare('SELECT * FROM work_invocations WHERE work_id=?').all(id),
+            messages:db.prepare('SELECT * FROM messages WHERE conversation_id=? OR source_work_id=? ORDER BY created_seq').all(held.key,ordinary),
+            changes:db.prepare('SELECT * FROM change_log WHERE conversation_id=? ORDER BY seq').all(held.key),
+            receipts:db.prepare('SELECT * FROM idempotency_receipts WHERE op_id LIKE ? ORDER BY op_id').all('%notice_'+id)
+        };
+    }
+    const expected=snapshot();
+    assert.deepEqual(expected.calls.map(row=>row.status),['unknown']);
+    assert.equal(expected.held.reply_message_id,null);
+    assert.equal(expected.receipts.length,3);
+    assert.equal(JSON.parse(expected.receipts.find(r=>r.op_id==='device_notice_'+id).result_json).device,'queued');
+    const notices=expected.messages.filter(row=>row.id==='notice_'+id);
+    assert.equal(notices.length,1);
+    assert.deepEqual(frames,[notices[0].content]);
+    assert.equal(notices[0].source_work_id,null);
+    assert.equal(expected.changes.filter(row=>row.message_id==='notice_'+id).length,1);
+    const phone=await f.mobile();
+    let newWork;
+    for (const [Service,host,clientRoot] of [
+        [Unified,modern,old.CHAT], [Legacy,legacy,current.CHAT], [Unified,modern,current.CHAT]
+    ]) {
+        await f.restart({chat:host.chat},Service);
+        await connect(host);
+        const client=await f.desktop('owner',undefined,clientRoot);
+        try {
+            assert.ok(f.core instanceof Service);
+            const status=await client.runtime.getExecutionStatus(held.descriptor);
+            const work=status.executions.find(row=>row.id===id);
+            assert.equal(work.state,'review_required');
+            assert.equal(work.owner,true);
+            const page=await phone.call(held.route+'/messages');
+            assert.equal(page.messages.filter(m=>m.id==='notice_'+id).length,1);
+            if(!newWork) {
+                newWork=await send(client,free,'newer work on sibling');
+                await current.wait(()=>f.core.store.work(newWork).status==='completed','unified reply');
+            }
+            const replies=(await phone.call(free.route+'/messages')).messages;
+            assert.deepEqual(replies.filter(m=>m.role==='assistant').map(m=>m.id),
+                [expected.ordinary.reply_message_id, f.core.store.work(newWork).reply_message_id]);
+            assert.deepEqual(snapshot(),expected);
+            assert.equal(effects,1);
+            assert.deepEqual(frames,[notices[0].content]);
+        } finally { await client.close(); await hub.shutdown(); }
+    }
+});
