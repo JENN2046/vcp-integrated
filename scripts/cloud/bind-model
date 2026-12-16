@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 ulimit -c 0
-base=/mnt/datadisk0/r3-cloud-1216
+base=/mnt/datadisk0/r3-cloud-1216/next-1217
 [[ $(hostname) == VM-0-12-ubuntu && $(id -un) == ubuntu ]] || exit 2
 cd "$base"
 current/product.sh volumes >/dev/null

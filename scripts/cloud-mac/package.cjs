@@ -5,13 +5,13 @@ const path = require('node:path');
 const {createRequire} = require('node:module');
 const desktop = createRequire(path.resolve('package.json'));
 const {appId, productName, binding} = desktop('./modules/bootstrap/mac-cloud.cjs');
-const r3Cloud4 = binding(process.argv[2], fs.readFileSync(process.argv[3], 'utf8'));
+const r3CloudNext = binding(process.argv[2], fs.readFileSync(process.argv[3], 'utf8'));
 if (process.platform !== 'darwin' || process.arch !== 'arm64') throw Error('Mac ARM64 required');
 const {build, Platform, Arch} = desktop('electron-builder');
 build({
     targets: Platform.MAC.createTarget('dir', Arch.arm64), publish:'never',
     config: {
-        appId, productName, extraMetadata:{productName,r3Cloud4},
+        appId, productName, extraMetadata:{productName,r3CloudNext},
         mac:{icon:'assets/icon.png',identity:null},
         npmRebuild:false, electronDist:'node_modules/electron/dist', directories:{output:'cloud-stage'}
     }

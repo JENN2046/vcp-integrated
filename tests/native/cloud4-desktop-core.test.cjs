@@ -1,6 +1,6 @@
 'use strict';
 
-// Requires the Cloud4 Mac desktop wiring and cloud signing host together.
+// Requires the CloudNext Mac desktop wiring and cloud signing host together.
 // Uses the real native HTTPS routes, desktop runtime and signing code, with
 // a loopback model, temporary paired identities and an in-memory keyring.
 // This does not exercise a packaged Electron app, macOS Keychain or tray.
@@ -20,7 +20,7 @@ const {createCommitmentReview} = require(trusted + 'commitments.cjs');
 const {createHumanClientIdentity} = require(trusted + 'humanClientIdentity.cjs');
 const {desktopIdentity, exportCloudBinding} = require(trusted + 'isolatedEnrollment.cjs');
 
-test('Cloud4 native desktop pairs once, enrolls, signs and reopens against the same Core', async t => {
+test('CloudNext native desktop pairs once, enrolls, signs and reopens against the same Core', async t => {
     const provider = await localProvider(t);
     const {chat} = host(provider);
     const {workspace, ownerId} = cloud;

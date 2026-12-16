@@ -2,14 +2,14 @@
 set -euo pipefail
 umask 077
 ulimit -c 0
-base=/mnt/datadisk0/r3-cloud-1216
+base=/mnt/datadisk0/r3-cloud-1216/next-1217
 dir=$(dirname "$(realpath "$0")")
 [[ "$dir" == "$base"/versions/* && "$(realpath "$base/current")" = "$dir" ]]
 root=$base/state
 bin=$dir/bin/node
-unit=vcp-r3-cloud4-1216.service
+unit=vcp-r3-cloudnext-1217.service
 src=$dir/vcp-integrated/scripts/cloud
-clean=(/usr/bin/env -i PATH="$dir/bin:/usr/bin:/bin" HOME="$root/home" LANG=C.UTF-8 TMPDIR="$root/tmp" TZ=Asia/Shanghai R3_CLOUD_INSTANCE=cloud4 R11_ROOT="$root" R11_TLS_PORT=20146 R11_HTTP_PORT=20147)
+clean=(/usr/bin/env -i PATH="$dir/bin:/usr/bin:/bin" HOME="$root/home" LANG=C.UTF-8 TMPDIR="$root/tmp" TZ=Asia/Shanghai R3_CLOUD_INSTANCE=cloudnext R11_ROOT="$root" R11_TLS_PORT=20156 R11_HTTP_PORT=20157)
 control(){ "${clean[@]}" "$bin" "$src/control.cjs" "$1"; }
 cd "$dir"
 case "${1:-status}" in

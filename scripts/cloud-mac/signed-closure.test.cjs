@@ -10,9 +10,9 @@ const {runtimeExecutableRelative,sha256Buffer} = desktop('./modules/bootstrap/ru
 const {signPackage,verify} = require('./signed-closure.cjs');
 
 function fixture(t) {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(),'cloud4-sign-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(),'cloudnext-sign-'));
     t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-    const app = path.join(root,'Cloud4.app');
+    const app = path.join(root,'CloudNext.app');
     const resources = path.join(app,'Contents','Resources');
     const unpacked = path.join(resources,'app.asar.unpacked');
     const binary = runtimeExecutableRelative('darwin','arm64');

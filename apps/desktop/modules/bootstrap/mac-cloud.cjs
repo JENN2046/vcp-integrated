@@ -4,11 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { X509Certificate } = require('node:crypto');
 
-const appId = 'local.vcp.jenn.cloud4';
-const productName = 'VCP Integrated Cloud4';
-const title = 'R3 隔离 · 腾讯开发机';
-const origin = 'https://127.0.0.1:20146';
-const workspace = 'cloud4';
+const appId = 'local.vcp.jenn.cloudnext';
+const productName = 'VCP Integrated CloudNext';
+const title = 'R3 Next 隔离 · 腾讯开发机';
+const origin = 'https://127.0.0.1:20156';
+const workspace = 'cloudnext';
 const ownerId = 'nobao';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 function invalid() {

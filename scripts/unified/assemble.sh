@@ -19,7 +19,7 @@ else
     cp -a "$stage" "$out/linux-unpacked"
     install -m700 scripts/unified/product.sh "$out/product.sh"
 fi
-git archive HEAD apps/server apps/desktop/scripts/build-shared-renderer-rules.cjs apps/desktop/modules apps/desktop/VCPDistributedServer apps/desktop/package.json apps/desktop/package-lock.json packages scripts/unified scripts/cloud scripts/cloud-acceptance |tar xf - -C "$out/vcp-integrated"
+git archive HEAD apps/server apps/desktop/scripts/build-shared-renderer-rules.cjs apps/desktop/modules apps/desktop/VCPDistributedServer apps/desktop/package.json apps/desktop/package-lock.json packages scripts/unified scripts/cloud |tar xf - -C "$out/vcp-integrated"
 dest=$out/vcp-integrated
 for rel in apps/server/Plugin/NativeSync/mobile-dist apps/server/AdminPanel-Vue/dist apps/desktop/modules/services/chatDataService/bin/linux-x64; do
     mkdir -p "$dest/$rel"

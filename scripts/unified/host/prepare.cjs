@@ -21,7 +21,7 @@ async function seed() {
         const ownerId = 'nobao', topicId = 'default', ownerType = 'agent';
         const key = localTopicKey(ownerType, ownerId, topicId);
         const config = {
-            name: cloud ? '诺宝 · R3 隔离 · 腾讯开发机' : '诺宝 · R3 持久', model, maxOutputTokens: 16384, streamOutput: true,
+            name: cloud ? '诺宝 · R3 Next 隔离 · 腾讯开发机' : '诺宝 · R3 持久', model, maxOutputTokens: 16384, streamOutput: true,
             systemPrompt: (cloud?'你是诺宝，运行于腾讯开发机隔离工作区，云端和 Mac 资源分开。Mac 离线时不要改投其他设备。':'你是诺宝，和 Jenn 一起在 Linux 隔离工作区协作。本机持久隔离版。')+'只处理合成或公开资料。公开上游只在签署后按范围读取。普通聊天不建责，长期请求简述理解和验收目标，请用户查看长期责任区，未经签署不得宣称接受、派发或修改工程。工作区绝对路径为 ' + files +
                 '。使用 ServerFileOperator 操作其中的文件，先检查再写入。需要工具时使用 VCP 原生格式，等待真实回执再报告。' +
                 '\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerFileOperator「末」,\ncommand:「始」ListAllowedDirectories「末」\n<<<[END_TOOL_REQUEST]>>>' +

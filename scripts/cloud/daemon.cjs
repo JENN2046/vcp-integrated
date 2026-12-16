@@ -50,9 +50,9 @@ async function run(){
     if(fs.existsSync(pin)&&model.binding()!=='configured')throw Error('CLOUD_MODEL_NOT_BOUND');
     fs.rmSync(controlPath,{force:true});
     control.listen(controlPath);await once(control,'listening');
-    channel.server.listen(20149,'127.0.0.1');await once(channel.server,'listening');
+    channel.server.listen(20159,'127.0.0.1');await once(channel.server,'listening');
     child=spawn(process.execPath,[path.resolve(__dirname,'../unified/host/start.cjs')],{
-        env:{...process.env,R11_API_URL:'http://127.0.0.1:20149',R11_API_KEY:channel.token},
+        env:{...process.env,R11_API_URL:'http://127.0.0.1:20159',R11_API_KEY:channel.token},
         cwd:root,stdio:['ignore','inherit','inherit','ipc']
     });
     child.done=once(child,'exit');

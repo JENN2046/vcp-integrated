@@ -29,15 +29,15 @@ function verifyOriginal(){
     }
 }
 function markStarted(){
-    if(!exists(host+'/launched'))fs.writeFileSync(host+'/launched','cloud4\n',{flag:'wx',mode:0o600,flush:true});
+    if(!exists(host+'/launched'))fs.writeFileSync(host+'/launched','cloudnext\n',{flag:'wx',mode:0o600,flush:true});
 }
 function verifyPin(pin,db,storageId){
     const {deviceId,ownerId,fingerprint}=pin;
     check(Object.keys(pin).sort().join() === 'deviceId,fingerprint,origin,ownerId,storageId,workspace');
-    check(pin.workspace==='cloud4'&&pin.origin===origin&&ownerId==='nobao'&&pin.storageId===storageId&&
+    check(pin.workspace==='cloudnext'&&pin.origin===origin&&ownerId==='nobao'&&pin.storageId===storageId&&
         /^[0-9a-f]{64}$/.test(fingerprint)&&/^[0-9a-f-]{36}$/.test(deviceId));
     const row=db.prepare('SELECT expires,scopes FROM mobile_sessions WHERE id=?').get(deviceId);
-    check(row && row.expires>Date.now() && ['desktop','shared:cloud4:read','shared:cloud4:execute'].every(s=>JSON.parse(row.scopes).includes(s)),'PAIRED_DESKTOP_REQUIRED');
+    check(row && row.expires>Date.now() && ['desktop','shared:cloudnext:read','shared:cloudnext:execute'].every(s=>JSON.parse(row.scopes).includes(s)),'PAIRED_DESKTOP_REQUIRED');
 }
 function provision(pin){
     verifyOriginal();assertVolumes(root);

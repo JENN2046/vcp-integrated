@@ -1034,7 +1034,7 @@ function createWindow({ deferLoad = false } = {}) {
             void mainWindow.webContents.executeJavaScript(
                 'document.querySelector("#nextUiHomeTab").style.maxWidth = "none";' +
                 'document.title = document.querySelector("#nextUiHomeTab span").textContent = ' + JSON.stringify(cloud.title)
-            ).catch(() => console.error('[Cloud4] 无法显示隔离标识'));
+            ).catch(() => console.error('[CloudNext] 无法显示隔离标识'));
         });
     }
     mainWindow.on('focus', () => { void trustedApprovalDelivery.foreground(); });
@@ -1309,7 +1309,7 @@ function createTray() {
     }
 
     tray = new Tray(icon);
-    if (cloud) tray.setTitle('R3 云');
+    if (cloud) tray.setTitle('R3 Next');
 
     const toggleMainWindowVisibility = () => {
         if (mainWindow && !mainWindow.isDestroyed()) {

@@ -31,7 +31,7 @@ async function probe(mode){
     const names=mode==='list'?['catalog']:models;
     for(const model of names){
         const embedding=model===models[2],list=model==='catalog';
-        const payload=embedding?{model,input:['cloud4 synthetic harbour inventory'],dimensions:3072}:
+        const payload=embedding?{model,input:['cloudnext synthetic harbour inventory'],dimensions:3072}:
             {model,messages:[{role:'user',content:'Reply with the sum of 12 and 17 in digits only.'}],stream:false};
         const options={headers:{authorization:'Bearer '+load(),'content-type':'application/json'},redirect:'error',signal:AbortSignal.timeout(120000)};
         if(!list)Object.assign(options,{method:'POST',body:JSON.stringify(payload)});

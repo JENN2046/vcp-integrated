@@ -1,14 +1,14 @@
 'use strict';
 
 const { app } = require('electron');
-if (require('./package.json').r3Cloud4 || (process.platform === 'darwin' &&
+if (require('./package.json').r3CloudNext || (process.platform === 'darwin' &&
     app.name === require('./modules/bootstrap/mac-cloud.cjs').productName)) {
     try {
         if (process.platform !== 'darwin' || process.arch !== 'arm64') throw Error();
         const cloud = require('./modules/bootstrap/mac-cloud.cjs');
-        cloud.active = cloud.configure(app, require('./package.json').r3Cloud4);
+        cloud.active = cloud.configure(app, require('./package.json').r3CloudNext);
     } catch {
-        require('electron').dialog.showErrorBox('R3 隔离 · 腾讯开发机', '无法核实本机隔离配置，请核对原安装包和专属目录。');
+        require('electron').dialog.showErrorBox('R3 Next 隔离 · 腾讯开发机', '无法核实本机隔离配置，请核对原安装包和专属目录。');
         app.exit(1);
         return;
     }

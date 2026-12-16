@@ -42,7 +42,7 @@ async function signPackage(app, sign, entitlements) {
                 authority.binarySha256 = sha256Buffer(fs.readFileSync(binary));
                 // Replace only staged metadata, never a source or linked file.
                 const replace = (name,value) => {
-                    const tmp = name+'.cloud4-tmp';
+                    const tmp = name+'.cloudnext-tmp';
                     fs.writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{flag:'wx'});
                     fs.renameSync(tmp,name);
                 };

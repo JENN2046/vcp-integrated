@@ -5,9 +5,10 @@ const os = require('node:os');
 const { createHash } = require('node:crypto');
 
 const dataMount = '/mnt/datadisk0';
-const base = dataMount + '/r3-cloud-1216';
+const allocation = dataMount + '/r3-cloud-1216';
+const base = allocation + '/next-1217';
 const root = base + '/state';
-const anchor = '/home/ubuntu/.r3-cloud-1216';
+const anchor = '/home/ubuntu/.r3-next-1217';
 const systemUUID = '9842d3d6-a839-4127-bda7-f19137effe71';
 const dataUUID = 'b149390f-eda4-4489-8931-3c418725d99d';
 const serialDigest = 'd3537a8ae61e0d522c7a206279f47cd30873d54a05f461970cd692288159b223';
@@ -59,12 +60,13 @@ function verify(candidate, both) {
         // Unrelated data-disk users and other home directories are out of scope.
         for (const row of rows) {
             const mount = row[4];
-            if (mount === '/mnt' || mount === base || mount?.startsWith(base + '/') ||
+            if (mount === '/mnt' || mount === allocation || mount === base || mount?.startsWith(base + '/') ||
                 (both && (mount === '/home' || mount === '/home/ubuntu' ||
                     mount === anchor || mount?.startsWith(anchor + '/')))) fail(mismatch);
         }
         const data = inspect(rows, entries, dataMount, '/dev/vdb', '/dev/vdb', dataUUID, '/block/vdb');
         directory('/mnt', fs.statSync('/').dev, 0, 0o755);
+        directory(allocation, data.dev, 1000, 0o700);
         directory(base, data.dev, 1000, 0o700);
         directory(root, data.dev, 1000, 0o700, true);
         if (!both) return data;

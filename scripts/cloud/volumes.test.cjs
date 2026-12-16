@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(__dirname + '/volumes.cjs', 'utf8');
-const base = '/mnt/datadisk0/r3-cloud-1216', root = base + '/state', anchor = '/home/ubuntu/.r3-cloud-1216';
+const base = '/mnt/datadisk0/r3-cloud-1216/next-1217', root = base + '/state', anchor = '/home/ubuntu/.r3-next-1217';
 const dataUUID = 'b149390f-eda4-4489-8931-3c418725d99d', systemUUID = '9842d3d6-a839-4127-bda7-f19137effe71';
 const disk = '/mnt/datadisk0';
 const dir = (dev, uid = 0, mode = 0o755) => ({ dev, uid, mode, isDirectory: () => true });
@@ -12,7 +12,7 @@ function fixture() {
     const stats = {
         '/etc/fstab': { uid:0, mode:0o644, isFile: () => true },
         '/':dir(1), '/mnt':dir(1), '/home':dir(1), '/home/ubuntu':dir(1,1000,0o750),
-        [disk]:dir(2), [base]:dir(2,1000,0o700),
+        [disk]:dir(2), '/mnt/datadisk0/r3-cloud-1216':dir(2,1000,0o700), [base]:dir(2,1000,0o700),
         '/dev/vdb':{ rdev:2, isBlockDevice: () => true }, '/dev/vda2':{ rdev:1, isBlockDevice: () => true }
     };
     const paths = {
@@ -69,6 +69,8 @@ for (const [name, edit, code = 'volume-mismatch'] of [
     ['rewritten fstab', f => f.files['/etc/fstab'] = f.files['/etc/fstab'].replace('vdb','vdc')],
     ['writable fstab', f => f.stats['/etc/fstab'].mode = 0o666, 'volume-permissions'],
     ['state on different device', f => f.stats[root] = dir(1,1000,0o700)],
+    ['wrong parent mode', f => f.stats['/mnt/datadisk0/r3-cloud-1216'].mode = 0o755, 'volume-permissions'],
+    ['shadowed parent', f => f.files['/proc/self/mountinfo'] += '\n31 20 252:16 /old /mnt/datadisk0/r3-cloud-1216 rw - ext4 /dev/vdb rw'],
     ['wrong base owner', f => f.stats[base].uid = 0, 'volume-permissions'],
     ['anchor link', f => { f.stats[anchor] = dir(1,1000,0o700); f.paths[anchor] = '/elsewhere'; }, 'volume-permissions']
 ]) test(name, () => {

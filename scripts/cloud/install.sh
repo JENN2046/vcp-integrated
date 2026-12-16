@@ -2,7 +2,8 @@
 set -euo pipefail
 umask 077
 [[ "$(hostname)" == VM-0-12-ubuntu && "$(id -un)" == ubuntu ]]
-base=/mnt/datadisk0/r3-cloud-1216
+base=/mnt/datadisk0/r3-cloud-1216/next-1217
+[[ "$(stat -c '%u:%a' "$(dirname "$base")")" == 1000:700 ]]
 [[ "$(findmnt -n -o SOURCE -T "$base")" == /dev/vdb && $(realpath "$base") == "$base" && $(stat -c '%u:%a' "$base") == 1000:700 ]]
 cd "$(dirname "$(realpath "$0")")"
 export TMPDIR=$base

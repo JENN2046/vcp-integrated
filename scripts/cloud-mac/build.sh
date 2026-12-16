@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Run only inside the extracted, private Cloud4 source archive on the Mac.
+# Run only inside the extracted, private CloudNext source archive on the Mac.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 root=$(pwd -P)
-[[ $(uname -s) == Darwin && $(uname -m) == arm64 && -f REVISION && "$root" == "$HOME"/R3-Cloud4/* ]]
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 && -f REVISION && "$root" == "$HOME"/R3-CloudNext/* ]]
 [[ $# == 2 && -f $2 && "$2" == /* ]] || { echo 'build.sh <storageId> </absolute/path/public-ca.pem>' >&2; exit 2; }
 node -e 'if(process.arch!=="arm64" || process.versions.node.split(".")[0]!=="24") process.exit(1)'
 export VCPCHAT_BUILD_ID=$(cat REVISION)
@@ -13,8 +13,8 @@ export CSC_IDENTITY_AUTO_DISCOVERY=false RUSTUP_TOOLCHAIN=1.96.1
 export ELECTRON_MIRROR=https://github.com/electron/electron/releases/download/
 export npm_config_replace_registry_host=always
 unset CSC_LINK CSC_KEY_PASSWORD CSC_NAME CARGO_TARGET_DIR
-export npm_config_cache="$HOME/R3-Cloud4/npm-cache" ELECTRON_CACHE="$HOME/R3-Cloud4/electron-cache"
-export ELECTRON_BUILDER_CACHE="$HOME/R3-Cloud4/builder-cache" CARGO_HOME="$HOME/R3-Cloud4/cargo"
+export npm_config_cache="$HOME/R3-CloudNext/npm-cache" ELECTRON_CACHE="$HOME/R3-CloudNext/electron-cache"
+export ELECTRON_BUILDER_CACHE="$HOME/R3-CloudNext/builder-cache" CARGO_HOME="$HOME/R3-CloudNext/cargo"
 export npm_config_userconfig=/dev/null
 out="$root/output"
 mkdir "$out"
@@ -36,14 +36,14 @@ cp rust_assistant_engine/target/release/assistant_core_server "$assistant/"
 node scripts/app-features.cjs package
 node node_modules/@electron/rebuild/lib/cli.js -f --only better-sqlite3,node-pty,sharp,hnswlib-node
 node ../../scripts/cloud-mac/package.cjs "$@"
-app="cloud-stage/mac-arm64/VCP Integrated Cloud4.app"
-archive="Cloud4-$VCPCHAT_BUILD_ID.zip"
+app="cloud-stage/mac-arm64/VCP Integrated CloudNext.app"
+archive="CloudNext-$VCPCHAT_BUILD_ID.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$out/$archive"
 mkdir "$out/installed"
 ditto -x -k "$out/$archive" "$out/installed"
 app="$out/installed/${app##*/}"
 info="$app/Contents/Info.plist"
-[[ $(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$info") == local.vcp.jenn.cloud4 ]]
+[[ $(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$info") == local.vcp.jenn.cloudnext ]]
 exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$info")"
 [[ $(lipo -archs "$exe") == arm64 ]]
 codesign --verify --deep --strict --verbose=2 "$app" 2>"$out/verification.txt"
@@ -58,8 +58,8 @@ ELECTRON_RUN_AS_NODE=1 "$exe" -e '
 const {createRequire}=require("node:module");
 const load=createRequire(process.argv[1]+"/package.json");
 const pkg=load("./package.json"), cloud=load("./modules/bootstrap/mac-cloud.cjs");
-if(pkg.productName!==cloud.productName || pkg.r3Cloud4.storageId!==process.argv[2] ||
-   pkg.r3Cloud4.ca!==new (require("node:crypto").X509Certificate)(require("node:fs").readFileSync(process.argv[3])).toString())process.exit(1);
+if(pkg.productName!==cloud.productName || pkg.r3CloudNext.storageId!==process.argv[2] ||
+   pkg.r3CloudNext.ca!==new (require("node:crypto").X509Certificate)(require("node:fs").readFileSync(process.argv[3])).toString())process.exit(1);
 load("undici"); load("./modules/services/trustedConversation/commitments.cjs");
 ' "$resources/app.asar" "$@"
 cp "$resources/vcp-runtime-closure.json" "$out/"

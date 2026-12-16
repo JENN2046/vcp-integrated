@@ -25,7 +25,7 @@ test('one public enrollment record, no replacement on changed device, storage, o
     for(let i=0;i<2;i++)await exportCloudBinding(root,config,target,fingerprint);
     const exported=JSON.parse(fs.readFileSync(path.join(root,'enrollment.public.json')));
     assert.deepEqual(exported,{deviceId:target.deviceId,origin:cloud.origin,storageId:target.storageId,
-        workspace:'cloud4',ownerId:'nobao',fingerprint});
+        workspace:'cloudnext',ownerId:'nobao',fingerprint});
     for(const patch of [{deviceId:randomUUID()},{storageId:randomUUID()},{origin:'https://other.invalid'},{workspace:'other'}])
         await assert.rejects(exportCloudBinding(root,config,{...target,...patch},fingerprint));
     await assert.rejects(exportCloudBinding(root,config,target,'4'.repeat(64)));
