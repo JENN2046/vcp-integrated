@@ -47,6 +47,8 @@ struct Request {
     #[serde(default)]
     paths: Vec<String>,
     #[serde(default)]
+    changes: Vec<GroupChange>,
+    #[serde(default)]
     content: Option<String>,
     #[serde(default)]
     overwrite: bool,
@@ -82,6 +84,17 @@ struct Request {
     // defaults to the pre-change image when no mode is supplied.
     #[serde(default)]
     mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GroupChange {
+    path: String,
+    operation: String,
+    expected_hash: Value, // Explicit null is a create-only absence precondition.
+    target: Option<String>,
+    content: String,
+    candidate_hash: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -198,6 +211,7 @@ pub async fn execute(
     params: &Value,
     allowed_roots: &[PathBuf],
     validator: &ValidatorProcess,
+    resume_group: bool,
 ) -> Result<Value> {
     let request: Request = serde_json::from_value(params.clone())?;
     validate_request(&request)?;
@@ -209,12 +223,38 @@ pub async fn execute(
         }))?)
     );
 
+    // Resume is a distinct, authorized transition, never an implicit replay.
+    // Bind it to the exact original file.execute envelope, including file order.
+    if resume_group {
+        if request.kind != "applyGroup" {
+            return Err("only ApplyGroup can be explicitly resumed".into());
+        }
+        let status = file_commit::operation_status(store, &request.operation_id)?
+            .ok_or("no durable group to resume")?;
+        let files = status["files"].as_array().ok_or("resume requires the original prepared group")?;
+        if status["projectId"] != request.project_id || files.len() != request.changes.len()
+            || files.iter().zip(&request.changes).any(|(row, item)| {
+                row["filePath"] != item.path || row["beforeHash"] != item.expected_hash
+                    || row["afterHash"] != item.candidate_hash
+                    || row["op"] != if item.operation == "repair" { "edit" } else { "create" }
+            })
+        {
+            return Err("group journal does not match the original change set".into());
+        }
+        return file_commit::resume_group(
+            store, &request.operation_id, &request_hash, allowed_roots,
+        );
+    }
+
     // A file.commit intent owns the operation first. Never replan a prepared or
     // terminal operation; resume only from its persisted bytes and review.
     if let Some(status) = file_commit::operation_status(store, &request.operation_id)? {
         match inspect_status(&status, &request_hash)? {
             StatusAction::Done(result) => return Ok(result),
             StatusAction::Resume => {
+                if request.kind == "applyGroup" {
+                    return Err("group pending; reconcile and reauthorize before resume".into());
+                }
                 // file_commit::operation_status also falls back to the legacy
                 // single-file intent table. Resume that intent in its own owner;
                 // resume_all only knows multi-file file_commit_plans.
@@ -370,14 +410,26 @@ pub async fn execute(
 
     let (review, syntax_rejected) =
         review_build(&build, validator, request.reject_new_syntax).await?;
+    if request.kind == "applyGroup" && review["supported"] != true {
+        return Err("group requires a validator for every target".into());
+    }
     if syntax_rejected {
-        let result = json!({
+        let mut result = json!({
             "operationId": request.operation_id,
             "state": "syntaxRejected",
             "status": "syntaxRejected",
             "filePath": build.text_reviews.first().map(|item| item.path.clone()),
             "review": review,
         });
+        if request.kind == "applyGroup" {
+            result["kind"] = json!(request.kind);
+            result["projectId"] = json!(request.project_id);
+            result["files"] = json!(change_preview);
+            result["filePath"] = review["files"].as_array().and_then(|files| {
+                files.iter().find(|file| file["review"]["introduced"].as_array()
+                    .is_some_and(|issues| issues.iter().any(|issue| issue["fatal"] == true)))
+            }).map(|file| file["filePath"].clone()).unwrap_or(Value::Null);
+        }
         return persist_terminal_result(
             store,
             &request.operation_id,
@@ -396,7 +448,9 @@ pub async fn execute(
         changes: build.changes,
         review,
     };
-    ensure_target_parents(&plan.changes, &plan.root, allowed_roots)?;
+    if request.kind != "applyGroup" {
+        ensure_target_parents(&plan.changes, &plan.root, allowed_roots)?;
+    }
     file_commit::commit(
         store,
         &request.operation_id,
@@ -449,6 +503,7 @@ fn validate_request(request: &Request) -> Result<()> {
         || !matches!(
             request.kind.as_str(),
             "create"
+                | "applyGroup"
                 | "remove"
                 | "move"
                 | "moveCode"
@@ -458,6 +513,15 @@ fn validate_request(request: &Request) -> Result<()> {
         )
     {
         return Err("invalid file.execute identity, kind or reason".into());
+    }
+    if request.kind == "applyGroup"
+        && (!valid_sha256(&request.operation_id)
+            || !(2..=8).contains(&request.changes.len())
+            || request.maid.is_none()
+            || request.todo.is_some()
+            || request.force || request.dry_run || request.overwrite || !request.reject_new_syntax)
+    {
+        return Err("invalid ApplyGroup envelope".into());
     }
     if let Some(maid) = &request.maid {
         if maid.trim().is_empty() || maid.len() > 128 {
@@ -628,6 +692,7 @@ fn build_plan(
     expected_precheck: Option<Option<String>>,
 ) -> Result<BuildOutcome> {
     match request.kind.as_str() {
+        "applyGroup" => Ok(BuildOutcome::Ready(build_group(request, root)?)),
         "create" => Ok(BuildOutcome::Ready(build_create(
             request, root, todo_id,
         )?)),
@@ -643,6 +708,69 @@ fn build_plan(
         }
         _ => Err("unsupported file.execute kind".into()),
     }
+}
+
+// This surface is for signed Develop candidates only, not arbitrary file batches.
+fn group_source(path: &str) -> bool {
+    path.encode_utf16().count() <= 200
+        && [".js", ".cjs", ".mjs"].iter().any(|ext| path.ends_with(ext))
+        && path.split('/').all(|part| {
+            let name = part.to_ascii_lowercase();
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                && !matches!(name.as_str(), "node_modules" | "__tests__" | "test" | "tests"
+                    | "dist" | "build" | "vendor" | "coverage" | "config")
+                && !name.split(['.', '_', '-']).any(|s| matches!(s, "test" | "spec" | "config"))
+        })
+}
+
+fn build_group(request: &Request, root: &Path) -> Result<Build> {
+    let mut seen = HashSet::new();
+    let mut build = Build { changes: vec![], text_reviews: vec![], conflicts: vec![] };
+    for item in &request.changes {
+        if !group_source(&item.path)
+            || !seen.insert(item.path.to_lowercase())
+            || !valid_sha256(&item.candidate_hash)
+            || item.content.trim().is_empty() || item.content.len() > 24_000
+        {
+            return Err("invalid or duplicate group change".into());
+        }
+        let path = project_path::resolve(root, &item.path, true)?;
+        if path.relative != item.path || !path.absolute.parent().is_some_and(Path::is_dir) {
+            return Err("group requires exact relative paths and existing directories".into());
+        }
+        let before = read_existing(&path.absolute)?;
+        let (op, old, next) = match (item.operation.as_str(), &before, &item.target) {
+            ("create", None, None) if item.expected_hash.is_null() => {
+                ("create", "", item.content.clone())
+            }
+            ("repair", Some(bytes), Some(target))
+                if item.expected_hash.as_str() == Some(&digest(bytes))
+                    && !target.trim().is_empty() && target.encode_utf16().count() <= 24_000 =>
+            {
+                let old = std::str::from_utf8(bytes)?;
+                if old.contains('\0') || old.find(target).is_none() || old.find(target) != old.rfind(target) {
+                    return Err("group repair requires one exact UTF-8 target".into());
+                }
+                ("edit", old, old.replacen(target, &item.content, 1))
+            }
+            _ => return Err("group precondition failed; refresh the candidate".into()),
+        };
+        if next.len() > 24_000 || next.contains('\0') || next == old
+            || digest(next.as_bytes()) != item.candidate_hash
+        {
+            return Err("invalid group candidate bytes or digest".into());
+        }
+        build.text_reviews.push(TextReview {
+            path: item.path.clone(), before: normalize_eol(old), after: normalize_eol(&next),
+        });
+        build.changes.push(Change {
+            path: item.path.clone(), before, after: Some(next.into_bytes()),
+            op: op.into(), summary: None, todo_id: None,
+        });
+    }
+    Ok(build)
 }
 
 fn build_create(request: &Request, root: &Path, todo_id: Option<i64>) -> Result<Build> {

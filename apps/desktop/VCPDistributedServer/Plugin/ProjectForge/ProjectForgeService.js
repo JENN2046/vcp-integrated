@@ -169,6 +169,14 @@ function processToolCall(args = {}, executionContext = {}) {
     const fields = A.lowerKeys(args);
     const command = A.str(fields, 'command', 'action').toLowerCase();
     const id = A.str(fields, 'projectId', 'project', 'id');
+    if (command === 'applygroup') {
+        if (typeof executionContext.beforeGroupDispatch !== 'function') {
+            return Promise.reject(new Error('ApplyGroup requires trusted host authorization'));
+        }
+        // Capture before admission: no mutable reference to the queued change set.
+        args = structuredClone(args);
+        executionContext = { ...executionContext };
+    }
     const admit = async () => {
         if (runtime !== state) throw new Error('ProjectForge service closed');
         const facade = await ready(state);
@@ -230,6 +238,30 @@ const gui = Object.fromEntries([
     return MUTATING_GUI.has(name) ? projectLane(state, name === 'revertFileChange' ? args[0]?.projectId : args[0], run) : run();
 }]));
 
+// Internal host entry points only; neither approval nor recovery is a model command.
+function withOwner(read) {
+    const state = ensureRuntime();
+    return enqueue(async () => {
+        if (runtime !== state) throw new Error('ProjectForge service closed');
+        await ready(state);
+        if (runtime !== state) throw new Error('ProjectForge service closed');
+        return read(state.client);
+    });
+}
+
+function supportsApplyGroup() {
+    return withOwner(client => client.ready && client.capabilities.includes('nativeApplyGroupV1'));
+}
+
+function operationStatus(operationId) {
+    return withOwner(client => client.operationStatus(operationId));
+}
+
+function resumeApplyGroup(args, context) {
+    return processToolCall({ ...A.lowerKeys(args), command: 'ApplyGroup' },
+        { ...context, resumeApplyGroup: true });
+}
+
 function cleanup() {
     const state = runtime;
     runtime = null;
@@ -247,5 +279,6 @@ function astIgnoreDirs() {
 
 module.exports = {
     initialize, ensureRuntime, processToolCall, cleanup, gui, events,
+    supportsApplyGroup, operationStatus, resumeApplyGroup,
     _test: { resetForTests: cleanup, getRuntime: () => runtime, astIgnoreDirs },
 };

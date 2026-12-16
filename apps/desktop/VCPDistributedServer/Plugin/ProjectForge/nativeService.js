@@ -22,10 +22,10 @@ const { buildReport, reportFilename } = require('./exportReport');
 
 const P = '[ProjectForge]';
 const TODO_ICON = { pending: '[ ]', doing: '[~]', done: '[x]', blocked: '[!]' };
-const KIND_LABEL = { edit: '编辑', create: '新建', remove: '删除', move: '移动', rollback: '回退', external: '外部修改' };
+const KIND_LABEL = { applyGroup: '整组修改', edit: '编辑', create: '新建', remove: '删除', move: '移动', rollback: '回退', external: '外部修改' };
 const MUTATING_COMMANDS = new Set([
     'createproject', 'updatetodos', 'submitreport', 'deleteprojects', 'restoreprojects', 'purgeprojects',
-    'editcode', 'resolveedit', 'createfile', 'removefile', 'movefile', 'movecode', 'copycode', 'rollback',
+    'editcode', 'resolveedit', 'createfile', 'applygroup', 'removefile', 'movefile', 'movecode', 'copycode', 'rollback',
 ]);
 
 function posInt(value, fallback) {
@@ -877,11 +877,18 @@ function createNativeService(options = {}) {
             else values.push(params.filePath);
         }
         if (Array.isArray(params.paths)) values.push(...params.paths);
+        if (Array.isArray(params.changes)) values.push(...params.changes.map(change => change.path));
         if (params.from) values.push(params.from);
         if (params.to) values.push(params.to);
         for (const value of values) fileOf(ctx, value, { write: true });
     }
-    async function runFileCommand(command, args) {
+    async function runFileCommand(command, args, context = {}) {
+        const group = command === 'ApplyGroup';
+        // Host-only: the proof callback cannot be supplied via serialized tool arguments.
+        if (group && (typeof context.beforeGroupDispatch !== 'function'
+            || !runtime.client?.capabilities?.includes('nativeApplyGroupV1'))) {
+            throw new Error('ApplyGroup requires native support and trusted host authorization');
+        }
         const isRollback = String(command).toLowerCase() === 'rollback';
         const reason = isRollback
             ? (A.str(args, 'reason') || '回退到历史快照')
@@ -894,6 +901,12 @@ function createNativeService(options = {}) {
         const request = nativeFiles.buildFileRequest(command, {
             operationId, projectId: ctx.project.id, reason, maid, todo: todo.value,
         }, args);
+        if (group) {
+            if (await context.beforeGroupDispatch(request.params, ctx.rootInfo.root) !== true) {
+                throw new Error('ApplyGroup authorization or snapshot invalid');
+            }
+            if (context.resumeApplyGroup === true) request.method = 'file.resumeGroup';
+        }
         assertWritableRequest(ctx, request);
         const result = await clientRequest(request.method, request.params);
         const rendered = nativeFiles.renderFileResult(command, result, {
@@ -999,6 +1012,7 @@ function createNativeService(options = {}) {
         readcode: readCode,
         editcode: editCode,
         resolveedit: resolveEdit,
+        applygroup: (args, context) => runFileCommand('ApplyGroup', args, context),
         createfile: args => runFileCommand('CreateFile', args),
         removefile: args => runFileCommand('RemoveFile', args),
         movefile: args => runFileCommand('MoveFile', args),
