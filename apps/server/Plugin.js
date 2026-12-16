@@ -1667,6 +1667,21 @@ class PluginManager extends EventEmitter {
                         let commandDescription = `- ${plugin.displayName} (${plugin.name}) - 命令: ${cmd.command || 'N/A'}:\n`; // Assuming cmd might have a 'command' field or similar identifier
                         const indentedCmdDescription = cmd.description.split('\n').map(line => `    ${line}`).join('\n');
                         commandDescription += `${indentedCmdDescription}`;
+                        // Upstream-compatible opt-in parameter metadata. Legacy manifests keep their prompt unchanged.
+                        if (Array.isArray(cmd.parameters)) {
+                            const types = new Set(['string', 'boolean', 'integer', 'number', 'array', 'object']);
+                            const rows = cmd.parameters.filter(parameter => parameter &&
+                                typeof parameter.name === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/u.test(parameter.name) &&
+                                types.has(parameter.type) && typeof parameter.required === 'boolean' &&
+                                typeof parameter.description === 'string');
+                            if (rows.length && rows.length === cmd.parameters.length &&
+                                new Set(rows.map(parameter => parameter.name)).size === rows.length) {
+                                commandDescription += '\n  参数（直接传同名字段）：' + rows.map(parameter =>
+                                    `\n    - ${parameter.name} (${parameter.type}, ${parameter.required ? '必填' : '可选'}): ${parameter.description.trim()}`).join('');
+                            } else if (!cmd.parameters.length) {
+                                commandDescription += '\n  本命令不需要业务参数。';
+                            }
+                        }
 
                         if (cmd.example) {
                             const exampleHeader = `\n  调用示例:\n`;

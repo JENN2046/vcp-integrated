@@ -1,0 +1,365 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "JsoPendingOrder",
+  "displayName": "JSO 待排工单",
+  "version": "1.2.0",
+  "description": "在聊天里只读查 JSO 拍摄档期、改期建议、工单及进度；只有用户逐单批准才建或改待排工单。",
+  "pluginType": "hybridservice",
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "JsoPendingOrder.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 45000
+  },
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "command": "PreparePendingOrder",
+        "commandIdentifier": "PreparePendingOrder",
+        "description": "整理平面待排单草稿，完全本地只读；不会提交 JSO、上传图片、排期或发审批。允许只传已知字段，返回 missing/invalid 的业务标签；只针对清单用一句话补齐，不重复问已知信息。工具平铺字段固定：sku=型号，name=产品名称，requestedBy=提报人，desiredDate=期望交图日，coreBriefSummary=拍摄简述，lightingPreset=光照要求，sampleStatus=样品状态，priority=优先级，deliverableCount=成片张数。不要自造字段名；例如期望交图日使用 desiredDate，不用 deadline。别猜型号、提报人、交图日、张数、样品、光照和优先级。参考图优先用本条原图。草稿不等于建成。 模型不知道本条图片的编号时，先省略 attachmentIds；草稿会仅列出本条可用原图的 availablePhotos（名称和编号）。用户明确说这张或这些是参考时可使用对应编号；不把所有随附图片擅自当参考。若用户在紧接的下一条补齐同一型号并确认沿用刚才的图，不用重发：平铺传已知字段和 reusePreviousDraftPhotos=true；可省略 attachmentIds，由草稿工具回读上一份草稿已选 ID。审核写入前必须把这些 ID 传给 CreatePendingOrder。没确认沿用、不在同一草稿、已换图或夹了其他消息时，不引用旧图。 用户明确说「这张图是参考 / 附了一张参考图」且没拿到 ID 时，直接用 referenceSelection=single_current_reference；明确说同条消息里的图全是参考，才用 all_current_references。这会返回选中的原图，不要再问它是不是参考图；没说清、图数不符才问。",
+        "parameters": [
+          {
+            "name": "sku",
+            "type": "string",
+            "required": false,
+            "description": "型号或 SKU"
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "required": false,
+            "description": "产品名称"
+          },
+          {
+            "name": "requestedBy",
+            "type": "string",
+            "required": false,
+            "description": "原提报人，不猜或改成代提"
+          },
+          {
+            "name": "desiredDate",
+            "type": "string",
+            "required": false,
+            "description": "期望交图日 YYYY-MM-DD，不是拍摄日期"
+          },
+          {
+            "name": "deliverableCount",
+            "type": "integer",
+            "required": false,
+            "description": "用户明确的最终成片张数 1-999"
+          },
+          {
+            "name": "coreBriefSummary",
+            "type": "string",
+            "required": false,
+            "description": "100 字以内拍摄要求，保留硬约束"
+          },
+          {
+            "name": "sampleStatus",
+            "type": "string",
+            "required": false,
+            "description": "arrivedVerified 已到并核实；inTransit 运输中；unavailable 不可用"
+          },
+          {
+            "name": "lightingPreset",
+            "type": "string",
+            "required": false,
+            "description": "明确的光照方案"
+          },
+          {
+            "name": "priority",
+            "type": "string",
+            "required": false,
+            "description": "p0/p1/p2：仅在明确时传"
+          },
+          {
+            "name": "reusePreviousDraftPhotos",
+            "type": "boolean",
+            "description": "仅用户明确沿用紧接上一条同型号未提交草稿的已选参考图，且本条无新附件时传 true；草稿可省略 ID，由工具回读。否则省略。"
+          },
+          {
+            "name": "attachmentIds",
+            "type": "array",
+            "required": false,
+            "description": "本条消息中实际作为参考的原图附件 ID 列表；不传文件路径、不借用旧消息的图"
+          },
+          {
+            "name": "kind",
+            "type": "string",
+            "required": false,
+            "description": "明确的平面拍摄类别；没有则保留待定"
+          },
+          {
+            "name": "shootingSubtype",
+            "type": "string",
+            "required": false,
+            "description": "明确的平面拍摄子类；没有则保留待定"
+          },
+          {
+            "name": "aspectRatio",
+            "type": "string",
+            "required": false,
+            "description": "明确的画幅；没有则保留待定"
+          },
+          {
+            "name": "reflectivity",
+            "type": "string",
+            "required": false,
+            "description": "明确的反光程度；没有则保留未知"
+          },
+          {
+            "name": "note",
+            "type": "string",
+            "required": false,
+            "description": "其他拍摄约束和备注"
+          },
+          {
+            "name": "sampleShelfId",
+            "type": "string",
+            "required": false,
+            "description": "有明确编号时才传"
+          },
+          {
+            "name": "referenceSelection",
+            "type": "string",
+            "required": false,
+            "description": "仅草稿可用：明确指定本条唯一图片是参考，用 single_current_reference；明确指定本条所有图是参考，用 all_current_references。未明确就省略。"
+          }
+        ],
+        "example": "用户：样帽已经到了，这张图是参考，先整理成待排单。→ PreparePendingOrder，只传明确的样品状态和需求；用 referenceSelection=single_current_reference 选本条唯一参考图，再看缺项，把缺项一次说明。不调用 CreatePendingOrder。下一条用户明确说「还是用刚才那张参考图」时：PreparePendingOrder 传原型号、已知字段和 reusePreviousDraftPhotos=true，不用先找历史附件 ID。"
+      },
+      {
+        "command": "CreatePendingOrder",
+        "commandIdentifier": "CreatePendingOrder",
+        "description": "建一张待排平面工单，不排期。日用先调用 PreparePendingOrder 整理已知内容，缺什么只合并问一次；齐备且用户要建单时，平铺传同一份业务字段和本条消息的参考图 ID；若用户明确确认沿用紧接上一条同型号未提交草稿的原图，传上一份草稿已选中的完整 attachmentIds 和 reusePreviousDraftPhotos=true，不用重发原图，不要填 operationId/schemaVersion/uploadIds。服务端组装工单，原生可信审批一次后写入。旧客户端的 operationId + submission_json + attachment_ids_json 仍兼容，不与新格式混传。没有工单回执只查同一笔，不重提。",
+        "parameters": [
+          {
+            "name": "sku",
+            "type": "string",
+            "required": true,
+            "description": "型号或 SKU"
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "required": true,
+            "description": "产品名称"
+          },
+          {
+            "name": "requestedBy",
+            "type": "string",
+            "required": true,
+            "description": "原提报人，不猜或改成代提"
+          },
+          {
+            "name": "desiredDate",
+            "type": "string",
+            "required": true,
+            "description": "期望交图日 YYYY-MM-DD，不是拍摄日期"
+          },
+          {
+            "name": "deliverableCount",
+            "type": "integer",
+            "required": true,
+            "description": "用户明确的最终成片张数 1-999"
+          },
+          {
+            "name": "coreBriefSummary",
+            "type": "string",
+            "required": true,
+            "description": "100 字以内拍摄要求，保留硬约束"
+          },
+          {
+            "name": "sampleStatus",
+            "type": "string",
+            "required": true,
+            "description": "arrivedVerified 已到并核实；inTransit 运输中；unavailable 不可用"
+          },
+          {
+            "name": "lightingPreset",
+            "type": "string",
+            "required": true,
+            "description": "明确的光照方案"
+          },
+          {
+            "name": "priority",
+            "type": "string",
+            "required": true,
+            "description": "p0/p1/p2：仅在明确时传"
+          },
+          {
+            "name": "reusePreviousDraftPhotos",
+            "type": "boolean",
+            "description": "仅用户明确沿用紧接上一条同型号未提交草稿的已选参考图，且本条无新附件时传 true；与上一份草稿完整 attachmentIds 一起传。否则省略。"
+          },
+          {
+            "name": "attachmentIds",
+            "type": "array",
+            "required": true,
+            "description": "本条消息中实际作为参考的原图附件 ID 列表；不传文件路径、不借用旧消息的图"
+          },
+          {
+            "name": "kind",
+            "type": "string",
+            "required": false,
+            "description": "明确的平面拍摄类别；没有则保留待定"
+          },
+          {
+            "name": "shootingSubtype",
+            "type": "string",
+            "required": false,
+            "description": "明确的平面拍摄子类；没有则保留待定"
+          },
+          {
+            "name": "aspectRatio",
+            "type": "string",
+            "required": false,
+            "description": "明确的画幅；没有则保留待定"
+          },
+          {
+            "name": "reflectivity",
+            "type": "string",
+            "required": false,
+            "description": "明确的反光程度；没有则保留未知"
+          },
+          {
+            "name": "note",
+            "type": "string",
+            "required": false,
+            "description": "其他拍摄约束和备注"
+          },
+          {
+            "name": "sampleShelfId",
+            "type": "string",
+            "required": false,
+            "description": "有明确编号时才传"
+          }
+        ],
+        "example": "用户明确要建单、草稿已齐：把已核对的型号、需求、提报人、交图日、张数、样品、光照、优先级和本轮原图平铺交给 CreatePendingOrder。等原生审批，未批准不得说已建单。"
+      },
+      {
+        "command": "ReadOrderReceipt",
+        "commandIdentifier": "ReadOrderReceipt",
+        "description": "用原 operationId 只读该笔工单回执、当前状态和原图文件名；不发送建单或上传请求。",
+        "example": "用户：刚才那笔到底建好了没？只读原回执，不创建新单。使用对应请求已存在的 operationId，不向用户索要内部编号。"
+      },
+      {
+        "command": "PreviewCalendar",
+        "commandIdentifier": "PreviewCalendar",
+        "description": "用户问能不能拍、还有没有空档时直接调用。把 date（今天/明天/后天或 YYYY-MM-DD）、windowStart/windowEnd（HH:mm）、durationMinutes（整数）和 mode 平铺传入，不用 query_json、不带 operationId。问一段完整时间是否可用用 exact，找窗口内连续时间用 find。没指定资源时不传 resourceId，服务端只在有唯一获授权资源时自动选择；没指定时区时按工作室北京时间。明确指定的资源或时区原样保留。查档无须批准，不建单、不排期；只按回执回答。",
+        "example": "用户：明天下午两点到六点找一个小时拍摄。\n原生参数：{\"tool_name\":\"JsoPendingOrder\",\"command\":\"PreviewCalendar\",\"date\":\"明天\",\"windowStart\":\"14:00\",\"windowEnd\":\"18:00\",\"durationMinutes\":60,\"mode\":\"find\"}\n用户：明天14:00到16:00整段能拍吗？\n原生参数：{\"tool_name\":\"JsoPendingOrder\",\"command\":\"PreviewCalendar\",\"date\":\"明天\",\"windowStart\":\"14:00\",\"windowEnd\":\"16:00\",\"durationMinutes\":120,\"mode\":\"exact\"}",
+        "parameters": [
+          {
+            "name": "date",
+            "type": "string",
+            "required": true,
+            "description": "用户指定日期；相对日期保留今天/明天/后天，也可用 YYYY-MM-DD。"
+          },
+          {
+            "name": "windowStart",
+            "type": "string",
+            "required": true,
+            "description": "开始时间 HH:mm。"
+          },
+          {
+            "name": "windowEnd",
+            "type": "string",
+            "required": true,
+            "description": "结束时间 HH:mm。"
+          },
+          {
+            "name": "durationMinutes",
+            "type": "integer",
+            "required": true,
+            "description": "连续拍摄分钟数。exact 时用整段长度。"
+          },
+          {
+            "name": "mode",
+            "type": "string",
+            "required": true,
+            "description": "find 找窗口内一段，exact 核对整个明确时段。"
+          },
+          {
+            "name": "resourceId",
+            "type": "string",
+            "required": false,
+            "description": "只有明确知道且需要指定资源时才传；唯一获授权资源由服务端选，不查配置文件。"
+          },
+          {
+            "name": "timeZone",
+            "type": "string",
+            "required": false,
+            "description": "用户明确指定才传；否则用工作室北京时间。"
+          }
+        ]
+      },
+      {
+        "command": "ReadCalendarRange",
+        "commandIdentifier": "ReadCalendarRange",
+        "description": "看工作室一整天、本周、下周或连续若干天的档期用本只读命令，不要按时段猜、不要循环探测。直接使用平铺参数：command=ReadCalendarRange；mode=day 时 date=今天/明天/后天或 YYYY-MM-DD；mode=week 时 date=本周/下周或这一周内的某一天，结果周一到周日；mode=range 时传 startDate 和 endDate（含首尾，最多七天）。单一已授权工作室可省略 resourceId；用户未指定时区可省略 timeZone（默认北京时间），明确指定则按原值传，不擅自转换。结果每段都是北京时间：booked 已排拍摄、buffer 拍后缓冲、held 草稿临时占用（不是正式已排）、free 营业但未占用、break 营业块间休息、off_hours 非营业。free 不是可承诺的档期；指定时长或时段时仍用 PreviewCalendar 核对，且不能擅自排。无需批准、不建单、不改排。"
+      },
+      {
+        "command": "PrepareExactSchedule",
+        "commandIdentifier": "PrepareExactSchedule",
+        "description": "为单个明确的待排工单核对唯一准确时段，只读。平铺参数：requestId、date（YYYY-MM-DD）、windowStart、windowEnd（HH:mm）、timeZone（明确的北京时间，可用 Asia/Shanghai）；resourceId 单一授权时可省。确认是哪张单、哪天、几点；缺关键字段就问，不选替代。仅当 Jenn 明确要求正式排期，才走下一步可信审批；看空闲或询问可不可排时只读。"
+      },
+      {
+        "command": "CommitExactSchedule",
+        "commandIdentifier": "CommitExactSchedule",
+        "description": "仅在 Jenn 明确要求正式排期时，用本 Work 的 PrepareExactSchedule 结果申请一次原生可信人类批准。平铺参数原样带 requestId、resourceId、date、windowStart、windowEnd、timeZone、operationId、previewDigest、expectedScheduleRevision、expectedProjectionRevision、bufferAfterMinutes；无字段可猜、可改或可省。界面会显示待批准。只写这一张单这一时段；拒绝或冲突就停，不擅换时间。拿不到回执只查原 operationId，不重发。回执若显示当前已取消或改期，要与当时排过分开说。"
+      },
+      {
+        "command": "ReadExactScheduleReceipt",
+        "commandIdentifier": "ReadExactScheduleReceipt",
+        "description": "用原 operationId 只查正式排期回执和当前状态。没有正式单号及回执不说已排。无回执不等于没写入，不换编号、不重发、不改时间。"
+      },
+      {
+        "command": "PrepareOrderEdit",
+        "commandIdentifier": "PrepareOrderEdit",
+        "description": "仅查指定现有待排单是否可编辑及当前版本。输入 operationId（为这次修改生成稳定编号）、requestId（JSO 工单号或现有 ID）。读出版本和可改字段后准备一次正式批准。",
+        "example": "用户要修一张未排期的工单时，先用已知工单编号查可编辑性；工具侧生成并保留本次操作编号，不要求用户提供内部编号。"
+      },
+      {
+        "command": "EditPendingOrder",
+        "commandIdentifier": "EditPendingOrder",
+        "description": "只允许未排期、未开始的开放平面工单。operationId 必须与 edit_json 一致；edit_json 包含 requestId、expectedScheduleRevision、expectedProjectionRevision，和 shootingInstructions（拍摄简述）和/或 deliverableCount（成片张数）。版本必须来自 PrepareOrderEdit；冲突不自动覆盖或重试。只经一次可信人类确认，绝不改附件、其他字段、排期。"
+      },
+      {
+        "command": "ReadOrderEditReceipt",
+        "commandIdentifier": "ReadOrderEditReceipt",
+        "description": "仅用原 operationId 读回正式编辑回执；不重发修改。"
+      },
+      {
+        "command": "PreviewReschedule",
+        "commandIdentifier": "PreviewReschedule",
+        "description": "正式 JSO 单场改期建议，只读，不改排期。operationId 和 query_json.operationId 一致；query_json 需 resourceId、scheduleItemId，另择 shiftMinutes（同日平移，保留拍摄时长）或 date、windowStart/windowEnd、timeZone（明确原用户时区和完整拟改时间）。说清原时段、拟改、缓冲及未改；不能改则不要猜替代时段。"
+      },
+      {
+        "command": "ReadShootingProgress",
+        "commandIdentifier": "ReadShootingProgress",
+        "description": "只按 requestId 查正式拍摄状态和独立的成片路径登记。拍摄完成不等于交付；普通工单没有绑定权威颜色时明示未纳入登记。路径从不代表同事有权限访问。",
+        "example": "用户：这单拍到哪一步了？已有 JSO 单号时直接查。\n原生参数：{\"tool_name\":\"JsoPendingOrder\",\"command\":\"ReadShootingProgress\",\"requestId\":\"JSO-工单编号\"}",
+        "parameters": [
+          {
+            "name": "requestId",
+            "type": "string",
+            "required": true,
+            "description": "已经知道的正式 JSO 工单编号。"
+          }
+        ]
+      },
+      {
+        "command": "RecordSharedDriveDelivery",
+        "commandIdentifier": "RecordSharedDriveDelivery",
+        "description": "仅为 Jenn 明确确认已完成的成片登记公司共享盘路径，不传文件、不通知。operationId 用 JSO-DELIVERY: 开头的稳定编号，delivery_json 只含 operationId、orderId、sku、color、version、path。仅限已拍完且关联正式 Studio Shooting 原始工单、SKU 和颜色，路径必须现有授权共享根；无来源或颜色不确定不能登记。一次可信人类确认，不重放。"
+      },
+      {
+        "command": "ReadDeliveryRegistrationReceipt",
+        "commandIdentifier": "ReadDeliveryRegistrationReceipt",
+        "description": "仅按原 JSO-DELIVERY: operationId 查询路径登记回执。不写、不通知、不验证路径访问权限。"
+      }
+    ]
+  }
+}

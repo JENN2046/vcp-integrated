@@ -42,6 +42,8 @@ async function createStdioContext(plugin,config,nativeContext){
  if(plugin.nativeConversation?.protocol!=='trusted-conversation-v1')return null;
  const native=admitted.get(nativeContext);
  if(nativeContext&&(!native||native.toolName!==plugin.name||plugin.nativeConversation.allowNativeActions===false))throw Error('NATIVE_CONTEXT_REQUIRED');
+ const jso=plugin.name==='JennShootingOperations'?require('./jsoReadAuthority').bindRead(plugin):null;
+ if(jso)config=jso.config;
  const agentCommands=plugin.nativeConversation.agentCommands;
  const endpoint=new URL(config.JSO_LOCAL_AGENT_ENDPOINT);
  if(endpoint.protocol!=='http:'||!['127.0.0.1','[::1]'].includes(endpoint.hostname)||endpoint.pathname!=='/api/v2/agent/tools'||endpoint.username||endpoint.password||endpoint.search||endpoint.hash)throw Error('JSO_LOCAL_BINDING_INVALID');
@@ -52,6 +54,9 @@ async function createStdioContext(plugin,config,nativeContext){
   const send=(status,value)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
   if(req.method!=='POST'||req.headers.authorization!=='Bearer '+capability)return send(403,{ok:false,code:'INVOCATION_CONTEXT_REQUIRED'});
   try{let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>270336)return send(413,{ok:false});}const body=JSON.parse(raw);let route,authorization,payload;
+   if(jso){
+    try{body.args=jso.accept(body);}catch{return send(403,{ok:false,code:'FORBIDDEN'});}
+   }
    if(body.kind==='agent'){
     payload=body.args;if(!payload||Object.keys(payload).sort().join(',')!=='command,payload_json')return send(400,{ok:false,code:'INVALID_AGENT_ARGUMENTS'});
     if(agentCommands!==undefined&&(!Array.isArray(agentCommands)||!agentCommands.includes(payload.command)))return send(403,{ok:false,code:'AGENT_COMMAND_NOT_ALLOWED'});
@@ -64,7 +69,23 @@ async function createStdioContext(plugin,config,nativeContext){
     route='/api/v2/agent/'+body.kind;authorization=native.credential;payload=body.kind==='owner-delegation'?body.payload:undefined;
     if(payload&&(!resources.includes(payload.command?.resourceId)||payload.assistantSubjectId!==config.JSO_ASSISTANT_SUBJECT_ID))return send(403,{ok:false,code:'FORBIDDEN'});
    }else return send(400,{ok:false,code:'INVALID_INVOCATION_REQUEST'});
-   const result=await fetch(endpoint.origin+route,{method:payload?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(15000),headers:{authorization,'content-type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{})});const value=await result.json();if((payload?.command==='read_receipt'&&value.ok===true&&(value.kind!=='reschedule'||!resources.includes(value.receipt?.resourceId)))||(value.receipt?.resourceId&&!resources.includes(value.receipt.resourceId)))return send(403,{ok:false,code:'FORBIDDEN'});send(200,value);
+   const timeout=AbortSignal.timeout(15000);
+   const result=await fetch(endpoint.origin+route,{
+    method:payload?'POST':'GET',redirect:'error',
+    signal:jso?.signal?AbortSignal.any([jso.signal,timeout]):timeout,
+    headers:{authorization,'content-type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{})
+   });
+   const value=await result.json();
+   if(jso){
+    jso.check();
+    if(!result.ok&&value?.ok!==false)return send(503,{ok:false,code:'SERVICE_RESULT_INVALID'});
+    if(value?.ok===true){
+     if(value.agent?.action!==payload.command||value.agent.mode!=='planner')return send(503,{ok:false,code:'SERVICE_RESULT_INVALID'});
+     try{return send(200,require('../ShootingOperationsPackages/JsoAgentAdapter/readState.cjs').projectRead(value,payload));}
+     catch{return send(403,{ok:false,code:'FORBIDDEN'});}
+    }
+   }
+   if((payload?.command==='read_receipt'&&value.ok===true&&(value.kind!=='reschedule'||!resources.includes(value.receipt?.resourceId)))||(value.receipt?.resourceId&&!resources.includes(value.receipt.resourceId)))return send(403,{ok:false,code:'FORBIDDEN'});send(200,value);
   }catch{send(503,{ok:false,code:'INVOCATION_RESULT_UNKNOWN'});}
  });
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
