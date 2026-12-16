@@ -796,7 +796,26 @@ function buildNativeCorrectionPrompt(diagnostics) {
   ].join('\n');
 }
 
+// A final response at the batch ceiling can only supply prose. Keep the
+// injected parser for inspection, including legacy adapters with parse() only.
+function terminalProse(content, ToolCallParser, pluginManager) {
+  const parser = typeof ToolCallParser?.stripReasoningBlocks === 'function' ? ToolCallParser : require('./toolCallParser');
+  const text = parser.stripReasoningBlocks(content);
+  const trimmed = text.trimEnd();
+  if (!trimmed || /(?:^|\n)[ \t]*<\s*\/?\s*(?:tool_call|function|parameter)$/i.test(trimmed)) return null;
+  // A literal example in quoted Markdown is not a tool request.
+  const marker = /<<<\s*\[|\[(?:END_)?TOOL_REQUEST\]|seed:\s*tool_call|<\s*\/?\s*(?:tool_call|function|parameter)(?:\s|=|>)/gi;
+  const protectedRanges = collectProtectedRanges(text);
+  for (const match of text.matchAll(marker)) {
+    if (!protectedRanges.some(range => range.start <= match.index && match.index + match[0].length <= range.end)) return null;
+  }
+  const { validCalls, protocolErrors, hasUnclosedBlock } =
+    inspectTextToolCalls(text, { ToolCallParser, pluginManager });
+  return validCalls.length || protocolErrors.length || hasUnclosedBlock ? null : text;
+}
+
 module.exports = {
+  terminalProse,
   DEFAULT_MAX_CORRECTION_RETRIES,
   getMaxCorrectionRetries,
   isKnownAgentOrReservedRole,

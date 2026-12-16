@@ -286,12 +286,13 @@ test('OneRing：显式失败禁止 insert/update/摘要，成功及旧入口兼�
   const sandbox = {
     module: { exports: {} }, __dirname: path.dirname(filename), console, process,
     require: name => {
+      if (name === "./nativeState") return require("../Plugin/OneRing/nativeState");
       if (name === './OneRingDB.js') return fakeDb;
       if (name === './OneRingMemo.js') return { DEFAULT_CONFIG: {}, scheduleAutoGenerate: () => calls.push(['memo']) };
       if (name === './OneRingSnapshot.js') return { contentHash: text => text };
       if (name === './OneRingFuzzy.js') return { extractText: text => text };
       if (name.startsWith('./') || name === 'chokidar') return {};
-      return require(name);
+      return require('node:module').createRequire(filename)(name);
     }
   };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), sandbox, { filename });
@@ -315,4 +316,38 @@ test('OneRing：显式失败禁止 insert/update/摘要，成功及旧入口兼�
   calls.length = 0;
   await ring.recordAIResponse(meta, 'legacy');
   assert.deepEqual(calls, [['update', 42, 'legacy'], ['complete', 'pending']]);
+});
+test('非流式：达工具轮数边界仍发送最后已返回的正文、终态和模型回执', async () => {
+  const res = response();
+  let raw, requests = 0, executions = 0;
+  res.send = buffer => { raw = JSON.parse(Buffer.from(buffer).toString()); res.end(); };
+  const packet = {
+    id: 'terminal-window',
+    choices: [{ finish_reason: 'stop', native_finish_reason: 'end_turn',
+      message: { role: 'assistant', content: [{ type: 'text', text: '完成。' }] } }],
+    usage: { total_tokens: 17 }
+  };
+  const ctx = context({
+    maxVCPLoopNonStream: 1,
+    toolExecutor: { executeAll: async () => {
+      executions++;
+      return [{ success: true, content: [{ type: 'text', text: 'ok' }] }];
+    } },
+    fetchWithRetry: async () => {
+      requests++;
+      return { ok: true, arrayBuffer: async () => Buffer.from(JSON.stringify(packet)) };
+    }
+  });
+  const first = {id:'tool-window', choices:[{message:{content:'TOOL'},finish_reason:'stop',native_finish_reason:'tool_calls'}]};
+  const result = await new NonStreamHandler(ctx).handle({}, res,
+    { ok: true, arrayBuffer: async () => Buffer.from(JSON.stringify(first)) });
+  assert.equal(result.completed, true);
+  assert.equal(result.content, '完成。');
+  assert.equal(raw.choices[0].finish_reason, 'stop');
+  assert.equal(raw.choices[0].native_finish_reason, 'end_turn');
+  assert.match(raw.choices[0].message.content, /完成。$/);
+  assert.equal(raw.id, packet.id);
+  assert.deepEqual(raw.usage, packet.usage);
+  assert.equal(executions, 1);
+  assert.equal(requests, 1);
 });

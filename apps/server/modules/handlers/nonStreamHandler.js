@@ -16,6 +16,7 @@ const {
 } = require('../vcpLoop/residentPresentation.js');
 const { NATIVE_CALL_ID, isMalformedFunctionCall, entriesOf, admitNativeCalls, rejectionNotice, prepareNativeToolMessages } = require('../nativeToolLoop');
 const protocolCorrection = require('../vcpLoop/protocolCorrection');
+const DefaultToolCallParser = require('../vcpLoop/toolCallParser');
 const { gateBusyAt } = require('../vcpLoop/breakpointCompaction');
 
 const {
@@ -98,7 +99,10 @@ function isReasoningOnlyNonStreamResponse(rawResponseText) {
 }
 
 function readScopedText(rawResponseText) {
-  const { parsedJson, message, choice } = parseNonStreamResponse(rawResponseText);
+  return readScopedResponse(parseNonStreamResponse(rawResponseText));
+}
+
+function readScopedResponse({ parsedJson, message, choice }) {
   if (!parsedJson) return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_INVALID_JSON' };
   if (parsedJson.error || !message || isMalformedFunctionCall(choice) || hasNativeToolCallPayload(message)) {
     return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_INVALID_MESSAGE' };
@@ -122,6 +126,20 @@ function readScopedText(rawResponseText) {
     return { completed: false, errorCode: 'UPSTREAM_NONSTREAM_NOT_STOPPED' };
   }
   return { completed: true, content, aiText: content };
+}
+
+function terminalTextAfterLastBatch(response, ToolCallParser, pluginManager) {
+  const { message, choice } = response;
+  const terminal = readScopedResponse(response);
+  if (!terminal.completed || entriesOf(message).length ||
+      (message.role != null && message.role !== 'assistant') ||
+      (choice.native_finish_reason != null &&
+        (typeof choice.native_finish_reason !== 'string' ||
+          !/^(?:stop|end_turn|stop_sequence|completed|eos|eos_token)$/i.test(choice.native_finish_reason))) ||
+      (Array.isArray(message.content) && message.content.some(part =>
+        typeof part !== 'string' && !(part?.type === 'text' && typeof part.text === 'string')))) return null;
+
+  return protocolCorrection.terminalProse(terminal.content, ToolCallParser || DefaultToolCallParser, pluginManager);
 }
 
 async function readNonStreamResponseWithSemanticRetry({
@@ -770,7 +788,7 @@ class NonStreamHandler {
           if (sink.isClosed() || abortController?.signal.aborted) break;
           const recursionReadResult = await readNonStreamResponseWithSemanticRetry({
             fetchResponse: () => fetchNonStreamCompletion(recursionBody, `archery_error_depth_${recursionDepth}`, recursionDepth + 2),
-            retries: apiRetries,
+            retries: recursionDepth + 1 >= maxRecursion ? 1 : apiRetries,
             delay: apiRetryDelay,
             debugMode: DEBUG_MODE,
             label: `archery_error_depth_${recursionDepth}`,
@@ -932,7 +950,7 @@ class NonStreamHandler {
         if (sink.isClosed() || abortController?.signal.aborted) break;
         const recursionReadResult = await readNonStreamResponseWithSemanticRetry({
           fetchResponse: () => fetchNonStreamCompletion(recursionBody, `tool_loop_depth_${recursionDepth}`, recursionDepth + 2),
-          retries: apiRetries,
+          retries: recursionDepth + 1 >= maxRecursion ? 1 : apiRetries,
           delay: apiRetryDelay,
           debugMode: DEBUG_MODE,
           label: `tool_loop_depth_${recursionDepth}`,
@@ -978,10 +996,27 @@ class NonStreamHandler {
       recursionDepth++;
     } while (recursionDepth < maxRecursion && !(abortController && abortController.signal.aborted));
 
+    // The last allowed tool batch has already asked the model for a reply.
+    // Accept only its terminal prose, without another tool pass or fetch.
+    let boundaryReply;
+    if (recursionDepth >= maxRecursion && validUpstreamTurns &&
+        !delegationBudgetStop && !abortController?.signal.aborted && !sink.isClosed()) {
+      const terminal = terminalTextAfterLastBatch(currentParsedResponse, ToolCallParser, pluginManager);
+      if (terminal !== null) {
+        if (oneRingAssistantTurnParts.at(-1) === currentAIContentForLoop) oneRingAssistantTurnParts.pop();
+        oneRingAssistantTurnParts.push(terminal);
+        currentAIContentForLoop = terminal;
+        const visible = extractClientContent({ ...currentParsedResponse.message, content: terminal }, '', currentParsedResponse.choice);
+        conversationHistoryForClient.push('\n' + visible);
+        boundaryReply = currentParsedResponse.parsedJson;
+        completed = true;
+      }
+    }
+    const finalFinishReason = !completed && recursionDepth >= maxRecursion ? 'length' : 'stop';
     const finalContentForClient = conversationHistoryForClient.join('');
     let finalJsonResponse;
     try {
-      finalJsonResponse = nativeTerminalResponse || JSON.parse(aiResponseText);
+      finalJsonResponse = nativeTerminalResponse || boundaryReply || JSON.parse(aiResponseText);
 
       const choice0 = finalJsonResponse.choices?.[0];
       const msg0 = choice0?.message;
@@ -1003,11 +1038,11 @@ class NonStreamHandler {
         }
       }
       if (!preserveNativeToolTurn) {
-        finalJsonResponse.choices[0].finish_reason = recursionDepth >= maxRecursion ? 'length' : 'stop';
+        finalJsonResponse.choices[0].finish_reason = finalFinishReason;
       }
     } catch (e) {
       finalJsonResponse = {
-        choices: [{ index: 0, message: { role: 'assistant', content: finalContentForClient }, finish_reason: recursionDepth >= maxRecursion ? 'length' : 'stop' }]
+        choices: [{ index: 0, message: { role: 'assistant', content: finalContentForClient }, finish_reason: finalFinishReason }]
       };
     }
 
