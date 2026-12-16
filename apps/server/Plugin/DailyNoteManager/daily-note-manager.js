@@ -942,6 +942,7 @@ module.exports = {
     initialize,
     setDependencies,
     processToolCall,
+    describeScope() { return null; }, // A workspace grant does not include this resource.
     assertCoreAuthority,
     shutdown
 };

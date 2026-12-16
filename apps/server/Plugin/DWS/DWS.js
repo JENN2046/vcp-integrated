@@ -178,6 +178,7 @@ function configured() {
 }
 module.exports = {
     version, createTool,
+    describeScope() { return null; }, // A workspace grant does not include this resource.
     assertCoreAuthority: args => configured().assertCoreAuthority(args),
     async processToolCall(args) { return { status: 'success', result: await configured().execute(args) }; }
 };

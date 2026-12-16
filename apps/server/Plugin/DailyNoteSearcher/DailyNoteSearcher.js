@@ -413,6 +413,7 @@ function getServiceEndpoint() {
 // before PluginManager reaches shutdown(), Rust observes EOF and exits itself.
 
 module.exports = {
+    describeScope() { return null; }, // A workspace grant does not include this resource.
     assertCoreAuthority,
     initialize,
     processToolCall,

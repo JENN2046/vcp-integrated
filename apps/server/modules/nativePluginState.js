@@ -113,6 +113,14 @@ function stateMatchesContract(manifest, previous) {
     // catalog. Core still denies it, and HumanTool separately requires an
     // exact action grant. Existing enablement and config remain compatible.
     const commands = manifest.capabilities?.invocationCommands;
+    // Only the isolated resolver's read-only catalog entry changed. The
+    // workspace binding and per-call native authority remain mandatory.
+    if (manifest.name==='ProjectForge' && manifest.entryPoint?.script==='index.cjs' && Array.isArray(commands)) {
+        const prior=commands.filter(c=>c.command!=='ListWorkspaces');
+        return prior.length===commands.length-1 && previous===contract({
+            ...manifest, capabilities:{...manifest.capabilities,invocationCommands:prior}
+        });
+    }
     if (manifest.name !== 'DailyNoteManager' || !Array.isArray(commands)) return false;
     const beforeArchive = commands.filter(entry => entry.commandIdentifier !== 'archive');
     return beforeArchive.length === commands.length - 1 && contract({

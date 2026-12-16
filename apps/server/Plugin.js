@@ -1932,9 +1932,12 @@ class PluginManager extends EventEmitter {
                 continue;
             }
             const {plugin,service}=route;
-            const info=service.describeScope ? service.describeScope(Object.freeze({...scope})) :
-                plugin.capabilities?.invocationCommands || plugin.description;
-            if (info && (!Array.isArray(info)||info.length)) tools.push({name,info});
+            try {
+                if (typeof service.processToolCall!=='function' || this.toolAvailability(plugin).issue) continue;
+                const info=service.describeScope ? service.describeScope(Object.freeze({...scope})) :
+                    plugin.capabilities?.invocationCommands || plugin.description;
+                if (info && (!Array.isArray(info)||info.length)) tools.push({name,info});
+            } catch { /* Missing optional descriptions cannot stall the other native tools. */ }
         }
         return tools;
     }

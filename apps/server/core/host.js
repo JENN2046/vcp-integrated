@@ -114,7 +114,10 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
                             fingerprint=msg.fingerprint;
                             native.attach(core,remoteOrigin,{...env,VCP_CORE_R3_FINGERPRINT:fingerprint});
                         }
-                        if(core.commitments && fingerprint===msg.fingerprint)
+                        // A verified signer can revoke itself even when the separate
+                        // responsibility store is unavailable. Never open a new enrollment then.
+                        if(fingerprint===msg.fingerprint && (core.commitments ||
+                            core.remote.trustedHuman?.admission.store.enrollmentStatus(fingerprint,'vcp_chat.c2.r3')==='enrolled'))
                             process.send({kind:'registration-ready',fingerprint});
                     } catch(error) {
                         core.commitmentUnavailable=true;

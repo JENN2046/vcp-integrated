@@ -3768,3 +3768,40 @@ test('public Git history replay: same revision stays quiet and a changed origina
     t.diagnostic(JSON.stringify({source:remote,mode:'historical ls-remote replay, synthetic model',id,evidence,
         observations:advertised.length,workCount:r3Rows(f).length,modelCalls:provider.calls.length,gitCalls}));
 });
+
+test('a natural handoff is a proposal only; the acknowledgement and revision belong to the readable origin',async t=>{
+    const {f,a,b,send,state,control}=await setup(t,true,'review-model');
+    const goal='请接手工程，查明问题并按项目说明设计验证。';
+    const messageId=await send(a,goal);
+    const itemId=randomUUID();
+    const work=f.core.store.db.prepare('SELECT frozen_config_json FROM works WHERE user_message_id=?').get(messageId);
+    assert.equal(JSON.parse(work.frozen_config_json).proposalOnly,true);
+    assert.equal((await state(a)).items.length,0);
+    await control(a,{kind:'accept',messageId,operationId:itemId,expected:0});
+    const [item]=(await state(b)).items;
+    assert.equal(item.originalGoal,goal);
+    assert.equal(item.intentVersion,1);
+    assert.ok(item.understanding);
+    const revision=await send(b,'请改为只验证现有行为。');
+    await control(b,{kind:'revise',messageId:revision,operationId:randomUUID(),expected:1,id:itemId});
+    const [revised]=(await state(a)).items;
+    assert.equal(revised.originalGoal,goal);
+    assert.equal(revised.intentVersion,2);
+    assert.equal(revised.understanding,undefined);
+    f.core.store.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(messageId);
+    const [redacted]=(await state(b)).items;
+    assert.equal(redacted.goal,null);
+    assert.equal(redacted.originalGoal,undefined);
+    assert.equal(redacted.progress,undefined);
+});
+
+test('only the isolated resolver read can be added to the old ProjectForge catalog without changing its state',()=>{
+    const state=require(BOX+'/modules/nativePluginState');
+    const manifest=JSON.parse(require('node:fs').readFileSync(BOX+'/Plugin/ProjectForge/plugin-manifest.json.block','utf8'));
+    const without=command=>({...manifest,capabilities:{...manifest.capabilities,invocationCommands:
+        manifest.capabilities.invocationCommands.filter(c=>c.command!==command)}});
+    const record={name:manifest.name,manifest,enabled:true};
+    const old={name:manifest.name,enabled:false,contract:state.contract(without('ListWorkspaces'))};
+    assert.equal(state.apply(record,old).enabled,false);
+    assert.equal(state.apply(record,{...old,contract:state.contract(without('Develop'))}).staleState,true);
+});
