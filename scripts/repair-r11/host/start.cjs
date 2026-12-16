@@ -5,7 +5,7 @@ const path = require('node:path');
 const https = require('node:https');
 const http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
-const { host, core, origin, tls, http: port, files, model } = require('./settings.cjs');
+const { qa, host, core, origin, tls, http: port, files, model } = require('./settings.cjs');
 const address = '127.0.0.1';
 const server = host + '/apps/server';
 const source = path.resolve(__dirname, '../../..');
@@ -38,7 +38,8 @@ function launch(vault) {
         VCP_CORE_AA_HIGHLIGHTS: '1', VCP_CORE_REMOTE_SESSION_HOURS: '720',
         VCP_CORE_CDS_BINARY: host + '/apps/desktop/modules/services/chatDataService/bin/linux-x64/vcp_chat_data_service',
         VCP_EMOJI_LIST_DIR: host + '/emoji', VCP_PLUGIN_DATA_DIR: host + '/plugins', VCP_NATIVE_PLUGIN_STATE_DIR: host + '/plugin-state',
-        VCP_TOOL_CALL_RECORDS_CONFIG_PATH: host + '/records.json', VCP_TOOL_CALL_RECORDS_DB_PATH: host + '/records.sqlite',
+        VCP_TOOL_CALL_RECORDS_CONFIG_PATH: host + (qa ? '/qa-records.json' : '/tool-records.json'),
+        VCP_TOOL_CALL_RECORDS_DB_PATH: host + (qa ? '/records.sqlite' : '/tool-records.sqlite'),
         AA_NATIVE_STATE_DIR: host + '/aa', RAG_NATIVE_STATE_DIR: host + '/rag', ONERING_NATIVE_STATE_DIR: host + '/onering',
         KNOWLEDGEBASE_ROOT_PATH: host + '/diary', KNOWLEDGEBASE_STORE_PATH: host + '/vector',
         WhitelistEmbeddingModel: 'gemini-embedding-2', VECTORDB_DIMENSION: '3072', TDB_KNOWLEDGE_ENABLED: 'false',

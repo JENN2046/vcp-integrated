@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
-const { host, core, model, files } = require('./settings.cjs');
+const { host, core, model, files, qa } = require('./settings.cjs');
 const token = () => randomBytes(32).toString('hex');
 const server = path.resolve(__dirname, '../../../apps/server');
 
@@ -25,7 +25,7 @@ async function seed() {
             systemPrompt: '你是诺宝，和 Jenn 一起在 Linux 隔离工作区协作。仅处理合成资料，禁止外部访问。工作区绝对路径为 ' + files +
                 '。使用 ServerFileOperator 操作其中的文件，先检查再写入。需要工具时使用 VCP 原生格式，等待真实回执再报告。' +
                 '\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerFileOperator「末」,\ncommand:「始」ListAllowedDirectories「末」\n<<<[END_TOOL_REQUEST]>>>' +
-                '\n可联系小竹 (AgentAssistant)，使用 VCPTaskAssistant、ScheduleManager、LightMemo。日记本为 nobao。',
+                '\n可联系小竹 (AgentAssistant)，使用 VCPTaskAssistant、ScheduleManager、LightMemo。仅读取合成日记本 nobao，不写入长期记忆。',
             executionPolicy: { userName: 'Jenn', enableVcpToolInjection: true }
         };
         if (!local.ownerRecord(ownerType, ownerId)) await local.defineAgent(ownerId, { config }, () => {});
@@ -52,9 +52,17 @@ async function prepare() {
     create(host + '/apps/server/config.env', '# R1.1 isolated ToolBox\n');
     create(host + '/aa/config.json', { agents: [{ baseName: 'ZHU', chineseName: '小竹', modelId: model,
         systemPrompt: '你是小竹，协助诺宝核对合成任务。仅处理本机隔离资料。', maxOutputTokens: 4096 }] });
-    create(host + '/core/native-capability-grants.json', { version: 3, workspace: core.VCP_CORE_WORKSPACE,
-        agents: { nobao: { diaries: ['nobao'] } }, personalMemory: { nobao: 'nobao' } });
-    create(host + '/records.json', { enabled: true, captureMultimodal: false, autoCleanupEnabled: false });
+    // v3 implicitly admits a personal write domain. This profile needs explicit reads only.
+    create(host + '/core/native-capability-grants.json', { version: 2, workspace: core.VCP_CORE_WORKSPACE,
+        agents: { nobao: { diaries: ['nobao'] } } });
+    create(host + (qa ? '/qa-records.json' : '/tool-records.json'), {
+        enabled: qa, captureMultimodal: false, autoCleanupEnabled: false
+    });
+    // DynamicToolRegistry embeds every category and plugin at first launch by default.
+    // Choose native keyword classification without disabling diary retrieval.
+    const tools = '/apps/server/ToolConfigs/dynamic_tool_bridge.config.json';
+    fs.mkdirSync(path.dirname(host + tools), { recursive: true });
+    create(host + tools, { ...JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../..') + tools)), useRagEmbeddings: false });
     process.env.VCP_NATIVE_PLUGIN_STATE_DIR = host + '/plugin-state';
     const state = require('../../../apps/server/modules/nativePluginState');
     const { discoverLegacyManifestRecordsFromRoot } = require('../../../apps/server/modules/pluginRootResolver');

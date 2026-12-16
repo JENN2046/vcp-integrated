@@ -11,4 +11,6 @@ const core = {
     VCP_CORE_DATA_DIR: path.join(host, 'core'), VCP_CORE_REMOTE_ORIGIN: origin,
     VCP_CORE_MODE: 'remote', VCP_CORE_WORKSPACE: 'repair11'
 };
-module.exports = { root, host, core, origin, tls, http, model: 'doubao-seed-2.1-pro', files: path.join(root, 'workspace') };
+const testPort = Number(process.env.R11_TEST_PORT);
+const qa = Number.isInteger(testPort) && testPort >= 1024 && testPort <= 65535;
+module.exports = { qa, root, host, core, origin, tls, http, model: 'doubao-seed-2.1-pro', files: path.join(root, 'workspace') };
