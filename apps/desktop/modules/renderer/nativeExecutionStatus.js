@@ -294,7 +294,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         const current = value.connection === 'online' && value.freshness === 'current';
         const actionable = attention.find(job => canRelease(value, job) && typeof api.abandonSharedSend === 'function');
         const needsAttention = executions.some(job => !['completed','cancelled','review_released'].includes(job.state));
-        panel.hidden = !hasTasks && !displayed.some(job => job.continuity?.observations?.length) && !needsAttention && !value.local?.pendingOperations &&
+        panel.hidden = !value.otherReviews && !hasTasks && !displayed.some(job => job.continuity?.observations?.length) && !needsAttention && !value.local?.pendingOperations &&
             !value.local?.blockedOperations && !value.local?.pendingLocalCommit;
         if (panel.hidden) panel.open = false;
         const network = value.connection === 'offline' ? ' · 离线' : !current ? ' · 暂未更新' : '';
@@ -305,6 +305,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         summary.textContent = '任务状态' + network +
             (attention.length ? ' · ' + attention.length + ' 项待核对' + responsibility :
                 reviews.length ? ' · 工作室历史记录（普通聊天请新建话题）' : '');
+        if (current && value.otherReviews) summary.textContent += ' · 同一助手另有 '+value.otherReviews+' 个话题待核对';
         local.textContent = localDeliveryText(value.local);
         local.hidden = !local.textContent;
         if (actionable) {
@@ -352,7 +353,10 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             row.dataset.workState = job.state;
             const content = document.createDocumentFragment();
             const completed = job.replyMessageId ? '回复已保存' : '主请求已结束';
-            const state = job.persistence ? (job.persistence.state==='retrying'?'正在恢复':'恢复暂停') : job.state === 'completed' ? completed : labels[job.state] || `状态：${job.state}`;
+            const state = job.errorCode==='UPSTREAM_RATE_WAIT' ? '上游限流，30 秒后核对并最多继续一次' :
+                job.state==='failed' && job.errorCode==='UPSTREAM_INCOMPLETE' ? '答复未完成，可继续提问' :
+                job.state==='failed' && job.errorCode==='EXECUTION_UNCONFIRMED' ? '回复未保存，上游结果未知，未重发' :
+                job.persistence ? (job.persistence.state==='retrying'?'正在恢复':'恢复暂停') : job.state === 'completed' ? completed : labels[job.state] || `状态：${job.state}`;
             const created = observedTime(job.createdAt);
             const title = document.createElement('strong');
             title.textContent = (job.recovery?.kind === 'history' ? '工作室历史记录' : state) + (created ? ' · ' + created.toLocaleString('zh-CN', { hour12: false }) : '');

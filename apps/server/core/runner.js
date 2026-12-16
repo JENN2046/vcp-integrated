@@ -92,6 +92,8 @@ class CoreRunner {
                     if (this.running.has(work.conversation_id)) return false;
                     if (notify) affected.push(work);
                     return true;
+                }, work=>{
+                    if (!JSON.parse(work.frozen_config_json).reviewDiscussion) this.flowlock.endWork(work);
                 });
         } catch(error) {
             if (!isContention(error) && !notify) throw error;
@@ -517,10 +519,10 @@ class CoreRunner {
             if (state.error_code===rateWait && state.status==='running' && (!signal.aborted || this.draining) &&
                 (this.draining || work.error_code!==rateWait) && pendingRefusal(this.store,state))
                 return this.store.setState(id,'queued',rateWait);
-            if (state.error_code===rateWait && state.status==='running' && !this.store.hasEffects(id))
-                return this.store.setState(id,'failed',errorCode || 'REFUSAL_SOURCE_CHANGED');
             if (errorCode === 'WORK_AUTHORITY_PENDING' && !state.dispatched && !signal.aborted) return this.store.setState(id, 'queued');
             if (!config.game && !discussion) this.flowlock.endWork(work);
+            if (state.error_code===rateWait && state.status==='running' && !this.store.hasEffects(id))
+                return this.store.setState(id,'failed',signal.aborted ? 'REFUSAL_SOURCE_CHANGED' : errorCode || 'REFUSAL_SOURCE_CHANGED');
             if (errorCode === 'WORK_AUTHORITY_PENDING' && state.dispatched) return this.store.review(id, 'EXECUTION_UNCONFIRMED');
             if (this.store.unresolved(id)) return this.store.review(id, 'TOOL_EXECUTION_UNCONFIRMED');
             if (['CORE_PROVIDER_OUTCOME_UNKNOWN', 'CORE_COMPACTION_OUTCOME_UNKNOWN'].includes(errorCode)) return this.store.review(id, errorCode);

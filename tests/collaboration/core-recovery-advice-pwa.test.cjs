@@ -10,7 +10,9 @@ test('paired mobile owner receives live advice, keeps review and explicitly rele
     assert.ok(process.env.VCP_TEST_SERVER);
     const records=require(BOX+'/modules/toolCallRecordStore');
     records.initialize();
-    t.after(()=>records.shutdown());
+    const previous=records.getConfig();
+    if(!previous.enabled) records.saveConfig({enabled:true});
+    t.after(()=>{ if(!previous.enabled) records.saveConfig(previous); records.shutdown(); });
     const handle=records.beginRecord({toolName:'FixtureBrowser',args:{}});
     const provider = await localProvider(t);
     let response, attempts = 0;
@@ -56,6 +58,19 @@ test('paired mobile owner receives live advice, keeps review and explicitly rele
         response.end(JSON.stringify({choices:[{message:{role:'assistant',content:'VERIFY_EFFECTS'},finish_reason:'stop'}]}));
         await page.waitForFunction(()=>document.querySelector('.recovery-advice')?.textContent.includes('目标系统的操作记录'));
         assert.match(await page.$eval('.native-tools',el=>el.textContent),/实际影响仍需核对/);
+        assert.match(await page.$eval('#conversation-work',el=>el.textContent),/可以继续文字对话/);
+        await page.click('#work-toggle');
+        provider.setReply((_,res)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'text reply '+provider.calls.length},finish_reason:'stop'}]})));
+        for(const n of [2,3]){
+            await page.waitForSelector('#message-text:not([disabled])',{visible:true});
+            await page.type('#message-text','explain '+n);
+            await page.click('#send');
+            await page.waitForFunction(n=>document.querySelector('#history').textContent.includes('text reply '+n),{},n);
+        }
+        assert.match(JSON.stringify(provider.calls[2].messages),/text reply 2/);
+        assert.doesNotMatch(JSON.stringify(provider.calls[2].messages),/synthetic|FixtureBrowser/);
+        await page.click('#work-toggle');
+        await page.waitForSelector('.review-state button',{visible:true});
         assert.equal(await page.$eval('.review-state button',el=>el.disabled),true);
         await page.click('.review-state input');
         await page.waitForSelector('.review-state button:not([disabled])');
@@ -73,7 +88,7 @@ test('paired mobile owner receives live advice, keeps review and explicitly rele
         await page.click('.review-state button');
         await page.waitForSelector('[data-state="review_released"]');
         assert.equal(await page.$('.recovery-advice'),null);
-        assert.equal(provider.calls.length,1);
+        assert.equal(provider.calls.length,3);
         assert.equal(attempts,1);
         assert.equal(f.core.store.db.prepare('SELECT status FROM work_invocations').get().status,'unknown');
         assert.deepEqual(errors,[]);

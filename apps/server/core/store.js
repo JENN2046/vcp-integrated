@@ -271,6 +271,7 @@ class CoreStore {
         const work = latest.source_work_id && this.work(latest.source_work_id);
         if (work?.status !== 'completed' || work.reply_message_id !== id &&
             !(speaker && work.group_ordinal !== null)) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        if (parse(work.frozen_config_json).reviewDiscussion) throw failure('WORK_REVIEW_REQUIRED');
         if (!work.user_message_id && speaker && work.group_ordinal !== null) return null;
         const anchor = this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0 AND ordinal<?')
             .get(key, work.user_message_id, latest.ordinal);
@@ -297,7 +298,7 @@ class CoreStore {
         }
         return this.command(principal, requestId, command, () => {
             this.ensureConversation(topic);
-            if (this.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status='running' AND pending_final_json IS NOT NULL").get(topic.key))
+            if (this.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND pending_final_json IS NOT NULL").get(topic.key))
                 throw failure('WORK_PERSISTENCE_PENDING');
             if (this.db.prepare(`SELECT 1 FROM works WHERE conversation_id=?
                 AND status IN ('queued','running','waiting_approval','cancelling')
@@ -469,6 +470,8 @@ class CoreStore {
                 return work.status==='queued' ? this.finishCancellation(id) : this.setState(id,'cancelling');
             }
             if (action === 'release' && work.status === 'review_required') {
+                if (work.pending_final_json || this.pendingRecovery.has(null) || this.pendingRecovery.has(key))
+                    throw failure('WORK_PERSISTENCE_PENDING');
                 // Same transaction as the transition and command receipt. Idempotent
                 // repeats of a successful command return before rechecking live facts.
                 if (typeof evidenceVersion!=='string'||!/^[a-f0-9]{64}$/.test(evidenceVersion))
@@ -634,7 +637,7 @@ class CoreStore {
         return { workId: id, replyId, seq, status: 'completed' };
     }
 
-    recover(isValid, onFinal, shouldRecover = () => true) {
+    recover(isValid, onFinal, shouldRecover = () => true, onInterrupted) {
         const reviews = [];
         if (!this.db.prepare("SELECT 1 FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') LIMIT 1").get())
             return reviews;
@@ -642,6 +645,7 @@ class CoreStore {
             for (const work of this.db.prepare("SELECT * FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') ORDER BY admitted_seq,rowid").all()) {
                 if (!shouldRecover(work)) continue;
                 if (work.status === 'cancelling') {
+                    onInterrupted?.(work);
                     this.finishCancellation(work.id);
                     continue;
                 }
@@ -667,6 +671,7 @@ class CoreStore {
                     }
                     catch (error) { if (error.code !== 'WORK_FINAL_UNSETTLED') throw error; }
                 }
+                if (work.dispatched || !valid || this.hasEffects(work.id)) onInterrupted?.(work);
                 if (valid && work.dispatched && !work.pending_final_json && work.group_ordinal === null &&
                     /^(desktop|mobile):/.test(work.principal) && !this.hasEffects(work.id)) {
                     this.setState(work.id, 'failed', 'EXECUTION_UNCONFIRMED');

@@ -82,7 +82,8 @@ function describeRecovery(core, work, actor, tasks, topic) {
         }
     }
     let discussion = false;
-    if (canDiscuss(topic,actor) && !impact.independentCoordination) {
+    const pending=!!core.store.work(work.id).pending_final_json;
+    if (canDiscuss(topic,actor) && !impact.independentCoordination && !pending) {
         try { discussion = !!core.liveActor(actor.principal,'execute'); }
         catch (error) { if (![401,403].includes(error.status)) throw error; }
     }
@@ -93,7 +94,7 @@ function describeRecovery(core, work, actor, tasks, topic) {
         ...impact, ...(discussion && {canDiscuss:true}), source, ownerAvailable, ...(advice && { advice }),
         kind: impact.independentCoordination ? 'history' : 'review',
         requiresHuman: !impact.independentCoordination,
-        canRelease: device && owner && ownerAvailable === true,
+        canRelease: !pending && device && owner && ownerAvailable === true,
         ...(evidence && { evidenceVersion:reviewVersion(core.store,core.store.work(work.id),evidence,tasks) }),
         canReconcile: !!evidence?.length,
         ...(evidence?.length && { evidence })
@@ -115,9 +116,12 @@ function refusalVersion(store, work) {
     const source=store.db.prepare(`SELECT id,rev,created_seq FROM messages
         WHERE id=? AND conversation_id=? AND deleted=0 AND role='user' AND created_seq=?
         AND attachments_json='[]' AND desktop_refs_json IS NULL`).get(work.user_message_id,work.conversation_id,work.admitted_seq);
-    if (!source || source.rev!==1) return;
+    const topic=store.db.prepare(`SELECT version,hash,origin_source FROM core_topics
+        WHERE id=? AND owner_type='agent' AND deleted=0`).get(work.conversation_id);
+    if (!source || source.rev!==1 || !topic || !canDiscuss({ownerType:'agent',originSource:topic.origin_source},
+        {kind:work.principal.split(':')[0]})) return;
     return createHash('sha256').update(JSON.stringify([store.storageId, work.id, work.request_id, work.principal,
-        work.conversation_id, work.frozen_config_json, source])).digest('hex');
+        work.conversation_id, work.frozen_config_json, source, topic])).digest('hex');
 }
 
 function pendingRefusal(store, work) {
@@ -135,7 +139,8 @@ function initialRateLimit(runner,work,fence) {
     return {
         before(url,raw,fallback) {
             attempts++;
-            if (work.error_code!==rateWait || attempts!==1) return;
+            if (work.error_code!==rateWait) return;
+            if (attempts!==1) throw Error('REFUSAL_ALREADY_CONTINUED');
             fence();
             const saved=pendingRefusal(store,store.work(work.id));
             if (!saved || fallback || saved.notBefore>Date.now() || saved.packet!==packet(url,raw))

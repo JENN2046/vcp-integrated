@@ -319,6 +319,8 @@ class CoreService {
         const prior = this.store.replay(principal, requestId, { key: topic.key, op: 'send', input });
         if (prior) return prior;
         if (hasModel) {
+            if (this.store.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status='review_required'").get(topic.key))
+                throw failure('WORK_REVIEW_REQUIRED');
             const ids = await this.availableChatModelIds();
             reauthorize();
             if (!ids.includes(model)) throw failure('CORE_MODEL_NOT_ALLOWED', 409);
@@ -1060,7 +1062,18 @@ class CoreService {
                 [work.id, await this.runner.agentAssistant.list(this.store.work(work.id),{verify:!!this.runner.continuity})])));
             scope(req, 'read');
             // An async task lookup can race with release or a new tool receipt.
-            res.json({ works: list().map(({ principal, ...work }) => ({
+            let otherReviews=0;
+            if (canDiscuss(topic,actor)) {
+                // Project only counts for readable sibling topics of this agent.
+                const held=this.store.db.prepare(`SELECT DISTINCT t.id FROM core_topics t JOIN works w ON w.conversation_id=t.id
+                    WHERE t.owner_type='agent' AND t.owner_id=? AND t.deleted=0 AND t.id<>?
+                    AND w.principal=? AND w.status='review_required'`).all(topic.ownerId,topic.key,actor.principal);
+                for (const row of held) {
+                    try { this.topic(actor,topic.workspace,row.id,'read'); otherReviews++; }
+                    catch (error) { if (![403,404].includes(error.status)) throw error; }
+                }
+            }
+            res.json({ ...(otherReviews && {otherReviews}), works: list().map(({ principal, ...work }) => ({
                 ...work, owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
                 persistence:this.runner.persistenceStatus(topic.key,work),
                 continuity:this.runner.continuity?.describe(work,tasks.get(work.id)||[]),
@@ -1262,6 +1275,12 @@ class CoreService {
             const result = this.store.control(topic.key,actor.principal,req.body?.requestId,id,action,req.body?.evidenceVersion,tasks);
             if (result.status === 'review_released') {
                 this.runner.advice?.cancel(id);
+                if (this.runner.advice && result.evidenceVersion) {
+                    try {
+                        const work=this.store.work(id);
+                        this.runner.advice.notice(work,this.resolveAcceptedTopic(work),result.evidenceVersion);
+                    } catch { /* A notice cannot invalidate an already committed release. */ }
+                }
                 this.runner.agentAssistant.highlights?.cancel(id);
             }
             if (result.status === 'cancelling') this.runner.cancel(topic.key, id);

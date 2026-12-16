@@ -221,7 +221,7 @@ async function refreshCore(topic, readApi, context, current) {
   if(seq!==undefined&&seq!==page.seq)throw Object.assign(Error('会话正在更新，请重试'),{code:'CORE_SNAPSHOT_CHANGED'});
   seq=page.seq;rows.unshift(...page.messages);before=page.hasMore?page.nextBefore:undefined;
  }while(before);
- const {works,flowlock}=await readApi(base+'/works');
+ const {works,flowlock,otherReviews}=await readApi(base+'/works');
  if(!current())return;
  for(const {id,status,replyId} of works)rememberTerminalCoreWork(id,status,replyId);
  if(corePreviews.value.some(work=>terminalCoreWorks.has(work.id)))
@@ -229,7 +229,7 @@ async function refreshCore(topic, readApi, context, current) {
  await displayHistory(rows,current);
  if(!current())return;
  cursor=seq;historyKey=topic.key;baselineReady=true;
- topicFlowlock.value=flowlock||{active:false};
+ topicFlowlock.value={...(flowlock||{active:false}),otherReviews};
  if(Number.isSafeInteger(seq)&&!works.some(work=>work.persistence))void api(base+'/read-marker',{seq},{},undefined,true).catch(()=>{});
  attachmentStates.value=Object.fromEntries(rows.flatMap(message=>message.attachments.map(item=>[
   message.id+'/'+item.id,{state:'available',type:item.type}
@@ -2070,6 +2070,9 @@ function waitingForGroupTasks(job){
   job.steps.every(step=>step.state==='completed') && job.nativeTasks.some(task=>['accepted','running','waiting','cancelling'].includes(task.state));
 }
 function executionLabel(j){
+ if(j.errorCode==='UPSTREAM_RATE_WAIT')return '上游限流，30 秒后核对并最多继续一次';
+ if(j.state==='failed'&&j.errorCode==='UPSTREAM_INCOMPLETE')return '答复未完成，可继续提问';
+ if(j.state==='failed'&&j.errorCode==='EXECUTION_UNCONFIRMED')return '回复未保存，上游结果未知，未重发';
  if(j.state==='review_required'&&j.errorCode==='WORK_CANCELLED_AFTER_TOOL')return '已停止后续回复，工具可能已生效。请核对原操作，勿重复提交';
  if(j.persistence)return j.persistence.state==='retrying'?'正在恢复':'恢复暂停';
  if(j.state==='review_required'&&j.errorCode==='CORE_FINAL_NOT_STORED')return '工具已调用，回复未保存。请核对实际结果，勿重复提交';
@@ -2422,6 +2425,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <button type="button" @click="togglePanel('work')">查看任务状态</button>
     </article>
    </template><p v-if="!messages.length&&!historyProgress" class="empty">{{currentTopic?.historyReady===false?'正在等待电脑同步所选历史，完成后即可接续。':currentTopic?.executable===false?'还没有消息。':'还没有消息，发送一条开始会话。'}}</p>
+   <small v-if="topicFlowlock.otherReviews" class="work-meta">同一助手另有 {{topicFlowlock.otherReviews}} 个话题待核对。</small>
    <section v-if="currentTopic?.coreSingle && coreReplyPreviews.length" aria-label="正在回复">
     <article v-for="work in coreReplyPreviews" :key="work.id" class="message assistant live-message" :data-live-work-id="work.id" :data-core-speaker="work.speaker">
      <div class="message-author"><AgentAvatar :src="work.speaker?undefined:currentTopic?.avatar||activeAgent?.avatar" :name="work.speakerName||currentTopic?.agentName"/><small>{{work.speakerName||currentTopic?.agentName||'Agent'}}</small></div>
