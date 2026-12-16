@@ -34,9 +34,9 @@ if [[ -z ${DISPLAY:-} ]]; then echo '请在 Jenn 的 Linux 图形桌面启动。
 args=(PATH="$dir/bin:/usr/bin:/bin" LANG=C.UTF-8 HOME="$state/home" DISPLAY="$DISPLAY" R11_ROOT="$state" R11_DESKTOP="$dir/linux-unpacked")
 if [[ -n ${XAUTHORITY:-} ]]; then args+=(XAUTHORITY="$XAUTHORITY"); elif [[ -f "$HOME/.Xauthority" ]]; then args+=(XAUTHORITY="$HOME/.Xauthority"); fi
 cd "$dir"
-if ! /usr/bin/env -i "${args[@]}" "$node" vcp-integrated/scripts/repair-r11/run.cjs; then
+if ! /usr/bin/env -i "${args[@]}" "$node" vcp-integrated/scripts/unified/run.cjs; then
     msg="隔离版启动或运行出错，请查看 $state/logs/launch.log 。不会重置消息和设备身份。"
     echo "$msg" >&2
-    if [[ -x /usr/bin/zenity && ! -t 2 ]]; then /usr/bin/zenity --error --text="$msg" --title='VCP R1.1 隔离版' --timeout=12 || :; fi
+    if [[ -x /usr/bin/zenity && ! -t 2 ]]; then /usr/bin/zenity --error --text="$msg" --title='VCP R3 统一 隔离版' --timeout=12 || :; fi
     exit 1
 fi

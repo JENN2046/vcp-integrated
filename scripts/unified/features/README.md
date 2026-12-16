@@ -5,11 +5,11 @@
 从发行树根执行。最后两步之间，对该测试启动器发 SIGTERM，等退出，再用原参数和相同根启动，等到 Core 就绪。默认留 60 秒给重启，慢机可在 before 前设 R11_DELAY_SECONDS。不要在有未核实派发时再次运行 before。
 
 ```sh
-node scripts/repair-r11/features/check.cjs memory
-node scripts/repair-r11/features/check.cjs media
-node scripts/repair-r11/features/check.cjs before
+node scripts/unified/features/check.cjs memory
+node scripts/unified/features/check.cjs media
+node scripts/unified/features/check.cjs before
 # 在此处重启同一隔离宿主
-node scripts/repair-r11/features/check.cjs after
+node scripts/unified/features/check.cjs after
 ```
 
 - **L10** 通过原生管理端保存 127 条历史上限、一次性自定义提示任务和未来日程。重启前后比对文件与 HTTP 读回，核实启动时间变化、唯一计时器、单独运行的 ScheduleBriefing 提示及到点后的 AgentAssistant 临时联络回执。删除本次日程、任务，复原全局开关和历史上限，保留派发记录。没有等待整小时的简报刷新，也没有把派发回执等同于人已阅读。

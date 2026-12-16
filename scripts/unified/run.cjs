@@ -4,7 +4,7 @@ const {spawn,spawnSync}=require('node:child_process'),{once}=require('node:event
 const {setTimeout:pause}=require('node:timers/promises');
 const {relay}=require('./relay.cjs');
 process.umask(0o077);
-const root=process.env.R11_ROOT,dir=process.env.R11_DESKTOP,port=process.env.R11_TLS_PORT||'19444';
+const root=process.env.R11_ROOT,dir=process.env.R11_DESKTOP,port=process.env.R11_TLS_PORT||'19646';
 if(!path.isAbsolute(root)||!path.isAbsolute(dir)||root.length>80)throw Error('Short isolated installation paths required');
 for(const p of [root,root+'/home',root+'/runtime',root+'/profile',root+'/tmp',root+'/logs']){
     fs.mkdirSync(p,{recursive:true,mode:0o700});
@@ -17,13 +17,13 @@ if(attempt.status===1){
     const c=net.connect(root+'/runtime/control.sock',()=>c.write('focus'));
     c.on('error',()=>process.exit(0)).on('data',()=>c.end());
     setTimeout(()=>c.destroy(),1000).unref();
-    console.log('R1.1 已在启动或运行。');
+    console.log('R3 统一 已在启动或运行。');
     return;
 }
 if(attempt.status!==0)throw Error('Cannot lock isolated profile');
 const log=fs.openSync(root+'/logs/launch.log','a',0o600);
 function info(message){fs.writeSync(log,new Date().toISOString()+' '+message+'\n'); console.log(message)}
-const env={R11_ROOT:root,R11_TLS_PORT:port,R11_HTTP_PORT:process.env.R11_HTTP_PORT||'19031',
+const env={R11_ROOT:root,R11_TLS_PORT:port,R11_HTTP_PORT:process.env.R11_HTTP_PORT||'19647',
     HOME:root+'/home',PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LANG:'C.UTF-8',TMPDIR:root+'/tmp',
     XDG_RUNTIME_DIR:root+'/runtime',TZ:'Asia/Taipei'};
 const qa=process.env.R11_TEST_PORT;

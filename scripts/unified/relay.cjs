@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const http=require('node:http');
 const {randomBytes}=require('node:crypto');
 const {pipeline}=require('node:stream/promises');
-const models=['doubao-seed-2.1-pro','gemini-3.5-flash-lite'];
+const models=['doubao-seed-2.1-pro','gemini-3.5-flash-lite','doubao-seed-evolving'];
 const embedding='gemini-embedding-2';
 function hostKey(){
     const rows=fs.readFileSync('/home/jenn/AGENTS_OS_Workspace/runtime/VCPToolBox/config.env','utf8').split(/\r?\n/);

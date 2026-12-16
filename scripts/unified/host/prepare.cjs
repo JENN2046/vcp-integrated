@@ -21,8 +21,8 @@ async function seed() {
         const ownerId = 'nobao', topicId = 'default', ownerType = 'agent';
         const key = localTopicKey(ownerType, ownerId, topicId);
         const config = {
-            name: '诺宝 · R1.1', model, streamOutput: true,
-            systemPrompt: '你是诺宝，和 Jenn 一起在 Linux 隔离工作区协作。仅处理合成资料，禁止外部访问。工作区绝对路径为 ' + files +
+            name: '诺宝 · R3 统一', model, streamOutput: true,
+            systemPrompt: '你是诺宝，和 Jenn 一起在 Linux 隔离工作区协作。本机统一隔离版。只处理合成或公开资料。公开上游只在签署后按范围读取。普通聊天不建责，长期请求简述理解和验收目标，请用户查看长期责任区，未经签署不得宣称接受、派发或修改工程。工作区绝对路径为 ' + files +
                 '。使用 ServerFileOperator 操作其中的文件，先检查再写入。需要工具时使用 VCP 原生格式，等待真实回执再报告。' +
                 '\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerFileOperator「末」,\ncommand:「始」ListAllowedDirectories「末」\n<<<[END_TOOL_REQUEST]>>>' +
                 '\n可联系小竹 (AgentAssistant)，使用 VCPTaskAssistant、ScheduleManager、LightMemo。仅读取合成日记本 nobao，不写入长期记忆。',
@@ -47,10 +47,10 @@ async function prepare() {
     if (!fs.existsSync(host + '/ca.pem') && !fs.existsSync(host + '/tls.key'))
         execFileSync('openssl', ['req','-x509','-newkey','rsa:3072','-nodes','-days','365','-subj','/CN=127.0.0.1',
             '-addext','subjectAltName=IP:127.0.0.1','-keyout',host + '/tls.key','-out',host + '/ca.pem'], { env, stdio: 'ignore' });
-    create(host + '/admin.json', { username: 'repair11', password: token() });
+    create(host + '/admin.json', { username: 'unified3', password: token() });
     const admin = JSON.parse(fs.readFileSync(host + '/admin.json'));
-    create(host + '/apps/server/config.env', '# R1.1 isolated ToolBox\n');
-    create(host + '/aa/config.json', { agents: [{ baseName: 'ZHU', chineseName: '小竹', modelId: model,
+    create(host + '/apps/server/config.env', '# R3 统一 isolated ToolBox\n');
+    create(host + '/aa/config.json', { agents: [{baseName:'AUDITOR',chineseName:'核查员',modelId:model,systemPrompt:'查找已提供的合成或公开材料中的反例与证据缺口，不写入，不自动发起新委托。'}, { baseName: 'ZHU', chineseName: '小竹', modelId: model,
         systemPrompt: '你是小竹，协助诺宝核对合成任务。仅处理本机隔离资料。', maxOutputTokens: 4096 }] });
     // v3 implicitly admits a personal write domain. This profile needs explicit reads only.
     create(host + '/core/native-capability-grants.json', { version: 2, workspace: core.VCP_CORE_WORKSPACE,
@@ -67,7 +67,7 @@ async function prepare() {
     const state = require('../../../apps/server/modules/nativePluginState');
     const { discoverLegacyManifestRecordsFromRoot } = require('../../../apps/server/modules/pluginRootResolver');
     const { records } = await discoverLegacyManifestRecordsFromRoot({ rootPath: server + '/Plugin', source: 'core' });
-    const defaults = ['FileOperator','VCPLog','AgentAssistant','VCPTaskAssistant','ScheduleManager','ScheduleBriefing',
+    const defaults = ['ProjectForge','R3Source','FileOperator','VCPLog','AgentAssistant','VCPTaskAssistant','ScheduleManager','ScheduleBriefing',
         'TimedTaskQuery','ImageProcessor','DailyNote','DailyNoteManager','LightMemo','RAGDiaryPlugin','OneRing',
         'ToolCallRecordQuery','DynamicToolBridge','VCPTavern','VCPSleep'];
     for (const folder of defaults) {
