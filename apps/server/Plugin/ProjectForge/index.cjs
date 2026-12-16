@@ -9,7 +9,7 @@ let active;
 const reads=new Map();
 const {runExperiment}=require('./experiment.cjs');
 const lab=require('node:crypto').createHash('sha256').update(JSON.stringify([
-    process.versions.node,...['index.cjs','experiment.cjs','tests.cjs','isolatedNode.cjs'].map(name=>
+    process.versions.node,...['index.cjs','experiment.cjs','tests.cjs','isolatedNode.cjs','isolationHost.cjs'].map(name=>
         require('node:fs').readFileSync(path.join(__dirname,name),'utf8'))
 ])).digest('hex');
 
