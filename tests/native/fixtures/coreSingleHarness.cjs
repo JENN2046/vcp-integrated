@@ -179,9 +179,13 @@ async function coreFixture(t, chat, { root, origin, proxyCertificate, ...extensi
         clients.add(client);
         return client;
     }
+    async function stopCore() {
+        await core?.close();
+        core = null;
+    }
     return { server, root, directory, workspace, endpoint, certificate, certFile, keyFile, request, options,
-        get core() { return core; }, pair, mobile, define, desktop, async restart(overrides = {}, Service = CoreService) {
-            await core.close();
+        get core() { return core; }, pair, mobile, define, desktop, stopCore, async restart(overrides = {}, Service = CoreService) {
+            await stopCore();
             core = new Service({ ...options, ...overrides });
             bindRouters();
             return core;

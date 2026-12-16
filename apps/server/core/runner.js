@@ -376,6 +376,8 @@ class CoreRunner {
             if (!group && !external && /^(desktop|mobile):/.test(work.principal) && !previousTurn &&
                 (work.error_code===rateWait || !this.store.work(id).dispatched))
                 sink.initialRateLimit = initialRateLimit(this,work,fence);
+            if (followup && config.r3ProviderReceipt===1)
+                sink.initialRateLimit = this.followup().initialRateLimit(work);
             if (followup && !delegated) return this.chat.executeTurn({body,signal,clientIp:null,
                 authorizeTextAttempt:(url,payload)=>{
                     fence();

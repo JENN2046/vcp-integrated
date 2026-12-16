@@ -503,9 +503,11 @@ class CoreStore {
             const work = this.work(id);
             if (!work || work.conversation_id !== key) throw failure('WORK_NOT_FOUND', 404);
             const config = parse(work.frozen_config_json);
+            // Cross-device steering is valid for ordinary turns. A signed
+            // background goal can only be revised through its own authority.
+            if (work.principal.startsWith('r3:')) throw failure('WORK_CONTROL_FORBIDDEN',403);
             if (config.reviewDiscussion) throw failure('WORK_REVIEW_REQUIRED');
             if (this.pendingRecovery.has(null) || this.pendingRecovery.has(key)) throw failure('WORK_PERSISTENCE_PENDING');
-            if (config.reviewDiscussion) throw failure('WORK_REVIEW_REQUIRED');
             if (active.has(work.status) && config.regenerateReply) {
                 throw failure('CORE_REGENERATION_STEERING_FORBIDDEN');
             }

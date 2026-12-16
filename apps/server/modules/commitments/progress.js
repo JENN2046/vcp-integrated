@@ -170,20 +170,6 @@ class Progress {
             candidates:()=>{
                 const {item}=this.load(work);
                 return item.progress.pending.providerFailover?[chain[1]]:chain.slice();
-            },
-            promote:issue=>{
-                const {item,p}=this.load(work),t=p.pending,core=this.core.store;
-                if(t.providerFailover || t.groupOperation || building)return false;
-                let source;
-                try { source=autonomous.snapshot(policy.space); } catch { return false; }
-                if(source.version!==t.snapshot || source.directories!==t.directories)return false;
-                const openAgent=core.db.prepare("SELECT 1 FROM core_aa_tasks WHERE work_id=? AND state NOT IN ('completed','failed','cancelled')");
-                for(const id of new Set([...(t.authors||[]),work.id])){
-                    if(core.unresolved(id) || openAgent.get(id))return false;
-                }
-                t.providerFailover={from:chain[0],to:chain[1],source:t.snapshot,work:work.id,issue:providerFailure.safeTracking(issue,this.core.runner.chat.config.apiKey)};
-                this.store.save(item);
-                return true;
             }
         });
         return Object.freeze({...scope,
@@ -518,6 +504,25 @@ class Progress {
             this.schedule();
         } catch {this.schedule(5000);}
     }
+    initialRateLimit(work) {
+        const {p}=this.load(work),task=p.pending;
+        if(task.phase && task.phase!=='draft')return;
+        const prior=task.rejectedWork && this.core.store.work(task.rejectedWork);
+        return {before:(url,raw)=>{
+            // A new Work has its own requestId and may select the signed backup.
+            // The effective context and every other field must stay identical.
+            const packet=JSON.parse(raw);
+            if(packet.requestId===work.id)delete packet.requestId;
+            const hash=digest([url,{...packet,model:p.policy.providerChain?.[0]||packet.model}]);
+            if(task.rejectedWork){
+                requireValid(prior?.status==='review_released' && prior.principal===work.principal &&
+                    prior.conversation_id===work.conversation_id && prior.user_message_id===work.user_message_id &&
+                    task.notBefore<=Date.now() && this.core.store.providerIssue(prior)?.initialPacket===hash,
+                    'REFUSAL_SOURCE_CHANGED');
+            }
+            return hash;
+        }};
+    }
     // Only a confirmed refusal of the first model request can be continued.
     // Unknown responses, prior tool effects and outstanding AA tasks stay held.
     recoverRefusal(item,work) {
@@ -528,8 +533,9 @@ class Progress {
             work.group_ordinal!==null || work.external_source_json || work.external_delivery_json ||
             !['review_required','review_released'].includes(work.status))return false;
         const issue=core.providerIssue(work);
-        if(issue?.category!=='upstream_rate_limit' || issue.status!==429 ||
-            core.hasEffects(work.id) || core.db.prepare('SELECT 1 FROM core_aa_tasks WHERE work_id=?').get(work.id))return false;
+        if(issue?.category!=='upstream_rate_limit' || issue.status!==429 || !issue.initialPacket ||
+            work.steering_count || core.db.prepare('SELECT 1 FROM work_invocations WHERE work_id=?').get(work.id) ||
+            core.db.prepare('SELECT 1 FROM core_aa_tasks WHERE work_id=?').get(work.id))return false;
         const {topic}=this.load(work);
         if(work.id!==task.work || work.conversation_id!==topic.key)return false;
         const op='recover_'+work.id;
@@ -546,6 +552,8 @@ class Progress {
             if(!prior || JSON.parse(prior.result_json).workId!==work.id)return false;
         }
         task.requestId=digest([op,task.requestId,task.hash,item.version]);
+        if(p.policy.providerChain)task.providerFailover={from:p.policy.providerChain[0],to:p.policy.providerChain[1],
+            source:task.snapshot,work:work.id,issue:{...issue,fallback:undefined}};
         task.rejectedWork=work.id;
         task.notBefore=Date.now()+30000;
         delete task.work;

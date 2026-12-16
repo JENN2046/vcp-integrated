@@ -143,7 +143,7 @@ class CoreService {
                 if (topic) this.topic(topic.actor, topic.workspace, topic.key, 'read');
                 return topic;
             };
-            this.store.reviewNotice = (id, version) => this.runner.advice.notice(id, version);
+            this.store.reviewNotice = (id, version) => this.runner.advice?.notice(id, version);
         }
         this.runner.recover();
     }
@@ -1153,7 +1153,9 @@ class CoreService {
             res.json({ ...(otherReviews && {otherReviews}), ...(responsibilities && { responsibilities }),
                 ...(this.commitmentUnavailable && { responsibilityUnavailable:true }),
                 works: list().map(({ principal,internalPhase, ...work }) => ({
-                ...work, ...(internalPhase&&{responsibilityPhase:internalPhase}), owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
+                ...work, ...(principal.startsWith('r3:') && { responsibilityWork:true }),
+                ...(internalPhase && { responsibilityPhase:internalPhase }),
+                owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
                 persistence:this.runner.persistenceStatus(topic.key,work),
                 continuity:this.runner.continuity?.describe(work,tasks.get(work.id)||[]),
                 recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[],topic),

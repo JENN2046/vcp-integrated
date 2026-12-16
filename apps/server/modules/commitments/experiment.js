@@ -12,7 +12,7 @@ const files=['core/agentAssistant.js','core/store.js','core/nativeCapabilityGran
     'modules/requestExecutionContext.js','modules/commitments/aaProbe.cjs','Plugin/AgentAssistant/delegationContinuity.js',
     'Plugin/NativeSync/sync/protocol.js','Plugin/NativeSync/sync/contracts.generated.cjs',
     'Plugin/NativeSync/sync/canonical/canonical.js','Plugin/NativeSync/sync/canonical/hash.js',
-    'Plugin/ProjectForge/isolatedNode.cjs','modules/commitments/experiment.js'];
+    'Plugin/ProjectForge/isolatedNode.cjs','Plugin/ProjectForge/isolationHost.cjs','modules/commitments/experiment.js'];
 
 function fingerprint(dest){
     const manifest={};

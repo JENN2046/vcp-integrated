@@ -67,6 +67,16 @@ test('authorized Core memory reads project inserts, edits and deletes into the n
     assert.equal(core.store.work(accepted.id).status, 'completed');
     assert.equal(core.store.db.prepare("SELECT status FROM work_invocations WHERE work_id=? AND plugin_name='TopicMemo'").get(accepted.id).status, 'returned');
     assert.match(JSON.stringify(provider.calls[1].messages), /话题：One history|话题.*One history/);
+    const afterExplicit = provider.calls.length;
+    provider.setReply((_body, res) => {
+        const content = provider.calls.length === afterExplicit + 1 ?
+            toolBlock.replace('maid:「始」Fixture Agent「末」,\n', '') : 'Scoped implicit owner';
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+    });
+    const implicit = await execute.call(route + '/send', { text: 'Read my topic.', requestId: 'memo-without-owner' }, 202);
+    await wait(() => ['completed','failed','review_required'].includes(core.store.work(implicit.id)?.status), 'Scoped topic lookup');
+    assert.equal(core.store.work(implicit.id).status, 'completed');
+    assert.match(JSON.stringify(provider.calls[afterExplicit + 1].messages), /红外光谱/);
     const mapping = desktop.runtime.coreSingle.mapping(descriptor);
     const messageRoute = desktop.runtime.coreSingle.route(mapping, 'messages/bridge_target');
     await desktop.runtime.send(messageRoute, { body: { requestId: 'cds-edit-target', revision: 1, text: '修改为自然语言处理' } });

@@ -256,7 +256,7 @@ class Acceptance {
         const config={...(native&&{...prepared.config,streamOutput:false,nativeWorkspace:true}),model:t.phase==='review'?p.policy.review.model:p.policy.model,owner:item.owner,
             responsibility:item.id,version:t.version,evidence:t.hash,privateResult:true,phase:t.phase,
             ...((autonomous.native(p)&&p.policy.group&&p.policy.build ||
-                this.engine.recoveryEnabled&&!autonomous.native(p))&&{r3ProviderReceipt:1}),
+                this.engine.recoveryEnabled)&&{r3ProviderReceipt:1}),
             candidate:t.candidate||null,manifest:t.manifest||null,
             ...(isPublic(p)&&t.phase!=='review'&&{research:true})};
         const result=this.core.admit(topic,topic.actor.principal,t.requestId,

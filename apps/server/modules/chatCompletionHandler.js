@@ -461,30 +461,6 @@ function createTimelineTrace(req, res) {
 // connectionTimeout: 连接超时安全网，防止上游 API 静默挂起导致永久等待（仅覆盖到收到响应头为止）
 const modelTrajectory = require('./nativeModelTrajectory');
 
-const rate = new Set(['rate_limit_exceeded','too_many_requests','rate_limit_reached','requests_limit_reached']);
-// Provider error bodies are a source of recognized categorical codes only.
-// A small bounded peek of a cloned body cannot delay the Work indefinitely.
-async function providerCode(response) {
-    let timer, source;
-    try {
-        source = response.clone().body;
-        if(!source) return null;
-        const chunks = [];
-        let size = 0;
-        const read = (async () => {
-            for await (const chunk of source) {
-                if ((size += chunk.length) > 4096) return null;
-                chunks.push(chunk);
-            }
-            const v = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            if (typeof v?.error?.code === 'string') return v.error.code.toLowerCase();
-            return null;
-        })().catch(() => null);
-        return await Promise.race([read, new Promise(resolve => {timer = setTimeout(resolve, 300, null);})]);
-    } catch { return null; }
-    finally { clearTimeout(timer); source?.destroy(); }
-}
-
 async function fetchWithRetry(
   url,
   options,
@@ -503,7 +479,7 @@ async function fetchWithRetry(
   const providerCheckpoint = delegated?.providerCheckpoint;
   const checkpointFailover = providerCheckpoint && delegated.modelFailover;
   if (providerCheckpoint) modelFallbackCandidates = checkpointFailover?.candidates() ?? null;
-  const maxAttempts = providerCheckpoint ? (modelFallbackCandidates?.length || 1) : Math.max(
+  const maxAttempts = providerCheckpoint || authorizeTextAttempt ? 1 : Math.max(
     Number.isFinite(Number(retries)) && Number(retries) > 0 ? Math.floor(Number(retries)) : 1,
     Array.isArray(modelFallbackCandidates) ? modelFallbackCandidates.length : 0
   );
@@ -558,7 +534,8 @@ async function fetchWithRetry(
       });
     }
 
-    try { initialRateLimit?.before(url,attemptOptions.body,modelFallbackCandidates?.length>1); }
+    let initialPacket;
+    try { initialPacket = initialRateLimit?.before(url,attemptOptions.body,modelFallbackCandidates?.length>1); }
     catch (error) { cleanup(); throw error; }
     // Reject before the transport try/catch: a local denial is not an
     // unknown remote effect. No asynchronous gap before the actual fetch.
@@ -602,27 +579,21 @@ async function fetchWithRetry(
         timelineTrace.emit('upstream_headers_received', { attempt, status: response.status });
       }
 
-      if (providerCheckpoint && !response.ok) {
-        const issue = await providerFailure.upstream(response, performance.now() - started);
-        const eligible = (issue.status === 503 && issue.category === 'upstream_http_error') ||
-          (issue.status === 429 && issue.category === 'upstream_rate_limit');
-        if (eligible && i+1 < maxAttempts && !externalSignal?.aborted && checkpointFailover?.promote(issue)) {
-          response.body?.destroy();
-          await new Promise(resolve => setTimeout(resolve, delay));
-          continue;
+      // No inline retry for signed Work. Only its first, positively refused
+      // request can authorize a durable continuation, after fresh checks.
+      if ((providerCheckpoint || authorizeTextAttempt) && !response.ok) {
+        if (onProviderFailure) {
+          const issue = await providerFailure.upstream(response, performance.now() - started);
+          onProviderFailure({ ...issue,
+            ...(initialPacket && !response.redirected && issue.status === 429 &&
+                issue.category === 'upstream_rate_limit' && { initialPacket }) });
         }
-        onProviderFailure?.({ ...issue, fallback: checkpointFailover
-          ? (i > 0 || modelFallbackCandidates.length === 1) ? 'exhausted' : 'withheld' : 'not_authorized' });
-        return response;
-      }
-      if (onProviderFailure && authorizeTextAttempt && !response.ok) {
-        onProviderFailure(await providerFailure.upstream(response, performance.now() - started));
         return response;
       }
       // Only the trusted initial provider response can reserve a continuation.
       // An opaque 429 is not proof that another attempt is safe.
       if (nativeContext.isPrivateOwnerTurn() && response.status===429) {
-        if (initialRateLimit && !(modelFallbackCandidates?.length>1) && i===0 && !response.redirected && rate.has(await providerCode(response)))
+        if (initialRateLimit && !(modelFallbackCandidates?.length>1) && i===0 && !response.redirected && (await providerFailure.upstream(response)).category==='upstream_rate_limit')
           initialRateLimit.refused(url,attemptOptions.body);
         return response;
       }
