@@ -10,9 +10,9 @@ const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const current = require('./fixtures/coreSingleHarness.cjs');
 
-function r11() {
+function fixtureAt(revision) {
     const root = mkdtempSync(join(tmpdir(), 'unified-compat-'));
-    const tar = execFileSync('git', ['archive', 'baf349ddbc85e6f033605dcd1d3355fd360396ad', '--',
+    const tar = execFileSync('git', ['archive', revision, '--',
         'apps/server', 'apps/desktop/modules', 'apps/desktop/VCPDistributedServer', 'apps/desktop/package.json',
         'tests/native/fixtures/coreSingleHarness.cjs'], { cwd:resolve(__dirname, '../..'), maxBuffer:256*1024*1024 });
     execFileSync('tar', ['xf', '-', '-C', root], { input:tar });
@@ -23,7 +23,7 @@ function r11() {
     const dist = 'Plugin/NativeSync/mobile-dist';
     symlinkSync(realpathSync(join(current.BOX,dist)),join(server,dist));
     // Both fixtures resolve their own Core and desktop at import. Start with
-    // R1.1 so the first schema and all initial facts come from that revision.
+    // the chosen fixture so all initial facts come from that revision.
     const previous = process.env.VCP_TEST_SERVER;
     process.env.VCP_TEST_SERVER = server;
     try { return require(join(root,'tests/native/fixtures/coreSingleHarness.cjs')); }
@@ -33,7 +33,7 @@ function r11() {
 test('one R1.1 ledger survives unified upgrade, rollback and re-upgrade without replaying a held effect or notice',
     {skip:process.env.VCP_TEST_VERSION_ROLLBACK!=='1', timeout:60000}, async t=>{
     assert.ok(process.env.VCP_TEST_SERVER);
-    const old = r11();
+    const old = fixtureAt('baf349ddbc85e6f033605dcd1d3355fd360396ad');
     const Legacy = require(old.BOX+'/core/service').CoreService;
     const Unified = require(current.BOX+'/core/service').CoreService;
     assert.notEqual(Legacy,Unified);
@@ -150,5 +150,84 @@ test('one R1.1 ledger survives unified upgrade, rollback and re-upgrade without 
             assert.equal(effects,1);
             assert.deepEqual(frames,[notices[0].content]);
         } finally { await client.close(); await hub.shutdown(); }
+    }
+});
+
+// A01's verified offline release layers. Never open a profile from a live host.
+test('offline release snapshot: retain owner, unknown and newer facts across sequential writer changes',
+    {skip:process.env.VCP_TEST_VERSION_ROLLBACK!=='1',timeout:60000},async t=>{
+    const old=fixtureAt('950ce81b695289b8eb5633c533550ad19b825a65');
+    const provider=await old.localProvider(t);
+    const legacy=old.host(provider),modern=current.host(provider);
+    t.after(async()=>{
+        await legacy.pluginManager.toolApprovalManager.shutdown();
+        require(old.BOX+'/modules/toolCallRecordStore').shutdown();
+    });
+    const f=await old.coreFixture(t,legacy.chat,{recoveryAdvice:true,continuity:true});
+    const Legacy=require(old.BOX+'/core/service').CoreService;
+    const Next=require(current.BOX+'/core/service').CoreService;
+    assert.ok(f.core instanceof Legacy);
+    const held=await f.define({topicId:'pending'}),free=await f.define({topicId:'sibling'});
+    const profile=await f.pair('desktop',['read','execute','config','notifications']);
+    const client=await f.desktop('same',profile);
+    const send=async(c,topic,content)=>(await c.runtime.prepareSharedSend({descriptor:topic.descriptor,serverSession:true,
+        message:{id:randomUUID(),role:'user',content}})).serverSession.executionId;
+    const first=await send(client,free,'before');
+    await old.wait(()=>f.core.store.work(first)?.status==='completed','legacy conversation');
+    const execution=require(old.BOX+'/modules/requestExecutionContext');
+    const normal=legacy.chat.executeTurn.bind(legacy.chat);
+    let effects=0;
+    legacy.chat.executeTurn=async(...args)=>{
+        if(args[0].recoveryAdvice||effects)return normal(...args);
+        execution.assertDispatch();
+        const error=Error('synthetic missing result');
+        return execution.runToolInvocation({pluginName:'SyntheticWrite',unconfirmedError:error},async()=>{effects++;throw error;});
+    };
+    const id=await send(client,held,'keep owner');
+    await old.wait(()=>f.core.store.work(id)?.status==='review_required'&&!f.core.runner.advice?.pending.size,'legacy hold');
+    await client.close();
+    const facts=()=>{
+        const {store}=f.core,{db}=store;
+        assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+        assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+        assert.ok(store.unresolved(id));
+        return {storage:store.storageId,held:store.work(id),before:store.work(first),
+            invocations:db.prepare('SELECT id,work_id,plugin_name,record_id,status,result_json,error_code FROM work_invocations WHERE work_id=?').all(id),
+            messages:db.prepare('SELECT * FROM messages WHERE source_work_id=? OR id=? ORDER BY created_seq').all(first,store.work(id).user_message_id),
+            receipts:db.prepare('SELECT * FROM idempotency_receipts WHERE principal=? ORDER BY op_id').all(store.work(id).principal)};
+    };
+    const original=facts();
+    assert.deepEqual(original.invocations.map(x=>x.status),['unknown']);
+    const migrated=()=>f.core.store.db.prepare('PRAGMA table_info(work_invocations)').all().some(r=>r.name==='effect_evidence');
+    assert.equal(migrated(),false);
+    let newer,notice;
+    for(const [Service,host,desktop] of [[Next,modern,old.CHAT],[Legacy,legacy,current.CHAT],[Next,modern,current.CHAT]]){
+        const preceding=f.core.store.db;
+        await f.restart({chat:host.chat},Service);
+        assert.equal(preceding.isOpen,false);
+        assert.ok(f.core instanceof Service);
+        assert.equal(migrated(),true);
+        const c=await f.desktop('same',undefined,desktop);
+        try {
+            const work=(await c.runtime.getExecutionStatus(held.descriptor)).executions.find(w=>w.id===id);
+            assert.equal(work.owner,true);
+            assert.equal(work.state,'review_required');
+            if(!newer){
+                const workId=await send(c,free,'after');
+                await current.wait(()=>f.core.store.work(workId)?.status==='completed','newer conversation');
+                newer=f.core.store.work(workId);
+            }
+            assert.deepEqual(f.core.store.work(newer.id),newer);
+            const now=facts();
+            const {receipts,...stable}=now,{receipts:prior,...baseline}=original;
+            assert.deepEqual(stable,baseline);
+            assert.ok(prior.length>0);
+            for(const row of prior)assert.deepEqual(receipts.find(r=>r.op_id===row.op_id),row);
+            const notices=f.core.store.db.prepare('SELECT * FROM messages WHERE id=?').all('notice_'+id);
+            if(notice)assert.deepEqual(notices,notice);
+            assert.ok(notices.length<=1);
+            notice=notices;
+            assert.equal(effects,1);
+        }finally{await c.close();}
     }
 });
