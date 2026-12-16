@@ -102,6 +102,13 @@ function contract(manifest) {
 
 function stateMatchesContract(manifest, previous) {
     if (contract(manifest) === previous) return true;
+    // Only the scope help text changed. Re-evaluate old settings with the
+    // stricter directory guard, without granting any additional roots.
+    if (manifest.name === 'ServerFileOperator' && manifest.configSchema?.ALLOWED_DIRECTORIES) {
+        const schema = manifest.configSchema;
+        const old = { ...schema.ALLOWED_DIRECTORIES, description: '逗号分隔的允许进行文件操作的目录绝对路径列表。留空表示允许所有。' };
+        if (contract({ ...manifest, configSchema: { ...schema, ALLOWED_DIRECTORIES: old } }) === previous) return true;
+    }
     // DailyNoteManager's archive command only extends the native action
     // catalog. Core still denies it, and HumanTool separately requires an
     // exact action grant. Existing enablement and config remain compatible.

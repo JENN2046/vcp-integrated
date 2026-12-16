@@ -11,6 +11,7 @@
     "./trajectory": "./modelTrajectory.cjs",
     "./request-envelope": "./requestEnvelope.cjs",
     "./attachment-images": "./attachmentImages.cjs",
+    "./file-operations": "./fileOperations.cjs",
     "./renderer/*": "./renderer/*.js"
   }
 }

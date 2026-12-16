@@ -18,6 +18,7 @@ const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的�
 const ToolApprovalManager = require('./modules/toolApprovalManager');
 const nativePluginState = require('./modules/nativePluginState');
 const nativeExecution = require('./modules/requestExecutionContext');
+const { localScope, digest, receiptFor } = require('./modules/fileOperationReceipt');
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult, containsProtectedCredentials } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
@@ -299,6 +300,7 @@ class PluginManager extends EventEmitter {
     async _getDecryptedAuthCode() {
         try {
             const authCodePath = path.join(__dirname, 'Plugin', 'UserAuth', 'code.bin');
+            if (nativeExecution.isCoreTurn() && !fsSync.existsSync(authCodePath)) return null;
             // 物理文件缺失自愈：通知 UserAuth 插件更新以同步内存占位符与磁盘文件
             if (!fsSync.existsSync(authCodePath)) {
                 console.warn('[PluginManager] Plugin/UserAuth/code.bin 缺失，正在触发自愈生成...');
@@ -374,7 +376,7 @@ class PluginManager extends EventEmitter {
                 const expectedType = (typeof schemaEntry === 'object' && schemaEntry !== null)
                     ? schemaEntry.type
                     : schemaEntry;
-                const resolved = this._resolvePluginEnvRawValue(key, pluginSpecificEnv, allowGlobalEnvFallback && !trust.isReservedEnv(key) ? globalEnv : {});
+                const resolved = this._resolvePluginEnvRawValue(key, pluginSpecificEnv, (key !== 'ALLOWED_DIRECTORIES' || !Object.hasOwn(pluginSpecificEnv, key)) && allowGlobalEnvFallback && !trust.isReservedEnv(key) ? globalEnv : {});
                 if (!resolved.found) {
                     continue;
                 }
@@ -1655,6 +1657,27 @@ class PluginManager extends EventEmitter {
         return failures;
     }
 
+    _toolBinding(plugin) {
+        if (plugin.isDistributed && plugin.serverId) return plugin.registrationId;
+        return localScope(plugin, () => this._getPluginConfig(plugin))?.revision;
+    }
+
+    captureToolBindings() {
+        return Object.fromEntries([...this.plugins].map(([name, plugin]) => [name, this._toolBinding(plugin)])
+            .filter(([, binding]) => binding));
+    }
+
+    _toolAvailability(plugin) {
+        const target = plugin.isDistributed
+            ? `桌面连接 ${plugin.registrationId?.slice(0, 8)}，${plugin.platform}，工作区 ${plugin.fileScope?.revision?.slice(0, 8) || '未声明'}`
+            : this._isExternalPluginManifest(plugin) ? '服务端外部插件' : '服务端';
+        const scope = plugin.isDistributed ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin));
+        const unavailable = plugin.requiresAdmin && !fsSync.existsSync(path.join(__dirname, 'Plugin/UserAuth/code.bin'));
+        return `${target}（已登记，执行时复核权限）` +
+            (scope ? ` 文件范围 ${scope.state}，仅可操作已授权目录。` : '') +
+            (unavailable ? ' 缺少 UserAuth 管理认证，当前不可用，请勿重试。' : plugin.requiresAdmin ? ' 另需管理认证。' : '');
+    }
+
     buildVCPDescription() {
         this.individualPluginDescriptions.clear(); // Clear previous descriptions
         let overallLog = ['[PluginManager] Building individual VCP descriptions:'];
@@ -1694,7 +1717,7 @@ class PluginManager extends EventEmitter {
 
                 if (pluginSpecificDescriptions.length > 0) {
                     const placeholderKey = `VCP${plugin.name}`;
-                    const fullDescriptionForPlugin = pluginSpecificDescriptions.join('\n\n');
+                    const fullDescriptionForPlugin = this._toolAvailability(plugin) + '\n' + pluginSpecificDescriptions.join('\n\n');
                     this.individualPluginDescriptions.set(placeholderKey, fullDescriptionForPlugin);
                     overallLog.push(`  - Generated description for {{${placeholderKey}}} (Length: ${fullDescriptionForPlugin.length})`);
                 }
@@ -2011,6 +2034,18 @@ class PluginManager extends EventEmitter {
 
         const maidNameFromArgs = toolArgs && toolArgs.maid ? toolArgs.maid : null;
         const pluginSpecificArgs = { ...toolArgs };
+        const binding = this._toolBinding(plugin);
+        const bindings = nativeExecution.toolBindings();
+        const sameTarget = () => (!binding || (this.plugins.get(toolName) === plugin && this._toolBinding(plugin) === binding)) &&
+            (!bindings || (Object.hasOwn(bindings, toolName) ? bindings[toolName] : undefined) === binding);
+        if (!sameTarget()) throw new Error('TOOL_TARGET_CHANGED: 原设备或授权目录已变化，未派发。');
+        const attempts = nativeExecution.rejectedToolAttempts();
+        const attemptKey = binding && digest([toolName, binding, pluginSpecificArgs]);
+        if (attemptKey && attempts?.has(attemptKey)) throw new Error('TOOL_ALREADY_FAILED: 请核对目标或改用其他已授权路径。');
+        if (plugin.requiresAdmin && nativeExecution.isCoreTurn() &&
+            !fsSync.existsSync(path.join(__dirname, 'Plugin/UserAuth/code.bin'))) {
+            throw new Error('USER_AUTH_UNAVAILABLE: 缺少 UserAuth 管理认证，普通审批无法替代，请勿重复申请。');
+        }
 
         if (maidNameFromArgs && sourceNode) {
             console.log(`[VCPToolUse]来自${sourceNode}节点(${requestIp || '未知IP'})的${maidNameFromArgs}调用了${toolName}`);
@@ -2215,10 +2250,20 @@ class PluginManager extends EventEmitter {
                 pluginName: toolName,
                 executionOptions,
                 signal: nativeExecution.currentSignal(),
-                ...(nativeExecution.isCoreTurn() && { dispatchTransport: dispatch => invokeDirect(invocation => {
+                ...(nativeExecution.isCoreTurn() && { dispatchTransport: dispatch => invokeDirect((invocation, acknowledge) => {
+                    if (!sameTarget()) {
+                        acknowledge({ errorCode: 'TOOL_NOT_SENT', value: { stage: 'target_changed' } });
+                        throw new Error('TOOL_TARGET_CHANGED');
+                    }
                     if (authorizedRecordIds) nativeExecution.authorizeToolRecords(authorizedRecordIds);
-                    return dispatch(invocation);
-                }) }),
+                    return dispatch(invocation, (stage, items, status) => {
+                        const receipt = stage === 'not_sent' ? { errorCode: 'TOOL_NOT_SENT', value: { stage } }
+                            : receiptFor(pluginSpecificArgs, items, status, stage);
+                        if (receipt.errorCode === 'TOOL_READ_FAILED' || receipt.errorCode === 'TOOL_NOT_SENT') attempts?.add(attemptKey);
+                        acknowledge(receipt);
+                    });
+                }), fileScope: plugin.isDistributed ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin)),
+                }),
                 webSocketServer: this.webSocketServer,
                 ...(['DeepMemo', 'TopicMemo'].includes(toolName) && nativeExecution.currentCoreMemory() && {
                     executeCoreMemory: args => invokeDirect(() => nativeExecution.currentCoreMemory()(
@@ -2474,6 +2519,8 @@ class PluginManager extends EventEmitter {
 
         const pluginConfig = this._getPluginConfig(plugin);
         const additionalEnv = {};
+        const fileScope = localScope(plugin, () => pluginConfig);
+        if (fileScope) additionalEnv.VCP_FILE_SCOPE = fileScope.revision;
         if (this.projectBasePath) {
             additionalEnv.PROJECT_BASE_PATH = this.projectBasePath;
         } else {
@@ -3087,7 +3134,7 @@ class PluginManager extends EventEmitter {
         console.log('[PluginManager] Service plugins initialized.'); // Keep
     }
     // --- 新增分布式插件管理方法 ---
-    registerDistributedTools(serverId, tools) {
+    registerDistributedTools(serverId, tools, transport = {}) {
         if (this.debugMode) console.log(`[PluginManager] Registering ${tools.length} tools from distributed server: ${serverId}`);
         for (const toolManifest of tools) {
             if (!toolManifest.name || !toolManifest.pluginType || !toolManifest.entryPoint) {
@@ -3107,6 +3154,9 @@ class PluginManager extends EventEmitter {
             const normalizedManifest = { ...toolManifest };
             normalizedManifest.isDistributed = true;
             normalizedManifest.serverId = serverId;
+            normalizedManifest.registrationId = require('node:crypto').randomUUID();
+            normalizedManifest.platform = ['linux', 'win32', 'darwin'].includes(transport.platform) ? transport.platform : '未知平台';
+            normalizedManifest.fileScope = normalizedManifest.name === 'FileOperator' ? transport.fileScope : undefined;
 
             // 在显示名称前加上[云端]前缀（避免重连或重复注册时叠加前缀）
             const rawDisplayName = String(normalizedManifest.displayName || normalizedManifest.name);

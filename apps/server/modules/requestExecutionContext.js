@@ -119,6 +119,7 @@ function assertToolOutcomeKnown() {
 async function trackToolInvocation({ pluginName, recordId = null }, process, isUnconfirmed = () => true) {
     const context = local.getStore();
     if (!context?.bridge) return process(fn => fn());
+    let receipt;
     let invocation, began = false, unconfirmed = false, deniedCode = null;
     const dispatch = async fn => {
         assertToolOutcomeKnown();
@@ -135,7 +136,9 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
             throwIfCancelled();
             context.fence?.();
             began = true;
-            try { return await fn(invocation); }
+            try {
+                return await fn(invocation, evidence => { receipt = evidence; });
+            }
             catch (error) {
                 // A direct plugin can throw or time out after its action took
                 // effect. A specialised transport can identify a lost receipt.
@@ -144,7 +147,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
                 // the verified pre-effect denial's receipt, not arbitrary
                 // plugin error codes that imitate an authority rejection.
                 if (preEffectDenied) deniedCode = error.code;
-                unconfirmed = !preEffectDenied && isUnconfirmed(error);
+                unconfirmed = !preEffectDenied && !receipt && isUnconfirmed(error);
                 if (unconfirmed) {
                     const code = 'NATIVE_TOOL_RESULT_UNCONFIRMED';
                     context.toolRun.unconfirmed = Object.assign(Error(code), { code });
@@ -163,8 +166,19 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
         throw error;
     } finally {
         if (invocation && !unconfirmed) {
+            if (receipt) {
+                errorCode = outcome === 'error' && !receipt.errorCode ? 'TOOL_PARTIAL' : receipt.errorCode;
+                if (outcome === 'error') value = receipt.value;
+                else if (receipt.value?.items && value && typeof value === 'object') {
+                    value = { ...value, fileReceipt: receipt.value };
+                }
+                if (errorCode === 'TOOL_PARTIAL') context.toolRun.unconfirmed = toolError('NATIVE_TOOL_RESULT_UNCONFIRMED');
+            } else if (began && !deniedCode && /^TOOL_(READ_FAILED|READ_RETURNED|NOT_SENT|PARTIAL)$/.test(errorCode)) {
+                errorCode = 'NATIVE_TOOL_ERROR';
+            }
             try {
-                await confirmToolSettlement(context.bridge, { ...invocation, outcome, errorCode, ...(context.core && { value }) });
+                await confirmToolSettlement(context.bridge, { ...invocation, outcome, errorCode,
+                    ...((receipt || deniedCode || !began) && { evidenceVersion: 1 }), ...(context.core && { value }) });
             } catch (error) {
                 context.toolRun.unconfirmed = error;
                 throw error;
@@ -230,6 +244,11 @@ async function controlNativeTask(pluginName, identity, request) {
 }
 module.exports = {
     withTurnSignal, runCoreTurn, notifyCoreApproval, withTrustedToolApproval, assertTrustedToolApproval,
+    toolBindings: () => local.getStore()?.toolBindings,
+    rejectedToolAttempts: () => {
+        const run = local.getStore()?.toolRun;
+        if (run) return run.rejectedAttempts ??= new Set();
+    },
     isCoreTurn: () => local.getStore()?.core === true,
     // Per invocation, never shared between parallel tools. A nested private
     // read also restricts the outer result, but does not change the Work result.
@@ -266,7 +285,7 @@ module.exports = {
         // has its own bounded tool loop and its own native identity.
         const parent = local.getStore();
         return runCoreTurn({ ...scope, bridge: parent?.bridge, observe: parent?.observe,
-            phase: parent?.phase, coreMemory: parent?.coreMemory,
+            phase: parent?.phase, toolBindings: parent?.toolBindings, coreMemory: parent?.coreMemory,
             inlineAssistant: true }, async () => {
             try {
                 return await execute();

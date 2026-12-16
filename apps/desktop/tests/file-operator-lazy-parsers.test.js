@@ -48,7 +48,7 @@ function loadPlugin({ failParser = false } = {}) {
     const context = {
         module: { exports: {} },
         __dirname: path.dirname(pluginPath),
-        process: { env: {}, platform: process.platform, cwd: () => process.cwd() },
+        process: { env: { ALLOWED_DIRECTORIES: __dirname }, platform: process.platform, cwd: () => process.cwd() },
         Buffer, console,
         require(id) {
             if (parserIds.includes(id)) {

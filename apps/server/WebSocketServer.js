@@ -1053,7 +1053,14 @@ async function handleDistributedServerMessage(serverId, message) {
                 // 过滤掉内部工具，不让它们显示在插件列表中
                 const externalTools = message.data.tools.filter(t => !['internal_request_file', 'internal_core_context'].includes(t.name));
                 serverEntry.coreContext = message.data.tools.some(tool => tool.name === 'internal_core_context');
-                pluginManager.registerDistributedTools(serverId, externalTools);
+                const { platform, fileScope } = message.data.capabilities || {};
+                const verifiedChannel = serverEntry.ws.coreWsBinding?.channel === 'distributed';
+                pluginManager.registerDistributedTools(serverId, externalTools, {
+                    platform, ...(verifiedChannel && fileScope?.version === 1 &&
+                        /^[a-f0-9]{64}$/.test(fileScope.revision) &&
+                        ['ready', 'unconfigured', 'empty', 'invalid'].includes(fileScope.state) &&
+                        { fileScope: { revision: fileScope.revision, state: fileScope.state } })
+                });
                 serverEntry.tools = externalTools.map(t => t.name);
                 serverEntry.toolRouteHash = toolRegistrationHash(message.data);
                 if (message.data.serverName) {
@@ -1184,6 +1191,15 @@ async function handleDistributedServerMessage(serverId, message) {
                 break;
             }
 
+            if (pending.server !== distributedServers.get(serverId) || !checkCoreSocket(pending.server.ws)) break;
+            const binding = pending.binding;
+            if (binding?.scope) {
+                const receipt = message.data.fileReceipt;
+                if (receipt?.invocationId !== binding.invocationId || receipt.revision !== binding.scope.revision ||
+                    pluginManager.getPlugin(binding.plugin.name) !== binding.plugin) break;
+                try { binding.report('desktop', receipt.items, message.data.status); }
+                catch { break; } // Invalid or stale frames cannot consume the pending call.
+            }
             clearTimeout(pending.timeout);
             if (message.data.status === 'success') {
                 pending.resolve(message.data.result);
@@ -1255,7 +1271,7 @@ function bindDistributedTool(toolName, routeHash) {
         server === registered && server.ws === socket && currentRecipient()?.[0] === id);
 }
 
-async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, acceptsServer, signal) {
+async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, acceptsServer, signal, binding) {
     signal?.throwIfAborted();
     // 优先从插件 manifest 获取超时设置
     const plugin = pluginManager.getPlugin(toolName);
@@ -1266,7 +1282,8 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
     let server = distributedServers.get(serverIdOrName); // 优先尝试通过 ID 查找
 
     // 如果通过 ID 找不到，则遍历并尝试通过 name 查找
-    if (acceptsServer && !acceptsServer(server)) {
+    if ((acceptsServer && !acceptsServer(server)) || (binding && binding.plugin !== plugin)) {
+        binding?.report('not_sent');
         throw Object.assign(new Error('Distributed tool recipient is no longer available.'), {code: 'DISTRIBUTED_TOOL_RECIPIENT_UNAVAILABLE'});
     }
     if (!server) {
@@ -1280,15 +1297,17 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
     }
 
     if (!server || server.ws.readyState !== WebSocket.OPEN || !checkCoreSocket(server.ws)) {
+        binding?.report('not_sent');
         throw new Error(`Distributed server ${serverIdOrName} is not connected or ready.`);
     }
 
-    const requestId = generateClientId();
+    const requestId = require('node:crypto').randomUUID();
     const payload = {
         type: 'execute_tool',
         data: {
             requestId,
             toolName,
+            ...(binding?.scope && { fileRequest: { invocationId: binding.invocationId, revision: binding.scope.revision } }),
             toolArgs
         }
     };
@@ -1303,6 +1322,7 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
         };
         const pending = {
             requestId,
+            binding,
             serverId: targetServerId,
             server,
             resolve(value) { cleanup(); resolve(value); },

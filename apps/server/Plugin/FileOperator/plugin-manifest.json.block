@@ -16,7 +16,7 @@
   "configSchema": {
     "ALLOWED_DIRECTORIES": {
       "type": "string",
-      "description": "逗号分隔的允许进行文件操作的目录绝对路径列表。留空表示允许所有。",
+      "description": "逗号分隔的允许进行文件操作的目录绝对路径列表。只允许已配置且存在的绝对目录，未配置或留空不授权。",
       "default": ""
     },
     "DEFAULT_DOWNLOAD_DIR": {

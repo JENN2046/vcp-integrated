@@ -253,8 +253,11 @@ function createDefaultExecutionBridgeRegistry() {
                 `Processing distributed tool call for: ${context.toolName} ` +
                 `on server ${plugin.serverId}`
             );
-            const dispatch = () => context.webSocketServer.executeDistributedTool(
-                plugin.serverId, context.toolName, toolArgs, ...(context.signal ? [undefined, undefined, context.signal] : [])
+            const dispatch = (invocation, report) => context.webSocketServer.executeDistributedTool(
+                plugin.serverId, context.toolName, toolArgs, ...(invocation ? [undefined,
+                    server => !!server && server.tools.includes(context.toolName), context.signal,
+                    { invocationId: invocation.invocationId, plugin, scope: context.fileScope, report }
+                ] : context.signal ? [undefined, undefined, context.signal] : [])
             );
             const result = await (context.dispatchTransport ? context.dispatchTransport(dispatch) : dispatch());
             return { result };
@@ -377,7 +380,7 @@ function createDefaultExecutionBridgeRegistry() {
                 logParam
             );
 
-            const dispatch = () => {
+            const dispatch = async (invocation, report) => {
                 if (context.toolName === 'VCPSleep') {
                     // Keep the dream parallel with sleep, but only for a duration the
                     // stdio plugin itself will accept. Invalid calls still reach the
@@ -390,12 +393,14 @@ function createDefaultExecutionBridgeRegistry() {
                     }
                 }
 
-                return context.executeStdio(
+                const output = await context.executeStdio(
                     context.toolName,
                     executionParam,
                     context.requestIp,
                     context.executionOptions
                 );
+                if (invocation && context.fileScope) report('stdio', output.fileItems, output.status);
+                return output;
             };
             const pluginOutput = await (context.dispatchTransport ? context.dispatchTransport(dispatch) : dispatch());
 

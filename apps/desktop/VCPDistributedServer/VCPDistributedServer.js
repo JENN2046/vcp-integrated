@@ -626,7 +626,11 @@ class DistributedServer {
                     ...(this.nodeId !== undefined ? { nodeId: this.nodeId } : {}),
                     ...(this.nativeSyncRouteId ? { nativeSyncRouteId: this.nativeSyncRouteId } : {}),
                     serverName: this.serverName,
-                    capabilities: { platform: process.platform, arch: process.arch },
+                    capabilities: { platform: process.platform, arch: process.arch,
+                        ...(pluginManager.getServiceModule('FileOperator')?.fileScope && {
+                            fileScope: { version: 1, ...pluginManager.getServiceModule('FileOperator').fileScope }
+                        })
+                    },
                     tools: this.readCoreContext ? [...manifests, { name: 'internal_core_context' }] : manifests
                 }
             };
@@ -922,7 +926,7 @@ class DistributedServer {
         if (this.debugMode) console.log(`[${this.serverName}] Executing tool '${toolName}' for request ID: ${requestId}`);
 
         this.crownEvidenceService.receive(data, frameSha);
-        let responsePayload;
+        let responsePayload, fileReceipt;
         try {
             if (toolName === 'internal_core_context') {
                 try {
@@ -977,9 +981,16 @@ class DistributedServer {
             // --- 结束：处理内部文件请求 ---
 
             // _vcpContext 来自受信任的 execute_tool 传输层，与模型生成的 toolArgs 隔离。
+            const fileRequest = toolName === 'FileOperator' && data.fileRequest;
+            if (fileRequest && pluginManager.getServiceModule(toolName)?.fileScope?.revision !== fileRequest.revision) {
+                throw new Error('FILE_SCOPE_CHANGED');
+            }
             this.crownEvidenceService.dispatch(data);
             const result = await pluginManager.processToolCall(toolName, toolArgs, {
                 requestId,
+                ...(fileRequest && { reportFileItems(items) {
+                    fileReceipt = { invocationId: fileRequest.invocationId, revision: fileRequest.revision, items };
+                } }),
                 vcpContext: _vcpContext && typeof _vcpContext === 'object'
                     ? { ..._vcpContext, requestId }
                     : { requestId }
@@ -1188,6 +1199,7 @@ class DistributedServer {
             };
         }
 
+        if (fileReceipt) responsePayload.data.fileReceipt = fileReceipt;
         this.crownEvidenceService.result(requestId);
         this.sendMessage(responsePayload, nativeSocket);
         if (this.debugMode) console.log(`[${this.serverName}] Sent result for request ID: ${requestId}`);
