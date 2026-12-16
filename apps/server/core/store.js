@@ -205,6 +205,9 @@ class CoreStore {
             const prior = this.replay(principal, requestId, data);
             if (prior) return prior;
             const result = apply();
+            // SQLite can roll back the whole transaction even inside a savepoint.
+            // Never let a receipt autocommit after its state change was lost.
+            if (!this.db.isTransaction) throw failure('CORE_TRANSACTION_LOST', 503);
             this.db.prepare('INSERT INTO idempotency_receipts VALUES(?,?,?,?)').run(principal, requestId, digest(data), json(result));
             return result;
         };
@@ -215,7 +218,7 @@ class CoreStore {
             this.db.exec('RELEASE core_command');
             return result;
         } catch (error) {
-            this.db.exec('ROLLBACK TO core_command; RELEASE core_command');
+            if (this.db.isTransaction) this.db.exec('ROLLBACK TO core_command; RELEASE core_command');
             throw error;
         }
     }

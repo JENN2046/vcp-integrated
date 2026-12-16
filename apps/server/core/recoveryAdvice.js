@@ -24,8 +24,9 @@ class RecoveryAdvice {
     // Run inside the Work transition. The command savepoint isolates optional
     // message failures. The original status remains recoverable on subscription.
     notice(workId, version) {
+        const { store } = this.runner;
+        const nested = store.db.isTransaction;
         try {
-            const { store } = this.runner;
             const work = store.work(workId);
             if (!['review_required', 'review_released'].includes(work?.status) ||
                 work.group_ordinal !== null || work.pending_final_json || work.reply_message_id ||
@@ -53,7 +54,7 @@ class RecoveryAdvice {
                 const seq = store.insertMessage({ id, key:topic.key, role:'assistant', content:'【状态提醒】'+text,
                     senderName:'任务状态', historyMetadata:{missingReplyNotice:true, workId} });
                 return { seq, workId, status:work.status, version:key, claimBeforeSend:true, at:Date.now() };
-            }, { nested:store.db.isTransaction });
+            }, { nested });
             // Never publish a rolled-back message or send from the writer transaction.
             queueMicrotask(() => {
                 try {
@@ -62,7 +63,11 @@ class RecoveryAdvice {
                     this.deliver(work, topic, id, seq);
                 } catch { /* The durable change is still readable after reconnect. */ }
             });
-        } catch { /* A missing notice can be completed without replaying the Work. */ }
+        } catch (error) {
+            // A failed notice can wait for reconnect. A lost Work transaction
+            // must stop the caller, including every remaining Work in recover().
+            if (nested && !store.db.isTransaction) throw error;
+        }
     }
 
     deliver(work, topic, id, seq) {

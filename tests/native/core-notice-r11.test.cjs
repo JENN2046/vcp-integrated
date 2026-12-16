@@ -200,3 +200,71 @@ test('failed notice savepoint leaves discussion and unrelated Work available, mo
     assert.equal(original, 1);
     assert.equal(store.work(id).status,'review_required');
 });
+
+test('whole-transaction rollback cannot leave a release receipt for a held Work', async t => {
+    const { f, device } = await setup(t);
+    const { owner } = await device();
+    const { store } = f.core;
+    const { db } = store;
+    const { key } = await f.define({});
+    const topic = f.core.topic(f.core.liveActor(owner), f.workspace, key, 'execute');
+    const { workId:id } = store.admit(topic, owner, randomUUID(), {text:'held'}, () => ({config:{model:'synthetic'}}));
+    store.transaction(() => store.review(id,'CORE_PROVIDER_OUTCOME_UNKNOWN'));
+    const version = reviewVersion(store, store.work(id));
+    const requestId = randomUUID();
+    const release = () => store.control(key, owner, requestId, id, 'release', version);
+    db.exec(`CREATE TEMP TRIGGER rollback_notice BEFORE INSERT ON messages
+        WHEN NEW.sender_name='任务状态' BEGIN SELECT RAISE(ROLLBACK,'notice unavailable'); END`);
+    assert.throws(release, /notice unavailable/);
+    assert.equal(store.work(id).status, 'review_required');
+    assert.equal(store.commandReceipt(owner, requestId), undefined);
+    assert.equal(store.commandReceipt(principal,'released_'+id), undefined);
+    db.exec('DROP TRIGGER rollback_notice');
+    const result = release();
+    assert.equal(result.status, 'review_released');
+    assert.equal(store.work(id).status, result.status);
+    assert.deepEqual(release(), result);
+    assert.equal(db.prepare('SELECT count(*) n FROM change_log WHERE message_id=?').get('released_'+id).n, 1);
+    const lost = randomUUID();
+    assert.throws(() => store.command(owner, lost, {}, () => {
+        db.exec('ROLLBACK');
+        return { ok:true };
+    }), {code:'CORE_TRANSACTION_LOST'});
+    assert.equal(store.commandReceipt(owner, lost), undefined);
+});
+
+test('a rolled-back notice stops recovery before later Work can escape the transaction', async t => {
+    const { f, device, provider } = await setup(t);
+    const { owner } = await device();
+    const { store } = f.core;
+    const { db } = store;
+    const topics = [];
+    for (const topicId of ['before','fault','after']) {
+        const { key } = await f.define({topicId});
+        topics.push(f.core.topic(f.core.liveActor(owner), f.workspace, key, 'execute'));
+    }
+    const ids = topics.map(topic => {
+        const { workId:id } = store.admit(topic, owner, randomUUID(), {text:'held'}, () => ({config:{model:'synthetic'}}));
+        db.prepare("UPDATE works SET status='running',dispatched=1 WHERE id=?").run(id);
+        db.prepare("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES(?,?,?,'dispatched')")
+            .run(randomUUID(), id, 'Synthetic');
+        return id;
+    });
+    db.exec(`CREATE TEMP TRIGGER rollback_middle BEFORE INSERT ON messages
+        WHEN NEW.id='notice_${ids[1]}' BEGIN SELECT RAISE(ROLLBACK,'notice unavailable'); END`);
+    const recover = () => store.recover(work=>f.core.recoverAuthority(work));
+    assert.throws(recover, /notice unavailable/);
+    for (const id of ids) {
+        assert.equal(store.work(id).status, 'running');
+        assert.equal(db.prepare('SELECT status FROM work_invocations WHERE work_id=?').get(id).status, 'dispatched');
+        assert.equal(store.commandReceipt(principal,'notice_'+id), undefined);
+    }
+    db.exec('DROP TRIGGER rollback_middle');
+    assert.deepEqual(recover(), ids);
+    for (const id of ids) {
+        assert.equal(store.work(id).status, 'review_required');
+        assert.equal(db.prepare('SELECT status FROM work_invocations WHERE work_id=?').get(id).status, 'unknown');
+        assert.equal(db.prepare('SELECT count(*) n FROM change_log WHERE message_id=?').get('notice_'+id).n, 1);
+    }
+    assert.equal(provider.calls.length, 0);
+});
