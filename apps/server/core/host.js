@@ -114,7 +114,8 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
                     try {
                         if (!fingerprint && !core.commitmentUnavailable && !core.commitments && !core.remote.trustedHuman) {
                             const native=require('../modules/commitments/host');
-                            native.provision(core,remoteOrigin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,msg.fingerprint);
+                            native.provision(core,remoteOrigin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,
+                                msg.fingerprint,undefined,env.VCP_CORE_R3_PERSISTENT==='1');
                             fingerprint=msg.fingerprint;
                             native.attach(core,remoteOrigin,{...env,VCP_CORE_R3_FINGERPRINT:fingerprint});
                         }

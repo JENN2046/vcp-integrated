@@ -9,13 +9,32 @@ const fail = (code, status=409) => Object.assign(new Error(code),{code,status});
 
 // Single local owner. Nothing in this file determines a Core Work's status.
 class CommitmentStore {
-    constructor({file, create=false, restoring=false}, binding) {
+    #authorityStore;
+    #currentHead;
+
+    static emptyHead() { return digest({commands:[],sources:[],responsibilities:[]}); }
+
+    // No duplicate ledger. Bind receipts and business changes (including
+    // pending operations, unknown outcomes and deliveries) to the same
+    // authority epoch. Polling timestamps do not advance the trust cursor.
+    #head() {
+        return digest({
+            commands:this.db.prepare('SELECT id,hash,result,decision FROM commands ORDER BY id').all(),
+            sources:this.db.prepare('SELECT message,responsibility,version FROM sources ORDER BY message').all(),
+            responsibilities:this.db.prepare(`SELECT id,owner,topic,source,
+                json_remove(body,'$.progress.due','$.progress.checked','$.progress.errors','$.progress.error','$.progress.count') AS body
+                FROM responsibilities ORDER BY id`).all()
+        });
+    }
+
+    constructor({file, create=false, restoring=false, authorityStore}, binding) {
         if (restoring) throw fail('COMMITMENT_RESTORE_REVIEW_REQUIRED');
         if (!path.isAbsolute(file)) throw fail('COMMITMENT_PATH_REQUIRED');
         const stat=fs.lstatSync(file,{throwIfNoEntry:false});
         if (stat && (!stat.isFile() || stat.nlink!==1)) throw fail('COMMITMENT_PATH_INVALID');
         if (create) fs.closeSync(fs.openSync(file,'wx',0o600));
         if (!create && !stat) throw fail('COMMITMENT_STORE_MISSING');
+        const version=authorityStore?3:2;
         const db=this.db=new DatabaseSync(file);
         try {
             if (create) this.write(()=>{
@@ -27,15 +46,21 @@ class CommitmentStore {
                     CREATE INDEX by_agent ON responsibilities(owner);
                     CREATE TABLE commands(id TEXT PRIMARY KEY, hash TEXT NOT NULL, result TEXT NOT NULL, decision TEXT NOT NULL);
                 `);
-                db.prepare('INSERT INTO binding VALUES(?,2,?)').run(randomUUID(),digest(binding));
+                db.prepare('INSERT INTO binding VALUES(?,?,?)').run(randomUUID(),version,digest(binding));
             });
             const meta=db.prepare('SELECT * FROM binding').all();
-            if (meta.length!==1 || meta[0].version!==2 || meta[0].source!==digest(binding))
+            if (meta.length!==1 || meta[0].version!==version || meta[0].source!==digest(binding))
                 throw fail('COMMITMENT_BINDING_CHANGED');
             db.prepare('SELECT message,responsibility,version FROM sources LIMIT 0');
             db.prepare('SELECT id,owner,topic,source,due,body FROM responsibilities LIMIT 0');
             db.prepare('SELECT id,hash,result,decision FROM commands LIMIT 0');
             this.id=meta[0].id;
+            if (authorityStore) {
+                this.#authorityStore=authorityStore;
+                this.#currentHead=this.#head();
+                if (authorityStore.snapshot().responsibilityHead!==this.#currentHead)
+                    throw fail('COMMITMENT_BINDING_CHANGED');
+            }
             db.exec('PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
         } catch(e) {db.close();throw e;}
     }
@@ -43,7 +68,11 @@ class CommitmentStore {
         this.db.exec('BEGIN IMMEDIATE');
         try {
             const result=fn();
-            this.db.exec('COMMIT');
+            const next=this.#authorityStore && this.#head();
+            if (next && next!==this.#currentHead) {
+                this.#authorityStore.commitResponsibilities(this.#currentHead,next,()=>this.db.exec('COMMIT'));
+                this.#currentHead=next;
+            } else this.db.exec('COMMIT');
             return result;
         } catch(e) {
             if (this.db.isTransaction) this.db.exec('ROLLBACK');
@@ -59,6 +88,7 @@ class CommitmentStore {
             .all(owner).map(row=>JSON.parse(row.body));
     }
     save(item) {
+        if(this.#authorityStore && !this.db.isTransaction) return this.write(()=>this.save(item));
         const src=item.original;
         const saved=this.db.prepare(`INSERT INTO responsibilities VALUES (?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET body=excluded.body,due=excluded.due WHERE owner=excluded.owner AND source=excluded.source`)

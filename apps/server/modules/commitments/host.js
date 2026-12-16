@@ -18,10 +18,12 @@ function options(core, origin, root, anchorRoot, fingerprint, registryRoot=path.
 
 // Explicit offline provisioning only. Missing state on startup never means a
 // new workspace, and a general trusted tool registration is never inherited.
-function provision(core, origin, root, anchor, fingerprint, registryRoot) {
+function provision(core, origin, root, anchor, fingerprint, registryRoot, persistent=false) {
     const opts=options(core,origin,root,anchor,fingerprint,registryRoot);
     for (const dir of [root,opts.registryRoot,anchor]) fs.mkdirSync(dir,{mode:0o700});
+    if(persistent)opts.responsibilityHead=CommitmentStore.emptyHead();
     const registry=TrustedClientAuthorityStore.initialize(opts);
+    if(persistent)opts.authorityStore=registry;
     new CommitmentStore({...opts,create:true},{
         ...opts.binding,authority:registry.snapshot().hostAuthorityId
     }).close();
@@ -31,9 +33,11 @@ function attach(core,origin,env) {
         throw fail('R3_ISOLATED_ONLY');
     const fingerprint=env.VCP_CORE_R3_FINGERPRINT;
     const opts=options(core,origin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,fingerprint,env.VCP_CORE_R3_REGISTRY);
-    const registry=new TrustedClientAuthorityStore(opts);
+    const persistent=env.VCP_CORE_R3_PERSISTENT==='1';
+    const registry=new TrustedClientAuthorityStore({...opts,bindResponsibilities:persistent});
     const signer=createTrustedHumanRouter({ origin,store:registry,fingerprint,isolatedResearch:true });
     const snapshot=registry.snapshot();
+    if(persistent)opts.authorityStore=registry;
     // A signer may need to revoke itself while the work database is offline.
     // Only expose the isolated session router early for an existing, matching
     // enrollment. An occupied registry rejects enrollment and never grants

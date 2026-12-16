@@ -13,7 +13,7 @@ function key() {
     return {fingerprint:createHash('sha256').update(bytes).digest('hex'),publicKeySpki:bytes.toString('base64url'),
         sign:body=>sign(null,body,privateKey).toString('base64url')};
 }
-async function setup(t,consent=false,reviewer,recovery=false){
+async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
     const provider=await localProvider(t);
     const {chat}=host(provider);
     const f=await coreFixture(t,chat,{recoveryAdvice:recovery});
@@ -36,7 +36,8 @@ async function setup(t,consent=false,reviewer,recovery=false){
     const anchor='/dev/shm/r3-test-'+randomUUID();
     t.after(async()=>{for(const dir of [root,anchor])await fs.rm(dir,{recursive:true,force:true});});
     const identity=key(),ctx={VCP_CORE_R3_REVIEW_MODEL:reviewer,VCP_CORE_R3_HOME:root,VCP_CORE_R3_ANCHOR:anchor,VCP_CORE_R3_FINGERPRINT:identity.fingerprint};
-    provision(f.core,endpoint,root,anchor,identity.fingerprint);
+    if(persistent)ctx.VCP_CORE_R3_PERSISTENT='1';
+    provision(f.core,endpoint,root,anchor,identity.fingerprint,undefined,persistent);
     function mount(){
         attach(f.core,endpoint,ctx);
         f.core.remoteDesktopRouter=f.core.remote.router('desktop');
@@ -135,8 +136,8 @@ test('chat commitments require explicit signed consent and follow the Agent acro
     await assert.rejects(control(b,change('pause',6)));
 });
 
-async function waiting(t,count=2,reviewer,recovery=false,duration=180000) {
-    const fixture=await setup(t,true,reviewer,recovery);
+async function waiting(t,count=2,reviewer,recovery=false,duration=180000,persistent=false) {
+    const fixture=await setup(t,true,reviewer,recovery,persistent);
     const {f,a,b,send,state,control}=fixture;
     const messageId=await send(a,'等资料到齐后请帮我检查两个版本的交付日期。');
     const operationId=randomUUID();
@@ -3946,4 +3947,87 @@ test('isolated restart: stale authority or a changed binding cannot signal a usa
     await check(ctx,'not-enrolled');
     assert.deepEqual(await fs.readFile(anchor),latest);
     assert.equal(provider.calls.length,0);
+});
+
+test('persistent R3: old copies before pause, delivery or revocation are fenced without rewriting receipts',async t=>{
+    const {f,ctx,request,current,change,works,provider,mount,dir,tick}=await waiting(t,1,undefined,false,180000,true);
+    const file=ctx.VCP_CORE_R3_HOME+'/responsibilities.sqlite';
+    const ledger=()=>f.core.commitments.store;
+    const authority=()=>f.core.remote.trustedHuman.admission.store.snapshot();
+    const decision=ledger().prior(request.operationId);
+    const receipt=ledger().receipt(decision);
+    const before=authority(),checked=current().progress.checked;
+    tick();
+    await wait(()=>current().progress.checked>checked,'poll without work');
+    assert.deepEqual(authority(),before);
+    const snapshot=()=>ledger().db.prepare('VACUUM INTO ?').run(file+'.old');
+    const rejectOld=async()=>{
+        const latest=authority();
+        assert.ok(latest.epoch>before.epoch);
+        assert.deepEqual(latest.clients,before.clients);
+        await f.restart();
+        await fs.rename(file,file+'.current');
+        await fs.rename(file+'.old',file);
+        const stale=await fs.readFile(file);
+        assert.throws(mount,{code:'COMMITMENT_BINDING_CHANGED'});
+        assert(!f.core.commitments);
+        assert.deepEqual(await fs.readFile(file),stale);
+        assert.deepEqual(authority(),latest);
+        await f.restart();
+        await fs.rename(file,file+'.stale-'+latest.epoch);
+        await fs.rename(file+'.current',file);
+        assert.throws(()=>attach(f.core,f.endpoint,{...ctx,VCP_CORE_R3_PERSISTENT:undefined}),
+            {code:'TRUSTED_CLIENT_RECOVERY_LOCKDOWN'});
+        mount();
+        assert.deepEqual(ledger().receipt(decision),receipt);
+    };
+    snapshot();
+    await change('pause',1);
+    await rejectOld();
+    assert.equal(current().state,'paused');
+    assert.equal(works().length,0);
+    await change('resume',2);
+    snapshot();
+    await fs.writeFile(dir+'/input.txt','synthetic');
+    tick();
+    await until(()=>current().progress.state==='delivered',()=>JSON.stringify(current()));
+    await rejectOld();
+    assert.equal(current().progress.state,'delivered');
+    assert.equal(current().progress.last.work,works()[0].id);
+    snapshot();
+    await change('revoke',3);
+    await rejectOld();
+    assert.equal(current().state,'revoked');
+    assert.equal(works().length,1);
+    assert.equal(provider.calls.length,2);
+});
+
+test('persistent R3: interruption between authority and SQLite commits locks dispatch and retains evidence',async t=>{
+    const {f,ctx,request,mount,current,change,works,provider}=await waiting(t,1,undefined,false,180000,true);
+    const store=f.core.commitments.store;
+    const pair=f.core.remote.trustedHuman.admission.store;
+    const original=store.prior(request.operationId),receipt=store.receipt(original);
+    const sql=store.db.exec.bind(store.db);
+    const before=pair.snapshot();
+    const mock=t.mock.method(store.db,'exec',query=>{
+        if(query==='COMMIT')throw Error('synthetic SQLite commit interruption');
+        return sql(query);
+    });
+    await assert.rejects(change('pause',1));
+    mock.mock.restore();
+    assert.equal(current().state,'accepted');
+    assert.deepEqual(store.receipt(original),receipt);
+    assert.equal(store.db.prepare('SELECT COUNT(*) n FROM commands').get().n,1);
+    assert.throws(()=>pair.snapshot(),{code:'TRUSTED_CLIENT_RECOVERY_LOCKDOWN'});
+    assert.throws(()=>f.core.commitments.progress.check(current()));
+    const registry=ctx.VCP_CORE_R3_HOME+'/signers/authority.json';
+    const evidence=await fs.readFile(registry);
+    assert.equal(JSON.parse(evidence).epoch,before.epoch+1);
+    assert.ok(await fs.stat(ctx.VCP_CORE_R3_HOME+'/signers/authority.lock'));
+    await f.restart();
+    assert.throws(mount,{code:'TRUSTED_CLIENT_RECOVERY_LOCKDOWN'});
+    assert(!f.core.commitments);
+    assert.deepEqual(await fs.readFile(registry),evidence);
+    assert.equal(works().length,0);
+    assert.equal(provider.calls.length,1);
 });

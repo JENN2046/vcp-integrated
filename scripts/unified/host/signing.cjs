@@ -94,7 +94,7 @@ function layout(unavailable) {
         } else if (value || fs.readdirSync(parent).length) fail();
         const env={VCP_CORE_R3_HOME:home,VCP_CORE_R3_ANCHOR:anchorDir,VCP_CORE_R3_NATIVE_SPACE:files,
             VCP_CORE_R3_NATIVE_OWNER:'nobao',VCP_CORE_R3_REVIEW_MODEL:'doubao-seed-evolving',
-            VCP_CORE_R3_STATUS_IPC:'1',VCP_R3_ISOLATED_ENROLLMENT:'1'};
+            VCP_CORE_R3_STATUS_IPC:'1',VCP_R3_ISOLATED_ENROLLMENT:'1',VCP_CORE_R3_PERSISTENT:'1'};
         if(existing) env.VCP_CORE_R3_FINGERPRINT=value;
         const result={mount:['--bind',parent,parent],env,start};
         function start(child) {
