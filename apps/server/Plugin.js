@@ -2037,7 +2037,8 @@ class PluginManager extends EventEmitter {
         const binding = this._toolBinding(plugin);
         const bindings = nativeExecution.toolBindings();
         const sameTarget = () => (!binding || (this.plugins.get(toolName) === plugin && this._toolBinding(plugin) === binding)) &&
-            (!bindings || (Object.hasOwn(bindings, toolName) ? bindings[toolName] : undefined) === binding);
+            (bindings ? (Object.hasOwn(bindings, toolName) ? bindings[toolName] : undefined) === binding
+                : !binding || !nativeExecution.isCoreTurn());
         if (!sameTarget()) throw new Error('TOOL_TARGET_CHANGED: 原设备或授权目录已变化，未派发。');
         const attempts = nativeExecution.rejectedToolAttempts();
         const attemptKey = binding && digest([toolName, binding, pluginSpecificArgs]);

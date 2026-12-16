@@ -1,9 +1,7 @@
 'use strict';
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { digest } = require('./approvalReceiptAuthority');
 const { fileScope, commands, isRead } = require('@vcp/core-rules/file-operations');
-
-const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 
 function localScope(plugin, config) {
     if (plugin.isDistributed || plugin.pluginSource === 'external' ||

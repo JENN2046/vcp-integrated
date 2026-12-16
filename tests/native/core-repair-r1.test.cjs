@@ -49,13 +49,14 @@ test('a real 30s refusal window survives restart and permits one continuation on
     const phone=await f.mobile();
     const hits={};
     provider.setReply((body,res)=>{
-        const name=JSON.stringify(body.messages.at(-1)).match(/resume|twice|cancel|revoke|changed|change/)[0];
+        const name=JSON.stringify(body.messages.at(-1)).match(/resume|twice|token|cancel|revoke|changed|change/)[0];
         (hits[name]??=[]).push(Date.now());
         if (hits[name].length===1 || name==='twice') rejectRate(res);
+        else if (name==='token') res.writeHead(401,{'content-type':'application/json'}).end('{"error":{"message":"invalid token"}}');
         else accept(res);
     });
     const rows={};
-    for (const name of ['resume','twice','cancel','revoke','change']) {
+    for (const name of ['resume','twice','token','cancel','revoke','change']) {
         const topic=await f.define({topicId:name});
         const client=name==='revoke'?await f.mobile():phone;
         const {id}=await client.call(topic.route+'/send',{requestId:randomUUID(),text:name},202);
@@ -71,6 +72,8 @@ test('a real 30s refusal window survives restart and permits one continuation on
     console.log('RATE',JSON.stringify({hits,status:Object.fromEntries(Object.keys(rows).map(name=>[name,[get(name).status,get(name).error_code]]))}));
     assert.equal(get('resume').status,'completed');
     assert.equal(get('twice').status,'failed');
+    assert.equal(get('token').status,'failed');
+    assert.equal(hits.token.length,2);
     assert.equal(hits.resume.length,2);
     assert.ok(hits.resume[1]-hits.resume[0]>=30000);
     assert.equal(hits.twice.length,2);

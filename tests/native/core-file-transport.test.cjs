@@ -45,6 +45,7 @@ async function fileCases(manager, name, dir) {
         assert.equal(events[0].errorCode, 'TOOL_READ_FAILED');
         assert.equal(events[0].value.items[0].code, 'ENOENT');
         await assert.rejects(invoke(missing), /ALREADY_FAILED/);
+        await assert.rejects(invoke({ path:missing.path, command:missing.command }), /ALREADY_FAILED/);
         assert.equal(dispatches.length, 1);
         await assert.rejects(invoke({ command1: 'ReadFile', path1: missing.path, command2: 'FileInfo', path2: dir }), /ENOENT/);
         assert.deepEqual(events[1].value.items.map(item => item.status), ['error', 'success']);
@@ -75,6 +76,11 @@ test('native stdio file scope, config revision, refusal and per-item settlement'
     plugin.pluginSpecificEnvConfig = { ALLOWED_DIRECTORIES: dir };
     const bindings = manager.captureToolBindings();
     await fileCases(manager, plugin.name, dir);
+    // Pre-upgrade Work lacks a captured target. A new scope cannot be inferred.
+    await turn(manager, plugin.name, async (invoke, events, sent) => {
+        await assert.rejects(invoke({ command: 'ReadFile', path: path.join(dir,'note') }), /TARGET_CHANGED/);
+        assert.equal(sent.length, 0);
+    }, null);
     const outside = dir + '2';
     fs.mkdirSync(outside);
     fs.writeFileSync(path.join(outside, 'sample'), 'outside');
