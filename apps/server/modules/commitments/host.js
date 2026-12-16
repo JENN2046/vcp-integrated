@@ -7,21 +7,26 @@ const { createTrustedHumanRouter } = require('../../core/trustedHuman');
 const { CommitmentStore, fail } = require('./store');
 const { Commitments } = require('./index');
 
-function options(core, origin, root, anchorRoot, fingerprint, registryRoot=path.join(root,'signers')) {
+function options(core, origin, root, anchorRoot, fingerprint, registryRoot=path.join(root,'signers'), device) {
     if (!path.isAbsolute(registryRoot) || !/^https:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f0-9]{64}$/.test(fingerprint) ||
         !path.isAbsolute(root) || !path.isAbsolute(anchorRoot)) throw fail('R3_ISOLATED_CONFIG_INVALID');
+    if (device && (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(device.deviceId) ||
+        typeof device.ownerId!=='string' || !device.ownerId.trim() || !core.workspace || !core.store.storageId))
+        throw fail('R3_ISOLATED_CONFIG_INVALID');
     return {
         registryRoot, anchorRoot, file:path.join(root,'responsibilities.sqlite'),
-        binding:{workspace:core.workspace,storageId:core.store.storageId,origin,fingerprint}
+        binding:{workspace:core.workspace,storageId:core.store.storageId,origin,fingerprint,
+            ...(device && {device:Object.freeze({deviceId:device.deviceId,ownerId:device.ownerId,keyVersion:1})})}
     };
 }
 
 // Explicit offline provisioning only. Missing state on startup never means a
 // new workspace, and a general trusted tool registration is never inherited.
-function provision(core, origin, root, anchor, fingerprint, registryRoot, persistent=false) {
-    const opts=options(core,origin,root,anchor,fingerprint,registryRoot);
+function provision(core, origin, root, anchor, fingerprint, registryRoot, persistent=false, device) {
+    if(device && !persistent)throw fail('R3_ISOLATED_CONFIG_INVALID');
+    const opts=options(core,origin,root,anchor,fingerprint,registryRoot,device);
     for (const dir of [root,opts.registryRoot,anchor]) fs.mkdirSync(dir,{mode:0o700});
-    if(persistent)opts.responsibilityHead=CommitmentStore.emptyHead();
+    if(persistent)opts.responsibilityHead=CommitmentStore.emptyHead(opts.binding);
     const registry=TrustedClientAuthorityStore.initialize(opts);
     if(persistent)opts.authorityStore=registry;
     new CommitmentStore({...opts,create:true},{
@@ -32,20 +37,30 @@ function attach(core,origin,env) {
     if (core.remote.trustedHuman || env.VCP_CORE_TRUSTED_CLIENT_REGISTRY || env.VCP_CORE_PUBLIC_ORIGIN)
         throw fail('R3_ISOLATED_ONLY');
     const fingerprint=env.VCP_CORE_R3_FINGERPRINT;
-    const opts=options(core,origin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,fingerprint,env.VCP_CORE_R3_REGISTRY);
     const persistent=env.VCP_CORE_R3_PERSISTENT==='1';
+    const device=env.VCP_CORE_R3_DEVICE_ID===undefined ? undefined :
+        {deviceId:env.VCP_CORE_R3_DEVICE_ID,ownerId:env.VCP_CORE_R3_NATIVE_OWNER};
+    if(device && (!persistent || env.VCP_R3_ISOLATED_ENROLLMENT==='1'))throw fail('R3_ISOLATED_CONFIG_INVALID');
+    const opts=options(core,origin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,fingerprint,env.VCP_CORE_R3_REGISTRY,device);
     const registry=new TrustedClientAuthorityStore({...opts,bindResponsibilities:persistent});
     const signer=createTrustedHumanRouter({ origin,store:registry,fingerprint,isolatedResearch:true });
     const snapshot=registry.snapshot();
+    if(device)signer.deviceId=device.deviceId;
     if(persistent)opts.authorityStore=registry;
     // A signer may need to revoke itself while the work database is offline.
     // Only expose the isolated session router early for an existing, matching
     // enrollment. An occupied registry rejects enrollment and never grants
     // production access. Missing or mismatched authority still fails closed.
-    if(snapshot.clients.length===1 && snapshot.clients[0].implementationProfileId==='vcp_chat.c2.r3' &&
-        snapshot.clients[0].publicKeyFingerprint===fingerprint)core.remote.trustedHuman=signer;
-    const store=new CommitmentStore(opts,{...opts.binding,authority:snapshot.hostAuthorityId});
-    core.commitments=new Commitments(core,store,signer.admission,fingerprint);
+    const registered=snapshot.clients.length===1 && snapshot.clients[0].implementationProfileId==='vcp_chat.c2.r3' &&
+        snapshot.clients[0].publicKeyFingerprint===fingerprint;
+    let store;
+    try {
+        store=new CommitmentStore(opts,{...opts.binding,authority:snapshot.hostAuthorityId});
+    } catch(error) {
+        if(registered && (!device || error.code==='COMMITMENT_STORE_MISSING'))core.remote.trustedHuman=signer;
+        throw error;
+    }
+    core.commitments=new Commitments(core,store,signer.admission,fingerprint,opts.binding.device);
     const {Progress}=require('./progress');
     core.commitments.progress=new Progress(core.commitments,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_REVIEW_MODEL);
     core.remote.trustedHuman=signer;

@@ -155,6 +155,13 @@ class RemoteAccess {
             if (this.trustedHuman || this.isolatedEnrollment) router.use(this.trustedHuman?.mountPath || '/human-client', (req, res, next) => {
                 if (!this.trustedHuman) return next(failure('TRUSTED_CLIENT_NOT_PROVISIONED',403));
                 if (origin(req) !== this.url.origin) return next(failure('TRUSTED_CLIENT_ORIGIN_MISMATCH', 403));
+                if (this.trustedHuman.deviceId) {
+                    const actor = authorize(req, workspace, 'read');
+                    authorize(req, workspace, 'execute');
+                    if (actor.deviceId !== this.trustedHuman.deviceId ||
+                        req.get('x-vcp-core-storage-id') !== this.core.store.storageId)
+                        return next(failure('TRUSTED_CLIENT_NOT_PROVISIONED', 403));
+                }
                 this.trustedHuman.router(req, res, next);
             });
             router.post('/pair', exchange, (req, res) => {

@@ -90,7 +90,8 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
             console.error('[Core] Trusted client admission unavailable:', error.code || error.message);
         }
         if (env.VCP_R3_ANCHOR_LOST==='1') core.commitmentUnavailable=true;
-        const localEnrollment = env.VCP_R3_ISOLATED_ENROLLMENT==='1' && env.VCP_CORE_R3_HOME && process.send &&
+        const localEnrollment = env.VCP_R3_ISOLATED_ENROLLMENT==='1' && env.VCP_CORE_R3_DEVICE_ID===undefined &&
+            env.VCP_CORE_R3_HOME && process.send &&
             !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
         let enrollmentFailure;
         if (env.VCP_CORE_R3_HOME && (!localEnrollment || env.VCP_CORE_R3_FINGERPRINT)) {

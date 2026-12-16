@@ -37,16 +37,21 @@ async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
     t.after(async()=>{for(const dir of [root,anchor])await fs.rm(dir,{recursive:true,force:true});});
     const identity=key(),ctx={VCP_CORE_R3_REVIEW_MODEL:reviewer,VCP_CORE_R3_HOME:root,VCP_CORE_R3_ANCHOR:anchor,VCP_CORE_R3_FINGERPRINT:identity.fingerprint};
     if(persistent)ctx.VCP_CORE_R3_PERSISTENT='1';
-    provision(f.core,endpoint,root,anchor,identity.fingerprint,undefined,persistent);
+    const device=persistent==='cloud'?{deviceId:desktop.deviceId,ownerId:'nobao'}:undefined;
+    if(device)Object.assign(ctx,{VCP_CORE_R3_DEVICE_ID:device.deviceId,VCP_CORE_R3_NATIVE_OWNER:device.ownerId});
+    provision(f.core,endpoint,root,anchor,identity.fingerprint,undefined,!!persistent,device);
     function mount(){
         attach(f.core,endpoint,ctx);
         f.core.remoteDesktopRouter=f.core.remote.router('desktop');
     }
     mount();
     f.core.commitments.progress.spaceOwner='nobao';
-    const review=createCommitmentReview({identityFor:()=>identity,confirm:async()=>consent});
-    const transport=createHumanClientTransport(endpoint,identity);
-    await assert.rejects(createHumanClientTransport(endpoint,key()).enroll(),{code:'TRUSTED_CLIENT_NOT_PROVISIONED'});
+    const transportFor=(origin,signer)=>createHumanClientTransport(origin,signer,
+        device?(url,init)=>fetch(url,{...init,headers:{...init.headers,...headers}}):undefined);
+    const review=createCommitmentReview({identityFor:()=>identity,confirm:async()=>consent,transportFor});
+    const transport=transportFor(endpoint,identity);
+    if(device)await assert.rejects(createHumanClientTransport(endpoint,identity).enroll(),{code:'PAIR_REQUIRED'});
+    await assert.rejects(transportFor(endpoint,key()).enroll(),{code:'TRUSTED_CLIENT_NOT_PROVISIONED'});
     const auth=await transport.enroll();
     assert.equal(auth.client.productionAdmission,'DENIED');
     assert.throws(()=>f.core.remote.trustedHuman.admission.nonce(auth.session.sessionId,'capability-mint'));
@@ -4030,4 +4035,73 @@ test('persistent R3: interruption between authority and SQLite commits locks dis
     assert.deepEqual(await fs.readFile(registry),evidence);
     assert.equal(works().length,0);
     assert.equal(provider.calls.length,1);
+});
+
+
+test('cloud R3: only the provisioned device and owner can sign, native restart needs no online signer',async t=>{
+    const {f,ctx,a,c,control,send,transport,dir,request,mount,current,works,tick}=await waiting(t,1,undefined,false,180000,'cloud');
+    const other=await f.pair('desktop',['read','execute']);
+    const headers={authorization:'Bearer '+other.token,'x-vcp-core-storage-id':f.core.store.storageId};
+    const denied=await f.request('/core/api/human-client/sessions/challenge',{headers,body:{}});
+    assert.equal((await denied.json()).error.code,'TRUSTED_CLIENT_NOT_PROVISIONED');
+    const wrongOrigin=await f.request('/core/api/human-client/sessions/challenge',{
+        headers:{...headers,origin:'https://example.invalid'},body:{}});
+    assert.equal((await wrongOrigin.json()).error.code,'ORIGIN_REJECTED');
+    const {session}=await transport.authenticate();
+    const body={sessionId:session.sessionId,request};
+    const res=await f.request('/core/api/personal/'+a.key+'/responsibilities',{headers,body});
+    assert.equal((await res.json()).error.code,'RESPONSIBILITY_FORBIDDEN');
+    await assert.rejects(control(c,{...request,messageId:await send(c,'等资料到齐。'),operationId:randomUUID()}),
+        {code:'RESPONSIBILITY_FORBIDDEN'});
+    await f.restart();
+    for(const changed of [{VCP_CORE_R3_DEVICE_ID:other.deviceId},{VCP_CORE_R3_NATIVE_OWNER:'someoneElse'}]){
+        assert.throws(()=>attach(f.core,f.endpoint,{...ctx,...changed}),{code:'COMMITMENT_BINDING_CHANGED'});
+        assert(!f.core.remote.trustedHuman);
+    }
+    mount();
+    await fs.writeFile(dir+'/ready.txt','合成资料');
+    tick();
+    await wait(()=>current().progress.state==='delivered','delivery without renewed login');
+    assert.equal(works().length,1);
+    const reopened=await transport.authenticate();
+    assert.equal(reopened.session.clientEnrollmentId,session.clientEnrollmentId);
+    await transport.revoke(reopened.session.sessionId);
+    const health=require(BOX+'/modules/commitments/health').readHealth(f.core,ctx.VCP_CORE_R3_FINGERPRINT);
+    assert.equal(health.authority,'revoked');
+    await assert.rejects(transport.enroll(),{code:'TRUSTED_CLIENT_NOT_PROVISIONED'});
+});
+
+test('cloud R3: native device revocation blocks a signed grant across restart',async t=>{
+    const {f,ctx,desktop,transport,dir,mount,current,works,provider}=await waiting(t,1,undefined,false,180000,'cloud');
+    const {administer}=require(BOX+'/core/pairDevice');
+    const env={VCP_CORE_DATA_DIR:f.directory,VCP_CORE_REMOTE_ORIGIN:f.endpoint};
+    assert.equal(administer(env,['revoke',desktop.deviceId]).revoked,true);
+    await assert.rejects(transport.authenticate(),{code:'PAIR_REQUIRED'});
+    assert.throws(()=>f.core.commitments.progress.check(current()),{code:'R3_FENCED'});
+    await f.restart();
+    await fs.writeFile(dir+'/ready.txt','合成资料');
+    mount();
+    await wait(()=>current().progress.state==='blocked','device no longer active');
+    const health=require(BOX+'/modules/commitments/health').readHealth(f.core,ctx.VCP_CORE_R3_FINGERPRINT);
+    assert.equal(health.authority,'device-inactive');
+    assert.equal(health.responsibilities.blocked,1);
+    assert.equal(works().length,0);
+    assert.equal(provider.calls.length,1);
+});
+
+test('cloud R3: device revocation between model dispatch and reply prevents late delivery',async t=>{
+    const {f,desktop,provider,dir,tick,works,a,mobile}=await waiting(t,1,undefined,false,180000,'cloud');
+    const {administer}=require(BOX+'/core/pairDevice');
+    const env={VCP_CORE_DATA_DIR:f.directory,VCP_CORE_REMOTE_ORIGIN:f.endpoint};
+    let reply;
+    provider.setReply((_body,res)=>{reply=()=>res.end(JSON.stringify({
+        choices:[{message:{role:'assistant',content:'late cloud reply'},finish_reason:'stop'}]}));});
+    await fs.writeFile(dir+'/arrival.txt','合成资料');
+    tick();
+    await wait(()=>!!reply,'model dispatched');
+    assert.equal(administer(env,['revoke',desktop.deviceId]).revoked,true);
+    reply();
+    await wait(()=>works()[0]?.status==='review_required','late reply fenced');
+    assert.equal((await mobile.call(a.route+'/messages')).messages.length,2);
+    assert.equal(works().length,1);
 });

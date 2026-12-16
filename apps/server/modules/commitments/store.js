@@ -12,13 +12,17 @@ class CommitmentStore {
     #authorityStore;
     #currentHead;
 
-    static emptyHead() { return digest({commands:[],sources:[],responsibilities:[]}); }
+    #boundSource;
+    static emptyHead(binding) {
+        return digest({...(binding?.device && {source:digest(binding)}),commands:[],sources:[],responsibilities:[]});
+    }
 
     // No duplicate ledger. Bind receipts and business changes (including
     // pending operations, unknown outcomes and deliveries) to the same
     // authority epoch. Polling timestamps do not advance the trust cursor.
     #head() {
         return digest({
+            ...(this.#boundSource && {source:this.#boundSource}),
             commands:this.db.prepare('SELECT id,hash,result,decision FROM commands ORDER BY id').all(),
             sources:this.db.prepare('SELECT message,responsibility,version FROM sources ORDER BY message').all(),
             responsibilities:this.db.prepare(`SELECT id,owner,topic,source,
@@ -34,6 +38,13 @@ class CommitmentStore {
         if (stat && (!stat.isFile() || stat.nlink!==1)) throw fail('COMMITMENT_PATH_INVALID');
         if (create) fs.closeSync(fs.openSync(file,'wx',0o600));
         if (!create && !stat) throw fail('COMMITMENT_STORE_MISSING');
+        // Bind the cloud enrollment to the same independent anchor as its
+        // receipts, including before the first signed command. The registry
+        // itself supplies the authority ID. Existing KVM heads stay unchanged.
+        if(binding.device){
+            const {authority,...source}=binding;
+            this.#boundSource=digest(source);
+        }
         const version=authorityStore?3:2;
         const db=this.db=new DatabaseSync(file);
         try {

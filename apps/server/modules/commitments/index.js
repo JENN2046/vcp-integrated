@@ -18,8 +18,22 @@ const suggest = /(?:暂不|先不|先别|不要|禁止)(?:实际|立即|自动)?
 // All references come from Core. Restrict proposals to direct, unedited user
 // submissions. Neither an assistant reply nor a sponsored turn conveys consent.
 class Commitments {
-    constructor(core, store, admission, fingerprint) {
-        Object.assign(this,{ core, store, admission, fingerprint });
+    constructor(core, store, admission, fingerprint, device) {
+        Object.assign(this,{ core, store, admission, fingerprint, device });
+    }
+    // A disconnected desktop is still paired. Only use the durable native
+    // device record, never an open socket or a short-lived signing session.
+    deviceActive() {
+        if(!this.device)return true;
+        const principal='desktop:'+this.device.deviceId;
+        try {
+            this.core.remote.live(principal,'read');
+            this.core.remote.live(principal,'execute');
+            return true;
+        } catch(error) {
+            if(['PAIR_REQUIRED','CORE_WORKSPACE_FORBIDDEN'].includes(error.code))return false;
+            throw error;
+        }
     }
     permitted(actor,topic) {
         return topic.ownerType === 'agent' && ['desktop','mobile'].includes(actor.kind) &&
@@ -268,7 +282,10 @@ class Commitments {
         let controller;
         try {controller=this.admission.researchSession(sessionId);}
         catch {throw fail('R3_IDENTITY_REQUIRED',403);}
-        check(this.admission.client(controller)?.publicKeyFingerprint===this.fingerprint,'RESPONSIBILITY_FORBIDDEN',403);
+        const signer=this.admission.client(controller);
+        check(signer?.publicKeyFingerprint===this.fingerprint && (!this.device ||
+            actor.deviceId===this.device.deviceId && topic.ownerId===this.device.ownerId &&
+            signer.keyVersion===this.device.keyVersion),'RESPONSIBILITY_FORBIDDEN',403);
         const d=this.prepare(actor,topic,request,controller);
         if(body.receiptOnly===true) {
             check(!proof,'RESPONSIBILITY_INVALID');

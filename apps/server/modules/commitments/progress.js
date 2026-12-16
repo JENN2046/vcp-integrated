@@ -117,6 +117,9 @@ class Progress {
             this.store.receipt(original);
         }
         const signer=this.domain.admission.client(item.controller);
+        const device=this.domain.device;
+        if(device)requireValid(grant?.principal==='desktop:'+device.deviceId && item.owner===device.ownerId &&
+            signer?.keyVersion===device.keyVersion && this.domain.deviceActive());
         requireValid(signer?.enrollmentState==='ENROLLED' && signer.publicKeyFingerprint===this.domain.fingerprint &&
             signer.implementationProfileId==='vcp_chat.c2.r3' && grant?.controller===item.controller &&
             grant.owner===item.owner && grant.id===item.id && grant.domain===this.store.id &&

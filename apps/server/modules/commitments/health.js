@@ -8,7 +8,15 @@ function readHealth(core, fingerprint) {
         const admission = core.remote.trustedHuman?.admission;
         if (admission && fingerprint)
             result.authority = admission.store.enrollmentStatus(fingerprint, 'vcp_chat.c2.r3');
-    } catch { /* A missing anchor blocks execution, not a count of stored responsibilities. */ }
+        if (core.commitments?.device) {
+            if (result.authority==='not-enrolled' && admission.store.snapshot().clients.some(client =>
+                client.publicKeyFingerprint===fingerprint && client.enrollmentState==='REVOKED')) result.authority='revoked';
+            else if (!core.commitments.deviceActive()) result.authority='device-inactive';
+        }
+    } catch {
+        // A missing anchor blocks execution, not a count of stored responsibilities.
+        result.authority='unverified';
+    }
     try {
         if (core.commitmentUnavailable || !core.commitments || core.runner.draining) return result;
         const counts = {accepted:0, paused:0, expired:0, unconfirmed:0, blocked:0, nextDue:null};
