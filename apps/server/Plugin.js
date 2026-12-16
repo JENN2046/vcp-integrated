@@ -1423,6 +1423,8 @@ class PluginManager extends EventEmitter {
             job.cancel();
         }
         this.scheduledJobs.clear();
+        // The approval policy watcher belongs to this manager, not to an individual Core.
+        await this.toolApprovalManager?.shutdown();
         console.log('[PluginManager] All plugin shutdown processes initiated and scheduled jobs cancelled.'); // Keep
     }
 

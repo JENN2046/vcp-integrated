@@ -660,8 +660,9 @@ class ToolApprovalManager {
 
     shutdown() {
         if (this.watcher) {
-            this.watcher.close();
+            const watcher = this.watcher;
             this.watcher = null;
+            return watcher.close();
         }
     }
 }
