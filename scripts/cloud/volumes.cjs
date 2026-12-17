@@ -85,5 +85,5 @@ function verify(candidate, both) {
     }
 }
 
-module.exports = { base, root, anchor, assertData: candidate => verify(candidate, false),
+module.exports = { base, root, anchor, modelFile: allocation + '/model.token', assertData: candidate => verify(candidate, false),
     assertVolumes: candidate => verify(candidate, true) };

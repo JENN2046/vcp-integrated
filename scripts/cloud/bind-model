@@ -7,31 +7,6 @@ base=/mnt/datadisk0/r3-cloud-1216/next-1217
 [[ $(hostname) == VM-0-12-ubuntu && $(id -un) == ubuntu ]] || exit 2
 cd "$base"
 current/product.sh volumes >/dev/null
-exec 8>state/runtime/instance.lock
-flock -n 8 || { echo '请先正常停止本批隔离服务。' >&2; exit 3; }
-if [[ -e model.token || -L model.token ]];then
-    echo '已有绑定，未做覆盖。请用 current/product.sh models 核对。'
-    exit 4
-fi
-if [[ ! -t 0 || ! -t 1 ]];then echo '请在腾讯专属交互终端运行，不接受文件或管道输入。' >&2; exit 5;fi
-echo '仅绑定本批新签发的 NewAPI 测试令牌。服务 https://newapi.skmt617.top'
-echo '令牌只写入腾讯本批目录的 model.token（0600）。不要粘贴日用或其他机器的密钥。'
-/usr/bin/systemd-ask-password --echo=no --timeout=180 '本批专属令牌（不回显）' |
-    /usr/bin/env -i PATH=/usr/bin:/bin HOME="$base/state/home" current/bin/node -e '
-const fs=require("node:fs");
-const {models}=require("./current/vcp-integrated/scripts/cloud/model.cjs");
-async function main(){
-    const value=fs.readFileSync(0,"utf8").trim();
-    if(!/^[A-Za-z0-9_.+=\/-]{16,512}$/.test(value))throw Error();
-    const res=await fetch("https://newapi.skmt617.top/v1/models",{
-        headers:{Authorization:"Bearer "+value},redirect:"error",signal:AbortSignal.timeout(20000)
-    });
-    if(!res.ok){console.error("认证目录 HTTP "+res.status);throw Error()}
-    const {data}=await res.json();
-    const missing=models.filter(n=>!data.some(item=>item.id===n));
-    if(missing.length){console.error("缺少 "+missing.join(", "));throw Error()}
-    fs.writeFileSync("model.token",value,{mode:0o600,flag:"wx",flush:true});
-    console.log("已核对模型目录并绑定。请告知诺宝已完成，无需提供密钥。");
-}
-main().catch(()=>{console.error("绑定未获确认，请核对本批令牌或网络。");process.exitCode=1});
-'
+# The shared test binding is provisioned by its owner, never by this build.
+echo 'CloudNext 使用已获授权的宿主测试接口。本入口仅核对目录，不写入认证材料。'
+exec current/product.sh models

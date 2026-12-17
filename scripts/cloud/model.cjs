@@ -2,8 +2,8 @@
 // The dedicated model binding belongs to the cloud operator. No inherited
 // workstation config or credential is mounted into Core, tools or the client.
 const fs=require('node:fs'),https=require('node:https');
-const {base,root}=require('./volumes.cjs');
-const file=base+'/model.token';
+// CloudNext uses the existing operator-managed test binding in place.
+const {modelFile:file,root}=require('./volumes.cjs');
 const host='newapi.skmt617.top';
 const models=['doubao-seed-2.1-pro','doubao-seed-evolving','gemini-embedding-2'];
 function load(){

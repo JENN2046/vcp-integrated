@@ -41,6 +41,7 @@ function fixture() {
 
 test('protocol accepts two independent volumes without creating state or anchor', () => {
     const f = fixture();
+    assert.equal(f.modelFile,'/mnt/datadisk0/r3-cloud-1216/model.token');
     assert.equal(f.base,base); assert.equal(f.root,root); assert.equal(f.anchor,anchor);
     assert.equal(f.assertData(root).uuid,dataUUID);
     assert.equal(f.assertVolumes(root).anchor.uuid,systemUUID);
