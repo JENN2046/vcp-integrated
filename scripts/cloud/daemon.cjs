@@ -2,7 +2,7 @@
 const fs=require('node:fs'),net=require('node:net'),https=require('node:https'),path=require('node:path');
 const {spawn}=require('node:child_process'),{once}=require('node:events');
 const {setTimeout:pause}=require('node:timers/promises');
-const {root,assertVolumes}=require('./volumes.cjs');
+const {base,root,assertVolumes}=require('./volumes.cjs');
 const {origin}=require('../unified/host/settings.cjs');
 const authority=require('./authority.cjs');
 const model=require('./model.cjs');
@@ -45,7 +45,11 @@ const control=net.createServer(c=>{
     });
 });
 async function run(){
-    assertVolumes(root);authority.verifyOriginal();
+    assertVolumes(root);
+    // The unit has taken instance.lock. A concurrent installation may have
+    // switched current since product.sh was entered.
+    if(fs.realpathSync(base+'/current')!==path.resolve(__dirname,'../../..'))throw Error('CLOUD_RELEASE_CHANGED');
+    authority.verifyOriginal();
     const pin=root+'/host/cloud-device.json';
     if(fs.existsSync(pin)&&model.binding()!=='configured')throw Error('CLOUD_MODEL_NOT_BOUND');
     fs.rmSync(controlPath,{force:true});

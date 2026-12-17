@@ -15,6 +15,10 @@ for dir in "$base/versions" "$base/state" "$base/state/runtime" "$base/state/hom
 done
 exec 8>"$base/state/runtime/instance.lock"
 flock -n 8 || exit 3
+# A restarting unit still owns the old release even between flock holders.
+[[ $(systemctl --user show vcp-r3-cloudnext-1217.service --property=LoadState --value) == not-found ]] || {
+    echo 'Stop CloudNext before switching releases.' >&2; exit 3;
+}
 for tool in systemd-run bwrap openssl flock zstd git;do command -v "$tool" >/dev/null;done
 sha256sum --quiet -c CLOUD.sha256
 rev=$(cat VERSION)

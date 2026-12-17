@@ -21,6 +21,7 @@ function state(cmd){
 async function main(cmd){
     assertData(root);
     switch(cmd){
+        case 'data':return {root,data:'verified'};
         case 'volumes': assertVolumes(root); return {root,volumes:'verified'};
         case 'status':{
             const result=await state(cmd);
