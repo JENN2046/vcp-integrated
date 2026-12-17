@@ -593,6 +593,17 @@ class CoreStore {
     }
 
     review(id, code) {
+        // A private assent has no tools, public reply or signed responsibility
+        // to release. Use the existing lost text-response outcome. The dispatch
+        // and Work stay unknown to the proposal, preventing any resubmission.
+        const lostDecision=this.db.prepare(`SELECT 1 FROM works w WHERE id=?
+            AND status='running' AND dispatched=1 AND principal GLOB 'r3:assent:*'
+            AND group_ordinal IS NULL AND reply_message_id IS NULL AND pending_final_json IS NULL
+            AND json_extract(frozen_config_json,'$.phase')='assent'
+            AND json_extract(frozen_config_json,'$.privateResult')=1
+            AND json_extract(frozen_config_json,'$.assent.request.operationId')=request_id
+            AND NOT EXISTS (SELECT 1 FROM work_invocations WHERE work_id=w.id)`).get(id);
+        if(lostDecision)return this.setState(id,'failed','EXECUTION_UNCONFIRMED');
         this.db.prepare("UPDATE work_invocations SET status='unknown' WHERE work_id=? AND status='dispatched'").run(id);
         const held = this.setState(id, 'review_required', code);
         this.reviewNotice?.(id);

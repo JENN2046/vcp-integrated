@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 const fs=require('node:fs/promises');
 const {randomUUID}=require('node:crypto');
-const {BOX,wait}=require('./coreSingleHarness.cjs');
+const {BOX,wait,localProvider}=require('./coreSingleHarness.cjs');
 const {digest}=require(BOX+'/modules/approvalReceiptAuthority');
 const request=(messageId,extra)=>({kind:'accept',operationId:randomUUID(),expected:0,messageId,...extra});
 
@@ -44,6 +44,41 @@ module.exports=({setup,scripted,forgeSpace})=>{
         assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM works WHERE principal GLOB 'r3:*' AND principal NOT GLOB 'r3:assent:*'").get().n,0);
     });
 
+    for(const failure of ['connection lost','empty answer'])
+    test('R3 assent: '+failure+' stays unknown without holding unrelated chat or another decision',async t=>{
+        const {provider,f,a,send,control,state,mount,call}=await setup(t,true);
+        const message=await send(a,'请接手第一次核对。');
+        const proposal=request(message);
+        const lost=await localProvider(t);
+        lost.setReply((_body,res)=>failure==='connection lost'?res.destroy():
+            res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:null}}]})));
+        f.core.runner.chat.config.apiUrl=lost.url;
+        assert.equal((await control(a,proposal)).choice,'unconfirmed');
+        assert.equal(lost.calls.length,1);
+        const lookup=()=>f.core.store.db.prepare("SELECT * FROM works WHERE principal GLOB 'r3:assent:*' AND user_message_id=?").all(message);
+        assert.equal(lookup().length,1);
+        const [before]=lookup();
+        assert.equal(before.dispatched,1);
+        assert.equal(before.status,'failed');
+        assert.equal(before.error_code,'EXECUTION_UNCONFIRMED');
+        assert.equal(before.reply_message_id,null);
+        assert.equal((await state(a)).items.length,0);
+        f.core.runner.chat.config.apiUrl=provider.url;
+        await f.restart();mount();
+        assert.equal((await control(a,proposal)).choice,'unconfirmed');
+        assert.equal((await control(a,request(message))).choice,'unconfirmed');
+        const held=(await call(a,'works')).works.find(w=>w.id===before.id);
+        assert.equal(held.recovery,undefined);
+        await send(a,'明天星期几？');
+        assert.equal(provider.calls.length,2);
+        assert.equal(provider.assentCalls.length,0);
+        const next=request(await send(a,'我另有一份新委托。'));
+        assert.equal((await control(a,next)).receipt.state,'accepted');
+        assert.equal((await state(a)).items.length,1);
+        assert.equal(provider.assentCalls.length,1);
+        assert.equal(lost.calls.length,1);
+        assert.deepEqual(lookup(),[before]);
+    });
     test('R3 assent: accepted without a grant stays idle across restart, replay and cross-topic synonyms',async t=>{
         const {f,provider,a,b,c,send,state,control,mount}=await setup(t,true);
         const goal='请接手月桥测量，之后再商量可用资料。';

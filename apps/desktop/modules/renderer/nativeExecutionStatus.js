@@ -357,7 +357,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             const content = document.createDocumentFragment();
             const completed = job.responsibilityPhase ?
                 (job.replyMessageId ? '复核通过 · 已交付' :
-                    ({review:'内部复核已完成',revise:'修订稿已保存 · 未发布',draft:'初稿已保存 · 未发布'})[job.responsibilityPhase]) :
+                    ({assent:'本人意愿已核对 · 以实际签署为准',review:'内部复核已完成',revise:'修订稿已保存 · 未发布',draft:'初稿已保存 · 未发布'})[job.responsibilityPhase]) :
                 job.replyMessageId ? '回复已保存' : '主请求已结束';
             const state = job.errorCode==='UPSTREAM_RATE_WAIT' ? '上游限流，30 秒后核对并最多继续一次' :
                 job.state==='failed' && job.errorCode==='UPSTREAM_INCOMPLETE' ? '答复未完成，可继续提问' :
