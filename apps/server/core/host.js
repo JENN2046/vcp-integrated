@@ -60,9 +60,7 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
                     coreMemory: (name, args, config) => core.memoryTool(topic, name, args, config),
                     coreAA: core.runner.assistantContext(work, topic, signal, fence)
                 }),
-                recordDispatch: (work, event) => core.store.db.prepare(
-                    "INSERT INTO work_invocations (id,work_id,plugin_name,record_id,status) VALUES(?,?,?,?,'dispatched')"
-                ).run(event.invocationId, work.id, event.pluginName, event.recordId),
+                recordDispatch: (work, event) => require('./fileEffectFence').record(core.store, work, event, core.commitments?.progress),
                 settleDispatch: (work, event) => {
                     const saved = core.store.db.prepare(
                         "UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'"

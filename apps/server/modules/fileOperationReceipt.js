@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const fs = require('node:fs');
 const { digest } = require('./approvalReceiptAuthority');
 const { fileScope, commands, isRead } = require('@vcp/core-rules/file-operations');
 
@@ -29,4 +30,99 @@ function receiptFor(args, items, status, stage) {
         : status === 'error' ? 'TOOL_PARTIAL' : null };
 }
 
-module.exports = { digest, localScope, receiptFor };
+// Match exact targets and parent/child scopes. Include both the original
+// filesystem identity (the same tuple as the R3 grant) and the pathname
+// digest so that moving a directory or replacing a file cannot clear a hold.
+function writeScope(paths, signedIdentity, autoRename = new Set()) {
+    const targets = new Set(), lineage = new Set();
+    function add(key, leaf) {
+        lineage.add(key);
+        if (leaf) targets.add(key);
+    }
+    if (signedIdentity) add(signedIdentity, true);
+    for (const target of paths) {
+        for (let dir = target;; dir = path.dirname(dir)) {
+            add(digest(['path', dir]), dir === target);
+            const stat = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+            if (stat) {
+                const identity = digest([String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]);
+                add(identity, dir === target);
+                if (dir === path.dirname(target)) {
+                    // A new file has no inode yet. Bind the name to its
+                    // directory even when that directory is later moved.
+                    const { name, ext, base } = path.parse(target);
+                    add(digest([identity, base]), true);
+                    // getUniqueFilePath may choose "name(N).ext". Include
+                    // those aliases without locking every sibling file.
+                    if (autoRename.has(target)) add(digest(['unique', identity, base]), true);
+                    const stem = name.replace(/\([1-9]\d*\)$/, '');
+                    if (stem !== name) add(digest(['unique', identity, stem + ext]), false);
+                }
+            }
+            if (dir === path.dirname(dir)) break;
+        }
+    }
+    return { targets: [...targets], lineage: [...lineage] };
+}
+
+function projectEffect(space, identity) {
+    return writeScope([space], identity);
+}
+
+// Only called with the selected native adapter's scope. Other transports
+// cannot claim a read by passing an argument that merely looks like one.
+function fileEffect(scope, args) {
+    if (!scope) return;
+    const actions = commands(args);
+    if (actions.every(isRead)) return false;
+    // Distributed registration proves an authorized scope, but exposes no
+    // canonical host paths. Different revisions do not prove disjointness.
+    if (!scope.directories) return {};
+    const { batchParameters, getPathParameter, getSourcePathParameter, getDestinationPathParameter,
+        unwrapLocalFileUrl } = require('../Plugin/FileOperator/parameters');
+    const targets = new Set(), renamed = new Set();
+    function include(value, autoRename = false) {
+        const target = unwrapLocalFileUrl(value)?.trim();
+        if (!target || !path.isAbsolute(target) || !scope.allows(path.resolve(target))) {
+            for (const dir of scope.directories) targets.add(dir);
+            return;
+        }
+        const resolved = path.resolve(target);
+        targets.add(resolved);
+        if (autoRename) renamed.add(resolved);
+    }
+    actions.forEach((action, i) => {
+        if (isRead(action)) return;
+        const params = args.command1 ? batchParameters(args, i + 1) : args;
+        switch (action) {
+            case 'MoveFile': case 'RenameFile': case 'CopyFile':
+                if (action !== 'CopyFile') include(getSourcePathParameter(params));
+                include(getDestinationPathParameter(params), action !== 'RenameFile');
+                break;
+            case 'WriteFile': case 'WriteEscapedFile':
+                include(getPathParameter(params), true);
+                break;
+            case 'AppendFile': case 'EditFile': case 'ApplyDiff': case 'UpdateHistory':
+            case 'CreateDirectory': case 'DeleteFile':
+                include(getPathParameter(params));
+                break;
+            default:
+                for (const dir of scope.directories) targets.add(dir);
+        }
+    });
+    return writeScope(targets, undefined, renamed);
+}
+
+function delegatedEffect(grant, authority, service, args) {
+    if (!grant || !authority || authority.space !== grant.space) return;
+    if (authority.access === 'read') return false;
+    if (authority.access !== 'edit') return;
+    // The signed build grants Develop the right to edit. Its check-only
+    // branch returns before any project write. Do not infer this for peers.
+    if (grant.build && service?.build === grant.build &&
+        service === require.cache[require.resolve('../Plugin/ProjectForge/index.cjs')]?.exports &&
+        args.command === 'Develop' && args.operation === 'check') return false;
+    return projectEffect(grant.space);
+}
+
+module.exports = { digest, localScope, receiptFor, fileEffect, projectEffect, delegatedEffect };

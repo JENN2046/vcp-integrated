@@ -18,7 +18,7 @@ const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的�
 const ToolApprovalManager = require('./modules/toolApprovalManager');
 const nativePluginState = require('./modules/nativePluginState');
 const nativeExecution = require('./modules/requestExecutionContext');
-const { localScope, digest, receiptFor } = require('./modules/fileOperationReceipt');
+const { localScope, digest, receiptFor, fileEffect, delegatedEffect } = require('./modules/fileOperationReceipt');
 const runtimeIssues = new WeakMap();
 const configSources = new WeakMap();
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
@@ -2361,6 +2361,8 @@ class PluginManager extends EventEmitter {
         this.toolLifecycleVcpInfo.emit(lifecycleContext, 'start');
 
         try {
+            const fileScope = nativeExecution.isCoreTurn() && (plugin.isDistributed
+                ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin)));
             const executionContext = {
                 toolName,
                 requestIp,
@@ -2380,7 +2382,7 @@ class PluginManager extends EventEmitter {
                         if (receipt.errorCode === 'TOOL_READ_FAILED' || receipt.errorCode === 'TOOL_NOT_SENT') attempts?.add(attemptKey);
                         acknowledge(receipt);
                     });
-                }), fileScope: plugin.isDistributed ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin)),
+                }, fileEffect(fileScope, pluginSpecificArgs)), fileScope,
                 }),
                 webSocketServer: this.webSocketServer,
                 ...(coreHistoryTools.includes(toolName) && nativeExecution.currentCoreMemory() && {
@@ -2430,7 +2432,7 @@ class PluginManager extends EventEmitter {
                     nativeExecution.assertDispatch();
                     resourceAuthority?.recheck?.();
                     return nativeExecution.withTrustedToolApproval(assertDispatchApproval, execute);
-                }),
+                }, delegatedEffect(delegated, resourceAuthority, directService, pluginSpecificArgs)),
                 executeStdio: (...args) => this.executePlugin(...args),
                 triggerSleepDream: (...args) => this._tryTriggerDreamForVCPSleep(...args),
                 filterFuzzyDiff,

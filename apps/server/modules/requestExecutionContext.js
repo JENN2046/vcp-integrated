@@ -134,7 +134,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
     const reads = context.core && context.research && pluginName === 'R3Source'
         ? (context.toolRun.sourceCalls ??= new Set()) : null;
     let invocation, began = false, unconfirmed = false, deniedCode = null;
-    const dispatch = async fn => {
+    const dispatch = async (fn, effectScope) => {
         assertToolOutcomeKnown();
         throwIfCancelled();
         const identity = Object.freeze({
@@ -143,7 +143,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
             recordId: typeof recordId === 'string' && recordId ? recordId : null
         });
         reads?.add(identity.invocationId);
-        try { await context.bridge.onToolDispatch(identity); }
+        try { await context.bridge.onToolDispatch(effectScope === undefined ? identity : { ...identity, effectScope }); }
         catch (error) { reads?.delete(identity.invocationId); throw error; }
         invocation = identity;
         return local.run({ ...context, invocation, resourceFolder: undefined }, async () => {

@@ -312,10 +312,10 @@ class CoreRunner {
         const bridge = {
             ...(this.continuity && { reserveObservation: (invocation,requestId,kind) =>
                 this.continuity.reserve(work,invocation,requestId,kind) }),
-            onToolDispatch: ({ invocationId, pluginName, recordId }) => {
+            onToolDispatch: event => {
                 fence();
-                this.store.db.prepare("INSERT INTO work_invocations (id,work_id,plugin_name,record_id,status) VALUES(?,?,?,?,'dispatched')")
-                    .run(invocationId, id, pluginName, recordId);
+                const { invocationId, pluginName } = event;
+                require('./fileEffectFence').record(this.store, work, event, this.followup?.());
                 observe('tool', { invocationId, pluginName, status: 'dispatched' });
             },
             onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode, evidenceVersion }) => {

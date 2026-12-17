@@ -209,8 +209,9 @@ class CoreAgentAssistant {
                     invocationId: identity.invocationId, nativeTaskId: taskId
                 }),
                 bridge: {
-                    onToolDispatch: ({ invocationId }) => {
+                    onToolDispatch: ({ invocationId, effectScope }) => {
                         fence();
+                        if (effectScope) require('./fileEffectFence').check(this.store, effectScope);
                         this.store.db.prepare("INSERT INTO core_aa_attempts VALUES(?,?,'dispatched')")
                             .run(invocationId, taskId);
                     },

@@ -95,6 +95,9 @@ class CoreStore {
         if (!this.db.prepare('PRAGMA table_info(work_invocations)').all().some(column => column.name === 'effect_evidence')) {
             this.db.exec('ALTER TABLE work_invocations ADD COLUMN effect_evidence INTEGER');
         }
+        if (!this.db.prepare('PRAGMA table_info(work_invocations)').all().some(column => column.name === 'effect_scope_json')) {
+            this.db.exec('ALTER TABLE work_invocations ADD COLUMN effect_scope_json TEXT');
+        }
         if (!this.db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'checkpoint_json')) {
             this.db.exec('ALTER TABLE messages ADD COLUMN checkpoint_json TEXT');
         }
