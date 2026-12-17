@@ -85,6 +85,62 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         if(!watch)assert.equal(current().progress.due,null);
     });
 
+    for(const scenario of ['category','unknown','malformed'])test('R3 one-off review WAIT: '+scenario,async t=>{
+        const {a,b,request,control,current,counts,view,provider,change,file,rebuild,f,send,turns}=await sample(t,'wait');
+        const privateMarker='PRIVATE_REVIEW_'+randomUUID();
+        const [read,draft]=turns('Alpha');
+        const issue=scenario==='category'?'coverage':privateMarker;
+        scripted(provider,[read,draft,
+            JSON.stringify({decision:'wait',reason:privateMarker,issue,basis:scenario==='malformed'?[]:['E1']})]);
+        await control(a,request);
+        await until(()=>['needsEvidence','invalidReview'].includes(current().progress.state),()=>current().progress.state);
+        let progress=current().progress;
+        let visible=(await view()).progress;
+        assert.equal(visible.state,scenario==='malformed'?'invalidReview':'needsEvidence');
+        assert.equal(visible.evidenceGap,scenario==='malformed'?undefined:scenario==='category'?'coverage':'unknown');
+        assert.equal(progress.due,null);
+        assert.equal(progress.pending,undefined);
+        assert.equal(progress.policy.watch,false);
+        assert.equal(progress.last,undefined);
+        assert.doesNotMatch(JSON.stringify({hold:progress.hold,visible}),new RegExp(privateMarker));
+        assert.equal(counts().replies,0);
+        if(scenario==='malformed'){
+            assert.equal(progress.hold.code,'R3_REVIEW_FORMAT');
+            return;
+        }
+        assert.equal(progress.hold.code,'R3_MORE_EVIDENCE');
+        assert.match(visible.decision,scenario==='category'?/没有足够依据覆盖/:/未给出可确认的缺项类别/);
+        const review=f.core.store.work(progress.hold.checks.at(-1).review);
+        assert.equal(review.status,'completed');
+        assert.match(f.core.store.privateOutput(review).content,new RegExp(privateMarker));
+        const before=counts();
+        if(scenario==='category'){
+            // A workspace change or stale native hint is NOT a trusted new
+            // evidence action for this signed watch=false scope.
+            await fs.writeFile(file,'Genuinely changed fixture content');
+            await rebuild();
+            f.core.commitments.progress.hint(request.operationId);
+            await delay(1300);
+            assert.deepEqual(counts(),before);
+            progress=current().progress;
+            assert.equal(progress.state,'needsEvidence');
+            assert.equal(progress.due,null);
+            assert.equal(progress.policy.watch,false);
+            assert.equal((await view()).progress.evidenceGap,'coverage');
+            scripted(provider,['已完成普通对话。']);
+            await send(b,'这条普通对话和原委托无关。');
+            assert.equal(counts().work,before.work);
+            assert.equal(counts().replies,0);
+            assert.doesNotMatch(JSON.stringify(provider.calls.at(-1).messages),new RegExp(privateMarker));
+        }else{
+            await change('revoke');
+            f.core.commitments.progress.hint(request.operationId);
+            await delay(100);
+            assert.deepEqual(counts(),before);
+            assert(!(await view()).progress);
+        }
+    });
+
     test('R3 delivery: unfinished pause/resume, later hint and new intent on same project',async t=>{
         const {f,a,b,request,control,change,current,view,send,turns,provider}=await sample(t,'unfinished');
         await control(a,request);

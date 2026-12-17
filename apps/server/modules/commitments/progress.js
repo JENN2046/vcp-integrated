@@ -5,7 +5,7 @@ const {digest}=require('../approvalReceiptAuthority');
 const {fail}=require('./store');
 const delivery=require('./delivery');
 const inbox=require('./inbox');
-const {Acceptance,phases,reportsEachRevision}=require('./acceptance');
+const {Acceptance,phases,reportsEachRevision,oneOffEvidenceFeedback}=require('./acceptance');
 const research=require('./investigation');
 const autonomous=require('./nativeWork');
 const exploration=require('./exploration');
@@ -445,12 +445,15 @@ class Progress {
             "SELECT 1 FROM messages WHERE conversation_id=? AND source_work_id=? AND id=? AND role='assistant' AND deleted=0 AND rev=1"
         ).get(item.current.topic,p.last.work,p.last.reply) ? {...p.last,topic:item.current.topic} : null;
         const completion=this.fulfillment(item);
+        const heldFeedback=oneOffEvidenceFeedback(p);
+        const waitFeedback=state==='needsEvidence'&&!completion?heldFeedback:undefined;
         const recovery=state==='delivered' && last?.providerFailover;
         const label=(completion==='fulfilled'?'本版一次性委托已履行':completion==='pending'?'交付回执待核，已停止重发':
             state==='paused'?'已暂停':labels[state]||'等待核对')+
             (recovery?'。本次已使用备援。主路：'+providerFailure.explain(recovery.issue):'');
         return {
-            ...(p.policy.review&&{reviewer:p.policy.review.model,independence:p.policy.review.independence,decision:p.hold?.reason,
+            ...(p.policy.review&&{reviewer:p.policy.review.model,independence:p.policy.review.independence,decision:heldFeedback?waitFeedback?.text:p.hold?.reason,
+                ...(waitFeedback&&{evidenceGap:waitFeedback.category}),
                 feedback:p.pending?.feedback?.reason,round:p.pending?.authors?.length||0}),
             state,unresolved:p.unresolved,...(providerIssue&&{providerIssue}),label:label+(!isPublic(p)&&!autonomous.native(p)&&state==='waiting'?'（'+p.count+'/'+p.policy.count+'）':''),
             ...(completion==='fulfilled'&&{fulfilled:true}),

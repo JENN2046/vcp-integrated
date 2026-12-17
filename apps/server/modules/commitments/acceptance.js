@@ -76,7 +76,28 @@ function citations(text,sources) {
     return {text:result,invalid:[...invalid],mentions:[...mentions]};
 }
 
-function verdict(raw,sources,hasPrevious) {
+// This does not change the signed reviewer prompt or route. Only the existing
+// fixed issue field can become a status category; arbitrary reason is private.
+const oneOffEvidenceCategories=Object.freeze({
+    fact:'尚缺能直接核实关键事实的原件或补充记录。',
+    version:'尚缺能确认原件或结果版本的依据。',
+    coverage:'尚有委托中的问题没有足够依据覆盖。',
+    citation:'尚缺能把结论与原件对应起来的引用。',
+    scope:'尚缺能确认原件和结论适用范围的依据。',
+    intent:'尚缺能确认原交代含义或适用条件的依据。'
+});
+function oneOffRead(p) {
+    return autonomous.native(p) && p.policy.access==='read' && p.policy.watch===false &&
+        !p.policy.explore && !p.policy.lab && !p.policy.build && !p.policy.group;
+}
+function oneOffEvidenceFeedback(p) {
+    if(!oneOffRead(p)||p.hold?.code!=='R3_MORE_EVIDENCE')return;
+    const code=p.hold.evidenceGap;
+    const category=typeof code==='string' && Object.hasOwn(oneOffEvidenceCategories,code)?code:'unknown';
+    return {category,text:(oneOffEvidenceCategories[category]||
+        '独立复核要求新证据，但未给出可确认的缺项类别。')+' 原委托未交付，不会重复运行。'};
+}
+function verdict(raw,sources,hasPrevious,oneOff=false) {
     let data;
     try { data=JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')); }
     catch {throw fail('R3_REVIEW_FORMAT');}
@@ -91,7 +112,9 @@ function verdict(raw,sources,hasPrevious) {
         (decision!=='revise'||['fact','version','coverage','citation','scope','intent'].includes(issue)) &&
         (!['quiet','pass'].includes(decision) || !issue || issue==='none') &&
         (decision!=='quiet'||hasPrevious),'R3_REVIEW_FORMAT');
-    return {decision,reason:reason.trim(),basis:[...basis].sort(),issue:decision==='revise'?issue:'none'};
+    return {decision,reason:reason.trim(),basis:[...basis].sort(),issue:decision==='revise'?issue:'none',
+        ...(oneOff && decision==='wait' && {evidenceGap:typeof issue==='string' &&
+            Object.hasOwn(oneOffEvidenceCategories,issue)?issue:'unknown'})};
 }
 
 class Acceptance {
@@ -464,7 +487,7 @@ class Acceptance {
         const previous=this.previous(item);
         ensure(digest(previous)===t.previousHash,'R3_PREVIOUS_CHANGED');
         if(!this.independent(item,work.id))return this.waitForIdentity(item);
-        const result=verdict(output.content,sources,!!previous);
+        const result=verdict(output.content,sources,!!previous,oneOffRead(p));
         if(p.policy.build && result.decision==='pass' && this.recheckBuild(item,work,result,draft,sources))return;
         if(['pass','quiet'].includes(result.decision))ensure(draft.mentions.every(id=>result.basis.includes(id)),
             'R3_BASIS_INCOMPLETE');
@@ -482,7 +505,7 @@ class Acceptance {
         const check=this.proof(t,result,work.id);
         if(!t.delivery)t.checks.push(check);
         else ensure(digest(check)===digest(t.checks.at(-1)));
-        if(result.decision==='wait')return this.hold(item,'R3_MORE_EVIDENCE',result.reason);
+        if(result.decision==='wait')return this.hold(item,'R3_MORE_EVIDENCE',result.reason,result.evidenceGap);
         const requested=reportsEachRevision(p,goal) && p.last?.head && t.head!==p.last.head;
         if(result.decision==='quiet'||!requested && !t.applied && previous && normalized(previous)===normalized(draft.text))
             return this.hold(item,'R3_NO_CHANGE',result.reason);
@@ -598,16 +621,21 @@ class Acceptance {
         return code==='R3_VERSION_RETURNED'?'revisited':code==='R3_NO_CHANGE'?'quiet':code==='R3_NO_PROGRESS'?'stalled':
             ['R3_MORE_EVIDENCE','R3_GROUP_PREPARED'].includes(code)?'needsEvidence':'invalidReview';
     }
-    hold(item,code,reason) {
+    hold(item,code,reason,evidenceGap) {
         const p=item.progress,t=p.pending;
         if(p.policy.explore && t.inputs)p.inspected=t.inputs;
         const reasons={R3_NO_PROGRESS:'修订没有新增依据，已停止重复推理。',R3_REVIEW_FORMAT:'复核结果不完整，不能确认通过。',
             R3_BASIS_INCOMPLETE:'复核未覆盖所有引用，不能确认通过。',R3_EVIDENCE_SIZE:'证据超过本轮可核实范围，请缩小问题。',
             R3_NO_PRIMARY_SOURCE:'未核实到直接原件，不能确认通过。'};
-        p.hold={hash:autonomous.native(p)?digest([item.current.digest,t.snapshot]):t.hash,code,reason:reasons[code]||reason,at:Date.now(),checks:t.checks,...(p.policy.group&&{directories:t.directories}),...(t.prepared&&{prepared:t.prepared}),...(t.applied&&{applied:t.applied})};
+        const privateWait=oneOffRead(p) && code==='R3_MORE_EVIDENCE';
+        p.hold={hash:autonomous.native(p)?digest([item.current.digest,t.snapshot]):t.hash,code,
+            ...(!privateWait && {reason:reasons[code]||reason}),
+            ...(privateWait && {evidenceGap}),
+            at:Date.now(),checks:privateWait?t.checks.map(({reason,...check})=>check):t.checks,
+            ...(p.policy.group&&{directories:t.directories}),...(t.prepared&&{prepared:t.prepared}),...(t.applied&&{applied:t.applied})};
         if(t.head){p.head=t.head;delete p.ready;}
         delete p.pending;
         this.engine.save(item,this.heldState(code),autonomous.native(p)&&!p.policy.watch?null:Date.now()+(isPublic(p)?900000:30000));
     }
 }
-module.exports={Acceptance,citations,verdict,phases,proofFor,reportsEachRevision};
+module.exports={Acceptance,citations,verdict,phases,proofFor,reportsEachRevision,oneOffEvidenceFeedback};
