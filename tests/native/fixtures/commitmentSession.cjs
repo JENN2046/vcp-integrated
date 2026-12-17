@@ -14,7 +14,7 @@ function key() {
         sign:body=>sign(null,body,privateKey).toString('base64url')};
 }
 async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
-    const provider=await localProvider(t);
+    const provider=await localProvider(t,{assent:true});
     const {chat,events}=host(provider);
     const f=await coreFixture(t,chat,{recoveryAdvice:recovery});
     const {endpoint}=f;
@@ -67,4 +67,4 @@ async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
     return {f,events,provider,a,b,c,call,control,state,send,mount,ctx,desktop,mobile,reader,transport,allow(){consent=true;}};
 }
 
-module.exports={setup};
+module.exports={setup,key};

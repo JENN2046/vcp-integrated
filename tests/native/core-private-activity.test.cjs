@@ -164,3 +164,41 @@ test('revocation after staging protects body-free draft and never publishes or r
     assert.equal(works()[0].reply_message_id,null);
     assert.equal(provider.calls.length,1);
 });
+test('unconsumed grant survives model mismatch and lost admission, no new choice on model change after consumption',async t=>{
+    const {f,act,grant,item,restart,works,provider,health}=await scenario(t,[quiet]);
+    const switchModel=model=>{
+        const row=f.core.local.ownerRecord('agent','nobao');
+        return f.core.local.defineAgent('nobao',{config:{name:'Nobao',systemPrompt:'Synthetic isolated owner.',model},version:row.version},()=>{});
+    };
+    await act(grant(500));
+    const original=item().event.key;
+    await switchModel('other');
+    await wait(()=>item().outcome==='blocked','ineligible model');
+    assert.equal(item().event.key,original);
+    assert.equal(health().backgroundUntil,undefined);
+    assert.equal(works().length,0);
+    await switchModel('synthetic');
+    await restart();
+    const admit=f.core.store.admit.bind(f.core.store);
+    let lost=false;
+    t.mock.method(f.core.store,'admit',(...args)=>{admit(...args);lost=true;throw Error('lost admission');});
+    await wait(()=>item().last,'recover original');
+    assert.ok(lost);
+    assert.equal(item().last.key,original);
+    await switchModel('other');
+    await restart();
+    assert.equal(works().length,1);
+    assert.equal(provider.calls.length,1);
+});
+test('a rest beyond this grant defers until renewal, never turns into a fresh choice',async t=>{
+    const {a,state,act,grant,item,command,health,provider}=await scenario(t,['{"choice":"rest","minutes":5}']);
+    await act(grant(400));
+    await wait(()=>item().outcome,'rest');
+    const event=item().event;
+    assert.equal((await state(a)).activity.needsRenewal,true);
+    assert.equal(health().backgroundUntil,undefined);
+    await act(command('activityRenew',{until:event.at+60000}));
+    assert.deepEqual(item().event,event);
+    assert.equal(health().backgroundUntil,event.at+60000);
+    assert.equal(provider.calls.length,1);
+});

@@ -22,6 +22,9 @@ class Activity {
         this.store=engine.store;
         this.core=engine.core;
         this.domain=engine.domain;
+        // A failed preflight is not consumption. Retry only on restart or
+        // a newer control revision, never on every scheduler tick.
+        this.blocked=new Map();
     }
     get(owner){
         const row=this.store.db.prepare('SELECT body FROM activity WHERE owner=?').get(owner);
@@ -39,8 +42,10 @@ class Activity {
         if(!item)return {state:'off',version:0};
         const {state,id,version,policy}=item;
         return {state,id,version,until:policy.until,directory:policy.directory,
-            waiting:Boolean(item.event && state==='enabled' && policy.until>Date.now() && item.event.at<policy.until),
-            blocked:['unknown','failed','blocked'].includes(item.outcome)};
+            waiting:Boolean(item.event && item.outcome!=='blocked' && state==='enabled' && policy.until>Date.now() && item.event.at<policy.until),
+            needsRenewal:!!item.event && item.event.at>=policy.until,
+            failed:item.outcome==='failed' && !item.event,
+            blocked:['unknown','blocked'].includes(item.outcome)};
     }
     owner(id){
         const row=this.core.local.ownerRecord('agent',id);
@@ -96,7 +101,10 @@ class Activity {
             const item=kind==='activityGrant'?{id,owner,controller,state:'enabled',policy,grant:operationId}:this.get(owner);
             if(kind==='activityGrant')inbox.ensure(this.engine.root,id);
             if(kind==='activityRenew'){item.policy=policy;item.grant=operationId;}
-            if(d.at!=null)item.event={key:digest([owner,id,operationId]),at:d.at,cause:kind==='activityGrant'?'first':'window'};
+            if(d.at!=null){
+                item.event={key:digest([owner,id,operationId]),at:d.at,cause:kind==='activityGrant'?'first':'window'};
+                delete item.outcome;
+            }
             if(kind==='activityResume')item.state='enabled';
             if(kind==='activityPause'||kind==='activityRevoke'){
                 item.state=kind==='activityPause'?'paused':'revoked';
@@ -165,6 +173,7 @@ class Activity {
     next(){
         let next=Infinity;
         for(const item of this.rows()){
+            if(this.blocked.get(item.owner)===item.version)continue;
             if(item.pending)next=Math.min(next,this.pollAt||0);
             else if(item.state==='enabled'&&item.event.at<item.policy.until)next=Math.min(next,item.event.at);
         }
@@ -173,6 +182,7 @@ class Activity {
     backgroundUntil(){
         let until=0;
         for(const item of this.rows()){
+            if(this.blocked.get(item.owner)===item.version)continue;
             if(item.state!=='enabled'||!item.event||item.event.at>=item.policy.until)continue;
             try{this.check(item);until=Math.max(until,item.policy.until);}catch{}
         }
@@ -181,14 +191,13 @@ class Activity {
     tick(){
         this.pollAt=Date.now()+750;
         for(const item of this.rows()){
+            if(this.blocked.get(item.owner)===item.version)continue;
             if(!item.pending && (item.state!=='enabled'||item.event.at>Date.now()||item.event.at>=item.policy.until))continue;
             try{this.advance(item);}
             catch(e){
                 if(e.code?.startsWith('SQLITE'))throw e;
-                if(item.pending)item.outcome='unknown';
-                else item.outcome='blocked';
-                delete item.event;
-                if(item.pending){item.unresolved=item.pending;delete item.pending;}
+                this.blocked.set(item.owner,item.version);
+                item.outcome=item.pending?'unknown':'blocked';
                 this.save(item);
             }
         }
@@ -226,16 +235,24 @@ class Activity {
             }
         }
         this.check(item);
+        delete item.outcome;
         if(!item.pending){
             item.pending={key:item.event.key,version:item.version,persona:digest(this.owner(item.owner).systemPrompt)};
             this.save(item);
         }
         const topic=this.topic(item),request=item.pending.key;
-        const result=store.admit(topic,topic.actor.principal,request,{event:request},()=>{
-            this.check(item);
-            return {config:{activity:item.id,owner:item.owner,version:item.pending.version,model:item.policy.model,
-                persona:item.pending.persona,privateResult:true},attachments:[]};
-        });
+        let result;
+        try{
+            result=store.admit(topic,topic.actor.principal,request,{event:request},()=>{
+                this.check(item);
+                return {config:{activity:item.id,owner:item.owner,version:item.pending.version,model:item.policy.model,
+                    persona:item.pending.persona,privateResult:true},attachments:[]};
+            });
+        }catch(error){
+            const admitted=this.lookup(item);
+            if(!admitted)throw error;
+            result={workId:admitted.id};
+        }
         item.pending.work=result.workId;
         this.save(item);
         this.core.runner.wake();

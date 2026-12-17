@@ -182,6 +182,10 @@ export function agentCommitments(container,api,refresh) {
                     if(kind==='activityGrant')intent.until=now+Number(validity.value)*60000;
                     if(kind==='activityRenew')intent.until=Math.max(now,item.until)+86400000;
                     if(kind==='activityGrant')delete intent.id;
+                    if(intent.at && intent.at>=(intent.until||item.until)){
+                        note='开放时间须早于许可截止时间。请调整时间或延长期限。';
+                        update(value,scope);return;
+                    }
                 }
                 if(period){
                     const p=item.progress,precise=period.type==='datetime-local',now=Date.now();
@@ -222,12 +226,12 @@ export function agentCommitments(container,api,refresh) {
             const box=element('details','');
             box.dataset.experiment='personal';box.open=opened.has('personal');
             const granting=['off','revoked'].includes(activity.state);
-            const status=activity.blocked?'待核实':activity.state==='enabled'?
-                (activity.until<=Date.now()?'已到期':activity.waiting?'有有效安排':'无待执行安排'):states[activity.state]||'未开放';
+            const status=activity.state==='enabled'?
+                (activity.until<=Date.now()?'已到期':activity.blocked?'待核实':activity.needsRenewal?'下次安排超出许可期':activity.waiting?'已有安排':activity.failed?'上次判断未完成':'无待执行安排'):states[activity.state]||'未开放';
             box.append(element('summary','自主时段 · '+status));
             box.append(element('p','不需要委托。由她自己决定做什么、何时再看，也可以安静休息。'));
             if(!granting)box.append(element('p','有效至 '+fmt(activity.until)+' · 临时阅读目录 '+activity.directory));
-            if(granting || activity.state==='enabled'&&!activity.waiting&&!activity.blocked&&activity.until>Date.now()){
+            if(granting || activity.state==='enabled'&&!activity.waiting&&!activity.needsRenewal&&!activity.blocked&&activity.until>Date.now()){
                 delay.setAttribute('aria-label','开放时间');
                 for(const n of [5,1,15,60,180,...(granting?['off']:[])]){
                     const option=element('option',n==='off'?'暂不开启选择':n+' 分钟后');
