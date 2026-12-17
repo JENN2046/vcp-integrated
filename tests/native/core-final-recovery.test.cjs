@@ -86,11 +86,11 @@ test('persistent archive contention exhausts its finite retry budget and preserv
     store.finish=()=>{writes++;throw Object.assign(Error('held lock'),{code:'SQLITE_LOCKED'});};
     const {id}=await send();
     await wait(()=>store.pendingRecovery.size,'pending');
-    const deadline=Date.now()+10000;
+    const deadline=Date.now()+22000;
     while(Date.now()<deadline && store.pendingRecovery.values().next().value?.timer)
         await new Promise(r=>setTimeout(r,100));
     assert.deepEqual((await view(id)).persistence,{phase:'archive',state:'stalled'});
-    assert.equal(writes,6);
+    assert.equal(writes,7);
     assert.ok(store.work(id).pending_final_json);
     assert.equal((await send(409)).error.code,'WORK_PERSISTENCE_PENDING');
     await f.restart();
@@ -155,4 +155,86 @@ for (const mode of ['503','exception','503-no-tool']) test('incomplete turn afte
     assert.equal((await send(409)).error.code,'WORK_REVIEW_REQUIRED');
     assert.equal(ledger(),1);
     if(mode==='503')assert.equal(calls(),1);
+});
+
+test('WAL contention while claiming an already accepted request does not lose its wake',async t=>{
+    const {f,send,provider,calls}=await scenario(t);
+    const {runner,store}=f.core;
+    const writer=new DatabaseSync(store.db.location());
+    t.after(()=>writer.close());
+    store.db.exec('PRAGMA busy_timeout=1');
+    const wake=runner.wake.bind(runner);
+    let locked=false;
+    runner.wake=()=>{
+        if(!locked && store.db.prepare("SELECT 1 FROM works WHERE status='queued'").get()){
+            writer.exec('BEGIN IMMEDIATE');
+            locked=true;
+        }
+        return wake();
+    };
+    const {id}=await send();
+    await new Promise(r=>setTimeout(r,325));
+    assert.ok(locked);
+    assert.equal(store.work(id).status,'queued');
+    assert.equal(provider.calls.length,0);
+    assert.equal(calls(),0);
+    writer.exec('ROLLBACK');
+    await wait(()=>store.work(id).status==='completed','accepted request after local contention');
+    assert.equal(provider.calls.length,1);
+    assert.equal(calls(),1);
+    assert.equal(store.history(store.work(id)).filter(m=>m.role==='assistant').length,1);
+});
+
+test('a durable final can finish after a longer WAL outage without a manual restart',async t=>{
+    const {f,send,calls,provider}=await scenario(t);
+    const store=f.core.store;
+    const writer=new DatabaseSync(store.db.location());
+    t.after(()=>writer.close());
+    store.db.exec('PRAGMA busy_timeout=1');
+    const save=store.saveFinal.bind(store);
+    let heldAt;
+    store.saveFinal=(...args)=>{
+        const done=save(...args);
+        writer.exec('BEGIN IMMEDIATE');
+        heldAt=Date.now();
+        return done;
+    };
+    const {id}=await send();
+    await wait(()=>store.pendingRecovery.size,'awaiting persistence');
+    await new Promise(r=>setTimeout(r,7200));
+    assert.ok(store.work(id).pending_final_json);
+    writer.exec('ROLLBACK');
+    const end=Date.now()+34000;
+    while(store.pendingRecovery.get(store.work(id).conversation_id)?.timer && Date.now()<end)
+        await new Promise(r=>setTimeout(r,100));
+    console.log('LONG_WAL',Date.now()-heldAt,store.work(id).status,calls(),provider.calls.length);
+    assert.equal(store.work(id).status,'completed');
+    assert.equal(store.work(id).pending_final_json,null);
+    assert.equal(calls(),1);
+    assert.equal(provider.calls.length,1);
+    assert.equal(store.history(store.work(id)).filter(m=>m.role==='assistant').length,1);
+});
+
+test('after the last local retry only a fresh authorised send can resume the stalled archive',async t=>{
+    const {f,send,view,calls,provider}=await scenario(t);
+    const {store,runner}=f.core;
+    const finish=store.finish.bind(store);
+    const busy=Object.assign(Error('contended'),{code:'SQLITE_BUSY'});
+    store.finish=()=>{throw busy;};
+    // Exercise an exhausted local retry without waiting for the full schedule again.
+    const defer=runner.deferRecovery.bind(runner);
+    runner.deferRecovery=(work,error)=>defer(work,error,100);
+    const {id}=await send();
+    await wait(()=>store.pendingRecovery.size&&!runner.running.size,'stalled');
+    store.finish=finish;
+    assert.equal((await view(id)).persistence.state,'stalled');
+    assert.ok(store.work(id).pending_final_json);
+    const next=await send();
+    assert.notEqual(next.id,id);
+    await wait(()=>store.work(next.id).status==='completed','next request');
+    assert.equal(store.work(id).status,'completed');
+    assert.equal(store.pendingRecovery.size,0);
+    assert.equal(calls(),2);
+    assert.equal(provider.calls.length,2);
+    assert.equal(store.db.prepare('SELECT count(*) n FROM messages WHERE source_work_id=?').get(id).n,1);
 });

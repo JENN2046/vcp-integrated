@@ -379,6 +379,8 @@ class CoreService {
             Object.assign(config, { groupId: topic.ownerId, topicId: topic.topicId });
         }
         reauthorize();
+        if (this.store.pendingRecovery.size && ['desktop','mobile'].includes(actor.kind))
+            this.runner.recheckPersistence(topic.key);
         let admitted = false;
         const result = this.store.admit(topic, principal, requestId, input, () => {
             prepared.assertCurrent();

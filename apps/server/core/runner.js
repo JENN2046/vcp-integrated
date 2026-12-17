@@ -9,6 +9,9 @@ const { CoreTurnSink } = require('./turnSink');
 const { failure, isolatedStudioResponseReview } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
 
+// Only for local SQLite contention. No retry wraps a provider or a tool.
+const localDelays = [150, 500, 1500, 4000, 10000];
+
 class CoreRunner {
     constructor({ store, chat, recoveryAdvice, continuity, delegateHighlights, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic, followup }) {
         this.store = store;
@@ -55,7 +58,8 @@ class CoreRunner {
     }
 
     persistenceStatus(key,work) {
-        const pending=this.store.pendingRecovery.get(key) || this.store.pendingRecovery.get(null);
+        const pending=this.store.pendingRecovery.get(key) || this.store.pendingRecovery.get(null) ||
+            (work.status==='queued' && this.claimRetry);
         if (!pending || (pending.id && pending.id!==work.id) ||
             !['running','queued','waiting_approval','cancelling'].includes(work.status)) return undefined;
         return {phase:pending.phase,state:pending.timer?'retrying':'stalled'};
@@ -65,10 +69,11 @@ class CoreRunner {
         const key=work?.conversation_id??null;
         const prior=this.store.pendingRecovery.get(key);
         if (this.draining || prior?.timer) return;
-        const delay=[150,500,1500,4000][attempt];
+        const delay=localDelays[attempt];
         const entry={id:work?.id,phase:!work?'startup':work.pending_final_json?'archive':'settlement'};
         this.store.pendingRecovery.set(key,entry);
-        if (isContention(error) && delay!==undefined) {
+        entry.contended=isContention(error);
+        if (entry.contended && delay!==undefined) {
             entry.timer=setTimeout(()=>{
                 entry.timer=null;
                 if (!this.draining) this.recover(work,attempt+1);
@@ -78,6 +83,18 @@ class CoreRunner {
         if (work) this.publish(key,'persistence_error',{workId:work.id,
             ...(work.principal==='jsostudio:coordination' && {errorCode:'CORE_FINAL_ARCHIVE_FAILED'})});
         else for (const topic of this.observers.keys()) this.publish(topic,'persistence_error',{});
+    }
+
+    // A later authenticated send can recheck a stalled local settlement.
+    // Never invoke this from status reads or a replayed request.
+    recheckPersistence(key) {
+        if(this.draining || this.store.db.isTransaction)return;
+        const pending=this.store.pendingRecovery;
+        const entry=pending.get(null) || pending.get(key);
+        if(!entry?.contended || entry.timer || this.running.has(key))return;
+        const target=entry.id ? this.store.work(entry.id) : null;
+        if(entry.id && target?.conversation_id!==key)return;
+        this.recover(target, localDelays.length);
     }
 
     recover(target=null,attempt=0) {
@@ -200,6 +217,7 @@ class CoreRunner {
         setImmediate(() => {
             this.scheduled = false;
             if (this.draining || this.store.pendingRecovery.has(null)) return;
+            let claiming;
             try {
                 const queue = this.store.db.prepare(`SELECT q.* FROM works q WHERE q.status='queued'
                     AND NOT EXISTS(SELECT 1 FROM works b WHERE b.conversation_id=q.conversation_id
@@ -216,7 +234,9 @@ class CoreRunner {
                     const delegated=work.principal.startsWith('r3:');
                     if(delegated && (background>=2 || this.backgroundUntil(JSON.parse(work.frozen_config_json).model)) &&
                         this.recoverAuthority(work)===true)continue;
+                    claiming = work;
                     const claimed = this.store.db.prepare("UPDATE works SET status='running' WHERE id=? AND status='queued' AND (dispatched=0 OR error_code='UPSTREAM_RATE_WAIT')").run(work.id);
+                    claiming = undefined;
                     if (!claimed.changes) continue;
                     const controller = new AbortController();
                     if(delegated)background++;
@@ -232,7 +252,24 @@ class CoreRunner {
                         this.wake();
                     });
                 }
+                clearTimeout(this.claimRetry?.timer);
+                this.claimRetry=undefined;
             } catch (error) {
+                // Admission has already committed. On a locked claim, re-read the
+                // real queue and its permissions, never call run() on a stale row.
+                if (claiming && isContention(error)) {
+                    const prior=this.claimRetry;
+                    if (prior?.timer) return;
+                    const attempt=prior?.id===claiming.id ? prior.attempt+1 : 0;
+                    const delay=localDelays[attempt];
+                    const entry=this.claimRetry={id:claiming.id,phase:'claim',attempt};
+                    if(delay!==undefined) {
+                        entry.timer=setTimeout(()=>{entry.timer=null;this.wake();},delay);
+                        entry.timer.unref();
+                    }
+                    this.publish(claiming.conversation_id,'persistence_error',{workId:claiming.id});
+                    return;
+                }
                 console.error('[Core] Work queue unavailable', error.code || error.name);
             }
         });
@@ -632,6 +669,7 @@ class CoreRunner {
         this.draining = true;
         for(const delay of this.backgroundDelay.values())clearTimeout(delay.timer);
         this.backgroundDelay.clear();
+        clearTimeout(this.claimRetry?.timer);
         for (const entry of this.store.pendingRecovery.values()) clearTimeout(entry.timer);
         this.continuity?.unsubscribe();
         this.flowlock.beginDrain();

@@ -4,7 +4,7 @@ export function continuityLines(job, current = true) {
     const info = job.continuity;
     const lines = [];
     if (job.persistence) {
-        const phase = {archive:'最终回复已暂存，尚未归档',startup:'Core 正在恢复未完成的请求',
+        const phase = {claim:'请求已排队，尚未取得执行权',archive:'最终回复已暂存，尚未归档',startup:'Core 正在恢复未完成的请求',
             settlement:'请求状态尚未保存'}[job.persistence.phase] || '请求正在恢复';
         lines.push(phase + (job.persistence.state==='retrying'
             ? '。Core 正在自动重试，请勿重复提交。'
