@@ -2,6 +2,7 @@
 
 const {digest}=require('../approvalReceiptAuthority');
 const {fail}=require('./store');
+const delivery=require('./delivery');
 const inbox=require('./inbox');
 const autonomous=require('./nativeWork');
 const exploration=require('./exploration');
@@ -233,7 +234,7 @@ class Acceptance {
     }
     start(item,topic,data) {
         const p=item.progress;
-        const published=this.core.commandReceipt(topic.actor.principal,'deliver_'+digest([p.grant,data.hash]));
+        const published=this.core.commandReceipt(topic.actor.principal,delivery.operation(p.grant,data.hash));
         if(published){
             // This version was delivered before a newer one. Rolling the input
             // back must not create a second report or reuse the newer verdict.
@@ -432,7 +433,9 @@ class Acceptance {
                     result.basis.includes(s.id))),'R3_BASIS_INCOMPLETE');
         }
         if(result.decision==='revise')return this.revise(item,result,work.id);
-        t.checks.push(this.proof(t,result,work.id));
+        const check=this.proof(t,result,work.id);
+        if(!t.delivery)t.checks.push(check);
+        else ensure(digest(check)===digest(t.checks.at(-1)));
         if(result.decision==='wait')return this.hold(item,'R3_MORE_EVIDENCE',result.reason);
         const requested=reportsEachRevision(p,goal) && p.last?.head && t.head!==p.last.head;
         if(result.decision==='quiet'||!requested && !t.applied && previous && normalized(previous)===normalized(draft.text))
@@ -443,7 +446,17 @@ class Acceptance {
             const note=exploration.candidate(item,draft,sources,isPublic(p)?null:autonomous.snapshot(p.policy.space));
             ensure(note && digest(t.discovery)===digest(note),'R3_NO_PRIMARY_SOURCE');
         }
-        const op='deliver_'+digest([p.grant,t.hash]);
+        const op=delivery.operation(p.grant,t.hash);
+        const ref=delivery.reference(this.engine,item,draft.raw,output.hash);
+        if(t.delivery)ensure(digest(t.delivery)===digest(ref));
+        else {
+            // Persist only the decision inputs and existing delivery metadata
+            // before the cross-store boundary, never the draft itself.
+            t.delivery=ref;
+            if(p.policy.build)t.deliveryBuilds=development.details(t,sources);
+            if(p.policy.lab)t.deliveryExperiments=lab.receipts(sources);
+            this.engine.save(item,'review',Date.now()+1000);
+        }
         const receipt=this.core.publishResult({
             principal:topic.actor.principal,topic:topic.key,workId:t.author,reviewId:work.id,
             output:draft.raw,verdict:output.hash,content:draft.text,operation:op
@@ -452,14 +465,7 @@ class Acceptance {
             ensure(digest(this.sources(item))===t.manifest);
         });
         this.engine.core.runner.publish(topic.key,'change_seq',{seq:receipt.seq});
-        p.last={hash:t.hash,refs:t.refs,work:t.author,reply:receipt.replyId,at:receipt.at,
-            ...(p.policy.build&&{builds:development.details(t,sources)}),
-            ...(p.policy.lab&&{experiments:lab.receipts(sources)}),
-            reportHash:draft.hash,reviewer:p.policy.review.model,checks:t.checks,
-            ...(t.providerFailover&&{providerFailover:t.providerFailover}),
-            ...(t.head&&{head:t.head})};
-        delete p.hold;
-        this.engine.settle(item,t);
+        this.engine.published(item,receipt);
     }
     recheckBuild(item,work,result,draft,sources){
         const p=item.progress,t=p.pending;

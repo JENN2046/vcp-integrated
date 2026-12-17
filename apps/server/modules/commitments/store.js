@@ -5,6 +5,8 @@ const path = require('node:path');
 const {randomUUID} = require('node:crypto');
 const {DatabaseSync} = require('node:sqlite');
 const {digest} = require('../approvalReceiptAuthority');
+const pendingDelivery=`json_extract(body,'$.progress.pending.phase')='review'
+    OR json_extract(body,'$.priorDeliveryPending')=1`;
 const fail = (code, status=409) => Object.assign(new Error(code),{code,status});
 
 // Single local owner. Nothing in this file determines a Core Work's status.
@@ -76,6 +78,7 @@ class CommitmentStore {
                 if (authorityStore.snapshot().responsibilityHead!==this.#currentHead)
                     throw fail('COMMITMENT_BINDING_CHANGED');
             }
+            db.exec(`CREATE INDEX IF NOT EXISTS unsettled_deliveries ON responsibilities(id) WHERE ${pendingDelivery}`);
             db.exec('PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
         } catch(e) {db.close();throw e;}
     }
@@ -98,12 +101,18 @@ class CommitmentStore {
         const row=this.db.prepare('SELECT body FROM responsibilities WHERE owner=? AND id=?').get(owner,id);
         return row && JSON.parse(row.body);
     }
+    unsettledDeliveries() {
+        return this.db.prepare(`SELECT body FROM responsibilities INDEXED BY unsettled_deliveries
+            WHERE ${pendingDelivery}`).all().map(row=>JSON.parse(row.body));
+    }
     list(owner) {
         return this.db.prepare('SELECT body FROM responsibilities WHERE owner=? ORDER BY rowid DESC')
             .all(owner).map(row=>JSON.parse(row.body));
     }
     save(item) {
         if(this.#authorityStore && !this.db.isTransaction) return this.write(()=>this.save(item));
+        if(item.priorDeliveries?.some(entry=>!entry.reply))item.priorDeliveryPending=true;
+        else delete item.priorDeliveryPending;
         const src=item.original;
         const saved=this.db.prepare(`INSERT INTO responsibilities VALUES (?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET body=excluded.body,due=excluded.due WHERE owner=excluded.owner AND source=excluded.source`)

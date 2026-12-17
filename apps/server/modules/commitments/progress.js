@@ -3,6 +3,7 @@
 const fs=require('node:fs');
 const {digest}=require('../approvalReceiptAuthority');
 const {fail}=require('./store');
+const delivery=require('./delivery');
 const inbox=require('./inbox');
 const {Acceptance,phases,reportsEachRevision}=require('./acceptance');
 const research=require('./investigation');
@@ -105,9 +106,13 @@ class Progress {
         return {count,until,model,endpoint:api.href,...review,directory:inbox.directory(this.root,op),
             method:'text-inbox-v1',instruction:digest(system)};
     }
+    fulfillment(item) {
+        return delivery.fulfillment(this,item);
+    }
     check(item,renewing=false) {
         const p=item?.progress;
         requireValid(!this.closed && p && item.state==='accepted' && (renewing || p.policy.until>Date.now()));
+        requireValid(!this.fulfillment(item),'R3_DELIVERY_CLOSED');
         const grant=this.store.prior(p.renewal||p.grant);
         if(p.renewal){
             const original=this.store.prior(p.grant);
@@ -317,7 +322,8 @@ class Progress {
         p.state=state;
         // Post-deadline cancellation settlement must not be clamped back
         // to a past deadline. Only the expired state may wait past it.
-        p.due=due===null || state==='expired'?due:Math.min(due,p.policy.until);
+        p.due=item.state!=='accepted' || state==='delivered' && p.policy.until<=Date.now()?null:
+            due===null || state==='expired'?due:Math.min(due,p.policy.until);
         this.store.save(item);
         if(state==='unknown' && this.recoveryEnabled && p.pending?.work){
             const work=this.core.store.work(p.pending.work);
@@ -420,14 +426,18 @@ class Progress {
         const last=p.last&&this.core.store.db.prepare(
             "SELECT 1 FROM messages WHERE conversation_id=? AND source_work_id=? AND id=? AND role='assistant' AND deleted=0 AND rev=1"
         ).get(item.current.topic,p.last.work,p.last.reply) ? {...p.last,topic:item.current.topic} : null;
+        const completion=this.fulfillment(item);
         const recovery=state==='delivered' && last?.providerFailover;
-        const label=(state==='paused'?'已暂停':labels[state]||'等待核对')+
+        const label=(completion==='fulfilled'?'本版一次性委托已履行':completion==='pending'?'交付回执待核，已停止重发':
+            state==='paused'?'已暂停':labels[state]||'等待核对')+
             (recovery?'。本次已使用备援。主路：'+providerFailure.explain(recovery.issue):'');
         return {
             ...(p.policy.review&&{reviewer:p.policy.review.model,decision:p.hold?.reason,
                 feedback:p.pending?.feedback?.reason,round:p.pending?.authors?.length||0}),
             state,unresolved:p.unresolved,...(providerIssue&&{providerIssue}),label:label+(!isPublic(p)&&!autonomous.native(p)&&state==='waiting'?'（'+p.count+'/'+p.policy.count+'）':''),
-            ...(actor.kind==='desktop' && item.state==='accepted' && !p.pending && !p.unresolved &&
+            ...(completion==='fulfilled'&&{fulfilled:true}),
+            ...(completion==='pending'&&{deliveryPending:true}),
+            ...(!completion && actor.kind==='desktop' && item.state==='accepted' && !p.pending && !p.unresolved &&
                 !this.review(item) && {renewableGrant:p.grant}),
             ...(p.renewal && {renewed:true}),
             count:p.count,needed:p.policy.count,until:p.policy.until,checked:p.checked,due:p.due,
@@ -460,6 +470,7 @@ class Progress {
         } catch {this.schedule(2000);}
     }
     start() {
+        for(const item of this.store.unsettledDeliveries())delivery.reconcile(this,item);
         this.core.runner.recoverExternal();
         // Old holds have no due time. Revisit the exact original receipt once
         // through advance(), not through a new submission or a polling loop.
@@ -499,7 +510,9 @@ class Progress {
                 delay=Math.max(0,next-Date.now());
             }
         } catch {delay=5000;}
-        this.timer=setTimeout(()=>this.tick(),delay);
+        // Node turns a delay above INT32_MAX into 1ms. At each segment
+        // boundary tick consults the absolute due index again before dispatch.
+        this.timer=setTimeout(()=>this.tick(),Math.min(delay,2147483647));
         this.timer.unref();
     }
     tick() {
@@ -617,6 +630,14 @@ class Progress {
         this.save(item,expired?'expired':'unknown');
     }
     advance(item) {
+        // A late hint or control must never reattach an older work snapshot.
+        const current=this.store.get(item.owner,item.id);
+        if(!current || current.version!==item.version || current.state!=='accepted')return;
+        // Keep this object's identity for the tick error/rollback path.
+        item.progress=current.progress;
+        if(delivery.reconcile(this,item))return;
+        const completion=this.fulfillment(item);
+        if(completion)return this.save(item,completion==='fulfilled'?'delivered':'unknown');
         const p=item.progress, now=Date.now();
         const principal=prefix+p.grant;
         const core=this.core.store;
@@ -810,6 +831,18 @@ class Progress {
             if(this.observing.get(id)===controller)this.observing.delete(id);
             this.schedule();
         }).catch(()=>this.schedule(30000));
+    }
+    published(item,receipt) {
+        const p=item.progress,t=p.pending;
+        p.delivery=t.delivery;
+        p.last={hash:t.hash,refs:t.refs,work:t.author,reply:receipt.replyId,at:receipt.at,
+            ...(t.deliveryBuilds&&{builds:t.deliveryBuilds}),
+            ...(t.deliveryExperiments&&{experiments:t.deliveryExperiments}),
+            reportHash:t.candidate,reviewer:p.policy.review.model,checks:t.checks,
+            ...(t.providerFailover&&{providerFailover:t.providerFailover}),
+            ...(t.head&&{head:t.head})};
+        delete p.hold;
+        this.settle(item,t);
     }
     settle(item,task) {
         const p=item.progress,now=Date.now();

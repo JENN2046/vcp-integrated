@@ -4350,3 +4350,9 @@ test('cloud R3: device revocation between model dispatch and reply prevents late
     assert.equal((await mobile.call(a.route+'/messages')).messages.length,2);
     assert.equal(works().length,1);
 });
+
+require('./fixtures/r3Delivery.cjs')({setup,forgeSpace,scripted,until,decision});
+test.after(async()=>{
+    await require.cache[BOX+'/Plugin.js']?.exports.toolApprovalManager?.shutdown();
+    require.cache[BOX+'/modules/toolCallRecordStore.js']?.exports.shutdown();
+});

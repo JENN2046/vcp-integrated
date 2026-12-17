@@ -3,6 +3,7 @@
 const { digest } = require('../approvalReceiptAuthority');
 const { fail } = require('./store');
 const assent=require('./assent');
+const delivery = require('./delivery');
 
 const transitions = {
     release: {accepted:true,paused:true,revoked:true,withdrawn:true},
@@ -99,6 +100,7 @@ class Commitments {
         return this.store.command({operationId:'proposal_'+operationId,id,action,version,owner,actor:actor.principal},()=>{
             const item=this.store.get(owner,id);
             check(item && item.version===version && transitions[action][item.state],'RESPONSIBILITY_CHANGED',409);
+            if(['pause','resume'].includes(action))check(!this.progress?.fulfillment(item),'R3_DELIVERY_CLOSED',409);
             if(item.proposal?.until>Date.now()){
                 check(item.proposal.action===action,'RESPONSIBILITY_REQUEST_PENDING',409);
             }else{
@@ -126,7 +128,7 @@ class Commitments {
             const intent=this.intent(actor,item);
             return {
             id:item.id, version:item.version, state:item.state, at:item.at,
-            proposal:this.proposal(item),
+            proposal:this.progress?.fulfillment(item) && ['pause','resume'].includes(item.proposal?.action)?undefined:this.proposal(item),
             ...intent,
             ...(actor.kind==='desktop' && {review:this.progress?.review(item)}),
             ...(item.progress && intent.goal && !['withdrawn','revoked'].includes(item.state) && {
@@ -252,6 +254,8 @@ class Commitments {
         const item=accepting?null:this.store.get(owner,id);
         check(accepting ? expected===0 : !!item && item.version===expected && item.controller===controller &&
             !!transitions[kind][item.state],'RESPONSIBILITY_CHANGED',409);
+        if(item && this.progress)delivery.reconcile(this.progress,item);
+        if(kind==='resume'||renew)check(!this.progress?.fulfillment(item),'R3_DELIVERY_CLOSED',409);
         let source;
         if(sourceRequired) {
             check(typeof messageId==='string' && !!messageId);
@@ -355,6 +359,8 @@ class Commitments {
             const state=d.kind==='accept'?'accepted':transitions[d.kind][old.state];
             const item={id:d.id,owner:d.owner,controller,original:old?.original||d.source,
                 current:d.source||old.current,version:d.expected+1,state,at:Date.now()};
+            const history=delivery.history(old,d.kind==='revise');
+            if(history.length)item.priorDeliveries=history;
             if(d.kind==='dismiss'){
                 item.progress={...old.progress,
                     dismissed:[...(old.progress.dismissed||[]),d.candidate.key],
@@ -363,8 +369,8 @@ class Commitments {
                 const p=old.progress;
                 // Keep the ledger principal, source directory, cursors and delivery key.
                 // A renewal cannot turn a completed one-off into a watcher.
-                const finished=p.state==='delivered' && p.policy.watch===false;
-                item.progress={...p,renewal:d.operationId,policy:d.background,due:finished?null:item.at,
+                check(!this.progress.fulfillment(old),'R3_DELIVERY_CLOSED',409);
+                item.progress={...p,renewal:d.operationId,policy:d.background,due:item.at,
                     state:p.state==='expired'?'waiting':p.state};
             } else if (d.background) {
                 item.progress={grant:d.operationId,policy:d.background,state:'waiting',count:0,due:item.at};

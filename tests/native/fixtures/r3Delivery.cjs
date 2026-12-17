@@ -1,0 +1,202 @@
+'use strict';
+
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const {randomUUID}=require('node:crypto');
+const {setTimeout:delay}=require('node:timers/promises');
+const {BOX}=require('./coreSingleHarness.cjs');
+const {Progress}=require(BOX+'/modules/commitments/progress');
+
+module.exports=({setup,forgeSpace,scripted,until,decision})=>{
+    async function sample(t,mode) {
+        const fixture=await setup(t,true,'review-model',false,true);
+        const {provider,f,a,b,send,control,mount,ctx,state}=fixture;
+        const {root,cmd}=await forgeSpace(t,f);
+        Object.assign(ctx,{VCP_CORE_R3_NATIVE_SPACE:root,VCP_CORE_R3_NATIVE_OWNER:'nobao'});
+        const file=root+'/facts.md';
+        await fs.writeFile(file,'Alpha');
+        const watch=mode==='D',id=randomUUID(),principal='r3:'+id;
+        const messageId=await send(a,watch?'持续跟进资料变化，报告新版本。':'请只读核对这次资料并在此交付，不再跟进。');
+        const revision=mode.startsWith('revise')?await send(b,'把委托改为只确认后续计划。'):null;
+        const native={access:'read',watch,until:Date.now()+(mode==='expiry'?5500:90000)};
+        const request={kind:'accept',messageId,operationId:id,expected:0,native};
+        const current=()=>f.core.commitments.store.get('nobao',id);
+        const view=async()=>(await state(b)).items.find(row=>row.id===id);
+        const change=(kind,expected=1,extra={})=>control(b,{id,kind,operationId:randomUUID(),expected,...extra});
+        const rebuild=async()=>{await f.restart();mount();};
+        const turns=label=>[cmd('ReadCode',{path:'facts.md'}),'版本 '+label+' [E1]',decision('pass','核对原件通过。','none',['E1'])];
+        scripted(provider,[...turns('Alpha'),...turns('Beta')]);
+        const counts=()=>{
+            const db=f.core.store.db;
+            const number=sql=>db.prepare('SELECT count(*) n FROM '+sql).get(principal).n;
+            return {
+                work:number('works WHERE principal=?'),
+                model:provider.calls.length,
+                read:number(`work_invocations i JOIN works w ON w.id=i.work_id WHERE w.principal=?
+                    AND i.plugin_name='ProjectForge' AND i.status='returned' AND json_extract(i.result_json,'$.status')='success'`),
+                replies:number("messages m JOIN works w ON w.id=m.source_work_id WHERE w.principal=? AND m.role='assistant'")
+            };
+        };
+        const delta=before=>Object.fromEntries(Object.entries(counts()).map(([k,n])=>[k,n-before[k]]));
+        const evidence=(scenario,start,before,ref)=>{
+            const change=delta(before);
+            t.diagnostic(JSON.stringify({scenario,elapsedMs:Date.now()-start,at:new Date().toISOString(),grant:id.slice(0,8),
+                owner:'nobao',intent:1,watch,access:native.access,valid:native.until>Date.now(),
+                author:ref?.workId?.slice(0,8),review:ref?.reviewId?.slice(0,8),delta:change}));
+            return change;
+        };
+        return {...fixture,request,revision,file,current,view,change,rebuild,turns,counts,evidence};
+    }
+
+    const none={work:0,model:0,read:0,replies:0},one={work:2,model:3,read:1,replies:1};
+    for(const mode of ['A','B','C','D','E'])test('R3 delivery: post-publication '+mode,async t=>{
+        const {a,b,request,control,current,counts,evidence,view,change,file,rebuild,mobile}=await sample(t,mode);
+        await control(a,request);
+        await until(()=>current().progress.last,()=>current().progress.state);
+        const first=current().progress;
+        assert.equal(first.delivery.intent,1);
+        const start=Date.now(),before=counts();
+        assert.equal(before.work,2);assert.equal(before.replies,1);assert.equal(before.read,1);
+        const watch=request.native.watch;
+        const visible=(await view()).progress;
+        assert.equal(!!visible.fulfilled,!watch);
+        if(!watch){
+            assert.equal(visible.renewableGrant,undefined);
+            await assert.rejects(change('renew',1,{grant:request.operationId,from:request.native.until,
+                native:{...request.native,until:request.native.until+60000}}),{code:'R3_DELIVERY_CLOSED'});
+        }
+        if(mode!=='C')await change('pause');
+        if(mode!=='B')await fs.writeFile(file,'Beta');
+        if(mode==='E')await rebuild();
+        if(mode!=='C'){
+            if(watch)await change('resume',2);
+            else {
+                await assert.rejects(change('resume',2),{code:'R3_DELIVERY_CLOSED'});
+                await mobile.call(b.route+'/responsibility-request',
+                    {id:request.operationId,action:'resume',operationId:randomUUID(),version:2},409);
+            }
+        }
+        await delay(3850);
+        assert.deepEqual(evidence(mode,start,before,first.delivery),watch?one:none);
+        assert(request.native.until>Date.now());
+        assert.equal(!!(await view()).progress.fulfilled,!watch);
+        assert.equal(current().progress.last.reply===first.last.reply,!watch);
+        if(!watch)assert.equal(current().progress.due,null);
+    });
+
+    test('R3 delivery: unfinished pause/resume, later hint and new intent on same project',async t=>{
+        const {f,a,request,control,change,current,view,send,turns,provider}=await sample(t,'unfinished');
+        await control(a,request);
+        await change('pause');
+        assert(!current().progress.last);
+        assert(!(await view()).progress.fulfilled);
+        await change('resume',2);
+        await until(()=>current().progress.last,()=>current().progress.state);
+        assert((await view()).progress.fulfilled);
+        assert.equal(current().progress.delivery.intent,1);
+        assert.equal(current().progress.delivery.version,3);
+        const first=current().progress.last.work;
+        f.core.commitments.progress.hint(request.operationId);
+        scripted(provider,['收到新提议。',...turns('Alpha')]);
+        const messageId=await send(a,'对这份资料另作一次只读复查，交回这里。');
+        await control(a,{kind:'revise',operationId:randomUUID(),id:request.operationId,expected:3,messageId,native:request.native});
+        assert(!(await view()).progress.fulfilled);
+        await until(()=>current().progress.last,()=>current().progress.state);
+        assert((await view()).progress.fulfilled);
+        assert.notEqual(current().progress.last.work,first);
+        assert.equal(current().progress.delivery.intent,4);
+        assert.equal(current().priorDeliveries[0].ref.workId,first);
+    });
+
+    for(const mode of ['none','pause','revoke','revise','expiry','source','reply','material','foreign','digest','reviseMismatch'])
+        test('R3 delivery: committed Core, lost ACK and '+mode,async t=>{
+            const {f,a,revision,file,request,control,change,current,rebuild,counts,evidence,view,call}=await sample(t,mode);
+            const core=f.core.store,publish=core.publishResult.bind(core);
+            let committed;
+            t.mock.method(core,'publishResult',(...args)=>{
+                committed=publish(...args);
+                throw Object.assign(Error('dropped after commit'),{code:'LOST_ACK'});
+            });
+            await control(a,request);
+            await until(()=>current().progress.error==='LOST_ACK',()=>current().progress.state);
+            const start=Date.now(),before=counts();
+            assert.equal(before.replies,1);
+            assert.equal(current().progress.pending.delivery.workId,committed.workId);
+            if(mode==='pause'||mode==='revoke')await change(mode);
+            if(mode==='revise')await change('revise',1,{messageId:revision});
+            if(mode==='material')await fs.writeFile(file,'Beta');
+            if(mode==='reply'||mode==='source'){
+                const id=mode==='reply'?committed.replyId:request.messageId;
+                core.mutateMessage(a.key,'desktop:'+randomUUID(),randomUUID(),id,{delete:true,revision:1});
+                assert(!(await call(a,'messages')).messages.some(m=>m.id===id));
+            }
+            if(mode==='expiry'){
+                await f.stopCore();
+                await delay(Math.max(1,request.native.until-Date.now()+15));
+            }
+            const altered=['digest','foreign','reviseMismatch'].includes(mode);
+            if(altered){
+                const original=core.commandReceipt.bind(core);
+                // Contradict the lookup only; never rewrite the original receipt.
+                const mock=mode==='foreign'?t.mock.method(f.core.commitments.store,'prior',
+                    ((prior)=>id=>id===request.operationId?{...prior(id),storageId:'wrong-store'}:prior(id))(f.core.commitments.store.prior.bind(f.core.commitments.store))):
+                    t.mock.method(core,'commandReceipt',(principal,key)=>{
+                        const entry=original(principal,key);
+                        return key.startsWith('deliver_')?{...entry,request_hash:'wrong'}:entry;
+                    });
+                if(mode==='reviseMismatch')await change('revise',1,{messageId:revision});
+                else await change('pause');
+                const held=current();
+                assert(mode==='reviseMismatch' ? held.priorDeliveryPending && !held.priorDeliveries[0].reply :
+                    held.progress.deliveryPending && held.progress.pending && !held.progress.last);
+                mock.mock.restore();
+            }
+            await rebuild();
+            await delay(1800);
+            const item=current(),revised=mode.startsWith('revise');
+            assert.equal(item.state,mode==='revoke'?'revoked':mode==='pause'||mode==='foreign'||mode==='digest'?'paused':'accepted');
+            const last=revised?item.priorDeliveries[0]:item.progress.last;
+            assert.equal(last.reply,committed.replyId);
+            assert.equal(last.at,committed.at);
+            if(revised){
+                assert.equal(last.ref.intent,1);
+                assert(!item.progress);
+                assert.equal((await view()).intentVersion,2);
+            }else {
+                assert(!item.progress.pending);
+                assert.equal(f.core.commitments.progress.fulfillment(item),'fulfilled');
+                if(mode==='reply')assert(!(await view()).progress.last);
+                if(mode==='source'||mode==='revoke')assert(!(await view()).progress);
+            }
+            assert.deepEqual(evidence('lost-'+mode,start,before,committed),none);
+        });
+};
+
+for(const days of [1,24,25,30])test('R3 timer: '+days+' days, segment and recovery',t=>{
+    const day=86400000,max=2147483647;
+    let now=Date.now(),due=now+days*day,dispatched=0;
+    t.mock.method(Date,'now',()=>now);
+    const engine=new Progress({core:{runner:{}},store:{db:{prepare:sql=>({
+        get:()=>({t:due}),all:time=>sql.includes('due<=')&&time>=due?[{body:'{}'}]:[]
+    })}}});
+    engine.advance=()=>{dispatched++;due=null;};
+    engine.schedule();
+    const first=engine.timer._idleTimeout;
+    clearTimeout(engine.timer);
+    assert.equal(first,Math.min(max,days*day));
+    if(days>=25){
+        now+=max;
+        engine.tick();
+        assert.equal(dispatched,0);
+        assert.equal(engine.timer._idleTimeout,days*day-max);
+        clearTimeout(engine.timer);
+        engine.schedule();
+        assert.equal(engine.timer._idleTimeout,due-now);
+        clearTimeout(engine.timer);
+    }
+    now=due;engine.tick();
+    assert.equal(dispatched,1);
+    engine.drain();
+    t.diagnostic(JSON.stringify({days,first,clock:'controlled'}));
+});

@@ -698,12 +698,12 @@ class CoreStore {
                 work.reply_message_id || review.reply_message_id || this.privateOutput(work).hash!==output ||
                 this.privateOutput(review).hash!==verdict || !content?.trim()) throw failure('PUBLICATION_MISMATCH');
             authorize();
-            const replyId='reply_'+workId;
-            const seq=this.insertMessage({id:replyId,key:topic,role:'assistant',content,sourceWorkId:workId});
+            const replyId='reply_'+workId, at=Date.now();
+            const seq=this.insertMessage({id:replyId,key:topic,role:'assistant',content,sourceWorkId:workId,createdAt:at});
             const saved=this.db.prepare("UPDATE works SET reply_message_id=? WHERE id=? AND status='completed' AND reply_message_id IS NULL")
                 .run(replyId,workId);
             if(saved.changes!==1)throw failure('PUBLICATION_MISMATCH');
-            return {workId,reviewId,replyId,seq,contentHash:input.contentHash,at:Date.now()};
+            return {workId,reviewId,replyId,seq,contentHash:input.contentHash,at};
         });
     }
 

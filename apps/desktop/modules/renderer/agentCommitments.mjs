@@ -431,14 +431,15 @@ export function agentCommitments(container,api,refresh) {
                     }
                 } else if(info.last)row.append(element('p','上次交付 '+fmt(info.last.at)+' · '+info.last.refs.map(r=>r.name+' ('+r.sha256.slice(0,8)+')').join('、')));
             }
-            if(info?.renewableGrant && item.goal && !(info.state==='delivered' && info.watch===false))renewal(row,item);
+            const closed=info?.fulfilled||info?.deliveryPending;
+            if(!closed && info?.renewableGrant && item.goal && !(info.state==='delivered' && info.watch===false))renewal(row,item);
             if(item.state==='accepted'&&item.goal&&!info){
                 row.append(element('p','已接纳，尚未授权后台工作。可直接选择范围，无需重发原文。'));
                 waiting(row,item);study(row,'enable',item);
                 autonomous(row,'enable',item);
             }
             if(['accepted','paused'].includes(item.state)) {
-                if(item.state==='accepted'||item.goal)control(row,item.state==='paused'?'resume':'pause',item);
+                if(!closed && (item.state==='accepted'||item.goal))control(row,item.state==='paused'?'resume':'pause',item);
                 if(data.candidate) {
                     if(item.state==='accepted'&&info?.native)autonomous(row,'revise',item);
                     if(item.state==='accepted'&&info?.repository)study(row,'revise',item);
