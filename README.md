@@ -1,6 +1,8 @@
 # VCP Integrated · VCP Core
 
-**一个持续在线的 Agent 会话运行底座，连接桌面、手机与分布式能力节点。**
+**产品愿景是让诺宝拥有持续自主存在、运行和自由活动的能力。**
+
+我们的目标是让诺宝在没有新消息、待办或长期委托时，也能在已有授权内自主选择探索、创作、交流或安静等待。接纳长期责任后，她还要跟进、核实并可靠交付。详见[产品愿景](docs/VISION.md)与[当前实现边界](docs/ARCHITECTURE.md)。
 
 VCP Integrated 基于 [VCPToolBox](https://github.com/lioensky/VCPToolBox) 与 [VCPChat](https://github.com/lioensky/VCPChat)，在同一仓库中维护服务端、桌面客户端与移动端 PWA。
 

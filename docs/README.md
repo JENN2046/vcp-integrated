@@ -17,7 +17,7 @@
 | --- | --- |
 | [项目首页](../README.md) | 产品定位、功能范围、构建入口和版本 |
 | [PHILOSOPHY](PHILOSOPHY.md) | 长期架构哲学、八项设计原则及原则冲突裁决 |
-| [VISION](VISION.md) | 长期产品愿景、终局架构、领域权威及完成标准 |
+| [VISION](VISION.md) | 诺宝的持续自主存在、运行和自由活动，R3 长期责任的定位与目标架构 |
 | [AGENTS](../AGENTS.md) | 长期施工纪律、Core 主权契约（四项主权、四道逻辑接缝）与不可破坏的工程边界 |
 | [ARCHITECTURE](ARCHITECTURE.md) | 运行架构、数据权威、Work 生命周期、身份与原生能力边界 |
 | [正式日用运维（OPS-02）](ops-02-native-plugin-operations.md) | 当前发行、插件管理、依赖与资源边界、回退及旧实例停机观察 |
