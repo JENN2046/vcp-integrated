@@ -122,6 +122,16 @@ async function search(args) {
             })
         });
         if (summary) return summary;
+        if (diaryAuthority.isCoreTurn()) {
+            // An in-flight summary may have lost its sources. Only fall back
+            // to hits still present in the admitted index and live originals.
+            const current = await this.vectorDBManager.hydrateChunksByIds(results.map(item => item.id));
+            const byId = new Map(current.map(row => [row.id, row]));
+            results = results.filter(item => {
+                const row = byId.get(item.id);
+                return row && row.diaryName === item.dbName && row.text === item.text;
+            });
+        }
     }
     return this.formatResults(results, request.originalQuery);
 }

@@ -132,3 +132,61 @@ test('Core private diary source changes override stale Vexus rows',async t => {
     grant([]);
     assert.deepEqual(await run(recall),empty);
 });
+
+test('AIMemo+ pins the first source before the second diary is collected, including LightMemo fallback',async t => {
+    const {root,diary,source,content,grant,run} = fixture(t);
+    const previous = process.env.KNOWLEDGEBASE_ROOT_PATH;
+    process.env.KNOWLEDGEBASE_ROOT_PATH = root;
+    t.after(() => {
+        if (previous === undefined) delete process.env.KNOWLEDGEBASE_ROOT_PATH;
+        else process.env.KNOWLEDGEBASE_ROOT_PATH = previous;
+    });
+    const Memo = require('../Plugin/RAGDiaryPlugin/AIMemoHandler');
+    const Cache = require('../Plugin/RAGDiaryPlugin/CacheManager');
+    const rag = new (require('../Plugin/RAGDiaryPlugin/RAGDiaryPlugin').constructor)();
+    const memo = rag.aiMemoHandler = new Memo(rag,new Cache());
+    memo.config = {model:'fixture',url:'fixture',apiKey:'fixture',maxTokensPerBatch:60000};
+    memo.promptTemplate = 'fixture';
+    let calls = 0;
+    memo._processSingleAggregated = async (_,files) => {
+        calls++;
+        return {content:'summary '+files[0].content};
+    };
+    grant([diary,'Control']);
+    fs.mkdirSync(path.join(root,'Control'));
+    fs.writeFileSync(path.join(root,'Control','ref.txt'),'safe');
+    let change;
+    rag._processRAGPlaceholder = async ({dbName}) => {
+        if(dbName === diary) return [{text:fs.readFileSync(source,'utf8')}];
+        change?.();
+        return [{text:'safe'}];
+    };
+    const grouped = () => rag._processSingleSystemMessage('[[Private|Control日记本::AIMemo+]]',
+        [1],'receipt','','receipt',5,[],new Set(),true);
+    assert.match(await run(grouped),/D84/);
+    for (change of [()=>fs.unlinkSync(source),()=>fs.writeFileSync(source,'replacement'),()=>grant(['Control'])]) {
+        fs.writeFileSync(source,content);
+        assert.doesNotMatch(await run(grouped),/D84/);
+        assert.equal(calls,1);
+    }
+    grant([diary]);
+    const light = new (require('../Plugin/LightMemo/LightMemo').constructor)();
+    light.aiMemoBridge = require('../Plugin/RAGDiaryPlugin/AIMemoBridge')(rag);
+    light.getSingleEmbedding = async () => [1];
+    light.vectorDBManager = {
+        executeLightMemoQuery:async () => ({results:[{id:8,text:content,dbName:diary,sourceFile:source}]}),
+        hydrateChunksByIds:async () => fs.existsSync(source) ? [{id:8,text:content,diaryName:diary}] : []
+    };
+    const search = () => light.handleSearch({folder:diary,query:'receipt',aimemo:true,engineMode:'knn'});
+    assert.match(await run(search),/summary .*D84/);
+    assert.equal(calls,2);
+    memo._processSingleAggregated = async () => {
+        calls++;
+        fs.unlinkSync(source);
+        return {content:'stale summary D84'};
+    };
+    assert.doesNotMatch(await run(search),/D84/);
+    assert.equal(calls,3);
+    assert.doesNotMatch(await run(search),/D84/);
+    assert.equal(calls,3);
+});

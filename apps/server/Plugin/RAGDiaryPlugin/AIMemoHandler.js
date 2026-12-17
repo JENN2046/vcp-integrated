@@ -28,28 +28,49 @@ function sourceRevision(names) {
     for (const name of names) {
         const dir = path.join(root, name);
         if (!diaryAuthority.allowsPath(root, dir, name)) continue;
-        for (const file of fsSync.readdirSync(dir).sort()) {
-            if (!/\.(?:txt|md)$/i.test(file)) continue;
-            const target = path.join(dir, file);
+        const files = fsSync.readdirSync(dir, { recursive: true, withFileTypes: true })
+            .filter(entry => entry.isFile() && /\.(?:txt|md)$/i.test(entry.name))
+            .map(entry => path.join(entry.parentPath, entry.name)).sort();
+        for (const target of files) {
             if (!diaryAuthority.allowsPath(root, target, name)) continue;
             const stat = fsSync.statSync(target, { bigint: true });
-            stamp.update(JSON.stringify([name, file, String(stat.dev), String(stat.ino),
+            stamp.update(JSON.stringify([name, target, String(stat.dev), String(stat.ino),
                 String(stat.ctimeNs), String(stat.mtimeNs), String(stat.size)]));
         }
     }
     return stamp.digest('hex');
 }
 
-function bindSources(config, names) {
+function captureSources(names) {
     if (!diaryAuthority.isCoreTurn()) return;
     const revision = sourceRevision(names);
-    config.checkSources = () => {
+    return () => {
         diaryAuthority.assertCurrent();
         if (sourceRevision(names) !== revision) throw new Error('DIARY_SOURCE_CHANGED');
     };
 }
 
+// Bridge candidates were already collected. Require an actual source for
+// each excerpt before binding it to a new snapshot. A generated display
+// label by itself is not evidence of current access.
+function currentExcerpts(files, names) {
+    const root = diaryRoot();
+    return files.every(file => {
+        const name = file.dbName || names[0];
+        if (!names.includes(name) || !file.name) return false;
+        const target = path.resolve(root, name, file.name);
+        if (!diaryAuthority.allowsPath(root, target, name)) return false;
+        const stat = fsSync.statSync(target);
+        if (!stat.isFile()) return false;
+        return fsSync.readFileSync(target, 'utf8').includes(file.content || file.text);
+    });
+}
+
 class AIMemoHandler {
+    captureSources(names) {
+        return captureSources(names);
+    }
+
     constructor(ragPlugin, cacheManager) {
         this.ragPlugin = ragPlugin;
         this.config = {};
@@ -95,7 +116,7 @@ class AIMemoHandler {
      * @param {string} presetName - 预设名称（可选）
      * @returns {string} - 格式化的聚合AI召回结果
      */
-    async processAIMemoAggregated(dbNames, userContent, aiContent, combinedQueryForDisplay, presetName = null) {
+    async processAIMemoAggregated(dbNames, userContent, aiContent, combinedQueryForDisplay, presetName = null, checkSources) {
         if (!this.isConfigured() && !presetName) {
             console.warn('[AIMemoHandler] AIMemo is not configured. Skipping.');
             return '[AIMemo功能未配置]';
@@ -150,7 +171,7 @@ class AIMemoHandler {
             // --- 缓存机制 ---
             const cacheKey = this._getCacheKey(dbNames, userContent, aiContent, presetContentForCache);
             if (!diaryAuthority.allows(dbNames)) return '[所有日记本均为空或无法访问]';
-            bindSources(currentConfig, dbNames);
+            currentConfig.checkSources = checkSources || captureSources(dbNames);
             const cached = diaryAuthority.isCoreTurn() ? null : this.cacheManager.get('aimemo', cacheKey);
             if (cached) {
                 console.log(`[AIMemoHandler] ✅ 命中统一缓存 (aimemo)，直接返回结果。Key: ${cacheKey.substring(0, 8)}...`);
@@ -475,7 +496,13 @@ class AIMemoHandler {
                 `${presetContentForCache}|plus|sK${searchK}|src:${sourceFingerprint}`
             );
             if (!diaryAuthority.allows(dbNames)) return '[所有日记本均为空或无法访问]';
-            bindSources(currentConfig, dbNames);
+            if (diaryAuthority.isCoreTurn()) {
+                currentConfig.checkSources = tagMemoOptions?.checkSources || captureSources(dbNames);
+                if (hasSourceFiles && !tagMemoOptions?.checkSources && !currentExcerpts(sourceFiles, dbNames)) {
+                    throw new Error('DIARY_SOURCE_CHANGED');
+                }
+                currentConfig.checkSources();
+            }
             const cached = diaryAuthority.isCoreTurn() ? null : this.cacheManager.get('aimemo', cacheKey);
             if (cached) {
                 console.log(`[AIMemoHandler+] ✅ 命中缓存。Key: ${cacheKey.substring(0, 8)}...`);
@@ -544,6 +571,7 @@ class AIMemoHandler {
                 score: chunk.score
             }));
 
+            currentConfig.checkSources?.();
             // --- 单批 / 分批处理 ---
             const FIXED_OVERHEAD = 10000;
             const totalTokens = totalChunkTokens + FIXED_OVERHEAD;

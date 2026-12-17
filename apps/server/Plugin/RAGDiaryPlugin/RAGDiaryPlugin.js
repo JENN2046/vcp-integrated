@@ -2285,6 +2285,10 @@ class RAGDiaryPlugin {
 
                     try {
                         let aggregatedResult;
+                        // Other diaries and placeholders can take time. Bind
+                        // before collection and retain through final substitution.
+                        const checkSources = diaryAuthority.isCoreTurn()
+                            ? this.aiMemoHandler.captureSources(dbNames) : undefined;
                         if (isPlus) {
                             const sourceFiles = await this._collectAIMemoPlusSourceFiles(group, {
                                 queryVector, userContent, aiContent, combinedQueryForDisplay,
@@ -2300,6 +2304,7 @@ class RAGDiaryPlugin {
                                 requestCache
                             });
 
+                            checkSources?.();
                             aggregatedResult = await this.aiMemoHandler.processAIMemoPlusAggregated(
                                 dbNames, userContent, aiContent, combinedQueryForDisplay, presetName,
                                 {
@@ -2309,13 +2314,13 @@ class RAGDiaryPlugin {
                                     tagTruncationRatio,
                                     metrics,
                                     ghostTags,
-                                    sourceFiles,
+                                    sourceFiles, checkSources,
                                     cacheSalt: group.map(req => `${req.dbName}:${req.modifiers || ''}`).sort().join('|')
                                 }
                             );
                         } else {
                             aggregatedResult = await this.aiMemoHandler.processAIMemoAggregated(
-                                dbNames, userContent, aiContent, combinedQueryForDisplay, presetName
+                                dbNames, userContent, aiContent, combinedQueryForDisplay, presetName, checkSources
                             );
                         }
 
@@ -2337,7 +2342,7 @@ class RAGDiaryPlugin {
                             if (index === 0) {
                                 processingPromises.push(Promise.resolve({
                                     placeholder,
-                                    content: aggregatedResult
+                                    content: aggregatedResult, checkSources
                                 }));
                             } else {
                                 processingPromises.push(Promise.resolve({
@@ -2444,9 +2449,13 @@ class RAGDiaryPlugin {
 
         for (const result of results) {
             const placeholder = typeof result?.placeholder === 'string' ? result.placeholder : '';
-            const replacementContent = result?.content === undefined || result?.content === null
+            let replacementContent = result?.content === undefined || result?.content === null
                 ? ''
                 : String(result.content);
+            if (result?.checkSources) {
+                try { result.checkSources(); }
+                catch { replacementContent = ''; }
+            }
 
             const beforeLength = processedContent.length;
             processedContent = processedContent.replace(placeholder, () => replacementContent);
