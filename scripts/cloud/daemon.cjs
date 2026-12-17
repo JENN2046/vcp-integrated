@@ -56,7 +56,11 @@ async function run(){
         cwd:root,stdio:['ignore','inherit','inherit','ipc']
     });
     child.done=once(child,'exit');
-    child.done.then(()=>{if(!closing)process.exitCode=1;stop()}).catch(()=>stop());
+    child.done.then(([code,signal])=>{
+        console.log(new Date().toISOString(),'R3_HOST_EXIT',JSON.stringify({code,signal,closing}));
+        if(!closing||code!==0||signal)process.exitCode=1;
+        stop();
+    }).catch(()=>{process.exitCode=1;stop()});
     for(let i=0;i<180&&!closing;i++){
         if(await online()){authority.markStarted();ready=true;console.log(new Date().toISOString(),'Core online',version);break}
         await pause(350);

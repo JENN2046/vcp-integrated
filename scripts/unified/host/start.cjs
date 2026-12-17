@@ -133,7 +133,8 @@ async function start() {
         if(process.connected)process.disconnect();
         close();
         fs.rmSync(vault, { recursive: true });
-        process.exitCode = code ?? (signal === 'SIGTERM' ? 0 : 1);
+        if (cloud) console.error('R3_SANDBOX_EXIT', JSON.stringify({code, signal, stopping}));
+        process.exitCode = code ?? (!cloud && signal === 'SIGTERM' ? 0 : 1);
     });
     require('node:readline').createInterface({ input: child.stdout }).on('line', line => {
         if (child.stdin.writableEnded) return;

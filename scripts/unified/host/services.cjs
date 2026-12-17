@@ -15,11 +15,13 @@ function launch(file, marker) {
         }
     });
     worker.once('exit', (code, signal) => {
+        console.error('R3_SERVICE_EXIT', JSON.stringify({file, code, signal, stopping}));
         if (!stopping) {
             process.exitCode = code ?? 1;
-            console.error(file, 'exited', code, signal);
             stop();
-        } else if (file === 'server.js' && code !== 0) process.exitCode = code ?? 1;
+        } else if (code !== 0 && !(file === 'adminServer.js' && signal === 'SIGTERM')) {
+            process.exitCode = code ?? 1;
+        }
     });
     return worker;
 }
