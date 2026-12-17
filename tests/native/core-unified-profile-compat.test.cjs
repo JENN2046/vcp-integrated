@@ -115,6 +115,10 @@ test('one R1.1 ledger survives unified upgrade, rollback and re-upgrade without 
     }
     const expected=snapshot();
     assert.deepEqual(expected.calls.map(row=>row.status),['unknown']);
+    // The additive migration cannot invent a target for an earlier invocation.
+    // Keep strict equality for the entire upgraded record, including explicit NULL.
+    assert.equal(Object.hasOwn(expected.calls[0],'effect_scope_json'),false);
+    expected.calls[0].effect_scope_json=null;
     assert.equal(expected.held.reply_message_id,null);
     assert.equal(expected.receipts.length,3);
     assert.equal(JSON.parse(expected.receipts.find(r=>r.op_id==='device_notice_'+id).result_json).device,'queued');
@@ -207,6 +211,7 @@ test('offline release snapshot: retain owner, unknown and newer facts across seq
         assert.equal(preceding.isOpen,false);
         assert.ok(f.core instanceof Service);
         assert.equal(migrated(),true);
+        assert.equal(f.core.store.db.prepare('SELECT effect_scope_json FROM work_invocations WHERE work_id=?').get(id).effect_scope_json,null);
         const c=await f.desktop('same',undefined,desktop);
         try {
             const work=(await c.runtime.getExecutionStatus(held.descriptor)).executions.find(w=>w.id===id);
