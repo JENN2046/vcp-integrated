@@ -20,8 +20,11 @@ class CommitmentStore {
     // No duplicate ledger. Bind receipts and business changes (including
     // pending operations, unknown outcomes and deliveries) to the same
     // authority epoch. Polling timestamps do not advance the trust cursor.
+    get anchored(){return !!this.#authorityStore && !this.#boundSource;}
     #head() {
+        const activity=this.anchored?this.db.prepare('SELECT owner,body FROM activity ORDER BY owner').all():[];
         return digest({
+            ...(activity.length && {activity}),
             ...(this.#boundSource && {source:this.#boundSource}),
             commands:this.db.prepare('SELECT id,hash,result,decision FROM commands ORDER BY id').all(),
             sources:this.db.prepare('SELECT message,responsibility,version FROM sources ORDER BY message').all(),
@@ -68,6 +71,7 @@ class CommitmentStore {
             this.id=meta[0].id;
             if (authorityStore) {
                 this.#authorityStore=authorityStore;
+                if(this.anchored)db.exec('CREATE TABLE IF NOT EXISTS activity(owner TEXT PRIMARY KEY,body TEXT NOT NULL)');
                 this.#currentHead=this.#head();
                 if (authorityStore.snapshot().responsibilityHead!==this.#currentHead)
                     throw fail('COMMITMENT_BINDING_CHANGED');

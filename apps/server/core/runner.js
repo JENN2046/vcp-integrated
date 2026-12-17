@@ -285,12 +285,14 @@ class CoreRunner {
         const { signal } = runtime.controller;
         const config = JSON.parse(work.frozen_config_json);
         const followup = work.principal.startsWith('r3:');
+        const temporary=followup && work.principal.startsWith('r3:activity:');
         const discussion = config.reviewDiscussion === 1;
         const delegated = followup && config.nativeWorkspace === true;
         const coordination = work.principal === 'jsostudio:coordination';
         const jsoDingTalk = work.principal.startsWith('jso-dingtalk:');
         const external = coordination || jsoDingTalk || work.principal.startsWith('order:');
         const observe = (type, data) => {
+            if(temporary)return;
             if ((config.game || followup && config.privateResult) && ['delta','tool_display','work_preview'].includes(type)) return;
             const payload = { ...data, workId: id };
             if (type === 'delta') runtime.text = (runtime.text + data.text).slice(-256 * 1024);
@@ -321,6 +323,11 @@ class CoreRunner {
             onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode, evidenceVersion, fileEffect }) => {
                 const noEffect = evidenceVersion===1 && (outcome==='returned' ? errorCode==='TOOL_READ_RETURNED' :
                     outcome==='error' && errorCode!=='TOOL_PARTIAL');
+                if(temporary){
+                    value=undefined;
+                    fileEffect=undefined;
+                    errorCode=outcome==='returned'?'TOOL_READ_RETURNED':'ACTIVITY_READ_FAILED';
+                }
                 const serialized = value === undefined ? null : JSON.stringify(value);
                 const saved = retryContention(() => this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=?,effect_evidence=?,effect_scope_json=coalesce(?,effect_scope_json) WHERE id=? AND work_id=? AND status='dispatched'")
                     .run(outcome, serialized, errorCode, noEffect ? 1 : null, fileEffect ? JSON.stringify(fileEffect) : null, invocationId, id), () => {
@@ -370,7 +377,8 @@ class CoreRunner {
                 };
                 try {
                     if(delegated)this.followup().recordWorkspace(work,content);
-                    research?.record(content);
+                    if(temporary)content=research.record(content);
+                    else research?.record(content);
                     retryContention(() => this.store.saveFinal(step, config.game ? null : content), () => checkWrite(false));
                 } catch (error) {
                     stagingFailed = true;
@@ -453,14 +461,17 @@ class CoreRunner {
                 throw failure(sink.errorCode || 'UPSTREAM_INCOMPLETE');
             }
             if (followup && !delegated) {
-                if (config.research) {
+                if(temporary){
+                    const {PersonalTurn}=require('../modules/commitments/personalTurn');
+                    research=new PersonalTurn(this.followup(),work,signal,fence);
+                }else if (config.research) {
                     const {Investigation}=require('../modules/commitments/investigation');
                     research=new Investigation(this.followup(),work,signal,fence);
                 }
                 const body=research?await research.packet():this.followup().packet(work);
                 fence();
                 await native.runCoreTurn({workId:id,workspace:topic.workspace,signal,fence,observe,
-                    ...(research?{research,bridge,coreAA:this.assistantContext(work,topic,signal,fence),
+                    ...(temporary?{research,bridge}:research?{research,bridge,coreAA:this.assistantContext(work,topic,signal,fence),
                         coreMemory:(name,args)=>research.recall(name,args)}:{textOnly:true})},
                     ()=>runTurn(body,{}));
                 if (this.store.work(id).status==='completed') return;

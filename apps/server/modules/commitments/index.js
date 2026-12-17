@@ -135,7 +135,7 @@ class Commitments {
             !this.store.db.prepare('SELECT 1 FROM sources WHERE message=?').get(last.id);
         const mode=candidate && suggest.test(last.text) ? 'offer' : last && inquiry.test(last.text) ? 'query' : '';
         const pm=this.core.runner.chat.config.pluginManager;
-        return {owner:topic.ownerId, authority,items, mode, messageId:last?.id, canWait:!!this.progress,
+        return {owner:topic.ownerId, authority,items, mode,activity:this.progress?.activity?.view(actor,topic), messageId:last?.id, canWait:!!this.progress,
             ...(actor.kind==='desktop' && this.progress?.space && this.progress.spaceOwner===topic.ownerId && {nativeSpace:this.progress.space,lab:pm?.getServiceModule?.('ProjectForge')?.lab,build:pm?.getServiceModule?.('ProjectForge')?.build}),
             ...(actor.kind==='desktop' && this.progress?.reference && this.progress.spaceOwner===topic.ownerId &&
                 {integrated:require('./integrated').available(this.progress.reference),trial:this.progress.trial}),
@@ -187,6 +187,8 @@ class Commitments {
         check(actor.kind==='desktop' && this.permitted(actor,topic),'RESPONSIBILITY_FORBIDDEN',403);
         const {kind,operationId,id,expected,messageId}=request||{};
         check(typeof operationId==='string' && uuid.test(operationId) && Number.isSafeInteger(expected));
+        if(typeof kind==='string' && kind.startsWith('activity') && this.progress?.activity)
+            return this.progress.activity.prepare(actor,topic,request,controller);
         const accepting=kind==='accept';
         const sourceRequired=accepting||kind==='revise';
         const release=kind==='release';
@@ -310,6 +312,7 @@ class Commitments {
         try {
             check(this.admission.verifyCommitment(sessionId,target,proof)===controller);
         } catch {throw fail('RESPONSIBILITY_FORBIDDEN',403);}
+        if(d.scope==='personal-activity-v1')return this.progress.activity.apply(d);
         let changed;
         const receipt=this.store.command(d,()=>{
             const old=this.store.get(d.owner,d.id);

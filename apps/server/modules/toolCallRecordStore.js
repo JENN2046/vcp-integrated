@@ -318,6 +318,8 @@ function detectCaller(args = {}) {
 }
 
 function beginRecord({ toolName, args, requestIp = null, sourceNode = null }) {
+  // Ephemeral reads already have a body-free Core invocation receipt.
+  if (require('./requestExecutionContext').currentResearch()?.temporary) return null;
   if (!shouldRecord(toolName, args)) return null;
 
   const startedDate = new Date();

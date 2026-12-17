@@ -349,7 +349,17 @@ class CoreStore {
                 !principal.startsWith('r3:') || !this.db.prepare(
                     "SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND role='user' AND deleted=0")
                     .get(sourceMessageId,topic.key))) throw failure('INVALID_FOLLOWUP_SOURCE');
-            const existingUser = invitation || Boolean(regeneration) || sourceMessageId !== undefined;
+            // Only the in-process authority can supply an activity actor.
+            // An ordinary submission cannot opt into message-free Work.
+            const personal=topic.actor?.kind==='activity';
+            if(personal || config.activity || principal.startsWith('r3:activity:')){
+                if(!personal || !config.activity || principal!=='r3:activity:'+config.activity ||
+                    topic.actor.principal!==principal || topic.ownerId!==config.owner || !config.privateResult ||
+                    !topic.key.startsWith('private_') || input.event!==requestId || group || invitation ||
+                    sourceMessageId!==undefined || externalSource || regeneration || config.game)
+                    throw failure('INVALID_ACTIVITY_SOURCE');
+            }
+            const existingUser = personal || invitation || Boolean(regeneration) || sourceMessageId !== undefined;
             const userId = existingUser ? sourceMessageId ?? anchor?.id ?? null : randomUUID();
             const workId = randomUUID();
             const seq = existingUser ? this.head(topic.key) : this.insertMessage({
@@ -652,6 +662,14 @@ class CoreStore {
     }
 
     saveFinal(work, content) {
+        if(work.principal.startsWith('r3:activity:')){
+            // Final staging is already durable. Reject any payload other than
+            // the canonical receipt produced by the private turn.
+            const {choice,at,next}=parse(content);
+            if(!['quiet','done','rest','invalid'].includes(choice)||!Number.isSafeInteger(at)||
+                (choice==='rest'?(!Number.isSafeInteger(next)||next<=at):next!==undefined)||
+                content!==json({choice,at,next}))throw failure('INVALID_ACTIVITY_RESULT');
+        }
         const result = this.db.prepare(`UPDATE works SET pending_final_json=? WHERE id=? AND status='running' AND dispatched=1
             AND pending_final_json IS NULL AND group_step=?`).run(json({
                 id: work.id, principal: work.principal, key: work.conversation_id, requestId: work.request_id,
@@ -701,7 +719,10 @@ class CoreStore {
         }
         const user = this.db.prepare("SELECT ordinal FROM messages WHERE id=? AND conversation_id=? AND deleted=0")
             .get(work.user_message_id, work.conversation_id);
-        if (!user && !(work.user_message_id === null && work.group_ordinal !== null && config.inviteAgentId)) {
+        const personal=config.activity && work.principal==='r3:activity:'+config.activity &&
+            work.conversation_id.startsWith('private_') && config.privateResult===true &&
+            work.user_message_id===null && work.group_ordinal===null;
+        if (!user && !personal && !(work.user_message_id === null && work.group_ordinal !== null && config.inviteAgentId)) {
             throw failure('WORK_FINAL_UNSETTLED');
         }
         if (config.regenerateReply) {

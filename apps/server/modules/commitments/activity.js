@@ -1,0 +1,244 @@
+'use strict';
+
+const {digest}=require('../approvalReceiptAuthority');
+const {fail}=require('./store');
+const inbox=require('./inbox');
+const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const requireValid=(ok,code='ACTIVITY_FENCED')=>{if(!ok)throw fail(code);};
+const active=new Set(['queued','running','waiting_approval','cancelling']);
+const day=86400000;
+const principal=id=>'r3:activity:'+id;
+const keyFor=(storage,owner,id)=>'private_'+digest([storage,owner,id]);
+const operations={
+    activityGrant:['off','revoked'],activityPause:['enabled'],activityResume:['paused'],
+    activityRevoke:['enabled','paused'],activityRenew:['enabled','paused'],activityWindow:['enabled']
+};
+
+// One scope per Owner in this isolated edition. The signed route identifies
+// the desktop ingress only. Neither the trigger nor the Work needs a Topic.
+class Activity {
+    constructor(engine){
+        this.engine=engine;
+        this.store=engine.store;
+        this.core=engine.core;
+        this.domain=engine.domain;
+    }
+    get(owner){
+        const row=this.store.db.prepare('SELECT body FROM activity WHERE owner=?').get(owner);
+        return row && JSON.parse(row.body);
+    }
+    save(item){
+        const write=()=>this.store.db.prepare('INSERT INTO activity VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET body=excluded.body')
+            .run(item.owner,JSON.stringify(item));
+        if(this.store.db.isTransaction)write();
+        else this.store.write(write);
+    }
+    view(actor,topic){
+        if(actor.kind!=='desktop'||this.engine.spaceOwner!==topic.ownerId)return;
+        const item=this.get(topic.ownerId);
+        if(!item)return {state:'off',version:0};
+        const {state,id,version,policy}=item;
+        return {state,id,version,until:policy.until,directory:policy.directory,
+            waiting:Boolean(item.event && state==='enabled' && policy.until>Date.now() && item.event.at<policy.until),
+            blocked:['unknown','failed','blocked'].includes(item.outcome)};
+    }
+    owner(id){
+        const row=this.core.local.ownerRecord('agent',id);
+        requireValid(row && !row.deleted && id===this.engine.spaceOwner);
+        const config=JSON.parse(row.configuration);
+        requireValid(typeof config.systemPrompt==='string' && !config.agentAlias && !config.unavailable,'ACTIVITY_PERSONA_UNAVAILABLE');
+        return config;
+    }
+    policy(owner,id,until){
+        const {model}=this.owner(owner);
+        const host=this.core.runner.chat.config;
+        const api=new URL(host.apiUrl+'/v1/chat/completions');
+        requireValid(!api.username&&!api.password&&!api.search&&!api.hash&&
+            (api.protocol==='https:'||api.protocol==='http:'&&api.hostname==='127.0.0.1')&&
+            /^[a-zA-Z0-9_.:/-]{1,128}$/.test(model)&&!host.semanticModelRouter?.isRoutingModel?.(model)&&
+            host.modelRedirectHandler.redirectModelForBackend(model)===model,'ACTIVITY_CHANNEL_CHANGED');
+        return {purpose:'personal',access:'read',tool:'R3Source',directory:inbox.directory(this.engine.root,id),
+            recipient:'self',contact:false,retention:'choice-only',model,endpoint:api.href,until};
+    }
+    prepare(actor,topic,request,controller){
+        const {kind,operationId,expected,at,until}=request;
+        const owner=topic.ownerId;
+        const grant=kind==='activityGrant', renewal=kind==='activityRenew', window=kind==='activityWindow';
+        requireValid(Object.hasOwn(operations,kind) && actor.kind==='desktop' && this.domain.permitted(actor,topic) &&
+            uuid.test(operationId) && Number.isSafeInteger(expected) && (grant || uuid.test(request.id)) &&
+            Object.keys(request).sort().join()===['kind','operationId','expected',...(!grant?['id']:[]),
+                ...(grant||window?['at']:[]),...(grant||renewal?['until']:[])].sort().join(),'ACTIVITY_INVALID');
+        const id=grant?operationId:request.id;
+        const base={...request,id,owner,controller,topic:topic.key,workspace:this.core.workspace,storageId:this.core.store.storageId,
+            domain:this.store.id,principal:actor.principal,scope:'personal-activity-v1'};
+        const prior=this.store.prior(operationId);
+        if(prior){
+            requireValid(Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
+            return prior;
+        }
+        const old=this.get(owner),now=Date.now();
+        requireValid((old?.version??0)===expected && operations[kind].includes(old?.state||'off') &&
+            (!old || old.controller===controller && (grant||old.id===id)),'ACTIVITY_CHANGED');
+        if(grant)requireValid(!old?.pending,'ACTIVITY_PENDING');
+        if(grant||renewal)requireValid(Number.isSafeInteger(until)&&until>now&&until<=now+30*day&&
+            (grant||until>old.policy.until),'ACTIVITY_DEADLINE');
+        if(grant||window)requireValid(grant&&at===null || Number.isSafeInteger(at)&&at>now&&at<(until??old.policy.until),'ACTIVITY_WINDOW');
+        if(window)requireValid(!old.event && !old.pending && !['unknown','blocked'].includes(old.outcome),'ACTIVITY_PENDING');
+        const policy=grant?this.policy(owner,id,until):{...old.policy,...(renewal&&{until})};
+        if(renewal||window||kind==='activityResume')
+            requireValid(digest(this.policy(owner,id,policy.until))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
+        return {...base,policy};
+    }
+    apply(d){
+        let cancel;
+        const receipt=this.store.command(d,()=>{
+            const {owner,id,kind,operationId,controller,policy}=d;
+            const item=kind==='activityGrant'?{id,owner,controller,state:'enabled',policy,grant:operationId}:this.get(owner);
+            if(kind==='activityGrant')inbox.ensure(this.engine.root,id);
+            if(kind==='activityRenew'){item.policy=policy;item.grant=operationId;}
+            if(d.at!=null)item.event={key:digest([owner,id,operationId]),at:d.at,cause:kind==='activityGrant'?'first':'window'};
+            if(kind==='activityResume')item.state='enabled';
+            if(kind==='activityPause'||kind==='activityRevoke'){
+                item.state=kind==='activityPause'?'paused':'revoked';
+                if(item.pending){
+                    item.pending.stopped=true;
+                    // A damaged receipt must not disable the stop control.
+                    try{cancel=this.lookup(item);}catch{item.outcome='unknown';}
+                }
+                if(item.state==='revoked')delete item.event;
+            }
+            item.version=d.expected+1;
+            this.save(item);
+            return {id,operationId,state:item.state,version:item.version};
+        });
+        if(cancel)this.core.runner.cancel(cancel.conversation_id,cancel.id);
+        this.engine.schedule();
+        return receipt;
+    }
+    check(item){
+        requireValid(!this.engine.closed && item?.state==='enabled' && item.policy.until>Date.now());
+        const d=this.store.prior(item.grant);
+        const signer=this.domain.admission.client(item.controller);
+        requireValid(signer?.enrollmentState==='ENROLLED'&&signer.publicKeyFingerprint===this.domain.fingerprint&&
+            signer.implementationProfileId==='vcp_chat.c2.r3' && d?.scope==='personal-activity-v1' &&
+            d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&
+            d.storageId===this.core.store.storageId && d.workspace===this.core.workspace &&
+            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until))===digest(item.policy));
+        this.store.receipt(d);
+    }
+    topic(item){
+        return {key:keyFor(this.core.store.storageId,item.owner,item.id),ownerId:item.owner,workspace:this.core.workspace,
+            ownerType:'agent',actor:{kind:'activity',ownerId:item.owner,principal:principal(item.id)}};
+    }
+    matches(item,work){
+        const topic=this.topic(item),config=JSON.parse(work.frozen_config_json);
+        return work.principal===topic.actor.principal && work.conversation_id===topic.key && work.user_message_id===null &&
+            work.group_ordinal===null && work.request_id===item.pending?.key && config.activity===item.id &&
+            config.owner===item.owner && config.version===item.pending.version && config.privateResult===true &&
+            config.model===item.policy.model && config.persona===item.pending.persona;
+    }
+    load(work){
+        const item=this.get(JSON.parse(work.frozen_config_json).owner);
+        this.check(item);
+        requireValid(this.matches(item,work)&&!item.pending.stopped && item.pending.key===item.event?.key &&
+            digest(this.owner(item.owner).systemPrompt)===item.pending.persona);
+        return {topic:this.topic(item),item};
+    }
+    lookup(item){
+        const {store}=this.core;
+        const p=principal(item.id),key=item.pending.key;
+        const receipt=store.replay(p,key,{key:this.topic(item).key,op:'send',input:{event:key}});
+        if(!receipt){
+            requireValid(!item.pending.work && !store.db.prepare('SELECT 1 FROM works WHERE principal=? AND request_id=?').get(p,key));
+            return;
+        }
+        const work=store.work(receipt.workId);
+        requireValid(work && this.matches(item,work) && (!item.pending.work || item.pending.work===work.id));
+        return work;
+    }
+    // No R3 timer or execution queue of our own. A claimed event remains
+    // recoverable by its exact Core admission key even before Work backfill.
+    rows(){
+        return this.store.db.prepare("SELECT body FROM activity WHERE json_type(body,'$.pending')='object' OR json_type(body,'$.event')='object'")
+            .all().map(row=>JSON.parse(row.body));
+    }
+    next(){
+        let next=Infinity;
+        for(const item of this.rows()){
+            if(item.pending)next=Math.min(next,this.pollAt||0);
+            else if(item.state==='enabled'&&item.event.at<item.policy.until)next=Math.min(next,item.event.at);
+        }
+        return next;
+    }
+    backgroundUntil(){
+        let until=0;
+        for(const item of this.rows()){
+            if(item.state!=='enabled'||!item.event||item.event.at>=item.policy.until)continue;
+            try{this.check(item);until=Math.max(until,item.policy.until);}catch{}
+        }
+        return until;
+    }
+    tick(){
+        this.pollAt=Date.now()+750;
+        for(const item of this.rows()){
+            if(!item.pending && (item.state!=='enabled'||item.event.at>Date.now()||item.event.at>=item.policy.until))continue;
+            try{this.advance(item);}
+            catch(e){
+                if(e.code?.startsWith('SQLITE'))throw e;
+                if(item.pending)item.outcome='unknown';
+                else item.outcome='blocked';
+                delete item.event;
+                if(item.pending){item.unresolved=item.pending;delete item.pending;}
+                this.save(item);
+            }
+        }
+    }
+    advance(item){
+        const store=this.core.store;
+        if(item.pending){
+            const work=this.lookup(item);
+            if(work){
+                if(active.has(work.status)){
+                    if(item.state!=='enabled'||item.policy.until<=Date.now())this.core.runner.cancel(work.conversation_id,work.id);
+                    return;
+                }
+                const key=item.pending.key;
+                if(work.status==='completed'){
+                    const choice=JSON.parse(store.privateOutput(work).content);
+                    item.last={key,work:work.id,choice:choice.choice,at:choice.at};
+                    item.outcome=choice.choice==='invalid'?'failed':choice.choice;
+                    if(item.state==='enabled'&&!item.pending.stopped&&choice.next)
+                        item.event={key:digest([key,work.id]),at:choice.next,cause:'rest'};
+                    else delete item.event;
+                }else{
+                    item.outcome=work.status==='review_required'?'unknown':'failed';
+                    item.last={key,work:work.id};
+                    delete item.event;
+                }
+                delete item.pending;
+                this.save(item);
+                return;
+            }
+            if(item.state!=='enabled'||item.pending.stopped){
+                delete item.pending;
+                this.save(item);
+                return;
+            }
+        }
+        this.check(item);
+        if(!item.pending){
+            item.pending={key:item.event.key,version:item.version,persona:digest(this.owner(item.owner).systemPrompt)};
+            this.save(item);
+        }
+        const topic=this.topic(item),request=item.pending.key;
+        const result=store.admit(topic,topic.actor.principal,request,{event:request},()=>{
+            this.check(item);
+            return {config:{activity:item.id,owner:item.owner,version:item.pending.version,model:item.policy.model,
+                persona:item.pending.persona,privateResult:true},attachments:[]};
+        });
+        item.pending.work=result.workId;
+        this.save(item);
+        this.core.runner.wake();
+    }
+}
+module.exports={Activity};

@@ -114,6 +114,12 @@ function createHumanClientTransport(origin, identity, request = fetch) {
         commitmentProof(target,sessionId,request,d,challenge,text,previous) {
             const {owner,topic,workspace,storageId,deviceId,controller}=target;
             const {kind,operationId,expected,id,messageId}=request;
+            if(Object.hasOwn(require('./activity.cjs').labels,kind)){
+                const expectedDecision=require('./activity.cjs').decision(target,request,d);
+                if(!identifier.test(sessionId)||!identifier.test(controller)||!/^local_[a-f0-9]{64}$/.test(topic)||
+                    canonical(d)!==canonical(expectedDecision))throw failure('ACTIVITY_CHANGED');
+                return ()=>prove(challenge,'http-request','/core/api/'+workspace+'/'+topic+'/responsibilities',{sessionId},expectedDecision);
+            }
             const renew=kind==='renew';
             if(renew && (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(request.grant)||!Number.isSafeInteger(request.from)||
                 !d.background || d.background.until<=request.from))throw failure('R3_RENEWAL_CONFLICT');

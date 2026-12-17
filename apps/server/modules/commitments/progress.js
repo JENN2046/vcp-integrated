@@ -28,6 +28,7 @@ class Progress {
         this.core=domain.core;
         this.store=domain.store;
         this.root=root;
+        if(this.store.anchored)this.activity=new (require('./activity').Activity)(this);
         if(reviewer)this.acceptance=new Acceptance(this,reviewer);
         this.watches=new Map();
         this.observing=new Map();
@@ -138,6 +139,10 @@ class Progress {
         return {topic,goal:source.text};
     }
     load(work,allowExpiredForNotice=false) {
+        if(work.principal.startsWith('r3:activity:')){
+            requireValid(this.activity);
+            return this.activity.load(work);
+        }
         const config=JSON.parse(work.frozen_config_json);
         const item=this.store.get(config.owner,config.responsibility);
         const {topic,goal}=this.check(item,allowExpiredForNotice);
@@ -487,8 +492,9 @@ class Progress {
         try {
             if(delay===undefined){
                 const due=this.store.db.prepare('SELECT min(due) AS t FROM responsibilities WHERE due IS NOT NULL').get().t;
-                if(due===null)return;
-                delay=Math.max(0,due-Date.now());
+                const next=Math.min(due??Infinity,this.activity?.next()??Infinity);
+                if(!Number.isFinite(next))return;
+                delay=Math.max(0,next-Date.now());
             }
         } catch {delay=5000;}
         this.timer=setTimeout(()=>this.tick(),delay);
@@ -497,6 +503,7 @@ class Progress {
     tick() {
         if(this.closed)return;
         try {
+            this.activity?.tick();
             const rows=this.store.db.prepare('SELECT body FROM responsibilities WHERE due<=? ORDER BY due LIMIT 16').all(Date.now());
             for(const row of rows){
                 const item=JSON.parse(row.body);

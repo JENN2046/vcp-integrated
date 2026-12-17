@@ -9,8 +9,9 @@ function intervals(lines){
 function ranges(lines){
     return intervals(lines).map(([start,end])=>start===end?String(start):start+'–'+end).join('、');
 }
-const states={accepted:'已接纳',paused:'已暂停',withdrawn:'已停止',revoked:'已撤销'};
-const actions={identity:'登记或查看签署身份',dismiss:'搁置建议',renew:'按原范围续权',release:'核对并解除原话题阻塞',enable:'开启资料等待',accept:'只接纳',revise:'用上面的消息更新',pause:'暂停',resume:'恢复',withdraw:'停止跟进',revoke:'撤销委托'};
+const states={enabled:'已开放',accepted:'已接纳',paused:'已暂停',withdrawn:'已停止',revoked:'已撤销'};
+const actions={activityGrant:'开放自主时段',activityRenew:'续期一天',activityWindow:'另开一次时段',
+    activityPause:'暂停自主活动',activityResume:'恢复自主许可',activityRevoke:'撤销自主许可',identity:'登记或查看签署身份',dismiss:'搁置建议',renew:'按原范围续权',release:'核对并解除原话题阻塞',enable:'开启资料等待',accept:'只接纳',revise:'用上面的消息更新',pause:'暂停',resume:'恢复',withdraw:'停止跟进',revoke:'撤销委托'};
 export function agentCommitments(container,api,refresh) {
     const doc=container.ownerDocument;
     const element=(tag,text)=>{const el=doc.createElement(tag);el.textContent=text;return el;};
@@ -57,7 +58,7 @@ export function agentCommitments(container,api,refresh) {
             shown=null;
             return;
         }
-        if(data.items.some(item=>item.progress?.due || item.proposal || item.state==='paused' || item.state==='accepted'))
+        if(data.activity?.waiting || data.items.some(item=>item.progress?.due || item.proposal || item.state==='paused' || item.state==='accepted'))
             timer=setTimeout(()=>{if(!pending)void refresh();},data.items.some(i=>i.progress?.due)?4500:15000);
         const signature=JSON.stringify([data,note,pending,identity]);
         if(shown===signature)return;
@@ -168,6 +169,14 @@ export function agentCommitments(container,api,refresh) {
                     ...(research&&{research:{until:Date.now()+86400000,...(scout&&{explore:true}),...(compare&&{integrated:data.integrated}),...(trial&&{trial:data.trial})}}),
                     ...(count&&{wait:{count:Number(count.value),until:Date.now()+Number(duration.value)*60000}}),
                     ...(item&&{id:item.id}),...(['accept','revise'].includes(kind)&&{messageId:data.candidate.id})};
+                if(kind.startsWith('activity')){
+                    const now=Date.now();
+                    if(kind==='activityGrant'||kind==='activityWindow')
+                        intent.at=delay.value==='off'?null:now+Number(delay.value)*60000;
+                    if(kind==='activityGrant')intent.until=now+Number(validity.value)*60000;
+                    if(kind==='activityRenew')intent.until=Math.max(now,item.until)+86400000;
+                    if(kind==='activityGrant')delete intent.id;
+                }
                 if(period){
                     const p=item.progress,precise=period.type==='datetime-local',now=Date.now();
                     const until=precise?new Date(period.value).getTime():now+Number(period.value)*86400000;
@@ -201,6 +210,41 @@ export function agentCommitments(container,api,refresh) {
             if(!value.responsibilities)return;
         }
         panel.append(element('p','同一 Agent 的有权话题共享。只有签署授权后，才会在后台工作。'));
+        const activity=data.activity;
+        const delay=element('select',''),validity=element('select','');
+        if(activity && data.authority==='enrolled'){
+            const box=element('details','');
+            box.dataset.experiment='personal';box.open=opened.has('personal');
+            const granting=['off','revoked'].includes(activity.state);
+            const status=activity.blocked?'待核实':activity.state==='enabled'?
+                (activity.until<=Date.now()?'已到期':activity.waiting?'有有效安排':'无待执行安排'):states[activity.state]||'未开放';
+            box.append(element('summary','自主时段 · '+status));
+            box.append(element('p','不需要委托。由她自己决定做什么、何时再看，也可以安静休息。'));
+            if(!granting)box.append(element('p','有效至 '+fmt(activity.until)+' · 临时阅读目录 '+activity.directory));
+            if(granting || activity.state==='enabled'&&!activity.waiting&&!activity.blocked&&activity.until>Date.now()){
+                delay.setAttribute('aria-label','开放时间');
+                for(const n of [5,1,15,60,180,...(granting?['off']:[])]){
+                    const option=element('option',n==='off'?'暂不开启选择':n+' 分钟后');
+                    option.value=String(n);delay.append(option);
+                }
+                box.append(delay);
+                if(granting){
+                    validity.setAttribute('aria-label','自主许可期限');
+                    for(const n of [1440,15,60,10080,43200]){
+                        const option=element('option','许可 '+(n>=1440?n/1440+' 天':n+' 分钟'));
+                        option.value=String(n);validity.append(option);
+                    }
+                    box.append(validity);
+                }
+                control(box,granting?'activityGrant':'activityWindow',activity);
+            }
+            if(!granting){
+                control(box,activity.state==='enabled'?'activityPause':'activityResume',activity);
+                control(box,'activityRenew',activity);
+                control(box,'activityRevoke',activity);
+            }
+            panel.append(box);
+        }
         if(data.candidate){
             const next=element('div','');
             next.className='r3-offer';

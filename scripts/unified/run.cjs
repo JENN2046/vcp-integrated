@@ -154,7 +154,7 @@ async function stayInBackground(){
     }
     info('Background explicitly selected, grant verified.');
     // Only bound this instance's lifetime. Core owns all work scheduling.
-    lease=setTimeout(()=>stayInBackground().catch(()=>{if(!desktop)stop()}),Math.min(remaining,2147483647));
+    lease=setTimeout(()=>stayInBackground().catch(()=>{if(!desktop)stop()}),Math.min(remaining,15000));
     lease.unref();
 }
 function open(){

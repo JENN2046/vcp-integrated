@@ -2,7 +2,9 @@
 
 const { createHumanClientTransport } = require('./humanClientTransport.cjs');
 
+const activity=require('./activity.cjs');
 const labels = {
+    ...activity.labels,
     dismiss:'搁置这条建议',renew:'仅延长后台授权',release:'解除原话题阻塞',enable:'开启资料等待', accept:'接纳长期责任', revise:'更新长期责任', pause:'暂停', resume:'恢复',
     withdraw:'停止跟进', revoke:'撤销委托'
 };
@@ -36,7 +38,7 @@ function createCommitmentReview({ identityFor, confirm, cloud, transportFor=crea
             const publicStudy=grant?.method==='public-tree-v1';
             const autonomous=grant?.method==='native-workspace-v1';
             const label=request.kind==='resume'?'恢复原责任及仍有效的原授权':request.kind==='renew'?labels.renew:grant?.build?'授权诺宝在隔离工程中创造与修复':grant?.lab?'授权诺宝编写并运行隔离实验':grant?.trial?'授权诺宝自主验证异步委托':grant?.integrated?'授权对照 Integrated 隔离版与公开上游':grant?.explore?(publicStudy?'授权诺宝探索 VCPToolBox 公开上游':'授权诺宝只读主动探索'):autonomous?'委托诺宝自主推进':publicStudy?(request.kind==='revise'?'更新目标并重新调查':'授权研究 VCPToolBox 公开上游'):grant && request.kind==='accept'?'接纳并在资料到齐时继续':labels[request.kind];
-            const lines=[
+            const lines=decision.scope==='personal-activity-v1'?activity.explain(decision):[
                 ...(cloud ? [cloud.title+' · 云端存储 '+storageId, '设备 '+deviceId+' · 签署登记 '+session.clientEnrollmentId,
                     ...(grant ? ['授权截止（UTC） '+new Date(grant.until).toISOString()] : []),
                     ...(request.kind==='renew' ? ['原授权 '+request.grant+' · 原截止（UTC） '+new Date(request.from).toISOString()] : [])] : []),
