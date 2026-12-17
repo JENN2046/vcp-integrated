@@ -27,18 +27,20 @@ function lookup(engine,item,ref) {
     const {grant,renewal,version,source,workId,reviewId,output,verdict,contentHash}=ref;
     const principal='r3:'+grant,topic=source.topic;
     const signed=store.prior(grant);
-    const policy=store.prior(renewal||grant);
+    const policy=renewal?store.prior(renewal):signed;
     const current=store.db.prepare('SELECT version FROM sources WHERE message=? AND responsibility=?').get(source.id,item.id);
     requireMatch(current?.version===ref.intent && ref.intent<=version && version<=item.version &&
         signed?.operationId===grant && ['accept','revise','enable'].includes(signed.kind) &&
-        (!renewal || policy?.kind==='renew' && policy.grant===grant &&
+        (!renewal || policy?.kind==='renew' && policy.operationId===renewal && policy.grant===grant &&
             digest({...signed.background,until:policy.background.until})===digest(policy.background)));
-    for(const decision of new Set([signed,policy])){
+    for(const decision of renewal?[signed,policy]:[signed]){
+        const result=store.receipt(decision);
         requireMatch(decision.owner===item.owner && decision.id===item.id &&
             decision.workspace===workspace && decision.domain===store.id && decision.storageId===core.storageId &&
             decision.controller===item.controller && decision.messageDigest===source.digest &&
             (!decision.source || digest(decision.source)===digest(source)) &&
-            store.receipt(decision).version<=version);
+            result.id===item.id && result.operationId===decision.operationId &&
+            result.version===decision.expected+1 && result.version<=version);
     }
     const scope=policy.background;
     requireMatch(scope.review && scope.review.model!==scope.model && workId!==reviewId);
@@ -64,7 +66,8 @@ function lookup(engine,item,ref) {
         AND role='assistant' AND source_work_id=?`).get(receipt.replyId,topic,workId);
     requireMatch(receipt.workId===workId && receipt.reviewId===reviewId && receipt.contentHash===contentHash &&
         !review.reply_message_id && receipt.replyId===work.reply_message_id && receipt.replyId==='reply_'+workId &&
-        msg?.created_seq===receipt.seq && Number.isSafeInteger(receipt.at) && receipt.at<=scope.until &&
+        msg?.created_seq===receipt.seq && Number.isSafeInteger(receipt.at) &&
+        receipt.at>=review.created_at && receipt.at<=scope.until &&
         (ref.legacy?msg.created_at<=receipt.at:msg.created_at===receipt.at));
     return receipt;
 }
@@ -94,13 +97,14 @@ function matches(p,ref,task) {
 function fulfillment(engine,item) {
     const p=item?.progress;
     if(p?.deliveryPending)return 'pending';
-    if(!native(p)||p.policy.watch!==false||!p.last)return;
+    if(!native(p)||p.policy.watch!==false||(!p.last&&!p.delivery))return;
     try {
         const ref=p.delivery||legacy(engine,item,p.last);
         const receipt=lookup(engine,item,ref),core=engine.core.store;
         const signed=engine.store.prior(p.renewal||p.grant);
         requireMatch(receipt && matches(p,ref,p.last) && digest(ref.source)===digest(item.current) &&
             digest(signed.background)===digest(p.policy) && p.last.reportHash===ref.contentHash &&
+            p.last.reviewer===p.policy.review.model && p.last.refs?.length &&
             p.last.work===ref.workId && p.last.reply===receipt.replyId && p.last.at===receipt.at &&
             !p.pending && !p.hold && !p.unresolved && !p.candidate);
         // Include earlier revisions of this same native task, but never
@@ -132,11 +136,12 @@ function reconcile(engine,item) {
     if(t?.phase==='review'){
         let receipt;
         try{
-            if(!t.delivery && engine.core.store.commandReceipt('r3:'+p.grant,operation(p.grant,t.hash)))
-                t.delivery=legacy(engine,item,t);
+            if(!t.delivery && (engine.core.store.commandReceipt('r3:'+p.grant,operation(p.grant,t.hash)) ||
+                t.author && engine.core.store.work(t.author)?.reply_message_id))t.delivery=legacy(engine,item,t);
             if(t.delivery){
                 const ref=t.delivery;
                 requireMatch(matches(p,ref,t) && digest(item.current)===digest(ref.source) &&
+                    digest(engine.store.prior(ref.renewal||ref.grant).background)===digest(p.policy) &&
                     t.author===ref.workId && t.work===ref.reviewId && t.version===ref.version &&
                     t.manifest===ref.manifest && t.candidate===ref.contentHash);
                 receipt=lookup(engine,item,ref);
@@ -161,7 +166,14 @@ function reconcile(engine,item) {
 function history(old,revision) {
     const previous=old?.priorDeliveries||[],p=old?.progress;
     if(!revision||!p)return previous;
-    if(p.pending?.delivery && p.deliveryPending)return [...previous,{ref:p.pending.delivery}];
+    if(p.deliveryPending){
+        // A pre-upgrade crash can leave only the old operation key. Keep it
+        // unresolved if either the verdict or the output cannot be proved.
+        const t=p.pending;
+        const ref=t.delivery||{grant:p.grant,source:old.current,version:t.version,hash:t.hash,
+            workId:t.author,reviewId:t.work,manifest:t.manifest,contentHash:t.candidate};
+        return [...previous,{ref}];
+    }
     if(p.delivery && p.last)return [...previous,{ref:p.delivery,reply:p.last.reply,at:p.last.at}];
     return previous;
 }

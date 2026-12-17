@@ -105,3 +105,21 @@ test('precise renewal retains the live grant, duration in seconds and original v
     render(data);
     assert.equal(button('renew-precise'),null);
 });
+
+test('a fulfilled one-off keeps its evidence and cannot be paused, resumed or renewed',t=>{
+    const {render,panel,button}=fixture(t);
+    const progress={native:true,access:'read',watch:false,fulfilled:true,
+        label:'本版一次性委托已履行',until:Date.now()+60000,renewableGrant:'stale',
+        last:{at:Date.now(),refs:[{name:'ProjectForge#abc',sha256:'12345678'}]}};
+    for(const state of ['accepted','paused']){
+        render({items:[{...accepted,state,progress}]});
+        assert.match(panel.textContent,/本版一次性委托已履行/);
+        assert.match(panel.textContent,/ProjectForge#abc/);
+        assert.match(panel.querySelector('summary').textContent,/长期责任 · 0/);
+        for(const action of ['pause','resume','renew'])assert.equal(button(action),null);
+        assert(button('revoke'));
+    }
+    render({items:[{...accepted,progress:{...progress,watch:true,fulfilled:false}}]});
+    assert(button('pause'));
+    assert(button('renew'));
+});

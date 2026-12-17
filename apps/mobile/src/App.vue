@@ -2569,7 +2569,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
       <p v-else-if="r.state==='accepted'">没有有效的后台安排，请在桌面核对。</p>
       <p v-if="r.proposal">已提请{{requestedAction[r.proposal.action]}}，等待桌面签名。未签名不生效，15 分钟内有效。</p>
       <div v-else-if="r.state==='accepted'||r.state==='paused'">
-       <button v-if="!r.progress?.fulfilled && !r.progress?.deliveryPending" class="quiet-button" @click="proposeControl(r,r.state==='paused'?'resume':'pause')">提请{{r.state==='paused'?'恢复':'暂停'}}</button>
+       <button v-if="r.goal && !r.progress?.fulfilled && !r.progress?.deliveryPending" class="quiet-button" @click="proposeControl(r,r.state==='paused'?'resume':'pause')">提请{{r.state==='paused'?'恢复':'暂停'}}</button>
        <button class="quiet-button" @click="proposeControl(r,'revoke')">提请撤销委托</button>
        <p v-if="requestNote?.id===r.id && requestNote.version===r.version && requestNote.key===currentTopic.key">{{requestNote.text}}</p>
       </div>

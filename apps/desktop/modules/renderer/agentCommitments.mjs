@@ -65,9 +65,9 @@ export function agentCommitments(container,api,refresh) {
         shown=signature;
         if(data.preciseRenew && data.signingOnly && !countdown)countdown=setInterval(refreshCountdown,1000);
         if(!data.signingOnly && countdown){clearInterval(countdown);countdown=null;}
-        const count=data.items.filter(row=>['accepted','paused'].includes(row.state)).length;
+        const count=data.items.filter(row=>!row.progress?.fulfilled && ['accepted','paused'].includes(row.state)).length;
         const requestCount=data.items.filter(item=>item.proposal).length;
-        const blocked=data.items.filter(i=>i.review||['blocked','expired','stalled','invalidReview'].includes(i.progress?.state)).length;
+        const blocked=data.items.filter(i=>i.review||i.progress?.deliveryPending||['blocked','expired','stalled','invalidReview'].includes(i.progress?.state)).length;
         const title=element('summary','长期责任'+(value.responsibilities?' · '+count:'')+(identity && data.authority!=='enrolled'?'　登记签署身份':'')+(requestCount?'　有 '+requestCount+' 项操作待确认':'')+(blocked?'　'+blocked+' 项需核对':'')+(data.mode==='offer'?'　可以接纳刚才的交代':''));
         panel.hidden=false;panel.replaceChildren(title);
         if(data.messageId!==seen){
@@ -443,7 +443,7 @@ export function agentCommitments(container,api,refresh) {
                 autonomous(row,'enable',item);
             }
             if(['accepted','paused'].includes(item.state)) {
-                if(!closed && (item.state==='accepted'||item.goal))control(row,item.state==='paused'?'resume':'pause',item);
+                if(!closed && item.goal)control(row,item.state==='paused'?'resume':'pause',item);
                 if(data.candidate) {
                     if(item.state==='accepted'&&info?.native)autonomous(row,'revise',item);
                     if(item.state==='accepted'&&info?.repository)study(row,'revise',item);

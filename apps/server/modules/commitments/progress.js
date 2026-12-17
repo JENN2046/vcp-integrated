@@ -325,7 +325,7 @@ class Progress {
         p.due=item.state!=='accepted' || state==='delivered' && p.policy.until<=Date.now()?null:
             due===null || state==='expired'?due:Math.min(due,p.policy.until);
         this.store.save(item);
-        if(state==='unknown' && this.recoveryEnabled && p.pending?.work){
+        if(state==='unknown' && !p.deliveryPending && this.recoveryEnabled && p.pending?.work){
             const work=this.core.store.work(p.pending.work);
             if(work?.status==='review_required')this.core.runner.advice.start(work.id);
         }
@@ -850,12 +850,12 @@ class Progress {
             p.head=task.head;
             p.last.head=task.head;
             p.opportunities=(p.opportunities||[]).filter(o=>o.until>now);
-            if(p.policy.explore)exploration.remember(item,task,now);
+            if(p.policy.explore)exploration.remember(item,task,p.last.at);
             const note=!p.policy.explore && task.opportunity;
             if(note) {
                 const key=digest([item.owner,note.source.name,note.source.blob]);
                 if(!p.opportunities.some(o=>o.key===key))
-                    p.opportunities.push({...note,key,at:now,until:Math.min(now+7*86400000,p.policy.until)});
+                    p.opportunities.push({...note,key,at:p.last.at,until:Math.min(p.last.at+7*86400000,p.policy.until)});
             }
             delete p.ready;
             delete p.pending;
@@ -863,7 +863,7 @@ class Progress {
         }
         if(autonomous.native(p)){
             if(p.policy.explore){
-                exploration.remember(item,task,now);
+                exploration.remember(item,task,p.last.at);
                 p.inspected=task.inputs;
             }
             p.last.version=task.snapshot;

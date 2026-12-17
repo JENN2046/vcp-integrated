@@ -86,7 +86,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
     });
 
     test('R3 delivery: unfinished pause/resume, later hint and new intent on same project',async t=>{
-        const {f,a,request,control,change,current,view,send,turns,provider}=await sample(t,'unfinished');
+        const {f,a,b,request,control,change,current,view,send,turns,provider}=await sample(t,'unfinished');
         await control(a,request);
         await change('pause');
         assert(!current().progress.last);
@@ -97,8 +97,25 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         assert.equal(current().progress.delivery.intent,1);
         assert.equal(current().progress.delivery.version,3);
         const first=current().progress.last.work;
+        const engine=f.core.commitments.progress;
+        const legacy=current();
+        delete legacy.progress.delivery;
+        assert.equal(engine.fulfillment(legacy),'fulfilled');
+        for(const key of ['pending','hold','unresolved']){
+            const clone=current();
+            clone.progress[key]={work:first};
+            assert.equal(engine.fulfillment(clone),'pending');
+        }
+        const noFacts=current();
+        delete noFacts.progress.last;
+        delete noFacts.progress.delivery;
+        assert.equal(engine.fulfillment(noFacts),undefined);
         f.core.commitments.progress.hint(request.operationId);
-        scripted(provider,['收到新提议。',...turns('Alpha')]);
+        scripted(provider,['已读状态。','收到新提议。',...turns('Alpha')]);
+        await send(b,'你还在负责哪些事？');
+        const context=JSON.stringify(provider.calls.at(-1).messages);
+        assert.match(context,/共 0 条，已履行 1 条/);
+        assert.match(context,/本版一次性委托已履行/);
         const messageId=await send(a,'对这份资料另作一次只读复查，交回这里。');
         await control(a,{kind:'revise',operationId:randomUUID(),id:request.operationId,expected:3,messageId,native:request.native});
         assert(!(await view()).progress.fulfilled);
@@ -109,9 +126,23 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         assert.equal(current().priorDeliveries[0].ref.workId,first);
     });
 
-    for(const mode of ['none','pause','revoke','revise','expiry','source','reply','material','foreign','digest','reviseMismatch'])
+    test('R3 delivery: interruption before publish requires live authority, never a second reviewer',async t=>{
+        const {f,a,request,control,current,rebuild,counts,evidence}=await sample(t,'before');
+        t.mock.method(f.core.store,'publishResult',()=>{throw Object.assign(Error('before commit'),{code:'BEFORE'});});
+        await control(a,request);
+        await until(()=>current().progress.error==='BEFORE',()=>current().progress.state);
+        const start=Date.now(),before=counts(),ref=current().progress.pending.delivery;
+        assert.equal(before.replies,0);
+        await rebuild();
+        await until(()=>current().progress.last,()=>current().progress.state);
+        assert.deepEqual(evidence('before',start,before,ref),{...none,replies:1});
+        assert.equal(current().progress.last.checks.length,1);
+        assert.equal(f.core.commitments.progress.fulfillment(current()),'fulfilled');
+    });
+
+    for(const mode of ['none','pause','revoke','revise','expiry','source','reply','material','body','foreign','digest','reviseMismatch'])
         test('R3 delivery: committed Core, lost ACK and '+mode,async t=>{
-            const {f,a,revision,file,request,control,change,current,rebuild,counts,evidence,view,call}=await sample(t,mode);
+            const {f,a,revision,file,request,control,change,current,rebuild,counts,evidence,view,call,mount:fixtureMount}=await sample(t,mode);
             const core=f.core.store,publish=core.publishResult.bind(core);
             let committed;
             t.mock.method(core,'publishResult',(...args)=>{
@@ -152,7 +183,12 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
                     held.progress.deliveryPending && held.progress.pending && !held.progress.last);
                 mock.mock.restore();
             }
-            await rebuild();
+            if(mode==='body'){
+                await f.restart();
+                const missing=t.mock.method(f.core.store,'privateOutput',()=>{throw Error('body unavailable');});
+                fixtureMount();
+                assert.equal(missing.mock.callCount(),0);
+            }else await rebuild();
             await delay(1800);
             const item=current(),revised=mode.startsWith('revise');
             assert.equal(item.state,mode==='revoke'?'revoked':mode==='pause'||mode==='foreign'||mode==='digest'?'paused':'accepted');
