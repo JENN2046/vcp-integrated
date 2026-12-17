@@ -22,6 +22,9 @@ async function localProvider(t,{assent=false}={}) {
         for await (const chunk of req) chunks.push(chunk);
         const body = JSON.parse(Buffer.concat(chunks));
         if(assent && body.messages?.some(m=>m.role==='system' && typeof m.content==='string' && m.content.startsWith('[R3 同版意愿]'))) {
+            // Leave the signed draft a separate HTTP connection. A fault
+            // injected on connect must not reuse the assent socket.
+            res.setHeader('Connection','close');
             assentCalls.push(body);
             const content=await assentAnswer(body);
             return res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));

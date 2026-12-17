@@ -3297,13 +3297,17 @@ test('I18 provider: a named router without declared native compatibility is not 
 
 test('I18 provider: a local context budget stop reports measured estimates without an upstream request',async t=>{
     const {a,f,provider,intent,control,current,call}=await groupFixture(t);
+    // The budget fault targets the approved draft, not the preceding
+    // owner decision. No draft or review may have started at injection.
+    const lead=provider.calls.length;
+    assert.equal((await control(a,intent)).receipt.state,'accepted');
+    assert.equal(provider.assentCalls.length,1);
+    assert.equal(r3Rows(f).length,0);
     for(const [key,value] of [['ContextBudgetGuard','enforce'],['ContextBudgetHardCap','1']]){
         const before=process.env[key];
         process.env[key]=value;
         t.after(()=>before===undefined?delete process.env[key]:process.env[key]=before);
     }
-    const lead=provider.calls.length;
-    await control(a,intent);
     await until(()=>current().state==='unknown',()=>JSON.stringify(current()).slice(-1000));
     const [w]=r3Rows(f);
     const receipt=f.core.store.providerIssue(w);
@@ -3348,8 +3352,13 @@ test('I18 provider: a reconciled source hash cannot override an unconfirmed prio
 for(const [code,category,label] of [['ENOTFOUND','network_dns','DNS 解析错误'],['CERT_HAS_EXPIRED','network_tls','TLS 校验错误']])
 test('I18 provider: typed '+code+' transport failure yields an original conversation notice',async t=>{
     const {a,f,intent,control,current,call}=await groupFixture(t);
-    const local=await localProvider(t);
+    const local=await localProvider(t,{assent:true});
     f.core.runner.chat.config.apiUrl=local.url;
+    // The first exchange is the independently counted assent. Only the
+    // signed draft's transport is faulted, before any execution attempt.
+    assert.equal((await control(a,intent)).receipt.state,'accepted');
+    assert.equal(local.assentCalls.length,1);
+    assert.equal(r3Rows(f).length,0);
     const target=new URL(local.url);
     const {Agent}=require('node:http');
     const real=Agent.prototype.createConnection;
@@ -3360,7 +3369,6 @@ test('I18 provider: typed '+code+' transport failure yields an original conversa
         attempts++;
         setImmediate(()=>callback(Object.assign(new Error('private-test-endpoint.invalid'),{code})));
     });
-    await control(a,intent);
     await until(()=>current().state==='unknown',()=>JSON.stringify(current()).slice(-900));
     const [w]=r3Rows(f);
     const receipt=f.core.store.providerIssue(w);
