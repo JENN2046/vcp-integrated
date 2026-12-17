@@ -352,7 +352,10 @@ test('mixed write receipts survive restart as unresolved with child evidence, di
     read();
     const ask=await send('what happened?');
     await wait(()=>f.core.store.work(ask.id).status==='completed','discussion');
-    assert.match(JSON.stringify(provider.calls[0]),/unknownTools.*1/);
+    const explanation=JSON.stringify(provider.calls[0].messages);
+    assert.match(explanation,/unknownTools 是其中含有工具执行结果未确认的工作数/);
+    assert.match(explanation,/unknownTools.{1,5}1/);
+    assert.doesNotMatch(explanation,/FixtureWriter|WriteFile|fixture unknown write/);
     assert.equal(calls,1);
     read();
 });
