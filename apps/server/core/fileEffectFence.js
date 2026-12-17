@@ -30,7 +30,8 @@ function check(store, scope, progress) {
         SELECT i.effect_scope_json,i.plugin_name,i.status,w.status AS work_status,w.frozen_config_json,w.principal
         FROM work_invocations i JOIN works w ON w.id=i.work_id
         WHERE w.status!='review_released' AND (i.status='unknown'
-            OR (i.status='dispatched' AND i.effect_scope_json IS NOT NULL AND i.effect_scope_json!='false')
+            OR (i.status='dispatched' AND (i.effect_scope_json!='false'
+                OR (w.status='completed' AND i.effect_scope_json IS NULL)))
             OR (w.status='review_required' AND w.principal GLOB 'r3:*' AND i.status='returned'))
     `).iterate()) {
         const prior = previous(row, progress);

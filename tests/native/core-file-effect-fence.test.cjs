@@ -191,7 +191,7 @@ test('stdio identifies the actual auto-renamed destination only for private part
     assert.ok(!JSON.stringify(ordinary).includes(fingerprint(root+'/item(2).md')));
 });
 
-test('a completed parent cannot release its timed write with no confirmed receipt',t=>{
+for(const legacy of [false,true])test('a completed parent cannot release its timed write with no confirmed receipt, legacy='+legacy,t=>{
     const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'timer-hold-'));
     const store=new CoreStore(root+'/core.sqlite');
     const db=store.db;
@@ -200,8 +200,12 @@ test('a completed parent cannot release its timed write with no confirmed receip
     const append=path=>fileEffect(scope,{command:'AppendFile',path});
     db.exec(`INSERT INTO conversations VALUES('topic','personal','owner');
         INSERT INTO works(id,conversation_id,principal,request_id,status,admitted_seq,frozen_config_json,created_at)
-        VALUES ('parent','topic','desktop:test','request','completed',1,'{}',1)`);
-    fence.record(store,{id:'parent'},{invocationId:'timer',pluginName:'registered',recordId:null,effectScope:append(root+'/new.md')});
+        VALUES ('parent','topic','desktop:test','request','completed',1,'{"toolBindings":{"registered":"prior"}}',1)`);
+    if(legacy){
+        db.exec("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES ('timer','parent','registered','dispatched')");
+    }else{
+        fence.record(store,{id:'parent'},{invocationId:'timer',pluginName:'registered',recordId:null,effectScope:append(root+'/new.md')});
+    }
     const receipt=store.control('topic','desktop:test',randomUUID(),'parent','release');
     assert.equal(receipt.status,'completed');
     assert.equal(db.prepare("SELECT status FROM work_invocations WHERE id='timer'").get().status,'dispatched');
