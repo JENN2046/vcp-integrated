@@ -80,8 +80,8 @@ function fileEffect(scope, args) {
     if (!scope.directories) return {};
     const { batchParameters, getPathParameter, getSourcePathParameter, getDestinationPathParameter,
         unwrapLocalFileUrl } = require('../Plugin/FileOperator/parameters');
-    const targets = new Set(), renamed = new Set();
-    function include(value, autoRename = false) {
+    const targets = new Set(), renamed = new Set(), pending = {};
+    function include(value, autoRename = false, creationIndex) {
         const target = unwrapLocalFileUrl(value)?.trim();
         if (!target || !path.isAbsolute(target) || !scope.allows(path.resolve(target))) {
             for (const dir of scope.directories) targets.add(dir);
@@ -90,6 +90,13 @@ function fileEffect(scope, args) {
         const resolved = path.resolve(target);
         targets.add(resolved);
         if (autoRename) renamed.add(resolved);
+        if (creationIndex && (autoRename || !fs.existsSync(resolved))) {
+            // No final inode yet. Only a trusted per-item receipt can narrow
+            // this provisional directory hold, never the original targets.
+            let dir = path.dirname(resolved);
+            while (!fs.existsSync(dir) && dir !== path.dirname(dir)) dir = path.dirname(dir);
+            pending[creationIndex] = writeScope([dir]).targets;
+        }
     }
     actions.forEach((action, i) => {
         if (isRead(action)) return;
@@ -97,20 +104,40 @@ function fileEffect(scope, args) {
         switch (action) {
             case 'MoveFile': case 'RenameFile': case 'CopyFile':
                 if (action !== 'CopyFile') include(getSourcePathParameter(params));
-                include(getDestinationPathParameter(params), action !== 'RenameFile');
+                include(getDestinationPathParameter(params), action !== 'RenameFile', i + 1);
                 break;
             case 'WriteFile': case 'WriteEscapedFile':
-                include(getPathParameter(params), true);
+                include(getPathParameter(params), true, i + 1);
                 break;
-            case 'AppendFile': case 'EditFile': case 'ApplyDiff': case 'UpdateHistory':
-            case 'CreateDirectory': case 'DeleteFile':
+            case 'AppendFile': case 'CreateDirectory':
+                include(getPathParameter(params), false, i + 1);
+                break;
+            case 'EditFile': case 'ApplyDiff': case 'UpdateHistory': case 'DeleteFile':
                 include(getPathParameter(params));
                 break;
             default:
                 for (const dir of scope.directories) targets.add(dir);
         }
     });
-    return writeScope(targets, undefined, renamed);
+    const effect = writeScope(targets, undefined, renamed);
+    if (Object.keys(pending).length) effect.pending = pending;
+    return effect;
+}
+
+function supplementLocalEffect(effect, items) {
+    if (!effect?.targets) return;
+    const extra = [], pending = { ...effect.pending };
+    for (const item of items) {
+        if (item.status !== 'success' || isRead(item.command) ||
+            typeof item.objectIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(item.objectIdentity)) continue;
+        extra.push(item.objectIdentity);
+        delete pending[item.index];
+    }
+    if (extra.length) return {
+        targets: [...new Set([...effect.targets, ...extra])],
+        lineage: [...new Set([...effect.lineage, ...extra])],
+        ...(Object.keys(pending).length && { pending })
+    };
 }
 
 function delegatedEffect(grant, authority, service, args) {
@@ -125,4 +152,4 @@ function delegatedEffect(grant, authority, service, args) {
     return projectEffect(grant.space);
 }
 
-module.exports = { digest, localScope, receiptFor, fileEffect, projectEffect, delegatedEffect };
+module.exports = { digest, localScope, receiptFor, fileEffect, projectEffect, delegatedEffect, supplementLocalEffect };

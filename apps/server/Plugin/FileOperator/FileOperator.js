@@ -18,6 +18,7 @@ const CANVAS_DIRECTORY = process.env.CANVAS_DIRECTORY || path.join(__dirname, '.
 const { fileScope, fileRequest, itemResult } = require('@vcp/core-rules/file-operations');
 const scope = fileScope(process.env.ALLOWED_DIRECTORIES);
 const ALLOWED_DIRECTORIES = scope.directories;
+const captureIdentity = !!process.env.VCP_FILE_SCOPE && process.env.VCP_CAPTURE_FILE_IDENTITY === '1';
 if (process.env.VCP_FILE_SCOPE && process.env.VCP_FILE_SCOPE !== scope.revision) {
   throw new Error('FILE_SCOPE_CHANGED');
 }
@@ -558,6 +559,28 @@ async function readFile(filePath, encoding = 'utf8', lines) {
   }
 }
 
+// The pathname can already be different when a later batch member fails.
+// Collect the identity from the actual descriptor and keep it out of data.
+async function writeWithIdentity(file, content, encoding, append) {
+  if (!captureIdentity) {
+    if (append) await fs.appendFile(file, content, encoding);
+    else await fs.writeFile(file, content, encoding);
+    return;
+  }
+  const descriptor = await fs.open(file, append ? 'a' : 'w');
+  try {
+    await descriptor.writeFile(content, encoding);
+    return objectIdentity(await descriptor.stat({ bigint: true }));
+  } finally {
+    await descriptor.close();
+  }
+}
+
+function objectIdentity(stat) {
+  return require('../../modules/approvalReceiptAuthority').digest(
+    [String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]);
+}
+
 async function writeFile(filePath, content, encoding = 'utf8') {
   try {
     filePath = resolveAndNormalizePath(filePath);
@@ -573,7 +596,7 @@ async function writeFile(filePath, content, encoding = 'utf8') {
 
     const { newPath, renamed } = getUniqueFilePath(filePath);
 
-    await fs.writeFile(newPath, content, encoding);
+    const identity = await writeWithIdentity(newPath, content, encoding, false);
     const stats = await fs.stat(newPath);
 
     const message = renamed
@@ -581,6 +604,7 @@ async function writeFile(filePath, content, encoding = 'utf8') {
       : '文件写入成功';
 
     let result = {
+      identity,
       success: true,
       data: {
         message: message,
@@ -660,10 +684,11 @@ async function appendFile(filePath, content, encoding = 'utf8') {
       // File doesn't exist yet, keep content as-is (LF from AI)
     }
 
-    await fs.appendFile(filePath, finalContent, encoding);
+    const identity = await writeWithIdentity(filePath, finalContent, encoding, true);
     const stats = await fs.stat(filePath);
 
     let result = {
+      identity,
       success: true,
       data: {
         message: 'Content appended successfully',
@@ -1681,7 +1706,17 @@ async function processBatchRequest(request) {
       result = { success: false, error: error.message };
     }
 
-    items.push(itemResult(i, command, result));
+    const item = itemResult(i, command, result);
+    if (captureIdentity && result.success) {
+      if (result.identity) item.objectIdentity = result.identity;
+      else if (['CopyFile', 'MoveFile', 'RenameFile', 'CreateDirectory'].includes(command)) {
+        const target = result.data.destination || result.data.path;
+        try {
+          if (isPathAllowed(target)) item.objectIdentity = objectIdentity(await fs.lstat(target, { bigint: true }));
+        } catch { /* no identity proof: retain the pre-dispatch directory hold */ }
+      }
+    }
+    items.push(item);
     if (result.success) {
       successCount++;
       // For non-read operations, generate a summary message instead of pushing to content
@@ -1696,6 +1731,9 @@ async function processBatchRequest(request) {
     }
     i++;
   }
+
+  // Only an incomplete batch needs a private settlement supplement.
+  if (failureCount === 0) for (const item of items) delete item.objectIdentity;
 
   // Prepend summary of all non-read operations to the aggregated content
   if (summaryMessages.length > 0) {

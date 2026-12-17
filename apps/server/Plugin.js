@@ -18,7 +18,7 @@ const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的�
 const ToolApprovalManager = require('./modules/toolApprovalManager');
 const nativePluginState = require('./modules/nativePluginState');
 const nativeExecution = require('./modules/requestExecutionContext');
-const { localScope, digest, receiptFor, fileEffect, delegatedEffect } = require('./modules/fileOperationReceipt');
+const { localScope, digest, receiptFor, fileEffect, delegatedEffect, supplementLocalEffect } = require('./modules/fileOperationReceipt');
 const runtimeIssues = new WeakMap();
 const configSources = new WeakMap();
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
@@ -2363,6 +2363,7 @@ class PluginManager extends EventEmitter {
         try {
             const fileScope = nativeExecution.isCoreTurn() && (plugin.isDistributed
                 ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin)));
+            const transportEffect = fileEffect(fileScope, pluginSpecificArgs);
             const executionContext = {
                 toolName,
                 requestIp,
@@ -2379,10 +2380,13 @@ class PluginManager extends EventEmitter {
                     return dispatch(invocation, (stage, items, status) => {
                         const receipt = stage === 'not_sent' ? { errorCode: 'TOOL_NOT_SENT', value: { stage } }
                             : receiptFor(pluginSpecificArgs, items, status, stage);
+                        if (receipt.errorCode === 'TOOL_PARTIAL' && stage === 'stdio' && !plugin.isDistributed && fileScope?.directories) {
+                            receipt.fileEffect = supplementLocalEffect(transportEffect, items);
+                        }
                         if (receipt.errorCode === 'TOOL_READ_FAILED' || receipt.errorCode === 'TOOL_NOT_SENT') attempts?.add(attemptKey);
                         acknowledge(receipt);
                     });
-                }, fileEffect(fileScope, pluginSpecificArgs)), fileScope,
+                }, transportEffect), fileScope,
                 }),
                 webSocketServer: this.webSocketServer,
                 ...(coreHistoryTools.includes(toolName) && nativeExecution.currentCoreMemory() && {
@@ -2649,7 +2653,10 @@ class PluginManager extends EventEmitter {
         const pluginConfig = this._getPluginConfig(plugin);
         const additionalEnv = {};
         const fileScope = localScope(plugin, () => pluginConfig);
-        if (fileScope) additionalEnv.VCP_FILE_SCOPE = fileScope.revision;
+        if (fileScope) {
+            additionalEnv.VCP_FILE_SCOPE = fileScope.revision;
+            additionalEnv.VCP_CAPTURE_FILE_IDENTITY = nativeExecution.isCoreTurn() ? '1' : '0';
+        }
         if (this.projectBasePath) {
             additionalEnv.PROJECT_BASE_PATH = this.projectBasePath;
         } else {

@@ -16,9 +16,10 @@ function previous(row, progress) {
     return Object.hasOwn(config.toolBindings || {}, row.plugin_name) ? {} : null;
 }
 
-function conflicts(a, b) {
+function conflicts(a, b, unresolved) {
     if (!a.targets?.length || !b.targets?.length) return true;
-    return a.targets.some(id => b.lineage.includes(id)) || b.targets.some(id => a.lineage.includes(id));
+    return a.targets.some(id => b.lineage.includes(id)) || b.targets.some(id => a.lineage.includes(id)) ||
+        (unresolved && Object.values(b.pending || {}).some(ids => ids.some(id => a.lineage.includes(id))));
 }
 
 // Synchronous single-writer check immediately before the dispatch record.
@@ -26,14 +27,17 @@ function conflicts(a, b) {
 function check(store, scope, progress) {
     if (!scope) return;
     for (const row of store.db.prepare(`
-        SELECT i.effect_scope_json,i.plugin_name,w.frozen_config_json,w.principal
+        SELECT i.effect_scope_json,i.plugin_name,i.status,w.status AS work_status,w.frozen_config_json,w.principal
         FROM work_invocations i JOIN works w ON w.id=i.work_id
         WHERE w.status!='review_released' AND (i.status='unknown'
             OR (i.status='dispatched' AND i.effect_scope_json IS NOT NULL AND i.effect_scope_json!='false')
             OR (w.status='review_required' AND w.principal GLOB 'r3:*' AND i.status='returned'))
     `).iterate()) {
         const prior = previous(row, progress);
-        if (prior && conflicts(scope, prior)) {
+        // A timer can dispatch after its parent Work has completed. That
+        // Work's status alone cannot settle a missing timer receipt.
+        const unresolved = row.status === 'unknown' || row.work_status === 'completed';
+        if (prior && conflicts(scope, prior, unresolved)) {
             const code = 'FILE_WRITE_REVIEW_REQUIRED';
             throw Object.assign(new Error(code + ': 原文件操作仍在执行或结果待核，本次写入未派发。请先只读核对原工作和文件，勿重复提交。'), { code });
         }

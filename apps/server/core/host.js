@@ -63,9 +63,9 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
                 recordDispatch: (work, event) => require('./fileEffectFence').record(core.store, work, event, core.commitments?.progress),
                 settleDispatch: (work, event) => {
                     const saved = core.store.db.prepare(
-                        "UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'"
+                        "UPDATE work_invocations SET status=?,result_json=?,error_code=?,effect_scope_json=coalesce(?,effect_scope_json) WHERE id=? AND work_id=? AND status='dispatched'"
                     ).run(event.outcome, event.value === undefined ? null : JSON.stringify(event.value),
-                        event.errorCode, event.invocationId, work.id);
+                        event.errorCode, event.fileEffect ? JSON.stringify(event.fileEffect) : null, event.invocationId, work.id);
                     if (saved.changes !== 1) throw require('./store').failure('TOOL_SETTLEMENT_FENCED');
                 },
                 observe: (key, type, value) => core.runner.publish(key, type, value),

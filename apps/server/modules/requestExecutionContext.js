@@ -199,6 +199,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
             }
             try {
                 await confirmToolSettlement(context.bridge, { ...invocation, outcome, errorCode,
+                    ...(outcome === 'unknown' && receipt?.fileEffect && { fileEffect: receipt.fileEffect }),
                     ...((receipt || deniedCode || !began) && { evidenceVersion: 1 }), ...(context.core && { value }) });
             } catch (error) {
                 context.toolRun.unconfirmed = error;

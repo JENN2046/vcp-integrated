@@ -61,6 +61,12 @@ test('ordinary approvals cannot release a mixed file operation in another topic,
     assert.equal(prior.status,'unknown');
     assert.equal(prior.error_code,'TOOL_PARTIAL');
     assert.ok(prior.effect_scope_json && !prior.effect_scope_json.includes(root));
+    const identity = fingerprint(target);
+    const scope = JSON.parse(prior.effect_scope_json);
+    assert.ok(scope.targets.includes(identity));
+    assert.equal(scope.pending, undefined);
+    assert.ok(!prior.result_json.includes(identity));
+    assert.ok(!JSON.stringify(provider.calls).includes(identity));
     await f.restart();
     const read=await request(b,{command:'ReadFile',path:target});
     assert.equal(inv(read.id)[0].effect_evidence,1);
@@ -68,7 +74,8 @@ test('ordinary approvals cannot release a mixed file operation in another topic,
     const moved=root+'-moved';
     fs.renameSync(root,moved);
     service.pluginSpecificEnvConfig.ALLOWED_DIRECTORIES=other+','+moved;
-    const note=moved+'/note.md';
+    const note=moved+'/renamed.md';
+    fs.renameSync(moved+'/note.md',note);
     const append={command:'AppendFile',filePath:pathToFileURL(note).href,content:'-new'};
     const blocked=await request(b,append);
     assert.equal(blocked.status,'completed');
@@ -130,7 +137,8 @@ test('auto-created filenames, remote scopes and legacy mixed receipts keep conse
     t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
     const scope=localScope(plugin(),()=>({ALLOWED_DIRECTORIES:root}));
     const append=path=>fileEffect(scope,{command:'AppendFile',path});
-    const auto=fileEffect(scope,{command:'WriteFile',filePath:root+'/item.md'});
+    const folder=fs.mkdtempSync(root+'/pending-');
+    const auto=fileEffect(scope,{command:'WriteFile',filePath:folder+'/item.md'});
     const remote={state:'ready',revision:scope.revision};
     const remoteEdit=fileEffect(remote,{command:'AppendFile',filePath:root+'/sibling.md'});
     db.exec(`INSERT INTO conversations VALUES('topic','personal','owner');
@@ -138,10 +146,65 @@ test('auto-created filenames, remote scopes and legacy mixed receipts keep conse
         VALUES ('old','topic','desktop:test','request','running',1,'{"toolBindings":{"registered":"prior"}}',1)`);
     fence.record(store,{id:'old'},{invocationId:'write',pluginName:'registered',recordId:null,effectScope:auto});
     store.review('old','TOOL_EXECUTION_UNCONFIRMED');
-    assert.throws(()=>fence.check(store,append(root+'/item(19).md')),{code:'FILE_WRITE_REVIEW_REQUIRED'});
+    assert.throws(()=>fence.check(store,append(folder+'/item(19).md')),{code:'FILE_WRITE_REVIEW_REQUIRED'});
+    // A missing receipt cannot prove which inode was allocated. The
+    // directory is held, but an independent directory remains writable.
+    assert.throws(()=>fence.check(store,append(folder+'/renamed.md')),{code:'FILE_WRITE_REVIEW_REQUIRED'});
     fence.check(store,append(root+'/sibling.md'));
     assert.throws(()=>fence.check(store,remoteEdit),{code:'FILE_WRITE_REVIEW_REQUIRED'});
     fence.check(store,fileEffect(remote,{command:'ReadFile',filePath:root+'/item.md'}));
     db.exec("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES ('legacy','old','registered','unknown')");
     assert.throws(()=>fence.check(store,append(root+'/sibling.md')),{code:'FILE_WRITE_REVIEW_REQUIRED'});
+});
+
+function fingerprint(target) {
+    const stat=fs.lstatSync(target,{bigint:true});
+    return require(BOX+'/modules/approvalReceiptAuthority').digest(
+        [String(stat.dev),String(stat.ino),String(stat.birthtimeNs)]);
+}
+
+test('stdio identifies the actual auto-renamed destination only for private partial settlement',t=>{
+    const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'identity-'));
+    t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+    const file=root+'/item.md';
+    fs.writeFileSync(file,'existing');
+    const scope=localScope(plugin(),()=>({ALLOWED_DIRECTORIES:root}));
+    const invoke=(core, name) => {
+        const input={command1:'WriteFile',path1:name,content1:'new',objectIdentity1:'f'.repeat(64),
+            command2:'ReadFile',path2:root+'/missing'};
+        const output=require('node:child_process').execFileSync(process.execPath,[basePath+'/FileOperator.js'],{
+            env:{...process.env,ALLOWED_DIRECTORIES:root,VCP_FILE_SCOPE:scope.revision,
+                VCP_CAPTURE_FILE_IDENTITY:core?'1':'0'},
+            encoding:'utf8',input:JSON.stringify(input)+'\n',timeout:15000
+        });
+        return JSON.parse(output);
+    };
+    const partial=invoke(true,file);
+    assert.equal(partial.status,'error');
+    const identity=fingerprint(root+'/item(1).md');
+    assert.equal(partial.fileItems[0].objectIdentity,identity);
+    assert.ok(!JSON.stringify(partial.result||{}).includes(identity));
+    assert.equal(fs.readFileSync(file,'utf8'),'existing');
+    const ordinary=invoke(false,file);
+    assert.equal(ordinary.status,'error');
+    assert.ok(!JSON.stringify(ordinary).includes('objectIdentity'));
+    assert.ok(!JSON.stringify(ordinary).includes(fingerprint(root+'/item(2).md')));
+});
+
+test('a completed parent cannot release its timed write with no confirmed receipt',t=>{
+    const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'timer-hold-'));
+    const store=new CoreStore(root+'/core.sqlite');
+    const db=store.db;
+    t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+    const scope=localScope(plugin(),()=>({ALLOWED_DIRECTORIES:root}));
+    const append=path=>fileEffect(scope,{command:'AppendFile',path});
+    db.exec(`INSERT INTO conversations VALUES('topic','personal','owner');
+        INSERT INTO works(id,conversation_id,principal,request_id,status,admitted_seq,frozen_config_json,created_at)
+        VALUES ('parent','topic','desktop:test','request','completed',1,'{}',1)`);
+    fence.record(store,{id:'parent'},{invocationId:'timer',pluginName:'registered',recordId:null,effectScope:append(root+'/new.md')});
+    const receipt=store.control('topic','desktop:test',randomUUID(),'parent','release');
+    assert.equal(receipt.status,'completed');
+    assert.equal(db.prepare("SELECT status FROM work_invocations WHERE id='timer'").get().status,'dispatched');
+    assert.throws(()=>fence.check(store,append(root+'/renamed.md')),{code:'FILE_WRITE_REVIEW_REQUIRED'});
+    fence.check(store,fileEffect(scope,{command:'ReadFile',path:root+'/renamed.md'}));
 });

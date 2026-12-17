@@ -318,12 +318,12 @@ class CoreRunner {
                 require('./fileEffectFence').record(this.store, work, event, this.followup?.());
                 observe('tool', { invocationId, pluginName, status: 'dispatched' });
             },
-            onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode, evidenceVersion }) => {
+            onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode, evidenceVersion, fileEffect }) => {
                 const noEffect = evidenceVersion===1 && (outcome==='returned' ? errorCode==='TOOL_READ_RETURNED' :
                     outcome==='error' && errorCode!=='TOOL_PARTIAL');
                 const serialized = value === undefined ? null : JSON.stringify(value);
-                const saved = retryContention(() => this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=?,effect_evidence=? WHERE id=? AND work_id=? AND status='dispatched'")
-                    .run(outcome, serialized, errorCode, noEffect ? 1 : null, invocationId, id), () => {
+                const saved = retryContention(() => this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=?,effect_evidence=?,effect_scope_json=coalesce(?,effect_scope_json) WHERE id=? AND work_id=? AND status='dispatched'")
+                    .run(outcome, serialized, errorCode, noEffect ? 1 : null, fileEffect ? JSON.stringify(fileEffect) : null, invocationId, id), () => {
                         fence();
                         return !this.draining && !this.store.db.isTransaction;
                     });
