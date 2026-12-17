@@ -759,8 +759,10 @@ class CoreStore {
     // archiving it. Keep the exact sealed bytes in the original Core ledger.
     // No message, successful Work or new dispatch can result from this receipt.
     preserveFencedDraft(work) {
-        if (!work.pending_final_json || !work.dispatched || work.reply_message_id ||
-            !work.principal.startsWith('r3:') || parse(work.frozen_config_json).privateResult !== true) return;
+        if (!work.pending_final_json || !work.dispatched || work.reply_message_id) return;
+        const config = parse(work.frozen_config_json);
+        if (work.principal.startsWith('r3:') ? config.privateResult !== true :
+            !require('./workRecovery').removedDeviceDraft(this, work, config)) return;
         const draft = parse(work.pending_final_json);
         if (draft.id !== work.id || draft.principal !== work.principal || draft.key !== work.conversation_id ||
             draft.requestId !== work.request_id || draft.userId !== work.user_message_id ||
@@ -777,7 +779,8 @@ class CoreStore {
     recover(isValid, onFinal, shouldRecover = () => true, onInterrupted, onMissingReply) {
         const reviews = [];
         const candidates = `status IN ('queued','running','waiting_approval','cancelling') OR
-            (status='review_required' AND pending_final_json IS NOT NULL AND principal GLOB 'r3:*')`;
+            (status='review_required' AND pending_final_json IS NOT NULL AND
+             (principal GLOB 'r3:*' OR principal GLOB 'desktop:*' OR principal GLOB 'mobile:*'))`;
         if (!this.db.prepare('SELECT 1 FROM works WHERE '+candidates+' LIMIT 1').get()) return reviews;
         this.transaction(() => {
             for (const work of this.db.prepare('SELECT * FROM works WHERE '+candidates+' ORDER BY admitted_seq,rowid').all()) {

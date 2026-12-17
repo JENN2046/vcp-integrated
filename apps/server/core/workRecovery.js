@@ -63,6 +63,20 @@ function canDiscuss(topic, actor) {
         !/^(dws|order|jso-dingtalk):/.test(topic.originSource||'');
 }
 
+// Called only on a failed authority check, inside the recovery transaction.
+// Paired revocation/logout removes the session. Expiry, missing scopes, a
+// changed topic or a temporarily unavailable host do not prove removal.
+function removedDeviceDraft({db}, work, config) {
+    const device = /^(desktop|mobile):([0-9a-f-]{36})$/.exec(work.principal);
+    if (!device || work.group_ordinal !== null || work.external_source_json || work.external_delivery_json ||
+        config.game || config.privateResult || config.sponsoredByWorkId || config.regenerateReply) return false;
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mobile_sessions'").get() ||
+        db.prepare('SELECT 1 FROM mobile_sessions WHERE id=?').get(device[2])) return false;
+    const topic = db.prepare(`SELECT owner_type AS ownerType,origin_source AS originSource FROM core_topics
+        WHERE id=? AND deleted=0`).get(work.conversation_id);
+    return canDiscuss(topic,{kind:device[1]});
+}
+
 function describeRecovery(core, work, actor, tasks, topic) {
     if (work.status === 'review_released') return { kind: 'released', blocksSubmission: false,
         requiresHuman: false, canRelease: false, canReconcile: false };
@@ -167,4 +181,4 @@ function initialRateLimit(runner,work,fence) {
     }
 }
 
-module.exports = { rateWait, pendingRefusal, initialRateLimit, canDiscuss, describeRecovery, reviewVersion, reviewImpact, readEvidence, retryContention, isContention };
+module.exports = { removedDeviceDraft, rateWait, pendingRefusal, initialRateLimit, canDiscuss, describeRecovery, reviewVersion, reviewImpact, readEvidence, retryContention, isContention };
