@@ -48,6 +48,8 @@ VCP Integrated 面向个人自托管工作空间。完整的 VCPToolBox 是运�
 
 ## 2. 终局架构
 
+从愿景到系统的具体选择见[自主运行架构设计 R1](R3-ARCHITECTURE-R1.md)。下图说明长期目标。
+
 ```mermaid
 flowchart TB
     Desktop["VCPChat · 桌面交互"] --> Access["认证接入 · 命令与观察"]
