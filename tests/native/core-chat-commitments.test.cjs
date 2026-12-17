@@ -535,7 +535,7 @@ function researchFixture(t,f,fixture={}) {
     t.after(()=>{pm.plugins.delete('R3Source');pm.serviceModules.delete('R3Source');});
     const entries=fixture.entries||new Map([['alpha.js','1'.repeat(40)],['beta.md','2'.repeat(40)]]);
     const version={head:'a'.repeat(40)};
-    t.mock.method(PublicTree.prototype,'observe',async function(){this.check();return version;});
+    t.mock.method(PublicTree.prototype,'observe',fixture.observe||async function(){this.check();return version;});
     t.mock.method(PublicTree.prototype,'catalog',async()=>({entries,changed:[]}));
     t.mock.method(PublicTree.prototype,'read',fixture.read||(async (_,name)=>name==='alpha.js'?'see beta.md':'change confirmed'));
     return version;
@@ -641,19 +641,19 @@ test('public tools cannot turn an unauthorized operation or repeated evidence in
 });
 
 test('public tools cannot widen the source via a path, private documents, executable hooks or a late response',async t=>{
-    const {allowed,excerpt,PublicTree}=require(BOX+'/modules/commitments/upstream');
+    const {allowed,excerpt}=require(BOX+'/modules/commitments/upstream');
     for(const name of ['../server.js','/server.js','a/../b.js','dailynote/s.md','Agent/secret.md','config.env',
         'keys.pem','dist/code.js','foo/.git/hooks/my.js','test.js\n'])assert.equal(allowed(name),false,name);
     assert.deepEqual(excerpt('a\nb','',20).lines,[]);
     assert.deepEqual(excerpt('a\nb','miss').lines,[]);
     assert.equal(allowed('Plugin/能力/README.md'),true);
     const {f,provider,a,b,send,control,call}=await setup(t,true);
-    researchFixture(t,f);
-    const id=randomUUID(),messageId=await send(a,'请持续跟踪变更。');
     const started=Promise.withResolvers(),release=Promise.withResolvers();
-    t.mock.method(PublicTree.prototype,'observe',async function(){
+    // Install one mock per method so later Git history tests see the real observer.
+    researchFixture(t,f,{async observe(){
         started.resolve();await release.promise;this.check();return {head:'b'.repeat(40)};
-    });
+    }});
+    const id=randomUUID(),messageId=await send(a,'请持续跟踪变更。');
     const request={kind:'accept',messageId,expected:0,operationId:id,research:{until:Date.now()+90000}};
     await assert.rejects(control(a,request,body=>call(a,'responsibilities',body.proof?
         {...body,request:{...request,research:{until:request.research.until+10}}}:body)),{code:'RESPONSIBILITY_FORBIDDEN'});
