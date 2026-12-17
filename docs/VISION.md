@@ -48,7 +48,7 @@ VCP Integrated 面向个人自托管工作空间。完整的 VCPToolBox 是运�
 
 ## 2. 终局架构
 
-从愿景到系统的具体选择见[自主运行架构设计 R1](R3-ARCHITECTURE-R1.md)。下图说明长期目标。
+从愿景到系统的具体选择见[自主运行架构设计 R1.1](R3-ARCHITECTURE-R1.1.md)。下图说明长期目标。
 
 ```mermaid
 flowchart TB

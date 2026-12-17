@@ -14,7 +14,7 @@ VCP Integrated 基于 [VCPToolBox](https://github.com/lioensky/VCPToolBox) 与 [
 
 ## 文档
 
-[R3 自主运行架构设计 R1](docs/R3-ARCHITECTURE-R1.md) · [版本与共识索引](docs/R3-BASELINE-R1.md) · [运行与恢复契约](docs/R3-RUNTIME-R1.md)（设计稿，未部署）
+[R3 自主运行架构设计 R1.1](docs/R3-ARCHITECTURE-R1.1.md) · [版本与共识索引](docs/R3-BASELINE-R1.1.md) · [运行与恢复契约](docs/R3-RUNTIME-R1.1.md)（设计稿，未部署）
 
 [产品愿景与终局](docs/VISION.md) · [施工总纲](AGENTS.md) · [现行架构](docs/ARCHITECTURE.md) · [文档导航](docs/README.md) · [部署与配对](docs/core-pilot-01-r.md) · [历史档案与证据索引](docs/archive/README.md)
 

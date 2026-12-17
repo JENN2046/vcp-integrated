@@ -1,6 +1,6 @@
 # VCP Core 文档导航
 
-**R3 设计（2026-12-17）**　[自主运行架构 R1](R3-ARCHITECTURE-R1.md) · [执行、恢复与验证契约](R3-RUNTIME-R1.md) · [版本、上游与共识索引](R3-BASELINE-R1.md)。以下日期标注的运行记录保留当时口径。
+**R3 设计 R1.1（2026-12-17）**　[自主运行架构 R1.1](R3-ARCHITECTURE-R1.1.md) · [执行、恢复与验证契约](R3-RUNTIME-R1.1.md) · [版本、上游与共识索引](R3-BASELINE-R1.1.md)。以下日期标注的运行记录保留当时口径。
 
 > **现行状态（2026-12-08，UTC+8）**：Core 与 PWA 运行 `5ca5341`，直接回退版本为 `6e85e75`。生产原生能力验收及客户端状态见[验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)。
 >
@@ -9,6 +9,8 @@
 > 固定历史候选、开发主线、正式运行源码和实际验收证据必须区分。现行状态见[正式运维说明](ops-02-native-plugin-operations.md)、[能力矩阵](NATIVE-CAPABILITY-MATRIX.md)及[验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)。
 
 本项目已从 NativeSync 跨端同步体系演进为由 ToolBox 直接管理的 VCP Core。新开发、部署与故障排查请优先从现行文档进入，避免沿用早期施工方案。
+
+[首批必要修订与后续触发条件](R3-BASELINE-R1.1.md#十二项审查意见的去向) · [原 R1 设计留档](R3-ARCHITECTURE-R1.md)
 
 ## 现行文档
 
