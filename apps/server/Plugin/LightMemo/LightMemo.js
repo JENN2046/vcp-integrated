@@ -629,7 +629,7 @@ class LightMemoPlugin {
         }
     }
 
-    async _rerankDocuments(query, documents, originalK, rrfOptions = null) {
+    async _rerankDocuments(query, documents, originalK, rrfOptions = null, recheck = null) {
         if (!this.rerankConfig.url || !this.rerankConfig.apiKey || !this.rerankConfig.model) {
             console.warn('[LightMemo] Rerank not configured. Skipping.');
             return documents.slice(0, originalK);
@@ -708,6 +708,8 @@ class LightMemoPlugin {
         let nextBatchIndex = 0;
 
         const rerankBatch = async (batch, batchIndex) => {
+            if (recheck) batch = await recheck(batch);
+            if (!batch.length) return [];
             const docTexts = batch.map(d => d.text);
 
             try {

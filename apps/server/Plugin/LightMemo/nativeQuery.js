@@ -1,5 +1,6 @@
 'use strict';
 
+const path = require('node:path');
 const diaryAuthority = require('../../modules/nativeDiaryAuthority');
 const { buildQueryTokens } = require('./queryTokens');
 
@@ -83,6 +84,22 @@ async function execute(plugin, request, args, { ab = false, topK = request.k } =
     );
 }
 
+// Keep scores and order, but never reuse a hit whose source changed while
+// another batch, external ranker, or summary was pending.
+async function currentHits(manager, hits) {
+    if (!hits.length) return hits;
+    const idOf = item => Number(item.id ?? item.chunkId);
+    const current = await manager.hydrateChunksByIds(hits.map(idOf));
+    const byId = new Map(current.map(row => [row.id, row]));
+    diaryAuthority.assertCurrent();
+    return hits.filter(item => {
+        const row = byId.get(idOf(item));
+        return row && row.diaryName === item.dbName && row.fileId === item.fileId &&
+            (!row.sourceFile || path.resolve(manager.config.rootPath, row.sourceFile) === item.sourceFile) &&
+            row.text.trim() === item.text.trim();
+    });
+}
+
 async function search(args) {
     const original = String(args.query || '');
     if (original.includes('[音乐检索]')) {
@@ -105,11 +122,21 @@ async function search(args) {
     let results = response.results;
     results.forEach((item, index) => { item.retrieval_rank = index + 1; });
     const publicScope = results.some(item => diaryAuthority.usesPublicDiary(item.dbName));
-    if (!publicScope && jev.enabled) results = await this._jevRerankDocuments(request.text, results, request.k, jev.rrfOptions);
-    else if (!publicScope && rerank.enabled) results = await this._rerankDocuments(request.text, results, request.k, rerank.rrfOptions);
-    else results = results.slice(0, request.k);
+    const recheck = diaryAuthority.isCoreTurn() ? rows => currentHits(this.vectorDBManager, rows) : null;
+    if (!publicScope && (jev.enabled || rerank.enabled)) {
+        if (jev.enabled) {
+            if (recheck) results = await recheck(results);
+            results = await this._jevRerankDocuments(request.text, results, request.k, jev.rrfOptions);
+        } else {
+            results = await this._rerankDocuments(request.text, results, request.k, rerank.rrfOptions, recheck);
+        }
+        if (recheck) results = await recheck(results);
+    } else results = results.slice(0, request.k);
     const ai = this._parseAIMemoOptions(args.aimemo, args.aimemo_preset);
     if (!publicScope && ai.enabled && results.length) {
+        if (recheck && !jev.enabled && !rerank.enabled) results = await recheck(results);
+        if (!results.length) return this.formatResults([], request.originalQuery);
+        const before = results.length;
         const summary = await this._summarizeWithAIMemo({
             results, query: request.text, presetName: ai.presetName,
             cacheSalt: JSON.stringify({
@@ -121,17 +148,8 @@ async function search(args) {
                 artifactSig: response.river?.artifactSig
             })
         });
-        if (summary) return summary;
-        if (diaryAuthority.isCoreTurn()) {
-            // An in-flight summary may have lost its sources. Only fall back
-            // to hits still present in the admitted index and live originals.
-            const current = await this.vectorDBManager.hydrateChunksByIds(results.map(item => item.id));
-            const byId = new Map(current.map(row => [row.id, row]));
-            results = results.filter(item => {
-                const row = byId.get(item.id);
-                return row && row.diaryName === item.dbName && row.text === item.text;
-            });
-        }
+        if (recheck) results = await recheck(results);
+        if (summary && results.length === before) return summary;
     }
     return this.formatResults(results, request.originalQuery);
 }
@@ -149,15 +167,19 @@ async function laboratory(args = {}) {
             response.diagnostics?.scope || { requested: request.scope, reason: 'native_scope_diagnostics_unavailable' }
         ));
     }
+    const recheck = diaryAuthority.isCoreTurn() ? rows => currentHits(this.vectorDBManager, rows) : null;
+    // All tracks require the same live pool, including the next external request.
+    const changed = async () => (await recheck(pool)).length !== pool.length;
     const compare = this._parseBoolean(args.compare_rerank ?? args.compareRerank, true);
     let external = [];
     if (compare && pool.length) {
         // Explicit laboratory override: rank the complete shared pool, not the regular 2*K window.
         const ranked = await this._rerankDocuments(request.text, pool.map(item => ({ ...item })),
-            pool.length);
+            pool.length, null, recheck);
         external = ranked.filter(item => item.rerank_failed !== true
             && Number.isFinite(item.rerank_score)).slice(0, request.k);
     }
+    if (recheck && await changed()) return '对照期间来源已变化，未生成比较报告。';
     const compareJev = this._parseBoolean(args.compare_jev ?? args.compareJev, true);
     let jev = [];
     if (compareJev && pool.length) {
@@ -169,6 +191,7 @@ async function laboratory(args = {}) {
         jev = ranked.filter(item => item.rerank_failed !== true
             && Number.isFinite(item.jev_score)).slice(0, request.k);
     }
+    if (recheck && compareJev && await changed()) return '对照期间来源已变化，未生成比较报告。';
     const tracks = [
         ['TDB 向量基线', response.tdbTopK, 'vectorScore'],
         ['Rerank', external, 'rerank_score'],

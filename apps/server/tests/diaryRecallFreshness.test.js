@@ -190,3 +190,70 @@ test('AIMemo+ pins the first source before the second diary is collected, includ
     assert.doesNotMatch(await run(search),/D84/);
     assert.equal(calls,3);
 });
+
+test('LightMemo rechecks ranked hits before later batches, summaries and display',async t => {
+    const {root,diary,source,content,run} = fixture(t);
+    const other = path.join(root,diary,'control.txt');
+    fs.writeFileSync(other,'safe control');
+    const light = new (require('../Plugin/LightMemo/LightMemo').constructor)();
+    light.getSingleEmbedding = async () => [1];
+    const rows = [
+        {id:8,fileId:1,text:content,dbName:diary,sourceFile:source},
+        {chunkId:9,fileId:2,text:'safe control',dbName:diary,sourceFile:other}
+    ];
+    light.vectorDBManager = {
+        config:{rootPath:root},
+        executeLightMemoQuery:async () => ({results:rows.map(r=>({...r})),comparisonPool:rows}),
+        hydrateChunksByIds:async ids => rows.filter(r=>ids.includes(r.id ?? r.chunkId) && fs.existsSync(r.sourceFile))
+            .map(r=>({...r,id:r.id ?? r.chunkId,diaryName:diary,sourceFile:path.relative(root,r.sourceFile)}))
+    };
+    light.rerankConfig = {url:'http://127.0.0.1/',model:'fixture',apiKey:'fixture',
+        maxTokens:512,maxConcurrentRequests:1,maxDocumentsPerRequest:1};
+    const sent = [];
+    t.mock.method(require('axios'),'post',async (_,body) => {
+        sent.push(body.documents);
+        await Promise.resolve();
+        fs.rmSync(source,{force:true});
+        return {data:{results:[{index:0,relevance_score:0.9}]}};
+    });
+    const args = {folder:diary,query:'receipt',engineMode:'knn',k:2};
+    const search = opts => run(()=>light.handleSearch({...args,...opts}));
+    const first = await search({rerank:true});
+    assert.deepEqual(sent,[[content],['safe control']]);
+    assert.doesNotMatch(first,/D84/);
+    assert.match(first,/safe control/);
+    rows.reverse();
+    fs.writeFileSync(source,content);
+    sent.length=0;
+    await search({rerank:true});
+    assert.deepEqual(sent,[['safe control']]);
+    let jevCalls=0;
+    light.jevClient = {isConfigured:()=>true,decide:async () => {
+        jevCalls++;
+        await Promise.resolve();
+        fs.unlinkSync(source);
+        return {answers:{best_memory:{choice:'doc_001',probabilities:{doc_000:0.1,doc_001:0.9}}}};
+    }};
+    fs.writeFileSync(source,content);
+    const jev = await search({jev:true});
+    assert.equal(jevCalls,1);
+    assert.doesNotMatch(jev,/D84/);
+    assert.match(jev,/safe control/);
+    const summaries = [];
+    light._summarizeWithAIMemo = async ({results}) => {
+        summaries.push(results.map(row=>row.text));
+        await Promise.resolve();
+        fs.unlinkSync(other);
+        return 'stale summary';
+    };
+    fs.writeFileSync(source,content);
+    const summary = await search({jev:true,aimemo:true});
+    assert.equal(jevCalls,2);
+    assert.deepEqual(summaries,[['safe control']]);
+    assert.doesNotMatch(summary,/stale summary|safe control|D84/);
+    fs.writeFileSync(source,content);
+    fs.writeFileSync(other,'safe control');
+    const comparison = await run(()=>light.handleMemoryAB(args));
+    assert.match(comparison,/来源已变化/);
+    assert.equal(jevCalls,2);
+});
