@@ -49,6 +49,7 @@ mobile=$(realpath "$assets/../mobile")
 cmp apps/mobile/package-lock.json "$mobile/package-lock.json"
 mkdir -p apps/mobile/node_modules
 rsync -a --exclude=.vite --exclude=.cache --exclude=.env --exclude=.npmrc "$mobile/node_modules/" apps/mobile/node_modules/
+node apps/desktop/scripts/build-shared-renderer-rules.cjs
 npm run build:mobile
 bash scripts/unified/build-desktop.sh
 bash scripts/unified/assemble.sh "$out/desktop/linux-unpacked" "$out/stage"
