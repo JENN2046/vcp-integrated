@@ -202,3 +202,27 @@ test('a rest beyond this grant defers until renewal, never turns into a fresh ch
     assert.equal(health().backgroundUntil,event.at+60000);
     assert.equal(provider.calls.length,1);
 });
+test('a temporary read losing filesystem access cannot expose its title in native diagnostics',async t=>{
+    const marker='PRIVATE_'+randomUUID().replaceAll('-','');
+    const {provider,act,grant,item,works,restart,events}=await scenario(t,[]);
+    await act(grant(650));
+    const src=item().policy.directory+'/'+marker+'.md';
+    fs.writeFileSync(src,'ephemeral-'+marker,{mode:0o600});
+    const log=[];
+    for(const level of ['error','log','warn'])t.mock.method(console,level,(...args)=>log.push(require('node:util').format(...args)));
+    provider.setReply((body,res)=>{
+        fs.chmodSync(src,0);
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:read('R1')}}]}));
+    });
+    try{await wait(()=>item().outcome,'lookup failure');}
+    finally{fs.chmodSync(src,0o600);}
+    assert.ok(log.some(line=>line.includes('ACTIVITY_SOURCE_UNAVAILABLE')));
+    assert.ok(!log.some(line=>line.includes(marker)));
+    assert.ok(!JSON.stringify([events,works(),item()]).includes(marker));
+    assert.notEqual(item().outcome,'quiet');
+    const contexts=require(BOX+'/modules/finalContextStore');
+    for(const {id} of contexts.listFinalContexts())assert.ok(!JSON.stringify(contexts.getFinalContextById(id)).includes(marker));
+    const n=provider.calls.length;
+    await restart();await sleep(800);
+    assert.equal(provider.calls.length,n);
+});

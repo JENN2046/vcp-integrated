@@ -22,7 +22,11 @@ class PersonalTurn {
     }
     snapshot(){
         const item=this.current();
-        const data=inbox.snapshot(this.engine.root,item.id);
+        let data;
+        // fs errors include the failing pathname. Never hand a title to the
+        // native tool error formatter, logger, or any persisted diagnostic.
+        try{data=inbox.snapshot(this.engine.root,item.id);}
+        catch{throw fail('ACTIVITY_SOURCE_UNAVAILABLE');}
         check(!this.source || this.source===data.hash,'ACTIVITY_SOURCE_CHANGED');
         return data;
     }
