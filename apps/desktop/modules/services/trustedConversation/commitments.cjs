@@ -31,7 +31,16 @@ function createCommitmentReview({ identityFor, confirm, cloud, transportFor=crea
                 if (!current()) throw fail('CORE_CONNECTION_CHANGED');
                 return send({sessionId:session.sessionId,request,...(proof && {proof})});
             };
-            const {decision,challenge,text,previous}=await post();
+            let preview=await post();
+            // The desktop waits for the original Work only. The server binds
+            // each poll to this operation and never interprets silence as assent.
+            const deadline=Date.now()+120000;
+            while(preview.choice==='pending' && Date.now()<deadline){
+                await new Promise(resolve=>setTimeout(resolve,250));
+                preview=await post();
+            }
+            if(preview.choice)return {choice:preview.choice};
+            const {decision,challenge,text,previous}=preview;
             const target={origin,workspace,owner,topic,storageId,deviceId,controller:session.clientEnrollmentId};
             const sign=transport.commitmentProof(target,session.sessionId,request,decision,challenge,text,previous);
             const grant=decision.background || decision.resumeScope;
@@ -48,6 +57,8 @@ function createCommitmentReview({ identityFor, confirm, cloud, transportFor=crea
                     '。本次只延长原范围，保留原目录、已交付版本和历史。不会重发未知请求。']:[]),
                 ...(request.id ? ['责任 '+request.id+'　版本 '+request.expected,previous||'原文已不可用'] : []),
                 ...(text ? ['本次委托原文（只含文字）',text] : []),
+                ...(decision.assent ? ['本人已明确同意本版。提议 '+decision.assent.proposal.slice(0,12)+
+                    ' · 本人决定 '+decision.assent.work+'。签署后才按下列条件生效。'] : []),
                 '同一工作空间有权查看和执行的设备可跨话题查看。询问责任时会把摘要交给该 Agent 的模型。',
                 ...(grant?[cloud?'可在“长期责任”中暂停、停止跟进或撤销。退出 Mac 后，腾讯开发机仍按签署范围执行，无法调用本机工具。':'在“长期责任”中可暂停、停止跟进或撤销。关窗时需选择保持后台，桌面专属工具在关窗后不可用。']:[]),
                 ...(grant?.review?['独立复核模型 '+grant.review.model+' 可接收本轮目标、同一批原件、稿件和本授权上次交付。按需修订并复核，使用现有模型额度。未通过的稿件不进入对话，无实质变化时不重复交付。']:[]),

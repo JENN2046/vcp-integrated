@@ -214,6 +214,17 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                     expectedDecision.background=grant;
                 }
             }
+            if(source || kind==='enable') {
+                const a=d.assent;
+                const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+                if(!a || a.choice!=='accept' || a.proposal!==hash(canonical(expectedDecision)) ||
+                    !uuid.test(a.work) || !uuid.test(a.origin?.work) || a.origin.reply!=='reply_'+a.origin.work ||
+                    !/^[a-f0-9]{64}$/.test(a.origin.hash) || !/^[a-f0-9]{64}$/.test(a.output) ||
+                    Object.keys(a).sort().join()!=='choice,origin,output,proposal,work' ||
+                    Object.keys(a.origin).sort().join()!=='hash,reply,work')
+                    throw failure('R3_PROPOSAL_CHANGED');
+                expectedDecision.assent=a;
+            }
             if (!identifier.test(sessionId) || !identifier.test(controller) || !/^local_[a-f0-9]{64}$/.test(topic) ||
                 canonical(d)!==canonical(expectedDecision)) throw failure('RESPONSIBILITY_CHANGED');
             return () => prove(challenge,'http-request', '/core/api/'+workspace+'/'+topic+'/responsibilities',

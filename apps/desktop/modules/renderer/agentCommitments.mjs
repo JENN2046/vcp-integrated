@@ -111,7 +111,13 @@ export function agentCommitments(container,api,refresh) {
             const watch=element('input','');watch.type='checkbox';
             const label=element('label','');label.append(watch,' 交付后继续观察变化 ');
             row.append(label,element('br',''),access);
-            control(row,kind,item,null,false,{access,watch});
+            const duration=element('select','');
+            duration.setAttribute('aria-label','工作区授权时长');
+            for(const [minutes,text] of [[1440,'24 小时'],[60,'1 小时'],[15,'15 分钟'],[2,'2 分钟']]){
+                const option=element('option',text); option.value=String(minutes); duration.append(option);
+            }
+            row.append(duration);
+            control(row,kind,item,null,false,{access,watch,duration});
             if(data.lab || data.build)row.append(element('br',''));
             if(data.lab)control(row,kind,item,null,false,{lab:data.lab,watch});
             if(data.build){
@@ -165,7 +171,7 @@ export function agentCommitments(container,api,refresh) {
                     ...(kind==='release'&&{review:item.review}),
                     ...(candidate&&{candidate:{key:candidate.key,value:candidate.value}}),
                     ...(native&&{native:native.build?{access:'edit',build:native.build,...(native.group&&{group:true}),watch:native.watch.checked,until:Date.now()+86400000}:native.lab?{access:'read',lab:native.lab,watch:native.watch.checked,until:Date.now()+86400000}:native.explore?{access:'read',watch:true,explore:true,until:Date.now()+86400000}:
-                        {access:native.access.value,watch:native.watch.checked,until:Date.now()+86400000}}),
+                        {access:native.access.value,watch:native.watch.checked,until:Date.now()+Number(native.duration.value)*60000}}),
                     ...(research&&{research:{until:Date.now()+86400000,...(scout&&{explore:true}),...(compare&&{integrated:data.integrated}),...(trial&&{trial:data.trial})}}),
                     ...(count&&{wait:{count:Number(count.value),until:Date.now()+Number(duration.value)*60000}}),
                     ...(item&&{id:item.id}),...(['accept','revise'].includes(kind)&&{messageId:data.candidate.id})};
@@ -190,11 +196,11 @@ export function agentCommitments(container,api,refresh) {
                     else if(p.repository)intent.research={until,...(p.explore&&{explore:true}),...(p.integrated&&{integrated:p.integrated}),...(p.trial&&{trial:p.trial})};
                     else intent.wait={count:p.needed,until};
                 }
-                pending=true;note='请在桌面确认本次操作。';update(value,scope);
+                pending=true;note=['accept','revise','enable'].includes(kind)?'正在询问本人是否愿意按这版条件接纳。她同意后再由你确认。':'请在桌面确认本次操作。';update(value,scope);
                 try {
                     const reply=await api.manageCommitment({descriptor:{itemType:'agent',itemId:scope.ownerId,topicId:scope.topicId},intent});
                     if(current!==selected)return;
-                    note=kind==='identity' && reply?.success?'':reply?.receipt?.released?'已解除阻塞，原工作仍未确认。':reply?.cancelled?'已取消，本次没有改变责任。':reply?.receipt?
+                    note=reply?.choice?({decline:'本人已拒绝。',negotiate:'本人希望先协商，请在聊天中商定新条件。',defer:'本人暂不决定。',unanswered:'尚未收到本人答复。'}[reply.choice]||'尚无可核实的决定。')+' 本次没有改变责任。':kind==='identity' && reply?.success?'':reply?.receipt?.released?'已解除阻塞，原工作仍未确认。':reply?.cancelled?'已取消，本次没有改变责任。':reply?.receipt?
                         '已确认 · '+states[reply.receipt.state]+' · 版本 '+reply.receipt.version:
                         ['R3_IDENTITY_REQUIRED','TRUSTED_CLIENT_NOT_ENROLLED','TRUSTED_CLIENT_KEYRING_REQUIRED'].includes(reply?.error)?
                             '请先在此隔离 Core 的桌面端登记可信签名身份。':'未取得确认，请先核对最新责任记录。';
@@ -249,7 +255,7 @@ export function agentCommitments(container,api,refresh) {
             const next=element('div','');
             next.className='r3-offer';
             next.append(element('p','待核对的原话　'+data.candidate.text));
-            next.append(element('p','普通对话和即时工作无需签署。只接纳会记录目标，之后可以再授权。'));
+            next.append(element('p','普通对话和即时工作无需签署。点击后会先询问本人是否愿意，再由你签署。只接纳会记录目标，之后可以再授权。'));
             control(next,'accept');
             waiting(next);
             study(next,'accept');

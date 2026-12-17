@@ -2188,6 +2188,9 @@ class PluginManager extends EventEmitter {
             ? await directService.assertCoreAuthority(pluginSpecificArgs) : null;
         const research = nativeExecution.currentResearch();
         research?.checkRoute(toolName,pluginSpecificArgs,directService,resourceAuthority);
+        if (nativeExecution.readOnlyNow() && !this.scopedRoute(toolName)?.history &&
+            (!this.scopedRoute(toolName)?.service || resourceAuthority?.access!=='read'))
+            throw require('./core/nativeCapabilityGrants').denied();
         const delegated = nativeExecution.currentDelegation();
         if (delegated && !this.scopedRoute(toolName)?.history && (!resourceAuthority || resourceAuthority.space!==delegated.space ||
             !(resourceAuthority.access==='read'||resourceAuthority.access==='edit'&&delegated.access==='edit'&&

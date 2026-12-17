@@ -144,6 +144,7 @@ class Progress {
             return this.activity.load(work);
         }
         const config=JSON.parse(work.frozen_config_json);
+        if(config.assent)return require('./assent').load(this,work,config);
         const item=this.store.get(config.owner,config.responsibility);
         const {topic,goal}=this.check(item,allowExpiredForNotice);
         const p=item.progress;
@@ -288,7 +289,8 @@ class Progress {
         this.core.store.command(work.principal,'workspace_'+work.id,{id:work.id},()=>({version}));
     }
     packet(work) {
-        const {p,goal,item}=this.load(work);
+        const {p,goal,item,body}=this.load(work);
+        if(body)return body;
         if(p.policy.review)return this.acceptance.packet(item,goal);
         const data=inbox.snapshot(this.root,p.grant);
         requireValid(data.hash===p.pending.hash && data.count>=p.policy.count,'SOURCE_CHANGED');

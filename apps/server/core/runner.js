@@ -495,6 +495,7 @@ class CoreRunner {
                         }
                     }),
                     ...((external || config.proposalOnly) && { textOnly: true }),
+                    ...(config.readOnlyNow && {readOnlyNow:true}),
                     ...(delegated && {delegation:this.followup().delegation(work)}),
                     trajectory: !followup && !external && this.trajectory?.scope(topic, work, {
                         kind: group ? 'group' : 'main', agentId: group ? agent.id : topic.ownerId, agentName: agent.name

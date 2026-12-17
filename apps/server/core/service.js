@@ -399,7 +399,8 @@ class CoreService {
                     topic.ownerType === 'agent' && ['desktop', 'mobile'].includes(actor.kind) &&
                     !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId
                         ? { ...config, ...(this.commitments && {replyRecovery:'receipt-notice-v1'}),
-                            ...(require('../modules/commitments').isProposal(text) && {proposalOnly:true}) } : config,
+                            ...(require('../modules/commitments').isProposal(text) && {proposalOnly:true}),
+                            ...(require('../modules/commitments').readOnlyNow(text) && {readOnlyNow:true}) } : config,
                 ...(options.externalSource && { externalSource: options.externalSource }),
                 ...(actor.kind === 'dws' && options.externalSpeaker && {
                     senderName: options.externalSpeaker.name, historyMetadata: { externalSpeaker: options.externalSpeaker }
@@ -1121,14 +1122,14 @@ class CoreService {
             this.remote.requireSubmissionContext(req);
             res.json(this.commitments.controlRequest(actor,topic,req.body));
         }));
-        router.post('/:workspace/:key/responsibilities', route((req,res)=>{
+        router.post('/:workspace/:key/responsibilities', route(async (req,res)=>{
             const {actor,topic}=scope(req,'execute');
             if (actor.kind!=='desktop'||!this.commitments||this.runner.draining ||
                 req.get('x-vcp-core-storage-id')!==this.store.storageId)
                 throw failure('RESPONSIBILITY_UNAVAILABLE',403);
             const path='/core/api/'+this.workspace+'/'+topic.key+'/responsibilities';
             if(req.originalUrl!==path) throw failure('TRUSTED_CLIENT_PATH_MISMATCH',403);
-            res.json(this.commitments.handle(actor,topic,req.body,path));
+            res.json(await this.commitments.handle(actor,topic,req.body,path));
         }));
         router.get('/:workspace/:key/works', route(async (req, res) => {
             const { actor, topic } = scope(req, 'read');

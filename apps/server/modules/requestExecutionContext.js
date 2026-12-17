@@ -101,6 +101,7 @@ function assertToolsAllowed(pluginName, args) {
     scope?.research?.allowed(pluginName,args);
     scope?.delegation?.allowed(pluginName,args);
     if (scope?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
+    if (scope?.readOnlyNow && Object.hasOwn(args || {}, 'timely_contact')) throw toolError('READ_ONLY_REQUEST');
     if (scope?.core && (pluginName === 'TopicSponsor' && !scope.coreSponsor || Object.hasOwn(args || {}, 'timely_contact') && !scope.scheduleTimed)) {
         throw toolError('CORE_TOOL_NOT_MIGRATED');
     }
@@ -411,6 +412,7 @@ module.exports = {
                 scope.toolRun.sourceCalls?.has(row.id));
     },
     currentDelegation: () => local.getStore()?.delegation,
+    readOnlyNow: () => local.getStore()?.readOnlyNow===true,
     currentCoreMemory: () => local.getStore()?.coreMemory,
     currentCoreGame: () => local.getStore()?.coreGame,
     currentCoreSponsor: () => local.getStore()?.coreSponsor,

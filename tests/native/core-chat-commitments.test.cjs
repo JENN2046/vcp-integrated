@@ -14,7 +14,7 @@ function key() {
         sign:body=>sign(null,body,privateKey).toString('base64url')};
 }
 async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
-    const provider=await localProvider(t);
+    const provider=await localProvider(t,{assent:true});
     const {chat}=host(provider);
     const f=await coreFixture(t,chat,{recoveryAdvice:recovery});
     const {endpoint}=f;
@@ -66,6 +66,8 @@ async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
     }
     return {f,provider,a,b,c,call,control,state,send,mount,ctx,desktop,mobile,reader,transport,allow(){consent=true;}};
 }
+
+require('./fixtures/r3Assent.cjs')({setup,scripted,forgeSpace});
 
 test('chat commitments require explicit signed consent and follow the Agent across topics and restarts',async t=>{
     const {f,provider,a,b,c,call,control,state,send,mount,mobile,reader,transport,allow}=await setup(t);
@@ -150,7 +152,7 @@ async function waiting(t,count=2,reviewer,recovery=false,duration=180000,persist
     await control(a,request);
     const info=async()=> (await state(b)).items[0]?.progress;
     const current=()=>f.core.commitments.store.get('nobao',operationId);
-    const works=()=>f.core.store.db.prepare("SELECT * FROM works WHERE principal LIKE 'r3:%'").all();
+    const works=()=>f.core.store.db.prepare("SELECT * FROM works WHERE principal LIKE 'r3:%' AND principal NOT GLOB 'r3:assent:*'").all();
     await wait(()=>current().progress.checked,'initial inspection');
     const dir=(await info()).directory;
     const change=(kind,expected)=>control(b,{kind,expected,id:operationId,operationId:randomUUID()});
@@ -559,7 +561,7 @@ test('the same public commit supports different Agent-selected sources, follow-u
     await control(a,intent);
     const item=()=>f.core.commitments.store.get('nobao',id);
     await wait(()=>!!item().progress.last||['unknown','blocked'].includes(item().progress.state),'public study');
-    const inspect=()=>f.core.store.db.prepare("SELECT status,error_code FROM works WHERE principal GLOB 'r3:*'").all();
+    const inspect=()=>f.core.store.db.prepare("SELECT status,error_code FROM works WHERE principal GLOB 'r3:*' AND principal NOT GLOB 'r3:assent:*'").all();
     assert.equal(item().progress.state,'delivered',JSON.stringify(inspect()));
     const p=(await state(b)).items[0].progress;
     assert.deepEqual(p.last.refs.map(v=>v.name),['alpha.js','beta.md']);
@@ -665,7 +667,7 @@ test('public tools cannot widen the source via a path, private documents, execut
     assert.equal(item.state,'revoked');
     assert.equal(item.progress.due,null);
     assert.equal(provider.calls.length,1);
-    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM works WHERE principal GLOB 'r3:*'").get().n,0);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM works WHERE principal GLOB 'r3:*' AND principal NOT GLOB 'r3:assent:*'").get().n,0);
 });
 
 test('public tools reject a repeated result and cannot publish a claim from directory listings alone',async t=>{
@@ -773,7 +775,7 @@ test('I5: PWA can request a pause, cannot apply it or bypass the controller, and
     const after=(await mobile.call(b.route+'/works')).responsibilities.items[0];
     assert.equal(after.state,'paused');assert(!after.proposal);
     await mobile.call(b.route+route,{...request,operationId:randomUUID()},409);
-    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM works WHERE principal GLOB 'r3:*'").get().n,0);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM works WHERE principal GLOB 'r3:*' AND principal NOT GLOB 'r3:assent:*'").get().n,0);
 });
 
 test('I5: a newer source invalidates a late approval and a material-free revision stays quiet',async t=>{
@@ -800,7 +802,7 @@ test('I5: a newer source invalidates a late approval and a material-free revisio
     await until(()=>current().progress.state==='quiet',()=>JSON.stringify(current()));
     assert.equal(current().progress.last.reply,before);
     assert.equal((await call(a,'messages')).messages.length,3);
-    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM works WHERE principal GLOB 'r3:*' AND reply_message_id IS NOT NULL").get().n,1);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM works WHERE principal GLOB 'r3:*' AND principal NOT GLOB 'r3:assent:*' AND reply_message_id IS NOT NULL").get().n,1);
 });
 
 test('I5: repeated wording, missing evidence and invalid verdicts cannot silently pass',async t=>{
@@ -1339,7 +1341,7 @@ test('native delegation: losing authority during persona preparation never admit
     await control(a,{kind:'revoke',operationId:randomUUID(),id,expected:1});
     release.resolve();
     await wait(()=>!engine.acceptance.preparing.size,'preparation settled');
-    assert.equal(f.core.store.db.prepare("select count(*) n from works where principal like 'r3:%'").get().n,0);
+    assert.equal(f.core.store.db.prepare("select count(*) n from works where principal like 'r3:%' AND principal NOT GLOB 'r3:assent:*'").get().n,0);
     assert.equal(provider.calls.length,original);
 });
 
@@ -1462,7 +1464,7 @@ test('I9: simultaneous background topics leave a lane for a live request and dra
     });
     t.after(()=>{for(const res of replies)if(!res.writableEnded)res.destroy();});
     for(const dir of grants)await fs.writeFile(dir+'/ready.txt','READY');
-    const counts=()=>f.core.store.db.prepare("select status from works where principal glob 'r3:*' order by rowid").all().map(r=>r.status);
+    const counts=()=>f.core.store.db.prepare("select status from works where principal glob 'r3:*' AND principal NOT GLOB 'r3:assent:*' order by rowid").all().map(r=>r.status);
     await wait(()=>replies.length===2&&counts().includes('queued'),'two in flight, one queued');
     assert.deepEqual(counts(),['running','running','queued']);
     await send(c,'urgent-now');
@@ -3041,7 +3043,7 @@ test('I18 boundary: archive the visible answer after batch five and publish only
     assert.deepEqual(first.rows,last.rows);
     assert.equal(last.applied,true);
     assert.equal((await forge.operationStatus(last.operationId)).state,'committed');
-    const works=f.core.store.db.prepare("SELECT status,error_code FROM works WHERE principal LIKE 'r3:%' ORDER BY rowid").all();
+    const works=f.core.store.db.prepare("SELECT status,error_code FROM works WHERE principal LIKE 'r3:%' AND principal NOT GLOB 'r3:assent:*' ORDER BY rowid").all();
     assert.deepEqual(works.map(x=>[x.status,x.error_code]),[['completed',null],['completed',null]]);
     const desktopMessages=(await call(a,'messages')).messages;
     const mobileMessages=(await mobile.call(a.route+'/messages')).messages;
@@ -3087,7 +3089,7 @@ for(const [name,reply] of [
     assert(!current().last);
     assert.equal(provider.calls.length,initial+2);
     assert.equal(receipts().length,0);
-    const works=f.core.store.db.prepare("SELECT status,error_code FROM works WHERE principal LIKE 'r3:%'").all();
+    const works=f.core.store.db.prepare("SELECT status,error_code FROM works WHERE principal LIKE 'r3:%' AND principal NOT GLOB 'r3:assent:*'").all();
     assert.deepEqual(works.map(x=>[x.status,x.error_code]),[['review_required','EXECUTION_UNCONFIRMED']]);
     assert.equal(f.core.store.db.prepare("SELECT count(*) AS n FROM work_invocations").get().n,1);
     const expected={
@@ -3121,7 +3123,7 @@ function answerProvider(res,text,usage){
     res.writeHead(200,{'content-type':'application/json'});
     res.end(JSON.stringify({choices:[choice],...(usage&&{usage})}));
 }
-const r3Rows=f=>f.core.store.db.prepare("SELECT id FROM works WHERE principal LIKE 'r3:%' ORDER BY rowid").all()
+const r3Rows=f=>f.core.store.db.prepare("SELECT id FROM works WHERE principal LIKE 'r3:%' AND principal NOT GLOB 'r3:assent:*' ORDER BY rowid").all()
     .map(({id})=>f.core.store.work(id));
 
 for(const mode of ['first request','after real commit','upstream 503','explicit rate limit'])

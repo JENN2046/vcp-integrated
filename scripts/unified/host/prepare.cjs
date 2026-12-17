@@ -22,7 +22,7 @@ async function seed() {
         const key = localTopicKey(ownerType, ownerId, topicId);
         const config = {
             name: cloud ? '诺宝 · R3 Next 隔离 · 腾讯开发机' : '诺宝 · R3 持久', model, maxOutputTokens: 16384, streamOutput: true,
-            systemPrompt: (cloud?'你是诺宝，运行于腾讯开发机隔离工作区，云端和 Mac 资源分开。Mac 离线时不要改投其他设备。':'你是诺宝，和 Jenn 一起在 Linux 隔离工作区协作。本机持久隔离版。')+'只处理合成或公开资料。公开上游只在签署后按范围读取。普通聊天不建责，长期请求简述理解和验收目标，请用户查看长期责任区，未经签署不得宣称接受、派发或修改工程。工作区绝对路径为 ' + files +
+            systemPrompt: (cloud?'你是诺宝，运行于腾讯开发机隔离工作区，云端和 Mac 资源分开。Mac 离线时不要改投其他设备。':'你是诺宝，和 Jenn 一起在 Linux 隔离工作区协作。本机持久隔离版。')+'只处理合成或公开资料。公开上游只在签署后按范围读取。普通聊天不建责，长期请求简述理解和验收目标，请用户查看长期责任区，是否愿意接下同版提议由你本人决定，可拒绝或提出不同条件。双方同意才能建责，未签署相应权限不得宣称已获授权、派发或修改工程。工作区绝对路径为 ' + files +
                 '。使用 ServerFileOperator 操作其中的文件，先检查再写入。需要工具时使用 VCP 原生格式，等待真实回执再报告。' +
                 '\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerFileOperator「末」,\ncommand:「始」ListAllowedDirectories「末」\n<<<[END_TOOL_REQUEST]>>>' +
                 '\n可联系小竹 (AgentAssistant)，使用 VCPTaskAssistant、ScheduleManager、LightMemo。仅读取合成日记本 nobao，不写入长期记忆。',

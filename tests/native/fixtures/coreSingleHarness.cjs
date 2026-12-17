@@ -6,7 +6,9 @@ const path = require('node:path');
 const CHAT = path.resolve(__dirname, "../../../apps/desktop");
 const BOX = process.env.VCP_TEST_SERVER || path.resolve(__dirname, '../../../apps/server');
 
-async function localProvider(t) {
+async function localProvider(t,{assent=false}={}) {
+    const assentCalls=[];
+    let assentAnswer=()=>JSON.stringify({decision:'accept'});
     const calls = [];
     let modelRows = [];
     let reply = (_body, res) => res.end(JSON.stringify({
@@ -19,12 +21,17 @@ async function localProvider(t) {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
         const body = JSON.parse(Buffer.concat(chunks));
+        if(assent && body.messages?.some(m=>m.role==='system' && typeof m.content==='string' && m.content.startsWith('[R3 同版意愿]'))) {
+            assentCalls.push(body);
+            const content=await assentAnswer(body);
+            return res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+        }
         calls.push(body);
         reply(body, res, req);
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
-    return { calls, url: 'http://127.0.0.1:' + server.address().port, setReply: fn => { reply = fn; }, setModels: rows => { modelRows = rows; } };
+    return { calls, assentCalls, setAssent:fn=>{assentAnswer=fn;}, url: 'http://127.0.0.1:' + server.address().port, setReply: fn => { reply = fn; }, setModels: rows => { modelRows = rows; } };
 }
 
 function host(provider, { apiKey = 'fixture', webSocketServer = { broadcast() {}, cancelVcpLogApprovalCache() {} } } = {}) {

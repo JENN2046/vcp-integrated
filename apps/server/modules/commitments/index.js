@@ -2,6 +2,7 @@
 
 const { digest } = require('../approvalReceiptAuthority');
 const { fail } = require('./store');
+const assent=require('./assent');
 
 const transitions = {
     release: {accepted:true,paused:true,revoked:true,withdrawn:true},
@@ -12,8 +13,23 @@ const transitions = {
 };
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const check = (ok, code='RESPONSIBILITY_INVALID', status=400) => { if (!ok) throw fail(code,status); };
-const inquiry = /(?:你|诺宝).{0,15}(?:还在负责|负责(?:什么|哪些)|答应过|承诺过|在跟进|手里还有|负责着|在忙什么|接手了什么|还有哪些事)|(?:长期责任|长期委托|交代的事|让你(?:跟进|研究|负责|留意)的|哪些事.{0,6}负责|(?:之前|昨天|上次|先前).{0,12}(?:那件事|交代|委托).{0,12}(?:怎么样|进度|进展|结果))/u;
+const inquiry = /(?:咱们|我们|你|手头|还有|目前|现在|以前|先前|上回|上次|之前).{0,24}(?:答应|应下|接下|接了|接手|承诺|没做完|还没办|进行中|委托|托付|嘱托|跟到哪|进度如何|办到哪|挂着的事|还欠|待办).{0,15}[吗呢么哪些什？?了]|(?:你|诺宝).{0,15}(?:还在负责|负责(?:什么|哪些)|答应过|承诺过|在跟进|手里还有|负责着|在忙什么|接手了什么|还有哪些事)|(?:长期责任|长期委托|交代的事|让你(?:跟进|研究|负责|留意)的|哪些事.{0,6}负责|(?:之前|昨天|上次|先前).{0,12}(?:那件事|交代|委托).{0,12}(?:怎么样|进度|进展|结果))/u;
 const suggest = /(?:暂不|先不|先别|不要|禁止)(?:实际|立即|自动)?(?:执行|操作|调用工具|启动后台)|(?:委托|责任|目标).{0,12}(?:改为|改成|调整为|更新为|变更为)|(?:修改|调整|更新|变更).{0,12}(?:原委托|长期责任|委托目标)|持续(?:关注|跟进|跟踪|追踪|负责|观察|研究|留意|探索|核对|验证|测试|评估|检查|维护|修复|开发)|长期(?:负责|跟进|跟踪|观察|研究)|(?:请|帮我|替我|交给你)(?:你)?(?:接手|接管|长期跟进)|帮我(?:留意|盯着)|等.{1,64}(?:到齐|到了|到达|恢复).{0,18}(?:后|就|再|帮我)/u;
+
+
+// Hints can open the panel, never manufacture assent. An immediate request
+// inside a mixed message keeps the applicable read path.
+const direct=text=>text.replace(/“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`/gu,'…');
+const noTools=/(?:先不|暂不|禁止|不要|别|不用|不许)(?:实际|立即|自动|再)?(?:执行|操作|使用工具|用工具|调用(?:任何)?工具)/u;
+const noFollow=/(?:不用|不必|不要|无需|别)(?:长期|持续)?(?:跟进|观察|跟踪|负责)/u;
+const onlyRead=/(?:只(?:需|要|是|想|请)?(?:查|看|读|核对|搜|检索|了解)|(?:不要|别|禁止|不用|不许|不得)(?:安装|修改|改动|写入))/u;
+const immediate=/(?:先|现在|这次|立即|马上)(?:帮我|请)?(?:查|看|读|核对|搜|检索|了解)/u;
+function isProposal(text){
+    const request=direct(text);
+    return noTools.test(request)||!noFollow.test(request)&&!immediate.test(request)&&
+        /(?:请|帮我|替我|交给你|委托|等.+(?:到齐|到了|到达|恢复)|暂不|先不|先别)/u.test(request)&&suggest.test(request);
+}
+function readOnlyNow(text){return !isProposal(text)&&onlyRead.test(direct(text));}
 
 // All references come from Core. Restrict proposals to direct, unedited user
 // submissions. Neither an assistant reply nor a sponsored turn conveys consent.
@@ -133,7 +149,7 @@ class Commitments {
         const last=this.source(topic.key);
         const candidate=last?.rev===1 && last.text.trim() && last.text.length<=1600 &&
             !this.store.db.prepare('SELECT 1 FROM sources WHERE message=?').get(last.id);
-        const mode=candidate && suggest.test(last.text) ? 'offer' : last && inquiry.test(last.text) ? 'query' : '';
+        const mode=candidate && !noFollow.test(direct(last.text)) && (isProposal(last.text)||suggest.test(direct(last.text))) ? 'offer' : last && inquiry.test(last.text) ? 'query' : '';
         const pm=this.core.runner.chat.config.pluginManager;
         return {owner:topic.ownerId, authority,items, mode,activity:this.progress?.activity?.view(actor,topic), messageId:last?.id, canWait:!!this.progress,
             ...(actor.kind==='desktop' && this.progress?.space && this.progress.spaceOwner===topic.ownerId && {nativeSpace:this.progress.space,lab:pm?.getServiceModule?.('ProjectForge')?.lab,build:pm?.getServiceModule?.('ProjectForge')?.build}),
@@ -151,8 +167,8 @@ class Commitments {
         if (work.steering_count || !work.user_message_id || topic.ownerType!=='agent' || !['desktop','mobile'].includes(topic.actor.kind)) return;
         const row=this.source(topic.key,work.user_message_id);
         if (!row || row.rev!==1) return;
-        if (suggest.test(row.text)) return {instruction:'[[VCPToolUse=Forbidden]] 本轮仅确认意图，不执行工具。简短说明你理解的范围。不要推断签名状态。回复只需一句说明目标，一句说明“按长期责任区实际签署的范围生效”。不要要求重复确认，不引导上传私人材料。'};
-        if (!inquiry.test(row.text)) return;
+        if (isProposal(row.text)) return {instruction:'[[VCPToolUse=Forbidden]] 本轮仅确认意图，不执行工具。简短说明你理解的范围。你可以拒绝（首行以【不接纳】开头）或协商（首行以【协商】开头），请说明原因。尚未决定时请说明待核对的条件。具体范围由你本人在长期责任区核对后再决定，用户签署前未生效。不要要求重复确认，不引导上传私人材料。'};
+        if (!inquiry.test(direct(row.text))) return;
         const items=this.view(topic.actor,topic)?.items;
         if (!items) return;
         const facts=items.filter(i=>i.goal && ['accepted','paused'].includes(i.state));
@@ -253,6 +269,12 @@ class Commitments {
             return {...base,scope:'dismiss-opportunity-v1',previousDigest:digest(this.resolve(actor,item))};
         }
         if(kind==='enable')check(!item.progress,'R3_RENEWAL_REQUIRED');
+        if((source || kind==='enable') && background){
+            const text=direct(this.resolve(actor,{owner,current:source||item.current})||'');
+            check(!(onlyRead.test(text) && native?.access==='edit') &&
+                !(noFollow.test(text) && (native?.watch || investigate || request.wait)),
+                'R3_SCOPE_CONFLICT',409);
+        }
         if(kind==='resume'){
             check(this.resolve(actor,item),'RESPONSIBILITY_SOURCE_INVALID',409);
             if(item.progress){
@@ -284,7 +306,7 @@ class Commitments {
         }
         return {...base,...grant,...(source && {source}),...(item && {previousDigest:digest(this.resolve(actor,item))}),scope:renew?'renew-background-v1':investigate?.trial?'integrated-experiment-v1':investigate?.integrated?'integrated-comparison-v1':investigate?.explore?'public-exploration-v1':native?.group?'workspace-development-group-v1':native?.build?'workspace-development-v1':native?.lab?'workspace-experiment-v1':native?.explore?'native-exploration-v1':native?'native-workspace-v1':investigate?'agent-public-tree-v1':grant?'agent-inbox-v1':'agent-workspace-chat-only-v1'};
     }
-    handle(actor,topic,body,path) {
+    async handle(actor,topic,body,path,deadline=Date.now()+1500) {
         const {request,sessionId,proof}=body||{};
         let controller;
         try {controller=this.admission.researchSession(sessionId);}
@@ -293,7 +315,7 @@ class Commitments {
         check(signer?.publicKeyFingerprint===this.fingerprint && (!this.device ||
             actor.deviceId===this.device.deviceId && topic.ownerId===this.device.ownerId &&
             signer.keyVersion===this.device.keyVersion),'RESPONSIBILITY_FORBIDDEN',403);
-        const d=this.prepare(actor,topic,request,controller);
+        let d=this.prepare(actor,topic,request,controller);
         if(body.receiptOnly===true) {
             check(!proof,'RESPONSIBILITY_INVALID');
             if(d.kind==='release' && !this.store.prior(d.operationId)){
@@ -301,6 +323,19 @@ class Commitments {
                 if(recovered && digest(recovered.decision)===digest(d))return recovered.receipt;
             }
             return this.store.receipt(d);
+        }
+        if ((d.source || d.kind==='enable') && !this.store.prior(d.operationId)) {
+            const result=assent.resolve(this,actor,topic,request,d,!proof);
+            if(result.choice){
+                check(!proof,'RESPONSIBILITY_FORBIDDEN',403);
+                if(result.choice!=='pending' || Date.now()>=deadline)return result;
+                // Wait only for the same Core receipt. Never submit the proposal
+                // again, manufacture an answer or hold a signing nonce while waiting.
+                await require('node:timers/promises').setTimeout(50);
+                check(!this.progress.closed && !this.core.runner.draining,'RESPONSIBILITY_UNAVAILABLE',409);
+                return this.handle(this.core.liveActor(actor.principal),topic,body,path,deadline);
+            }
+            d={...d,...result};
         }
         const target={method:'POST',path,bodyDigest:digest(d)};
         if (!proof) {
@@ -346,4 +381,4 @@ class Commitments {
     }
     close(){this.progress?.drain();this.store.close();}
 }
-module.exports={Commitments,isProposal:text=>suggest.test(text)};
+module.exports={Commitments,isProposal,readOnlyNow};
