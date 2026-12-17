@@ -25,12 +25,23 @@ const noTools=/(?:先不|暂不|禁止|不要|别|不用|不许)(?:实际|立即
 const noFollow=/(?:不用|不必|不要|无需|别)(?:长期|持续)?(?:跟进|观察|跟踪|负责)/u;
 const onlyRead=/(?:只(?:需|要|是|想|请)?(?:查|看|读|核对|搜|检索|了解)|(?:不要|别|禁止|不用|不许|不得)(?:安装|修改|改动|写入))/u;
 const immediate=/(?:先|现在|这次|立即|马上)(?:帮我|请)?(?:查|看|读|核对|搜|检索|了解)/u;
+// Explicit deferral is a restriction on the present turn. It supplies no
+// evidence of agreement, and does not require a long-running commitment.
+const deferred=/(?:签署|签字|签名|签约|签完|签好|双方(?:都)?同意)(?:确认)?(?:正式)?(?:生效)?(?:之|以)?后|(?:等待|等到|待|直到)(?:我|双方)?(?:确认)?签署|签署前(?:先|暂时)?(?:不|别|禁止|不得)/u;
 function isProposal(text){
     const request=direct(text);
+    const bound=deferred.exec(request);
+    if(bound){
+        // Preserve an explicitly separate immediate lookup, never a read
+        // of the object that the user just deferred.
+        const before=request.slice(0,bound.index);
+        if(!immediate.test(before)||!/[。；;](?:[^。；;]{0,10})$/u.test(before)||
+            /(?:查|看|读取|核对|检索|分析|处理|执行)/u.test(request.slice(bound.index+bound[0].length)))return true;
+    }
     return noTools.test(request)||!noFollow.test(request)&&!immediate.test(request)&&
         /(?:请|帮我|替我|交给你|委托|等.+(?:到齐|到了|到达|恢复)|暂不|先不|先别)/u.test(request)&&suggest.test(request);
 }
-function readOnlyNow(text){return !isProposal(text)&&onlyRead.test(direct(text));}
+function readOnlyNow(text){return !isProposal(text)&&(onlyRead.test(direct(text))||deferred.test(direct(text)));}
 
 // All references come from Core. Restrict proposals to direct, unedited user
 // submissions. Neither an assistant reply nor a sponsored turn conveys consent.
@@ -169,7 +180,7 @@ class Commitments {
         if (work.steering_count || !work.user_message_id || topic.ownerType!=='agent' || !['desktop','mobile'].includes(topic.actor.kind)) return;
         const row=this.source(topic.key,work.user_message_id);
         if (!row || row.rev!==1) return;
-        if (isProposal(row.text)) return {instruction:'[[VCPToolUse=Forbidden]] 本轮仅确认意图，不执行工具。简短说明你理解的范围。你可以拒绝（首行以【不接纳】开头）或协商（首行以【协商】开头），请说明原因。尚未决定时请说明待核对的条件。具体范围由你本人在长期责任区核对后再决定，用户签署前未生效。不要要求重复确认，不引导上传私人材料。'};
+        if (isProposal(row.text)) return {instruction:'[[VCPToolUse=Forbidden]] 本轮仅确认意图，不执行工具。现在没有建立责任，也没有取得后台许可。简短回应你对提议的理解和意愿。可以拒绝、提出不同条件、暂不决定或愿意进一步核对。拒绝请在首行标【不接纳】，需要改变条件或补充信息时标【协商】并说明原因。复述原有条件或等待签署本身无需协商。长期责任区会提供具体范围，由你另行决定是否同意该版本。不要要求用户重复确认。'};
         if (!inquiry.test(direct(row.text))) return;
         const items=this.view(topic.actor,topic)?.items;
         if (!items) return;

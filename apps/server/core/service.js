@@ -331,6 +331,10 @@ class CoreService {
                 }
             } catch { /* A domain outage must not prevent normal conversation. */ }
         }
+        if(delegated){
+            const phase=require('../modules/commitments/nativeWork').phase(this.commitments.progress,work);
+            if(phase)messages.splice(Math.max(0,messages.length-1),0,{role:'system',content:phase});
+        }
         if(config.proposalOnly && !this.commitments)messages.unshift({role:'system',
             content:'[[VCPToolUse=Forbidden]] 本轮仅确认意图。请用户在长期责任区核对签署身份，不访问文件，不执行工作，不声称已接纳。'});
         const prepared = sanitize(messages, config.executionPolicy, true);

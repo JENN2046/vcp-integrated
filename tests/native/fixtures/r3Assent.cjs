@@ -136,6 +136,26 @@ module.exports=({setup,scripted,forgeSpace})=>{
         assert.equal(current.version,2);
     });
 
+    test('R3 assent: a signature prerequisite prevents early reads even without the initial offer wording',async t=>{
+        const {f,a,provider,send}=await setup(t,true,'review-model');
+        const {root,cmd}=await forgeSpace(t,f);
+        await fs.writeFile(root+'/exhibit.md','synthetic');
+        const {isProposal}=require(BOX+'/modules/commitments');
+        assert.equal(isProposal('现在先查资料。签署后才长期跟进。'),false);
+        assert.equal(isProposal('“签署后”是什么意思？'),false);
+        for(const text of [
+            '同意你提出的范围和缺依据处理。已核实 ProjectForge 启用、exhibit.md 在隔离工作区，主模型和复核通道标识不同。请按这版接手，双方签署生效后即可执行。只读这一个文件，场馆名和公众开放日期附原件依据，独立上下文和不同模型标识复核后简短交回原话题。一次交付就结束。',
+            '只查这次。等待双方签署以后才查资料。','签字后再读取 exhibit.md。'
+        ]){
+            scripted(provider,[cmd('ReadCode',{path:'exhibit.md'})]);
+            const id=await send(a,text);
+            const work=f.core.store.db.prepare('SELECT * FROM works WHERE user_message_id=?').get(id);
+            assert.equal(JSON.parse(work.frozen_config_json).proposalOnly,true);
+            assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations WHERE work_id=?').get(work.id).n,0);
+        }
+        assert.equal(provider.assentCalls.length,0);
+    });
+
     test('R3 assent: immediate read survives negative or mixed words and cannot authorize writes',async t=>{
         const {f,a,provider,send,state}=await setup(t,true,'review-model');
         const {root,cmd}=await forgeSpace(t,f);
