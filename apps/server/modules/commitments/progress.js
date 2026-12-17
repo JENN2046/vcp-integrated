@@ -835,10 +835,15 @@ class Progress {
     }
     busy(item,topic){
         const core=this.core.store;
-        if(core.db.prepare('SELECT 1 FROM core_flowlock WHERE owner_id=?').get(item.owner) ||
-            core.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status IN ('queued','running','waiting_approval','cancelling','review_required')")
-                .get(topic.key))return true;
         const p=item.progress;
+        // A flow owns its conversation. Independent, signed readers don't
+        // run afterFinal or mutate that flow. Keep writers fenced by owner.
+        const reader=p.policy.method==='text-inbox-v1'||isPublic(p)&&!p.policy.trial||
+            autonomous.native(p)&&p.policy.access==='read';
+        const flow=core.db.prepare('SELECT conversation_id FROM core_flowlock WHERE owner_id=?').get(item.owner);
+        if(flow && (!reader || flow.conversation_id===topic.key))return true;
+        if(core.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status IN ('queued','running','waiting_approval','cancelling','review_required')")
+            .get(topic.key))return true;
         if(!autonomous.native(p) || p.policy.access!=='edit' || p.pending?.phase==='review')return false;
         // A different topic can target the same original. Use the existing
         // Work and signed grant, not a second lock or an unsourced file guess.

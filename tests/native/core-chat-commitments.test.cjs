@@ -449,6 +449,37 @@ test('a signed I2 record never runs implicitly; enabling from another topic bind
     assert.equal(provider.calls.length,1);
 });
 
+test('a signed reader in another topic preserves the original idle Flowlock and delivers once',async t=>{
+    const {dir,current,provider,works,a,b,call,tick,f}=await waiting(t,1);
+    await call(b,'flowlock',{action:'start',immediate:false,requestId:randomUUID()});
+    const row=()=>f.core.store.db.prepare('SELECT * FROM core_flowlock WHERE owner_id=?').get('nobao');
+    const before=row();
+    assert.equal(before.conversation_id,b.key);
+    assert.equal(before.due_at,null);
+    await fs.writeFile(dir+'/in.md','本次合成预计周二到达。');
+    await wait(()=>current().progress.state==='delivered','independent signed inbox');
+    assert.equal(works().length,1);
+    assert.equal(works()[0].conversation_id,a.key);
+    assert.equal(works()[0].status,'completed');
+    assert.equal(provider.calls.length,2);
+    assert.deepEqual(row(),before);
+    const checked=current().progress.checked;
+    tick();
+    await wait(()=>current().progress.checked>checked,'unchanged inventory');
+    assert.equal(works().length,1);
+    assert.equal(provider.calls.length,2);
+    const engine=f.core.commitments.progress;
+    for(const [policy,expected] of [
+        [{method:'public-tree-v1'},false],
+        [{method:'public-tree-v1',trial:'bound'},true],
+        [{method:'native-workspace-v1',access:'read'},false],
+        [{method:'native-workspace-v1',access:'edit'},true],
+        [{method:'other'},true]
+    ])assert.equal(engine.busy({owner:'nobao',progress:{policy}},a),expected);
+    await call(b,'flowlock',{action:'stop',requestId:randomUUID()});
+    assert.equal(row(),undefined);
+});
+
 test('Flowlock remains the sole owner until released, stale approval and duplicate content do not dispatch',async t=>{
     const {dir,current,f,provider,tick,works,a}=await waiting(t,1);
     const db=f.core.store.db;

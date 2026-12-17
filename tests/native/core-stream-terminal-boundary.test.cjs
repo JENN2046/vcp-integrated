@@ -22,12 +22,12 @@ const done='data: [DONE]\n\n';
 const finalText='原操作已核对，只写入一次。';
 const prefix='这是暂未核实的预览。';
 
-async function scenario(t, { limit=1 }={}){
+async function scenario(t, { limit=1, budget=limit }={}){
     const subscriptions=[];
     t.after(()=>Promise.all(subscriptions.map(disconnect=>disconnect())));
     const provider=await localProvider(t);
     const {chat,pluginManager}=host(provider);
-    chat.config.maxVCPLoopStream=limit;
+    chat.config.maxVCPLoopStream=budget;
     const f=await coreFixture(t,chat);
     const topic=await f.define({config:{name:'Capture',model:'synthetic',systemPrompt:'Synthetic boundary test.',
         streamOutput:true,executionPolicy:{enableVcpToolInjection:true}}});
@@ -111,6 +111,7 @@ async function scenario(t, { limit=1 }={}){
 
 for(const variant of [
     {name:'explicit stop and DONE, reconnect before terminal',limit:1,disconnect:true,tail:chunk(undefined,'stop')+done},
+    {name:'four completed batches with one unused opportunity',limit:4,budget:5,disconnect:true,tail:chunk(undefined,'stop')+done},
     {name:'explicit stop and clean EOF at the normal five-batch boundary',limit:5,disconnect:false,tail:chunk(undefined,'stop')},
     {name:'explicit stop plus usage-only tail reconnects without losing the reply',limit:1,disconnect:true,
         tail:chunk(undefined,'stop')+'data: {"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":9,"total_tokens":17}}\n\n'+done},
@@ -149,7 +150,8 @@ for(const variant of [
     await c.once(id);
 });
 
-for(const [name,frames] of [
+for(const [name,frames,limit=1] of [
+    ['a sixth tool batch after five successful writes',chunk(prefix+'\n'+toolText('Again'),'stop')+done,5],
     ['missing terminal (EOF after deltas)',chunk(prefix)],
     ['transport DONE alone',chunk(prefix)+done],
     ['explicit output truncation',chunk(prefix,'length')+done],
@@ -167,7 +169,7 @@ for(const [name,frames] of [
     ['a malformed terminal delta after a prior preview',chunk(prefix)+
         'data: {"choices":[{"index":0,"delta":"not an object","finish_reason":"stop"}]}\n\n'+done]
 ])test('stream boundary rejects '+name+' without repeating the side effect',async t=>{
-    const c=await scenario(t);
+    const c=await scenario(t,{limit});
     const stream=await c.monitor();
     const {id}=await c.send();
     await c.release(frames);
