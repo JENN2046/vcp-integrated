@@ -72,6 +72,18 @@ class Progress {
             let providerChain;
             // Old signatures never inherit a new route at check or renewal.
             const host=this.core.runner.chat.config;
+            // Old grants never acquire extra routes or a new review condition.
+            if(!native.method || native.review?.independence){
+                const r=review.review;
+                r.independence=native.distinctModel||native.review?.independence==='distinct-model'?
+                    'distinct-model':'context-and-label';
+                const resolve=name=>host.modelRedirectHandler.redirectModelForBackend(name);
+                const author=resolve(model),reviewer=resolve(r.model);
+                requireValid([author,reviewer].every(id=>typeof id==='string' && /^[A-Za-z0-9_.:/-]{1,128}$/.test(id)),
+                    'R3_MODEL_UNAVAILABLE');
+                if(author!==model)r.authorRoute=author;
+                if(reviewer!==r.model)r.reviewRoute=reviewer;
+            }
             if(native.group && native.build && (!native.method || native.providerChain)){
                 const models=host.semanticModelRouter?.nativeToolFailover?.(model);
                 if(!native.method && host.semanticModelRouter?.isRoutingModel?.(model))requireValid(models,'R3_MODEL_UNAVAILABLE');
@@ -282,7 +294,9 @@ class Progress {
             provider:(url,raw)=>{
                 const {item}=this.load(work);
                 const payload=JSON.parse(raw);
-                requireValid(url===policy.endpoint && payload.model===(chain?currentProvider(item):policy.model),'R3_OUTBOUND_MISMATCH');
+                requireValid(url===policy.endpoint && payload.model===(chain?currentProvider(item):
+                    policy.review.authorRoute||policy.model),'R3_OUTBOUND_MISMATCH');
+                this.acceptance.attempted(item,work,payload);
             }});
     }
     recordWorkspace(work,content) {
@@ -307,12 +321,14 @@ class Progress {
         ]};
     }
     seal(work,url,raw) {
-        const {p}=this.load(work);
+        const {p,item}=this.load(work);
         const packet=this.packet(work);
         const sent=JSON.parse(raw);
-        requireValid(url===p.policy.endpoint&&sent.model===packet.model&&sent.stream===false&&
+        const expected=p.pending?.phase==='review'?p.policy.review.reviewRoute||packet.model:p.policy.assentRoute||packet.model;
+        requireValid(url===p.policy.endpoint&&sent.model===expected&&sent.stream===false&&
             sent.max_tokens===packet.max_tokens&&!sent.tools&&!sent.functions&&digest(sent.messages)===digest(packet.messages),
             'R3_OUTBOUND_MISMATCH');
+        if(p.pending?.phase==='review')this.acceptance.attempted(item,work,sent);
         // Persist actual attempt only after every asynchronous preparation.
         requireValid(this.core.store.db.prepare("UPDATE works SET dispatched=1 WHERE id=? AND status='running' AND dispatched=0")
             .run(work.id).changes===1);
@@ -420,6 +436,8 @@ class Progress {
         if(p.policy.lab)Object.assign(labels,{waiting:'等待独立工作区有材料',draft:'正在编写测试并运行实验',
             delivered:p.policy.watch?'已交付实验报告，继续观察':'已交付实验报告'});
         if(p.policy.trial)Object.assign(labels,{draft:'正在调查并自主验证',delivered:'已交付实验结论，继续观察上游'});
+        if(p.error==='R3_REVIEW_IDENTITY_UNVERIFIED')
+            labels.invalidReview='无法满足约定的模型独立性。已保留初稿，暂停复核或交付。';
         if(p.error==='R3_REFERENCE_CHANGED')labels.blocked='隔离代码版本或加载状态已变化，已停止对照。请核对版本后再签署。';
         if(p.error==='R3_SPACE_OFFLINE')labels.retry='等待原工作区重新上线，将重新核验';
         if(p.error==='R3_SPACE_CHANGED')labels.blocked='工作区身份已变化，已停止。请核对原目录后恢复或修订。';
@@ -432,7 +450,7 @@ class Progress {
             state==='paused'?'已暂停':labels[state]||'等待核对')+
             (recovery?'。本次已使用备援。主路：'+providerFailure.explain(recovery.issue):'');
         return {
-            ...(p.policy.review&&{reviewer:p.policy.review.model,decision:p.hold?.reason,
+            ...(p.policy.review&&{reviewer:p.policy.review.model,independence:p.policy.review.independence,decision:p.hold?.reason,
                 feedback:p.pending?.feedback?.reason,round:p.pending?.authors?.length||0}),
             state,unresolved:p.unresolved,...(providerIssue&&{providerIssue}),label:label+(!isPublic(p)&&!autonomous.native(p)&&state==='waiting'?'（'+p.count+'/'+p.policy.count+'）':''),
             ...(completion==='fulfilled'&&{fulfilled:true}),

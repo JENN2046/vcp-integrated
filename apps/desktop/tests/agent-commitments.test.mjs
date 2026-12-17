@@ -123,3 +123,24 @@ test('a fulfilled one-off keeps its evidence and cannot be paused, resumed or re
     assert(button('pause'));
     assert(button('renew'));
 });
+
+test('R3 proposal explains the two independent choices and signs the requested review strength',async t=>{
+    const {render,panel,button,calls}=fixture(t);
+    render({candidate,messageId:candidate.id,mode:'offer',nativeSpace:'/isolated/project'});
+    assert.match(panel.textContent,/先询问本人/);
+    assert.match(panel.textContent,/不同模型标识/);
+    const strict=panel.querySelector('[aria-label="要求核实不同实际模型"]');
+    const access=panel.querySelector('[aria-label="工作区范围"]');
+    access.value='edit';strict.click();
+    assert.equal(access.value,'read');
+    assert.equal(access.disabled,true);
+    panel.querySelector('[aria-label="工作区授权时长"]').value='2';
+    const now=Date.now();
+    await button('native-accept').onclick();
+    const {native}=calls[0].intent;
+    assert.equal(native.distinctModel,true);
+    assert.equal(native.access,'read');
+    assert.equal(native.watch,false);
+    assert.ok(native.until>=now+120000&&native.until<=Date.now()+120000);
+    assert.equal(calls.length,1);
+});

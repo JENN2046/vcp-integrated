@@ -72,7 +72,9 @@ function resolve(domain,actor,topic,request,d,mayAsk) {
         invariant(!api.username&&!api.password&&!api.hash&&!api.search&&
             (api.protocol==='https:'||api.protocol==='http:'&&api.hostname==='127.0.0.1') &&
             typeof config.model==='string' && config.model.length>0,'R3_MODEL_UNAVAILABLE');
-        const assent={request,controller:d.controller,principal:d.principal,owner:d.owner,topic:topic.key,
+        const backend=domain.core.runner.chat.config.modelRedirectHandler.redirectModelForBackend(config.model);
+        invariant(typeof backend==='string' && backend.trim(),'R3_MODEL_UNAVAILABLE');
+        const assent={request,backend,controller:d.controller,principal:d.principal,owner:d.owner,topic:topic.key,
             proposal,origin:turn.ref,endpoint:api.href,storageId:d.storageId};
         receipt=core.admit(origin,principal,d.operationId,input,()=>({
             config:{model:config.model,phase:'assent',privateResult:true,assent},
@@ -118,7 +120,7 @@ function load(engine,work,config) {
             ...(d.kind==='revise'&&{previous:domain.resolve(actor,domain.store.get(d.owner,d.id))}),
             proposal:a.proposal,background:d.background||null})}
     ]};
-    return {topic,p:{policy:{endpoint:a.endpoint}},body};
+    return {topic,p:{policy:{endpoint:a.endpoint,assentRoute:a.backend}},body};
 }
 
 module.exports={resolve,load,prefix};

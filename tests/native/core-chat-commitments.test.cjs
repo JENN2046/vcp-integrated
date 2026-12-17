@@ -8,6 +8,7 @@ const {provision,attach}=require(BOX+'/modules/commitments/host');
 const {key,setup}=require('./fixtures/commitmentSession.cjs');
 
 require('./fixtures/r3Assent.cjs')({setup,scripted,forgeSpace});
+require('./fixtures/r3ReviewIdentity.cjs')({setup,scripted,forgeSpace});
 
 test('chat commitments require explicit signed consent and follow the Agent across topics and restarts',async t=>{
     const {f,provider,a,b,c,call,control,state,send,mount,mobile,reader,transport,allow}=await setup(t);

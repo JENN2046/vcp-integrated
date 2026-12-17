@@ -106,6 +106,50 @@ class Acceptance {
         ensure(/^[A-Za-z0-9_.:/-]{1,128}$/.test(this.reviewer)&&model!==this.reviewer,'R3_REVIEW_MODEL_REQUIRED');
         return proofFor(this.reviewer);
     }
+    // Only the final provider boundary sees redirects, virtual selection
+    // and any fallback. Store request references, never a second execution log.
+    attempted(item,work,packet) {
+        const p=item.progress;
+        if(p.policy.review?.independence!=='distinct-model')return;
+        const routes=p.pending.routes??=[];
+        routes.push({work:work.id,attempt:routes.length+1,model:packet.model,request:digest(packet)});
+        this.engine.store.save(item);
+    }
+    // An operator-supplied, trusted provider adapter may resolve the exact
+    // attempt to a canonical terminal model identity. A response label, relay
+    // log, provider name or self-report cannot resolve it. Opaque by default.
+    independent(item,reviewId) {
+        const {policy,pending:t}=item.progress;
+        if(policy.review?.independence){
+            const reviewer=policy.review.reviewRoute||policy.review.model;
+            const author=policy.review.authorRoute||policy.model;
+            if(author===reviewer || policy.providerChain?.includes(reviewer))return false;
+        }
+        if(policy.review?.independence!=='distinct-model')return true;
+        const identify=this.engine.core.runner.chat.config.verifiedProviderModel;
+        const authors=new Set();
+        const verify=work=>{
+            const routes=t.routes?.filter(r=>r.work===work);
+            if(!routes?.length || typeof identify!=='function')return false;
+            for(const route of routes){
+                const key={...route,endpoint:policy.endpoint};
+                let proof;
+                try{proof=identify(Object.freeze(key));}catch{return false;}
+                if(!proof || proof.attemptDigest!==digest(key) || typeof proof.canonicalModel!=='string' ||
+                    !/^[A-Za-z0-9_.:/-]{1,192}$/.test(proof.canonicalModel))return false;
+                if(work===reviewId){
+                    if(authors.has(proof.canonicalModel))return false;
+                }else authors.add(proof.canonicalModel);
+            }
+            return true;
+        };
+        return t.authors.length>0 && t.authors.every(verify) && (!reviewId||verify(reviewId));
+    }
+    waitForIdentity(item) {
+        item.progress.error='R3_REVIEW_IDENTITY_UNVERIFIED';
+        // Preserve the candidate, references, review output and any effects.
+        return this.engine.save(item,'invalidReview');
+    }
     private(item,id,phase) {
         const work=this.core.work(id),p=item.progress,t=p.pending;
         ensure(work && work.principal==='r3:'+p.grant && work.conversation_id===item.current.topic &&
@@ -281,6 +325,7 @@ class Acceptance {
         const p=item.progress,t=p.pending,now=Date.now();
         const {topic}=this.engine.check(item);
         ensure(t.version===item.version);
+        if(t.phase==='review' && !this.independent(item))return this.waitForIdentity(item);
         if(this.engine.busy(item,topic))return this.engine.save(item,'busy',now+3000);
         const native=autonomous.native(p) && t.phase!=='review';
         if(native && !prepared)return this.prepareNative(item,topic);
@@ -418,6 +463,7 @@ class Acceptance {
             t.manifest===frozen.manifest && !draft.invalid.length && draft.mentions.length);
         const previous=this.previous(item);
         ensure(digest(previous)===t.previousHash,'R3_PREVIOUS_CHANGED');
+        if(!this.independent(item,work.id))return this.waitForIdentity(item);
         const result=verdict(output.content,sources,!!previous);
         if(p.policy.build && result.decision==='pass' && this.recheckBuild(item,work,result,draft,sources))return;
         if(['pass','quiet'].includes(result.decision))ensure(draft.mentions.every(id=>result.basis.includes(id)),
@@ -523,7 +569,8 @@ class Acceptance {
         return this.recheckBuild(restored,review,result,draft,sources);
     }
     proof(t,result,review) {
-        return {...result,review,author:t.author,candidate:t.candidate,manifest:t.manifest};
+        return {...result,review,author:t.author,candidate:t.candidate,manifest:t.manifest,
+            ...(t.routes && review && {attempts:t.routes.filter(r=>t.authors.includes(r.work)||r.work===review)})};
     }
     revise(item,result,review) {
         const t=item.progress.pending;

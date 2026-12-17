@@ -148,9 +148,23 @@ function createHumanClientTransport(origin, identity, request = fetch) {
             const wait=resume?.method==='text-inbox-v1'?resume:request.wait;
             if(grant?.review){
                 const r=grant.review;
-                if(r.method!=='independent-evidence-v1'||r.model===grant.model||
+                const modern=grant.method==='native-workspace-v1' && r.independence!==undefined;
+                const keys=['instruction','method','model'];
+                if(modern){
+                    keys.push('independence');
+                    for(const key of ['authorRoute','reviewRoute'])if(r[key]!==undefined){
+                        if(typeof r[key]!=='string' || !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(r[key]))
+                            throw failure('R3_REVIEW_MODEL_REQUIRED');
+                        keys.push(key);
+                    }
+                    if(!['context-and-label','distinct-model'].includes(r.independence) ||
+                        !resume && (r.independence==='distinct-model')!==!!native?.distinctModel)
+                        throw failure('R3_REVIEW_MODEL_REQUIRED');
+                }
+                if(native && !modern && !resume && !renew ||
+                    r.method!=='independent-evidence-v1'||r.model===grant.model||
                     !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(r.model)||!/^[a-f0-9]{64}$/.test(r.instruction)||
-                    Object.keys(r).sort().join()!=='instruction,method,model')throw failure('R3_REVIEW_MODEL_REQUIRED');
+                    Object.keys(r).sort().join()!==keys.sort().join())throw failure('R3_REVIEW_MODEL_REQUIRED');
             }
             if (native) {
                 const g=grant,n=native;

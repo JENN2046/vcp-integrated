@@ -227,6 +227,7 @@ class Commitments {
         const native=request.native;
         if(native!==undefined) check(this.progress?.space && !investigate && !request.wait && (sourceRequired||kind==='enable'||renew) &&
             native && (Object.keys(native).sort().join()==='access,until,watch' ||
+                Object.keys(native).sort().join()==='access,distinctModel,until,watch' && native.distinctModel===true && native.access==='read' ||
                 (Object.keys(native).sort().join()==='access,build,until,watch' ||
                     native.group===true && Object.keys(native).sort().join()==='access,build,group,until,watch') && native.access==='edit' && typeof native.build==='string' && /^[a-f0-9]{64}$/.test(native.build) ||
                 Object.keys(native).sort().join()==='access,lab,until,watch' && native.access==='read' && typeof native.lab==='string' && /^[a-f0-9]{64}$/.test(native.lab) ||
@@ -249,6 +250,7 @@ class Commitments {
             check(Object.entries(base).every(([k,v])=>k==='candidate'?digest(prior[k]||null)===digest(v):prior[k]===v) && prior.source?.id===messageId &&
                 (!release||digest(prior.review)===digest(request.review)) && prior.background?.group===native?.group && prior.background?.build===native?.build && prior.background?.lab===native?.lab && prior.background?.access===native?.access && prior.background?.watch===native?.watch && prior.background?.explore===background?.explore &&
                 prior.background?.trial===investigate?.trial && digest(prior.background?.integrated||null)===digest(investigate?.integrated||null) &&
+                (prior.background?.review?.independence==='distinct-model')===!!native?.distinctModel &&
                 prior.background?.count===background?.count && prior.background?.until===background?.until,
                 'COMMITMENT_COMMAND_CONFLICT',409);
             return prior;
@@ -300,7 +302,8 @@ class Commitments {
             const origin=source?topic:this.core.topic(actor,topic.workspace,item.current.topic,'execute');
             if(renew){
                 const p=item.progress;
-                check(p && p.policy.group===native?.group && p.policy.build===native?.build && p.policy.lab===native?.lab && p.policy.access===native?.access && p.policy.watch===native?.watch && p.policy.explore===background?.explore && p.grant===request.grant && p.policy.until===request.from && background.until>request.from &&
+                check(p && (p.policy.review?.independence==='distinct-model')===!!native?.distinctModel &&
+                    p.policy.group===native?.group && p.policy.build===native?.build && p.policy.lab===native?.lab && p.policy.access===native?.access && p.policy.watch===native?.watch && p.policy.explore===background?.explore && p.grant===request.grant && p.policy.until===request.from && background.until>request.from &&
                     !p.unresolved && !this.progress.review(item),'R3_RENEWAL_CONFLICT');
                 // Recheck the original signer, source and decision even after expiry.
                 this.progress.check(item,true);

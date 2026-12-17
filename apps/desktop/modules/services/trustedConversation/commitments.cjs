@@ -61,7 +61,14 @@ function createCommitmentReview({ identityFor, confirm, cloud, transportFor=crea
                     ' · 本人决定 '+decision.assent.work+'。签署后才按下列条件生效。'] : []),
                 '同一工作空间有权查看和执行的设备可跨话题查看。询问责任时会把摘要交给该 Agent 的模型。',
                 ...(grant?[cloud?'可在“长期责任”中暂停、停止跟进或撤销。退出 Mac 后，腾讯开发机仍按签署范围执行，无法调用本机工具。':'在“长期责任”中可暂停、停止跟进或撤销。关窗时需选择保持后台，桌面专属工具在关窗后不可用。']:[]),
-                ...(grant?.review?['独立复核模型 '+grant.review.model+' 可接收本轮目标、同一批原件、稿件和本授权上次交付。按需修订并复核，使用现有模型额度。未通过的稿件不进入对话，无实质变化时不重复交付。']:[]),
+                ...(grant?.review?[
+                    '独立复核模型 '+grant.review.model+' 可接收本轮目标、同一批原件、稿件和本授权上次交付。按需修订并复核，使用现有模型额度。未通过的稿件不进入对话，无实质变化时不重复交付。',
+                    grant.review.independence==='distinct-model'?
+                        '复核单独使用上下文及不同模型标识。另须证实实际模型不同，否则保留初稿并暂停复核或交付。':
+                        '复核单独使用上下文及不同模型标识。无法据此保证服务商实际使用不同模型。',
+                    ...(grant.review.authorRoute||grant.review.reviewRoute?
+                        ['实际请求标识 · 起草 '+(grant.review.authorRoute||grant.model)+' · 复核 '+(grant.review.reviewRoute||grant.review.model)]:[])
+                ]:[]),
                 ...(decision.candidate?['搁置建议 · '+decision.candidate.value,'不再展示或重复提醒同一依据。保留历史和原观察范围，不执行建议。']:decision.review?['原工作 '+decision.review.work+' · '+decision.review.error,
                     '已发出的请求结果仍然未知。只解除原话题排队阻塞，不重新提交，也不认定原工作成功。']:autonomous?[
                     ...(grant.group?['每期允许 ProjectForge 在本隔离工程的现有目录内，整组新建或精确修复 2–8 个 JS 源文件。不能更改测试、配置或删除文件。先在断网快照执行工程代码、测试和自写实验；无法可靠整组提交时仅保存差异，不逐文件写入。独立复核报告不通过不会自动回滚。执行器 '+grant.build.slice(0,12)+'。']:grant.build?['每期可新建或精确修复一个 JS 模块。允许在断网快照中执行项目代码、项目测试和诺宝自写的实验。通过本地验证后由 ProjectForge 写入原工作区，随后独立复核报告。复核未通过不会自动回滚已写入文件。不能更改测试、配置或删除文件。执行器 '+grant.build.slice(0,12)+'。']:[]),

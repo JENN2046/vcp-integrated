@@ -117,7 +117,15 @@ export function agentCommitments(container,api,refresh) {
                 const option=element('option',text); option.value=String(minutes); duration.append(option);
             }
             row.append(duration);
-            control(row,kind,item,null,false,{access,watch,duration});
+
+            row.append(element('p','起草和复核分开上下文，使用不同模型标识，不保证底层型号不同。'));
+            const strict=element('input',''); strict.type='checkbox';
+            strict.setAttribute('aria-label','要求核实不同实际模型');
+            const strictLabel=element('label','');
+            strictLabel.append(strict,' 只读委托另要求证实实际模型不同。通道无法证明时保留初稿，暂停复核或交付。');
+            strict.addEventListener('change',()=>{access.disabled=strict.checked;if(strict.checked)access.value='read';});
+            row.append(strictLabel);
+            control(row,kind,item,null,false,{access,watch,duration,strict});
             if(data.lab || data.build)row.append(element('br',''));
             if(data.lab)control(row,kind,item,null,false,{lab:data.lab,watch});
             if(data.build){
@@ -171,7 +179,7 @@ export function agentCommitments(container,api,refresh) {
                     ...(kind==='release'&&{review:item.review}),
                     ...(candidate&&{candidate:{key:candidate.key,value:candidate.value}}),
                     ...(native&&{native:native.build?{access:'edit',build:native.build,...(native.group&&{group:true}),watch:native.watch.checked,until:Date.now()+86400000}:native.lab?{access:'read',lab:native.lab,watch:native.watch.checked,until:Date.now()+86400000}:native.explore?{access:'read',watch:true,explore:true,until:Date.now()+86400000}:
-                        {access:native.access.value,watch:native.watch.checked,until:Date.now()+Number(native.duration.value)*60000}}),
+                        {access:native.access.value,watch:native.watch.checked,until:Date.now()+Number(native.duration.value)*60000,...(native.strict.checked&&{distinctModel:true})}}),
                     ...(research&&{research:{until:Date.now()+86400000,...(scout&&{explore:true}),...(compare&&{integrated:data.integrated}),...(trial&&{trial:data.trial})}}),
                     ...(count&&{wait:{count:Number(count.value),until:Date.now()+Number(duration.value)*60000}}),
                     ...(item&&{id:item.id}),...(['accept','revise'].includes(kind)&&{messageId:data.candidate.id})};
@@ -196,7 +204,7 @@ export function agentCommitments(container,api,refresh) {
                         update(value,scope);return;
                     }
                     intent.grant=p.renewableGrant;intent.from=p.until;
-                    if(p.native)intent.native={access:p.access,watch:p.watch,until,...(p.build&&{build:p.build}),...(p.group&&{group:true}),...(p.lab&&{lab:p.lab}),...(p.explore&&{explore:true})};
+                    if(p.native)intent.native={access:p.access,watch:p.watch,until,...(p.independence==='distinct-model'&&{distinctModel:true}),...(p.build&&{build:p.build}),...(p.group&&{group:true}),...(p.lab&&{lab:p.lab}),...(p.explore&&{explore:true})};
                     else if(p.repository)intent.research={until,...(p.explore&&{explore:true}),...(p.integrated&&{integrated:p.integrated}),...(p.trial&&{trial:p.trial})};
                     else intent.wait={count:p.needed,until};
                 }
@@ -296,6 +304,8 @@ export function agentCommitments(container,api,refresh) {
             const info=item.progress;
             if(info) {
                 row.append(element('p',info.label+'　·　有效至 '+fmt(info.until)));
+                if(info.independence)row.append(element('p',info.independence==='distinct-model'?
+                    '独立上下文与不同模型标识，另须核实实际模型不同。':'独立上下文与不同模型标识，未承诺底层型号不同。'));
                 if(info.explore){
                     row.append(element('p',info.trial?'自主验证 · 合成任务 · 隔离运行':info.integrated?'对照 Integrated '+info.integrated.revision.slice(0,10)+' · 只读 · 不自动实施':'主动探索 · 只读 · 不自动立项'));
                     for(const o of info.opportunities){
