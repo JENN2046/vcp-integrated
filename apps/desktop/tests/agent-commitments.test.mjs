@@ -144,3 +144,22 @@ test('R3 proposal explains the two independent choices and signs the requested r
     assert.ok(native.until>=now+120000&&native.until<=Date.now()+120000);
     assert.equal(calls.length,1);
 });
+
+test('independent source is explicit, exact and no authority inheres in ordinary accept',async t=>{
+    const {render,button,calls,panel}=fixture(t);
+    render({candidate,mode:'offer'});
+    assert.equal(button('accept-independent-source'),null);
+    const binding={issuer:'a'.repeat(64),resource:crypto.randomUUID(),version:1};
+    render({candidate,mode:'offer',independentSource:binding});
+    assert.match(panel.textContent,new RegExp(binding.resource));
+    assert.equal(calls.length,0);
+    await button('accept').onclick();
+    assert.equal(calls.at(-1).intent.sourceIssuer,undefined);
+    await button('accept-independent-source').onclick();
+    assert.deepEqual(calls.at(-1).intent.sourceIssuer,binding);
+    assert.equal(calls.at(-1).intent.messageId,candidate.id);
+    assert.equal(calls.at(-1).intent.evidenceSource,'original-topic-owner-document-choice-v1');
+    assert.deepEqual(Object.keys(calls.at(-1).intent.native).sort(),['access','until','watch']);
+    assert.equal(calls.at(-1).intent.native.access,'read');
+    assert.equal(calls.at(-1).intent.native.watch,false);
+});

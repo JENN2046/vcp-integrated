@@ -20,7 +20,18 @@ through the native trusted commitment confirmation with
 `evidenceSource: "original-topic-owner-document-choice-v1"` and `sourceIssuer`
 equal to this exact object. The signer displays the exact scope; the CLI
 does not sign or modify the original duty. Existing signatures stay unchanged.
-There is not a desktop GUI for selecting this new source yet.
+In the persistent isolated desktop, only a verified configured source appears
+as a separate commissioning action. This does not change ordinary accept.
+To provision this narrowly, initialize a fresh short private lane with the
+CLI on the isolated host. Put only its receiver directory at
+`<isolated-state>/host/r3rx`, retaining ownership and mode 0700 and marking
+the transport token 0600; copy the public `binding.json` into that receiver
+at mode 0600. Keep the producer private, outside the Core-readable state.
+The CLI source must target that exact receiver, so use a trusted bind layout
+or explicitly update only the source-side private receiver-path configuration
+before starting its daemon. The persistent launcher infers nothing without
+the directory; malformed/missing binding never advertises this option.
+Check the exact fingerprint in the regular trusted confirmation dialog.
 
 Add these two settings to **only** the existing isolated Core configuration,
 then start/restart that isolated Core as usual with its normal signed-commitment

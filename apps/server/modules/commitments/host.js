@@ -87,9 +87,21 @@ function attach(core,origin,env) {
     const finalSourceDirectory=env.VCP_CORE_R3_FINAL_SOURCE_RECEIVER;
     if(finalSourceDirectory && env.VCP_CORE_R3_FINAL_SOURCE_ISOLATED==='1' && persistent){
         const commitments=core.commitments;
-        commitments.finalSourceOpening=require('./finalSourceIpc').receiver(commitments,finalSourceDirectory).then(endpoint=>{
+        const ipc=require('./finalSourceIpc');
+        commitments.sourceBindingRequired=env.VCP_CORE_R3_FINAL_SOURCE_BINDING_REQUIRED==='1';
+        commitments.finalSourceOpening=Promise.resolve().then(()=>{
+            let binding;
+            if(commitments.sourceBindingRequired){
+                binding=JSON.parse(ipc.read(ipc.pathFor(finalSourceDirectory,'binding.json')));
+                if(!require('./finalSource').bindingValid(binding))throw Error('Invalid isolated source binding');
+            }
+            return ipc.receiver(commitments,finalSourceDirectory).then(endpoint=>({endpoint,binding}));
+        }).then(({endpoint,binding})=>{
             if(commitments.progress.closed)endpoint.close();
-            else commitments.finalSourceReceiver=endpoint;
+            else {
+                commitments.finalSourceReceiver=endpoint;
+                commitments.configuredSourceBinding=binding;
+            }
         }).catch(error=>{commitments.finalSourceError=error.code||'R3_SOURCE_IPC_FAILED';});
     }
     core.commitments.progress.start();

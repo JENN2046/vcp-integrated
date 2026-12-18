@@ -169,10 +169,10 @@ export function agentCommitments(container,api,refresh) {
             label.append(period);parent.append(label);
             control(parent,'renew',item,null,false,null,period);
         }
-        function control(parent,kind,item,count,research=false,native,period,candidate,duration){
+        function control(parent,kind,item,count,research=false,native,period,candidate,duration,source){
             const trial=research==='trial',compare=trial||research==='compare',scout=compare||research==='explore';
-            const button=element('button',native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
-            button.type='button';button.disabled=pending;button.dataset.action=period?.type==='datetime-local'?'renew-precise':native?.group?'group-'+kind:native?.build?'build-'+kind:native?.lab?'lab-'+kind:trial?'trial-'+kind:compare?'compare-'+kind:scout?'public-explore-'+kind:native?.explore?'explore-'+kind:native?'native-'+kind:research?'research-'+kind:count&&!item?'accept-wait':kind;
+            const button=element('button',source?'接纳并等待这份独立资料':native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
+            button.type='button';button.disabled=pending;button.dataset.action=source?'accept-independent-source':period?.type==='datetime-local'?'renew-precise':native?.group?'group-'+kind:native?.build?'build-'+kind:native?.lab?'lab-'+kind:trial?'trial-'+kind:compare?'compare-'+kind:scout?'public-explore-'+kind:native?.explore?'explore-'+kind:native?'native-'+kind:research?'research-'+kind:count&&!item?'accept-wait':kind;
             button.onclick=async()=>{
                 if(selected!==current||!button.isConnected||pending)return;
                 const intent={kind,operationId:crypto.randomUUID(),expected:item?.version||0,
@@ -182,6 +182,8 @@ export function agentCommitments(container,api,refresh) {
                         {access:native.access.value,watch:native.watch.checked,until:Date.now()+Number(native.duration.value)*60000,...(native.strict.checked&&{distinctModel:true})}}),
                     ...(research&&{research:{until:Date.now()+86400000,...(scout&&{explore:true}),...(compare&&{integrated:data.integrated}),...(trial&&{trial:data.trial})}}),
                     ...(count&&{wait:{count:Number(count.value),until:Date.now()+Number(duration.value)*60000}}),
+                    ...(source&&{evidenceSource:'original-topic-owner-document-choice-v1',sourceIssuer:source,
+                        native:{access:'read',watch:false,until:Date.now()+Number(duration.value)*60000}}),
                     ...(item&&{id:item.id}),...(['accept','revise'].includes(kind)&&{messageId:data.candidate.id})};
                 if(kind.startsWith('activity')){
                     const now=Date.now();
@@ -270,6 +272,19 @@ export function agentCommitments(container,api,refresh) {
             next.append(element('p','普通对话和即时工作无需签署。点击后会先询问本人是否愿意，再由你签署。只接纳会记录目标，之后可以再授权。'));
             control(next,'accept');
             waiting(next);
+            if(data.independentSource){
+                const source=data.independentSource;
+                const box=element('div','');
+                box.append(element('p','已配置独立来源 · 公钥 '+source.issuer+' · 资料 '+source.resource+' · 版本 '+source.version));
+                const label=element('label','授权时长 ');
+                const duration=element('select','');
+                for(const [minutes,text] of [[60,'1 小时'],[120,'2 小时']]){
+                    const option=element('option',text);option.value=String(minutes);duration.append(option);
+                }
+                label.append(duration);box.append(label);
+                control(box,'accept',null,null,false,null,null,null,duration,source);
+                next.append(box);
+            }
             study(next,'accept');
             autonomous(next,'accept');
             panel.append(next);

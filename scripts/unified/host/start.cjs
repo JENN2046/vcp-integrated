@@ -48,6 +48,13 @@ function launch(vault,layout) {
         MultiModalModel: model, MultiModalPrompt: 'Describe both colors and layout of this synthetic test pattern in English in at least 30 words.',
         ApiRetries: '1', MaxVCPLoopNonStream: '5', MaxVCPLoopStream: '5'
     };
+    // A provisioner may expose only the private receiver, never the writer or source.
+    const receiver=path.join(host,'r3rx');
+    if(!cloud && fs.existsSync(receiver)){
+        env.VCP_CORE_R3_FINAL_SOURCE_ISOLATED='1';
+        env.VCP_CORE_R3_FINAL_SOURCE_RECEIVER=receiver;
+        env.VCP_CORE_R3_FINAL_SOURCE_BINDING_REQUIRED='1';
+    }
     const log = fs.openSync(host + '/server.log','a');
     const child = spawn('/usr/bin/bwrap',args,{ env, stdio: ['pipe','pipe',log,'pipe'] });
     fs.closeSync(log);

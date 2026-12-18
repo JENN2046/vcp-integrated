@@ -41,7 +41,9 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         if(subprocess){
             const dir=await fs.mkdtemp('/dev/shm/r3-ipc-');
             const binding=await sourceCommand('init',dir);
-            Object.assign(ctx,{VCP_CORE_R3_FINAL_SOURCE_ISOLATED:'1',VCP_CORE_R3_FINAL_SOURCE_RECEIVER:dir+'/receiver'});
+            await fs.writeFile(dir+'/receiver/binding.json',JSON.stringify(binding),{mode:0o600,flag:'wx'});
+            Object.assign(ctx,{VCP_CORE_R3_FINAL_SOURCE_ISOLATED:'1',VCP_CORE_R3_FINAL_SOURCE_RECEIVER:dir+'/receiver',
+                VCP_CORE_R3_FINAL_SOURCE_BINDING_REQUIRED:'1'});
             await f.restart();mount();
             await f.core.commitments.finalSourceOpening;
             assert(!f.core.commitments.finalSourceError);
@@ -204,6 +206,10 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
     test('R3 same-topic independent signed B finishes while A awaits evidence',async t=>{
         const {a,request,control,current,counts,call,provider,send,turns,f}=await sample(t,'wait');
         const [read,draft]=turns('Alpha');
+        if(gateway){
+            assert.deepEqual((await state(a)).independentSource,gateway.binding);
+            await assert.rejects(control(a,{...request,sourceIssuer:{...gateway.binding,version:2}}),{code:'R3_SOURCE_BINDING_MISMATCH'});
+        }
         scripted(provider,[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})]);
         await control(a,request);
         await until(()=>current().progress.state==='needsEvidence',()=>current().progress.state);
@@ -224,15 +230,20 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
     });
 
     for(const mode of ['deposit','choice','choice-revoke','choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend','choice-clock','choice-clock-expired','choice-clock-owner','choice-clock-rest','choice-source','choice-source-revoked','choice-source-expired','choice-source-writer-revoked','choice-source-cli'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
-        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call,change,producer,gateway,token,sourceOptions,stopWriter}=await sample(t,mode);
+        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call,change,producer,gateway,token,sourceOptions,stopWriter,state}=await sample(t,mode);
         const choosing=mode.startsWith('choice');
         const [read,draft]=turns('Alpha');
+        if(gateway){
+            assert.deepEqual((await state(a)).independentSource,gateway.binding);
+            await assert.rejects(control(a,{...request,sourceIssuer:{...gateway.binding,version:2}}),{code:'R3_SOURCE_BINDING_MISMATCH'});
+        }
         scripted(provider,[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})]);
         await control(a,request);
         await until(()=>current().progress.state==='needsEvidence',()=>current().progress.state);
         assert.equal((await view()).progress.evidenceReady,undefined);
         scripted(provider,['Document entered.']);
         const corroboration='Synthetic corroborating document B: verified 2 attendees.';
+        assert.equal((await state(a)).independentSource,undefined);
         const messageId=producer||gateway?null:await send(a,corroboration);
         if(producer||gateway){
             const isolation=await f.request('/core/api/personal/'+a.key+'/messages',{

@@ -171,6 +171,9 @@ class Commitments {
             ...(actor.kind==='desktop' && this.progress?.space && this.progress.spaceOwner===topic.ownerId && {nativeSpace:this.progress.space,lab:pm?.getServiceModule?.('ProjectForge')?.lab,build:pm?.getServiceModule?.('ProjectForge')?.build}),
             ...(actor.kind==='desktop' && this.progress?.reference && this.progress.spaceOwner===topic.ownerId &&
                 {integrated:require('./integrated').available(this.progress.reference),trial:this.progress.trial}),
+            ...(actor.kind==='desktop' && authority==='enrolled' && this.progress?.spaceOwner===topic.ownerId &&
+                this.configuredSourceBinding && !this.store.sourceBindingUsed(this.configuredSourceBinding) &&
+                {independentSource:this.configuredSourceBinding}),
             canExplorePublic:!!this.progress?.acceptance,canResearch:!!pm?.getServiceModule?.('R3Source'),
             ...(authority==='enrolled' && candidate && mode!=='query' && actor.kind==='desktop' && { candidate:{id:last.id,text:last.text} })};
     }
@@ -247,7 +250,11 @@ class Commitments {
         if(optIn!==undefined)check(accepting && ([ownerDocument,ownerDocumentChoice].includes(optIn)) &&
             request.native?.access==='read' && request.native?.watch===false && Object.keys(request.native).sort().join()==='access,until,watch');
         const sourceIssuer=request.sourceIssuer;
-        if(sourceIssuer!==undefined)check(accepting && optIn===ownerDocumentChoice && finalSource.bindingValid(sourceIssuer));
+        if(sourceIssuer!==undefined){
+            check(accepting && optIn===ownerDocumentChoice && finalSource.bindingValid(sourceIssuer));
+            if(this.sourceBindingRequired)check(actor.kind==='desktop' && this.progress?.spaceOwner===topic.ownerId &&
+                this.configuredSourceBinding && digest(sourceIssuer)===digest(this.configuredSourceBinding),'R3_SOURCE_BINDING_MISMATCH',409);
+        }
         const selfExtend=request.selfExtend, selfRevisit=request.selfRevisit, hardDeliveryDeadline=request.hardDeliveryDeadline;
         if(selfExtend!==undefined)check(accepting && optIn===ownerDocumentChoice && selfExtend===true);
         if(selfRevisit!==undefined)check(accepting && optIn===ownerDocumentChoice && selfRevisit===true);
@@ -392,6 +399,8 @@ class Commitments {
         check(!this.progress.closed && !this.core.runner.draining,'R3_SOURCE_DUTY_NOT_AVAILABLE',409);
         const record=envelope?.record;
         const binding={issuer:record?.issuer,resource:record?.resource,version:record?.version};
+        if(this.sourceBindingRequired)check(this.configuredSourceBinding &&
+            digest(binding)===digest(this.configuredSourceBinding),'R3_SOURCE_BINDING_MISMATCH',409);
         const proof=finalSource.readEnvelope(envelope,binding);
         let changed;
         this.store.write(()=>{
