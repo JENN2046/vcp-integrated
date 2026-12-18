@@ -12,6 +12,8 @@ const transitions = {
     revoke: { accepted: 'revoked', paused: 'revoked', withdrawn: 'revoked' },
     revise: { accepted: 'accepted', paused: 'paused' }
 };
+const ownerDocument='original-topic-owner-document-v1';
+const ownerDocumentChoice='original-topic-owner-document-choice-v1';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const check = (ok, code='RESPONSIBILITY_INVALID', status=400) => { if (!ok) throw fail(code,status); };
 const inquiry = /(?:咱们|我们|你|手头|还有|目前|现在|以前|先前|上回|上次|之前).{0,24}(?:答应|应下|接下|接了|接手|承诺|没做完|还没办|进行中|委托|托付|嘱托|跟到哪|进度如何|办到哪|挂着的事|还欠|待办).{0,15}[吗呢么哪些什？?了]|(?:你|诺宝).{0,15}(?:还在负责|负责(?:什么|哪些)|答应过|承诺过|在跟进|手里还有|负责着|在忙什么|接手了什么|还有哪些事)|(?:长期责任|长期委托|交代的事|让你(?:跟进|研究|负责|留意)的|哪些事.{0,6}负责|(?:之前|昨天|上次|先前).{0,12}(?:那件事|交代|委托).{0,12}(?:怎么样|进度|进展|结果))/u;
@@ -241,7 +243,7 @@ class Commitments {
         }
         const accepting=kind==='accept';
         const optIn=request.evidenceSource;
-        if(optIn!==undefined)check(accepting && optIn==='original-topic-owner-document-v1' &&
+        if(optIn!==undefined)check(accepting && ([ownerDocument,ownerDocumentChoice].includes(optIn)) &&
             request.native?.access==='read' && request.native?.watch===false && Object.keys(request.native).sort().join()==='access,until,watch');
         const sourceRequired=accepting||kind==='revise';
         const release=kind==='release';
@@ -352,7 +354,7 @@ class Commitments {
         const item=this.store.get(d.owner,d.id), p=item?.progress;
         check(item?.version===d.expected && item?.controller===d.controller &&
             item?.original?.topic===d.topic && item?.current?.topic===d.topic &&
-            item?.evidenceSource==='original-topic-owner-document-v1' && item.state==='accepted' &&
+            [ownerDocument,ownerDocumentChoice].includes(item?.evidenceSource) && item.state==='accepted' &&
             p?.policy?.access==='read' && p.policy.watch===false && p.policy.until>Date.now() &&
             !p.unresolved && !p.last && !this.progress.fulfillment(item) && !item.evidence &&
             (p.hold?.code==='R3_MORE_EVIDENCE' || (!p.hold && (p.state==='waiting' || ['author','review'].includes(p.pending?.phase)))),
@@ -361,21 +363,45 @@ class Commitments {
             'R3_EVIDENCE_SOURCE_INVALID');
         return item;
     }
-    // Internal reservation only. No transport or scheduler calls this until
-    // the original duty has an explicit, authorized selection path.
-    reserveReadyEvidence({owner,id,version,grant,receipt,review}){
+    verifiedReadyEvidence({owner,id,version,grant,receipt,review}){
+        const item=this.store.get(owner,id), p=item?.progress, e=item?.evidence;
+        check(item?.state==='accepted' && item.version===version && e?.version===version &&
+            p.grant===grant && e.grant===grant && e.operationId===receipt &&
+            p.policy.until>Date.now() && !p.pending && !p.unresolved && !p.last &&
+            !this.progress.fulfillment(item) && p.hold?.code==='R3_MORE_EVIDENCE' &&
+            typeof review==='string' && p.hold.checks.at(-1)?.review===review && !e.reservation,
+            'R3_EVIDENCE_NOT_READY',409);
+        this.progress.check(item);
+        const document=this.source(item.current.topic,e.id);
+        check(document && digest(document)===e.digest,'R3_EVIDENCE_SOURCE_INVALID',409);
+        return item;
+    }
+    // A stable, private identity for the original duty's chooser. This does not
+    // admit Work, read the document into a prompt, or set a schedule.
+    bindReadyEvidenceChoice(selection){
         return this.store.write(()=>{
-            const item=this.store.get(owner,id), p=item?.progress, e=item?.evidence;
-            check(item?.state==='accepted' && item.version===version && e?.version===version &&
-                p.grant===grant && e.grant===grant && e.operationId===receipt &&
-                p.policy.until>Date.now() && !p.pending && !p.unresolved && !p.last &&
-                !this.progress.fulfillment(item) && p.hold?.code==='R3_MORE_EVIDENCE' &&
-                typeof review==='string' && p.hold.checks.at(-1)?.review===review && !e.reservation,
-                'R3_EVIDENCE_NOT_READY',409);
-            this.progress.check(item);
-            const document=this.source(item.current.topic,e.id);
-            check(document && digest(document)===e.digest,'R3_EVIDENCE_SOURCE_INVALID',409);
-            e.reservation={review,at:Date.now()};
+            const {id,version,grant,receipt,review}=selection;
+            const item=this.verifiedReadyEvidence(selection);
+            const signed=this.store.prior(grant);
+            check(item.evidenceSource===ownerDocumentChoice && signed?.evidenceSource===ownerDocumentChoice,
+                'R3_EVIDENCE_CHOICE_NOT_GRANTED',409);
+            const e=item.evidence;
+            const key=digest([ownerDocumentChoice,item.owner,item.current.topic,id,version,grant,receipt,review,e.digest]);
+            if(e.choiceIntent)check(e.choiceIntent.key===key,'R3_EVIDENCE_NOT_READY',409);
+            else{
+                e.choiceIntent={key};
+                this.store.save(item);
+            }
+            return {key,id,version,grant,receipt,review};
+        });
+    }
+    // Internal reservation only; no transport or scheduler calls this.
+    reserveReadyEvidence(selection){
+        return this.store.write(()=>{
+            const {id,version,grant,receipt,review}=selection;
+            const item=this.verifiedReadyEvidence(selection);
+            check(item.evidenceSource!==ownerDocumentChoice,'R3_EVIDENCE_CHOICE_REQUIRED',409);
+            item.evidence.reservation={review,at:Date.now()};
             this.store.save(item);
             return {id,version,grant,receipt,review};
         });

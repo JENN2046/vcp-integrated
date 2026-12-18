@@ -20,7 +20,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         const messageId=await send(a,watch?'持续跟进资料变化，报告新版本。':'请只读核对这次资料并在此交付，不再跟进。');
         const revision=mode.startsWith('revise')?await send(b,'把委托改为只确认后续计划。'):null;
         const native={access:'read',watch,until:Date.now()+(mode==='expiry'?5500:90000)};
-        const request={kind:'accept',messageId,operationId:id,expected:0,native,...(mode==='deposit'&&{evidenceSource:'original-topic-owner-document-v1'})};
+        const request={kind:'accept',messageId,operationId:id,expected:0,native,...(['deposit','choice'].includes(mode)&&{evidenceSource:mode==='choice'?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'})};
         const current=()=>f.core.commitments.store.get('nobao',id);
         const view=async()=>(await state(b)).items.find(row=>row.id===id);
         const change=(kind,expected=1,extra={})=>control(b,{id,kind,operationId:randomUUID(),expected,...extra});
@@ -179,8 +179,8 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         for(const key of ['work','read','replies'])assert.equal(counts()[key],before[key]);
     });
 
-    test('R3 signed deposit records readiness without dispatch',async t=>{
-        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f}=await sample(t,'deposit');
+    for(const mode of ['deposit','choice'])test('R3 signed deposit records readiness without dispatch: '+mode,async t=>{
+        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f}=await sample(t,mode);
         const [read,draft]=turns('Alpha');
         scripted(provider,[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})]);
         await control(a,request);
@@ -204,6 +204,20 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         const selection={owner:'nobao',id:request.operationId,version:1,grant:request.operationId,
             receipt:deposit.operationId,review:beforeHold.checks.at(-1).review};
         const reserve=options=>f.core.commitments.reserveReadyEvidence(options);
+        const bind=options=>f.core.commitments.bindReadyEvidenceChoice(options);
+        if(mode==='choice'){
+            assert.throws(()=>bind({...selection,review:randomUUID()}),{code:'R3_EVIDENCE_NOT_READY'});
+            assert.throws(()=>reserve(selection),{code:'R3_EVIDENCE_CHOICE_REQUIRED'});
+            const selected=bind(selection);
+            assert.match(selected.key,/^[a-f0-9]{64}$/);
+            assert.equal(current().progress.due,null);
+            await rebuild();
+            assert.deepEqual(bind(selection),selected);
+            assert.equal((await view()).progress.evidenceReady,true);
+            assert.deepEqual(counts(),before);
+            return;
+        }
+        assert.throws(()=>bind(selection),{code:'R3_EVIDENCE_CHOICE_NOT_GRANTED'});
         assert.throws(()=>reserve({...selection,review:randomUUID()}),{code:'R3_EVIDENCE_NOT_READY'});
         assert.deepEqual(reserve(selection),{id:selection.id,version:1,grant:selection.grant,
             receipt:selection.receipt,review:selection.review});
