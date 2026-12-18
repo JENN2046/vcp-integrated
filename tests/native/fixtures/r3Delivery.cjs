@@ -20,7 +20,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         const messageId=await send(a,watch?'持续跟进资料变化，报告新版本。':'请只读核对这次资料并在此交付，不再跟进。');
         const revision=mode.startsWith('revise')?await send(b,'把委托改为只确认后续计划。'):null;
         const native={access:'read',watch,until:Date.now()+(mode==='expiry'?5500:90000)};
-        const request={kind:'accept',messageId,operationId:id,expected:0,native,...((mode==='deposit'||mode.startsWith('choice'))&&{evidenceSource:mode.startsWith('choice')?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'}),...(['choice-extend','choice-over-limit','choice-deadline'].includes(mode)&&{selfExtend:true}),...(mode==='choice-deadline'&&{hardDeliveryDeadline:native.until+3600000})};
+        const request={kind:'accept',messageId,operationId:id,expected:0,native,...((mode==='deposit'||mode.startsWith('choice'))&&{evidenceSource:mode.startsWith('choice')?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'}),...(['choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke'].includes(mode)&&{selfExtend:true}),...(mode==='choice-deadline'&&{hardDeliveryDeadline:native.until+3600000})};
         const current=()=>f.core.commitments.store.get('nobao',id);
         const view=async()=>(await state(b)).items.find(row=>row.id===id);
         const change=(kind,expected=1,extra={})=>control(b,{id,kind,operationId:randomUUID(),expected,...extra});
@@ -179,7 +179,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         for(const key of ['work','read','replies'])assert.equal(counts()[key],before[key]);
     });
 
-    for(const mode of ['deposit','choice','choice-revoke','choice-extend','choice-over-limit','choice-deadline'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
+    for(const mode of ['deposit','choice','choice-revoke','choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
         const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call,change}=await sample(t,mode);
         const choosing=mode.startsWith('choice');
         const [read,draft]=turns('Alpha');
@@ -244,25 +244,43 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             assert.deepEqual(counts(),rested);
             const choose=()=>f.core.commitments.beginReadyEvidenceChoice(selection);
             assert.throws(choose,{code:'R3_EVIDENCE_CHOICE_NO_OPPORTUNITY'});
-            const extensionMinutes=['choice-extend','choice-deadline'].includes(mode)?120:mode==='choice-over-limit'?121:null;
+            const extensionMinutes=['choice-extend','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend'].includes(mode)?120:mode==='choice-over-limit'?121:null;
             const laterReplies=['New interaction completed.',JSON.stringify({choice:'continue',...(extensionMinutes&&{extendMinutes:extensionMinutes})}),read,'源记录与补充资料一致，核实两人 [E1] [E0]',
                 JSON.stringify({decision:'pass',reason:'已分别复核两份原件',issue:'none',basis:['E1','E0']})];
             let finishReview, reviewerStarted=false;
-            if(mode==='choice-revoke'){
+            const actualNow=Date.now;
+            function clock(value){Date.now=()=>value;}
+            t.after(()=>{Date.now=actualNow;});
+            const controlled=['choice-revoke','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-extend'].includes(mode);
+            if(controlled){
                 const gate=new Promise(resolve=>{finishReview=resolve;});
                 t.after(finishReview);
                 provider.setReply(async(_body,res)=>{
                     const content=laterReplies.shift();
-                    if(!laterReplies.length){reviewerStarted=true;await gate;}
+                    if(laterReplies.length===(mode==='choice-expiry-race'?3:0)){reviewerStarted=true;await gate;}
                     res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
                 });
             }else scripted(provider,laterReplies);
             const laterWork=await call(a,'send',{requestId:randomUUID(),text:'Another ordinary task after our break.'});
-            if(['choice-over-limit','choice-deadline'].includes(mode)){
+            if(['choice-over-limit','choice-deadline','choice-legacy-extend'].includes(mode)){
                 await until(()=>current().evidence.choice?.choice==='invalid',()=>current().progress.state);
                 assert.equal(current().progress.selfExtension,undefined);
                 assert.equal(current().progress.due,null);
                 assert.deepEqual(counts(),{...before,work:before.work+2,model:before.model+3});
+                return;
+            }
+            if(mode==='choice-expiry-race'){
+                await until(()=>reviewerStarted,()=>current().progress.state);
+                const chooserId=current().progress.pending.work;
+                assert.equal(f.core.store.work(chooserId).status,'running');
+                clock(request.native.until);
+                finishReview();
+                await until(()=>!['running','queued'].includes(f.core.store.work(chooserId).status),()=>f.core.store.work(chooserId).status);
+                await until(()=>current().progress.due===null,()=>current().progress.state);
+                assert.equal(current().progress.selfExtension,undefined);
+                assert.deepEqual(counts(),{...before,work:before.work+2,model:before.model+3});
+                assert.throws(choose,{code:'R3_EVIDENCE_NOT_READY'});
+                Date.now=actualNow;
                 return;
             }
             await until(()=>current().evidence.choice?.choice==='continue',()=>current().progress.state);
@@ -274,22 +292,33 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             assert.notEqual(current().evidence.choice.work,firstDecision.id);
             const completedLater=f.core.store.work(laterWork.id);
             assert.equal(completedLater.status,'completed');
-            if(mode==='choice-revoke'){
+            if(controlled){
                 await until(()=>reviewerStarted,()=>current().progress.state);
                 const reviewId=current().progress.pending.work;
                 assert.equal(f.core.store.work(reviewId).status,'running');
-                await change('revoke');
-                finishReview();
-                await until(()=>['cancelled','review_required','failed'].includes(f.core.store.work(reviewId).status),
-                    ()=>f.core.store.work(reviewId).status);
-                await rebuild();
-                assert.equal((await view()).progress,undefined);
-                assert.throws(choose,{code:'R3_EVIDENCE_NOT_READY'});
-                assert.deepEqual(counts(),{...before,work:before.work+4,model:before.model+6,read:before.read+1});
-                return;
+                if(mode==='choice-extend'){
+                    clock(request.native.until+1);
+                    finishReview();
+                }else{
+                    if(mode==='choice-cutoff')clock(request.native.until+7200000);
+                    else await change('revoke');
+                    finishReview();
+                    await until(()=>!['running','queued'].includes(f.core.store.work(reviewId).status),
+                        ()=>f.core.store.work(reviewId).status);
+                    if(mode==='choice-cutoff')await until(()=>current().progress.due===null,()=>current().progress.state);
+                    assert.throws(choose,{code:'R3_EVIDENCE_NOT_READY'});
+                    assert.deepEqual(counts(),{...before,work:before.work+4,model:before.model+6,read:before.read+1});
+                    Date.now=actualNow;
+                    await rebuild();
+                    if(mode!=='choice-cutoff')assert.equal((await view()).progress,undefined);
+                    assert.throws(choose,{code:'R3_EVIDENCE_NOT_READY'});
+                    assert.equal(counts().replies,before.replies);
+                    return;
+                }
             }
             await until(()=>current().progress.last?.reply,()=>current().progress.state);
             const reply=current().progress.last.reply;
+            Date.now=actualNow;
             assert((await call(a,'messages')).messages.some(m=>m.id===reply && /核实两人/.test(m.content)));
             assert.deepEqual(current().progress.last.checks.at(-1).basis,['E0','E1']);
             assert((await view()).progress.fulfilled);
@@ -304,7 +333,10 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             await rebuild();
             assert.throws(choose,{code:'R3_EVIDENCE_NOT_READY'});
             assert.equal(current().progress.due,null);
-            if(mode==='choice-extend')assert.equal(current().progress.selfExtension.until,request.native.until+7200000);
+            if(mode==='choice-extend'){
+                assert.equal(current().progress.selfExtension.until,request.native.until+7200000);
+                assert((await view()).progress.fulfilled);
+            }
             assert.deepEqual(counts(),{...before,work:before.work+4,model:before.model+6,
                 read:before.read+1,replies:before.replies+1});
             return;

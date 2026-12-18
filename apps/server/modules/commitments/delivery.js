@@ -14,7 +14,7 @@ function reference(engine,item,output,verdict) {
     const intent=engine.store.db.prepare('SELECT version FROM sources WHERE message=? AND responsibility=?')
         .get(item.current.id,item.id);
     requireMatch(intent && t.author && t.work);
-    return {grant:p.grant,...(p.renewal&&{renewal:p.renewal}),intent:intent.version,source:item.current,
+    return {grant:p.grant,...(p.renewal&&{renewal:p.renewal}),intent:intent.version,source:item.current,...(p.selfExtension&&{extension:p.selfExtension}),
         version:t.version,hash:t.hash,manifest:t.manifest,workId:t.author,reviewId:t.work,
         output,verdict,contentHash:t.candidate};
 }
@@ -43,6 +43,25 @@ function lookup(engine,item,ref) {
             result.version===decision.expected+1 && result.version<=version);
     }
     const scope=policy.background;
+    let qualifiedUntil=scope.until;
+    if(ref.extension){
+        const x=ref.extension, chooser=core.work(x.work);
+        requireMatch(!renewal && signed.selfExtend===true && signed.kind==='accept' &&
+            signed.evidenceSource==='original-topic-owner-document-choice-v1' &&
+            x.grant===grant && x.version===version && x.from===scope.until && x.at<scope.until &&
+            x.until>scope.until && x.until<=scope.until+7200000 &&
+            (signed.hardDeliveryDeadline===undefined || x.until<=signed.hardDeliveryDeadline) &&
+            chooser?.status==='completed' && chooser.principal===principal && chooser.conversation_id===topic &&
+            chooser.user_message_id===source.id && chooser.created_at<=x.at);
+        const config=JSON.parse(chooser.frozen_config_json), privateChoice=core.privateOutput(chooser);
+        const decision=JSON.parse(privateChoice.content);
+        requireMatch(config.phase==='evidenceChoice' && config.privateResult===true &&
+            config.responsibility===item.id && config.owner===item.owner && config.version===version &&
+            privateChoice.hash===x.output && decision.choice==='continue' &&
+            Number.isSafeInteger(decision.extendMinutes) && decision.extendMinutes>0 && decision.extendMinutes<=120 &&
+            x.until===scope.until+decision.extendMinutes*60000);
+        qualifiedUntil=x.until;
+    }
     requireMatch(scope.review && scope.review.model!==scope.model && workId!==reviewId);
     const work=core.work(workId),review=core.work(reviewId);
     for(const w of [work,review]){
@@ -67,7 +86,7 @@ function lookup(engine,item,ref) {
     requireMatch(receipt.workId===workId && receipt.reviewId===reviewId && receipt.contentHash===contentHash &&
         !review.reply_message_id && receipt.replyId===work.reply_message_id && receipt.replyId==='reply_'+workId &&
         msg?.created_seq===receipt.seq && Number.isSafeInteger(receipt.at) &&
-        receipt.at>=review.created_at && receipt.at<=scope.until &&
+        receipt.at>=review.created_at && (ref.extension?receipt.at<qualifiedUntil:receipt.at<=qualifiedUntil) &&
         (ref.legacy?msg.created_at<=receipt.at:msg.created_at===receipt.at));
     return receipt;
 }
@@ -103,7 +122,7 @@ function fulfillment(engine,item) {
         const receipt=lookup(engine,item,ref),core=engine.core.store;
         const signed=engine.store.prior(p.renewal||p.grant);
         requireMatch(receipt && matches(p,ref,p.last) && digest(ref.source)===digest(item.current) &&
-            digest(signed.background)===digest(p.policy) && p.last.reportHash===ref.contentHash &&
+            digest(signed.background)===digest(p.policy) && (!p.selfExtension || digest(ref.extension)===digest(p.selfExtension)) && p.last.reportHash===ref.contentHash &&
             p.last.reviewer===p.policy.review.model && p.last.refs?.length &&
             p.last.work===ref.workId && p.last.reply===receipt.replyId && p.last.at===receipt.at &&
             !p.pending && !p.hold && !p.unresolved && !p.candidate);
