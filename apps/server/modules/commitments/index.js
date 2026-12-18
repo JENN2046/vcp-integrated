@@ -386,6 +386,10 @@ class Commitments {
     receiveFinalSource(source){
         const envelope=finalSource.FinalSource.prototype.envelope.call(source);
         check(envelope,'R3_SOURCE_FINAL_NOT_AVAILABLE',409);
+        return this.receiveFinalSourceEnvelope(envelope);
+    }
+    receiveFinalSourceEnvelope(envelope){
+        check(!this.progress.closed && !this.core.runner.draining,'R3_SOURCE_DUTY_NOT_AVAILABLE',409);
         const record=envelope?.record;
         const binding={issuer:record?.issuer,resource:record?.resource,version:record?.version};
         const proof=finalSource.readEnvelope(envelope,binding);
@@ -592,6 +596,6 @@ class Commitments {
         if(deposited)this.progress.hintReadyEvidence(deposited);
         return receipt;
     }
-    close(){this.progress?.drain();this.store.close();}
+    close(){this.finalSourceReceiver?.close();this.progress?.drain();this.store.close();}
 }
 module.exports={Commitments,isProposal,readOnlyNow};

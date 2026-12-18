@@ -84,6 +84,14 @@ function attach(core,origin,env) {
     }
     core.commitments.progress.reference=env.VCP_CORE_R3_INTEGRATED;
     if(env.VCP_CORE_R3_INTEGRATED)core.commitments.progress.trial=JSON.parse(env.VCP_CORE_R3_INTEGRATED).trial;
+    const finalSourceDirectory=env.VCP_CORE_R3_FINAL_SOURCE_RECEIVER;
+    if(finalSourceDirectory && env.VCP_CORE_R3_FINAL_SOURCE_ISOLATED==='1' && persistent){
+        const commitments=core.commitments;
+        commitments.finalSourceOpening=require('./finalSourceIpc').receiver(commitments,finalSourceDirectory).then(endpoint=>{
+            if(commitments.progress.closed)endpoint.close();
+            else commitments.finalSourceReceiver=endpoint;
+        }).catch(error=>{commitments.finalSourceError=error.code||'R3_SOURCE_IPC_FAILED';});
+    }
     core.commitments.progress.start();
 }
 module.exports={provision,attach};
