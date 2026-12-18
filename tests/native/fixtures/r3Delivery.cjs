@@ -180,7 +180,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
     });
 
     test('R3 signed deposit records readiness without dispatch',async t=>{
-        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns}=await sample(t,'deposit');
+        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f}=await sample(t,'deposit');
         const [read,draft]=turns('Alpha');
         scripted(provider,[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})]);
         await control(a,request);
@@ -200,6 +200,18 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         assert.equal((await view()).progress.evidenceReady,true);
         assert.deepEqual(current().progress.hold,beforeHold);
         assert.equal(current().progress.due,null);
+        assert.deepEqual(counts(),before);
+        const selection={owner:'nobao',id:request.operationId,version:1,grant:request.operationId,
+            receipt:deposit.operationId,review:beforeHold.checks.at(-1).review};
+        const reserve=options=>f.core.commitments.reserveReadyEvidence(options);
+        assert.throws(()=>reserve({...selection,review:randomUUID()}),{code:'R3_EVIDENCE_NOT_READY'});
+        assert.deepEqual(reserve(selection),{id:selection.id,version:1,grant:selection.grant,
+            receipt:selection.receipt,review:selection.review});
+        assert.equal((await view()).progress.evidenceReady,undefined);
+        await rebuild();
+        assert.throws(()=>reserve(selection),{code:'R3_EVIDENCE_NOT_READY'});
+        assert.equal(current().progress.due,null);
+        assert.deepEqual(current().progress.hold,beforeHold);
         assert.deepEqual(counts(),before);
     });
 

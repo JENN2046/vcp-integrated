@@ -454,7 +454,7 @@ class Progress {
         return {
             ...(p.policy.review&&{reviewer:p.policy.review.model,independence:p.policy.review.independence,decision:heldFeedback?waitFeedback?.text:p.hold?.reason,
                 ...(waitFeedback&&{evidenceGap:waitFeedback.category}),
-                ...(waitFeedback && item.state==='accepted' && p.policy.until>Date.now() && item.evidence?.version===item.version && item.evidence.grant===p.grant && {evidenceReady:true}),
+                ...(waitFeedback && item.state==='accepted' && p.policy.until>Date.now() && item.evidence?.version===item.version && item.evidence.grant===p.grant && !item.evidence.reservation && {evidenceReady:true}),
                 feedback:p.pending?.feedback?.reason,round:p.pending?.authors?.length||0}),
             state,unresolved:p.unresolved,...(providerIssue&&{providerIssue}),label:label+(!isPublic(p)&&!autonomous.native(p)&&state==='waiting'?'（'+p.count+'/'+p.policy.count+'）':''),
             ...(completion==='fulfilled'&&{fulfilled:true}),

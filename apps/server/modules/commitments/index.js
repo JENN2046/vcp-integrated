@@ -361,6 +361,25 @@ class Commitments {
             'R3_EVIDENCE_SOURCE_INVALID');
         return item;
     }
+    // Internal reservation only. No transport or scheduler calls this until
+    // the original duty has an explicit, authorized selection path.
+    reserveReadyEvidence({owner,id,version,grant,receipt,review}){
+        return this.store.write(()=>{
+            const item=this.store.get(owner,id), p=item?.progress, e=item?.evidence;
+            check(item?.state==='accepted' && item.version===version && e?.version===version &&
+                p.grant===grant && e.grant===grant && e.operationId===receipt &&
+                p.policy.until>Date.now() && !p.pending && !p.unresolved && !p.last &&
+                !this.progress.fulfillment(item) && p.hold?.code==='R3_MORE_EVIDENCE' &&
+                typeof review==='string' && p.hold.checks.at(-1)?.review===review && !e.reservation,
+                'R3_EVIDENCE_NOT_READY',409);
+            this.progress.check(item);
+            const document=this.source(item.current.topic,e.id);
+            check(document && digest(document)===e.digest,'R3_EVIDENCE_SOURCE_INVALID',409);
+            e.reservation={review,at:Date.now()};
+            this.store.save(item);
+            return {id,version,grant,receipt,review};
+        });
+    }
     async handle(actor,topic,body,path,deadline=Date.now()+1500) {
         const {request,sessionId,proof}=body||{};
         let controller;
