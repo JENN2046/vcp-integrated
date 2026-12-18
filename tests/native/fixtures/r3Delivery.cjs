@@ -180,7 +180,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
     });
 
     for(const mode of ['deposit','choice'])test('R3 signed deposit records readiness without dispatch: '+mode,async t=>{
-        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f}=await sample(t,mode);
+        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call}=await sample(t,mode);
         const [read,draft]=turns('Alpha');
         scripted(provider,[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})]);
         await control(a,request);
@@ -224,19 +224,30 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             assert.equal(current().progress.due,null);
             assert.deepEqual(counts(),{...before,work:before.work+1,model:before.model+1});
             await rebuild();
-            scripted(provider,['{"choice":"continue"}']);
+            scripted(provider,['{"choice":"continue"}',read,'源记录与补充资料一致，核实两人 [E1] [E0]',
+                JSON.stringify({decision:'pass',reason:'已分别复核两份原件',issue:'none',basis:['E1','E0']})]);
             const nextDecision=choose();
             await until(()=>current().evidence.choice?.choice==='continue',()=>current().progress.state);
             assert.notEqual(nextDecision.id,firstDecision.id);
             assert.equal(current().evidence.choice.work,nextDecision.id);
-            assert.equal((await view()).progress.evidenceReady,undefined);
-            assert.equal((await view()).progress.evidenceContinuationChosen,true);
-            for(const packet of provider.calls.slice(-2))
+            await until(()=>current().progress.last?.reply,()=>current().progress.state);
+            const reply=current().progress.last.reply;
+            assert((await call(a,'messages')).messages.some(m=>m.id===reply && /核实两人/.test(m.content)));
+            assert.deepEqual(current().progress.last.checks.at(-1).basis,['E0','E1']);
+            assert((await view()).progress.fulfilled);
+            const newCalls=provider.calls.slice(before.model);
+            assert.equal(newCalls.length,5);
+            for(const packet of newCalls.slice(0,2))
                 assert.doesNotMatch(JSON.stringify(packet.messages),/Synthetic corroborating document B/);
+            for(const packet of newCalls.slice(3))
+                assert.match(JSON.stringify(packet.messages),/Synthetic corroborating document B/);
+            assert.equal(newCalls.at(-1).model,'review-model');
+            assert.notEqual(newCalls.at(-2).model,newCalls.at(-1).model);
             await rebuild();
-            assert.throws(choose,{code:'R3_EVIDENCE_CHOICE_SETTLED'});
+            assert.throws(choose,{code:'R3_EVIDENCE_NOT_READY'});
             assert.equal(current().progress.due,null);
-            assert.deepEqual(counts(),{...before,work:before.work+2,model:before.model+2});
+            assert.deepEqual(counts(),{...before,work:before.work+4,model:before.model+5,
+                read:before.read+1,replies:before.replies+1});
             return;
         }
         assert.throws(()=>bind(selection),{code:'R3_EVIDENCE_CHOICE_NOT_GRANTED'});

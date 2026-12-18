@@ -199,6 +199,8 @@ class Acceptance {
             if(p.policy.build)development.attempts(t,sources);
             if(p.policy.lab)lab.verify(t,sources);
             ensure(sources.length,'R3_NO_PRIMARY_SOURCE');
+            const supplement=this.engine.supplementalEvidence(item);
+            if(supplement)sources.push({...supplement,text:clean(supplement.text)});
             return sources;
         }
         if(!isPublic(p)){
@@ -256,6 +258,7 @@ class Acceptance {
         const discovery=item.progress.policy.explore?exploration.parse(output.content,isPublic(item.progress)?sources:null,item.progress.policy.integrated,item.progress.policy.trial):null;
         const parsed=citations(discovery?.text||output.content,sources);
         ensure(parsed.text&&!/<<<\s*\[|\[END_TOOL_REQUEST\]/i.test(parsed.text),'R3_UNFINISHED_DRAFT');
+        if(t.supplement)ensure(parsed.mentions.includes('E0'),'R3_BASIS_INCOMPLETE');
         return {...parsed,discovery,raw:output.hash,hash:digest(parsed.text)};
     }
     revision(item) {
@@ -311,7 +314,7 @@ class Acceptance {
         }
         delete p.hold;
         p.pending={hash:data.hash,version:item.version,refs:data.refs,authors:[],checks:[],
-            ...(autonomous.native(p)&&{snapshot:data.snapshot}),...(p.policy.group&&{directories:data.directories}),...(p.policy.explore&&{inputs:data.inputs}),
+            ...(autonomous.native(p)&&{snapshot:data.snapshot}),...(data.supplement&&{supplement:data.supplement}),...(p.policy.group&&{directories:data.directories}),...(p.policy.explore&&{inputs:data.inputs}),
             ...(isPublic(p)&&{head:data.head,base:data.base})};
         this.prepare(item,'draft');
     }
