@@ -215,6 +215,28 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             assert.deepEqual(bind(selection),selected);
             assert.equal((await view()).progress.evidenceReady,true);
             assert.deepEqual(counts(),before);
+            const choose=()=>f.core.commitments.beginReadyEvidenceChoice(selection);
+            scripted(provider,['{"choice":"rest"}']);
+            const firstDecision=choose();
+            await until(()=>current().evidence.choice?.choice==='rest',()=>JSON.stringify({state:current().progress.state,error:current().progress.error,work:f.core.store.work(firstDecision.id)?.status,code:f.core.store.work(firstDecision.id)?.error_code,choice:current().evidence.choice,counts:counts()}));
+            assert.equal(current().evidence.choice.work,firstDecision.id);
+            assert.equal((await view()).progress.evidenceReady,true);
+            assert.equal(current().progress.due,null);
+            assert.deepEqual(counts(),{...before,work:before.work+1,model:before.model+1});
+            await rebuild();
+            scripted(provider,['{"choice":"continue"}']);
+            const nextDecision=choose();
+            await until(()=>current().evidence.choice?.choice==='continue',()=>current().progress.state);
+            assert.notEqual(nextDecision.id,firstDecision.id);
+            assert.equal(current().evidence.choice.work,nextDecision.id);
+            assert.equal((await view()).progress.evidenceReady,undefined);
+            assert.equal((await view()).progress.evidenceContinuationChosen,true);
+            for(const packet of provider.calls.slice(-2))
+                assert.doesNotMatch(JSON.stringify(packet.messages),/Synthetic corroborating document B/);
+            await rebuild();
+            assert.throws(choose,{code:'R3_EVIDENCE_CHOICE_SETTLED'});
+            assert.equal(current().progress.due,null);
+            assert.deepEqual(counts(),{...before,work:before.work+2,model:before.model+2});
             return;
         }
         assert.throws(()=>bind(selection),{code:'R3_EVIDENCE_CHOICE_NOT_GRANTED'});

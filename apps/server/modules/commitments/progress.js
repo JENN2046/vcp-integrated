@@ -169,10 +169,15 @@ class Progress {
             work.user_message_id===item.current.id && work.request_id===p.pending?.requestId &&
             p.pending.version===item.version && config.version===item.version && config.evidence===p.pending.hash &&
             Boolean(config.privateResult)===!!p.policy.review && config.phase===p.pending.phase &&
-            Boolean(config.nativeWorkspace)===(autonomous.native(p)&&config.phase!=='review') &&
+            Boolean(config.nativeWorkspace)===(autonomous.native(p)&&!['review','evidenceChoice'].includes(config.phase)) &&
             Boolean(config.research)===(isPublic(p) && config.phase!=='review') &&
             config.model===(config.phase==='review'?p.policy.review.model:p.policy.model) &&
             (!p.pending.work||work.id===p.pending.work));
+        if(config.phase==='evidenceChoice'){
+            const e=item.evidence, doc=e && this.domain.source(item.current.topic,e.id);
+            requireValid(e?.choiceIntent?.key===config.evidence && e.version===item.version &&
+                e.grant===p.grant && doc && digest(doc)===e.digest,'R3_EVIDENCE_SOURCE_INVALID');
+        }
         return {item,p,topic,goal};
     }
     authority(work) {
@@ -310,6 +315,10 @@ class Progress {
     packet(work) {
         const {p,goal,item,body}=this.load(work);
         if(body)return body;
+        if(p.pending?.phase==='evidenceChoice')return {model:p.policy.model,stream:false,max_tokens:64,messages:[
+            {role:'system',content:'Private scheduling decision for the same original duty. A verified supplemental document is ready. Return exactly {"choice":"rest"} or {"choice":"continue"}. Do not use tools or write a report.'},
+            {role:'user',content:'Choose whether to continue this duty or defer it.'}
+        ]};
         if(p.policy.review)return this.acceptance.packet(item,goal);
         const data=inbox.snapshot(this.root,p.grant);
         requireValid(data.hash===p.pending.hash && data.count>=p.policy.count,'SOURCE_CHANGED');
@@ -458,7 +467,8 @@ class Progress {
         return {
             ...(p.policy.review&&{reviewer:p.policy.review.model,independence:p.policy.review.independence,decision:heldFeedback?waitFeedback?.text:p.hold?.reason,
                 ...(waitFeedback&&{evidenceGap:waitFeedback.category}),
-                ...(evidenceReady && {evidenceReady:true}),
+                ...(evidenceReady && item.evidence?.choice?.choice!=='continue' && {evidenceReady:true}),
+                ...(evidenceReady && item.evidence?.choice?.choice==='continue' && {evidenceContinuationChosen:true}),
                 feedback:p.pending?.feedback?.reason,round:p.pending?.authors?.length||0}),
             state,unresolved:p.unresolved,...(providerIssue&&{providerIssue}),label:label+(!isPublic(p)&&!autonomous.native(p)&&state==='waiting'?'（'+p.count+'/'+p.policy.count+'）':''),
             ...(completion==='fulfilled'&&{fulfilled:true}),
@@ -721,6 +731,17 @@ class Progress {
                     return this.save(item,task.phase||'processing',now+(task.phase?250:750));
                 }
                 if(w.status==='completed') {
+                    if(task.phase==='evidenceChoice'){
+                        let choice;
+                        try{
+                            this.load(w);
+                            const result=JSON.parse(core.privateOutput(w).content);
+                            if(Object.keys(result).join()==='choice' && ['rest','continue'].includes(result.choice))choice=result.choice;
+                        }catch{}
+                        item.evidence.choice={choice:choice||'invalid',round:task.round,work:w.id};
+                        delete p.pending;
+                        return this.save(item,'needsEvidence');
+                    }
                     if(p.policy.review)return this.acceptance.complete(item,w);
                     if(isPublic(p) && !task.refs.some(r=>r.lines?.length))return this.save(item,'blocked');
                     p.last={hash:task.hash,refs:task.refs,work:id,reply:w.reply_message_id,at:now};
@@ -735,7 +756,7 @@ class Progress {
                     delete p.pending;
                     if(task.version===item.version) return this.save(item,'blocked');
                 }
-            } else if(task.work) return this.save(item,'unknown');
+            } else if(task.work || task.phase==='evidenceChoice') return this.save(item,'unknown');
             else if(task.rejectedWork){
                 if(task.version!==item.version)return this.save(item,'blocked');
                 const {topic}=this.check(item);

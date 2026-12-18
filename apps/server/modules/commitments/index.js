@@ -395,6 +395,30 @@ class Commitments {
             return {key,id,version,grant,receipt,review};
         });
     }
+    // Trusted in-process selection point. No HTTP route or timer starts it.
+    beginReadyEvidenceChoice(selection){
+        const bound=this.bindReadyEvidenceChoice(selection);
+        const item=this.verifiedReadyEvidence(selection);
+        const {topic}=this.progress.check(item), p=item.progress, e=item.evidence;
+        check(!this.progress.busy(item,topic),'R3_EVIDENCE_CHOICE_BUSY',409);
+        const round=e.choice?.choice==='rest'?2:1;
+        check(!e.choice || e.choice.choice==='rest' && e.choice.round===1,'R3_EVIDENCE_CHOICE_SETTLED',409);
+        const requestId=digest([bound.key,round]);
+        p.pending={phase:'evidenceChoice',requestId,version:item.version,hash:bound.key,round};
+        this.progress.save(item,'evidenceChoice');
+        const result=this.core.store.admit(topic,topic.actor.principal,requestId,
+            {responsibility:item.id,version:item.version,hash:bound.key,phase:'evidenceChoice'},()=>{
+                this.progress.check(item);
+                return {config:{model:p.policy.model,owner:item.owner,responsibility:item.id,version:item.version,
+                    evidence:bound.key,privateResult:true,phase:'evidenceChoice'},sourceMessageId:item.current.id,attachments:[]};
+            });
+        p.pending.work=result.workId;
+        // This due time observes an already-admitted Work; it cannot initiate a choice.
+        this.progress.save(item,'evidenceChoice',Date.now()+250);
+        this.progress.schedule();
+        this.core.runner.wake();
+        return {id:result.workId,requestId};
+    }
     // Internal reservation only; no transport or scheduler calls this.
     reserveReadyEvidence(selection){
         return this.store.write(()=>{
