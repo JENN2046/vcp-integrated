@@ -245,6 +245,9 @@ class Commitments {
         const optIn=request.evidenceSource;
         if(optIn!==undefined)check(accepting && ([ownerDocument,ownerDocumentChoice].includes(optIn)) &&
             request.native?.access==='read' && request.native?.watch===false && Object.keys(request.native).sort().join()==='access,until,watch');
+        const selfExtend=request.selfExtend, hardDeliveryDeadline=request.hardDeliveryDeadline;
+        if(selfExtend!==undefined)check(accepting && optIn===ownerDocumentChoice && selfExtend===true);
+        if(hardDeliveryDeadline!==undefined)check(selfExtend===true && Number.isSafeInteger(hardDeliveryDeadline) && hardDeliveryDeadline>Date.now());
         const sourceRequired=accepting||kind==='revise';
         const release=kind==='release';
         const dismiss=kind==='dismiss';
@@ -275,10 +278,10 @@ class Commitments {
             background.count>0 && background.count<=12 && Number.isSafeInteger(background.until));
         if(kind==='enable'||renew)check(!!background);
         check(typeof kind==='string' && (accepting || Object.hasOwn(transitions,kind) && typeof id==='string' && uuid.test(id)));
-        check(Object.keys(request).sort().join()===['kind','operationId','expected',...(optIn?['evidenceSource']:[]),...(!accepting?['id']:[]),
+        check(Object.keys(request).sort().join()===['kind','operationId','expected',...(optIn?['evidenceSource']:[]),...(selfExtend?['selfExtend']:[]),...(hardDeliveryDeadline!==undefined?['hardDeliveryDeadline']:[]),...(!accepting?['id']:[]),
             ...(dismiss?['candidate']:[]),...(renew?['grant','from']:[]),...(sourceRequired?['messageId']:[]),...(background?[native?'native':investigate?'research':'wait']:[]),...(release?['review']:[])].sort().join());
         const owner=topic.ownerId;
-        const base={...(optIn&&{evidenceSource:optIn}),...(dismiss&&{candidate:request.candidate}),...(renew&&{grant:request.grant,from:request.from}),workspace:topic.workspace,storageId:this.core.store.storageId,domain:this.store.id,
+        const base={...(optIn&&{evidenceSource:optIn}),...(selfExtend&&{selfExtend:true}),...(hardDeliveryDeadline!==undefined&&{hardDeliveryDeadline}),...(dismiss&&{candidate:request.candidate}),...(renew&&{grant:request.grant,from:request.from}),workspace:topic.workspace,storageId:this.core.store.storageId,domain:this.store.id,
             principal:actor.principal,controller,owner,topic:topic.key,operationId,kind,expected,id:accepting?operationId:id};
         const prior=this.store.prior(operationId) || (release && this.progress.released(request)?.decision);
         if(prior) {
@@ -355,7 +358,7 @@ class Commitments {
         check(item?.version===d.expected && item?.controller===d.controller &&
             item?.original?.topic===d.topic && item?.current?.topic===d.topic &&
             [ownerDocument,ownerDocumentChoice].includes(item?.evidenceSource) && item.state==='accepted' &&
-            p?.policy?.access==='read' && p.policy.watch===false && p.policy.until>Date.now() &&
+            p?.policy?.access==='read' && p.policy.watch===false && this.progress.effectiveUntil(item)>Date.now() &&
             !p.unresolved && !p.last && !this.progress.fulfillment(item) && !item.evidence &&
             (p.hold?.code==='R3_MORE_EVIDENCE' || (!p.hold && (p.state==='waiting' || ['author','review'].includes(p.pending?.phase)))),
             'R3_EVIDENCE_SCOPE_CHANGED',409);
@@ -367,7 +370,7 @@ class Commitments {
         const item=this.store.get(owner,id), p=item?.progress, e=item?.evidence;
         check(item?.state==='accepted' && item.version===version && e?.version===version &&
             p.grant===grant && e.grant===grant && e.operationId===receipt &&
-            p.policy.until>Date.now() && !p.pending && !p.unresolved && !p.last &&
+            this.progress.effectiveUntil(item)>Date.now() && !p.pending && !p.unresolved && !p.last &&
             !this.progress.fulfillment(item) && p.hold?.code==='R3_MORE_EVIDENCE' &&
             typeof review==='string' && p.hold.checks.at(-1)?.review===review && !e.reservation,
             'R3_EVIDENCE_NOT_READY',409);
@@ -515,6 +518,7 @@ class Commitments {
             } else if (old?.progress && !d.source) {
                 item.progress={...old.progress,due:state==='accepted'?item.at:null};
             }
+            if(item.progress?.selfExtension)delete item.progress.selfExtension;
             changed={old};
             if(d.source)this.store.db.prepare('INSERT INTO sources VALUES (?,?,?)').run(d.source.id,item.id,item.version);
             this.store.save(item);

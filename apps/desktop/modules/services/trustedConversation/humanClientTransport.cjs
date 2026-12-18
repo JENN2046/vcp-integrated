@@ -138,7 +138,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
             const expectedDecision={owner,topic,workspace,storageId,controller,domain:d.domain,
                 scope:kind==='dismiss'?'dismiss-opportunity-v1':renew?'renew-background-v1':
                     request.research?.trial?'integrated-experiment-v1':request.research?.integrated?'integrated-comparison-v1':request.research?.explore?'public-exploration-v1':request.native?.group?'workspace-development-group-v1':request.native?.build?'workspace-development-v1':request.native?.lab?'workspace-experiment-v1':request.native?.explore?'native-exploration-v1':kind==='release'?'inbox-review-v1':request.native?'native-workspace-v1':request.research?'agent-public-tree-v1':request.wait?'agent-inbox-v1':'agent-workspace-chat-only-v1',principal:'desktop:'+deviceId,
-                ...(request.evidenceSource&&{evidenceSource:request.evidenceSource}),...(renew&&{grant:request.grant,from:request.from}),kind,operationId,expected,id:kind==='accept'?operationId:id,
+                ...(request.evidenceSource&&{evidenceSource:request.evidenceSource}),...(request.selfExtend===true&&{selfExtend:true}),...(request.hardDeliveryDeadline!==undefined&&{hardDeliveryDeadline:request.hardDeliveryDeadline}),...(renew&&{grant:request.grant,from:request.from}),kind,operationId,expected,id:kind==='accept'?operationId:id,
                 ...(source && {source}),...(id && {previousDigest:hash(canonical(previous))})};
             if(kind==='dismiss'){
                 if (!request.candidate || !/^[a-f0-9]{64}$/.test(request.candidate.key) ||

@@ -121,9 +121,30 @@ class Progress {
     fulfillment(item) {
         return delivery.fulfillment(this,item);
     }
+    effectiveUntil(item) {
+        const p=item.progress,x=p.selfExtension,until=p.policy.until;
+        if(!x)return until;
+        const grant=this.store.prior(p.grant), work=this.core.store.work(x.work);
+        const original=grant?.background?.until;
+        requireValid(grant?.kind==='accept' && grant.selfExtend===true && !p.renewal &&
+            grant.evidenceSource==='original-topic-owner-document-choice-v1' &&
+            grant.id===item.id && grant.owner===item.owner && grant.topic===item.current.topic &&
+            x.version===item.version && x.grant===p.grant && x.from===original && original===until &&
+            x.at<original && x.until>original && x.until<=original+7200000 &&
+            (grant.hardDeliveryDeadline===undefined || x.until<=grant.hardDeliveryDeadline) &&
+            work?.status==='completed' && work.principal==='r3:'+p.grant && work.conversation_id===item.current.topic &&
+            item.evidence?.choice?.work===work.id && item.evidence.choice.choice==='continue' &&
+            JSON.parse(work.frozen_config_json).phase==='evidenceChoice','R3_SELF_EXTENSION_INVALID');
+        const output=this.core.store.privateOutput(work), decision=JSON.parse(output.content);
+        requireValid(output.hash===x.output && decision.choice==='continue' &&
+            Number.isSafeInteger(decision.extendMinutes) && x.until===original+60000*decision.extendMinutes,
+            'R3_SELF_EXTENSION_INVALID');
+        this.store.receipt(grant);
+        return x.until;
+    }
     check(item,renewing=false) {
         const p=item?.progress;
-        requireValid(!this.closed && p && item.state==='accepted' && (renewing || p.policy.until>Date.now()));
+        requireValid(!this.closed && p && item.state==='accepted' && (renewing || this.effectiveUntil(item)>Date.now()));
         requireValid(!this.fulfillment(item),'R3_DELIVERY_CLOSED');
         const grant=this.store.prior(p.renewal||p.grant);
         if(p.renewal){
@@ -332,7 +353,8 @@ class Progress {
         const {p,goal,item,body}=this.load(work);
         if(body)return body;
         if(p.pending?.phase==='evidenceChoice')return {model:p.policy.model,stream:false,max_tokens:64,messages:[
-            {role:'system',content:'Private scheduling decision for the same original duty. A verified supplemental document is ready. Return exactly {"choice":"rest"} or {"choice":"continue"}. Do not use tools or write a report.'},
+            {role:'system',content:'Private scheduling decision for the same original duty. A verified supplemental document is ready. Return exactly {"choice":"rest"} or {"choice":"continue"}. Do not use tools or write a report.'+
+                (this.store.prior(p.grant)?.selfExtend===true && !p.selfExtension?' Only if needed, continue may include "extendMinutes": a positive integer up to 120; this is one use before the original authorization expires.':'')},
             {role:'user',content:'Choose whether to continue this duty or defer it.'}
         ]};
         if(p.policy.review)return this.acceptance.packet(item,goal);
@@ -363,8 +385,8 @@ class Progress {
         p.state=state;
         // Post-deadline cancellation settlement must not be clamped back
         // to a past deadline. Only the expired state may wait past it.
-        p.due=item.state!=='accepted' || state==='delivered' && p.policy.until<=Date.now()?null:
-            due===null || state==='expired'?due:Math.min(due,p.policy.until);
+        p.due=item.state!=='accepted' || state==='delivered' && this.effectiveUntil(item)<=Date.now()?null:
+            due===null || state==='expired'?due:Math.min(due,this.effectiveUntil(item));
         this.store.save(item);
         if(state==='unknown' && !p.deliveryPending && this.recoveryEnabled && p.pending?.work){
             const work=this.core.store.work(p.pending.work);
@@ -472,7 +494,7 @@ class Progress {
         const completion=this.fulfillment(item);
         const heldFeedback=oneOffEvidenceFeedback(p);
         const waitFeedback=state==='needsEvidence'&&!completion?heldFeedback:undefined;
-        const deposited=waitFeedback && item.state==='accepted' && p.policy.until>Date.now() &&
+        const deposited=waitFeedback && item.state==='accepted' && this.effectiveUntil(item)>Date.now() &&
             item.evidence?.version===item.version && item.evidence.grant===p.grant && !item.evidence.reservation;
         const document=deposited && this.domain.source(item.current.topic,item.evidence.id);
         const evidenceReady=!!document && digest(document)===item.evidence.digest;
@@ -492,7 +514,7 @@ class Progress {
             ...(!completion && actor.kind==='desktop' && item.state==='accepted' && !p.pending && !p.unresolved &&
                 !this.review(item) && {renewableGrant:p.grant}),
             ...(p.renewal && {renewed:true}),
-            count:p.count,needed:p.policy.count,until:p.policy.until,checked:p.checked,due:p.due,
+            count:p.count,needed:p.policy.count,until:this.effectiveUntil(item),...(p.selfExtension&&{selfExtended:true}),checked:p.checked,due:p.due,
             ...(p.policy.integrated&&{integrated:p.policy.integrated,...(p.policy.trial&&{trial:p.policy.trial})}),
             ...(p.policy.explore&&{explore:true,opportunities:this.opportunities(item),canDismiss:!p.pending}),
             ...(autonomous.native(p)?{native:true,access:p.policy.access,watch:p.policy.watch,...(p.policy.group&&{group:true,heldCandidate:p.hold?.prepared,groupOperation:p.pending?.groupOperation||p.unresolved?.groupOperation}),...(p.policy.build&&{build:p.policy.build,written:p.pending?.applied||p.hold?.applied}),...(p.policy.lab&&{lab:p.policy.lab}),
@@ -623,9 +645,9 @@ class Progress {
                         'PRIVATE_RESULT_UNCONFIRMED','R3_UNFINISHED_DRAFT','R3_NO_PRIMARY_SOURCE','R3_REVIEW_FORMAT','R3_BASIS_INCOMPLETE'].includes(e.code)){
                         this.acceptance.hold(item,e.code,'当前依据或评审结论无法核实，未交付。');continue;
                     }
-                    if(p.policy.until<=Date.now() || ['R3_FENCED','SOURCE_UNAVAILABLE','CORE_TOPIC_NOT_FOUND','R3_MODEL_CHANGED','R3_SPACE_CHANGED','R3_REFERENCE_CHANGED'].includes(p.error)){
+                    if(this.effectiveUntil(item)<=Date.now() || ['R3_FENCED','SOURCE_UNAVAILABLE','CORE_TOPIC_NOT_FOUND','R3_MODEL_CHANGED','R3_SPACE_CHANGED','R3_REFERENCE_CHANGED'].includes(p.error)){
                         this.unwatch(item.id);
-                        this.save(item,p.policy.until<=Date.now()?'expired':'blocked');
+                        this.save(item,this.effectiveUntil(item)<=Date.now()?'expired':'blocked');
                     } else {
                         p.errors=(p.errors||0)+1;
                         this.save(item,'retry',Date.now()+Math.min(300000,2000*2**Math.min(8,p.errors)));
@@ -701,13 +723,13 @@ class Progress {
         const known=core.providerIssue(work);
         if(!known && (!work.dispatched || work.status!=='review_required'))return this.save(item,'unknown');
         const expired=known?.category==='local_grant_deadline';
-        const scopeEnded=expired || Date.now()>=p.policy.until;
+        const scopeEnded=expired || Date.now()>=this.effectiveUntil(item);
         const {topic}=this.load(work,scopeEnded);
         const originalWorks=new Set([...(t.authors||[]),work.id]);
         const pendingAgent=core.db.prepare("SELECT 1 FROM core_aa_tasks WHERE work_id=? AND state IN ('accepted','waiting','running','cancelling')");
         const awaitingAgent=[...originalWorks].some(id=>pendingAgent.get(id));
         if(!scopeEnded && awaitingAgent)
-            return this.save(item,'awaitingAgent',Math.min(p.policy.until,Date.now()+2000));
+            return this.save(item,'awaitingAgent',Math.min(this.effectiveUntil(item),Date.now()+2000));
         const issue=known||core.recordProviderIssue(work,['CORE_PROVIDER_OUTCOME_UNKNOWN','UPSTREAM_ERROR'].includes(work.error_code)
             ? providerFailure.missing() : providerFailure.unsettled());
         const notice=core.transaction(()=>core.publishMissingReply(work.id, current=>this.load(current,scopeEnded).item.id===item.id,
@@ -737,7 +759,7 @@ class Progress {
             // refusal or earlier round may be discarded to permit a renewal.
             const firstDraft=task.phase==='draft' && !task.rejectedWork && !task.authors?.length &&
                 !task.checks?.length && !task.groupOperation && !task.applied;
-            if(now>=p.policy.until && firstDraft && !receipt && !task.work){
+            if(now>=this.effectiveUntil(item) && firstDraft && !receipt && !task.work){
                 if(core.db.prepare('SELECT 1 FROM works WHERE principal=? AND request_id=?').get(principal,task.requestId))
                     return this.save(item,'unknown');
                 this.unwatch(item.id);
@@ -754,7 +776,7 @@ class Progress {
                     return this.save(item,'unknown');
                 task.work=id;
                 if(active.includes(w.status)){
-                    if(now>=p.policy.until) {
+                    if(now>=this.effectiveUntil(item)) {
                         if(w.status==='queued' && !w.dispatched && !core.hasEffects(id)){
                             const cancelled=core.control(item.current.topic,principal,'expire_'+id,id,'cancel');
                             requireValid(cancelled.status==='cancelled');
@@ -766,7 +788,7 @@ class Progress {
                         }
                         if(frozen.r3ProviderReceipt===1){
                             this.load(w,true);
-                            const issue=providerFailure.deadline(now-w.created_at,p.policy.until-w.created_at);
+                            const issue=providerFailure.deadline(now-w.created_at,this.effectiveUntil(item)-w.created_at);
                             core.recordProviderIssue(w,{...issue, fallback: frozen.phase==='review'||!p.policy.providerChain
                                 ? 'not_authorized' : task.providerFailover ? 'exhausted' : 'withheld'});
                         }
@@ -785,13 +807,26 @@ class Progress {
                 }
                 if(w.status==='completed') {
                     if(task.phase==='evidenceChoice'){
-                        let choice;
+                        let choice,extension;
                         try{
                             this.load(w);
-                            const result=JSON.parse(core.privateOutput(w).content);
-                            if(Object.keys(result).join()==='choice' && ['rest','continue'].includes(result.choice))choice=result.choice;
+                            const output=core.privateOutput(w);
+                            const result=JSON.parse(output.content);
+                            const keys=Object.keys(result).sort().join();
+                            const signed=this.store.prior(p.grant);
+                            if(keys==='choice' && ['rest','continue'].includes(result.choice))choice=result.choice;
+                            if(keys==='choice,extendMinutes' && result.choice==='continue' &&
+                                Number.isSafeInteger(result.extendMinutes) && result.extendMinutes>0 && result.extendMinutes<=120 &&
+                                signed?.selfExtend===true && !p.renewal && !p.selfExtension &&
+                                now<p.policy.until && (signed.hardDeliveryDeadline===undefined ||
+                                    p.policy.until+60000*result.extendMinutes<=signed.hardDeliveryDeadline)){
+                                choice='continue';
+                                extension={work:w.id,output:output.hash,from:p.policy.until,until:p.policy.until+60000*result.extendMinutes,
+                                    at:now,version:item.version,grant:p.grant};
+                            }
                         }catch{}
                         item.evidence.choice={choice:choice||'invalid',round:task.round,work:w.id,at:now};
+                        if(extension)p.selfExtension=extension;
                         delete p.pending;
                         if(choice==='continue'){
                             const {topic}=this.check(item),e=item.evidence;
