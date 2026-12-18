@@ -447,6 +447,10 @@ class Progress {
         const completion=this.fulfillment(item);
         const heldFeedback=oneOffEvidenceFeedback(p);
         const waitFeedback=state==='needsEvidence'&&!completion?heldFeedback:undefined;
+        const deposited=waitFeedback && item.state==='accepted' && p.policy.until>Date.now() &&
+            item.evidence?.version===item.version && item.evidence.grant===p.grant && !item.evidence.reservation;
+        const document=deposited && this.domain.source(item.current.topic,item.evidence.id);
+        const evidenceReady=!!document && digest(document)===item.evidence.digest;
         const recovery=state==='delivered' && last?.providerFailover;
         const label=(completion==='fulfilled'?'本版一次性委托已履行':completion==='pending'?'交付回执待核，已停止重发':
             state==='paused'?'已暂停':labels[state]||'等待核对')+
@@ -454,7 +458,7 @@ class Progress {
         return {
             ...(p.policy.review&&{reviewer:p.policy.review.model,independence:p.policy.review.independence,decision:heldFeedback?waitFeedback?.text:p.hold?.reason,
                 ...(waitFeedback&&{evidenceGap:waitFeedback.category}),
-                ...(waitFeedback && item.state==='accepted' && p.policy.until>Date.now() && item.evidence?.version===item.version && item.evidence.grant===p.grant && !item.evidence.reservation && {evidenceReady:true}),
+                ...(evidenceReady && {evidenceReady:true}),
                 feedback:p.pending?.feedback?.reason,round:p.pending?.authors?.length||0}),
             state,unresolved:p.unresolved,...(providerIssue&&{providerIssue}),label:label+(!isPublic(p)&&!autonomous.native(p)&&state==='waiting'?'（'+p.count+'/'+p.policy.count+'）':''),
             ...(completion==='fulfilled'&&{fulfilled:true}),

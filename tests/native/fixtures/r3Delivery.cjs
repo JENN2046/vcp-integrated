@@ -215,6 +215,46 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         assert.deepEqual(counts(),before);
     });
 
+    for(const outcome of ['stale','revoked'])test('R3 early deposit stops being ready when '+outcome,async t=>{
+        const {a,request,control,current,counts,view,provider,rebuild,send,turns,f,change}=await sample(t,'deposit');
+        scripted(provider,['Stored a separate document.']);
+        const messageId=await send(a,'Separate synthetic document confirms 3 attendees.');
+        const [read,draft]=turns('Alpha');
+        let release;
+        const held=new Promise(resolve=>{release=resolve;});
+        t.after(release);
+        let n=0;
+        provider.setReply(async (_body,res)=>{
+            const next=n++;
+            if(next===2)await held;
+            const content=[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})][next];
+            res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+        });
+        await control(a,request);
+        await until(()=>n===3,()=>String(n));
+        const deposit={kind:'depositEvidence',id:request.operationId,operationId:randomUUID(),expected:1,messageId};
+        assert.equal((await control(a,deposit)).receipt.state,'recorded');
+        assert.equal((await view()).progress.evidenceReady,undefined);
+        release();
+        await until(()=>current().progress.state==='needsEvidence',()=>current().progress.state);
+        assert.equal((await view()).progress.evidenceReady,true);
+        await rebuild();
+        assert.equal((await view()).progress.evidenceReady,true);
+        const selection={owner:'nobao',id:request.operationId,version:1,grant:request.operationId,
+            receipt:deposit.operationId,review:current().progress.hold.checks.at(-1).review};
+        const before=counts();
+        if(outcome==='stale'){
+            f.core.store.applyMessageMutation(a.key,messageId,{revision:1,delete:false,text:'Changed after deposit.'});
+            assert.equal((await view()).progress.evidenceReady,undefined);
+            assert.throws(()=>f.core.commitments.reserveReadyEvidence(selection),{code:'R3_EVIDENCE_SOURCE_INVALID'});
+        }else{
+            await change('revoke');
+            assert.equal((await view()).progress,undefined);
+            assert.throws(()=>f.core.commitments.reserveReadyEvidence(selection),{code:'R3_EVIDENCE_NOT_READY'});
+        }
+        assert.deepEqual(counts(),before);
+    });
+
     test('R3 delivery: unfinished pause/resume, later hint and new intent on same project',async t=>{
         const {f,a,b,request,control,change,current,view,send,turns,provider}=await sample(t,'unfinished');
         await control(a,request);
