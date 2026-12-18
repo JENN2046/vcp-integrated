@@ -523,26 +523,28 @@ class Progress {
     }
     // Existing Core completion, signed deposit and WAIT settlement are the
     // only readiness hints. Restart reconciles once; there is no watcher.
-    readyEvidenceIdle(topicKey) {
+    readyEvidenceIdle(topicKey,completedWork) {
         if(this.closed || this.core.runner.draining)return;
         const rows=this.store.db.prepare(`SELECT body FROM responsibilities
             WHERE (? IS NULL OR topic=?) AND json_extract(body,'$.state')='accepted'
             AND json_extract(body,'$.evidenceSource')='original-topic-owner-document-choice-v1'
             AND json_extract(body,'$.progress.hold.code')='R3_MORE_EVIDENCE'
             AND json_type(body,'$.evidence.operationId')='text'
-            AND json_type(body,'$.evidence.choice') IS NULL
+            AND (json_type(body,'$.evidence.choice') IS NULL OR
+                 (? IS NOT NULL AND json_extract(body,'$.evidence.choice.choice')='rest'
+                  AND json_extract(body,'$.evidence.choice.round')=1))
             AND json_type(body,'$.evidence.reservation') IS NULL
-            AND json_type(body,'$.progress.pending') IS NULL`).all(topicKey,topicKey);
+            AND json_type(body,'$.progress.pending') IS NULL`).all(topicKey,topicKey,completedWork);
         for(const row of rows){
             const item=JSON.parse(row.body);
             try{
                 this.domain.beginReadyEvidenceChoice({owner:item.owner,id:item.id,version:item.version,
-                    grant:item.progress.grant,receipt:item.evidence.operationId,review:item.progress.hold.checks.at(-1)?.review});
+                    grant:item.progress.grant,receipt:item.evidence.operationId,review:item.progress.hold.checks.at(-1)?.review},completedWork);
             }catch{ /* Ready remains durable; a hint cannot override a busy or uncertain Work. */ }
         }
     }
-    hintReadyEvidence(topicKey) {
-        setImmediate(()=>{try{this.readyEvidenceIdle(topicKey);}catch{/* a hint is not authority */}});
+    hintReadyEvidence(topicKey,completedWork=null) {
+        setImmediate(()=>{try{this.readyEvidenceIdle(topicKey,completedWork);}catch{/* a hint is not authority */}});
     }
     start() {
         for(const item of this.store.unsettledDeliveries())delivery.reconcile(this,item);
@@ -789,7 +791,7 @@ class Progress {
                             const result=JSON.parse(core.privateOutput(w).content);
                             if(Object.keys(result).join()==='choice' && ['rest','continue'].includes(result.choice))choice=result.choice;
                         }catch{}
-                        item.evidence.choice={choice:choice||'invalid',round:task.round,work:w.id};
+                        item.evidence.choice={choice:choice||'invalid',round:task.round,work:w.id,at:now};
                         delete p.pending;
                         if(choice==='continue'){
                             const {topic}=this.check(item),e=item.evidence;

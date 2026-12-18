@@ -20,7 +20,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         const messageId=await send(a,watch?'持续跟进资料变化，报告新版本。':'请只读核对这次资料并在此交付，不再跟进。');
         const revision=mode.startsWith('revise')?await send(b,'把委托改为只确认后续计划。'):null;
         const native={access:'read',watch,until:Date.now()+(mode==='expiry'?5500:90000)};
-        const request={kind:'accept',messageId,operationId:id,expected:0,native,...(['deposit','choice'].includes(mode)&&{evidenceSource:mode==='choice'?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'})};
+        const request={kind:'accept',messageId,operationId:id,expected:0,native,...(['deposit','choice','choice-revoke'].includes(mode)&&{evidenceSource:mode.startsWith('choice')?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'})};
         const current=()=>f.core.commitments.store.get('nobao',id);
         const view=async()=>(await state(b)).items.find(row=>row.id===id);
         const change=(kind,expected=1,extra={})=>control(b,{id,kind,operationId:randomUUID(),expected,...extra});
@@ -179,8 +179,9 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         for(const key of ['work','read','replies'])assert.equal(counts()[key],before[key]);
     });
 
-    for(const mode of ['deposit','choice'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
-        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call}=await sample(t,mode);
+    for(const mode of ['deposit','choice','choice-revoke'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
+        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call,change}=await sample(t,mode);
+        const choosing=mode.startsWith('choice');
         const [read,draft]=turns('Alpha');
         scripted(provider,[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})]);
         await control(a,request);
@@ -190,7 +191,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         const messageId=await send(a,'Synthetic corroborating document B: verified 2 attendees.');
         const deposit={kind:'depositEvidence',id:request.operationId,operationId:randomUUID(),expected:1,messageId};
         let finishB,bWork;
-        if(mode==='choice'){
+        if(choosing){
             const gate=new Promise(resolve=>{finishB=resolve;});
             t.after(finishB);
             let providerTurns=0;
@@ -209,7 +210,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         assert.equal(first.receipt.state,'recorded');
         assert.equal((await view()).progress.evidenceReady,true);
         let firstDecision;
-        if(mode==='choice'){
+        if(choosing){
             assert.equal(f.core.store.work(bWork.id).status,'running');
             assert.deepEqual(counts(),before);
             finishB();
@@ -225,13 +226,13 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         assert.equal((await view()).progress.evidenceReady,true);
         assert.deepEqual(current().progress.hold,beforeHold);
         assert.equal(current().progress.due,null);
-        const rested=mode==='choice'?{...before,work:before.work+1,model:before.model+1}:before;
+        const rested=choosing?{...before,work:before.work+1,model:before.model+1}:before;
         assert.deepEqual(counts(),rested);
         const selection={owner:'nobao',id:request.operationId,version:1,grant:request.operationId,
             receipt:deposit.operationId,review:beforeHold.checks.at(-1).review};
         const reserve=options=>f.core.commitments.reserveReadyEvidence(options);
         const bind=options=>f.core.commitments.bindReadyEvidenceChoice(options);
-        if(mode==='choice'){
+        if(choosing){
             assert.throws(()=>bind({...selection,review:randomUUID()}),{code:'R3_EVIDENCE_NOT_READY'});
             assert.throws(()=>reserve(selection),{code:'R3_EVIDENCE_CHOICE_REQUIRED'});
             const selected=bind(selection);
@@ -242,29 +243,55 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             assert.equal((await view()).progress.evidenceReady,true);
             assert.deepEqual(counts(),rested);
             const choose=()=>f.core.commitments.beginReadyEvidenceChoice(selection);
-            scripted(provider,['{"choice":"continue"}',read,'源记录与补充资料一致，核实两人 [E1] [E0]',
-                JSON.stringify({decision:'pass',reason:'已分别复核两份原件',issue:'none',basis:['E1','E0']})]);
-            const nextDecision=choose();
+            assert.throws(choose,{code:'R3_EVIDENCE_CHOICE_NO_OPPORTUNITY'});
+            const laterReplies=['New interaction completed.','{"choice":"continue"}',read,'源记录与补充资料一致，核实两人 [E1] [E0]',
+                JSON.stringify({decision:'pass',reason:'已分别复核两份原件',issue:'none',basis:['E1','E0']})];
+            let finishReview, reviewerStarted=false;
+            if(mode==='choice-revoke'){
+                const gate=new Promise(resolve=>{finishReview=resolve;});
+                t.after(finishReview);
+                provider.setReply(async(_body,res)=>{
+                    const content=laterReplies.shift();
+                    if(!laterReplies.length){reviewerStarted=true;await gate;}
+                    res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+                });
+            }else scripted(provider,laterReplies);
+            const laterWork=await call(a,'send',{requestId:randomUUID(),text:'Another ordinary task after our break.'});
             await until(()=>current().evidence.choice?.choice==='continue',()=>current().progress.state);
-            assert.notEqual(nextDecision.id,firstDecision.id);
-            assert.equal(current().evidence.choice.work,nextDecision.id);
+            assert.notEqual(current().evidence.choice.work,firstDecision.id);
+            const completedLater=f.core.store.work(laterWork.id);
+            assert.equal(completedLater.status,'completed');
+            if(mode==='choice-revoke'){
+                await until(()=>reviewerStarted,()=>current().progress.state);
+                const reviewId=current().progress.pending.work;
+                assert.equal(f.core.store.work(reviewId).status,'running');
+                await change('revoke');
+                finishReview();
+                await until(()=>['cancelled','review_required','failed'].includes(f.core.store.work(reviewId).status),
+                    ()=>f.core.store.work(reviewId).status);
+                await rebuild();
+                assert.equal((await view()).progress,undefined);
+                assert.throws(choose,{code:'R3_EVIDENCE_NOT_READY'});
+                assert.deepEqual(counts(),{...before,work:before.work+4,model:before.model+6,read:before.read+1});
+                return;
+            }
             await until(()=>current().progress.last?.reply,()=>current().progress.state);
             const reply=current().progress.last.reply;
             assert((await call(a,'messages')).messages.some(m=>m.id===reply && /核实两人/.test(m.content)));
             assert.deepEqual(current().progress.last.checks.at(-1).basis,['E0','E1']);
             assert((await view()).progress.fulfilled);
             const newCalls=provider.calls.slice(before.model);
-            assert.equal(newCalls.length,5);
-            for(const packet of newCalls.slice(0,2))
+            assert.equal(newCalls.length,6);
+            for(const packet of [newCalls[0],newCalls[2]])
                 assert.doesNotMatch(JSON.stringify(packet.messages),/Synthetic corroborating document B/);
-            for(const packet of newCalls.slice(3))
+            for(const packet of newCalls.slice(4))
                 assert.match(JSON.stringify(packet.messages),/Synthetic corroborating document B/);
             assert.equal(newCalls.at(-1).model,'review-model');
             assert.notEqual(newCalls.at(-2).model,newCalls.at(-1).model);
             await rebuild();
             assert.throws(choose,{code:'R3_EVIDENCE_NOT_READY'});
             assert.equal(current().progress.due,null);
-            assert.deepEqual(counts(),{...before,work:before.work+4,model:before.model+5,
+            assert.deepEqual(counts(),{...before,work:before.work+4,model:before.model+6,
                 read:before.read+1,replies:before.replies+1});
             return;
         }

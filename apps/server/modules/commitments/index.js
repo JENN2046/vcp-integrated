@@ -396,12 +396,22 @@ class Commitments {
         });
     }
     // Trusted in-process selection point. No HTTP route or timer starts it.
-    beginReadyEvidenceChoice(selection){
+    beginReadyEvidenceChoice(selection,opportunity){
         const bound=this.bindReadyEvidenceChoice(selection);
         const item=this.verifiedReadyEvidence(selection);
         const {topic}=this.progress.check(item), p=item.progress, e=item.evidence;
         check(!this.progress.busy(item,topic),'R3_EVIDENCE_CHOICE_BUSY',409);
         const round=e.choice?.choice==='rest'?2:1;
+        if(round===2){
+            check(typeof opportunity==='string' && uuid.test(opportunity),'R3_EVIDENCE_CHOICE_NO_OPPORTUNITY',409);
+            const work=this.core.store.work(opportunity),rest=this.core.store.work(e.choice.work);
+            const config=work && JSON.parse(work.frozen_config_json);
+            check(rest && work?.status==='completed' && work.conversation_id===item.current.topic &&
+                work.principal===this.store.prior(p.grant)?.principal && !!work.user_message_id && !!work.reply_message_id &&
+                work.admitted_seq>rest.admitted_seq && work.created_at>=e.choice.at &&
+                !work.external_source_json && !config?.sponsoredByWorkId && !config?.regenerateReply && !config?.reviewDiscussion,
+                'R3_EVIDENCE_CHOICE_NO_OPPORTUNITY',409);
+        }
         check(!e.choice || e.choice.choice==='rest' && e.choice.round===1,'R3_EVIDENCE_CHOICE_SETTLED',409);
         const requestId=digest([bound.key,round]);
         p.pending={phase:'evidenceChoice',requestId,version:item.version,hash:bound.key,round};

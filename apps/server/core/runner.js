@@ -250,7 +250,7 @@ class CoreRunner {
                     }).finally(() => {
                         this.running.delete(work.conversation_id);
                         this.wake();
-                        this.followup?.()?.hintReadyEvidence?.(work.conversation_id);
+                        this.followup?.()?.hintReadyEvidence?.(work.conversation_id,work.id);
                     });
                 }
                 clearTimeout(this.claimRetry?.timer);
