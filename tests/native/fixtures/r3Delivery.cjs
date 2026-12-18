@@ -86,7 +86,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
     });
 
     for(const scenario of ['category','unknown','malformed'])test('R3 one-off review WAIT: '+scenario,async t=>{
-        const {a,b,request,control,current,counts,view,provider,change,file,rebuild,f,send,turns}=await sample(t,'wait');
+        const {a,b,request,control,current,counts,view,provider,change,file,rebuild,f,send,turns,call}=await sample(t,'wait');
         const privateMarker='PRIVATE_REVIEW_'+randomUUID();
         const [read,draft]=turns('Alpha');
         const issue=scenario==='category'?'coverage':privateMarker;
@@ -113,6 +113,22 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         const review=f.core.store.work(progress.hold.checks.at(-1).review);
         assert.equal(review.status,'completed');
         assert.match(f.core.store.privateOutput(review).content,new RegExp(privateMarker));
+        if(scenario==='category'){
+            // B must finish on another topic before any material for A changes.
+            const heldReview=progress.hold.checks.at(-1).review;
+            const beforeB=counts();
+            const reply='独立事项已完成 '+randomUUID();
+            scripted(provider,[reply]);
+            await send(b,'请完成一条无关的只读对话。');
+            assert((await call(b,'messages')).messages.some(m=>m.role==='assistant'&&m.content===reply));
+            const afterB=counts(), held=current().progress;
+            assert.equal(afterB.model,beforeB.model+1);
+            for(const key of ['work','read','replies'])assert.equal(afterB[key],beforeB[key]);
+            assert.equal(held.state,'needsEvidence');
+            assert.equal(held.hold.checks.at(-1).review,heldReview);
+            assert.equal(held.due,null);
+            assert.equal(held.pending,undefined);
+        }
         const before=counts();
         if(scenario==='category'){
             // A workspace change or stale native hint is NOT a trusted new
