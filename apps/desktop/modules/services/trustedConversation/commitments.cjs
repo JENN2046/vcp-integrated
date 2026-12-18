@@ -54,6 +54,7 @@ function createCommitmentReview({ identityFor, confirm, cloud, transportFor=crea
                 'Agent  '+owner+'　·　'+workspace+'　·　'+origin,
                 ...(request.evidenceSource?['允许同一话题中由原签署人明确登记一份只读补充资料。不会立即执行。']:[]),
                 ...(request.evidenceSource==='original-topic-owner-document-choice-v1'?['同时允许诺宝对这份委托的有效补证作一次私有选择：继续独立复核或暂缓；不增加工具、发布或对外权限。']:[]),
+                ...(request.selfRevisit===true?['暂缓时，可在原授权仍有效期间自选一次重新考虑的时间；不是自动执行，也不会循环提醒。']:[]),
                 ...(request.selfExtend===true?['此委托可在原授权到期前自行加时一次，最多两小时；不改变范围，也不能突破已有正式交付期限。']:[]),
                 ...(request.hardDeliveryDeadline!==undefined?['明确交付截止（UTC）：'+new Date(request.hardDeliveryDeadline).toISOString()+'；只限制自行加时上限。']:[]),
                 ...(request.kind==='depositEvidence'?['将以下原文登记为补充资料；不执行、不扩大授权：',text]:[]),

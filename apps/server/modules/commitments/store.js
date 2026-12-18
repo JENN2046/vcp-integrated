@@ -79,6 +79,11 @@ class CommitmentStore {
                     throw fail('COMMITMENT_BINDING_CHANGED');
             }
             db.exec(`CREATE INDEX IF NOT EXISTS unsettled_deliveries ON responsibilities(id) WHERE ${pendingDelivery}`);
+            db.exec(`CREATE INDEX IF NOT EXISTS evidence_revisit_at
+                ON responsibilities(json_extract(body,'$.evidence.choice.nextAt'))
+                WHERE json_extract(body,'$.state')='accepted'
+                AND json_type(body,'$.evidence.choice.clockOffered') IS NULL
+                AND json_type(body,'$.evidence.choice.nextAt')='integer'`);
             db.exec('PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
         } catch(e) {db.close();throw e;}
     }

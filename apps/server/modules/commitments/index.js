@@ -245,8 +245,9 @@ class Commitments {
         const optIn=request.evidenceSource;
         if(optIn!==undefined)check(accepting && ([ownerDocument,ownerDocumentChoice].includes(optIn)) &&
             request.native?.access==='read' && request.native?.watch===false && Object.keys(request.native).sort().join()==='access,until,watch');
-        const selfExtend=request.selfExtend, hardDeliveryDeadline=request.hardDeliveryDeadline;
+        const selfExtend=request.selfExtend, selfRevisit=request.selfRevisit, hardDeliveryDeadline=request.hardDeliveryDeadline;
         if(selfExtend!==undefined)check(accepting && optIn===ownerDocumentChoice && selfExtend===true);
+        if(selfRevisit!==undefined)check(accepting && optIn===ownerDocumentChoice && selfRevisit===true);
         if(hardDeliveryDeadline!==undefined)check(selfExtend===true && Number.isSafeInteger(hardDeliveryDeadline) && hardDeliveryDeadline>Date.now());
         const sourceRequired=accepting||kind==='revise';
         const release=kind==='release';
@@ -278,10 +279,10 @@ class Commitments {
             background.count>0 && background.count<=12 && Number.isSafeInteger(background.until));
         if(kind==='enable'||renew)check(!!background);
         check(typeof kind==='string' && (accepting || Object.hasOwn(transitions,kind) && typeof id==='string' && uuid.test(id)));
-        check(Object.keys(request).sort().join()===['kind','operationId','expected',...(optIn?['evidenceSource']:[]),...(selfExtend?['selfExtend']:[]),...(hardDeliveryDeadline!==undefined?['hardDeliveryDeadline']:[]),...(!accepting?['id']:[]),
+        check(Object.keys(request).sort().join()===['kind','operationId','expected',...(optIn?['evidenceSource']:[]),...(selfExtend?['selfExtend']:[]),...(selfRevisit?['selfRevisit']:[]),...(hardDeliveryDeadline!==undefined?['hardDeliveryDeadline']:[]),...(!accepting?['id']:[]),
             ...(dismiss?['candidate']:[]),...(renew?['grant','from']:[]),...(sourceRequired?['messageId']:[]),...(background?[native?'native':investigate?'research':'wait']:[]),...(release?['review']:[])].sort().join());
         const owner=topic.ownerId;
-        const base={...(optIn&&{evidenceSource:optIn}),...(selfExtend&&{selfExtend:true}),...(hardDeliveryDeadline!==undefined&&{hardDeliveryDeadline}),...(dismiss&&{candidate:request.candidate}),...(renew&&{grant:request.grant,from:request.from}),workspace:topic.workspace,storageId:this.core.store.storageId,domain:this.store.id,
+        const base={...(optIn&&{evidenceSource:optIn}),...(selfExtend&&{selfExtend:true}),...(selfRevisit&&{selfRevisit:true}),...(hardDeliveryDeadline!==undefined&&{hardDeliveryDeadline}),...(dismiss&&{candidate:request.candidate}),...(renew&&{grant:request.grant,from:request.from}),workspace:topic.workspace,storageId:this.core.store.storageId,domain:this.store.id,
             principal:actor.principal,controller,owner,topic:topic.key,operationId,kind,expected,id:accepting?operationId:id};
         const prior=this.store.prior(operationId) || (release && this.progress.released(request)?.decision);
         if(prior) {
@@ -398,14 +399,25 @@ class Commitments {
             return {key,id,version,grant,receipt,review};
         });
     }
-    // Trusted in-process selection point. No HTTP route or timer starts it.
-    beginReadyEvidenceChoice(selection,opportunity){
+    // Trusted in-process selection point. No HTTP access; scheduling offers only a choice.
+    beginReadyEvidenceChoice(selection,opportunity,clock=false){
         const bound=this.bindReadyEvidenceChoice(selection);
         const item=this.verifiedReadyEvidence(selection);
         const {topic}=this.progress.check(item), p=item.progress, e=item.evidence;
         check(!this.progress.busy(item,topic),'R3_EVIDENCE_CHOICE_BUSY',409);
         const round=e.choice?.choice==='rest'?2:1;
-        if(round===2){
+        if(round===2 && clock){
+            const rest=this.core.store.work(e.choice.work), next=e.choice.nextAt;
+            const signed=this.store.prior(p.grant);
+            check(signed?.selfRevisit===true && e.choice.round===1 && e.choice.clockOffered===true &&
+                Number.isSafeInteger(next) && e.choice.at<next && next<=Date.now() && next<p.policy.until &&
+                rest?.status==='completed' && rest.principal===topic.actor.principal && rest.conversation_id===topic.key,
+                'R3_EVIDENCE_CHOICE_NO_OPPORTUNITY',409);
+            const output=this.core.store.privateOutput(rest), decision=JSON.parse(output.content);
+            check(output.hash===e.choice.output && decision.choice==='rest' &&
+                Number.isSafeInteger(decision.revisitMinutes) && decision.revisitMinutes>0 &&
+                next===e.choice.at+60000*decision.revisitMinutes,'R3_EVIDENCE_CHOICE_NO_OPPORTUNITY',409);
+        }else if(round===2){
             check(typeof opportunity==='string' && uuid.test(opportunity),'R3_EVIDENCE_CHOICE_NO_OPPORTUNITY',409);
             const work=this.core.store.work(opportunity),rest=this.core.store.work(e.choice.work);
             const config=work && JSON.parse(work.frozen_config_json);

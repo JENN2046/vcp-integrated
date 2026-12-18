@@ -354,6 +354,8 @@ class Progress {
         if(body)return body;
         if(p.pending?.phase==='evidenceChoice')return {model:p.policy.model,stream:false,max_tokens:64,messages:[
             {role:'system',content:'Private scheduling decision for the same original duty. A verified supplemental document is ready. Return exactly {"choice":"rest"} or {"choice":"continue"}. Do not use tools or write a report.'+
+                (this.store.prior(p.grant)?.selfRevisit===true && p.pending.round===1?
+                    ' To rest, you may also specify one positive integer "revisitMinutes" within the original authorization. It only offers a second choice.':'')+
                 (this.store.prior(p.grant)?.selfExtend===true && !p.selfExtension?' Only if needed, continue may include "extendMinutes": a positive integer up to 120; this is one use before the original authorization expires.':'')},
             {role:'user',content:'Choose whether to continue this duty or defer it.'}
         ]};
@@ -553,17 +555,40 @@ class Progress {
             AND json_extract(body,'$.progress.hold.code')='R3_MORE_EVIDENCE'
             AND json_type(body,'$.evidence.operationId')='text'
             AND (json_type(body,'$.evidence.choice') IS NULL OR
-                 (? IS NOT NULL AND json_extract(body,'$.evidence.choice.choice')='rest'
-                  AND json_extract(body,'$.evidence.choice.round')=1))
+                 (json_extract(body,'$.evidence.choice.choice')='rest' AND json_extract(body,'$.evidence.choice.round')=1
+                  AND (? IS NOT NULL OR json_extract(body,'$.evidence.choice.clockOffered')=1)))
             AND json_type(body,'$.evidence.reservation') IS NULL
             AND json_type(body,'$.progress.pending') IS NULL`).all(topicKey,topicKey,completedWork);
         for(const row of rows){
             const item=JSON.parse(row.body);
             try{
                 this.domain.beginReadyEvidenceChoice({owner:item.owner,id:item.id,version:item.version,
-                    grant:item.progress.grant,receipt:item.evidence.operationId,review:item.progress.hold.checks.at(-1)?.review},completedWork);
+                    grant:item.progress.grant,receipt:item.evidence.operationId,review:item.progress.hold.checks.at(-1)?.review},completedWork,item.evidence.choice?.clockOffered===true);
             }catch{ /* Ready remains durable; a hint cannot override a busy or uncertain Work. */ }
         }
+    }
+    revisitWindows(now, dueOnly) {
+        return this.store.db.prepare(`SELECT body,json_extract(body,'$.evidence.choice.nextAt') AS nextAt FROM responsibilities
+            WHERE json_extract(body,'$.state')='accepted'
+            AND json_extract(body,'$.evidence.choice.choice')='rest'
+            AND json_extract(body,'$.evidence.choice.round')=1
+            AND json_extract(body,'$.progress.hold.code')='R3_MORE_EVIDENCE'
+            AND json_type(body,'$.progress.pending') IS NULL
+            AND json_type(body,'$.evidence.choice.clockOffered') IS NULL
+            AND json_type(body,'$.evidence.choice.nextAt')='integer'
+            AND json_extract(body,'$.progress.policy.until')>?
+            ${dueOnly?"AND json_extract(body,'$.evidence.choice.nextAt')<=?":''}
+            ORDER BY nextAt ${dueOnly?'':'LIMIT 1'}`).all(...(dueOnly?[now,now]:[now]));
+    }
+    openRevisitWindows(now) {
+        const topics=new Set();
+        for(const {body} of this.revisitWindows(now,true)){
+            const item=JSON.parse(body);
+            item.evidence.choice.clockOffered=true;
+            this.store.save(item);
+            topics.add(item.current.topic);
+        }
+        for(const topic of topics)this.hintReadyEvidence(topic);
     }
     hintReadyEvidence(topicKey,completedWork=null) {
         setImmediate(()=>{try{this.readyEvidenceIdle(topicKey,completedWork);}catch{/* a hint is not authority */}});
@@ -616,7 +641,7 @@ class Progress {
         try {
             if(delay===undefined){
                 const due=this.store.db.prepare('SELECT min(due) AS t FROM responsibilities WHERE due IS NOT NULL').get().t;
-                const next=Math.min(due??Infinity,this.activity?.next()??Infinity);
+                const next=Math.min(due??Infinity,this.activity?.next()??Infinity,this.revisitWindows(Date.now(),false)[0]?.nextAt??Infinity);
                 if(!Number.isFinite(next))return;
                 delay=Math.max(0,next-Date.now());
             }
@@ -630,6 +655,7 @@ class Progress {
         if(this.closed)return;
         try {
             this.activity?.tick();
+            this.openRevisitWindows(Date.now());
             const rows=this.store.db.prepare('SELECT body FROM responsibilities WHERE due<=? ORDER BY due LIMIT 16').all(Date.now());
             for(const row of rows){
                 const item=JSON.parse(row.body);
@@ -807,7 +833,7 @@ class Progress {
                 }
                 if(w.status==='completed') {
                     if(task.phase==='evidenceChoice'){
-                        let choice,extension;
+                        let choice,extension,revisit;
                         try{
                             this.load(w);
                             const output=core.privateOutput(w);
@@ -815,6 +841,13 @@ class Progress {
                             const keys=Object.keys(result).sort().join();
                             const signed=this.store.prior(p.grant);
                             if(keys==='choice' && ['rest','continue'].includes(result.choice))choice=result.choice;
+                            if(keys==='choice,revisitMinutes' && result.choice==='rest' && task.round===1 &&
+                                signed?.selfRevisit===true && Number.isSafeInteger(result.revisitMinutes) &&
+                                result.revisitMinutes>0 && result.revisitMinutes<=1440 &&
+                                now+60000*result.revisitMinutes<p.policy.until){
+                                choice='rest';
+                                revisit={nextAt:now+60000*result.revisitMinutes,output:output.hash};
+                            }
                             if(keys==='choice,extendMinutes' && result.choice==='continue' &&
                                 Number.isSafeInteger(result.extendMinutes) && result.extendMinutes>0 && result.extendMinutes<=120 &&
                                 signed?.selfExtend===true && !p.renewal && !p.selfExtension &&
@@ -825,7 +858,7 @@ class Progress {
                                     at:now,version:item.version,grant:p.grant};
                             }
                         }catch{}
-                        item.evidence.choice={choice:choice||'invalid',round:task.round,work:w.id,at:now};
+                        item.evidence.choice={choice:choice||'invalid',round:task.round,work:w.id,at:now,...revisit};
                         if(extension)p.selfExtension=extension;
                         delete p.pending;
                         if(choice==='continue'){

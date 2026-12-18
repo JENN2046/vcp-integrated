@@ -20,7 +20,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         const messageId=await send(a,watch?'持续跟进资料变化，报告新版本。':'请只读核对这次资料并在此交付，不再跟进。');
         const revision=mode.startsWith('revise')?await send(b,'把委托改为只确认后续计划。'):null;
         const native={access:'read',watch,until:Date.now()+(mode==='expiry'?5500:90000)};
-        const request={kind:'accept',messageId,operationId:id,expected:0,native,...((mode==='deposit'||mode.startsWith('choice'))&&{evidenceSource:mode.startsWith('choice')?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'}),...(['choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke'].includes(mode)&&{selfExtend:true}),...(mode==='choice-deadline'&&{hardDeliveryDeadline:native.until+3600000})};
+        const request={kind:'accept',messageId,operationId:id,expected:0,native,...((mode==='deposit'||mode.startsWith('choice'))&&{evidenceSource:mode.startsWith('choice')?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'}),...(['choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke'].includes(mode)&&{selfExtend:true}),...(mode==='choice-deadline'&&{hardDeliveryDeadline:native.until+3600000}),...(mode.startsWith('choice-clock')&&{selfRevisit:true})};
         const current=()=>f.core.commitments.store.get('nobao',id);
         const view=async()=>(await state(b)).items.find(row=>row.id===id);
         const change=(kind,expected=1,extra={})=>control(b,{id,kind,operationId:randomUUID(),expected,...extra});
@@ -179,7 +179,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         for(const key of ['work','read','replies'])assert.equal(counts()[key],before[key]);
     });
 
-    for(const mode of ['deposit','choice','choice-revoke','choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
+    for(const mode of ['deposit','choice','choice-revoke','choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend','choice-clock','choice-clock-expired','choice-clock-owner','choice-clock-rest'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
         const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call,change}=await sample(t,mode);
         const choosing=mode.startsWith('choice');
         const [read,draft]=turns('Alpha');
@@ -199,7 +199,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
                 const first=providerTurns++===0;
                 if(first)await gate;
                 res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',
-                    content:first?'Independent B completed.':'{"choice":"rest"}'}}]}));
+                    content:first?'Independent B completed.':mode.startsWith('choice-clock')?'{"choice":"rest","revisitMinutes":1}':'{"choice":"rest"}'}}]}));
             });
             bWork=await call(a,'send',{requestId:randomUUID(),text:'A separate same-topic task B.'});
             await until(()=>providerTurns===1,()=>String(providerTurns));
@@ -261,7 +261,37 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
                     res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
                 });
             }else scripted(provider,laterReplies);
-            const laterWork=await call(a,'send',{requestId:randomUUID(),text:'Another ordinary task after our break.'});
+            let laterWork;
+            const clockPath=mode.startsWith('choice-clock') && mode!=='choice-clock-owner';
+            const nextAt=current().evidence.choice.nextAt;
+            if(mode.startsWith('choice-clock'))assert(Number.isSafeInteger(nextAt) && nextAt<request.native.until);
+            if(clockPath){
+                if(mode==='choice-clock-rest')scripted(provider,['{"choice":"rest"}']);
+                else scripted(provider,laterReplies.slice(1));
+                if(mode==='choice-clock-expired')clock(request.native.until);
+                else {
+                    const offset=nextAt-actualNow();
+                    Date.now=()=>actualNow()+offset;
+                }
+                await rebuild();
+                if(mode==='choice-clock-expired'){
+                    await delay(250);
+                    assert.deepEqual(counts(),rested);
+                    assert.equal(current().evidence.choice.round,1);
+                    assert.equal(current().progress.due,null);
+                    return;
+                }
+                if(mode==='choice-clock-rest'){
+                    await until(()=>current().evidence.choice.round===2,()=>current().progress.state);
+                    assert.equal(current().evidence.choice.choice,'rest');
+                    assert.equal(current().evidence.choice.nextAt,undefined);
+                    assert.equal(current().progress.due,null);
+                    await rebuild();
+                    await delay(150);
+                    assert.deepEqual(counts(),{...before,work:before.work+2,model:before.model+2});
+                    return;
+                }
+            }else laterWork=await call(a,'send',{requestId:randomUUID(),text:'Another ordinary task after our break.'});
             if(['choice-over-limit','choice-deadline','choice-legacy-extend'].includes(mode)){
                 await until(()=>current().evidence.choice?.choice==='invalid',()=>current().progress.state);
                 assert.equal(current().progress.selfExtension,undefined);
@@ -290,8 +320,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
                 assert.equal((await view()).progress.selfExtended,true);
             }
             assert.notEqual(current().evidence.choice.work,firstDecision.id);
-            const completedLater=f.core.store.work(laterWork.id);
-            assert.equal(completedLater.status,'completed');
+            if(laterWork)assert.equal(f.core.store.work(laterWork.id).status,'completed');
             if(controlled){
                 await until(()=>reviewerStarted,()=>current().progress.state);
                 const reviewId=current().progress.pending.work;
@@ -323,13 +352,14 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             assert.deepEqual(current().progress.last.checks.at(-1).basis,['E0','E1']);
             assert((await view()).progress.fulfilled);
             const newCalls=provider.calls.slice(before.model);
-            assert.equal(newCalls.length,6);
-            for(const packet of [newCalls[0],newCalls[2]])
+            assert.equal(newCalls.length,clockPath?5:6);
+            for(const packet of [newCalls[0],newCalls[clockPath?1:2]])
                 assert.doesNotMatch(JSON.stringify(packet.messages),/Synthetic corroborating document B/);
-            for(const packet of newCalls.slice(4))
+            for(const packet of newCalls.slice(clockPath?3:4))
                 assert.match(JSON.stringify(packet.messages),/Synthetic corroborating document B/);
             assert.equal(newCalls.at(-1).model,'review-model');
             assert.notEqual(newCalls.at(-2).model,newCalls.at(-1).model);
+            if(mode==='choice-clock-owner')clock(nextAt);
             await rebuild();
             assert.throws(choose,{code:'R3_EVIDENCE_NOT_READY'});
             assert.equal(current().progress.due,null);
@@ -337,7 +367,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
                 assert.equal(current().progress.selfExtension.until,request.native.until+7200000);
                 assert((await view()).progress.fulfilled);
             }
-            assert.deepEqual(counts(),{...before,work:before.work+4,model:before.model+6,
+            assert.deepEqual(counts(),{...before,work:before.work+4,model:before.model+(clockPath?5:6),
                 read:before.read+1,replies:before.replies+1});
             return;
         }
