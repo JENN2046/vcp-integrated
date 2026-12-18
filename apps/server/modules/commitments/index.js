@@ -472,7 +472,7 @@ class Commitments {
             check(this.admission.verifyCommitment(sessionId,target,proof)===controller);
         } catch {throw fail('RESPONSIBILITY_FORBIDDEN',403);}
         if(d.scope==='personal-activity-v1')return this.progress.activity.apply(d);
-        let changed;
+        let changed, deposited;
         const receipt=this.store.command(d,()=>{
             const old=this.store.get(d.owner,d.id);
             if(d.kind==='release')return this.progress.release(old,d);
@@ -480,6 +480,7 @@ class Commitments {
                 const item=this.evidenceTarget(d);
                 item.evidence={...d.evidence,operationId:d.operationId,version:item.version,grant:item.progress.grant};
                 this.store.save(item);
+                deposited=item.current.topic;
                 return {id:item.id,version:item.version,state:'recorded',operationId:d.operationId};
             }
             const state=d.kind==='accept'?'accepted':transitions[d.kind][old.state];
@@ -510,6 +511,7 @@ class Commitments {
             return {id:item.id,version:item.version,state,operationId:d.operationId};
         });
         if(changed) this.progress?.changed(d.id,changed.old);
+        if(deposited)this.progress.hintReadyEvidence(deposited);
         return receipt;
     }
     close(){this.progress?.drain();this.store.close();}

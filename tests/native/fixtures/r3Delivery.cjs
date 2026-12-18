@@ -179,7 +179,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         for(const key of ['work','read','replies'])assert.equal(counts()[key],before[key]);
     });
 
-    for(const mode of ['deposit','choice'])test('R3 signed deposit records readiness without dispatch: '+mode,async t=>{
+    for(const mode of ['deposit','choice'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
         const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call}=await sample(t,mode);
         const [read,draft]=turns('Alpha');
         scripted(provider,[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})]);
@@ -189,18 +189,44 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         scripted(provider,['Document entered.']);
         const messageId=await send(a,'Synthetic corroborating document B: verified 2 attendees.');
         const deposit={kind:'depositEvidence',id:request.operationId,operationId:randomUUID(),expected:1,messageId};
+        let finishB,bWork;
+        if(mode==='choice'){
+            const gate=new Promise(resolve=>{finishB=resolve;});
+            t.after(finishB);
+            let providerTurns=0;
+            provider.setReply(async(_body,res)=>{
+                const first=providerTurns++===0;
+                if(first)await gate;
+                res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',
+                    content:first?'Independent B completed.':'{"choice":"rest"}'}}]}));
+            });
+            bWork=await call(a,'send',{requestId:randomUUID(),text:'A separate same-topic task B.'});
+            await until(()=>providerTurns===1,()=>String(providerTurns));
+        }
         const before=counts(), beforeHold=current().progress.hold;
         await assert.rejects(control(b,deposit),{code:'R3_EVIDENCE_SOURCE_INVALID'});
         const first=await control(a,deposit);
         assert.equal(first.receipt.state,'recorded');
         assert.equal((await view()).progress.evidenceReady,true);
+        let firstDecision;
+        if(mode==='choice'){
+            assert.equal(f.core.store.work(bWork.id).status,'running');
+            assert.deepEqual(counts(),before);
+            finishB();
+            await until(()=>current().evidence.choice?.choice==='rest',()=>current().progress.state);
+            firstDecision={id:current().evidence.choice.work};
+            const completedB=f.core.store.work(bWork.id);
+            assert.equal(completedB.status,'completed');
+            assert((await call(a,'messages')).messages.some(m=>m.id===completedB.reply_message_id && m.content==='Independent B completed.'));
+        }
         await rebuild();
         assert.deepEqual(await control(a,deposit),first);
         await assert.rejects(control(a,{...deposit,operationId:randomUUID()}),{code:'R3_EVIDENCE_SCOPE_CHANGED'});
         assert.equal((await view()).progress.evidenceReady,true);
         assert.deepEqual(current().progress.hold,beforeHold);
         assert.equal(current().progress.due,null);
-        assert.deepEqual(counts(),before);
+        const rested=mode==='choice'?{...before,work:before.work+1,model:before.model+1}:before;
+        assert.deepEqual(counts(),rested);
         const selection={owner:'nobao',id:request.operationId,version:1,grant:request.operationId,
             receipt:deposit.operationId,review:beforeHold.checks.at(-1).review};
         const reserve=options=>f.core.commitments.reserveReadyEvidence(options);
@@ -214,16 +240,8 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             await rebuild();
             assert.deepEqual(bind(selection),selected);
             assert.equal((await view()).progress.evidenceReady,true);
-            assert.deepEqual(counts(),before);
+            assert.deepEqual(counts(),rested);
             const choose=()=>f.core.commitments.beginReadyEvidenceChoice(selection);
-            scripted(provider,['{"choice":"rest"}']);
-            const firstDecision=choose();
-            await until(()=>current().evidence.choice?.choice==='rest',()=>JSON.stringify({state:current().progress.state,error:current().progress.error,work:f.core.store.work(firstDecision.id)?.status,code:f.core.store.work(firstDecision.id)?.error_code,choice:current().evidence.choice,counts:counts()}));
-            assert.equal(current().evidence.choice.work,firstDecision.id);
-            assert.equal((await view()).progress.evidenceReady,true);
-            assert.equal(current().progress.due,null);
-            assert.deepEqual(counts(),{...before,work:before.work+1,model:before.model+1});
-            await rebuild();
             scripted(provider,['{"choice":"continue"}',read,'源记录与补充资料一致，核实两人 [E1] [E0]',
                 JSON.stringify({decision:'pass',reason:'已分别复核两份原件',issue:'none',basis:['E1','E0']})]);
             const nextDecision=choose();

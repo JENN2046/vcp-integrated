@@ -521,6 +521,29 @@ class Progress {
             this.schedule();
         } catch {this.schedule(2000);}
     }
+    // Existing Core completion, signed deposit and WAIT settlement are the
+    // only readiness hints. Restart reconciles once; there is no watcher.
+    readyEvidenceIdle(topicKey) {
+        if(this.closed || this.core.runner.draining)return;
+        const rows=this.store.db.prepare(`SELECT body FROM responsibilities
+            WHERE (? IS NULL OR topic=?) AND json_extract(body,'$.state')='accepted'
+            AND json_extract(body,'$.evidenceSource')='original-topic-owner-document-choice-v1'
+            AND json_extract(body,'$.progress.hold.code')='R3_MORE_EVIDENCE'
+            AND json_type(body,'$.evidence.operationId')='text'
+            AND json_type(body,'$.evidence.choice') IS NULL
+            AND json_type(body,'$.evidence.reservation') IS NULL
+            AND json_type(body,'$.progress.pending') IS NULL`).all(topicKey,topicKey);
+        for(const row of rows){
+            const item=JSON.parse(row.body);
+            try{
+                this.domain.beginReadyEvidenceChoice({owner:item.owner,id:item.id,version:item.version,
+                    grant:item.progress.grant,receipt:item.evidence.operationId,review:item.progress.hold.checks.at(-1)?.review});
+            }catch{ /* Ready remains durable; a hint cannot override a busy or uncertain Work. */ }
+        }
+    }
+    hintReadyEvidence(topicKey) {
+        setImmediate(()=>{try{this.readyEvidenceIdle(topicKey);}catch{/* a hint is not authority */}});
+    }
     start() {
         for(const item of this.store.unsettledDeliveries())delivery.reconcile(this,item);
         this.core.runner.recoverExternal();
@@ -539,8 +562,20 @@ class Progress {
                 !(this.recoveryEnabled && w.status==='review_required' && this.authority(w)===true))continue;
             this.store.db.prepare('UPDATE responsibilities SET due=? WHERE id=? AND due IS NULL').run(Date.now(),id);
         }
+        // Crash after Core admission but before attaching the Work pointer:
+        // resume observation only from the exact durable receipt, never re-admit.
+        const detached=this.store.db.prepare(`SELECT body FROM responsibilities
+            WHERE due IS NULL AND json_extract(body,'$.state')='accepted'
+            AND json_extract(body,'$.progress.pending.phase')='evidenceChoice'`).all();
+        for(const {body} of detached){
+            const item=JSON.parse(body),p=item.progress;
+            if(this.core.store.commandReceipt(prefix+p.grant,p.pending.requestId)){
+                this.store.db.prepare('UPDATE responsibilities SET due=? WHERE id=? AND due IS NULL').run(Date.now(),item.id);
+            }else this.save(item,'unknown');
+        }
         this.store.db.prepare('UPDATE responsibilities SET due=? WHERE due IS NOT NULL').run(Date.now());
         this.schedule();
+        this.hintReadyEvidence(null);
     }
     changed(id,old) {
         this.unwatch(id);

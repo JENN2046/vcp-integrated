@@ -639,6 +639,7 @@ class Acceptance {
         if(t.head){p.head=t.head;delete p.ready;}
         delete p.pending;
         this.engine.save(item,this.heldState(code),autonomous.native(p)&&!p.policy.watch?null:Date.now()+(isPublic(p)?900000:30000));
+        if(privateWait && item.evidence)this.engine.hintReadyEvidence(item.current.topic);
     }
 }
 module.exports={Acceptance,citations,verdict,phases,proofFor,reportsEachRevision,oneOffEvidenceFeedback};
