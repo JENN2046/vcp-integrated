@@ -183,6 +183,8 @@ export function agentCommitments(container,api,refresh) {
                     ...(research&&{research:{until:Date.now()+86400000,...(scout&&{explore:true}),...(compare&&{integrated:data.integrated}),...(trial&&{trial:data.trial})}}),
                     ...(count&&{wait:{count:Number(count.value),until:Date.now()+Number(duration.value)*60000}}),
                     ...(source&&{evidenceSource:'original-topic-owner-document-choice-v1',sourceIssuer:source,
+                        // Only new one-off source choices acquire the signed default. Clear opt-outs are stricter.
+                        ...(!/(?:不续时|不续期|不加时|不得续时|不能续时|不要续时|禁止续时|不得续期|不能续期|不要续期|禁止续期|不得加时|不能加时|不要加时|禁止加时|不延长(?:授权|权限|时间)|(?:不得|不能|不要|禁止)延长(?:授权|权限|时间)|\b(?:no (?:renewal|extension)|do not (?:renew|extend))\b)/i.test(data.candidate.text)&&{selfExtend:true}),
                         native:{access:'read',watch:false,until:Date.now()+Number(duration.value)*60000}}),
                     ...(item&&{id:item.id}),...(['accept','revise'].includes(kind)&&{messageId:data.candidate.id})};
                 if(kind.startsWith('activity')){

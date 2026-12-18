@@ -66,7 +66,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             const writer=JSON.parse(await fs.readFile(dir+'/writer/config.json','utf8'));
             gateway={binding,writer,dir,restart:async()=>{await stop();await start();}};
         }
-        const request={...((producer||gateway)&&{sourceIssuer:(producer||gateway).binding}),kind:'accept',messageId,operationId:id,expected:0,native,...((mode==='deposit'||mode.startsWith('choice'))&&{evidenceSource:mode.startsWith('choice')?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'}),...(['choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke'].includes(mode)&&{selfExtend:true}),...(mode==='choice-deadline'&&{hardDeliveryDeadline:native.until+3600000}),...(mode.startsWith('choice-clock')&&{selfRevisit:true})};
+        const request={...((producer||gateway)&&{sourceIssuer:(producer||gateway).binding}),kind:'accept',messageId,operationId:id,expected:0,native,...((mode==='deposit'||mode.startsWith('choice'))&&{evidenceSource:mode.startsWith('choice')?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'}),...(['choice-extend','choice-short-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke'].includes(mode)&&{selfExtend:true}),...(mode==='choice-deadline'&&{hardDeliveryDeadline:native.until+3600000}),...(mode.startsWith('choice-clock')&&{selfRevisit:true})};
         const current=()=>f.core.commitments.store.get('nobao',id);
         const view=async()=>(await state(b)).items.find(row=>row.id===id);
         const change=(kind,expected=1,extra={})=>control(b,{id,kind,operationId:randomUUID(),expected,...extra});
@@ -229,7 +229,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         for(const key of ['work','read','replies'])assert.equal(counts()[key],before[key]);
     });
 
-    for(const mode of ['deposit','choice','choice-revoke','choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend','choice-clock','choice-clock-expired','choice-clock-owner','choice-clock-rest','choice-source','choice-source-revoked','choice-source-expired','choice-source-writer-revoked','choice-source-cli'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
+    for(const mode of ['deposit','choice','choice-revoke','choice-extend','choice-short-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend','choice-clock','choice-clock-expired','choice-clock-owner','choice-clock-rest','choice-source','choice-source-revoked','choice-source-expired','choice-source-writer-revoked','choice-source-cli'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
         const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call,change,producer,gateway,token,sourceOptions,stopWriter,state}=await sample(t,mode);
         const choosing=mode.startsWith('choice');
         const [read,draft]=turns('Alpha');
@@ -368,7 +368,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             assert.deepEqual(counts(),rested);
             const choose=()=>f.core.commitments.beginReadyEvidenceChoice(selection);
             assert.throws(choose,{code:'R3_EVIDENCE_CHOICE_NO_OPPORTUNITY'});
-            const extensionMinutes=['choice-extend','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend'].includes(mode)?120:mode==='choice-over-limit'?121:null;
+            const extensionMinutes=mode==='choice-short-extend'?1:['choice-extend','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend'].includes(mode)?120:mode==='choice-over-limit'?121:null;
             const laterReplies=['New interaction completed.',JSON.stringify({choice:'continue',...(extensionMinutes&&{extendMinutes:extensionMinutes})}),read,'源记录与补充资料一致，核实两人 [E1] [E0]',
                 JSON.stringify({decision:'pass',reason:'已分别复核两份原件',issue:'none',basis:['E1','E0']})];
             let finishReview, reviewerStarted=false;
@@ -442,6 +442,16 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
                 assert.equal(current().progress.policy.until,request.native.until);
                 assert.equal(current().progress.selfExtension.until,request.native.until+7200000);
                 assert.equal((await view()).progress.selfExtended,true);
+            }
+            if(mode==='choice-short-extend'){
+                const p=current().progress,extension=p.selfExtension;
+                assert.equal(p.grant,request.operationId);
+                assert.equal(p.policy.until,request.native.until);
+                assert.equal(extension.from,request.native.until);
+                assert.equal(extension.until,request.native.until+60000);
+                assert.equal(extension.grant,request.operationId);
+                assert.throws(choose,{code:'R3_EVIDENCE_NOT_READY'});
+                assert.equal(current().progress.selfExtension.until,extension.until);
             }
             assert.notEqual(current().evidence.choice.work,firstDecision.id);
             if(laterWork)assert.equal(f.core.store.work(laterWork.id).status,'completed');

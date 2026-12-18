@@ -155,6 +155,7 @@ test('independent source is explicit, exact and no authority inheres in ordinary
     assert.equal(calls.length,0);
     await button('accept').onclick();
     assert.equal(calls.at(-1).intent.sourceIssuer,undefined);
+    assert.equal(calls.at(-1).intent.selfExtend,undefined);
     await button('accept-independent-source').onclick();
     assert.deepEqual(calls.at(-1).intent.sourceIssuer,binding);
     assert.equal(calls.at(-1).intent.messageId,candidate.id);
@@ -162,4 +163,9 @@ test('independent source is explicit, exact and no authority inheres in ordinary
     assert.deepEqual(Object.keys(calls.at(-1).intent.native).sort(),['access','until','watch']);
     assert.equal(calls.at(-1).intent.native.access,'read');
     assert.equal(calls.at(-1).intent.native.watch,false);
+    assert.equal(calls.at(-1).intent.selfExtend,true);
+    assert.equal(calls.at(-1).intent.hardDeliveryDeadline,undefined);
+    render({candidate:{...candidate,text:candidate.text+'不要续期。'},mode:'offer',independentSource:binding});
+    await button('accept-independent-source').onclick();
+    assert.equal(calls.at(-1).intent.selfExtend,undefined);
 });
