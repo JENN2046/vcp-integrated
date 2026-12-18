@@ -106,6 +106,17 @@ class CommitmentStore {
         const row=this.db.prepare('SELECT body FROM responsibilities WHERE owner=? AND id=?').get(owner,id);
         return row && JSON.parse(row.body);
     }
+    sourceBindingUsed(binding){
+        return !!this.db.prepare(`SELECT 1 FROM commands WHERE json_extract(decision,'$.kind')='accept'
+            AND json_extract(decision,'$.sourceIssuer.issuer')=? AND json_extract(decision,'$.sourceIssuer.resource')=?
+            AND json_extract(decision,'$.sourceIssuer.version')=? LIMIT 1`).get(binding.issuer,binding.resource,binding.version);
+    }
+    sourceDuty(binding) {
+        const row=this.db.prepare(`SELECT body FROM responsibilities WHERE json_extract(body,'$.sourceIssuer.issuer')=?
+            AND json_extract(body,'$.sourceIssuer.resource')=? AND json_extract(body,'$.sourceIssuer.version')=?`)
+            .get(binding.issuer,binding.resource,binding.version);
+        return row && JSON.parse(row.body);
+    }
     unsettledDeliveries() {
         return this.db.prepare(`SELECT body FROM responsibilities INDEXED BY unsettled_deliveries
             WHERE ${pendingDelivery}`).all().map(row=>JSON.parse(row.body));

@@ -3,10 +3,11 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
-const {randomUUID}=require('node:crypto');
+const {generateKeyPairSync,randomBytes,randomUUID}=require('node:crypto');
 const {setTimeout:delay}=require('node:timers/promises');
 const {BOX}=require('./coreSingleHarness.cjs');
 const {Progress}=require(BOX+'/modules/commitments/progress');
+const {FinalSource,connectFinalSource}=require(BOX+'/modules/commitments/finalSource');
 
 module.exports=({setup,forgeSpace,scripted,until,decision})=>{
     async function sample(t,mode) {
@@ -20,7 +21,16 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         const messageId=await send(a,watch?'持续跟进资料变化，报告新版本。':'请只读核对这次资料并在此交付，不再跟进。');
         const revision=mode.startsWith('revise')?await send(b,'把委托改为只确认后续计划。'):null;
         const native={access:'read',watch,until:Date.now()+(mode==='expiry'?5500:90000)};
-        const request={kind:'accept',messageId,operationId:id,expected:0,native,...((mode==='deposit'||mode.startsWith('choice'))&&{evidenceSource:mode.startsWith('choice')?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'}),...(['choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke'].includes(mode)&&{selfExtend:true}),...(mode==='choice-deadline'&&{hardDeliveryDeadline:native.until+3600000}),...(mode.startsWith('choice-clock')&&{selfRevisit:true})};
+        const independent=mode.startsWith('choice-source');
+        const token=randomBytes(32).toString('hex');
+        const sourceRoot=independent?await fs.mkdtemp('/dev/shm/r3-independent-source-'):null;
+        let active=true;
+        const sourceOptions={file:sourceRoot+'/source.sqlite',
+            key:generateKeyPairSync('ed25519').privateKey,resource:randomUUID(),version:1,writerToken:token,
+            writerActive:()=>active};
+        const producer=independent?new FinalSource({...sourceOptions,create:true}):null;
+        if(producer)t.after(async()=>{producer.close();await fs.rm(sourceRoot,{recursive:true,force:true});});
+        const request={...(producer&&{sourceIssuer:producer.binding}),kind:'accept',messageId,operationId:id,expected:0,native,...((mode==='deposit'||mode.startsWith('choice'))&&{evidenceSource:mode.startsWith('choice')?'original-topic-owner-document-choice-v1':'original-topic-owner-document-v1'}),...(['choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke'].includes(mode)&&{selfExtend:true}),...(mode==='choice-deadline'&&{hardDeliveryDeadline:native.until+3600000}),...(mode.startsWith('choice-clock')&&{selfRevisit:true})};
         const current=()=>f.core.commitments.store.get('nobao',id);
         const view=async()=>(await state(b)).items.find(row=>row.id===id);
         const change=(kind,expected=1,extra={})=>control(b,{id,kind,operationId:randomUUID(),expected,...extra});
@@ -46,7 +56,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
                 author:ref?.workId?.slice(0,8),review:ref?.reviewId?.slice(0,8),delta:change}));
             return change;
         };
-        return {...fixture,request,revision,file,current,view,change,rebuild,turns,counts,evidence};
+        return {...fixture,request,producer,token,sourceOptions,stopWriter:()=>{active=false;},revision,file,current,view,change,rebuild,turns,counts,evidence};
     }
 
     const none={work:0,model:0,read:0,replies:0},one={work:2,model:3,read:1,replies:1};
@@ -179,8 +189,8 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         for(const key of ['work','read','replies'])assert.equal(counts()[key],before[key]);
     });
 
-    for(const mode of ['deposit','choice','choice-revoke','choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend','choice-clock','choice-clock-expired','choice-clock-owner','choice-clock-rest'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
-        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call,change}=await sample(t,mode);
+    for(const mode of ['deposit','choice','choice-revoke','choice-extend','choice-over-limit','choice-deadline','choice-expiry-race','choice-cutoff','choice-extend-revoke','choice-legacy-extend','choice-clock','choice-clock-expired','choice-clock-owner','choice-clock-rest','choice-source','choice-source-revoked','choice-source-expired','choice-source-writer-revoked'])test('R3 signed deposit respects topic idle and explicit choice: '+mode,async t=>{
+        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns,f,call,change,producer,token,sourceOptions,stopWriter}=await sample(t,mode);
         const choosing=mode.startsWith('choice');
         const [read,draft]=turns('Alpha');
         scripted(provider,[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})]);
@@ -188,7 +198,33 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         await until(()=>current().progress.state==='needsEvidence',()=>current().progress.state);
         assert.equal((await view()).progress.evidenceReady,undefined);
         scripted(provider,['Document entered.']);
-        const messageId=await send(a,'Synthetic corroborating document B: verified 2 attendees.');
+        const corroboration='Synthetic corroborating document B: verified 2 attendees.';
+        const messageId=producer?null:await send(a,corroboration);
+        if(producer){
+            const isolation=await f.request('/core/api/personal/'+a.key+'/messages',{
+                headers:{authorization:'Bearer '+token,'x-vcp-core-storage-id':f.core.store.storageId}});
+            assert([401,403].includes(isolation.status));
+            if(mode!=='choice-source'){
+                const {resource,version}=producer.binding;
+                const draft=producer.draft(token,{resource,version,text:corroboration});
+                producer.finalize(token,{resource,version,hash:draft.hash});
+                const receive=()=>f.core.commitments.receiveFinalSource(producer);
+                if(mode==='choice-source-revoked'){
+                    await change('revoke');
+                    await rebuild();
+                    assert.throws(receive,{code:'R3_SOURCE_DUTY_NOT_AVAILABLE'});
+                }else if(mode==='choice-source-expired'){
+                    const now=Date.now;
+                    Date.now=()=>request.native.until;
+                    try{assert.throws(receive,{code:'R3_FENCED'});}finally{Date.now=now;}
+                }else {
+                    stopWriter();
+                    assert.throws(receive,{code:'R3_SOURCE_FINAL_NOT_AVAILABLE'});
+                }
+                assert(!current().evidence);
+                return;
+            }
+        }
         const deposit={kind:'depositEvidence',id:request.operationId,operationId:randomUUID(),expected:1,messageId};
         let finishB,bWork;
         if(choosing){
@@ -205,9 +241,32 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             await until(()=>providerTurns===1,()=>String(providerTurns));
         }
         const before=counts(), beforeHold=current().progress.hold;
-        await assert.rejects(control(b,deposit),{code:'R3_EVIDENCE_SOURCE_INVALID'});
-        const first=await control(a,deposit);
-        assert.equal(first.receipt.state,'recorded');
+        const receive=()=>f.core.commitments.receiveFinalSource(producer);
+        let first;
+        if(producer){
+            const {resource,version}=producer.binding;
+            const draft=producer.draft(token,{resource,version,text:corroboration});
+            assert.throws(receive,{code:'R3_SOURCE_FINAL_NOT_AVAILABLE'});
+            assert.equal((await view()).progress.evidenceReady,undefined);
+            const wrongProducer=new FinalSource({...sourceOptions,create:true,file:sourceOptions.file+'.wrong',
+                key:generateKeyPairSync('ed25519').privateKey});
+            try{
+                const wrong=wrongProducer.draft(token,{resource,version,text:corroboration});
+                wrongProducer.finalize(token,{resource,version,hash:wrong.hash});
+                assert.throws(()=>f.core.commitments.receiveFinalSource(wrongProducer),{code:'R3_SOURCE_DUTY_NOT_AVAILABLE'});
+            }finally{wrongProducer.close();}
+            const transferErrors=[];
+            const privateLane=connectFinalSource(producer,f.core.commitments,code=>transferErrors.push(code));
+            assert.deepEqual(Object.keys(privateLane.writer).sort(),['draft','finalize']);
+            assert.deepEqual(privateLane.writer.finalize(token,{resource,version,hash:draft.hash}),{state:'final',hash:draft.hash});
+            assert.deepEqual(transferErrors,[]);
+            assert.equal(current().evidence.finalized.record.hash,draft.hash);
+            first={state:'recorded',receipt:current().evidence.operationId};
+        }else{
+            await assert.rejects(control(b,deposit),{code:'R3_EVIDENCE_SOURCE_INVALID'});
+            first=await control(a,deposit);
+            assert.equal(first.receipt.state,'recorded');
+        }
         assert.equal((await view()).progress.evidenceReady,true);
         let firstDecision;
         if(choosing){
@@ -221,15 +280,18 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             assert((await call(a,'messages')).messages.some(m=>m.id===completedB.reply_message_id && m.content==='Independent B completed.'));
         }
         await rebuild();
-        assert.deepEqual(await control(a,deposit),first);
-        await assert.rejects(control(a,{...deposit,operationId:randomUUID()}),{code:'R3_EVIDENCE_SCOPE_CHANGED'});
+        if(producer)assert.deepEqual(receive(),first);
+        else{
+            assert.deepEqual(await control(a,deposit),first);
+            await assert.rejects(control(a,{...deposit,operationId:randomUUID()}),{code:'R3_EVIDENCE_SCOPE_CHANGED'});
+        }
         assert.equal((await view()).progress.evidenceReady,true);
         assert.deepEqual(current().progress.hold,beforeHold);
         assert.equal(current().progress.due,null);
         const rested=choosing?{...before,work:before.work+1,model:before.model+1}:before;
         assert.deepEqual(counts(),rested);
         const selection={owner:'nobao',id:request.operationId,version:1,grant:request.operationId,
-            receipt:deposit.operationId,review:beforeHold.checks.at(-1).review};
+            receipt:producer?first.receipt:deposit.operationId,review:beforeHold.checks.at(-1).review};
         const reserve=options=>f.core.commitments.reserveReadyEvidence(options);
         const bind=options=>f.core.commitments.bindReadyEvidenceChoice(options);
         if(choosing){

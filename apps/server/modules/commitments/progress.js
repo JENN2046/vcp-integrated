@@ -195,7 +195,7 @@ class Progress {
             config.model===(config.phase==='review'?p.policy.review.model:p.policy.model) &&
             (!p.pending.work||work.id===p.pending.work));
         if(config.phase==='evidenceChoice'){
-            const e=item.evidence, doc=e && this.domain.source(item.current.topic,e.id);
+            const e=item.evidence, doc=e && this.domain.evidenceDocument(item);
             requireValid(e?.choiceIntent?.key===config.evidence && e.version===item.version &&
                 e.grant===p.grant && doc && digest(doc)===e.digest,'R3_EVIDENCE_SOURCE_INVALID');
         }
@@ -341,7 +341,7 @@ class Progress {
         const e=item.evidence,t=item.progress.pending;
         if(!t?.supplement)return null;
         const proof=t.supplement;
-        const row=e && this.domain.source(item.current.topic,e.id);
+        const row=e && this.domain.evidenceDocument(item);
         requireValid(e && e.version===item.version && e.grant===item.progress.grant &&
             e.operationId===proof.receipt && e.digest===proof.digest &&
             e.choice?.choice==='continue' && e.choice.work===proof.choiceWork &&
@@ -498,7 +498,7 @@ class Progress {
         const waitFeedback=state==='needsEvidence'&&!completion?heldFeedback:undefined;
         const deposited=waitFeedback && item.state==='accepted' && this.effectiveUntil(item)>Date.now() &&
             item.evidence?.version===item.version && item.evidence.grant===p.grant && !item.evidence.reservation;
-        const document=deposited && this.domain.source(item.current.topic,item.evidence.id);
+        const document=deposited && this.domain.evidenceDocument(item);
         const evidenceReady=!!document && digest(document)===item.evidence.digest;
         const recovery=state==='delivered' && last?.providerFailover;
         const label=(completion==='fulfilled'?'本版一次性委托已履行':completion==='pending'?'交付回执待核，已停止重发':

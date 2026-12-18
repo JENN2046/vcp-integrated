@@ -4,6 +4,7 @@ const { digest } = require('../approvalReceiptAuthority');
 const { fail } = require('./store');
 const assent=require('./assent');
 const delivery = require('./delivery');
+const finalSource = require('./finalSource');
 
 const transitions = {
     release: {accepted:true,paused:true,revoked:true,withdrawn:true},
@@ -245,6 +246,8 @@ class Commitments {
         const optIn=request.evidenceSource;
         if(optIn!==undefined)check(accepting && ([ownerDocument,ownerDocumentChoice].includes(optIn)) &&
             request.native?.access==='read' && request.native?.watch===false && Object.keys(request.native).sort().join()==='access,until,watch');
+        const sourceIssuer=request.sourceIssuer;
+        if(sourceIssuer!==undefined)check(accepting && optIn===ownerDocumentChoice && finalSource.bindingValid(sourceIssuer));
         const selfExtend=request.selfExtend, selfRevisit=request.selfRevisit, hardDeliveryDeadline=request.hardDeliveryDeadline;
         if(selfExtend!==undefined)check(accepting && optIn===ownerDocumentChoice && selfExtend===true);
         if(selfRevisit!==undefined)check(accepting && optIn===ownerDocumentChoice && selfRevisit===true);
@@ -279,14 +282,14 @@ class Commitments {
             background.count>0 && background.count<=12 && Number.isSafeInteger(background.until));
         if(kind==='enable'||renew)check(!!background);
         check(typeof kind==='string' && (accepting || Object.hasOwn(transitions,kind) && typeof id==='string' && uuid.test(id)));
-        check(Object.keys(request).sort().join()===['kind','operationId','expected',...(optIn?['evidenceSource']:[]),...(selfExtend?['selfExtend']:[]),...(selfRevisit?['selfRevisit']:[]),...(hardDeliveryDeadline!==undefined?['hardDeliveryDeadline']:[]),...(!accepting?['id']:[]),
+        check(Object.keys(request).sort().join()===['kind','operationId','expected',...(optIn?['evidenceSource']:[]),...(sourceIssuer?['sourceIssuer']:[]),...(selfExtend?['selfExtend']:[]),...(selfRevisit?['selfRevisit']:[]),...(hardDeliveryDeadline!==undefined?['hardDeliveryDeadline']:[]),...(!accepting?['id']:[]),
             ...(dismiss?['candidate']:[]),...(renew?['grant','from']:[]),...(sourceRequired?['messageId']:[]),...(background?[native?'native':investigate?'research':'wait']:[]),...(release?['review']:[])].sort().join());
         const owner=topic.ownerId;
-        const base={...(optIn&&{evidenceSource:optIn}),...(selfExtend&&{selfExtend:true}),...(selfRevisit&&{selfRevisit:true}),...(hardDeliveryDeadline!==undefined&&{hardDeliveryDeadline}),...(dismiss&&{candidate:request.candidate}),...(renew&&{grant:request.grant,from:request.from}),workspace:topic.workspace,storageId:this.core.store.storageId,domain:this.store.id,
+        const base={...(optIn&&{evidenceSource:optIn}),...(sourceIssuer&&{sourceIssuer}),...(selfExtend&&{selfExtend:true}),...(selfRevisit&&{selfRevisit:true}),...(hardDeliveryDeadline!==undefined&&{hardDeliveryDeadline}),...(dismiss&&{candidate:request.candidate}),...(renew&&{grant:request.grant,from:request.from}),workspace:topic.workspace,storageId:this.core.store.storageId,domain:this.store.id,
             principal:actor.principal,controller,owner,topic:topic.key,operationId,kind,expected,id:accepting?operationId:id};
         const prior=this.store.prior(operationId) || (release && this.progress.released(request)?.decision);
         if(prior) {
-            check(Object.entries(base).every(([k,v])=>k==='candidate'?digest(prior[k]||null)===digest(v):prior[k]===v) && prior.source?.id===messageId &&
+            check(Object.entries(base).every(([k,v])=>['candidate','sourceIssuer'].includes(k)?digest(prior[k]||null)===digest(v):prior[k]===v) && prior.source?.id===messageId &&
                 (!release||digest(prior.review)===digest(request.review)) && prior.background?.group===native?.group && prior.background?.build===native?.build && prior.background?.lab===native?.lab && prior.background?.access===native?.access && prior.background?.watch===native?.watch && prior.background?.explore===background?.explore &&
                 prior.background?.trial===investigate?.trial && digest(prior.background?.integrated||null)===digest(investigate?.integrated||null) &&
                 (prior.background?.review?.independence==='distinct-model')===!!native?.distinctModel &&
@@ -357,7 +360,7 @@ class Commitments {
     evidenceTarget(d){
         const item=this.store.get(d.owner,d.id), p=item?.progress;
         check(item?.version===d.expected && item?.controller===d.controller &&
-            item?.original?.topic===d.topic && item?.current?.topic===d.topic &&
+            item?.original?.topic===d.topic && item?.current?.topic===d.topic && !item.sourceIssuer &&
             [ownerDocument,ownerDocumentChoice].includes(item?.evidenceSource) && item.state==='accepted' &&
             p?.policy?.access==='read' && p.policy.watch===false && this.progress.effectiveUntil(item)>Date.now() &&
             !p.unresolved && !p.last && !this.progress.fulfillment(item) && !item.evidence &&
@@ -366,6 +369,51 @@ class Commitments {
         check(d.evidence.id!==item.current.id && this.source(d.topic,d.evidence.id)?.text!==this.source(d.topic,item.current.id)?.text && !this.store.db.prepare('SELECT 1 FROM sources WHERE message=?').get(d.evidence.id),
             'R3_EVIDENCE_SOURCE_INVALID');
         return item;
+    }
+    evidenceDocument(item){
+        const e=item.evidence;
+        if(!e)return null;
+        if(!e.finalized)return this.source(item.current.topic,e.id);
+        try{
+            const signed=this.store.prior(item.progress.grant);
+            if(digest(signed.sourceIssuer)!==digest(item.sourceIssuer))return null;
+            const proof=finalSource.readEnvelope(e.finalized,signed.sourceIssuer);
+            return {id:proof.id,source:signed.sourceIssuer,versionHash:proof.record.hash,text:proof.text};
+        }catch{return null;}
+    }
+    // Internal integration boundary only. No owner-topic route or producer
+    // credential is accepted here. Receipt transport cannot select a Work.
+    receiveFinalSource(source){
+        const envelope=finalSource.FinalSource.prototype.envelope.call(source);
+        check(envelope,'R3_SOURCE_FINAL_NOT_AVAILABLE',409);
+        const record=envelope?.record;
+        const binding={issuer:record?.issuer,resource:record?.resource,version:record?.version};
+        const proof=finalSource.readEnvelope(envelope,binding);
+        let changed;
+        this.store.write(()=>{
+            const item=this.store.sourceDuty(binding), p=item?.progress;
+            const grant=p && this.store.prior(p.grant);
+            check(item?.state==='accepted' && item.version===1 && grant?.kind==='accept' &&
+                grant.evidenceSource===ownerDocumentChoice && digest(grant.sourceIssuer)===digest(binding) &&
+                !p.unresolved && !p.last && proof.record.finalizedAt>=item.at &&
+                proof.record.finalizedAt<=Date.now(),'R3_SOURCE_DUTY_NOT_AVAILABLE',409);
+            this.progress.check(item);
+            const previous=item.evidence;
+            if(previous){
+                check(previous.operationId===proof.id && this.evidenceDocument(item),'R3_SOURCE_RECEIPT_CONFLICT',409);
+                return;
+            }
+            check(p.hold?.code==='R3_MORE_EVIDENCE' ||
+                (!p.hold && (p.state==='waiting'||['author','review'].includes(p.pending?.phase))),
+                'R3_SOURCE_DUTY_NOT_AVAILABLE',409);
+            const doc={id:proof.id,source:binding,versionHash:proof.record.hash,text:proof.text};
+            item.evidence={id:proof.id,digest:digest(doc),operationId:proof.id,version:item.version,
+                grant:p.grant,finalized:envelope};
+            this.store.save(item);
+            changed=item.current.topic;
+        });
+        if(changed)this.progress.hintReadyEvidence(changed);
+        return {state:'recorded',receipt:proof.id};
     }
     verifiedReadyEvidence({owner,id,version,grant,receipt,review}){
         const item=this.store.get(owner,id), p=item?.progress, e=item?.evidence;
@@ -376,7 +424,7 @@ class Commitments {
             typeof review==='string' && p.hold.checks.at(-1)?.review===review && !e.reservation,
             'R3_EVIDENCE_NOT_READY',409);
         this.progress.check(item);
-        const document=this.source(item.current.topic,e.id);
+        const document=this.evidenceDocument(item);
         check(document && digest(document)===e.digest,'R3_EVIDENCE_SOURCE_INVALID',409);
         return item;
     }
@@ -512,6 +560,10 @@ class Commitments {
             const item={id:d.id,owner:d.owner,controller,original:old?.original||d.source,
                 current:d.source||old.current,version:d.expected+1,state,at:Date.now()};
             if(d.evidenceSource)item.evidenceSource=d.evidenceSource;
+            if(d.sourceIssuer){
+                check(!this.store.sourceBindingUsed(d.sourceIssuer),'R3_SOURCE_BINDING_USED',409);
+                item.sourceIssuer=d.sourceIssuer;
+            }
             const history=delivery.history(old,d.kind==='revise');
             if(history.length)item.priorDeliveries=history;
             if(d.kind==='dismiss'){

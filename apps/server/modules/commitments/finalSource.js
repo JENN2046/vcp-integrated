@@ -14,7 +14,8 @@ const checksum=bytes=>createHash('sha256').update(bytes).digest('hex');
 const exact=(x,keys)=>x && typeof x==='object' && !Array.isArray(x) && Object.keys(x).sort().join()===keys;
 
 function bindingValid(b){
-    return exact(b,'issuer,resource,version') && sha.test(b.issuer) && uuid.test(b.resource) &&
+    return exact(b,'issuer,resource,version') && typeof b.issuer==='string' && sha.test(b.issuer) &&
+        typeof b.resource==='string' && uuid.test(b.resource) &&
         Number.isSafeInteger(b.version) && b.version>0;
 }
 const validDocument=text=>typeof text==='string' && text.trim() && Buffer.byteLength(text)<=4096 &&
@@ -92,7 +93,7 @@ class FinalSource {
         });
     }
     finalize(token,{resource,version,hash}){
-        this.#auth(token,resource,version);need(sha.test(hash));
+        this.#auth(token,resource,version);need(typeof hash==='string' && sha.test(hash));
         this.#write(()=>{
             this.#auth(token,resource,version);
             const row=this.#db.prepare('SELECT * FROM source WHERE id=1').get();
@@ -119,4 +120,19 @@ class FinalSource {
     }
     close(){this.#db.close();}
 }
-module.exports={FinalSource,bindingValid,readEnvelope};
+// Composition is private to the isolated host. The writer receives only
+// these two source operations, never the receiving authority or reconciliation
+// result. Finalize still succeeds locally if the receiver is unavailable.
+function connectFinalSource(source,receiver,onTransferError){
+    const transfer=()=>receiver.receiveFinalSource(source);
+    const writer=Object.freeze({
+        draft:(token,input)=>source.draft(token,input),
+        finalize:(token,input)=>{
+            const final=source.finalize(token,input);
+            try{transfer();}catch(e){onTransferError?.(e.code||'R3_SOURCE_TRANSFER_UNAVAILABLE');}
+            return final;
+        }
+    });
+    return {writer,reconcile:transfer};
+}
+module.exports={FinalSource,connectFinalSource,bindingValid,readEnvelope};
