@@ -113,6 +113,12 @@ class CommitmentStore {
         if(this.#authorityStore && !this.db.isTransaction) return this.write(()=>this.save(item));
         if(item.priorDeliveries?.some(entry=>!entry.reply))item.priorDeliveryPending=true;
         else delete item.priorDeliveryPending;
+        // A deposit can commit while a reviewer holds an older in-memory
+        // snapshot. Keep it only within the same immutable intent/grant.
+        const previous=this.get(item.owner,item.id);
+        if(!item.evidence && previous?.evidence && item.state==='accepted' &&
+            previous.version===item.version && previous.evidence.grant===item.progress?.grant)
+            item.evidence=previous.evidence;
         const src=item.original;
         const saved=this.db.prepare(`INSERT INTO responsibilities VALUES (?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET body=excluded.body,due=excluded.due WHERE owner=excluded.owner AND source=excluded.source`)

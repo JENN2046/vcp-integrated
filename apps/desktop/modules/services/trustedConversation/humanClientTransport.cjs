@@ -120,6 +120,15 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                     canonical(d)!==canonical(expectedDecision))throw failure('ACTIVITY_CHANGED');
                 return ()=>prove(challenge,'http-request','/core/api/'+workspace+'/'+topic+'/responsibilities',{sessionId},expectedDecision);
             }
+            if(kind==='depositEvidence'){
+                const expectedDecision={owner,topic,workspace,storageId,controller,domain:d.domain,
+                    scope:'one-off-document-deposit-v1',principal:'desktop:'+deviceId,kind,operationId,expected,id,
+                    evidence:{id:messageId,digest:hash(canonical({id:messageId,topic,rev:1,text}))}};
+                if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>4096||
+                    !identifier.test(sessionId)||!identifier.test(controller)||!/^local_[a-f0-9]{64}$/.test(topic)||
+                    canonical(d)!==canonical(expectedDecision))throw failure('R3_EVIDENCE_SOURCE_INVALID');
+                return ()=>prove(challenge,'http-request','/core/api/'+workspace+'/'+topic+'/responsibilities',{sessionId},expectedDecision);
+            }
             const renew=kind==='renew';
             if(renew && (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(request.grant)||!Number.isSafeInteger(request.from)||
                 !d.background || d.background.until<=request.from))throw failure('R3_RENEWAL_CONFLICT');
@@ -129,7 +138,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
             const expectedDecision={owner,topic,workspace,storageId,controller,domain:d.domain,
                 scope:kind==='dismiss'?'dismiss-opportunity-v1':renew?'renew-background-v1':
                     request.research?.trial?'integrated-experiment-v1':request.research?.integrated?'integrated-comparison-v1':request.research?.explore?'public-exploration-v1':request.native?.group?'workspace-development-group-v1':request.native?.build?'workspace-development-v1':request.native?.lab?'workspace-experiment-v1':request.native?.explore?'native-exploration-v1':kind==='release'?'inbox-review-v1':request.native?'native-workspace-v1':request.research?'agent-public-tree-v1':request.wait?'agent-inbox-v1':'agent-workspace-chat-only-v1',principal:'desktop:'+deviceId,
-                ...(renew&&{grant:request.grant,from:request.from}),kind,operationId,expected,id:kind==='accept'?operationId:id,
+                ...(request.evidenceSource&&{evidenceSource:request.evidenceSource}),...(renew&&{grant:request.grant,from:request.from}),kind,operationId,expected,id:kind==='accept'?operationId:id,
                 ...(source && {source}),...(id && {previousDigest:hash(canonical(previous))})};
             if(kind==='dismiss'){
                 if (!request.candidate || !/^[a-f0-9]{64}$/.test(request.candidate.key) ||

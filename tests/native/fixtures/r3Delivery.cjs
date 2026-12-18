@@ -20,7 +20,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         const messageId=await send(a,watch?'持续跟进资料变化，报告新版本。':'请只读核对这次资料并在此交付，不再跟进。');
         const revision=mode.startsWith('revise')?await send(b,'把委托改为只确认后续计划。'):null;
         const native={access:'read',watch,until:Date.now()+(mode==='expiry'?5500:90000)};
-        const request={kind:'accept',messageId,operationId:id,expected:0,native};
+        const request={kind:'accept',messageId,operationId:id,expected:0,native,...(mode==='deposit'&&{evidenceSource:'original-topic-owner-document-v1'})};
         const current=()=>f.core.commitments.store.get('nobao',id);
         const view=async()=>(await state(b)).items.find(row=>row.id===id);
         const change=(kind,expected=1,extra={})=>control(b,{id,kind,operationId:randomUUID(),expected,...extra});
@@ -155,6 +155,30 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             assert.deepEqual(counts(),before);
             assert(!(await view()).progress);
         }
+    });
+
+    test('R3 signed deposit records readiness without dispatch',async t=>{
+        const {a,b,request,control,current,counts,view,provider,rebuild,send,turns}=await sample(t,'deposit');
+        const [read,draft]=turns('Alpha');
+        scripted(provider,[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})]);
+        await control(a,request);
+        await until(()=>current().progress.state==='needsEvidence',()=>current().progress.state);
+        assert.equal((await view()).progress.evidenceReady,undefined);
+        scripted(provider,['Document entered.']);
+        const messageId=await send(a,'Synthetic corroborating document B: verified 2 attendees.');
+        const deposit={kind:'depositEvidence',id:request.operationId,operationId:randomUUID(),expected:1,messageId};
+        const before=counts(), beforeHold=current().progress.hold;
+        await assert.rejects(control(b,deposit),{code:'R3_EVIDENCE_SOURCE_INVALID'});
+        const first=await control(a,deposit);
+        assert.equal(first.receipt.state,'recorded');
+        assert.equal((await view()).progress.evidenceReady,true);
+        await rebuild();
+        assert.deepEqual(await control(a,deposit),first);
+        await assert.rejects(control(a,{...deposit,operationId:randomUUID()}),{code:'R3_EVIDENCE_SCOPE_CHANGED'});
+        assert.equal((await view()).progress.evidenceReady,true);
+        assert.deepEqual(current().progress.hold,beforeHold);
+        assert.equal(current().progress.due,null);
+        assert.deepEqual(counts(),before);
     });
 
     test('R3 delivery: unfinished pause/resume, later hint and new intent on same project',async t=>{

@@ -220,7 +220,29 @@ class Commitments {
         check(typeof operationId==='string' && uuid.test(operationId) && Number.isSafeInteger(expected));
         if(typeof kind==='string' && kind.startsWith('activity') && this.progress?.activity)
             return this.progress.activity.prepare(actor,topic,request,controller);
+        if(kind==='depositEvidence'){
+            check(Object.keys(request).sort().join()==='expected,id,kind,messageId,operationId' &&
+                uuid.test(id) && typeof messageId==='string');
+            const base={workspace:topic.workspace,storageId:this.core.store.storageId,domain:this.store.id,
+                principal:actor.principal,controller,owner:topic.ownerId,topic:topic.key,operationId,kind,expected,id,
+                scope:'one-off-document-deposit-v1'};
+            const row=this.source(topic.key,messageId);
+            check(row && row.rev===1 && row.text.trim() && Buffer.byteLength(row.text)<=4096 &&
+                this.core.store.db.prepare('SELECT 1 FROM works WHERE user_message_id=? AND conversation_id=? AND principal=?').get(messageId,topic.key,actor.principal),
+                'R3_EVIDENCE_SOURCE_INVALID');
+            const d={...base,evidence:{id:row.id,digest:digest(row)}};
+            const prior=this.store.prior(operationId);
+            if(prior){
+                check(digest(prior)===digest(d),'COMMITMENT_COMMAND_CONFLICT',409);
+                return prior;
+            }
+            this.evidenceTarget(d);
+            return d;
+        }
         const accepting=kind==='accept';
+        const optIn=request.evidenceSource;
+        if(optIn!==undefined)check(accepting && optIn==='original-topic-owner-document-v1' &&
+            request.native?.access==='read' && request.native?.watch===false && Object.keys(request.native).sort().join()==='access,until,watch');
         const sourceRequired=accepting||kind==='revise';
         const release=kind==='release';
         const dismiss=kind==='dismiss';
@@ -251,10 +273,10 @@ class Commitments {
             background.count>0 && background.count<=12 && Number.isSafeInteger(background.until));
         if(kind==='enable'||renew)check(!!background);
         check(typeof kind==='string' && (accepting || Object.hasOwn(transitions,kind) && typeof id==='string' && uuid.test(id)));
-        check(Object.keys(request).sort().join()===['kind','operationId','expected',...(!accepting?['id']:[]),
+        check(Object.keys(request).sort().join()===['kind','operationId','expected',...(optIn?['evidenceSource']:[]),...(!accepting?['id']:[]),
             ...(dismiss?['candidate']:[]),...(renew?['grant','from']:[]),...(sourceRequired?['messageId']:[]),...(background?[native?'native':investigate?'research':'wait']:[]),...(release?['review']:[])].sort().join());
         const owner=topic.ownerId;
-        const base={...(dismiss&&{candidate:request.candidate}),...(renew&&{grant:request.grant,from:request.from}),workspace:topic.workspace,storageId:this.core.store.storageId,domain:this.store.id,
+        const base={...(optIn&&{evidenceSource:optIn}),...(dismiss&&{candidate:request.candidate}),...(renew&&{grant:request.grant,from:request.from}),workspace:topic.workspace,storageId:this.core.store.storageId,domain:this.store.id,
             principal:actor.principal,controller,owner,topic:topic.key,operationId,kind,expected,id:accepting?operationId:id};
         const prior=this.store.prior(operationId) || (release && this.progress.released(request)?.decision);
         if(prior) {
@@ -326,6 +348,19 @@ class Commitments {
         }
         return {...base,...grant,...(source && {source}),...(item && {previousDigest:digest(this.resolve(actor,item))}),scope:renew?'renew-background-v1':investigate?.trial?'integrated-experiment-v1':investigate?.integrated?'integrated-comparison-v1':investigate?.explore?'public-exploration-v1':native?.group?'workspace-development-group-v1':native?.build?'workspace-development-v1':native?.lab?'workspace-experiment-v1':native?.explore?'native-exploration-v1':native?'native-workspace-v1':investigate?'agent-public-tree-v1':grant?'agent-inbox-v1':'agent-workspace-chat-only-v1'};
     }
+    evidenceTarget(d){
+        const item=this.store.get(d.owner,d.id), p=item?.progress;
+        check(item?.version===d.expected && item?.controller===d.controller &&
+            item?.original?.topic===d.topic && item?.current?.topic===d.topic &&
+            item?.evidenceSource==='original-topic-owner-document-v1' && item.state==='accepted' &&
+            p?.policy?.access==='read' && p.policy.watch===false && p.policy.until>Date.now() &&
+            !p.unresolved && !p.last && !this.progress.fulfillment(item) && !item.evidence &&
+            (p.hold?.code==='R3_MORE_EVIDENCE' || (!p.hold && (p.state==='waiting' || ['author','review'].includes(p.pending?.phase)))),
+            'R3_EVIDENCE_SCOPE_CHANGED',409);
+        check(d.evidence.id!==item.current.id && this.source(d.topic,d.evidence.id)?.text!==this.source(d.topic,item.current.id)?.text && !this.store.db.prepare('SELECT 1 FROM sources WHERE message=?').get(d.evidence.id),
+            'R3_EVIDENCE_SOURCE_INVALID');
+        return item;
+    }
     async handle(actor,topic,body,path,deadline=Date.now()+1500) {
         const {request,sessionId,proof}=body||{};
         let controller;
@@ -360,7 +395,7 @@ class Commitments {
         const target={method:'POST',path,bodyDigest:digest(d)};
         if (!proof) {
             const item=this.store.get(d.owner,d.id);
-            const text=d.source && this.resolve(actor,{current:d.source,owner:d.owner});
+            const text=d.evidence ? this.source(d.topic,d.evidence.id)?.text : d.source && this.resolve(actor,{current:d.source,owner:d.owner});
             return {decision:d,text,previous:item && this.resolve(actor,item),
                 challenge:this.admission.httpChallenge(sessionId,target)};
         }
@@ -372,9 +407,16 @@ class Commitments {
         const receipt=this.store.command(d,()=>{
             const old=this.store.get(d.owner,d.id);
             if(d.kind==='release')return this.progress.release(old,d);
+            if(d.kind==='depositEvidence'){
+                const item=this.evidenceTarget(d);
+                item.evidence={...d.evidence,operationId:d.operationId,version:item.version,grant:item.progress.grant};
+                this.store.save(item);
+                return {id:item.id,version:item.version,state:'recorded',operationId:d.operationId};
+            }
             const state=d.kind==='accept'?'accepted':transitions[d.kind][old.state];
             const item={id:d.id,owner:d.owner,controller,original:old?.original||d.source,
                 current:d.source||old.current,version:d.expected+1,state,at:Date.now()};
+            if(d.evidenceSource)item.evidenceSource=d.evidenceSource;
             const history=delivery.history(old,d.kind==='revise');
             if(history.length)item.priorDeliveries=history;
             if(d.kind==='dismiss'){

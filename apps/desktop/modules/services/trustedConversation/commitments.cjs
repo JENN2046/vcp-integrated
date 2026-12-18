@@ -16,7 +16,7 @@ function createCommitmentReview({ identityFor, confirm, cloud, transportFor=crea
     let busy=false;
     return async ({origin,workspace,owner,topic,storageId,deviceId,send,current},request) => {
         if (busy || !current() || !/^https:\/\/127\.0\.0\.1:\d+$/.test(origin) ||
-            !Object.hasOwn(labels,request?.kind)) throw fail('RESPONSIBILITY_UNAVAILABLE');
+            !(request?.kind==='depositEvidence'||Object.hasOwn(labels,request?.kind))) throw fail('RESPONSIBILITY_UNAVAILABLE');
         if (cloud && (cloud.origin !== origin || cloud.workspace !== workspace || cloud.ownerId !== owner ||
             cloud.storageId !== storageId)) throw fail('CORE_CONNECTION_CHANGED');
         busy=true;
@@ -46,12 +46,14 @@ function createCommitmentReview({ identityFor, confirm, cloud, transportFor=crea
             const grant=decision.background || decision.resumeScope;
             const publicStudy=grant?.method==='public-tree-v1';
             const autonomous=grant?.method==='native-workspace-v1';
-            const label=request.kind==='resume'?'恢复原责任及仍有效的原授权':request.kind==='renew'?labels.renew:grant?.build?'授权诺宝在隔离工程中创造与修复':grant?.lab?'授权诺宝编写并运行隔离实验':grant?.trial?'授权诺宝自主验证异步委托':grant?.integrated?'授权对照 Integrated 隔离版与公开上游':grant?.explore?(publicStudy?'授权诺宝探索 VCPToolBox 公开上游':'授权诺宝只读主动探索'):autonomous?'委托诺宝自主推进':publicStudy?(request.kind==='revise'?'更新目标并重新调查':'授权研究 VCPToolBox 公开上游'):grant && request.kind==='accept'?'接纳并在资料到齐时继续':labels[request.kind];
+            const label=request.kind==='depositEvidence'?'将这份资料登记到原委托（不立即执行）':request.kind==='resume'?'恢复原责任及仍有效的原授权':request.kind==='renew'?labels.renew:grant?.build?'授权诺宝在隔离工程中创造与修复':grant?.lab?'授权诺宝编写并运行隔离实验':grant?.trial?'授权诺宝自主验证异步委托':grant?.integrated?'授权对照 Integrated 隔离版与公开上游':grant?.explore?(publicStudy?'授权诺宝探索 VCPToolBox 公开上游':'授权诺宝只读主动探索'):autonomous?'委托诺宝自主推进':publicStudy?(request.kind==='revise'?'更新目标并重新调查':'授权研究 VCPToolBox 公开上游'):grant && request.kind==='accept'?'接纳并在资料到齐时继续':labels[request.kind];
             const lines=decision.scope==='personal-activity-v1'?activity.explain(decision):[
                 ...(cloud ? [cloud.title+' · 云端存储 '+storageId, '设备 '+deviceId+' · 签署登记 '+session.clientEnrollmentId,
                     ...(grant ? ['授权截止（UTC） '+new Date(grant.until).toISOString()] : []),
                     ...(request.kind==='renew' ? ['原授权 '+request.grant+' · 原截止（UTC） '+new Date(request.from).toISOString()] : [])] : []),
                 'Agent  '+owner+'　·　'+workspace+'　·　'+origin,
+                ...(request.evidenceSource?['允许同一话题中由原签署人明确登记一份只读补充资料。不会立即执行。']:[]),
+                ...(request.kind==='depositEvidence'?['将以下原文登记为补充资料；不执行、不扩大授权：',text]:[]),
                 ...(request.kind==='resume'?['按下列已签署版本恢复。原授权若已到期，需先续权。不会增加权限或延长期限。']:[]),
                 ...(request.kind==='renew'?['原期限 '+new Date(request.from).toLocaleString('zh-CN',{hour12:false})+
                     '。本次只延长原范围，保留原目录、已交付版本和历史。不会重发未知请求。']:[]),
@@ -111,7 +113,7 @@ function createCommitmentReview({ identityFor, confirm, cloud, transportFor=crea
                 catch {throw error;}
             }
             if(result.operationId!==request.operationId || result.id!==decision.id ||
-                result.version!==request.expected+(request.kind==='release'?0:1)) throw fail('R3_RECEIPT_INVALID');
+                result.version!==request.expected+(['release','depositEvidence'].includes(request.kind)?0:1)) throw fail('R3_RECEIPT_INVALID');
             return {receipt:result};
         } finally { busy=false; }
     };
