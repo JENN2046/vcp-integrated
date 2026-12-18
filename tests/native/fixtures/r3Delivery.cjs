@@ -157,6 +157,28 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         }
     });
 
+    test('R3 same-topic independent signed B finishes while A awaits evidence',async t=>{
+        const {a,request,control,current,counts,call,provider,send,turns,f}=await sample(t,'wait');
+        const [read,draft]=turns('Alpha');
+        scripted(provider,[read,draft,JSON.stringify({decision:'wait',reason:'missing coverage',issue:'coverage',basis:['E1']})]);
+        await control(a,request);
+        await until(()=>current().progress.state==='needsEvidence',()=>current().progress.state);
+        const held=current().progress.hold, before=counts();
+        scripted(provider,['Recorded the distinct second request.']);
+        const messageId=await send(a,'请独立核对本话题资料里的标题，只读，结果单独回复。');
+        const second={...request,messageId,operationId:randomUUID()};
+        scripted(provider,turns('独立 B'));
+        await control(a,second);
+        const getB=()=>f.core.commitments.store.get('nobao',second.operationId);
+        await until(()=>getB()?.progress.last,()=>getB()?.progress.state);
+        const reply=getB().progress.last.reply;
+        assert((await call(a,'messages')).messages.some(m=>m.id===reply && m.role==='assistant'));
+        assert.deepEqual(current().progress.hold,held);
+        assert.equal(current().progress.due,null);
+        assert.equal(current().progress.pending,undefined);
+        for(const key of ['work','read','replies'])assert.equal(counts()[key],before[key]);
+    });
+
     test('R3 signed deposit records readiness without dispatch',async t=>{
         const {a,b,request,control,current,counts,view,provider,rebuild,send,turns}=await sample(t,'deposit');
         const [read,draft]=turns('Alpha');
