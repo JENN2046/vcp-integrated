@@ -92,11 +92,10 @@ function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, mo
             env.VCP_CORE_R3_HOME && process.send &&
             !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
         function bindAdmin(){
-            if (!localEnrollment || env.VCP_R3_LOCAL_PAIRED_ADMIN!=='1' || !core.commitments?.device ||
-                env.VCP_CORE_R3_PERSISTENT!=='1' || typeof r3AdminTlsIngress!=='function') return;
-            const deviceId=core.commitments.device.deviceId;
-            const protocol=require('../modules/modelConnections/pairedAdmin.cjs').attachPairedAdmin(
-                core.remote,{deviceId,listener:r3AdminTlsIngress});
+            if (env.VCP_R3_LOCAL_PAIRED_ADMIN!=='1' || !process.send || env.VCP_CORE_PUBLIC_ORIGIN ||
+                typeof r3AdminTlsIngress!=='function') return;
+            const protocol=require('../modules/modelConnections/pairedAdmin.cjs').attachCoreOwnerAdmin(
+                core.remote,{listener:r3AdminTlsIngress});
             if(!protocol)return;
             core.remote.pairedAdmin=protocol;
             if(env.VCP_R3_ADMIN_OWNER_READ==='1')core.pairedAdminRead=protocol.readAuthority;
@@ -127,7 +126,7 @@ function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, mo
                         if (!fingerprint && !core.commitmentUnavailable && !core.commitments && !core.remote.trustedHuman) {
                             const native=require('../modules/commitments/host');
                             let device;
-                            if(env.VCP_R3_LOCAL_PAIRED_ADMIN==='1'){
+                            if(env.VCP_R3_LOCAL_SIGNER_BINDING==='1'){
                                 if(msg.storageId!==core.store.storageId || msg.workspace!==core.workspace ||
                                     msg.ownerId!==env.VCP_CORE_R3_NATIVE_OWNER || msg.origin!==remoteOrigin)throw Error('R3_OWNER_SCOPE');
                                 device={deviceId:msg.deviceId,ownerId:msg.ownerId};
@@ -138,7 +137,6 @@ function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, mo
                             fingerprint=msg.fingerprint;
                             native.attach(core,remoteOrigin,{...env,VCP_CORE_R3_FINGERPRINT:fingerprint,
                                 ...(device && {VCP_CORE_R3_LOCAL_OWNER_ID:device.deviceId})});
-                            bindAdmin();
                             core.remoteDesktopRouter=core.remote.router('desktop');
                         }
                         // A verified signer can revoke itself even when the separate

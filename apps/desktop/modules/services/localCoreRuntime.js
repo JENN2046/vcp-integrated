@@ -142,6 +142,8 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             });
             if (!response.ok) {
                 const data = await response.json().catch(() => null);
+                if(options.pairedAdmin && data?.code==='R3_ADMIN_PAIRED_OWNER_REQUIRED')
+                    throw Object.assign(fail(data.code),{status:response.status});
                 throw Object.assign(fail(data?.error?.code || 'CORE_REQUEST_FAILED'), { status: response.status });
             }
             if (!options.connectionTicket && !options.observation) status?.requestSucceeded(ticket);
@@ -420,7 +422,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 redoPairing = false;
             }
         },
-        async beginPairedAdmin() {
+        async beginPairedAdmin(confirmLocalOwner) {
             if (!pairedAdminEnabled || !remote || !currentMarker?.remote || !remoteSession?.deviceId || !permissions.has('config'))
                 throw fail('R3_ADMIN_PAIR_REQUIRED');
             const identity=redoIdentity(), anchor=currentMarker, generation=redoAuthorityGeneration, bearer=credential;
@@ -432,9 +434,24 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 runtime.assertSharedAccess();
             };
             const {beginPairedAdmin,verifyLeaf}=require('./pairedAdminHandoff.cjs');
-            return beginPairedAdmin({identity,assertCurrent,
+            let missingOwner=false;
+            const open=()=>beginPairedAdmin({identity,assertCurrent,
                 certificate:origin=>verifyLeaf(origin,cloud?.ca),
-                request:(route,body,sendPair)=>request(route,{body,credential:sendPair?bearer:null,pairedAdmin:true})});
+                request:async(route,body,sendPair)=>{
+                    try { return await request(route,{body,credential:sendPair?bearer:null,pairedAdmin:true}); }
+                    catch(error){
+                        missingOwner=sendPair && error.status===403 && error.code==='R3_ADMIN_PAIRED_OWNER_REQUIRED';
+                        throw error;
+                    }
+                }});
+            try { return await open(); }
+            catch(error){
+                if(!missingOwner||error.code!=='R3_ADMIN_OWNER_REQUIRED'||typeof confirmLocalOwner!=='function')throw error;
+                assertCurrent();
+                if(!await confirmLocalOwner(Object.freeze({...identity}),assertCurrent))return null;
+                assertCurrent();
+                return open();
+            }
         },
         cloudSigner() {
             runtime.assertSharedAccess();

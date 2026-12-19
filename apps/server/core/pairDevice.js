@@ -27,6 +27,29 @@ function administer(env, [command, value, ...options]) {
         if (command === 'revoke' && !options.length && /^[0-9a-f-]{36}$/.test(value || '')) {
             return { revoked: Boolean(db.prepare('DELETE FROM mobile_sessions WHERE id=?').run(value).changes) };
         }
+        if (command === 'owner') {
+            const [decision, workspace, storageId] = options;
+            if (options.length !== 3 || !['on','off'].includes(decision) || !/^[0-9a-f-]{36}$/.test(value || '') ||
+                workspace !== entries.local_workspace || !storageId || storageId !== entries.storage_id)
+                throw Error('CORE_OWNER_TARGET_INVALID');
+            const row = db.prepare('SELECT expires,scopes FROM mobile_sessions WHERE id=?').get(value);
+            if (!row || row.expires <= Date.now()) throw Error('PAIR_REQUIRED');
+            const scopes = JSON.parse(row.scopes);
+            if (!scopes.includes('desktop') || (decision === 'on' &&
+                !['read','config'].every(s => scopes.includes('shared:'+workspace+':'+s))))
+                throw Error('CORE_OWNER_DESKTOP_REQUIRED');
+            const prefix = 'core-owner:'+workspace+':';
+            const next = scopes.filter(s => !s.startsWith(prefix));
+            const enabled = decision === 'on';
+            if ((next.length !== scopes.length) !== enabled) {
+                // A new grant must not revive cookies issued before a revocation.
+                if (enabled) next.push(prefix+require('node:crypto').randomInt(1,2**48-1));
+                if (!db.prepare('UPDATE mobile_sessions SET scopes=? WHERE id=? AND scopes=? AND expires=? AND expires>?')
+                    .run(JSON.stringify(next),value,row.scopes,row.expires,Date.now()).changes)
+                    throw Error('CORE_DEVICE_GRANTS_CHANGED');
+            }
+            return {deviceId:value,enabled};
+        }
         if (command === 'agent-create' && options.length === 1 && /^[0-9a-f-]{36}$/.test(value || '') && ['on', 'off'].includes(setting)) {
             const prefix = 'shared:' + entries.local_workspace + ':';
             const grant = prefix + 'create-agent';

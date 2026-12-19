@@ -902,6 +902,31 @@ const canLaunchAdminFrom = pages => createApplicationSenderGuard({ projectRoot: 
 const adminMainSender = canLaunchAdminFrom(['main.html']);
 const adminDesktopSender = canLaunchAdminFrom(['Desktopmodules/desktop.html']);
 
+// Only the local launcher supplies the operator executable and database root.
+// No renderer-supplied identity, command or path enters the operator call.
+async function confirmLocalOwner(identity, assertCurrent) {
+    const {origin,workspace,storageId,deviceId}=identity;
+    const env=process.env;
+    const root=env.VCPCHAT_R3_OPERATOR_CORE;
+    const node=env.VCPCHAT_R3_OPERATOR_NODE;
+    if (process.platform!=='win32' || env.VCPCHAT_R3_OWNER_BINDING!=='1' ||
+        origin!==env.VCPCHAT_CORE_REMOTE_ORIGIN || workspace!==env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
+        !path.isAbsolute(node||'') || !path.isAbsolute(root||'')) throw Object.assign(Error(),{code:'R3_ADMIN_OWNER_REQUIRED'});
+    const answer=await dialog.showMessageBox(mainWindow,{
+        type:'question',title:'本机 Core · Owner',message:'将这台已配对的电脑登记为本机 Core 的 Owner？',
+        detail:origin+' · '+workspace+'\n设备 '+deviceId+'\n存储 '+storageId+
+            '\n可查看后台配置和角色正文。写入仍按原授权处理。此操作不登记长期责任，也不启动自主活动。',
+        buttons:['取消','登记 Owner 并打开后台'],defaultId:0,cancelId:0,noLink:true
+    });
+    if(answer.response!==1)return false;
+    assertCurrent();
+    const cli=path.resolve(PROJECT_ROOT,'../server/core/pairDevice.js');
+    await require('node:util').promisify(require('node:child_process').execFile)(node,
+        [cli,'owner',deviceId,'on',workspace,storageId],{windowsHide:true,timeout:10000,
+            env:{SystemRoot:env.SystemRoot,VCP_CORE_DATA_DIR:root,VCP_CORE_REMOTE_ORIGIN:origin}});
+    return true;
+}
+
 async function openNativeAdminPanel() {
     const runtime = getPairedAdminRuntime();
     if (!runtime?.beginPairedAdmin) throw Object.assign(Error('R3_ADMIN_PAIR_REQUIRED'), { code: 'R3_ADMIN_PAIR_REQUIRED' });
@@ -921,7 +946,12 @@ async function openNativeAdminPanel() {
             }
             nativeAdminWindow.destroy();
         }
-        const access = await runtime.beginPairedAdmin();
+        const access = await runtime.beginPairedAdmin(process.env.VCPCHAT_R3_OWNER_BINDING==='1' ?
+            (identity,current)=>confirmLocalOwner(identity,()=>{
+                current();
+                if(getPairedAdminRuntime()!==runtime)throw Object.assign(Error(),{code:'R3_ADMIN_CONNECTION_CHANGED'});
+            }) : undefined);
+        if(!access)return false;
         if (getPairedAdminRuntime() !== runtime) throw Object.assign(Error('R3_ADMIN_CONNECTION_CHANGED'), { code: 'R3_ADMIN_CONNECTION_CHANGED' });
         const { prepareAdminWindow } = require('../services/pairedAdminWindow.cjs');
         const { window, ready } = prepareAdminWindow(require('electron'), access, {
@@ -968,15 +998,14 @@ async function launchVchatApp(appAction) {
 
         if (appAction === 'open-native-admin-panel') {
             try {
-                if (process.env.VCPCHAT_R3_ISOLATED === '1' || getPairedAdminRuntime()) await openNativeAdminPanel();
+                if (process.env.VCPCHAT_R3_ISOLATED === '1' || getPairedAdminRuntime()) {
+                    if(await openNativeAdminPanel()===false)return {success:false,cancelled:true};
+                }
                 else await openPublicAdminPanel();
                 return { success: true };
             } catch (error) {
                 const failure = adminLaunchFailure(error);
-                const hint = process.env.VCPCHAT_R3_OWNER_BINDING === '1'
-                    ? '\n首次使用请在「长期责任」中选择「登记或查看签署身份」，核对指纹后点击「登记或核实准入」。'
-                    : '\n请核对本机配对和 Owner 登记。';
-                dialog.showErrorBox('后台管理',failure.error+hint);
+                dialog.showErrorBox('后台管理',failure.error);
                 return failure;
             }
         }

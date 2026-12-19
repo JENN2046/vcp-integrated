@@ -10,7 +10,7 @@ const {randomBytes,createHash}=require("node:crypto");
 const express=require("express");
 const {CoreStore}=require("../../apps/server/core/store");
 const {RemoteAccess}=require("../../apps/server/core/remoteAccess");
-const {attachPairedAdmin}=require("../../apps/server/modules/modelConnections/pairedAdmin.cjs");
+const {attachCoreOwnerAdmin}=require("../../apps/server/modules/modelConnections/pairedAdmin.cjs");
 const {AUDIENCE}=require("../../apps/server/modules/modelConnections/adminHandoff.cjs");
 
 test("isolated desktop Core route requires its actual paired Owner, verified TLS and live pairing",async t=>{
@@ -35,18 +35,15 @@ test("isolated desktop Core route requires its actual paired Owner, verified TLS
         return remote.sessions.redeem({code:pairingCode},null,"desktop");
     };
     const owner=redeem(["read","execute","config"]), regular=redeem(["read","execute","config"]);
-    let enrollment="enrolled", ingress=true;
-    const fingerprint="c".repeat(64);
-    const admission={store:{enrollmentStatus:(f,profile)=>{
-        assert.equal(f,fingerprint);assert.equal(profile,"vcp_chat.c2.r3");return enrollment;
-    }}};
-    remote.trustedHuman={deviceId:owner.id,admission};
-    core.commitments={device:{deviceId:owner.id,keyVersion:1},admission,fingerprint};
+    const scopes=JSON.parse(store.db.prepare("SELECT scopes FROM mobile_sessions WHERE id=?").get(owner.id).scopes);
+    const setScopes=items=>store.db.prepare("UPDATE mobile_sessions SET scopes=? WHERE id=?").run(JSON.stringify(items),owner.id);
+    const approved=[...scopes,"core-owner:"+workspace+":1"];
+    setScopes(approved);
+    let ingress=true;
     const readIngress=req=>ingress&&req.socket.encrypted===true&&req.headers.host===new URL(endpoint).host ?
         {trustedTls:true,hostOrigin:endpoint}:null;
-    assert.equal(attachPairedAdmin(remote,{deviceId:regular.id,listener:readIngress}),null);
-    assert.equal(attachPairedAdmin(remote,{deviceId:owner.id}),null);
-    remote.pairedAdmin=attachPairedAdmin(remote,{deviceId:owner.id,listener:readIngress});
+    assert.equal(attachCoreOwnerAdmin(remote,{deviceId:owner.id}),null);
+    remote.pairedAdmin=attachCoreOwnerAdmin(remote,{listener:readIngress});
     app.use("/core/api",remote.router("desktop"));
 
     const invoke=(route,{body,bearer,cookie,csrf,origin=endpoint}={})=>new Promise((resolve,reject)=>{
@@ -81,9 +78,9 @@ test("isolated desktop Core route requires its actual paired Owner, verified TLS
     assert.equal((await invoke("session",{cookie})).body.pairedOwner,true);
     assert.equal((await exchange(v,minted.body.ticket)).status,410);
     assert.equal((await invoke("logout",{body:{},cookie})).body.code,"R3_ADMIN_CSRF_DENIED");
-    enrollment="not-enrolled";
+    setScopes(scopes);
     assert.equal((await invoke("session",{cookie})).status,403);
-    enrollment="enrolled";
+    setScopes(approved);
     const renewed=randomBytes(32).toString("base64url");
     store.db.prepare("UPDATE mobile_sessions SET hash=? WHERE id=?").run(
         createHash("sha256").update(renewed).digest("hex"),owner.id);

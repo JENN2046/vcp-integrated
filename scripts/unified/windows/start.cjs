@@ -75,9 +75,10 @@ async function start(){
     }
     const signed=exists(pin);
     const publicFile=path.join(profile,'enrollment.public.json');
-    const pairedAdmin=!test && (!signed || exists(publicFile));
+    const pairedAdmin=!test;
+    const signerBinding=!test && (!signed || exists(publicFile));
     function readBinding(value){
-        if(!pairedAdmin)return {};
+        if(!signerBinding)return {};
         check(ownerOnly(publicFile),'OWNER_BINDING_ACL');
         const {deviceId,origin:from,workspace,storageId,ownerId,fingerprint:key}=JSON.parse(fs.readFileSync(publicFile,'utf8'));
         check(key===value && from===origin && workspace===core.VCP_CORE_WORKSPACE && ownerId==='nobao' &&
@@ -92,7 +93,12 @@ async function start(){
         VCPCHAT_R3_ENROLLMENT_FILE:pin,VCPCHAT_CORE_REMOTE_ORIGIN:origin,VCPCHAT_LOCAL_CORE_WORKSPACE:core.VCP_CORE_WORKSPACE,
         NODE_EXTRA_CA_CERTS:path.join(host,'ca.pem'),ALLOWED_DIRECTORIES:files,DEFAULT_DOWNLOAD_DIR:files,
         LOUDNESS_DB_PATH:path.join(profile,'loudness_cache.db')};
-    if(pairedAdmin)appEnv.VCPCHAT_R3_OWNER_BINDING='1';
+    if(signerBinding)appEnv.VCPCHAT_R3_SIGNER_BINDING='1';
+    if(pairedAdmin){
+        appEnv.VCPCHAT_R3_OWNER_BINDING='1';
+        appEnv.VCPCHAT_R3_OPERATOR_NODE=process.execPath;
+        appEnv.VCPCHAT_R3_OPERATOR_CORE=core.VCP_CORE_DATA_DIR;
+    }
     const device=path.join(profile,'.vcp-core/device.json');
     check(exists(device)===exists(path.join(profile,'.vcp-core/profile.json')) && (!signed||exists(device)),'ORIGINAL_DEVICE_REQUIRED');
     if(exists(device)){
@@ -115,7 +121,8 @@ async function start(){
     if(pairedAdmin){
         layout.env.VCP_R3_LOCAL_PAIRED_ADMIN='1';
         layout.env.VCP_R3_ADMIN_OWNER_READ='1';
-        if(signed)layout.env.VCP_CORE_R3_LOCAL_OWNER_ID=readBinding(fingerprint()).deviceId;
+        if(signerBinding)layout.env.VCP_R3_LOCAL_SIGNER_BINDING="1";
+        if(signed && signerBinding)layout.env.VCP_CORE_R3_LOCAL_OWNER_ID=readBinding(fingerprint()).deviceId;
         layout.pairedAdmin={ownerRead:true,sign:require('../../../apps/server/modules/modelConnections/adminIngress.cjs')
             .createSigner({origin,secret:seed})};
     }
@@ -151,7 +158,7 @@ async function start(){
     let issued=false;
     watcher=setInterval(()=>{
         if(!issued&&exists(pin)){
-            if(pairedAdmin && !exists(publicFile))return;
+            if(signerBinding && !exists(publicFile))return;
             issued=true;
             try{const value=fingerprint();worker.send({kind:'enrollment',fingerprint:value,...readBinding(value)});}
             catch{log('Owner binding unavailable');}

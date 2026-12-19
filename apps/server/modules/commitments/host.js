@@ -38,7 +38,7 @@ function attach(core,origin,env) {
         throw fail('R3_ISOLATED_ONLY');
     const fingerprint=env.VCP_CORE_R3_FINGERPRINT;
     const persistent=env.VCP_CORE_R3_PERSISTENT==='1';
-    const localId=env.VCP_R3_LOCAL_PAIRED_ADMIN==='1' && env.VCP_R3_ISOLATED_ENROLLMENT==='1' && env.VCP_CORE_R3_LOCAL_OWNER_ID;
+    const localId=env.VCP_R3_LOCAL_SIGNER_BINDING==='1' && env.VCP_R3_ISOLATED_ENROLLMENT==='1' && env.VCP_CORE_R3_LOCAL_OWNER_ID;
     const device=localId ? {deviceId:localId,ownerId:env.VCP_CORE_R3_NATIVE_OWNER} : env.VCP_CORE_R3_DEVICE_ID===undefined ? undefined :
         {deviceId:env.VCP_CORE_R3_DEVICE_ID,ownerId:env.VCP_CORE_R3_NATIVE_OWNER};
     if(device && (!persistent || (!localId && env.VCP_R3_ISOLATED_ENROLLMENT==='1')))throw fail('R3_ISOLATED_CONFIG_INVALID');

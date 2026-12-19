@@ -1061,7 +1061,7 @@ function getHumanClientIdentity() {
     return humanClientIdentity;
 }
 
-const localOwnerBinding = isolatedR3 && process.platform==='win32' && process.env.VCPCHAT_R3_OWNER_BINDING==='1';
+const localSignerBinding = isolatedR3 && process.platform==='win32' && process.env.VCPCHAT_R3_SIGNER_BINDING==='1';
 function cloudSigner(origin) {
     const runtime = nativeSyncLifecycle?.getRuntime();
     if (!runtime || origin !== (cloud?.origin || process.env.VCPCHAT_CORE_REMOTE_ORIGIN)) throw Object.assign(Error(), {code:'CORE_CONNECTION_CHANGED'});
@@ -1070,7 +1070,7 @@ function cloudSigner(origin) {
 
 function humanClientTransport(origin, identity) {
     return require('./modules/services/trustedConversation/humanClientTransport.cjs')
-        .createHumanClientTransport(origin, identity, (cloud || localOwnerBinding) ? cloudSigner(origin).post : undefined);
+        .createHumanClientTransport(origin, identity, (cloud || localSignerBinding) ? cloudSigner(origin).post : undefined);
 }
 
 async function matchesTrustedApprovalConnection({ origin, workspace }) {
@@ -1202,7 +1202,7 @@ async function prepareHumanClientIdentity() {
             type: 'question', title: isolatedR3 ? '隔离版 · 可信签署身份' : '准备可信审批身份',
             message: '使用系统密钥库为当前 Core 准备独立的签名身份？',
             detail: isolatedR3 ? connection.origin + ' · ' + connection.workspace +
-                (localOwnerBinding ? '\n用于本机长期责任签署和后台 Owner 身份核验。密钥留在本机，此步不会登记或授权。' : '\n仅供本隔离实例签署长期责任。密钥留在本机，此步不会登记或授权。') : connection.origin, buttons: ['取消', '准备或查看指纹'], defaultId: 0, cancelId: 0, noLink: true
+                '\n用于本机长期责任签署。密钥留在本机，此步不会登记或授权。' : connection.origin, buttons: ['取消', '准备或查看指纹'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (confirmation.response !== 1 || window.isDestroyed()) return;
         const current = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
@@ -1219,7 +1219,7 @@ async function prepareHumanClientIdentity() {
                 '\n' + cloud.title + ' · ' + binding.workspace + ' · ' + binding.ownerId +
                 '\n设备 ' + binding.deviceId + '\n存储 ' + binding.storageId +
                 '\n已在专属目录生成 enrollment.public.json。首次请先在云端核对并预置公开绑定，再登记。每份委托仍需单独签署。' : isolatedR3 ?
-                '\n首次登记将此指纹绑定到隔离实例。' + (localOwnerBinding ? '以本机配对设备登记为诺宝 Owner，点击后台管理可临时查看本 Core 的后台数据，包括角色正文和配置。写入仍需原有授权。' : '') + '每份责任仍需单独签署。撤销身份后不能自动重新登记。\n重启后请挂载原数据盘和信任锚盘，解锁原密钥环，再启动持久隔离版。身份或卷无法核实时，责任暂停派工。' : ''),
+                '\n首次登记将此指纹绑定到隔离实例。每份责任仍需单独签署。撤销身份后不能自动重新登记。\n重启后请挂载原数据盘和信任锚盘，解锁原密钥环，再启动持久隔离版。身份或卷无法核实时，责任暂停派工。' : ''),
             buttons: ['关闭', '登记或核实准入', '撤销登记'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (!action.response || window.isDestroyed()) return;
@@ -1237,7 +1237,7 @@ async function prepareHumanClientIdentity() {
             return;
         }
         if (isolatedR3 && !cloud) {
-            if(localOwnerBinding){
+            if(localSignerBinding){
                 const {target}=cloudSigner(connection.origin);
                 await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
                     .exportCloudBinding(APP_DATA_ROOT_IN_PROJECT,{...target,ownerId:'nobao'},target,identity.fingerprint);
@@ -1257,7 +1257,7 @@ async function prepareHumanClientIdentity() {
             if (receipt.client?.implementationProfileId !== 'vcp_chat.c2.r3' || receipt.client.productionAdmission !== 'DENIED')
                 throw Object.assign(Error(), {code:'R3_IDENTITY_REQUIRED'});
             await dialog.showMessageBox(window, {type:'info', title:'可信签署登记回执',
-                message:localOwnerBinding ? '本机 Owner 身份已登记。现在可以打开「后台管理」。长期责任仍需单独签署。' : '已登记本机签署身份。请回到聊天核对并签署委托。', detail:identity.fingerprint, noLink:true});
+                message:'已登记本机签署身份。请回到聊天核对并签署委托。', detail:identity.fingerprint, noLink:true});
             return;
         }
         await dialog.showMessageBox(window, {

@@ -41,7 +41,7 @@ async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
     if(persistent)ctx.VCP_CORE_R3_PERSISTENT='1';
     const device=(localOwner||persistent==='cloud')?{deviceId:desktop.deviceId,ownerId:'nobao'}:undefined;
     if(localOwner)Object.assign(ctx,{VCP_CORE_R3_LOCAL_OWNER_ID:device.deviceId,VCP_CORE_R3_NATIVE_OWNER:device.ownerId,
-        VCP_R3_LOCAL_PAIRED_ADMIN:'1',VCP_R3_ISOLATED_ENROLLMENT:'1'});
+        VCP_R3_LOCAL_SIGNER_BINDING:'1',VCP_R3_ISOLATED_ENROLLMENT:'1'});
     else if(device)Object.assign(ctx,{VCP_CORE_R3_DEVICE_ID:device.deviceId,VCP_CORE_R3_NATIVE_OWNER:device.ownerId});
     provision(f.core,endpoint,root,anchor,identity.fingerprint,undefined,!!persistent,device);
     function mount(){

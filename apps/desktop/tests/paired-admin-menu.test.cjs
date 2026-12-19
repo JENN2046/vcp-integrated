@@ -63,6 +63,9 @@ test("the selected desktop Core runtime uses its verified pairing for issue only
     allowed=false;
     await assert.rejects(runtime.beginPairedAdmin(),{code:"R3_ADMIN_OWNER_REQUIRED"});
     assert.equal(requests.at(-1).route,"/core/api/r3-admin/handoff");
+    assert.equal(await runtime.beginPairedAdmin(async()=>false),null);
+    const opened=await runtime.beginPairedAdmin(async(target,current)=>{current();assert.deepEqual(target,identity);allowed=true;return true;});
+    assert.equal(opened.identity.deviceId,identity.deviceId);
 });
 
 test("handoff fails closed for unpaired or changed Core, bad proof and backend landing mismatch",async()=>{
