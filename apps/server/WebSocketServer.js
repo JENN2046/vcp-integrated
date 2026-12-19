@@ -1432,6 +1432,14 @@ function findServersByConnectionIp(ip) {
     return list.reverse();
 }
 
+function matchesCoreDesktop(serverId, target) {
+    const socket = distributedServers.get(serverId)?.ws;
+    const binding = socket?.coreWsBinding;
+    return Boolean(target?.deviceId && binding?.channel === 'distributed' &&
+        binding.deviceId === target.deviceId && binding.storageId === target.storageId &&
+        binding.workspace === target.workspace && socket.readyState === WebSocket.OPEN && checkCoreSocket(socket));
+}
+
 function getDistributedServerSnapshot() {
     return Array.from(distributedServers.entries()).map(([serverId, serverInfo]) => {
         const ipInfo = distributedServerIPs.get(serverId) || {};
@@ -1527,6 +1535,7 @@ module.exports = {
     findServersByReportedIp,
     findServersByConnectionIp,
     getDistributedServerSnapshot,
+    matchesCoreDesktop,
     formatDistributedServerListForPrompt,
     shutdown,
     // 暴露给 PluginManager,在审核响应到达时清除对应缓存

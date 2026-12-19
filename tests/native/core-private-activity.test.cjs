@@ -856,6 +856,7 @@ test('native path: personal wake discovers tools inside Core and finishes withou
     const marker='PRIVATE_'+randomUUID();
     const {start,pm,item,provider,works,f}=await ownerScenario(t,[marker]);
     const describe=pm.describeCoreTools.bind(pm);
+    f.core.clientEnvironment=require(BOX+'/core/clientEnvironment').forOwner(f.core,'nobao');
     let discovered;
     t.mock.method(pm,'describeCoreTools',function(scope,...args){
         const tools=describe(scope,...args);
@@ -870,6 +871,7 @@ test('native path: personal wake discovers tools inside Core and finishes withou
     assert.equal(item().event,undefined);
     assert.ok(!JSON.stringify([item(),works()]).includes(marker));
     assert.equal(provider.calls.length,1);
+    assert.match(provider.calls[0].messages[0].content,/"desktop":null/);
     for(const name of ['DailyNote','DailyNoteManager','DeepMemo','TopicMemo'])assert.ok(discovered.includes(name),name);
     assert.ok(!discovered.includes('AgentAssistant'));
 });

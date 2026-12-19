@@ -36,6 +36,11 @@ function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, mo
         recoveryAdvice: env.VCP_CORE_RECOVERY_ADVICE === '1',
         defaultAgentModel: env.VCP_CORE_DEFAULT_AGENT_MODEL,
         ...(remote && { remoteConfig: { origin: remoteOrigin, publicOrigin: env.VCP_CORE_PUBLIC_ORIGIN, hours, speech }, nativeStickers }) });
+    if (process.platform==='win32' && remote && env.VCP_R3_ISOLATED_ENROLLMENT==='1' &&
+        env.VCP_CORE_R3_NATIVE_OWNER && !env.VCP_CORE_PUBLIC_ORIGIN) {
+        if (pluginManager) pluginManager.scopedChatRoomViewer = true;
+        core.clientEnvironment = require('./clientEnvironment').forOwner(core, env.VCP_CORE_R3_NATIVE_OWNER);
+    }
     if (timedQueue && pluginManager) {
         const fs = require('node:fs');
         const path = require('node:path');

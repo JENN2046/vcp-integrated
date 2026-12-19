@@ -895,6 +895,13 @@ async function injectStaticPluginPlaceholders(text, context = {}) {
     }
 
     for (const [placeholder, entry] of staticPlaceholderValues.entries()) {
+        // In isolated Windows sessions these are projected by Core for the
+        // addressed owner. Never fall back to another desktop's global cache.
+        if (pluginManager.scopedChatRoomViewer &&
+            /^VCPChat(?:Status|Theme|SessionWatcher|Agent|SessionTimeElapsed|GroupSessionWatcher)$/.test(placeholder)) {
+            processedText = processedText.replaceAll('{{'+placeholder+'}}', '[当前请求无此客户端信息]');
+            continue;
+        }
         // 只处理当前文本实际包含的占位符，避免无效的动态折叠计算。
         const fullPlaceholder = `{{${placeholder}}}`;
         if (!processedText.includes(fullPlaceholder)) {

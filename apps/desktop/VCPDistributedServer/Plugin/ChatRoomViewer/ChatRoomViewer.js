@@ -1313,6 +1313,34 @@ function generateModeBubbleTip() {
     };
 }
 
+// The isolated desktop has its own profile. Its static channel is shared by
+// the whole Core, so never publish profile paths, contacts, histories or tokens.
+async function isolatedDesktop() {
+    const root = process.env.VCPCHAT_APP_DATA_DIR;
+    const status = { timestamp: new Date().toISOString(), platform: process.platform,
+        architecture: process.arch, clientStatus: '运行中' };
+    const theme = {};
+    try {
+        if (!root || !path.isAbsolute(root)) throw Error('PROFILE_REQUIRED');
+        const file = path.join(root, 'settings.json');
+        const stat = await fs.lstat(file);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
+            path.dirname(await fs.realpath(file)) !== await fs.realpath(root)) throw Error('PROFILE_INVALID');
+        const settings = JSON.parse(await fs.readFile(file, 'utf8'));
+        for (const key of ['enableDistributedServer','enableVcpToolInjection','assistantEnabled']) {
+            if (typeof settings[key] === 'boolean') status[key] = settings[key];
+        }
+        if (['dark','light','system','auto'].includes(settings.currentThemeMode)) theme.mode = settings.currentThemeMode;
+        if (typeof settings.currentTheme === 'string' && /^[\p{L}\d _-]{1,48}$/u.test(settings.currentTheme))
+            theme.currentTheme = settings.currentTheme;
+    } catch { status.settingsUnavailable = true; }
+    const scoped = { source: 'Core', status: '按当前请求解析' };
+    Object.assign(cachedData, { statusInfo: status, themeInfo: theme, agentsInfo: scoped,
+        sessionWatcherInfo: scoped, sessionTimeElapsed: scoped, groupSessionWatcher: scoped,
+        modeBubbleTip: generateModeBubbleTip() });
+    outputCachedData();
+}
+
 async function main() {
     if (!enabled) {
         FORCE_LOG('[ChatRoomViewer] Plugin is disabled by configuration.');
@@ -1329,6 +1357,8 @@ async function main() {
         process.exit(0);
         return;
     }
+
+    if (process.env.VCPCHAT_R3_ISOLATED === '1') return isolatedDesktop();
 
     try {
         FORCE_LOG('[ChatRoomViewer] Starting to collect VCPChat client information...');

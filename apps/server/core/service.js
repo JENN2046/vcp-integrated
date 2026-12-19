@@ -313,6 +313,11 @@ class CoreService {
             }
             return this.desktopContext.appendReferences(message, parts);
         });
+        if (this.clientEnvironment && topic.actor.kind==='desktop' && topic.ownerType==='agent' &&
+            !config.proposalOnly && !config.sponsoredByWorkId && !config.game) {
+            const data=this.clientEnvironment({agentId:topic.ownerId,deviceId:topic.actor.deviceId,history,work,config});
+            require('./clientEnvironment').addToChat(messages,data,topic.ownerId);
+        }
         if (config.sponsoredByWorkId) messages.push({ role: 'user', content: '[系统提示:] 本话题收到伙伴留言。请结合上下文回应。' });
         if(!delegated){
             await this.desktopContext.prompt(topic, messages);

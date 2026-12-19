@@ -20,3 +20,22 @@ Windows 版不具备 Linux 的 bwrap 文件系统隔离和工程测试沙箱。�
 点击后台入口时，桌面主进程通过当前 Core 的本机 HTTPS 连接换取最长十分钟的独立会话。过期后重新打开入口。页面使用 AdminPanel-Vue 的构建产物和原后台查询接口，左侧悬停或点击展开启动台。这个入口不新增写入、重启、任务触发或审批权限。依赖插件、数据源或独立运行服务的页面仍需相应服务可用。
 
 更新界面时，在 apps/server/AdminPanel-Vue 按锁文件安装开发依赖并执行 npm run build，随程序更新该目录下的 dist。验证用合成身份，执行桌面 paired-admin-menu 和 tests/native/core-r3-admin-* 测试。本机登记测试需要临时目录和独立卷的私有 R3_TEST_ANCHOR_ROOT，不得使用实际签署目录。
+
+## 诺宝的本机环境感知
+
+使用本机配对设备发起诺宝个人对话时，Core 在本轮系统提示里补充日期、时间、当前话题的交流间隔和本轮登记的原生能力。该信息供模型选择工具，不改变审批、文件范围、记忆归属或执行权限。时间从当前请求已选中的话题记录计算，首轮或没有有效时间时留空。无需改已有角色正文或重新登记 Owner。
+
+ChatRoomViewer 是静态插件。启用后沿原分布式通道推送，桌面默认限制最短执行间隔 10 秒，首次推送延迟 2 秒，此后每 30 秒推送。Core 只选取同设备、同工作区和同存储的有效连接，丢弃超过 90 秒的样本。关闭桌面或插件时，时间、话题和 Core 原生工具仍可独立判断。Windows 独立实例从启动器指定的个人资料目录读取主题与必要开关，绝不回退到其他安装的资料目录。
+
+| 原生入口 | 当前来源和范围 |
+|---|---|
+| VCPChatStatus、VCPChatTheme | 桌面平台、架构、本机设置开关和主题模式。样本时间用 UTC，主题仅反映已保存设置 |
+| VCPChatSessionWatcher、VCPChatSessionTimeElapsed | 本轮个人话题消息数量和时间间隔。无需扫描磁盘历史 |
+| VCPChatAgent | 当前主体标识。其他主体的私有配置不进入提示 |
+| VCPChatGroupSessionWatcher | 群聊继续使用原群聊提示中按当前群构造的观察信息 |
+| VCPChatModeBubbleTip | 原生样式说明，按占位符使用 |
+| 工具与工作区 | 按原生插件说明、运行可用性和当前工作绑定核对。工程操作仍走已有 ProjectForge。桌面同名工具不会覆盖 Core 本地工具 |
+| 记忆与协作 | 通过原生权限判断个人日记、TopicMemo、DeepMemo 等入口。OneRing 和 RAGDiaryPlugin 的加载状态不代表每轮都发生召回。AgentAssistant 沿用既有联系权限 |
+| 自主时段 | 仅原生个人授权的活动可取得发起授权设备的当前样本，仍使用活动已有的 describeCoreTools 结果。不会将普通聊天的工具清单或聊天正文带入自主时段 |
+
+复验使用 tests/native/core-client-environment.test.cjs 和 core-private-activity.test.cjs。模型端由本地合成服务接收最终请求。验证时不复制真实设置、历史或凭据。QLL-6 此次备份与独立测试目录为 D:\Nobao-R3\updates\client-viewer，供首次使用后核查。工作树的临时测试输出位于本机缓存 r3pad.OnigKoD5，首次真实体验复核后再判断保留范围。
