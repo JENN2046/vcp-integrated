@@ -28,8 +28,28 @@ function desktopSample(pm, target, now) {
     return {status:view, theme:display};
 }
 
+// Reuse the live invocation contracts. Legacy manifests often describe fields
+// only in examples. Extract their names, never copy example values or owners.
+function usage(plugin) {
+    const memo = require('./memoryQuery').help;
+    if (Object.hasOwn(memo,plugin.name)) return memo[plugin.name];
+    const commands = plugin.capabilities?.invocationCommands;
+    if (!Array.isArray(commands)) return;
+    return commands.map(cmd=>{
+        const name=cmd.command || cmd.commandIdentifier || '';
+        const summary=String(cmd.description||'').split(/[\n。]|<<<|\{\{/)[0].slice(0,72);
+        const params=Array.isArray(cmd.parameters) ? cmd.parameters.map(p=>p.name+(p.required?'*':'')) : [];
+        if (!params.length) {
+            const sample=String(cmd.example||cmd.description||'').split('<<<[END_TOOL_REQUEST]>>>')[0];
+            for (const [,key] of sample.matchAll(/(?:^|[,\n])\s*([a-zA-Z_]\w*)\s*[:：]\s*「始」/g))
+                if (!['tool_name','command'].includes(key)) params.push(key);
+        }
+        return [name,summary,params.length?'('+[...new Set(params)].join(',')+')':''].filter(Boolean).join(' ');
+    }).join('；').replace(/[{}<>]/g,'');
+}
+
 function inventory(pm, target, bindings, owner) {
-    const tools = [];
+    const tools = [], instructions=Object.create(null);
     const authority = execution.currentCoreNativeAuthority();
     const personal = authority?.agentId === owner && Boolean(authority.personalFolder());
     const registered = new Set(['TopicMemo','DeepMemo']);
@@ -45,9 +65,12 @@ function inventory(pm, target, bindings, owner) {
         if (!history && name!=='TopicSponsor' && pm._toolBinding(plugin)!==bindings?.[name]) continue;
         if (plugin.isDistributed && !history && name!=='TopicSponsor' && (!plugin.registrationId ||
             !pm.webSocketServer?.matchesCoreDesktop?.(plugin.serverId,target))) continue;
-        if(name!=='TopicSponsor' || execution.currentCoreSponsor()) tools.push(name);
+        if (name==='TopicSponsor' && !execution.currentCoreSponsor()) continue;
+        tools.push(name);
+        const guide=usage(plugin);
+        if (guide) instructions[name]=guide;
     }
-    return {registered:tools, personalDiary:personal===true,
+    return {registered:tools, instructions, personalDiary:personal===true,
         processors:['OneRing','RAGDiaryPlugin'].filter(name=>pm.messagePreprocessors.has(name))};
 }
 
@@ -81,7 +104,7 @@ function addToChat(messages, data, agentId) {
     if (!system) return;
     system.content=system.content.replace(/\{\{(VCPChat\w+)\}\}/g,(raw,key)=>
         Object.hasOwn(values,key)?JSON.stringify(values[key]??null):raw);
-    system.content+='\n当前环境 {{Date}} {{Today}} {{Time}}。仅作参考，空值表示未取得，登记不代表执行授权。\n'+JSON.stringify(data);
+    system.content+='\n当前环境 {{Date}} {{Today}} {{Time}}。仅作参考，空值表示未取得，登记不代表执行授权。工具说明中 * 表示必填，示例字段仅供参考。参数有误按回执纠正，权限拒绝后勿重复尝试，结果不明时不要重发。\n'+JSON.stringify(data);
 }
 
 module.exports={forOwner,addToChat};

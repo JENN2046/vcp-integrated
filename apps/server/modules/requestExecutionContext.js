@@ -158,7 +158,8 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
             catch (error) {
                 // A direct plugin can throw or time out after its action took
                 // effect. A specialised transport can identify a lost receipt.
-                const preEffectDenied = context.core && require('../core/nativeCapabilityGrants').isDeniedBeforeEffect(error);
+                const preEffectDenied = context.core && (require('../core/nativeCapabilityGrants').isDeniedBeforeEffect(error) ||
+                    (['TopicMemo','DeepMemo'].includes(pluginName) && require('../core/memoryQuery').isInvalid(error)));
                 // The outer native formatter may wrap the error. Preserve
                 // the verified pre-effect denial's receipt, not arbitrary
                 // plugin error codes that imitate an authority rejection.

@@ -12,6 +12,7 @@ const { CoreRunner } = require('./runner');
 const { describeRecovery, canDiscuss } = require('./workRecovery');
 const { createGrantReader, denied } = require('./nativeCapabilityGrants');
 const native = require('../modules/requestExecutionContext');
+const memoryQuery = require('./memoryQuery');
 const { isCoreGroupMode } = require('./group');
 const { DesktopContext } = require('./desktopContext');
 const { CoreCompaction } = require('./compaction');
@@ -715,7 +716,7 @@ class CoreService {
     }
 
     memoryAgent(query, authority, capability, actor) {
-        if (typeof query !== 'string' || !query.trim() || query.length > 200) throw failure('INVALID_MEMORY_QUERY', 400);
+        memoryQuery.selector(query, capability);
         if (actor.kind === 'dws') {
             const topic = this.topic(actor, authority.workspace, actor.topicKey, 'read');
             const name = this.configuration(topic).name;
@@ -727,7 +728,8 @@ class CoreService {
         const matches = agents.filter(agent => authority.allows(capability, agent.uuid, { track: false }));
         const exact = matches.find(agent => agent.uuid === query);
         if (!exact && matches.length !== 1) {
-            throw matches.length ? failure('CORE_MEMORY_TARGET_AMBIGUOUS', 403) : denied();
+            if (matches.length) memoryQuery.reject(capability,'名称对应多个主体，请使用准确 ID。','CORE_MEMORY_TARGET_AMBIGUOUS');
+            throw denied();
         }
         const agent = exact || matches[0];
         authority.assert(capability, agent.uuid);
@@ -748,7 +750,7 @@ class CoreService {
         const plugins = path.join(desktop, 'VCPDistributedServer', 'Plugin');
         if (name === 'DeepMemo') {
             const { processToolCall } = require(path.join(plugins, 'DeepMemo/DeepMemoService'));
-            const query = args?.owner?.id ?? args?.owner?.ownerId ?? args?.agentId ?? args?.maid;
+            const query = memoryQuery.deepRequest(args,config);
             const selected = query === undefined ? authorized : {
                 ...authorized, ownerType: 'agent', ownerId: this.memoryAgent(query, authority, name, actor).uuid
             };
@@ -766,17 +768,15 @@ class CoreService {
             return result;
         }
         const { processToolCall } = require(path.join(plugins, 'TopicMemo/TopicMemo'));
-        // A topic ID is not a grant. For a direct read with no owner hint,
-        // keep the authenticated agent as the only candidate. Explicit selectors,
-        // other operations and the existing per-topic ACL checks stay intact.
-        if (authorized.ownerType === 'agent' && args?.command === 'GetTopicContent' &&
-            typeof args.topic_id === 'string' && args.topic_id.trim() &&
-            !['maid', 'group', 'query'].some(key => Object.hasOwn(args, key))) {
-            args = { ...args, maid: authorized.ownerId };
-        }
+        args = memoryQuery.topicRequest(args, authorized, authority);
         const result = await processToolCall(args, null, {
             userName: '用户',
-            findAgent: query => this.memoryAgent(query, authority, name, caller()),
+            findAgent: query => {
+                const selected=this.memoryAgent(query,authority,name,caller());
+                if (args.command!=='ListTopics' && !selected.topics.some(t=>t.id===args.topic_id))
+                    memoryQuery.reject(name,'话题不可用，请先用 ListTopics 核对可读 ID。','CORE_MEMORY_TOPIC_UNAVAILABLE');
+                return selected;
+            },
             history: ({ agentId, topicId }) => {
                 authority.assert(name, agentId);
                 const owner = this.topic(caller(), topic.workspace, topicId, 'read');

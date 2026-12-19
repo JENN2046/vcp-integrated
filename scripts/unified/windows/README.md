@@ -39,3 +39,11 @@ ChatRoomViewer 是静态插件。启用后沿原分布式通道推送，桌面�
 | 自主时段 | 仅原生个人授权的活动可取得发起授权设备的当前样本，仍使用活动已有的 describeCoreTools 结果。不会将普通聊天的工具清单或聊天正文带入自主时段 |
 
 复验使用 tests/native/core-client-environment.test.cjs 和 core-private-activity.test.cjs。模型端由本地合成服务接收最终请求。验证时不复制真实设置、历史或凭据。QLL-6 此次备份与独立测试目录为 D:\Nobao-R3\updates\client-viewer，供首次使用后核查。工作树的临时测试输出位于本机缓存 r3pad.OnigKoD5，首次真实体验复核后再判断保留范围。
+
+## 工具调用与查询纠错
+
+诺宝的本机对话按本轮已绑定工具读取原生调用说明。结构化参数的必填项用星号标注。旧清单仅有示例时，提取第一组示例的字段名作为参考。自主时段继续沿用原生作用域目录。
+
+TopicMemo 在已核实主体的个人话题可省略 maid。用 ListTopics 获取可读话题 ID，query 可以筛选标题。OutlineTopic、GetTopicContent 需要 topic_id，SearchTopic 还需要 query。DeepMemo 用 keyword 搜索。显式指定其他主体仍按已有授权和话题权限校验。
+
+Core 对记忆查询校验错误和已核实的执行前拒绝记录错误回执，模型可以在同轮修正参数或解释限制。插件自行抛出的同名错误、未确认的执行和部分写入仍保留保护。修复不追溯更改已暂停的旧请求。第一次使用前的程序备份和隔离验证目录位于 D:\Nobao-R3\updates\memory-query，可在真实体验后复核。回退时只恢复对应程序文件，不回滚工作账本、用户数据或权限。

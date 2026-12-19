@@ -1930,7 +1930,7 @@ class PluginManager extends EventEmitter {
             if (route.history) {
                 const authority=nativeExecution.currentCoreNativeAuthority();
                 if (authority?.allows(name,authority.agentId,{track:false}))
-                    tools.push({name,info:'当前 Agent 的可读历史',owner:authority.agentId});
+                    tools.push({name,info:require('./core/memoryQuery').help[name],owner:authority.agentId});
                 continue;
             }
             const {plugin,service}=route;
