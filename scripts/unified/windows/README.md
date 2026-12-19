@@ -7,6 +7,6 @@
 - 启动入口位于 D:\Nobao-R3\src\scripts\unified\windows\open.vbs。后台通过 127.0.0.1:21936 接入，21937 为本地服务，21940 用于避免重复启动。
 - 体验档案保存在 D:\Nobao-R3\state，工程在 state\workspace，日记在 state\host\diary。独立签署锚点位于 %LOCALAPPDATA%\Nobao-R3-Anchor。请保留两处原始状态，遇到身份错误不要重新配对或删库。
 - 启动器依赖本机 Node 24、Git for Windows 的 OpenSSL、Electron 44.9.3 和配套依赖。Windows 专用目录依赖 koffi 2.14.1 调用系统 ACL 和写穿重命名。桌面在源码模式下启动，未发布安装包。
-- 开发复验可在 D:\Nobao-R3 运行 node src\scripts\unified\windows\start.cjs --probe。此命令使用独立的 probe 目录和端口，发送合成聊天与向量请求，使用现有模型额度。不能把 probe 作为体验档案。
+- 开发复验须先按[长期迭代方案](../../../docs/unified/Windows长期迭代.md)准备独立源码和测试目录。现有启动器的探针与体验版共用程序目录，不可在使用中的安装目录直接运行。独立候选中使用 `node src\scripts\unified\windows\start.cjs --probe`，会发送合成聊天与向量请求并使用模型额度。
 
 Windows 版不具备 Linux 的 bwrap 文件系统隔离和工程测试沙箱。未启用分布式桌面服务，未接入 Linux 专有的代码实验执行能力。不要在这个体验环境中运行不可信代码。日用 VCP 和本机体验目录互相独立。
