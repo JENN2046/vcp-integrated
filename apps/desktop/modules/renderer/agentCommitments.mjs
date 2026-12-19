@@ -191,9 +191,16 @@ export function agentCommitments(container,api,refresh) {
                     const now=Date.now();
                     if(kind==='activityGrant'||kind==='activityWindow')
                         intent.at=delay.value==='off'?null:now+Number(delay.value)*60000;
-                    if(kind==='activityGrant')intent.until=now+Number(validity.value)*60000;
                     if(kind==='activityRenew')intent.until=Math.max(now,item.until)+86400000;
-                    if(kind==='activityGrant')delete intent.id;
+                    if(kind==='activityGrant'){
+                        delete intent.id;
+                        if(validity.value==='owner'){
+                            intent.nativeOwner=true;intent.until=8640000000000000;
+                        }else{
+                            intent.until=now+Number(validity.value)*60000;
+                            if(activity.memoryOffer && memory.checked)intent.memory=activity.memoryOffer;
+                        }
+                    }
                     if(intent.at && intent.at>=(intent.until||item.until)){
                         note='开放时间须早于许可截止时间。请调整时间或延长期限。';
                         update(value,scope);return;
@@ -233,16 +240,34 @@ export function agentCommitments(container,api,refresh) {
         }
         panel.append(element('p','同一 Agent 的有权话题共享。只有签署授权后，才会在后台工作。'));
         const activity=data.activity;
-        const delay=element('select',''),validity=element('select','');
+        const delay=element('select',''),validity=element('select',''),memory=element('input','');
         if(activity && data.authority==='enrolled'){
             const box=element('details','');
             box.dataset.experiment='personal';box.open=opened.has('personal');
             const granting=['off','revoked'].includes(activity.state);
             const status=activity.state==='enabled'?
-                (activity.until<=Date.now()?'已到期':activity.blocked?'待核实':activity.needsRenewal?'下次安排超出许可期':activity.waiting?'已有安排':activity.failed?'上次判断未完成':'无待执行安排'):states[activity.state]||'未开放';
+                (activity.until<=Date.now()?'已到期':activity.modelMismatch?'等待原模型恢复':activity.blocked?'待核实':activity.needsRenewal?'下次安排超出许可期':activity.waiting?'已有安排':activity.failed?'上次判断未完成':'无待执行安排'):states[activity.state]||'未开放';
             box.append(element('summary','自主时段 · '+status));
-            box.append(element('p','不需要委托。由她自己决定做什么、何时再看，也可以安静休息。'));
-            if(!granting)box.append(element('p','有效至 '+fmt(activity.until)+' · 临时阅读目录 '+activity.directory));
+            box.append(element('p','无需委托。可以自行思考、使用已授权的资源或休息，不自动联系他人。'));
+            if(activity.nativeOwner || granting && activity.ownerModeAvailable){
+                box.append(element('p','持续开放时沿用本人已有权限，可读本人历史、读写和整理个人日记、读取绑定工程。'));
+            }
+            if(granting && activity.memoryOffer){
+                const label=element('label','');
+                memory.type='checkbox';memory.checked=false;
+                memory.setAttribute('aria-label','允许按需回忆本人日记');
+                label.append(memory,' 允许按需回忆本人日记（最新一篇，只读，内容可发给签署模型）');
+                if(activity.ownerModeAvailable){
+                    label.hidden=true;
+                    validity.addEventListener('change',()=>{label.hidden=validity.value==='owner';});
+                }
+                box.append(label);
+            }else if(!activity.nativeOwner && !activity.ownerModeAvailable)box.append(element('p',activity.memoryEnabled?
+                (activity.memoryAvailable?'按需只读本人最新日记，不能写入。':'个人记忆暂不可用，不改读其他来源。'):
+                '本时段不读写日记。'));
+            if(activity.modelMismatch && activity.state==='enabled' && activity.until>Date.now())
+                box.append(element('p','当前模型与签署时不一致，这次安排尚未执行。许可有效时恢复原模型，后台会重新核验原安排，无需另开时段。'));
+            if(!granting)box.append(element('p',activity.nativeOwner?'持续有效，可随时暂停或撤销':'有效至 '+fmt(activity.until)+' · 临时阅读目录 '+activity.directory));
             if(granting || activity.state==='enabled'&&!activity.waiting&&!activity.needsRenewal&&!activity.blocked&&activity.until>Date.now()){
                 delay.setAttribute('aria-label','开放时间');
                 for(const n of [5,1,15,60,180,...(granting?['off']:[])]){
@@ -252,6 +277,10 @@ export function agentCommitments(container,api,refresh) {
                 box.append(delay);
                 if(granting){
                     validity.setAttribute('aria-label','自主许可期限');
+                    if(activity.ownerModeAvailable){
+                        const option=element('option','沿用本人原生权限，持续至撤销');
+                        option.value='owner';validity.append(option);
+                    }
                     for(const n of [1440,15,60,10080,43200]){
                         const option=element('option','许可 '+(n>=1440?n/1440+' 天':n+' 分钟'));
                         option.value=String(n);validity.append(option);
@@ -262,7 +291,7 @@ export function agentCommitments(container,api,refresh) {
             }
             if(!granting){
                 control(box,activity.state==='enabled'?'activityPause':'activityResume',activity);
-                control(box,'activityRenew',activity);
+                if(!activity.nativeOwner)control(box,'activityRenew',activity);
                 control(box,'activityRevoke',activity);
             }
             panel.append(box);

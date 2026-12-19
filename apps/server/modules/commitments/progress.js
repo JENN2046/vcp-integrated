@@ -1,4 +1,5 @@
 'use strict';
+const {validSignedModel}=require('@vcp/core-rules/signed-model');
 
 const fs=require('node:fs');
 const {digest}=require('../approvalReceiptAuthority');
@@ -56,7 +57,7 @@ class Progress {
         const api=new URL(this.core.runner.chat.config.apiUrl+'/v1/chat/completions');
         requireValid(!api.username&&!api.password&&!api.search&&!api.hash&&
             (api.protocol==='https:'||api.protocol==='http:'&&api.hostname==='127.0.0.1')&&
-            /^[a-zA-Z0-9_.:/-]{1,128}$/.test(model)&&!config.sponsoredByWorkId,'R3_MODEL_UNAVAILABLE');
+            validSignedModel(model)&&!config.sponsoredByWorkId,'R3_MODEL_UNAVAILABLE');
         requireValid(!verified||this.acceptance,'R3_REVIEW_MODEL_REQUIRED');
         const review=verified?{review:this.acceptance.binding(model)}:{};
         if(native){
@@ -79,7 +80,7 @@ class Progress {
                     'distinct-model':'context-and-label';
                 const resolve=name=>host.modelRedirectHandler.redirectModelForBackend(name);
                 const author=resolve(model),reviewer=resolve(r.model);
-                requireValid([author,reviewer].every(id=>typeof id==='string' && /^[A-Za-z0-9_.:/-]{1,128}$/.test(id)),
+                requireValid([author,reviewer].every(id=>typeof id==='string' && validSignedModel(id)),
                     'R3_MODEL_UNAVAILABLE');
                 if(author!==model)r.authorRoute=author;
                 if(reviewer!==r.model)r.reviewRoute=reviewer;
@@ -90,7 +91,7 @@ class Progress {
                 if(models){
                     providerChain=models.map(name=>host.modelRedirectHandler.redirectModelForBackend(name));
                     requireValid(new Set(providerChain).size===2 && providerChain.every(name=>
-                        /^[a-zA-Z0-9_.:/-]{1,128}$/.test(name) && !host.semanticModelRouter.isRoutingModel(name) &&
+                        validSignedModel(name) && !host.semanticModelRouter.isRoutingModel(name) &&
                         name!==review.review.model && name!==host.modelRedirectHandler.redirectModelForBackend(review.review.model)),
                     'R3_MODEL_UNAVAILABLE');
                 }

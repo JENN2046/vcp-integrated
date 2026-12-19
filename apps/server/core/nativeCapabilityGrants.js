@@ -237,13 +237,27 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
     };
 }
 
+// Bind autonomous reads to the same live personal domain as native writes.
+// Do not infer ownership from shared diary or workspace history grants.
+function personalReader(reader) {
+    const scoped=()=>({});
+    scoped.forExecution=(workspace,id,persona)=>{
+        const read=reader.forExecution(workspace,id,persona);
+        return ()=>{
+            const folder=read()[personalDomain];
+            return folder ? {diaries:[folder],[personalDomain]:folder} : {};
+        };
+    };
+    return scoped;
+}
+
 function denied() {
     const error = failure('CORE_NATIVE_CAPABILITY_DENIED', 403);
     rejectedBeforeEffect.add(error);
     return error;
 }
 
-module.exports = { createGrantReader, createWorkAuthority, denied,
+module.exports = { personalReader, createGrantReader, createWorkAuthority, denied,
     isDeniedBeforeEffect: error => rejectedBeforeEffect.has(error) };
 
 // External execution retains the native grant authority and intersects it

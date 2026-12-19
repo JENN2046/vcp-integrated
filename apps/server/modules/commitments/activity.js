@@ -1,4 +1,5 @@
 'use strict';
+const {validSignedModel}=require('@vcp/core-rules/signed-model');
 
 const {digest}=require('../approvalReceiptAuthority');
 const {fail}=require('./store');
@@ -23,8 +24,23 @@ class Activity {
         this.core=engine.core;
         this.domain=engine.domain;
         // A failed preflight is not consumption. Retry only on restart or
-        // a newer control revision, never on every scheduler tick.
+        // a newer control revision, or once the signed model is restored.
         this.blocked=new Map();
+    }
+    modelChanged(owner,model){
+        if(this.engine.closed || owner!==this.engine.spaceOwner || !this.blocked.has(owner))return;
+        try{
+            const item=this.get(owner);
+            if(!item || this.blocked.get(owner)!==item.version || item.outcome!=='blocked' ||
+                !item.event || item.pending || item.policy.model!==model || item.event.at>=item.policy.until)return;
+            // This is a hint, never an admission. Recheck the signer, grant, deadline,
+            // endpoint and owner here and again in advance() with the original key.
+            this.check(item);
+            this.blocked.delete(owner);
+            this.engine.schedule();
+        }catch{
+            // A failed check must not undo the saved Agent definition or create a new event.
+        }
     }
     get(owner){
         const row=this.store.db.prepare('SELECT body FROM activity WHERE owner=?').get(owner);
@@ -36,13 +52,44 @@ class Activity {
         if(this.store.db.isTransaction)write();
         else this.store.write(write);
     }
+    memoryAccess(owner,fence){
+        const {createWorkAuthority}=require('../../core/nativeCapabilityGrants');
+        const {core}=this;
+        const {agentAlias}=this.owner(owner);
+        const authority=createWorkAuthority(core.readNativeGrants,core.workspace,owner,fence,
+            {kind:'owner',...(agentAlias && {alias:agentAlias})});
+        // A readable/shared folder is not proof of personal ownership.
+        const folder=authority.personalFolder();
+        if(!folder || !authority.ownsDiary(folder))return;
+        const pm=core.runner.chat.config.pluginManager;
+        const rag=pm.messagePreprocessors.get('RAGDiaryPlugin');
+        if(!rag || !pm.plugins.has('RAGDiaryPlugin') ||
+            rag!==require.cache[require.resolve('../../Plugin/RAGDiaryPlugin/RAGDiaryPlugin')]?.exports)return;
+        const reader=rag.directDiaryTextProcessor;
+        const root=reader.personalRoot();
+        if(!root)return;
+        return {authority,reader,folder,binding:digest(['own-last-read-v1',core.workspace,owner,folder,root])};
+    }
+    memoryOffer(owner){
+        try{return this.memoryAccess(owner,()=>{})?.binding;}catch{return undefined;}
+    }
     view(actor,topic){
         if(actor.kind!=='desktop'||this.engine.spaceOwner!==topic.ownerId)return;
         const item=this.get(topic.ownerId);
-        if(!item)return {state:'off',version:0};
+        const memoryOffer=this.memoryOffer(topic.ownerId);
+        if(!item)return {state:'off',version:0,ownerModeAvailable:true,...(memoryOffer && {memoryOffer})};
         const {state,id,version,policy}=item;
-        return {state,id,version,until:policy.until,directory:policy.directory,
-            waiting:Boolean(item.event && item.outcome!=='blocked' && state==='enabled' && policy.until>Date.now() && item.event.at<policy.until),
+        // Explain only a pre-admission mismatch to the owner's desktop.
+        // Never expose the endpoint, selected model, titles, or a private result.
+        let modelMismatch=false;
+        if(state==='enabled' && item.outcome==='blocked' && !item.pending && item.event && policy.until>Date.now()){
+            try{modelMismatch=this.owner(item.owner).model!==policy.model;}catch{}
+        }
+        return {state,id,version,...(state==='revoked'?{ownerModeAvailable:true}:policy.nativeOwner?{nativeOwner:true}:{}),until:policy.until,directory:policy.directory,
+            ...(modelMismatch && {modelMismatch}),
+            ...(state==='revoked' && memoryOffer && {memoryOffer}),
+            ...(state!=='revoked' && policy.memory && {memoryEnabled:true,memoryAvailable:policy.memory===memoryOffer}),
+            waiting:Boolean(item.event && !['unknown','blocked'].includes(item.outcome) && state==='enabled' && policy.until>Date.now() && item.event.at<policy.until),
             needsRenewal:!!item.event && item.event.at>=policy.until,
             failed:item.outcome==='failed' && !item.event,
             blocked:['unknown','blocked'].includes(item.outcome)};
@@ -51,18 +98,24 @@ class Activity {
         const row=this.core.local.ownerRecord('agent',id);
         requireValid(row && !row.deleted && id===this.engine.spaceOwner);
         const config=JSON.parse(row.configuration);
-        requireValid(typeof config.systemPrompt==='string' && !config.agentAlias && !config.unavailable,'ACTIVITY_PERSONA_UNAVAILABLE');
+        requireValid(typeof config.systemPrompt==='string' && !config.unavailable &&
+            (!config.agentAlias || (config.promptPolicy==='native-alias-snapshot' &&
+                typeof config.agentAlias==='string' && !/[\p{Cc}\p{Cf}]/u.test(config.agentAlias))),'ACTIVITY_PERSONA_UNAVAILABLE');
         return config;
     }
-    policy(owner,id,until){
-        const {model}=this.owner(owner);
+    policy(owner,id,until,memory,nativeOwner){
+        const {model,agentAlias,systemPrompt}=this.owner(owner);
         const host=this.core.runner.chat.config;
         const api=new URL(host.apiUrl+'/v1/chat/completions');
         requireValid(!api.username&&!api.password&&!api.search&&!api.hash&&
             (api.protocol==='https:'||api.protocol==='http:'&&api.hostname==='127.0.0.1')&&
-            /^[a-zA-Z0-9_.:/-]{1,128}$/.test(model)&&!host.semanticModelRouter?.isRoutingModel?.(model)&&
+            validSignedModel(model)&&!host.semanticModelRouter?.isRoutingModel?.(model)&&
             host.modelRedirectHandler.redirectModelForBackend(model)===model,'ACTIVITY_CHANNEL_CHANGED');
-        return {purpose:'personal',access:'read',tool:'R3Source',directory:inbox.directory(this.engine.root,id),
+        // Preserve old decisions byte-for-byte. A desktop-persona grant cannot
+        // silently pick up an alias, even when both prompts happen to match.
+        return {purpose:'personal',access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner&&{nativeOwner:true}),...(!nativeOwner&&{directory:inbox.directory(this.engine.root,id)}),
+            ...(memory && {memory}),
+            ...(agentAlias && {persona:{alias:agentAlias,snapshot:digest(systemPrompt)}}),
             recipient:'self',contact:false,retention:'choice-only',model,endpoint:api.href,until};
     }
     prepare(actor,topic,request,controller){
@@ -71,27 +124,30 @@ class Activity {
         const grant=kind==='activityGrant', renewal=kind==='activityRenew', window=kind==='activityWindow';
         requireValid(Object.hasOwn(operations,kind) && actor.kind==='desktop' && this.domain.permitted(actor,topic) &&
             uuid.test(operationId) && Number.isSafeInteger(expected) && (grant || uuid.test(request.id)) &&
-            Object.keys(request).sort().join()===['kind','operationId','expected',...(!grant?['id']:[]),
+            Object.keys(request).sort().join()===['kind','operationId','expected',...(!grant?['id']:[]),...(grant&&request.nativeOwner===true?['nativeOwner']:[]),...(grant&&Object.hasOwn(request,'memory')?['memory']:[]),
                 ...(grant||window?['at']:[]),...(grant||renewal?['until']:[])].sort().join(),'ACTIVITY_INVALID');
         const id=grant?operationId:request.id;
         const base={...request,id,owner,controller,topic:topic.key,workspace:this.core.workspace,storageId:this.core.store.storageId,
             domain:this.store.id,principal:actor.principal,scope:'personal-activity-v1'};
         const prior=this.store.prior(operationId);
         if(prior){
-            requireValid(Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
+            requireValid(prior.nativeOwner===request.nativeOwner && prior.memory===request.memory && Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
             return prior;
         }
         const old=this.get(owner),now=Date.now();
         requireValid((old?.version??0)===expected && operations[kind].includes(old?.state||'off') &&
             (!old || old.controller===controller && (grant||old.id===id)),'ACTIVITY_CHANGED');
         if(grant)requireValid(!old?.pending,'ACTIVITY_PENDING');
-        if(grant||renewal)requireValid(Number.isSafeInteger(until)&&until>now&&until<=now+30*day&&
+        if(request.nativeOwner)requireValid(!Object.hasOwn(request,'memory') && until===8640000000000000,'ACTIVITY_INVALID');
+        else if(grant||renewal)requireValid(Number.isSafeInteger(until)&&until>now&&until<=now+30*day&&
             (grant||until>old.policy.until),'ACTIVITY_DEADLINE');
         if(grant||window)requireValid(grant&&at===null || Number.isSafeInteger(at)&&at>now&&at<(until??old.policy.until),'ACTIVITY_WINDOW');
         if(window)requireValid(!old.event && !old.pending && !['unknown','blocked'].includes(old.outcome),'ACTIVITY_PENDING');
-        const policy=grant?this.policy(owner,id,until):{...old.policy,...(renewal&&{until})};
+        if(grant && Object.hasOwn(request,'memory'))
+            requireValid(typeof request.memory==='string' && request.memory===this.memoryOffer(owner),'ACTIVITY_MEMORY_UNAVAILABLE');
+        const policy=grant?this.policy(owner,id,until,request.memory,request.nativeOwner):{...old.policy,...(renewal&&{until})};
         if(renewal||window||kind==='activityResume')
-            requireValid(digest(this.policy(owner,id,policy.until))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
+            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
         return {...base,policy};
     }
     apply(d){
@@ -99,7 +155,7 @@ class Activity {
         const receipt=this.store.command(d,()=>{
             const {owner,id,kind,operationId,controller,policy}=d;
             const item=kind==='activityGrant'?{id,owner,controller,state:'enabled',policy,grant:operationId}:this.get(owner);
-            if(kind==='activityGrant')inbox.ensure(this.engine.root,id);
+            if(kind==='activityGrant' && !policy.nativeOwner)inbox.ensure(this.engine.root,id);
             if(kind==='activityRenew'){item.policy=policy;item.grant=operationId;}
             if(d.at!=null){
                 item.event={key:digest([owner,id,operationId]),at:d.at,cause:kind==='activityGrant'?'first':'window'};
@@ -131,7 +187,7 @@ class Activity {
             signer.implementationProfileId==='vcp_chat.c2.r3' && d?.scope==='personal-activity-v1' &&
             d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&
             d.storageId===this.core.store.storageId && d.workspace===this.core.workspace &&
-            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until))===digest(item.policy));
+            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner))===digest(item.policy));
         this.store.receipt(d);
     }
     topic(item){

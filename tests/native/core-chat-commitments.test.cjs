@@ -4305,3 +4305,19 @@ test.after(async()=>{
     await require.cache[BOX+'/Plugin.js']?.exports.toolApprovalManager?.shutdown();
     require.cache[BOX+'/modules/toolCallRecordStore.js']?.exports.shutdown();
 });
+
+test('R3 signed workspace routes preserve the native Chinese reviewer label', async t=>{
+    const {provider,f,a,send,control}=await setup(t,true,'独立复核-二');
+    const {root,cmd}=await forgeSpace(t,f);
+    const operationId=randomUUID();
+    const messageId=await send(a,'请接手一次性检查。');
+    await fs.writeFile(root+'/sample.md','synthetic alpha');
+    scripted(provider,[cmd('ReadCode',{path:'sample.md'}),'alpha [E1]',
+        JSON.stringify({decision:'pass',reason:'确认',basis:['E1']})]);
+    await control(a,{kind:'accept',operationId,expected:0,messageId,
+        native:{access:'read',watch:false,until:Date.now()+90000}});
+    const current=()=>f.core.commitments.store.get('nobao',operationId).progress;
+    await wait(()=>current().state==='delivered','reviewed delivery');
+    assert.equal(current().policy.review.model,'独立复核-二');
+    assert.equal(provider.calls.at(-1).model,'独立复核-二');
+});

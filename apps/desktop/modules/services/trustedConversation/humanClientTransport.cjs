@@ -1,4 +1,5 @@
 'use strict';
+const {validSignedModel}=require('@vcp/core-rules/signed-model');
 
 const { createHash } = require('node:crypto');
 
@@ -162,7 +163,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                 if(modern){
                     keys.push('independence');
                     for(const key of ['authorRoute','reviewRoute'])if(r[key]!==undefined){
-                        if(typeof r[key]!=='string' || !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(r[key]))
+                        if(typeof r[key]!=='string' || !validSignedModel(r[key]))
                             throw failure('R3_REVIEW_MODEL_REQUIRED');
                         keys.push(key);
                     }
@@ -172,7 +173,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                 }
                 if(native && !modern && !resume && !renew ||
                     r.method!=='independent-evidence-v1'||r.model===grant.model||
-                    !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(r.model)||!/^[a-f0-9]{64}$/.test(r.instruction)||
+                    !validSignedModel(r.model)||!/^[a-f0-9]{64}$/.test(r.instruction)||
                     Object.keys(r).sort().join()!==keys.sort().join())throw failure('R3_REVIEW_MODEL_REQUIRED');
             }
             if (native) {
@@ -181,7 +182,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                     !g || (g.spaceIdentity!==undefined && !/^[a-f0-9]{64}$/.test(g.spaceIdentity)) ||
                     (g.providerChain!==undefined && (!n.group || !n.build || !Array.isArray(g.providerChain) ||
                         g.providerChain.length!==2 || g.providerChain[0]===g.providerChain[1] ||
-                        g.providerChain.some(model=>typeof model!=='string' || !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(model) ||
+                        g.providerChain.some(model=>typeof model!=='string' || !validSignedModel(model) ||
                             model===g.review?.model))) ||
                     g.group!==n.group || n.group!==undefined && (n.group!==true||!n.build) ||
                     g.build!==n.build || n.build!==undefined && (!g.spaceIdentity || n.access!=='edit' || n.explore!==undefined ||
@@ -195,7 +196,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                     !g.space.startsWith('/') || /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/u.test(g.space) ||
                     !['read','edit'].includes(n.access) || g.access!==n.access || g.watch!==n.watch || typeof n.watch!=='boolean' ||
                     g.until!==n.until || !Number.isSafeInteger(g.until) || !resume && (g.until<=Date.now() || g.until>latest) ||
-                    !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(g.endpoint) || !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(g.model) ||
+                    !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(g.endpoint) || !validSignedModel(g.model) ||
                     (source?d.messageDigest!==source.digest:!previous)) throw failure('R3_GRANT_INVALID');
             }
             if (research) {
@@ -213,7 +214,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                     grant.branch!=='main'||grant.until!==research.until||
                     !Number.isSafeInteger(grant.until)||!resume && (grant.until<=Date.now()||grant.until>latest)||
                     !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(grant.endpoint)||
-                    !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(grant.model)||
+                    !validSignedModel(grant.model)||
                     !validPublicResources(grant)||
                     (source?d.messageDigest!==source.digest:!previous)) throw failure('R3_GRANT_INVALID');
             }
@@ -227,7 +228,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                     /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(grant.directory) ||
                     !(resume ? /\/inbox\/[a-f0-9-]{36}$/.test(grant.directory) :
                         grant.directory.endsWith('/inbox/'+(renew?request.grant:operationId))) ||
-                    !/^[a-zA-Z0-9_.:/-]{1,128}$/.test(grant.model) ||
+                    !validSignedModel(grant.model) ||
                     (source ? d.messageDigest!==source.digest : !previous)) throw failure('R3_GRANT_INVALID');
             }
             if (native || research || wait) {

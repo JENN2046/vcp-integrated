@@ -326,8 +326,10 @@ class CoreRunner {
                     outcome==='error' && errorCode!=='TOOL_PARTIAL');
                 if(temporary){
                     value=undefined;
-                    fileEffect=undefined;
-                    errorCode=outcome==='returned'?'TOOL_READ_RETURNED':'ACTIVITY_READ_FAILED';
+                    if(!research?.ownerAuthority){
+                        fileEffect=undefined;
+                        errorCode=outcome==='returned'?'TOOL_READ_RETURNED':'ACTIVITY_READ_FAILED';
+                    }
                 }
                 const serialized = value === undefined ? null : JSON.stringify(value);
                 const saved = retryContention(() => this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=?,effect_evidence=?,effect_scope_json=coalesce(?,effect_scope_json) WHERE id=? AND work_id=? AND status='dispatched'")
@@ -465,16 +467,25 @@ class CoreRunner {
                 if(temporary){
                     const {PersonalTurn}=require('../modules/commitments/personalTurn');
                     research=new PersonalTurn(this.followup(),work,signal,fence);
+                    research.bindOwner();
                 }else if (config.research) {
                     const {Investigation}=require('../modules/commitments/investigation');
                     research=new Investigation(this.followup(),work,signal,fence);
                 }
-                const body=research?await research.packet():this.followup().packet(work);
+                const packet=()=>research?research.packet():this.followup().packet(work);
+                const body=research?.ownerAuthority?undefined:await packet();
                 fence();
                 await native.runCoreTurn({workId:id,workspace:topic.workspace,signal,fence,observe,
-                    ...(temporary?{research,bridge}:research?{research,bridge,coreAA:this.assistantContext(work,topic,signal,fence),
+                    ...(temporary?{research,bridge,...(research.ownerAuthority && {
+                        coreNativeAuthority:research.ownerAuthority,
+                        coreMemory:(name,args,cfg)=>this.memoryTool(research.historyTopic(),name,{...args,rerank:false},{...cfg,DeepMemoExcludeCurrentTopic:false})
+                    })}:research?{research,bridge,coreAA:this.assistantContext(work,topic,signal,fence),
                         coreMemory:(name,args)=>research.recall(name,args)}:{textOnly:true})},
-                    ()=>runTurn(body,{}));
+                    async()=>{
+                        const request=body??await packet();
+                        fence();
+                        return runTurn(request,{});
+                    });
                 if (this.store.work(id).status==='completed') return;
                 throw failure(sink?.errorCode || 'UPSTREAM_INCOMPLETE');
             }

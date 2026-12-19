@@ -97,7 +97,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
 
     const none={work:0,model:0,read:0,replies:0},one={work:2,model:3,read:1,replies:1};
     for(const mode of ['A','B','C','D','E'])test('R3 delivery: post-publication '+mode,async t=>{
-        const {a,b,request,control,current,counts,evidence,view,change,file,rebuild,mobile}=await sample(t,mode);
+        const {a,b,request,control,current,counts,evidence,view,change,file,rebuild,mobile,f,provider}=await sample(t,mode);
         await control(a,request);
         await until(()=>current().progress.last,()=>current().progress.state);
         const first=current().progress;
@@ -129,6 +129,33 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
         assert.equal(!!(await view()).progress.fulfilled,!watch);
         assert.equal(current().progress.last.reply===first.last.reply,!watch);
         if(!watch)assert.equal(current().progress.due,null);
+        if(mode==='A'){
+            const activityWorkCount=()=>f.core.store.db.prepare("SELECT count(*) AS n FROM works WHERE principal GLOB 'r3:activity:*'").get().n;
+            const activity=()=>f.core.commitments.progress.activity.get('nobao');
+            const baseline=counts();
+            const finalReply=current().progress.last.reply;
+            assert.equal(activityWorkCount(),0);
+            assert.equal(activity(),undefined);
+            await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic isolated owner.'}},()=>{});
+            scripted(provider,['{"choice":"quiet"}']);
+            const req={kind:'activityGrant',operationId:randomUUID(),expected:0,until:Date.now()+60000,at:Date.now()+1100};
+            await control(a,req);
+            await until(()=>activity()?.outcome==='quiet',()=>JSON.stringify(activity()?.outcome));
+            assert.notEqual(activity().id,request.operationId);
+            assert.equal(activityWorkCount(),1);
+            assert.equal(current().progress.last.reply,finalReply);
+            assert.equal(counts().work,baseline.work);
+            assert.equal(counts().replies,baseline.replies);
+            assert.equal(counts().model,baseline.model+1);
+            const privateWork=f.core.store.db.prepare("SELECT user_message_id,reply_message_id FROM works WHERE principal GLOB 'r3:activity:*'").get();
+            assert.equal(privateWork.user_message_id,null);
+            assert.equal(privateWork.reply_message_id,null);
+            await rebuild();
+            assert.equal(activity()?.outcome,'quiet');
+            assert.equal(activityWorkCount(),1);
+            assert.equal(current().progress.last.reply,finalReply);
+            t.diagnostic('one closed original delivery; no activity before separate grant; quiet no synthetic user message or visible reply; restart did not repeat either');
+        }
     });
 
     for(const scenario of ['category','unknown','malformed'])test('R3 one-off review WAIT: '+scenario,async t=>{

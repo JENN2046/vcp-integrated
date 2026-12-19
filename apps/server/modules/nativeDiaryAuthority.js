@@ -28,7 +28,7 @@ function allowsPath(root, file, diary) {
         const target = path.resolve(root, file);
         const relative = path.relative(realRoot, fs.realpathSync(target));
         if (relative !== diary && !relative.startsWith(diary + path.sep)) return false;
-        if (usesPublicDiary(diary)) {
+        if (usesPublicDiary(diary) || execution.currentResearch()?.ownerAuthority) {
             const canonical = resolveSafePath(realRoot, path.relative(path.resolve(root), target));
             assertSafePathSync(realRoot, canonical);
             const stat = fs.lstatSync(canonical);

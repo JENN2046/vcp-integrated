@@ -526,7 +526,51 @@ class DirectDiaryTextProcessor {
             .trim();
     }
 
-    async getRecentDiaryFileMetas(characterName, limit = 10) {
+    // Reuse LastN selection. Only an admitted personal domain may use the
+    // transient read; never pass a caller-supplied folder or a title to the model.
+    personalRoot() {
+        const io=require('node:fs'),root=this.dailyNoteRootPath;
+        if(!root || io.realpathSync(root)!==root)return;
+        const s=io.lstatSync(root,{bigint:true});
+        if(s.isDirectory())return [root,String(s.dev),String(s.ino)];
+    }
+
+    async readPersonalLatest() {
+        const io=require('node:fs');
+        const {resolveSafePath,assertSafePathSync}=require('../../modules/safeFilePath');
+        const folder=diaryAuthority.resolveFolder({});
+        const root=this.dailyNoteRootPath;
+        const deny=()=>{throw Error('PERSONAL_DIARY_UNAVAILABLE');};
+        if(!folder || !diaryAuthority.ownsDiary(folder) || !this.personalRoot())deny();
+        const dir=resolveSafePath(root,folder,{singleSegment:true});
+        assertSafePathSync(root,dir);
+        const [latest]=await this.getRecentDiaryFileMetas(folder,1,true);
+        if(!latest)return null;
+        const target=resolveSafePath(dir,latest.file,{singleSegment:true});
+        const revision=s=>[s.dev,s.ino,s.size,s.ctimeNs,s.mtimeNs].join(':');
+        const inspect=()=>{
+            if(!diaryAuthority.ownsDiary(folder))deny();
+            diaryAuthority.assertCurrent();
+            assertSafePathSync(root,target);
+            diaryAuthority.assertPath(root,target,folder);
+            const s=io.lstatSync(target,{bigint:true});
+            if(!s.isFile() || s.nlink!==1n || s.size>49152n)deny();
+            return s;
+        };
+        const before=inspect(),stamp=revision(before);
+        const validate=()=>{if(revision(inspect())!==stamp)deny();};
+        const fd=io.openSync(target,io.constants.O_RDONLY|io.constants.O_NONBLOCK|io.constants.O_NOFOLLOW);
+        try{
+            if(revision(io.fstatSync(fd,{bigint:true}))!==stamp)deny();
+            validate();
+            const buf=Buffer.alloc(Number(before.size)+1);
+            if(io.readSync(fd,buf,0,buf.length,0)!==buf.length-1)deny();
+            validate();
+            return {text:new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,-1)),validate};
+        }finally{io.closeSync(fd);}
+    }
+
+    async getRecentDiaryFileMetas(characterName, limit = 10, privateRead = false) {
         if (!diaryAuthority.allowsPath(this.dailyNoteRootPath, characterName, characterName)) return [];
         const characterDirPath = path.join(this.dailyNoteRootPath, characterName);
         const safeLimit = Math.max(1, parseInt(limit, 10) || 10);
@@ -550,6 +594,7 @@ class DirectDiaryTextProcessor {
                         timeMs: Math.max(stat.mtimeMs || 0, stat.birthtimeMs || 0, stat.ctimeMs || 0)
                     };
                 } catch (statErr) {
+                    if(privateRead)throw Error('PERSONAL_DIARY_UNAVAILABLE');
                     this.logger.warn(`[DirectDiaryTextProcessor] ::Last stat failed for ${filePath}:`, statErr.message);
                     return null;
                 }

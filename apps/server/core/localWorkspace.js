@@ -222,6 +222,10 @@ class LocalWorkspace {
         if ((body.version ?? 0) !== (prior?.version ?? 0)) throw failure('CORE_DEFINITION_CHANGED');
         this.db.prepare(`INSERT INTO core_owners (owner_type,id,configuration,version) VALUES('agent',?,?,1)
             ON CONFLICT(owner_type,id) DO UPDATE SET configuration=excluded.configuration,version=version+1`).run(id, JSON.stringify(agent));
+        // Only a committed model change can make an existing signed opening eligible again.
+        if (prior && JSON.parse(prior.configuration).model !== agent.model) {
+            this.onAgentModelChange?.(id, agent.model);
+        }
         return { id, version: this.ownerRecord('agent', id).version };
     }
 

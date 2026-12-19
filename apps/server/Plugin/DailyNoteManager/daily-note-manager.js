@@ -449,7 +449,11 @@ function sameSource(previous, current) {
 
 async function assertCoreAuthority(args) {
     if (!diaryAuthority.isCoreTurn()) return;
-    if (args.command === 'list') args.folder = diaryAuthority.resolveFolder(args);
+    if (args.command === 'list') {
+        args.folder = diaryAuthority.resolveFolder(args);
+        if (require('../../modules/requestExecutionContext').currentResearch()?.ownerAuthority)
+            return { folder: args.folder, access: 'read' };
+    }
     if (args.command !== 'organize') return;
     const folder = diaryAuthority.resolveFolder(args);
     const urls = args.urls || args.Urls || args.URL;
@@ -942,7 +946,12 @@ module.exports = {
     initialize,
     setDependencies,
     processToolCall,
-    describeScope() { return null; }, // A workspace grant does not include this resource.
+    personalResource: 'diary',
+    describeScope(scope) {
+        if(!scope?.personal || !scope.hasDiary)return null;
+        return [{command:'list',parameters:'startDate 和 endDate 用 YYYY-MM-DD'},
+            {command:'organize',parameters:'urls 为本人日记相对路径，每行一条。Date、Content、Tag 为新日记日期、正文和标签，原件移到已整理。'}];
+    },
     assertCoreAuthority,
     shutdown
 };

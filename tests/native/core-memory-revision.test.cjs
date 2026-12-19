@@ -13,7 +13,7 @@ const {createCommitmentReview} = require(CHAT+'/modules/services/trustedConversa
 
 const live = process.env.VCP_TEST_R3_MEMORY_LIVE === '1';
 async function providerFor(t) {
-    if (!live) return localProvider(t);
+    if (!live) return localProvider(t,{assent:true});
     const calls = [];
     const {server, token} = require('../../scripts/unified/relay.cjs').relay({
         fixture(body) { calls.push(body); return false; }

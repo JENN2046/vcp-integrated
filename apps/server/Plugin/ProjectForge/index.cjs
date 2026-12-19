@@ -18,9 +18,10 @@ const build=require('node:crypto').createHash('sha256').update(lab).update(
 function assertCoreAuthority(args) {
     runtime.assertWorkCurrent();
     const grant=runtime.currentDelegation();
+    if(runtime.currentResearch()?.ownerAuthority && args.command==='RunTests')throw denied();
     if(!root||!runtime.isCoreTurn()||!runtime.currentWork()||
         runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER||
-        (grant ? grant.space!==root : runtime.currentCoreClientKind()!=='desktop' || runtime.isInlineAssistant()))throw denied();
+        (grant ? grant.space!==root : (runtime.currentCoreClientKind()!=='desktop' && !runtime.currentResearch()?.ownerAuthority) || runtime.isInlineAssistant()))throw denied();
     if(args.command==='RunExperiment' && (grant?.lab!==lab || grant.access!=='read'))throw denied();
     if(args.command==='Develop' && (grant?.build!==build||grant.access!=='edit'))throw denied();
     if(args.command==='Develop' && args.operation!=='check' && !!grant.group!==(args.operation==='group'))throw denied();
@@ -125,8 +126,10 @@ async function processToolCall(args){
     return result({projectId,batch:edit.details.batchId,file,previous:src.sha256,
         sha256:after.files.find(x=>x.name===file)?.sha256,version:after.version});
 }
-module.exports={assertCoreAuthority,processToolCall,lab,build,
-    describeScope:policy=>commands.filter(c=>c.command==='Develop'?policy.build===build:
+module.exports={personalResource:'workspace',assertCoreAuthority,processToolCall,lab,build,
+    describeScope:policy=>policy.personal && (!root || policy.space!==root ||
+        runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER) ? null :
+        commands.filter(c=>c.command==='RunTests'?!policy.personal:c.command==='Develop'?policy.build===build:
         c.command==='RunExperiment'?policy.lab===lab:c.command!=='EditCode'||policy.access==='edit'&&!policy.build)
         .map(c=>c.command==='Develop' && policy.group?{...c,description:'多文件委托。operation 为 group 或 check。path 为已读取的公共入口。group 还要 changes（JSON 数组，2–8 项，每项含 path、operation(create/repair)、content，repair 另给唯一 target）。另给 hypothesis、design、probe。'}:c),
     async shutdown(){if(active)await (await active).forge.cleanup();active=null;reads.clear();}};

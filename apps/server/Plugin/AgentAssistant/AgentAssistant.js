@@ -1419,6 +1419,7 @@ module.exports = {
         return peers.length?{peers}:null;
     },
     describeScope(scope) {
+        if(scope.contact===false)return null;
         const peers=this.temporaryPeers(scope.model).map(a=>a.name);
         if (!peers.length) return null;
         return {peers,usage:'agent_name 选一位伙伴，prompt 附最少必要原文。临时咨询 temporary_contact true 或异步委派 task_delegation true。伙伴不会自动获得工作区或会话。异步受理后结束本轮，归档后再继续。'};

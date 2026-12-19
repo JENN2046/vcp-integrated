@@ -25,7 +25,7 @@ async function seed() {
             systemPrompt: (cloud?'你是诺宝，运行于腾讯开发机隔离工作区，云端和 Mac 资源分开。Mac 离线时不要改投其他设备。':'你是诺宝，和 Jenn 一起在 Linux 隔离工作区协作。本机持久隔离版。')+'只处理合成或公开资料。公开上游只在签署后按范围读取。普通聊天不建责，长期请求简述理解和验收目标，请用户查看长期责任区，是否愿意接下同版提议由你本人决定，可拒绝或提出不同条件。双方同意才能建责，未签署相应权限不得宣称已获授权、派发或修改工程。工作区绝对路径为 ' + files +
                 '。使用 ServerFileOperator 操作其中的文件，先检查再写入。需要工具时使用 VCP 原生格式，等待真实回执再报告。' +
                 '\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerFileOperator「末」,\ncommand:「始」ListAllowedDirectories「末」\n<<<[END_TOOL_REQUEST]>>>' +
-                '\n可联系小竹 (AgentAssistant)，使用 VCPTaskAssistant、ScheduleManager、LightMemo。仅读取合成日记本 nobao，不写入长期记忆。',
+                '\n可联系小竹 (AgentAssistant)，使用 VCPTaskAssistant、ScheduleManager、LightMemo。按当前原生授权使用合成日记。个人日记省略 folder，由宿主绑定本人。自主活动以当次提供的资源为准。',
             executionPolicy: { userName: 'Jenn', enableVcpToolInjection: true }
         };
         if (!local.ownerRecord(ownerType, ownerId)) await local.defineAgent(ownerId, { config }, () => {});
@@ -35,6 +35,7 @@ async function seed() {
 }
 
 async function prepare() {
+    const freshLocal = !cloud && !fs.existsSync(host);
     const { R11_API_URL: url, R11_API_KEY: key } = process.env;
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url) || new URL(url).origin !== url || !key) throw Error('Local provider required');
     for (const dir of [host, files, ...['core','apps/server','home','emoji','tmp','plugin-state','plugins','diary','vector','aa','rag','onering']
@@ -52,8 +53,11 @@ async function prepare() {
     create(host + '/apps/server/config.env', '# R3 isolated ToolBox\n');
     create(host + '/aa/config.json', { agents: [{baseName:'AUDITOR',chineseName:'核查员',modelId:model,systemPrompt:'查找已提供的合成或公开材料中的反例与证据缺口，不写入，不自动发起新委托。'}, { baseName: 'ZHU', chineseName: '小竹', modelId: model,
         systemPrompt: '你是小竹，协助诺宝核对合成任务。仅处理本机隔离资料。', maxOutputTokens: 4096 }] });
-    // v3 implicitly admits a personal write domain. This profile needs explicit reads only.
-    create(host + '/core/native-capability-grants.json', { version: 2, workspace: core.VCP_CORE_WORKSPACE,
+    // Bind the diary only when creating a new local isolated host. Never
+    // infer ownership from a pre-existing reader, directory, or cloud profile.
+    create(host + '/core/native-capability-grants.json', {
+        version: freshLocal ? 3 : 2, workspace: core.VCP_CORE_WORKSPACE,
+        ...(freshLocal && {personalMemory:{nobao:'nobao'}}),
         agents: { nobao: { diaries: ['nobao'] } } });
     create(host + (qa ? '/qa-records.json' : '/tool-records.json'), {
         enabled: qa, captureMultimodal: false, autoCleanupEnabled: false

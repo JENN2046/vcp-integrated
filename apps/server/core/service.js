@@ -218,6 +218,13 @@ class CoreService {
     liveActor(principal, permission = 'execute') {
         if(principal.startsWith('r3:')){
             const w=this.store.work(native.currentWork());
+            if(principal.startsWith('r3:activity:') && permission==='read' && w?.principal===principal &&
+                native.currentResearch()?.ownerAuthority && native.currentResearch().ownerAuthority===native.currentCoreNativeAuthority()){
+                native.assertWorkCurrent();
+                const {item}=this.commitments.progress.activity.load(w);
+                if(!item.policy.nativeOwner || item.owner!==native.currentCoreNativeAuthority().agentId)throw denied();
+                return {kind:'commitment',principal,ownerId:item.owner};
+            }
             if(!w || w.principal!==principal || !native.currentDelegation())throw denied();
             native.assertWorkCurrent();
             return this.commitments.progress.load(w).topic.actor;
@@ -729,7 +736,7 @@ class CoreService {
         const authority = native.currentCoreNativeAuthority();
         if (!authority) throw denied();
         authority.beginResourceRead();
-        const caller = () => this.liveActor(topic.actor.principal);
+        const caller = () => this.liveActor(topic.actor.principal, 'read');
         const actor = caller();
         const authorized = this.topic(actor, topic.workspace, topic.key, 'read');
         const desktop = path.resolve(path.dirname(require.resolve('@vcp/native-history-window')), '../../..');

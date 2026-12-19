@@ -1,4 +1,5 @@
 'use strict';
+const {validSignedModel}=require('@vcp/core-rules/signed-model');
 
 const {digest}=require('../approvalReceiptAuthority');
 const {fail}=require('./store');
@@ -126,7 +127,7 @@ class Acceptance {
         this.core=engine.core.store;
     }
     binding(model) {
-        ensure(/^[A-Za-z0-9_.:/-]{1,128}$/.test(this.reviewer)&&model!==this.reviewer,'R3_REVIEW_MODEL_REQUIRED');
+        ensure(validSignedModel(this.reviewer)&&model!==this.reviewer,'R3_REVIEW_MODEL_REQUIRED');
         return proofFor(this.reviewer);
     }
     // Only the final provider boundary sees redirects, virtual selection

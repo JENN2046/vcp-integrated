@@ -105,5 +105,7 @@ function attach(core,origin,env) {
         }).catch(error=>{commitments.finalSourceError=error.code||'R3_SOURCE_IPC_FAILED';});
     }
     core.commitments.progress.start();
+    const {activity}=core.commitments.progress;
+    if(activity)core.local.onAgentModelChange=(id,model)=>activity.modelChanged(id,model);
 }
 module.exports={provision,attach};

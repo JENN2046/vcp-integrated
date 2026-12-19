@@ -169,3 +169,47 @@ test('independent source is explicit, exact and no authority inheres in ordinary
     await button('accept-independent-source').onclick();
     assert.equal(calls.at(-1).intent.selfExtend,undefined);
 });
+
+test('personal opening shows the signed model mismatch without proposing another window',t=>{
+    const {render,panel,button,calls}=fixture(t);
+    const activity={state:'enabled',until:Date.now()+90000,blocked:true,modelMismatch:true};
+    render({activity});
+    assert.match(panel.textContent,/等待原模型恢复/);
+    assert.match(panel.textContent,/不读写日记/);
+    assert.equal(button('activityWindow'),null);
+    assert.ok(button('activityRevoke'));
+    render({activity:{...activity,modelMismatch:false}});
+    assert.doesNotMatch(panel.textContent,/恢复原模型/);
+    assert.deepEqual(calls,[]);
+});
+
+test('only a new personal opening can opt in to the native diary, once for its scope',async t=>{
+    const {render,panel,button,calls}=fixture(t);
+    const memoryOffer='b'.repeat(64);
+    render({activity:{state:'off',version:0}});
+    assert.equal(panel.querySelector('[aria-label="允许按需回忆本人日记"]'),null);
+    render({activity:{state:'off',version:0,memoryOffer}});
+    const toggle=panel.querySelector('[aria-label="允许按需回忆本人日记"]');
+    assert.equal(toggle.checked,false);
+    toggle.checked=true;
+    await button('activityGrant').onclick();
+    assert.equal(calls[0].intent.memory,memoryOffer);
+    render({activity:{state:'enabled',version:1,memoryEnabled:true,memoryAvailable:false,until:Date.now()+60000}});
+    assert.match(panel.textContent,/不改读其他来源/);
+    assert.equal(panel.querySelector('[aria-label="允许按需回忆本人日记"]'),null);
+});
+
+test('native owner: standing grant is explicit and the limited opening stays separate',async t=>{
+    const {render,panel,button,calls}=fixture(t);
+    render({activity:{state:'off',version:0,ownerModeAvailable:true}});
+    await button('activityGrant').onclick();
+    assert.equal(calls[0].intent.nativeOwner,true);
+    assert.equal(calls[0].intent.until,8640000000000000);
+    panel.querySelector('[aria-label="自主许可期限"]').value='15';
+    await button('activityGrant').onclick();
+    assert.equal(calls[1].intent.nativeOwner,undefined);
+    render({activity:{state:'enabled',nativeOwner:true,until:8640000000000000}});
+    assert.doesNotMatch(panel.textContent,/临时阅读目录|专属目录|undefined/);
+    assert.equal(button('activityRenew'),null);
+    assert.ok(button('activityRevoke'));
+});

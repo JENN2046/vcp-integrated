@@ -1922,7 +1922,7 @@ class PluginManager extends EventEmitter {
         return tools;
     }
 
-    describeCoreTools(scope) {
+    describeCoreTools(scope, bindings) {
         const tools=[];
         for (const name of new Set([...coreHistoryTools,...this.plugins.keys()])) {
             const route=this.scopedRoute(name);
@@ -1936,9 +1936,13 @@ class PluginManager extends EventEmitter {
             const {plugin,service}=route;
             try {
                 if (typeof service.processToolCall!=='function' || this.toolAvailability(plugin).issue) continue;
-                const info=service.describeScope ? service.describeScope(Object.freeze({...scope})) :
-                    plugin.capabilities?.invocationCommands || plugin.description;
-                if (info && (!Array.isArray(info)||info.length)) tools.push({name,info});
+                const declared=plugin.capabilities?.invocationCommands || plugin.description;
+                const info=service.describeScope ? service.describeScope(Object.freeze({...scope}),declared) :
+                    scope.personal ? null : declared;
+                if (info && (!Array.isArray(info)||info.length)) {
+                    bindings?.set(name,service);
+                    tools.push({name,info});
+                }
             } catch { /* Missing optional descriptions cannot stall the other native tools. */ }
         }
         return tools;

@@ -340,6 +340,8 @@ function assertCoreAuthority(args) {
     const folder = diaryAuthority.resolveFolder(args);
     diaryAuthority.assertPath(root, folder, folder);
     args.folder = folder;
+    if (require('../../modules/requestExecutionContext').currentResearch()?.ownerAuthority)
+        return { folder, access: 'read' };
 }
 
 async function processToolCall(args) {
@@ -413,7 +415,8 @@ function getServiceEndpoint() {
 // before PluginManager reaches shutdown(), Rust observes EOF and exits itself.
 
 module.exports = {
-    describeScope() { return null; }, // A workspace grant does not include this resource.
+    personalResource: 'diary',
+    describeScope(scope,declared) { return scope?.personal && scope.hasDiary ? declared : null; },
     assertCoreAuthority,
     initialize,
     processToolCall,
