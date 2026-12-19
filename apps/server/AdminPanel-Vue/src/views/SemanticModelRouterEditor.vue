@@ -9,7 +9,7 @@
           </template>
           刷新
         </UiButton>
-        <UiButton variant="secondary" size="lg" :loading="isSaving" @click="saveConfig">
+        <UiButton variant="secondary" size="lg" :loading="isSaving" :disabled="isLoading || !!configUnavailable || isolatedReadOnly" @click="saveConfig">
           <template #leading>
             <span class="material-symbols-outlined">save</span>
           </template>
@@ -31,6 +31,10 @@
       </UiEmptyState>
     </UiCard>
 
+    <UiAlert v-else-if="configUnavailable" variant="warning">
+      <span>{{ configUnavailable }}</span>。没有读到有效路由配置；不会显示成已关或没有预设。
+    </UiAlert>
+
     <template v-else>
       <div class="summary-grid">
         <div class="summary-item summary-item--toggle">
@@ -49,9 +53,14 @@
           <strong>{{ presetEntries.length }}</strong>
         </div>
         <div class="summary-item">
-          <span>上游模型</span>
-          <strong>{{ upstreamModels.length }}</strong>
+          <span>上游模型目录</span>
+          <strong>{{ upstreamWarning ? "未取得" : upstreamModels.length }}</strong>
         </div>
+      </div>
+
+      <div class="routing-provenance" aria-label="路由证据来源">
+        <p><b>{{ isDirty ? "当前在编辑 · 尚未保存" : "已读取路由配置" }}</b> · 只说明设定，不证明上一笔实际用了哪一个模型。</p>
+        <p><b>实际调用 · 未采集</b> · 此页没有与单次请求匹配的运行回执。目录、配置和模拟结果都不会替代实际回报。</p>
       </div>
 
       <UiAlert v-if="upstreamWarning" variant="warning">
@@ -308,6 +317,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { isHttpError } from "@/platform/http/errors";
 import { onBeforeRouteLeave } from "vue-router";
 import AppCheckbox from "@/components/ui/AppCheckbox.vue";
 import AppSwitch from "@/components/ui/AppSwitch.vue";
@@ -344,6 +354,8 @@ const isPreviewing = ref(false);
 const selectedPresetId = ref("");
 const upstreamModels = ref<SemanticRouterUpstreamModel[]>([]);
 const upstreamWarning = ref("");
+const configUnavailable = ref("");
+const isolatedReadOnly = document.documentElement.dataset.workbenchFixture === "true";
 const previewUserText = ref("");
 const previewAssistantText = ref("");
 const previewResult = ref<SemanticRouterPreviewResponse | null>(null);
@@ -602,6 +614,7 @@ function validateConfigBeforeSave(): string | null {
 
 async function loadAll(): Promise<void> {
   isLoading.value = true;
+  configUnavailable.value = "";
   try {
     const [configResponse, modelsResponse] = await Promise.all([
       semanticRouterApi.getConfig(),
@@ -631,6 +644,7 @@ async function loadAll(): Promise<void> {
     markConfigClean();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    configUnavailable.value = isHttpError(error) && (error.status === 401 || error.status === 403) ? "没有权限读取模型路由" : "模型路由读取失败";
     showMessage(`加载语义模型路由配置失败：${message}`, "error");
   } finally {
     isLoading.value = false;
@@ -638,7 +652,7 @@ async function loadAll(): Promise<void> {
 }
 
 async function saveConfig(): Promise<void> {
-  if (isSaving.value) return;
+  if (isSaving.value || isLoading.value || configUnavailable.value || isolatedReadOnly) return;
 
   isSaving.value = true;
 
@@ -725,6 +739,10 @@ onBeforeRouteLeave(async () => {
 </script>
 
 <style scoped>
+.routing-provenance { padding: 12px 16px; border: 1px solid var(--border-color); border-radius: 12px; color: var(--secondary-text); background: var(--secondary-bg); }
+.routing-provenance p { margin: 3px 0; line-height: 1.58; }
+.routing-provenance b { color: var(--primary-text); }
+
 .semantic-router-page {
   display: flex;
   flex-direction: column;

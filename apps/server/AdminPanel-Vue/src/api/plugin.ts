@@ -33,11 +33,12 @@ function invalidatePluginListCache(): void {
 
 export const pluginApi = {
   async getPlugins(
-    uiOptions: RequestUiOptions = DEFAULT_READ_UI_OPTIONS
+    uiOptions: RequestUiOptions = DEFAULT_READ_UI_OPTIONS,
+    { bypassCache = false } = {}
   ): Promise<PluginInfo[]> {
     const now = Date.now();
 
-    if (pluginListCache && pluginListCache.expiresAt > now) {
+    if (!bypassCache && pluginListCache && pluginListCache.expiresAt > now) {
       return pluginListCache.data;
     }
 

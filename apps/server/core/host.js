@@ -1,6 +1,6 @@
 'use strict';
 
-function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeStickers, pluginManager, timedQueue,
+function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, modelCatalog, nativeStickers, pluginManager, timedQueue,
     env = process.env }, jsoDingTalk) {
     const directory = env.VCP_CORE_DATA_DIR, configuredWorkspace = env.VCP_CORE_WORKSPACE;
     if (!directory && !configuredWorkspace && !env.VCP_CORE_MODE) return null;
@@ -91,6 +91,19 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
         const localEnrollment = env.VCP_R3_ISOLATED_ENROLLMENT==='1' && env.VCP_CORE_R3_DEVICE_ID===undefined &&
             env.VCP_CORE_R3_HOME && process.send &&
             !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
+        function bindAdmin(){
+            if (!localEnrollment || env.VCP_R3_LOCAL_PAIRED_ADMIN!=='1' || !core.commitments?.device ||
+                env.VCP_CORE_R3_PERSISTENT!=='1' || typeof r3AdminTlsIngress!=='function') return;
+            const deviceId=core.commitments.device.deviceId;
+            const protocol=require('../modules/modelConnections/pairedAdmin.cjs').attachPairedAdmin(
+                core.remote,{deviceId,listener:r3AdminTlsIngress});
+            if(!protocol)return;
+            core.remote.pairedAdmin=protocol;
+            if(env.VCP_R3_ADMIN_OWNER_READ==='1')core.pairedAdminRead=protocol.readAuthority;
+            core.pairedAdminAssets=require('../modules/modelConnections/adminAssets.cjs').createAdminAssets({
+                authority:protocol.authority,assetRoot:require('node:path').join(__dirname,'../AdminPanel-Vue/dist')
+            });
+        }
         let enrollmentFailure;
         if (env.VCP_CORE_R3_HOME && (!localEnrollment || env.VCP_CORE_R3_FINGERPRINT)) {
             try { require('../modules/commitments/host').attach(core,remoteOrigin,env); }
@@ -113,10 +126,20 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
                     try {
                         if (!fingerprint && !core.commitmentUnavailable && !core.commitments && !core.remote.trustedHuman) {
                             const native=require('../modules/commitments/host');
+                            let device;
+                            if(env.VCP_R3_LOCAL_PAIRED_ADMIN==='1'){
+                                if(msg.storageId!==core.store.storageId || msg.workspace!==core.workspace ||
+                                    msg.ownerId!==env.VCP_CORE_R3_NATIVE_OWNER || msg.origin!==remoteOrigin)throw Error('R3_OWNER_SCOPE');
+                                device={deviceId:msg.deviceId,ownerId:msg.ownerId};
+                                for(const scope of ['read','execute','config'])core.remote.live('desktop:'+device.deviceId,scope);
+                            }
                             native.provision(core,remoteOrigin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,
-                                msg.fingerprint,undefined,env.VCP_CORE_R3_PERSISTENT==='1');
+                                msg.fingerprint,undefined,env.VCP_CORE_R3_PERSISTENT==='1',device);
                             fingerprint=msg.fingerprint;
-                            native.attach(core,remoteOrigin,{...env,VCP_CORE_R3_FINGERPRINT:fingerprint});
+                            native.attach(core,remoteOrigin,{...env,VCP_CORE_R3_FINGERPRINT:fingerprint,
+                                ...(device && {VCP_CORE_R3_LOCAL_OWNER_ID:device.deviceId})});
+                            bindAdmin();
+                            core.remoteDesktopRouter=core.remote.router('desktop');
                         }
                         // A verified signer can revoke itself even when the separate
                         // responsibility store is unavailable. Never open a new enrollment then.
@@ -148,6 +171,7 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
             !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY) {
             core.closeIsolatedStatus = require('../modules/commitments/health').listen(core, env.VCP_CORE_R3_FINGERPRINT);
         }
+        bindAdmin();
         core.remoteDesktopRouter = core.remote.router('desktop');
         core.remoteMobileRouter = core.remote.router('mobile');
     }

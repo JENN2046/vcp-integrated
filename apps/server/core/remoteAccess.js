@@ -152,6 +152,13 @@ class RemoteAccess {
             next();
         }, express.json({ limit: mobile ? '128kb' : '16mb', strict: true }), this.core.router(authorize));
         if (!mobile) {
+            if (this.pairedAdmin) {
+                const r3Admin = this.pairedAdmin;
+                router.post('/r3-admin/handoff', exchange, r3Admin.issue);
+                router.post('/r3-admin/session/exchange', exchange, r3Admin.exchange);
+                router.get('/r3-admin/session', r3Admin.status);
+                router.post('/r3-admin/logout', r3Admin.logout);
+            }
             if (this.trustedHuman || this.isolatedEnrollment) router.use(this.trustedHuman?.mountPath || '/human-client', (req, res, next) => {
                 if (!this.trustedHuman) return next(failure('TRUSTED_CLIENT_NOT_PROVISIONED',403));
                 if (origin(req) !== this.url.origin) return next(failure('TRUSTED_CLIENT_ORIGIN_MISMATCH', 403));

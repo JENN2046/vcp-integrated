@@ -76,7 +76,12 @@ function proxy(layout) {
             return head ? socket.destroy() : socket.writeHead(403).end();
         }
         const headers = { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': url.host, 'x-forwarded-for': address };
-        const target = url.pathname.startsWith('/AdminPanel') ? port + 1 : port;
+        const route = layout.pairedAdmin ?
+            require('../../../apps/server/modules/modelConnections/adminIngress.cjs').routeProxy(req,url,headers,layout.pairedAdmin) :
+            (url.pathname.startsWith('/AdminPanel') ? 'legacy':'core');
+        if(route==='deny'||(layout.pairedAdmin && route==='legacy'))
+            return head ? socket.destroy() : socket.writeHead(403).end();
+        const target=route==='legacy'?port+1:port;
         const back = http.request({ host: address, port: target, method: req.method, path: url.pathname + url.search, headers });
         back.on('error', () => head || socket.headersSent ? socket.destroy() : socket.writeHead(502).end());
         socket.on('close', () => back.destroy());

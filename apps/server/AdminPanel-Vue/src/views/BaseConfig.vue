@@ -15,7 +15,7 @@
           type="button"
           size="lg"
           variant="primary"
-          :disabled="isLoading || groupedEntries.length === 0"
+          :disabled="readState !== 'ready' || isSaving || groupedEntries.length === 0 || isolatedReadOnly"
           @click="handleSubmit"
         >
           <template #leading>
@@ -26,12 +26,30 @@
       </UiPageActions>
     </Teleport>
 
+    <section v-if="readState === 'ready'" class="config-source" aria-label="配置来源与生效">
+      <div>
+        <strong>{{ sourceLabel }}</strong>
+        <p>{{ isolatedReadOnly ? '隔离样本，不写入。' : '保存修改只确认配置文件写入。' }}运行生效须单独核对，不由配置页判定。</p>
+      </div>
+      <label v-if="editableEntryCount">
+        <span>搜索配置字段</span>
+        <UiInput v-model="fieldSearch" type="search" aria-label="搜索配置字段" placeholder="字段名、分组或说明" />
+      </label>
+      <p v-if="fieldSearch.trim()" class="config-found" aria-live="polite">显示 {{ visibleCount }} / {{ editableEntryCount }} 项；筛选不改变完整配置。</p>
+    </section>
+
     <p v-if="isLoading" class="config-loading">
       <span class="loading-spinner"></span>
       加载全局配置中…
     </p>
 
-    <form v-else-if="groupedEntries.length > 0" id="base-config-form" @submit.prevent="handleSubmit">
+    <div v-else-if="readState === 'error' || readState === 'forbidden'" class="config-source" role="status">
+      <div><strong>{{ readState === 'forbidden' ? '没有权限读取全局配置' : '全局配置读取失败' }}</strong>
+      <p>没有取得可用的新结果，不把读取异常当作空配置。</p></div>
+      <UiButton type="button" variant="outline" @click="loadConfig">重新读取</UiButton>
+    </div>
+
+    <form v-else-if="editableEntryCount > 0" id="base-config-form" @submit.prevent="handleSubmit">
       <div class="base-config-workspace">
         <aside
           class="base-config-aside"
@@ -47,8 +65,10 @@
         </aside>
 
         <div id="base-config-details-container" class="base-config-main">
+          <UiEmptyState v-if="visibleCount === 0" title="没有匹配的字段" description="换一个字段名或清除搜索。没有修改任何字段。" />
+
           <UiSettingsCard
-            v-for="group in groupedEntries"
+            v-for="group in visibleGroups"
             :id="group.anchor"
             :key="group.id"
             class="group-card base-settings-surface"
@@ -188,6 +208,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { adminConfigApi } from '@/api'
+import { isHttpError } from '@/platform/http/errors'
+import type { ReadState } from '@/features/operations-workbench/evidence'
 import UiBadge from '@/components/ui/UiBadge.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiEmptyState from '@/components/ui/UiEmptyState.vue'
@@ -260,6 +282,26 @@ const statusBadgeVariant = computed(() =>
   statusType.value === 'error' ? 'danger' : statusType.value
 )
 const isLoading = ref(true)
+const isSaving = ref(false)
+const readState = ref<ReadState>('reading')
+const sourceLabel = ref('')
+const fieldSearch = ref('')
+const isolatedReadOnly = document.documentElement.dataset.workbenchFixture === 'true'
+const visibleGroups = computed(() => {
+  const terms = fieldSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!terms.length) return groupedEntries.value
+  return groupedEntries.value.map((group) => {
+    const sections = group.sections.map((section) => ({
+      ...section,
+      entries: section.entries.filter((entry) => {
+        const match = `${group.title} ${section.title} ${entry.key} ${entry.commentText}`.toLowerCase()
+        return terms.every((term) => match.includes(term))
+      })
+    })).filter((section) => section.entries.length)
+    return { ...group, sections, totalEntries: sections.reduce((total, section) => total + section.entries.length, 0) }
+  }).filter((group) => group.totalEntries)
+})
+const visibleCount = computed(() => visibleGroups.value.reduce((total, group) => total + group.totalEntries, 0))
 const activeGroupAnchor = ref('')
 const activeSectionAnchor = ref('')
 const openGroupAnchors = ref<Set<string>>(new Set())
@@ -410,7 +452,7 @@ const editableEntryCount = computed(() =>
 )
 const openGroupAnchorList = computed(() => Array.from(openGroupAnchors.value))
 const consoleNavItems = computed<UiSideConsoleNavItem[]>(() =>
-  groupedEntries.value.map((group) => ({
+  visibleGroups.value.map((group) => ({
     id: group.anchor,
     label: getJumpLabel(group.title),
     title: group.title,
@@ -920,7 +962,7 @@ function unbindVisibilityListeners(): void {
 
 async function loadConfig() {
   isLoading.value = true
-  statusMessage.value = ''
+  readState.value = 'reading'
   configDocumentation.value = createEmptyDocumentationMetadata()
 
   try {
@@ -932,6 +974,11 @@ async function loadConfig() {
     // 直接使用 config.env 原始内容，不再按 example 自动整理重排；
     // 仅当 config.env 为空时回退到 example 作为初始内容。
     const configContent = result.content?.trim() ? result.content : (result.exampleContent || '')
+    sourceLabel.value = result.source === 'none'
+      ? '没有找到配置文件或示例'
+      : (result.source === 'config.env.example' || (!result.content?.trim() && result.exampleContent))
+      ? '当前显示示例模板，不代表已保存'
+      : '已读取持久化配置；运行生效未核对'
     const entries = parseEnvToList(configContent)
     const documentationSource = result.exampleContent || configContent
     const documentationMetadata = buildDocumentationMetadata(documentationSource)
@@ -970,10 +1017,12 @@ async function loadConfig() {
         entry.value,
         entry.isCommentOrEmpty ? 'string' : inferEnvValueType(entry.key, entry.value)
       ),
-      uid: `${entry.key ?? 'line'}-${String(entry.value)}-${index}`,
+      uid: `${entry.key ?? 'line'}-${index}`,
       type: entry.isCommentOrEmpty ? 'string' : inferEnvValueType(entry.key, entry.value),
     }))
+    readState.value = 'ready'
   } catch (error) {
+    readState.value = isHttpError(error) && (error.status === 401 || error.status === 403) ? 'forbidden' : 'error'
     const errorMessage = error instanceof Error ? error.message : String(error)
     showMessage(`加载全局配置失败：${errorMessage}`, 'error')
   } finally {
@@ -982,6 +1031,8 @@ async function loadConfig() {
 }
 
 async function handleSubmit() {
+  if (readState.value !== 'ready' || isSaving.value || isolatedReadOnly || !editableEntryCount.value) return
+  isSaving.value = true
   const newConfigString = buildEnvStringForEntries(configEntries.value)
   
   try {
@@ -996,6 +1047,8 @@ async function handleSubmit() {
     const errorMessage = error instanceof Error ? error.message : String(error)
     statusMessage.value = `保存失败：${errorMessage}`
     statusType.value = 'error'
+  } finally {
+    isSaving.value = false
   }
 }
 
@@ -1050,6 +1103,12 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.config-source { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 16px; margin-bottom: 14px; border: 1px solid var(--border-color); border-radius: 14px; background: var(--secondary-bg); }
+.config-source p { margin: 3px 0 0; color: var(--secondary-text); line-height: 1.55; }
+.config-source label { display: grid; gap: 4px; min-width: min(100%, 235px); }
+.config-source label span { font-size: .84rem; font-weight: 600; }
+.config-source .config-found { flex-basis: 100%; }
+
 #base-config-section {
   width: 100%;
   max-width: min(1680px, calc(100vw - var(--space-6) * 2));

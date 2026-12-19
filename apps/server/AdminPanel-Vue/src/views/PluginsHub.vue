@@ -15,34 +15,27 @@
       </UiPageActions>
     </Teleport>
 
-    <UiCard class="hub-hero">
-      <div class="hero-copy">
-        <span class="eyebrow hero-eyebrow">Plugin Center</span>
-        <h2>插件中心与启用管理</h2>
-        <p>
-          集中查看全部插件的启用状态、固定情况与分布式属性，支持搜索、筛选、刷新列表，并可直接进入插件配置或执行启停管理。
+    <section class="plugin-status-brief" aria-label="插件清单与运行证据">
+      <div>
+        <h2>先确认清单，再看运行</h2>
+        <p v-if="listState === 'reading'" aria-live="polite">正在读取发现清单…</p>
+        <p v-else-if="listState === 'forbidden'" class="source-alert" role="status">没有权限读取插件清单。不把拒绝当作空列表。</p>
+        <p v-else-if="listState === 'error'" class="source-alert" role="status">读取失败，请用上方「刷新列表」重试。旧清单不代表当前状态。</p>
+        <p v-else aria-live="polite">
+          清单 {{ pluginSummary.total }} 项 ·
+          {{ runtimeUnknown }} 项未采集独立运行证据
+          <span v-if="attentionCount"> · {{ attentionCount }} 项需要核对</span>
         </p>
+        <p class="scope">{{ isFixtureList ? "运行证据来自隔离合成样本；不是实际运行或调用回执。" : "原版启用标记来自管理列表，不能单独证明配置已生效或调用成功。" }}</p>
       </div>
-
-      <div class="hero-stats">
-        <article class="stat-chip">
-          <span class="stat-label">总数</span>
-          <strong>{{ pluginSummary.total }}</strong>
-        </article>
-        <article class="stat-chip enabled">
-          <span class="stat-label">已启用</span>
-          <strong>{{ pluginSummary.enabled }}</strong>
-        </article>
-        <article class="stat-chip disabled">
-          <span class="stat-label">已禁用</span>
-          <strong>{{ pluginSummary.disabled }}</strong>
-        </article>
-        <article class="stat-chip">
-          <span class="stat-label">已固定</span>
-          <strong>{{ pluginSummary.pinned }}</strong>
-        </article>
-      </div>
-    </UiCard>
+      <button
+        v-if="listState === 'ready' && (attentionCount > 0 || attentionOnly)"
+        class="attention-toggle"
+        type="button"
+        :aria-pressed="attentionOnly"
+        @click="setAttentionOnly(!attentionOnly)"
+      >{{ attentionOnly ? "清除待核对筛选" : "仅看待核对" }}</button>
+    </section>
 
     <PluginCommandSearch :plugins="plugins" @open="openPluginConfig" />
     <JevThirdPartyManager />
@@ -165,7 +158,7 @@
       </UiCard>
     </section>
 
-    <section class="results-header">
+    <section v-if="listState === 'ready'" class="results-header">
       <div>
         <h3>插件列表</h3>
         <p v-if="viewMode === 'grouped'">
@@ -176,8 +169,11 @@
       </div>
     </section>
 
-    <UiCard v-if="visiblePluginRecords.length === 0" class="empty-state" variant="subtle">
-      <UiEmptyState title="没有匹配的插件" description="试试切换筛选条件，或者搜索插件原始名称。" />
+    <UiCard v-if="listState !== 'ready'" class="empty-state" variant="subtle">
+      <UiEmptyState :title="listState === 'reading' ? '清单读取中' : '当前清单不可用'" description="读取成功后才显示列表。" />
+    </UiCard>
+    <UiCard v-else-if="visiblePluginRecords.length === 0" class="empty-state" variant="subtle">
+      <UiEmptyState :title="pluginSummary.total ? '没有匹配的插件' : '插件清单为空'" :description="pluginSummary.total ? '试试切换筛选条件，或者搜索插件原始名称。' : '本次接口没有返回插件，不代表运行正常。'" />
     </UiCard>
 
     <section v-else-if="viewMode === 'grouped'" class="plugin-grouped-view">
@@ -234,7 +230,7 @@
                       <div class="plugin-title-row">
                         <h3>{{ plugin.displayName }}</h3>
                         <UiBadge :variant="plugin.enabled ? 'success' : 'danger'">
-                          {{ plugin.enabled ? "启用中" : "已禁用" }}
+                          {{ syntheticEvidence(plugin.plugin) ? (syntheticEvidence(plugin.plugin)?.configuredEnabled ? "已配置启用" : "已配置停用") : (plugin.enabled ? "列表标记启用" : "列表标记停用") }}
                         </UiBadge>
                         <UiBadge
                           v-if="plugin.isDistributed"
@@ -250,6 +246,7 @@
                         </UiBadge>
                       </div>
                       <p class="plugin-original-name">{{ plugin.pluginName }}</p>
+                      <p class="plugin-runtime-note"><span>运行证据 · {{ runtimeLabel(plugin.plugin) }}</span></p>
                     </div>
                   </div>
 
@@ -340,7 +337,7 @@
                 <div class="plugin-title-row">
                   <h3>{{ plugin.displayName }}</h3>
                   <UiBadge :variant="plugin.enabled ? 'success' : 'danger'">
-                    {{ plugin.enabled ? "启用中" : "已禁用" }}
+                    {{ syntheticEvidence(plugin.plugin) ? (syntheticEvidence(plugin.plugin)?.configuredEnabled ? "已配置启用" : "已配置停用") : (plugin.enabled ? "列表标记启用" : "列表标记停用") }}
                   </UiBadge>
                   <UiBadge
                     v-if="plugin.isDistributed"
@@ -353,6 +350,7 @@
                   </UiBadge>
                 </div>
                 <p class="plugin-original-name">{{ plugin.pluginName }}</p>
+                      <p class="plugin-runtime-note"><span>运行证据 · {{ runtimeLabel(plugin.plugin) }}</span></p>
               </div>
             </div>
 
@@ -423,7 +421,9 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
+import { isHttpError } from "@/platform/http/errors";
+import { needsPluginAttention, observedRuntime, runtimeLabel, syntheticEvidence, type ReadState } from "@/features/operations-workbench/evidence";
 import { pluginApi } from "@/api";
 import PluginCommandSearch from "@/components/plugins/PluginCommandSearch.vue";
 import JevThirdPartyManager from "@/components/plugins/JevThirdPartyManager.vue";
@@ -456,6 +456,7 @@ import UiPageActions from "@/components/ui/UiPageActions.vue";
 import type { PluginInfo } from "@/types/api.plugin";
 
 const router = useRouter();
+const route = useRoute();
 const appStore = useAppStore();
 
 type PluginViewMode = "grouped" | "list";
@@ -495,7 +496,17 @@ const MAX_VISIBLE_FILTERS = 5;
 
 const plugins = computed(() => appStore.plugins);
 const pinnedPluginNames = computed(() => appStore.pinnedPluginNames);
-const pluginsLoaded = computed(() => appStore.pluginsLoaded);
+const listState = ref<ReadState>("reading");
+const attentionOnly = computed(() => route.query.check === "attention");
+const attentionCount = computed(() => plugins.value.filter(needsPluginAttention).length);
+const runtimeUnknown = computed(() => plugins.value.filter((plugin) => observedRuntime(plugin) === "uncollected").length);
+const isFixtureList = computed(() => plugins.value.some((plugin) => !!syntheticEvidence(plugin)));
+function setAttentionOnly(enabled: boolean) {
+  const query = { ...route.query };
+  if (enabled) query.check = "attention";
+  else delete query.check;
+  void router.replace({ query });
+}
 
 const filterOptions: Array<{ value: PluginFilter; label: string }> = [
   { value: "all", label: "全部" },
@@ -595,7 +606,7 @@ const visiblePluginRecords = computed(() =>
   filterPluginHubRecords(pluginRecords.value, {
     query: searchQuery.value,
     filter: activeFilter.value,
-  })
+  }).filter((record) => !attentionOnly.value || needsPluginAttention(record.plugin))
 );
 
 interface PluginTypeGroup {
@@ -690,13 +701,16 @@ function togglePinned(pluginName: string) {
 
 async function refreshPlugins(showSuccessMessage = true) {
   isRefreshing.value = true;
+  listState.value = "reading";
 
   try {
-    await appStore.refreshPlugins();
+    await appStore.refreshPlugins(showSuccessMessage);
+    listState.value = "ready";
     if (showSuccessMessage) {
       showMessage("插件列表已刷新。", "success");
     }
   } catch (error) {
+    listState.value = isHttpError(error) && (error.status === 403 || error.status === 401) ? "forbidden" : "error";
     const message = error instanceof Error ? error.message : String(error);
     showMessage(`刷新插件列表失败：${message}`, "error");
   } finally {
@@ -742,17 +756,9 @@ async function togglePlugin(plugin: PluginInfo) {
   }
 }
 
-onMounted(async () => {
-  if (!pluginsLoaded.value) {
-    try {
-      await appStore.ensurePluginsLoaded();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      showMessage(`Failed to load plugins: ${message}`, "error");
-    }
-  }
-
+onMounted(() => {
   document.addEventListener("keydown", handlePageHotkeys);
+  void refreshPlugins(false);
 });
 
 onBeforeUnmount(() => {
@@ -765,6 +771,20 @@ watch(activeFilter, () => {
 </script>
 
 <style scoped>
+.plugin-status-brief {
+  display: flex; justify-content: space-between; align-items: start; gap: 12px;
+  border: 1px solid var(--border-color); border-radius: 15px;
+  background: var(--secondary-bg); padding: 20px;
+}
+.plugin-status-brief h2 { margin: 0 0 6px; font-size: 1.18rem; letter-spacing: -.015em; }
+.plugin-status-brief p { margin: 3px 0; line-height: 1.55; }
+.plugin-status-brief .scope, .plugin-runtime-note { color: var(--secondary-text); font-size: var(--font-size-sm, .83rem); }
+.source-alert { font-weight: 650; }
+.attention-toggle { border: 1px solid var(--border-color); border-radius: 9px; background: var(--secondary-bg); color: var(--primary-text); padding: 7px 12px; min-height: 38px; font: inherit; cursor: pointer; }
+.attention-toggle[aria-pressed="true"] { background: color-mix(in srgb, var(--primary-text) 10%, var(--secondary-bg)); }
+.attention-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+@media (max-width: 560px) { .plugin-status-brief { flex-direction: column; padding: 15px; } }
+
 .plugins-hub {
   display: flex;
   flex-direction: column;

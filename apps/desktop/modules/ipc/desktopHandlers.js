@@ -25,6 +25,7 @@ let appSettingsManager = null;
 let distributedPluginState = createPluginState();
 let appFeatures = null; // modules/appFeatures.js：插件管理器里一并列出应用功能模块
 let getEmbeddedAppSessions = () => null;
+let getPairedAdminRuntime = () => null;
 let alwaysOnBottomEnabled = false;
 let alwaysOnBottomInterval = null;
 let pendingAutoSpawnQueue = []; // 🌟 开门迎客离线挂件待上屏队列
@@ -852,13 +853,13 @@ function resolveAppActionToAppId(appAction) {
 }
 
 const ADMIN_PANEL_ORIGIN = 'https://vcpadmin.skmt617.top';
-let nativeAdminWindow = null;
+let publicAdminWindow = null;
 
-function openNativeAdminPanel() {
-    if (nativeAdminWindow && !nativeAdminWindow.isDestroyed()) {
-        if (nativeAdminWindow.isMinimized()) nativeAdminWindow.restore();
-        nativeAdminWindow.show();
-        nativeAdminWindow.focus();
+function openPublicAdminPanel() {
+    if (publicAdminWindow && !publicAdminWindow.isDestroyed()) {
+        if (publicAdminWindow.isMinimized()) publicAdminWindow.restore();
+        publicAdminWindow.show();
+        publicAdminWindow.focus();
         return;
     }
 
@@ -874,7 +875,7 @@ function openNativeAdminPanel() {
             nodeIntegration: false,
         }
     });
-    nativeAdminWindow = win;
+    publicAdminWindow = win;
     win.setMenu(null);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     const stayOnAdmin = (event, target) => {
@@ -885,12 +886,74 @@ function openNativeAdminPanel() {
     };
     win.webContents.on('will-navigate', stayOnAdmin);
     win.webContents.on('will-redirect', stayOnAdmin);
-    win.once('closed', () => { nativeAdminWindow = null; });
+    win.once('closed', () => { publicAdminWindow = null; });
     win.once('ready-to-show', () => win.show());
     return win.loadURL(ADMIN_PANEL_ORIGIN).catch(error => {
         if (!win.isDestroyed()) win.destroy();
         throw error;
     });
+}
+
+let nativeAdminWindow = null;
+let nativeAdminAccess = null;
+let nativeAdminOpening = null;
+const canLaunchAdminFrom = pages => createApplicationSenderGuard({ projectRoot: PROJECT_ROOT, pages,
+    getWebContents: () => resolveWindowWebContents(() => pages[0] === 'main.html' ? mainWindow : desktopWindow) });
+const adminMainSender = canLaunchAdminFrom(['main.html']);
+const adminDesktopSender = canLaunchAdminFrom(['Desktopmodules/desktop.html']);
+
+async function openNativeAdminPanel() {
+    const runtime = getPairedAdminRuntime();
+    if (!runtime?.beginPairedAdmin) throw Object.assign(Error('R3_ADMIN_PAIR_REQUIRED'), { code: 'R3_ADMIN_PAIR_REQUIRED' });
+    if (nativeAdminOpening) return nativeAdminOpening;
+    const task = (async () => {
+        if (nativeAdminWindow && !nativeAdminWindow.isDestroyed()) {
+            let reusable = false;
+            try {
+                nativeAdminAccess?.assertCurrent();
+                reusable = nativeAdminAccess?.runtime === runtime && nativeAdminAccess.expiresAt > Date.now();
+            } catch { /* Current pairing changed. Do not navigate the old window. */ }
+            if (reusable) {
+                if (nativeAdminWindow.isMinimized()) nativeAdminWindow.restore();
+                nativeAdminWindow.show();
+                nativeAdminWindow.focus();
+                return;
+            }
+            nativeAdminWindow.destroy();
+        }
+        const access = await runtime.beginPairedAdmin();
+        if (getPairedAdminRuntime() !== runtime) throw Object.assign(Error('R3_ADMIN_CONNECTION_CHANGED'), { code: 'R3_ADMIN_CONNECTION_CHANGED' });
+        const { prepareAdminWindow } = require('../services/pairedAdminWindow.cjs');
+        const { window, ready } = prepareAdminWindow(require('electron'), access, {
+            onAllocated(win) {
+                nativeAdminWindow = win;
+                nativeAdminAccess = { runtime, expiresAt: access.expiresAt, assertCurrent: access.assertCurrent };
+                win.once('closed', () => {
+                    if (nativeAdminWindow === win) {
+                        nativeAdminWindow = null;
+                        nativeAdminAccess = null;
+                    }
+                });
+            }
+        });
+        try { await ready; }
+        catch (error) {
+            if (!window.isDestroyed()) window.destroy();
+            throw error;
+        }
+    })();
+    nativeAdminOpening = task;
+    try { return await task; }
+    finally { if (nativeAdminOpening === task) nativeAdminOpening = null; }
+}
+
+function adminLaunchFailure(error) {
+    const code = error?.code;
+    if (code === 'R3_ADMIN_PAIR_REQUIRED' || code === 'R3_ADMIN_CONNECTION_CHANGED')
+        return { success: false, code, error: '当前隔离版没有可用的配对 Core，请确认当前连接后重试。' };
+    if (code === 'R3_ADMIN_OWNER_REQUIRED')
+        return { success: false, code, error: '当前设备没有这个 Core 的后台管理权限。' };
+    return { success: false, code: 'R3_ADMIN_UNAVAILABLE', error: '当前 Core 的后台管理入口不可用。' };
 }
 
 async function launchVchatApp(appAction) {
@@ -904,8 +967,18 @@ async function launchVchatApp(appAction) {
         }
 
         if (appAction === 'open-native-admin-panel') {
-            await openNativeAdminPanel();
-            return { success: true };
+            try {
+                if (process.env.VCPCHAT_R3_ISOLATED === '1' || getPairedAdminRuntime()) await openNativeAdminPanel();
+                else await openPublicAdminPanel();
+                return { success: true };
+            } catch (error) {
+                const failure = adminLaunchFailure(error);
+                const hint = process.env.VCPCHAT_R3_OWNER_BINDING === '1'
+                    ? '\n首次使用请在「长期责任」中选择「登记或查看签署身份」，核对指纹后点击「登记或核实准入」。'
+                    : '\n请核对本机配对和 Owner 登记。';
+                dialog.showErrorBox('后台管理',failure.error+hint);
+                return failure;
+            }
         }
 
         if (appAction === 'launch-human-toolbox') {
@@ -1073,6 +1146,7 @@ function initialize(params) {
     appFeatures = params.appFeatures || null;
     distributedPluginState = params.distributedPluginState ?? distributedPluginState;
     getEmbeddedAppSessions = typeof params.getEmbeddedAppSessions === 'function' ? params.getEmbeddedAppSessions : () => null;
+    getPairedAdminRuntime = typeof params.getPairedAdminRuntime === 'function' ? params.getPairedAdminRuntime : () => null;
     const appDataRoot = params.APP_DATA_ROOT_IN_PROJECT
         || path.join(PROJECT_ROOT, 'AppData');
     DESKTOP_WIDGETS_DIR = path.join(appDataRoot, 'DesktopWidgets');
@@ -1717,7 +1791,11 @@ function initialize(params) {
     });
 
     ipcMain.removeHandler('desktop-launch-vchat-app');
-    ipcMain.handle('desktop-launch-vchat-app', (_event, appAction) => launchVchatApp(appAction));
+    ipcMain.handle('desktop-launch-vchat-app', (event, appAction) => {
+        if (appAction === 'open-native-admin-panel' && !adminMainSender(event) && !adminDesktopSender(event))
+            return { success: false, code: 'R3_ADMIN_WINDOW_REQUIRED', error: '请从应用的后台管理入口打开。' };
+        return launchVchatApp(appAction);
+    });
 
     // ============================================================
     // --- IPC: 快捷方式解析 & 启动 ---

@@ -21,7 +21,8 @@ async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
     const a=await f.define({ownerId:'nobao',topicId:'a',...(recovery&&{config:{name:'Nobao',model:'doubao-seed-2.1-pro',systemPrompt:'Isolated fixture.'}})});
     const b=await f.define({ownerId:'nobao',topicId:'b',config:{name:'Nobao',systemPrompt:'Another model',model:'second'}});
     const c=await f.define({ownerId:'someoneElse',topicId:'c'});
-    const desktop=await f.pair('desktop',['read','execute']);
+    const localOwner=persistent==='local-owner';
+    const desktop=await f.pair('desktop',localOwner?['read','execute','config']:['read','execute']);
     const headers={authorization:'Bearer '+desktop.token,'x-vcp-core-storage-id':f.core.store.storageId};
     const route=(topic,suffix)=>'/core/api/personal/'+topic.key+'/'+suffix;
     async function call(topic,suffix,body) {
@@ -38,8 +39,10 @@ async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
     t.after(async()=>{for(const dir of [root,anchor])await fs.rm(dir,{recursive:true,force:true});});
     const identity=key(),ctx={VCP_CORE_R3_REVIEW_MODEL:reviewer,VCP_CORE_R3_HOME:root,VCP_CORE_R3_ANCHOR:anchor,VCP_CORE_R3_FINGERPRINT:identity.fingerprint};
     if(persistent)ctx.VCP_CORE_R3_PERSISTENT='1';
-    const device=persistent==='cloud'?{deviceId:desktop.deviceId,ownerId:'nobao'}:undefined;
-    if(device)Object.assign(ctx,{VCP_CORE_R3_DEVICE_ID:device.deviceId,VCP_CORE_R3_NATIVE_OWNER:device.ownerId});
+    const device=(localOwner||persistent==='cloud')?{deviceId:desktop.deviceId,ownerId:'nobao'}:undefined;
+    if(localOwner)Object.assign(ctx,{VCP_CORE_R3_LOCAL_OWNER_ID:device.deviceId,VCP_CORE_R3_NATIVE_OWNER:device.ownerId,
+        VCP_R3_LOCAL_PAIRED_ADMIN:'1',VCP_R3_ISOLATED_ENROLLMENT:'1'});
+    else if(device)Object.assign(ctx,{VCP_CORE_R3_DEVICE_ID:device.deviceId,VCP_CORE_R3_NATIVE_OWNER:device.ownerId});
     provision(f.core,endpoint,root,anchor,identity.fingerprint,undefined,!!persistent,device);
     function mount(){
         attach(f.core,endpoint,ctx);

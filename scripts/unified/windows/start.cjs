@@ -74,6 +74,16 @@ async function start(){
         fs.mkdirSync(dir,{recursive:true});check(ownerOnly(dir),'PRIVATE_PROFILE');
     }
     const signed=exists(pin);
+    const publicFile=path.join(profile,'enrollment.public.json');
+    const pairedAdmin=!test && (!signed || exists(publicFile));
+    function readBinding(value){
+        if(!pairedAdmin)return {};
+        check(ownerOnly(publicFile),'OWNER_BINDING_ACL');
+        const {deviceId,origin:from,workspace,storageId,ownerId,fingerprint:key}=JSON.parse(fs.readFileSync(publicFile,'utf8'));
+        check(key===value && from===origin && workspace===core.VCP_CORE_WORKSPACE && ownerId==='nobao' &&
+            /^[0-9a-f-]{36}$/.test(deviceId) && /^[0-9a-f-]{36}$/.test(storageId),'OWNER_BINDING_CHANGED');
+        return {deviceId,storageId,workspace,ownerId,origin};
+    }
     if(signed)check(ownerOnly(home) && ownerOnly(anchor) && ownerOnly(path.join(anchor,'anchor.json')) &&
         ownerOnly(path.join(home,'signers/authority.json')),'ORIGINAL_AUTHORITY_REQUIRED');
     check(signed===exists(home) && signed===exists(anchor),'ORIGINAL_SIGNER_REQUIRED');
@@ -82,6 +92,7 @@ async function start(){
         VCPCHAT_R3_ENROLLMENT_FILE:pin,VCPCHAT_CORE_REMOTE_ORIGIN:origin,VCPCHAT_LOCAL_CORE_WORKSPACE:core.VCP_CORE_WORKSPACE,
         NODE_EXTRA_CA_CERTS:path.join(host,'ca.pem'),ALLOWED_DIRECTORIES:files,DEFAULT_DOWNLOAD_DIR:files,
         LOUDNESS_DB_PATH:path.join(profile,'loudness_cache.db')};
+    if(pairedAdmin)appEnv.VCPCHAT_R3_OWNER_BINDING='1';
     const device=path.join(profile,'.vcp-core/device.json');
     check(exists(device)===exists(path.join(profile,'.vcp-core/profile.json')) && (!signed||exists(device)),'ORIGINAL_DEVICE_REQUIRED');
     if(exists(device)){
@@ -100,6 +111,14 @@ async function start(){
     const toolConfig=path.join(server,tools);
     if(!test && first && JSON.parse(fs.readFileSync(toolConfig)).useRagEmbeddings)
         fs.copyFileSync(path.join(host,'apps/server',tools),toolConfig);
+    const seed=require('node:crypto').randomBytes(32);
+    if(pairedAdmin){
+        layout.env.VCP_R3_LOCAL_PAIRED_ADMIN='1';
+        layout.env.VCP_R3_ADMIN_OWNER_READ='1';
+        if(signed)layout.env.VCP_CORE_R3_LOCAL_OWNER_ID=readBinding(fingerprint()).deviceId;
+        layout.pairedAdmin={ownerRead:true,sign:require('../../../apps/server/modules/modelConnections/adminIngress.cjs')
+            .createSigner({origin,secret:seed})};
+    }
     const childEnv={...env,...core,...layout.env,PORT:String(port),VCP_LOCAL_LISTEN_HOST:'127.0.0.1',
         NODE_OPTIONS:'--require="'+path.resolve(__dirname,'../host/loopback.cjs').split(path.sep).join('/')+'"',VCP_LOCAL_TRUST_DIR:vault,
         VCP_CORE_DEFAULT_AGENT_MODEL:model,VCP_CORE_RECOVERY_ADVICE:'1',VCP_CORE_CONTINUITY:'1',VCP_CORE_AA_HIGHLIGHTS:'1',
@@ -117,6 +136,7 @@ async function start(){
         if(m.kind==='registration-ready' && m.fingerprint===fingerprint() && !exists(ready))save(ready,m.fingerprint);
         if(m.kind==='r3:status-result')log('authority',m.health?.authority);
     });
+    if(pairedAdmin)worker.send({kind:'r3-admin:bootstrap',origin,seed:seed.toString('base64url')});
     closeFront=require('../host/start.cjs').proxy(layout);
     const ca=fs.readFileSync(path.join(host,'ca.pem'));
     let online=false;
@@ -131,7 +151,10 @@ async function start(){
     let issued=false;
     watcher=setInterval(()=>{
         if(!issued&&exists(pin)){
-            try{const value=fingerprint();issued=true;worker.send({kind:'enrollment',fingerprint:value});}catch{}
+            if(pairedAdmin && !exists(publicFile))return;
+            issued=true;
+            try{const value=fingerprint();worker.send({kind:'enrollment',fingerprint:value,...readBinding(value)});}
+            catch{log('Owner binding unavailable');}
         }
     },400);
     if(test){

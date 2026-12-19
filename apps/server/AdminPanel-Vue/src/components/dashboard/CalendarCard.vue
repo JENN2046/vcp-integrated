@@ -5,6 +5,7 @@
       <span class="loading-spinner loading-spinner--sm loading-spinner--mb-3"></span>
       <p>正在加载日程...</p>
     </div>
+    <div v-else-if="sourceStatus" class="dashboard-card-empty calendar-empty" role="status"><p>{{ sourceStatus }}</p></div>
     <div v-else-if="upcomingSchedules.length === 0" class="dashboard-card-empty calendar-empty">
       <p>暂无即将进行的日程。</p>
     </div>
@@ -27,6 +28,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { scheduleApi } from "@/api";
+import { isHttpError } from "@/platform/http/errors";
 import { createLogger } from "@/utils";
 
 interface ScheduleItem {
@@ -38,13 +40,15 @@ interface ScheduleItem {
 }
 
 const loading = ref(true);
+const sourceStatus = ref("");
 const upcomingSchedules = ref<ScheduleItem[]>([]);
 const logger = createLogger("CalendarCard");
 
 async function loadUpcomingSchedules() {
   loading.value = true;
+  sourceStatus.value = "";
   try {
-    const schedules = await scheduleApi.getSchedules();
+    const schedules = await scheduleApi.getSchedules({ showLoader: false, suppressErrorMessage: true });
     const now = new Date();
 
     upcomingSchedules.value = schedules
@@ -69,6 +73,7 @@ async function loadUpcomingSchedules() {
       .slice(0, 10);
   } catch (error) {
     logger.error("Failed to load schedules:", error);
+    sourceStatus.value = isHttpError(error) && error.status === 501 ? "未接入日程数据，不代表没有安排。" : isHttpError(error) && (error.status === 401 || error.status === 403) ? "没有权限读取日程。" : "日程暂时读不到。";
     upcomingSchedules.value = [];
   } finally {
     loading.value = false;

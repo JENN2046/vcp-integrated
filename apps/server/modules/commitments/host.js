@@ -38,9 +38,10 @@ function attach(core,origin,env) {
         throw fail('R3_ISOLATED_ONLY');
     const fingerprint=env.VCP_CORE_R3_FINGERPRINT;
     const persistent=env.VCP_CORE_R3_PERSISTENT==='1';
-    const device=env.VCP_CORE_R3_DEVICE_ID===undefined ? undefined :
+    const localId=env.VCP_R3_LOCAL_PAIRED_ADMIN==='1' && env.VCP_R3_ISOLATED_ENROLLMENT==='1' && env.VCP_CORE_R3_LOCAL_OWNER_ID;
+    const device=localId ? {deviceId:localId,ownerId:env.VCP_CORE_R3_NATIVE_OWNER} : env.VCP_CORE_R3_DEVICE_ID===undefined ? undefined :
         {deviceId:env.VCP_CORE_R3_DEVICE_ID,ownerId:env.VCP_CORE_R3_NATIVE_OWNER};
-    if(device && (!persistent || env.VCP_R3_ISOLATED_ENROLLMENT==='1'))throw fail('R3_ISOLATED_CONFIG_INVALID');
+    if(device && (!persistent || (!localId && env.VCP_R3_ISOLATED_ENROLLMENT==='1')))throw fail('R3_ISOLATED_CONFIG_INVALID');
     const opts=options(core,origin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,fingerprint,env.VCP_CORE_R3_REGISTRY,device);
     const registry=new TrustedClientAuthorityStore({...opts,bindResponsibilities:persistent});
     const signer=createTrustedHumanRouter({ origin,store:registry,fingerprint,isolatedResearch:true });

@@ -79,7 +79,7 @@ class LocalCoreClient extends CoreSingleClient {
 async function openLocalCore({ queue, appDataRoot, workspace, readSettings, readAgent, readGroup,
     ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, notifyTrustedApproval, reviewCommitment, storeAttachment, writeOwner, notifyDirectory,
     remoteOrigin, remoteToken, remotePairCode, expectedStorageId = process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID,
-    assertActive = () => {}, connectionStatus, onStartupStage = () => {}, registerRuleProvider }) {
+    assertActive = () => {}, connectionStatus, onStartupStage = () => {}, registerRuleProvider, pairedAdminEnabled = false }) {
     assertActive();
     const settings = await readSettings();
     const cloud = require('../bootstrap/mac-cloud.cjs').active;
@@ -126,6 +126,8 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     status?.begin({ origin: endpoint.origin, workspace, configured: Boolean(previous?.storageId) });
     const request = async (route, options = {}) => {
         // Explicit candidate credentials are inspected without changing the active binding's status.
+        if (options.pairedAdmin && !['/core/api/r3-admin/handoff','/core/api/r3-admin/session/exchange'].includes(route))
+            throw fail('R3_ADMIN_PAIR_REQUIRED');
         const ticket = options.connectionTicket || (!Object.hasOwn(options, 'credential') ? status?.startRequest() : null);
         try {
             const requestCredential = Object.hasOwn(options, 'credential') ? options.credential : credential;
@@ -133,6 +135,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 ...(cloud && {dispatcher:cloud.dispatcher}),
                 method: options.method || (options.body ? 'POST' : 'GET'),
                 headers: { ...(storageId && { 'X-VCP-Core-Storage-Id': storageId }), ...(requestCredential && { Authorization: 'Bearer ' + requestCredential }),
+                    ...(options.pairedAdmin && { Origin: endpoint.origin }),
                     ...(options.body && { 'Content-Type': 'application/json' }) },
                 ...(options.body && { body: JSON.stringify(options.body) }),
                 redirect: 'error', cache: 'no-store', signal: options.signal || AbortSignal.timeout(15000)
@@ -417,14 +420,30 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 redoPairing = false;
             }
         },
+        async beginPairedAdmin() {
+            if (!pairedAdminEnabled || !remote || !currentMarker?.remote || !remoteSession?.deviceId || !permissions.has('config'))
+                throw fail('R3_ADMIN_PAIR_REQUIRED');
+            const identity=redoIdentity(), anchor=currentMarker, generation=redoAuthorityGeneration, bearer=credential;
+            const assertCurrent=()=>{
+                if(runtime.closed||redoPairing||currentMarker!==anchor||redoAuthorityGeneration!==generation||
+                    stable(redoIdentity())!==stable(identity)||bearer!==credential||!permissions.has('config')||
+                    anchor.origin!==identity.origin||anchor.workspace!==identity.workspace||anchor.storageId!==identity.storageId)
+                    throw fail('R3_ADMIN_CONNECTION_CHANGED');
+                runtime.assertSharedAccess();
+            };
+            const {beginPairedAdmin,verifyLeaf}=require('./pairedAdminHandoff.cjs');
+            return beginPairedAdmin({identity,assertCurrent,
+                certificate:origin=>verifyLeaf(origin,cloud?.ca),
+                request:(route,body,sendPair)=>request(route,{body,credential:sendPair?bearer:null,pairedAdmin:true})});
+        },
         cloudSigner() {
             runtime.assertSharedAccess();
-            if (!cloud || !runtime.canExecute() || !remoteSession?.deviceId) throw fail('R3_IDENTITY_REQUIRED');
+            if ((!cloud && !pairedAdminEnabled) || !runtime.canExecute() || !remoteSession?.deviceId) throw fail('R3_IDENTITY_REQUIRED');
             const target = redoIdentity();
             return {target, post(url, options) {
                 runtime.assertSharedAccess();
                 const path = new URL(url);
-                if (path.origin !== cloud.origin || !path.pathname.startsWith('/core/api/human-client/') ||
+                if (path.origin !== (cloud?.origin || endpoint.origin) || path.search || path.hash || !path.pathname.startsWith('/core/api/human-client/') ||
                     options.method !== 'POST' || target.deviceId !== remoteSession?.deviceId || !runtime.canExecute())
                     throw fail('CORE_CONNECTION_CHANGED');
                 // Use the native device and database headers without exposing either credential.

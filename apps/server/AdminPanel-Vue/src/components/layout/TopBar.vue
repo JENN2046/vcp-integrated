@@ -7,15 +7,15 @@
           id="mobile-menu-toggle"
           class="mobile-menu-toggle"
           @click="toggleMobileMenu"
-          aria-label="切换导航菜单"
+          aria-label="切换启动台"
           :aria-expanded="isMobileMenuOpen"
         >
           <span class="material-symbols-outlined" aria-hidden="true">menu</span>
         </button>
         <UiIconButton
           class="sidebar-collapse-toggle"
-          :label="isSidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'"
-          :title="isSidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'"
+          :label="isSidebarCollapsed ? '展开启动台' : '收起启动台'"
+          :title="isSidebarCollapsed ? '展开启动台' : '收起启动台'"
           @click="toggleSidebarCollapse"
         >
           <svg

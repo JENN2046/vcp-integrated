@@ -1,5 +1,7 @@
 // server.js
 const express = require('express');
+const r3AdminTlsIngress = process.env.VCP_R3_LOCAL_PAIRED_ADMIN==='1' &&
+    require('./modules/modelConnections/adminIngress.cjs').fromParent(process,process.env.VCP_CORE_REMOTE_ORIGIN);
 require('./modules/dotenvPatch.js'); // 应用 dotenv.parse 补丁以支持特殊字符
 const trust = require('./modules/trustRuntime');
 trust.bootstrapTrust(__dirname);
@@ -661,6 +663,7 @@ app.use('/core/api', (req, res, next) => {
     if (!coreHost?.remoteDesktopRouter) return res.status(404).json({ error: { code: 'CORE_DISABLED' } });
     return coreHost.remoteDesktopRouter(req, res, next);
 });
+app.use((req,res,next)=>coreHost?.pairedAdminAssets ? coreHost.pairedAdminAssets(req,res,next) : next());
 app.use('/internal/core/order-chat', (req, res, next) => {
     if (!coreHost?.orderChatRouter) return res.sendStatus(404);
     if (isServerDraining()) return sendDrainingResponse(req, res);
@@ -784,6 +787,10 @@ const adminAuth = async (req, res, next) => {
     const isAdminPath = req.path.startsWith('/admin_api') || req.path.startsWith('/AdminPanel');
 
     if (isAdminPath) {
+        if (coreHost?.pairedAdminRead && req.path.startsWith('/admin_api/') &&
+            require('./modules/modelConnections/adminIngress.cjs').hasOwnerCookie(req.headers)) {
+            return coreHost.pairedAdminRead(req,res,next);
+        }
         // ========== 新增：允许登录页面和相关资源无需认证 ==========
         const publicPaths = [
             '/AdminPanel/login.html',
@@ -1413,7 +1420,7 @@ async function initialize() {
         process.env.VCP_JSO_DINGTALK_ENABLED === '1') {
         await fs.mkdir(VCP_TIMED_CONTACTS_DIR, { recursive: true });
         coreHost = await require('./core/host').startServerCoreHost({
-            app, chat: chatCompletionHandler, serverKey, modelCatalog: queryModelCatalog, pluginManager,
+            app, r3AdminTlsIngress, chat: chatCompletionHandler, serverKey, modelCatalog: queryModelCatalog, pluginManager,
             timedQueue: VCP_TIMED_CONTACTS_DIR,
             nativeStickers: {
                 root: path.join(__dirname, 'image'),

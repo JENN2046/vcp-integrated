@@ -71,7 +71,8 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                 stage = 'core-binding';
                 return require('../services/localCoreRuntime').openLocalCore({
                     queue: historyQueue(), appDataRoot, workspace: localWorkspace, readSettings, ipcMain, getMainWindow,
-                    remoteOrigin, remoteToken: startup.connection ? undefined : process.env.VCPCHAT_CORE_DEVICE_TOKEN,
+                    remoteOrigin, pairedAdminEnabled: process.env.VCPCHAT_R3_ISOLATED === "1" || Boolean(require("../bootstrap/mac-cloud.cjs").active),
+                    remoteToken: startup.connection ? undefined : process.env.VCPCHAT_CORE_DEVICE_TOKEN,
                     remotePairCode: startup.connection ? startup.connection.pairCode : process.env.VCPCHAT_CORE_PAIR_CODE,
                     assertActive: startup.assertActive, connectionStatus, onStartupStage: value => { stage = value; },
                     writeOwner: (kind, id, value, exists) => kind === 'agent'

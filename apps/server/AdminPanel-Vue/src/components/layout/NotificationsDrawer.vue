@@ -20,7 +20,7 @@
           <div>
             <h2 id="notifications-drawer-title">系统通知</h2>
             <p class="notifications-drawer__subtitle">
-              VCPLog 实时推送 · {{ statusLabel }}
+              {{ fixtureMode ? "隔离验收 · 通知通道未接入" : "VCPLog 实时推送 · " + statusLabel }}
             </p>
           </div>
           <button
@@ -40,7 +40,7 @@
             :class="`notifications-drawer__status--${store.status}`"
           >
             <span class="notifications-drawer__status-dot"></span>
-            {{ store.statusMessage }}
+            {{ fixtureMode ? "未接入" : store.statusMessage }}
           </span>
           <div class="notifications-drawer__actions">
             <button type="button" @click="store.markAllRead">标记已读</button>
@@ -53,8 +53,8 @@
         <section class="notifications-drawer__list" aria-live="polite">
           <div v-if="store.items.length === 0" class="notifications-empty">
             <span class="material-symbols-outlined" aria-hidden="true">notifications_paused</span>
-            <strong>暂无通知</strong>
-            <p>当 VCP 工具、异步任务或人工审核产生消息时，会显示在这里。</p>
+            <strong>{{ fixtureMode ? "未接入通知源" : "暂无通知" }}</strong>
+            <p>{{ fixtureMode ? "隔离界面不读取真实通知，不能判断实际是否有新消息。" : "当 VCP 工具、异步任务或人工审核产生消息时，会显示在这里。" }}</p>
           </div>
 
           <article
@@ -140,6 +140,7 @@ import { useNotificationsStore, type NotificationItem } from "@/stores/notificat
 import { copyToClipboard, showMessage } from "@/utils";
 
 const store = useNotificationsStore();
+const fixtureMode = typeof document !== "undefined" && document.documentElement.dataset.workbenchFixture === "true";
 const approvalReasons = reactive<Record<string, string>>({});
 const lastViewedAtSnapshot = ref(0);
 
