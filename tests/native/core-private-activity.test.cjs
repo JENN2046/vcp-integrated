@@ -410,7 +410,7 @@ test('desktop validates native persona fields and exact model labels without cre
 async function memoryScenario(t,answers,personalMemory={nobao:'own',someoneElse:'other'}){
     const env=await scenario(t,answers);
     const {f}=env;
-    const notes=f.root+'/synthetic-diaries';
+    const notes=require('node:path').join(f.root,'synthetic-diaries');
     fs.mkdirSync(notes,{mode:0o700});
     for(const name of ['own','other','shared'])fs.mkdirSync(notes+'/'+name,{mode:0o700});
     const grantFile=f.directory+'/native-capability-grants.json';
@@ -738,7 +738,7 @@ test('native owner: organize personal notes with native archive',async t=>{
 test('native owner: read the bound project without desktop impersonation',async t=>{
     const {start,item,f,provider}=await ownerScenario(t,[nativeCall('ProjectForge',{command:'ReadCode',path:'sample.js'}),quiet]);
 
-    const root=await fs.promises.mkdtemp(f.root+'/space-');
+    const root=await fs.promises.mkdtemp(require('node:path').join(f.root,'space-'));
     f.core.commitments.progress.space=root;
     const manager=f.core.runner.chat.config.pluginManager;
     const prev={space:process.env.VCP_CORE_R3_NATIVE_SPACE,db:process.env.VCP_CORE_DATA_DIR};
@@ -761,6 +761,8 @@ test('native owner: read the bound project without desktop impersonation',async 
     fs.writeFileSync(root+'/sample.js','module.exports="SYNTHETIC_PROJECT";');
     await start();
     await wait(()=>item().outcome,'owner project');
+    // Windows cannot unlink the fixture database while the native service owns it.
+    await service.shutdown();
     assert.equal(item().outcome,'quiet');
     assert.match(JSON.stringify(provider.calls.at(-1).messages.at(-1)),/SYNTHETIC_PROJECT/);
 });

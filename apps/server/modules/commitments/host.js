@@ -69,7 +69,7 @@ function attach(core,origin,env) {
         try{
             const stat=fs.lstatSync(space);
             if(path.isAbsolute(space) && fs.realpathSync(space)===space && stat.isDirectory() &&
-                stat.uid===process.getuid() && !(stat.mode&0o077)){
+                (process.platform==='win32' ? require('@vcp/core-rules/windows-private').ownerOnly(space) : stat.uid===process.getuid() && !(stat.mode&0o077))){
                 core.commitments.progress.space=space;
                 core.commitments.progress.spaceOwner=env.VCP_CORE_R3_NATIVE_OWNER;
             }

@@ -1775,6 +1775,10 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
     return shutdownPromise;
 }
 
+if (process.platform==='win32' && process.send && process.env.VCP_R3_ISOLATED_ENROLLMENT==='1') {
+    process.on('message', m=>{if(m?.kind==='r3:windows-stop')gracefulShutdown(0,'R3 launcher');});
+    process.once('disconnect',()=>gracefulShutdown(0,'R3 launcher disconnected'));
+}
 process.on('SIGINT', () => gracefulShutdown(0, 'SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown(0, 'SIGTERM'));
 

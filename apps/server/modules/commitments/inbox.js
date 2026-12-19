@@ -12,7 +12,7 @@ function directory(root, id) {
 }
 function checkDir(dir) {
     const stat=fs.lstatSync(dir);
-    if (!stat.isDirectory() || stat.uid!==process.getuid() || (stat.mode & 0o077) ||
+    if (!stat.isDirectory() || (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(dir) : stat.uid!==process.getuid() || (stat.mode & 0o077)) ||
         fs.realpathSync(dir)!==dir) throw fail('INVALID_INBOX');
     return stat;
 }
@@ -39,7 +39,7 @@ function snapshot(root,id) {
         if (name.length>128 || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]/u.test(name)) throw fail('INVALID_INBOX_FILE');
         const filename=path.join(dir,name);
         const meta=fs.lstatSync(filename);
-        if(!meta.isFile() || meta.nlink!==1 || meta.uid!==process.getuid()) throw fail('INVALID_INBOX_FILE');
+        if(!meta.isFile() || meta.nlink!==1 || (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(filename) : meta.uid!==process.getuid())) throw fail('INVALID_INBOX_FILE');
         if(meta.size>49152 || (bytes+=meta.size)>49152) throw fail('SOURCE_LIMIT');
         const fd=fs.openSync(filename,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
         try {

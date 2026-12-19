@@ -309,7 +309,7 @@ const NOTES_AGENT_ID = 'notes_attachments_agent';
 let audioEngineReady = false;
 let audioEngineProcess = null; // To hold the python audio engine process
 let mainWindow;
-const isolatedRepair = process.platform === 'linux' && process.env.VCPCHAT_REPAIR11 === '1';
+const isolatedRepair = (process.platform === 'linux' || (process.platform==='win32' && process.env.VCPCHAT_R3_ISOLATED==='1')) && process.env.VCPCHAT_REPAIR11 === '1';
 const cloud = require('./modules/bootstrap/mac-cloud.cjs').active;
 const isolatedR3 = Boolean(cloud) || (isolatedRepair && Boolean(isolatedAppDataRoot) && process.env.VCPCHAT_R3_ISOLATED === '1');
 const audioEnginePort = isolatedR3 ? '63779' : isolatedRepair ? '63989' : '63789';

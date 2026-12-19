@@ -29,7 +29,7 @@ async function read(folder) {
     try {
         handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
         const stat = await handle.stat();
-        if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid()) || stat.size > maxBytes || (stat.mode & 0o077) !== 0) {
+        if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid()) || stat.size > maxBytes || (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(file) : (stat.mode & 0o077) !== 0)) {
             throw new Error('Invalid native plugin state file.');
         }
         const state = JSON.parse(await handle.readFile('utf8'));
@@ -53,7 +53,7 @@ async function read(folder) {
 
 async function assertPrivateDirectory(root) {
     const stat = await fs.lstat(root);
-    if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 ||
+    if (!stat.isDirectory() || (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(root) : (stat.mode & 0o077) !== 0) ||
         (process.getuid && stat.uid !== process.getuid()) || await fs.realpath(root) !== path.resolve(root)) {
         throw new Error('Native plugin state directory must be private.');
     }

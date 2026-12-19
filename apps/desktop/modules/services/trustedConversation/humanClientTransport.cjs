@@ -193,7 +193,7 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                         n.access!=='read' || !n.watch || !g.spaceIdentity) ||
                     Object.keys(g).filter(k=>k!=='explore'&&k!=='lab'&&k!=='build'&&k!=='group'&&k!=='providerChain').sort().join()!==(g.spaceIdentity?'access,endpoint,method,model,review,space,spaceIdentity,until,watch':'access,endpoint,method,model,review,space,until,watch') ||
                     g.method!=='native-workspace-v1' || !g.review || typeof g.space!=='string' ||
-                    !g.space.startsWith('/') || /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/u.test(g.space) ||
+                    !require('node:path').isAbsolute(g.space) || /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/u.test(g.space) ||
                     !['read','edit'].includes(n.access) || g.access!==n.access || g.watch!==n.watch || typeof n.watch!=='boolean' ||
                     g.until!==n.until || !Number.isSafeInteger(g.until) || !resume && (g.until<=Date.now() || g.until>latest) ||
                     !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(g.endpoint) || !validSignedModel(g.model) ||
@@ -224,10 +224,10 @@ function createHumanClientTransport(origin, identity, request = fetch) {
                     grant.count!==wait.count || grant.until!==wait.until ||
                     !Number.isSafeInteger(grant.until) || !resume && (grant.until<=Date.now() || grant.until>latest) ||
                     !/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(grant.endpoint) ||
-                    typeof grant.directory!=='string' || !grant.directory.startsWith('/') ||
+                    typeof grant.directory!=='string' || !require('node:path').isAbsolute(grant.directory) ||
                     /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(grant.directory) ||
-                    !(resume ? /\/inbox\/[a-f0-9-]{36}$/.test(grant.directory) :
-                        grant.directory.endsWith('/inbox/'+(renew?request.grant:operationId))) ||
+                    !(resume ? /\/inbox\/[a-f0-9-]{36}$/.test(grant.directory.split(require('node:path').sep).join('/')) :
+                        grant.directory.split(require('node:path').sep).join('/').endsWith('/inbox/'+(renew?request.grant:operationId))) ||
                     !validSignedModel(grant.model) ||
                     (source ? d.messageDigest!==source.digest : !previous)) throw failure('R3_GRANT_INVALID');
             }

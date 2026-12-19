@@ -2,7 +2,7 @@
 const path = require('node:path');
 const cloud=process.env.R3_CLOUD_INSTANCE==='cloudnext';
 const { R11_ROOT: root, R11_TLS_PORT = '19836', R11_HTTP_PORT = '19837' } = process.env;
-if (!root || !path.isAbsolute(root) || path.resolve(root) !== root || root === '/' || /[\n\r,#"\\]/.test(root))
+if (!root || !path.isAbsolute(root) || path.resolve(root) !== root || root === '/' || /[\n\r,#"]/.test(root) || (process.platform!=="win32" && root.includes("\\")))
     throw Error('Private absolute R11_ROOT required');
 const tls = Number(R11_TLS_PORT), http = Number(R11_HTTP_PORT);
 if (http >= 65535 || tls === http + 1 || tls === http || ![tls, http].every(n => Number.isInteger(n) && n >= 1024 && n <= 65535)) throw Error('Invalid ports');

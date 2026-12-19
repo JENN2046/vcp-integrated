@@ -24,9 +24,7 @@ function directory(directoryPath, testOnly) {
   const stat = fs.statSync(directoryPath);
   if (!stat.isDirectory()) fail();
   if (!testOnly) {
-    // Production authority storage requires POSIX owner/mode evidence. Unsupported
-    // platforms fail closed rather than silently weakening the trust boundary.
-    if (!ownerOk(stat) || (stat.mode & 0o077)) fail();
+    if (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(directoryPath) : !ownerOk(stat) || (stat.mode & 0o077)) fail();
   }
   if (testOnly && process.platform !== 'win32' && !inside(directoryPath, '/tmp')) fail();
   if (!testOnly && ['/tmp', '/var/tmp', path.resolve(__dirname, '..'), path.resolve(__dirname, '../..'), process.cwd()].some(root => inside(directoryPath, root))) fail();
@@ -38,7 +36,7 @@ function read(filePath, testOnly) {
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_BYTES) fail();
-    if (!testOnly && (!ownerOk(stat) || (stat.mode & 0o077))) fail();
+    if (!testOnly && (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(filePath) : !ownerOk(stat) || (stat.mode & 0o077))) fail();
     return JSON.parse(fs.readFileSync(fd, 'utf8'));
   } finally {
     fs.closeSync(fd);
@@ -54,13 +52,15 @@ function writeAtomic(filePath, value, testOnly, { exclusive = false } = {}) {
   } finally {
     fs.closeSync(fd);
   }
+  if (!testOnly && process.platform==='win32')
+    return require('@vcp/core-rules/windows-private').publish(tempPath,filePath,exclusive);
   try {
     if (exclusive) fs.linkSync(tempPath, filePath);
     else fs.renameSync(tempPath, filePath);
   } finally {
     if (exclusive) fs.unlinkSync(tempPath);
   }
-  // Node cannot open a directory for fsync on Windows; production still fails closed.
+  // Node cannot open a directory for fsync on Windows; production uses write-through rename above.
   if (testOnly === true && process.platform === 'win32') return;
   const directoryFd = fs.openSync(path.dirname(filePath), 'r');
   try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }

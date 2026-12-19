@@ -26,8 +26,8 @@ function decision(target,r,d){
         ((window||grant)&&!(grant&&r.at===null)&&(!Number.isSafeInteger(r.at)||r.at<=Date.now()||r.at>=until))||
         !validSignedModel(model)||url.href!==endpoint||url.username||url.password||url.search||url.hash||
         !(url.protocol==='https:'||url.protocol==='http:'&&url.hostname==='127.0.0.1')||
-        !url.pathname.endsWith('/v1/chat/completions')||(nativeOwner?directory!==undefined:typeof directory!=='string'||!directory.startsWith('/')||
-        /[\p{Cc}\p{Cf}]/u.test(directory)||!directory.endsWith('/inbox/'+id)))throw Error('ACTIVITY_INVALID');
+        !url.pathname.endsWith('/v1/chat/completions')||(nativeOwner?directory!==undefined:typeof directory!=='string'||!require('node:path').isAbsolute(directory)||
+        /[\p{Cc}\p{Cf}]/u.test(directory)||!directory.endsWith(require('node:path').sep+require('node:path').join('inbox',id))))throw Error('ACTIVITY_INVALID');
     return {workspace,storageId,controller,owner,topic,principal:'desktop:'+deviceId,domain:d.domain,
         scope:'personal-activity-v1',kind,operationId,id,expected,...((grant||window)&&{at:r.at}),
         ...(grant&&nativeOwner&&{nativeOwner}),...(grant&&memory&&{memory}),...((grant||renew)&&{until}),policy:{purpose:'personal',access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner?{nativeOwner:true}:{directory}),

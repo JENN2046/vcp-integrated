@@ -48,7 +48,7 @@ class Progress {
             if(['ENOENT','EACCES','ENOTDIR','ESTALE','EIO'].includes(error.code))throw fail('R3_SPACE_OFFLINE');
             throw error;
         }
-        requireValid(stat.isDirectory() && stat.uid===BigInt(process.getuid()) && !(stat.mode&0o077n),'R3_SPACE_CHANGED');
+        requireValid(stat.isDirectory() && (process.platform==='win32' ? require('@vcp/core-rules/windows-private').ownerOnly(this.space) : stat.uid===BigInt(process.getuid()) && !(stat.mode&0o077n)),'R3_SPACE_CHANGED');
         return digest([String(stat.dev),String(stat.ino),String(stat.birthtimeNs)]);
     }
     policy(topic,op,count,until,verified=!!this.acceptance,native,publicExploration,integrated,trial,signedPolicy) {

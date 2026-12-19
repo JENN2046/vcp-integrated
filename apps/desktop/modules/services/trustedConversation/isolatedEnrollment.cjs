@@ -31,7 +31,7 @@ async function check(file, fingerprint) {
     const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
         const stat = await handle.stat();
-        if (!stat.isFile() || stat.size !== 64 || stat.uid !== process.getuid() || stat.mode & 0o077 ||
+        if (!stat.isFile() || stat.size !== 64 || (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(file) : stat.uid !== process.getuid() || stat.mode & 0o077) ||
             await handle.readFile('utf8') !== fingerprint) throw failure('R3_FINGERPRINT_MISMATCH');
     } finally {
         await handle.close();
@@ -90,12 +90,11 @@ async function verifyStartupIdentity(profile, origin, safeStorage) {
         return false;
     });
     const device = path.join(profile, '.vcp-core', 'device.json');
-    if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend() !== 'gnome_libsecret')
+    if (!safeStorage.isEncryptionAvailable() || (process.platform!=='win32' && safeStorage.getSelectedStorageBackend() !== 'gnome_libsecret'))
         return 21;
     if (await exists(device)) {
         const stat = await fs.lstat(device);
-        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096 || stat.uid !== process.getuid() ||
-            stat.mode & 0o077 || await fs.realpath(device) !== device) return 21;
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096 || (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(device) : stat.uid !== process.getuid() || stat.mode & 0o077) || await fs.realpath(device) !== device) return 21;
         try {
             const saved = JSON.parse(await fs.readFile(device, 'utf8'));
             const token = safeStorage.decryptString(Buffer.from(saved.encrypted, 'base64'));

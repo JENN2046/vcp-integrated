@@ -6,6 +6,7 @@
   "license": "CC-BY-NC-SA-4.0",
   "exports": {
     "./group/*": "./group/*.js",
+    "./windows-private": "./windowsPrivate.cjs",
     "./signed-model": "./signedModel.cjs",
     "./tavern": "./tavernRulesEngine.cjs",
     "./sanitizer": "./contextSanitizer.cjs",

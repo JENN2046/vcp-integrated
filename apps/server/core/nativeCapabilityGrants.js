@@ -91,14 +91,15 @@ function createGrantReader(directory, activeOwner) {
         try {
             fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
             const stat = fs.fstatSync(fd);
-            if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o022) !== 0 || stat.size > 65536) return null;
+            const windowsPrivate=process.platform==='win32' && require('@vcp/core-rules/windows-private').ownerOnly(file);
+            if (!stat.isFile() || stat.nlink !== 1 || (process.platform==='win32' ? !windowsPrivate : (stat.mode & 0o022) !== 0) || stat.size > 65536) return null;
             const bytes = Buffer.alloc(65537);
             const size = fs.readSync(fd, bytes, 0, bytes.length, 0);
             if (size > 65536) return null;
             const grant = JSON.parse(bytes.subarray(0, size).toString('utf8'));
             if (![1, 2, 3].includes(grant?.version) || grant.workspace !== workspace ||
                 !grant.agents || typeof grant.agents !== 'object' || Array.isArray(grant.agents)) return null;
-            grant[privateGrantFile] = (stat.mode & 0o7777) === 0o600;
+            grant[privateGrantFile] = windowsPrivate || (stat.mode & 0o7777) === 0o600;
             return grant;
         } catch (error) {
             // An absent file is the historical empty-grant configuration.

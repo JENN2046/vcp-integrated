@@ -16,20 +16,20 @@ function snapshot(root) {
     let size=0,entries=0;
     function scan(dir) {
         const st=fs.lstatSync(dir);
-        check(st.isDirectory() && st.uid===process.getuid() && (dir!==root||!(st.mode&0o077)),'R3_SPACE_UNAVAILABLE');
+        check(st.isDirectory() && (process.platform==='win32' ? require('@vcp/core-rules/windows-private').ownerOnly(dir) : st.uid===process.getuid() && (dir!==root||!(st.mode&0o077))),'R3_SPACE_UNAVAILABLE');
         directories.push([path.relative(root,dir),st.dev,st.ino,st.birthtimeMs]);
         for(const part of fs.readdirSync(dir).sort()){
             check(++entries<=1000 && !part.startsWith('.') && !/[\\\x00-\x1f]/.test(part),'R3_UNSAFE_ENTRY');
             const name=path.join(dir,part),meta=fs.lstatSync(name);
             if(meta.isDirectory()){scan(name);continue;}
-            check(meta.isFile()&&meta.nlink===1&&meta.uid===process.getuid()&&(size+=meta.size)<=4194304,'R3_UNSAFE_ENTRY');
+            check(meta.isFile()&&meta.nlink===1&&(process.platform==='win32' ? require('@vcp/core-rules/windows-private').ownerOnly(name) : meta.uid===process.getuid())&&(size+=meta.size)<=4194304,'R3_UNSAFE_ENTRY');
             const fd=fs.openSync(name,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
             try{
                 const actual=fs.fstatSync(fd);
                 check(actual.ino===meta.ino&&actual.dev===meta.dev&&actual.size===meta.size&&actual.nlink===1,'SOURCE_CHANGED');
                 const buf=Buffer.alloc(meta.size+1);
                 check(fs.readSync(fd,buf,0,buf.length,0)===meta.size,'SOURCE_CHANGED');
-                files.push({name:path.relative(root,name),sha256:createHash('sha256').update(buf.subarray(0,meta.size)).digest('hex')});
+                files.push({name:path.relative(root,name).split(path.sep).join('/'),sha256:createHash('sha256').update(buf.subarray(0,meta.size)).digest('hex')});
             }finally{fs.closeSync(fd);}
         }
     }

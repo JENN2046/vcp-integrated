@@ -32,8 +32,9 @@ async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
     }
     const state=async topic=>(await call(topic,'works')).responsibilities;
     assert.equal(await state(a),undefined);
-    const root='/run/user/'+process.getuid()+'/r3-test-'+randomUUID();
-    const anchor='/dev/shm/r3-test-'+randomUUID();
+    const windows=process.platform==='win32';
+    const root=windows?require('node:path').join(f.root,'r3-test-'+randomUUID()):'/run/user/'+process.getuid()+'/r3-test-'+randomUUID();
+    const anchor=windows?require('node:path').join(process.env.R3_TEST_ANCHOR_ROOT,'r3-test-'+randomUUID()):'/dev/shm/r3-test-'+randomUUID();
     t.after(async()=>{for(const dir of [root,anchor])await fs.rm(dir,{recursive:true,force:true});});
     const identity=key(),ctx={VCP_CORE_R3_REVIEW_MODEL:reviewer,VCP_CORE_R3_HOME:root,VCP_CORE_R3_ANCHOR:anchor,VCP_CORE_R3_FINGERPRINT:identity.fingerprint};
     if(persistent)ctx.VCP_CORE_R3_PERSISTENT='1';
