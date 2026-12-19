@@ -28,6 +28,10 @@ async function seed() {
                 '\n联系小竹使用 AgentAssistant。日程与记忆工具以当前清单为准。按当前原生授权使用合成日记。个人日记省略 folder，由宿主绑定本人。自主活动以当次提供的资源为准。',
             executionPolicy: { userName: 'Jenn', enableVcpToolInjection: true }
         };
+        if (!cloud) {
+            config.systemPrompt += '\n今天是 {{Date}}。\n{{VCPDailyNote}}\n{{VCPLightMemo}}' +
+                '\n工具示例中的名字、日期与目录仅供参考。写本人日记用 DailyNote，省略 maid 和 folder。用 LightMemo 检索本人日记时指定 folder 为 ' + ownerId + '。';
+        }
         if (!local.ownerRecord(ownerType, ownerId)) await local.defineAgent(ownerId, { config }, () => {});
         if (!store.db.prepare('SELECT 1 FROM core_topics WHERE id=?').get(key))
             await local.define(key, { ownerId, topicId, ownerType, name: '主要对话', config, createdAt: Date.now() });

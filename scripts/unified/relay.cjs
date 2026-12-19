@@ -57,8 +57,12 @@ function relay({fixture,guest=false,managed=false,cloud}={}){
                 endpoint:guest?{socketPath:'/run/user/'+process.getuid()+'/cold3-model.sock'}:{host:'127.0.0.1',port:3000}
             };
             log('sent');
+            // Jenn-home NewAPI routes the same embedding model by its qualified name.
+            // Leave the guest socket protocol and other upstreams unchanged.
+            const payload=embed&&!cloud&&!guest
+                ? Buffer.from(JSON.stringify({...body,model:'google/'+embedding})) : data;
             const run=request({...endpoint,method:'POST',path:req.url,agent:false,
-                headers:{...(key&&{authorization:'Bearer '+key}),'content-type':'application/json','content-length':data.length},
+                headers:{...(key&&{authorization:'Bearer '+key}),'content-type':'application/json','content-length':payload.length},
                 signal:AbortSignal.timeout(240000)},async upstream=>{
                 stage='response';upstreamStatus=upstream.statusCode;
                 const code=upstream.statusCode;
@@ -81,7 +85,7 @@ function relay({fixture,guest=false,managed=false,cloud}={}){
             });
             res.once('close',()=>{if(!res.writableFinished)run.destroy();});
             run.once('error',e=>{log('unconfirmed',undefined,e);res.destroy()});
-            run.end(data);
+            run.end(payload);
         }catch{finish(503,'binding_unavailable');}
     });
     return {server,token};
