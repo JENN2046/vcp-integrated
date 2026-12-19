@@ -170,6 +170,7 @@ class DistributedServer {
         this.bindAddress = '127.0.0.1';
         this.configPath = config.configPath || path.join(__dirname, 'config.env');
         this.pluginState = config.pluginState;
+        this.currentTheme = config.currentTheme;
         this.appDataRoot = config.appDataRoot || path.join(__dirname, '..', 'AppData');
         this.musicPlaylistFile = path.join(this.appDataRoot, 'songlist.json');
         this.port = config.port || 0; // 0 表示随机选择一个可用端口
@@ -715,6 +716,19 @@ class DistributedServer {
 
         // 检查是否在settings.json中禁用了静态插件日志
         const logStaticPlugins = await this.shouldLogStaticPlugins();
+        // Electron owns the effective theme even before settings are saved.
+        // Enrich only this outgoing sample, never synthesize a disabled plugin.
+        const key = '{{VCPChatTheme}}';
+        if (this.currentTheme && placeholderValues.has(key)) {
+            try {
+                const saved = JSON.parse(placeholderValues.get(key));
+                const { mode, effectiveMode } = this.currentTheme();
+                if (saved && typeof saved === 'object' && !Array.isArray(saved) &&
+                    ['dark','light','system'].includes(mode) && ['dark','light'].includes(effectiveMode)) {
+                    placeholderValues.set(key, JSON.stringify({ ...saved, mode, effectiveMode }));
+                }
+            } catch { /* Loading or unavailable. Preserve the original placeholder. */ }
+        }
 
         const payload = {
             type: 'update_static_placeholders',

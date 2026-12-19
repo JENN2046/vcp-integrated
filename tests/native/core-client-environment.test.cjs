@@ -31,6 +31,7 @@ function sample(t){
 
 test('isolated ChatRoomViewer reaches only the active owner on the paired desktop',async t=>{
     const placeholders=sample(t);
+    placeholders['{{VCPChatTheme}}']=JSON.stringify({mode:'system',effectiveMode:'dark',currentTheme:'Sample'});
     const hub=require(BOX+'/WebSocketServer');
     const provider=await localProvider(t);
     const {chat,pluginManager:pm}=host(provider,{webSocketServer:hub});
@@ -53,7 +54,8 @@ test('isolated ChatRoomViewer reaches only the active owner on the paired deskto
     ws.send(JSON.stringify({type:'update_static_placeholders',data:{placeholders}}));
     await wait(()=>pm.staticPlaceholderValues.has('{{VCPChatStatus}}'),'viewer registration');
     const snapshot=deviceId=>f.core.clientEnvironment({agentId:'nobao',deviceId,personal:true}).desktop;
-    assert.equal(snapshot(pair.deviceId).theme.mode,'dark');
+    assert.equal(snapshot(pair.deviceId).theme.mode,'system');
+    assert.equal(snapshot(pair.deviceId).theme.effectiveMode,'dark');
     assert.equal(snapshot('other'),null);
     const define=ownerId=>f.define({ownerId,config:{name:ownerId,model:'synthetic',streamOutput:false,systemPrompt:'Fixture. {{VCPChatTheme}} {{VCPChatSessionWatcher}}'}});
     const current=await define('nobao'),other=await define('other');
@@ -75,4 +77,24 @@ test('isolated ChatRoomViewer reaches only the active owner on the paired deskto
     ws.close();
     await once(ws,'close');
     assert.equal(snapshot(pair.deviceId),null);
+});
+
+test('current topic elapsed times ignore status notices and never borrow another turn’s timestamp', t=>{
+    const now=Date.parse('2026-12-19T18:45:37+08:00');
+    t.mock.method(Date,'now',()=>now);
+    const view=forOwner({runner:{chat:{config:{}}},store:{}},'nobao');
+    const user={role:'user',id:'before',timestamp:now-3013000};
+    const notice={role:'assistant',id:'notice',missingReplyNotice:true,timestamp:now-1673000};
+    const current={role:'user',id:'incoming',timestamp:now};
+    const run=history=>view({agentId:'nobao',deviceId:'fixture',history,work:{id:'work',user_message_id:'incoming'},config:{}});
+    const one=run([user,notice,current]);
+    assert.equal(one.session.previousMessages,1);
+    assert.equal(one.elapsed.sinceLastSeconds,3013);
+    assert.equal(one.elapsed.lastRole,'user');
+    assert.equal(one.elapsed.lastUserAt,'2026-12-19T09:55:24.000Z');
+    assert.equal(one.elapsed.lastAssistantAt,null);
+    const invalid=run([user,{role:'assistant',id:'reply',timestamp:now+1000},notice,current]);
+    assert.equal(invalid.elapsed.lastAt,null);
+    assert.equal(invalid.elapsed.sinceLastSeconds,null);
+    assert.equal(run([notice,current]).elapsed,null);
 });

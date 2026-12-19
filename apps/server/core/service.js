@@ -335,7 +335,7 @@ class CoreService {
                         space:progress.space,access:'read',model:config.model
                     });
                     const {protocol,clean}=require('../modules/commitments/nativeWork');
-                    if(tools.length)current.content.push({type:'text',text:'\n当前隔离空间的原生能力（仅供选择，仍按原生权限核验）。\n'+
+                    if(tools.length)current.content.push({type:'text',text:'\n当前工作区专项工具及参数（补充普通工具清单，各项仍须按实际权限核验）。\n'+
                         clean(JSON.stringify(tools))+'\n'+protocol});
                 }
                 if (note && current?.role==='user' && Array.isArray(current.content)) {

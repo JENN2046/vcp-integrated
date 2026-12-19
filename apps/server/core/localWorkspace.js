@@ -331,7 +331,7 @@ class LocalWorkspace {
             const topics = this.topicRows('agent', id).filter(row => !historyDeleted?.get(row.id));
             const name = owner ? JSON.parse(owner.configuration).name : topics[0] && this.definition(topics[0]).config.name;
             if (!name || id !== query && !name.includes(query)) continue;
-            matches.push({ name, uuid: id, topics: topics.map(row => ({ id: row.id, name: this.definition(row).name })) });
+            matches.push({ name, uuid: id, topics: topics.map(row => ({ id: row.id, name: this.definition(row).name, createdAt: row.created_at })) });
         }
         return matches;
     }

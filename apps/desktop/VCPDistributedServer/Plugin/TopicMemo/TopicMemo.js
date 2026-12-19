@@ -262,8 +262,14 @@ function normalizeEntryText(entry, includeTools = false) {
 }
 
 function resolveSpeakerName(entry, agentInfo, userName) {
+    if (entry?.missingReplyNotice === true) return '系统任务提醒';
     if (entry?.role === 'user') return entry.name || userName;
     return entry?.name || entry?.speakerName || entry?._metadata?.speaker_name || agentInfo.name;
+}
+
+function turnTime(timestamp) {
+    return Number.isSafeInteger(timestamp) && timestamp >= 1e12 && timestamp <= Date.now()
+        ? new Date(timestamp).toISOString() : '未知时间';
 }
 
 // 轻量骨架筛选：不跑 Cheerio，只过滤瞬态占位/私有载荷以确定稳定楼层 seq，供惰性切片按需清洗
@@ -541,11 +547,7 @@ async function listTopics(agentInfo, options = {}) {
     }
 
     page.forEach((topic, idx) => {
-        const createdDate = Number.isFinite(topic.createdAt)
-            ? new Date(topic.createdAt).toLocaleString('zh-CN', {
-                year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-            })
-            : '未知时间';
+        const createdDate = turnTime(topic.createdAt);
         const unreadTag = topic.unread === true ? ' [未读]' : '';
         result += `${offset + idx + 1}. **${topic.name || '(未命名话题)'}**${unreadTag}\n`;
         result += `   - ID: \`${topic.id}\`\n`;
@@ -573,9 +575,7 @@ async function outlineTopic(vchatPath, agentInfo, topicId, userName, options = {
     if (endSeq - startSeq + 1 > MAX_OUTLINE_LIMIT) endSeq = startSeq + MAX_OUTLINE_LIMIT - 1;
 
     const sliced = prepared.slice(startSeq - 1, endSeq).map(item => hydrateTurn(item, false));
-    const createdDate = Number.isFinite(topicInfo.createdAt)
-        ? new Date(topicInfo.createdAt).toLocaleString('zh-CN')
-        : '未知时间';
+    const createdDate = turnTime(topicInfo.createdAt);
 
     const lines = [
         `## 话题大纲：${topicInfo.name}`,
@@ -586,7 +586,7 @@ async function outlineTopic(vchatPath, agentInfo, topicId, userName, options = {
     ];
 
     for (const turn of sliced) {
-        const timeStr = turn.timestamp ? new Date(turn.timestamp).toLocaleString('zh-CN', { hour12: false }) : '-';
+        const timeStr = turnTime(turn.timestamp);
         const firstLine = (turn.text.split(/\r?\n/).find(l => l.trim()) || '').trim().replace(/\s+/g, ' ');
         const preview = firstLine.length > 80 ? `${safeSlice(firstLine, 0, 80)}…` : firstLine;
         const extras = [];
@@ -651,6 +651,7 @@ async function searchTopic(vchatPath, agentInfo, topicId, userName, options = {}
             const snippet = safeSlice(haystack, snippetStart, snippetEnd).replace(/\s+/g, ' ').trim();
             hits.push({
                 seq: turn.seq,
+                timestamp: turn.timestamp,
                 speaker: turn.speaker,
                 role: turn.role,
                 snippet: `${snippetStart > 0 ? '…' : ''}${snippet}${snippetEnd < haystack.length ? '…' : ''}`,
@@ -666,7 +667,7 @@ async function searchTopic(vchatPath, agentInfo, topicId, userName, options = {}
     ];
     if (hits.length === 0) return `${header.join('\n')}未找到匹配楼层。`;
     for (const hit of hits) {
-        header.push(`- **#${hit.seq}** ${hit.speaker} (${hit.role})：${hit.snippet}`);
+        header.push(`- **#${hit.seq}** ${hit.speaker} (${hit.role}, ${turnTime(hit.timestamp)})：${hit.snippet}`);
     }
     header.push('', `_定位到目标楼层后，可调用 GetTopicContent(topic_id="${topicId}", startSeq=N, endSeq=M) 精读完整上下文。_`);
     return header.join('\n');
@@ -714,9 +715,7 @@ async function getTopicContent(vchatPath, agentInfo, topicId, userName, options 
         200000
     );
 
-    const createdDate = Number.isFinite(topicInfo.createdAt)
-        ? new Date(topicInfo.createdAt).toLocaleString('zh-CN')
-        : '未知时间';
+    const createdDate = turnTime(topicInfo.createdAt);
 
     let result = `## 话题：${topicInfo.name}\n`;
     result += `创建时间：${createdDate}\n`;
@@ -734,7 +733,7 @@ async function getTopicContent(vchatPath, agentInfo, topicId, userName, options 
             const tailLen = Math.max(100, maxCharsPerTurn - headLen);
             body = `${safeSlice(body, 0, headLen)}\n\n…［第 #${turn.seq} 楼单条内容共 ${body.length} 字，中段已按 maxCharsPerTurn=${maxCharsPerTurn} 折叠，可传更大 maxCharsPerTurn 查看全文］…\n\n${safeSlice(body, body.length - tailLen, body.length)}`;
         }
-        result += `### [#${turn.seq}] ${turn.speaker}\n${body}\n\n`;
+        result += `### [#${turn.seq}] ${turn.speaker} · ${turnTime(turn.timestamp)}\n${body}\n\n`;
     }
 
     return result;

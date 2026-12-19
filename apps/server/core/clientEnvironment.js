@@ -22,6 +22,7 @@ function desktopSample(pm, target, now) {
     for (const key of ['enableDistributedServer','enableVcpToolInjection','assistantEnabled','settingsUnavailable'])
         if (typeof status[key] === 'boolean') view[key] = status[key];
     const display = {};
+    if (['dark','light'].includes(theme.effectiveMode)) display.effectiveMode = theme.effectiveMode;
     if (['light','dark','auto','system'].includes(theme.mode)) display.mode = theme.mode;
     if (typeof theme.currentTheme === 'string' && /^[\p{L}\d _-]{1,48}$/u.test(theme.currentTheme))
         display.currentTheme = theme.currentTheme;
@@ -84,12 +85,20 @@ function forOwner(core, owner) {
         try { data.desktop=desktopSample(pm,target,now); } catch { data.desktop=null; }
         if (personal) return data;
         // Use only the admitted conversation, excluding the incoming turn and its drafts.
-        const times=history.filter(m=>m.sourceWorkId!==work.id && m.id!==work.user_message_id &&
-            !m.contextCompaction && ['user','assistant'].includes(m.role))
-            .map(m=>m.timestamp).filter(t=>Number.isSafeInteger(t)&&t>0&&t<=now);
-        data.session={kind:'当前个人话题',previousMessages:times.length};
-        data.elapsed=times.length ? {sinceLastSeconds:Math.floor((now-times.at(-1))/1000),
-            sinceFirstSeconds:Math.floor((now-times[0])/1000)} : null;
+        const previous=history.filter(m=>m.sourceWorkId!==work.id && m.id!==work.user_message_id &&
+            !m.contextCompaction && !m.missingReplyNotice && !m.isThinking &&
+            !m.isPendingStream && ['user','assistant'].includes(m.role));
+        const known=m=>Number.isSafeInteger(m?.timestamp) && m.timestamp>=1e12 && m.timestamp<=now;
+        const last=previous.at(-1), first=previous[0];
+        const iso=m=>known(m)?new Date(m.timestamp).toISOString():null;
+        data.session={kind:'当前个人话题',previousMessages:previous.length};
+        data.elapsed=last ? {
+            observedAt:new Date(now).toISOString(),
+            lastRole:last.role,lastAt:iso(last),lastUserAt:iso(previous.findLast(m=>m.role==='user')),
+            lastAssistantAt:iso(previous.findLast(m=>m.role==='assistant')),
+            sinceLastSeconds:known(last)?Math.floor((now-last.timestamp)/1000):null,
+            sinceFirstSeconds:known(first)?Math.floor((now-first.timestamp)/1000):null
+        } : null;
         try { data.resources=inventory(pm,target,config.toolBindings,owner); } catch { data.resources=null; }
         return data;
     };
@@ -104,7 +113,7 @@ function addToChat(messages, data, agentId) {
     if (!system) return;
     system.content=system.content.replace(/\{\{(VCPChat\w+)\}\}/g,(raw,key)=>
         Object.hasOwn(values,key)?JSON.stringify(values[key]??null):raw);
-    system.content+='\n当前环境 {{Date}} {{Today}} {{Time}}。仅作参考，空值表示未取得，登记不代表执行授权。工具说明中 * 表示必填，示例字段仅供参考。参数有误按回执纠正，权限拒绝后勿重复尝试，结果不明时不要重发。\n'+JSON.stringify(data);
+    system.content+='\n当前环境 {{Date}} {{Today}} {{Time}}。elapsed 限当前话题，排除本轮、任务提醒和压缩快照。lastAt 为上一条交流时间，lastUserAt 和 lastAssistantAt 分别为上次用户发言和助手回复时间，Z 表示 UTC。空值表示未取得。registered 是已登记工具，processors 是预处理器，均不证明本轮调用成功。VCPTaskAssistant 属于后台任务派发服务，联系伙伴用已授权的 AgentAssistant。工具说明中 * 表示必填，示例字段仅供参考。参数有误按回执纠正，权限拒绝后勿重复尝试，结果不明时不要重发。\n'+JSON.stringify(data);
 }
 
 module.exports={forOwner,addToChat};

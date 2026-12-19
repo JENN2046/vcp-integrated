@@ -95,3 +95,28 @@ test('a plugin error imitating parameter rejection still fences the next dispatc
         assert.equal(count,1);
     });
 });
+
+test('TopicMemo carries Core creation and message times through list, outline, search and full reads',async t=>{
+    const provider=await localProvider(t);
+    const {chat}=host(provider);
+    const {core,workspace,define}=await coreFixture(t,chat);
+    const createdAt=Date.parse('2026-01-02T03:04:05Z');
+    const topicId='topic_'+createdAt+'_'+randomUUID();
+    const {key}=await define({ownerId:'nobao',topicId});
+    const actor=core.local.actor;
+    const topic={...core.topic(actor,workspace,key,'execute'),actor};
+    core.store.ensureConversation(topic);
+    core.store.insertMessage({id:'sample',key,role:'user',content:'test marker'});
+    core.store.insertMessage({id:'notice',key,role:'assistant',content:'status',historyMetadata:{missingReplyNotice:true}});
+    const when=core.store.compactionHistory(key)[0].timestamp;
+    const authority=require(BOX+'/core/nativeCapabilityGrants').createWorkAuthority(core.readNativeGrants,workspace,'nobao',()=>{},{kind:'owner'});
+    const read=command=>native.runCoreTurn({workId:'time-test',coreNativeAuthority:authority,
+        signal:new AbortController().signal,fence(){}},()=>core.memoryTool(topic,'TopicMemo',
+        command==='ListTopics'?{command}:{command,topic_id:key,query:'marker'}));
+    for (const cmd of ['ListTopics','GetTopicContent','OutlineTopic','SearchTopic']){
+        const result=await read(cmd);
+        if(cmd!=='SearchTopic')assert.ok(result.includes(new Date(createdAt).toISOString()),cmd);
+        if(cmd!=='ListTopics')assert.ok(result.includes(new Date(when).toISOString()),cmd);
+        if(cmd==='GetTopicContent')assert.match(result,/系统任务提醒/);
+    }
+});

@@ -206,3 +206,22 @@ test('an acknowledged async plugin keeps the native busy guard until its process
     await server.stop();
     assert.equal(server.stopped, true);
 });
+
+test('desktop pushes effective theme without enabling missing or disabled ChatRoomViewer',async t=>{
+    const key='{{VCPChatTheme}}';
+    const source=new Map([[key,'{}']]);
+    const server=fixture(t,null,{currentTheme:()=>({mode:'system',effectiveMode:'dark'})},
+        {getAllPlaceholderValues:()=>new Map(source)});
+    const frames=[];
+    server.shouldLogStaticPlugins=async()=>false;
+    server.sendMessage=frame=>frames.push(frame.data.placeholders);
+    await server.pushStaticPlaceholderValues();
+    assert.deepEqual(JSON.parse(frames[0][key]),{mode:'system',effectiveMode:'dark'});
+    assert.equal(source.get(key),'{}');
+    source.set(key,'[ChatRoomViewer: Disabled]');
+    await server.pushStaticPlaceholderValues();
+    assert.equal(frames[1][key],source.get(key));
+    source.clear();
+    await server.pushStaticPlaceholderValues();
+    assert.equal(frames.length,2);
+});

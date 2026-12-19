@@ -588,6 +588,10 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
         configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
         appDataRoot: app.isPackaged ? APP_DATA_ROOT_IN_PROJECT : undefined,
         pluginState: distributedPluginState,
+        ...(coreWsAccess && isolatedR3 && process.platform === 'win32' && {
+            currentTheme: () => ({ mode: nativeTheme.themeSource,
+                effectiveMode: nativeTheme.shouldUseDarkColors ? 'dark' : 'light' })
+        }),
         mainServerUrl: settings.vcpLogUrl,
         onConnectionStatus: status => {
             onConnectionStatus(status);
