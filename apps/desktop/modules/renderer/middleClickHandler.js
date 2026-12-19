@@ -726,6 +726,10 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
             break;
 
         case 'regenerate':
+            if (message.missingReplyNotice) {
+                uiHelper.showToastNotification('这是任务提醒。请右键原问题选择「重新回答」。', 'info');
+                break;
+            }
             // 重新回复
             if (message.role === 'assistant') {
                 const sourceItem = mainRendererReferences.currentSelectedItemRef.get();

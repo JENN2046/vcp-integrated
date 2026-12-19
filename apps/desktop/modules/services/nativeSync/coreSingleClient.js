@@ -41,7 +41,7 @@ class CoreSingleClient {
         try {
             let rows;
             let seq;
-            if (cached) {
+            if (cached?.noticeVersion === 1) {
                 const current = new Map(cached.history.map(message => [message.id, message]));
                 seq = cached.seq;
                 for (;;) {
@@ -100,9 +100,9 @@ class CoreSingleClient {
                     return { ...item, src: local.internalPath, _fileManagerData: local };
                 }));
             }
-            const result = { history: rows, seq };
+            const result = { history: rows, seq, noticeVersion: 1 };
             r.assertSharedAccess();
-            if (cached?.seq !== seq || cached?.history?.length !== rows.length || cachedStickerFilesChanged) await durableJson(file, result);
+            if (cached?.noticeVersion !== 1 || cached.seq !== seq || cached?.history?.length !== rows.length || cachedStickerFilesChanged) await durableJson(file, result);
             return decorate(result);
         } catch (error) {
             if (error.code !== 'NETWORK_UNAVAILABLE' || error.status || !cached) throw error;
@@ -185,6 +185,7 @@ class CoreSingleClient {
     async regenerate(descriptor, target, expectedTail, redoAuthorityStamp) {
         const mapping = this.mapping(descriptor);
         const r = this.runtime;
+        if (target?.missingReplyNotice) throw fail('CORE_REGENERATION_SOURCE_REQUIRED');
         const targetId = target?.id;
         const revision = target?.revision;
         if (typeof targetId !== 'string' || !targetId || !Number.isSafeInteger(revision) || revision < 1) {
@@ -198,60 +199,71 @@ class CoreSingleClient {
             let draft = await ownedJson(r.root, file, { optional: true });
             authority.assertCurrent();
             let receipt;
-            if (draft?.requestId) {
-                if (!draft.authority || stable(draft.authority) !== stable(authority.identity)) {
-                    throw fail('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
+            const route = () => 'messages/' + encodeURIComponent(draft.targetId) + '/redo';
+            const body = () => ({ requestId: draft.requestId, revision: draft.revision,
+                ...(draft.expectedTail && { expectedTail: draft.expectedTail }) });
+            const settle = async () => {
+                if (!draft.settling) {
+                    draft = { ...draft, settling: true };
+                    await writeDraft(draft);
                 }
+                authority.assertCurrent();
+                let result;
+                try { result = await authority.send(this.route(mapping, route() + '/settle'), { body: body() }); }
+                catch (cause) {
+                    authority.assertCurrent();
+                    throw Object.assign(fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED'), { cause });
+                }
+                authority.assertCurrent();
+                if (result?.requestId !== draft.requestId || !(result.state === 'settled' ||
+                    (result.state === 'accepted' && result.receipt?.id && result.receipt.requestId === draft.requestId)))
+                    throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
+                await writeDraft({});
+                authority.assertCurrent();
+                return result.state === 'accepted' ? result.receipt : null;
+            };
+            if (draft?.requestId) {
+                if (!draft.authority || stable(draft.authority) !== stable(authority.identity))
+                    throw fail('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
                 const changed = draft.targetId !== targetId || draft.revision !== revision ||
                     stable(draft.expectedTail ?? null) !== stable(expectedTail ?? null);
                 if (!draft.settling) {
                     const query = new URLSearchParams({ requestId: draft.requestId });
                     const { executions } = await authority.send(this.route(mapping, 'receipt?' + query));
                     receipt = executions?.[0];
-                    if (changed && receipt?.id) {
+                }
+                if (changed || draft.settling) {
+                    if (receipt?.id) {
                         await writeDraft({});
                         authority.assertCurrent();
+                    } else receipt = await settle();
+                    if (receipt?.id) {
                         this.observe(mapping);
                         throw fail('CORE_PREVIOUS_REGENERATION_RECOVERED');
                     }
-                    if (changed) {
-                        // Never resume the old POST once settlement has been attempted.
-                        draft = { ...draft, settling: true };
-                        await writeDraft(draft);
-                    }
+                    // Never resend a request already fenced by /settle.
+                    if (!changed) throw fail('CORE_PREVIOUS_REGENERATION_SETTLED');
+                    draft = null;
                 }
-            } else {
+            }
+            if (!draft?.requestId) {
                 await r.define(descriptor, authority);
                 authority.assertCurrent();
                 draft = { requestId: randomUUID(), authority: authority.identity, targetId, revision,
                     ...(expectedTail && { expectedTail }) };
                 await writeDraft(draft);
             }
-            const route = 'messages/' + encodeURIComponent(draft.targetId) + '/redo';
-            const body = { requestId: draft.requestId, revision: draft.revision,
-                ...(draft.expectedTail && { expectedTail: draft.expectedTail }) };
-            if (draft.settling) {
-                let settlement;
-                try {
-                    settlement = await authority.send(this.route(mapping, route + '/settle'), { body });
-                } catch (error) {
-                    authority.assertCurrent();
-                    throw Object.assign(fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED'), { cause: error });
-                }
-                if (settlement?.requestId !== draft.requestId) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
-                if (settlement.state === 'settled') {
-                    await writeDraft({});
-                    authority.assertCurrent();
-                    throw fail('CORE_PREVIOUS_REGENERATION_SETTLED');
-                }
-                if (settlement.state !== 'accepted' || !settlement.receipt?.id ||
-                    settlement.receipt.requestId !== draft.requestId) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
-                await writeDraft({});
+            if (!receipt) {
                 authority.assertCurrent();
-                this.observe(mapping);
-                throw fail('CORE_PREVIOUS_REGENERATION_RECOVERED');
+                try { receipt = await authority.send(this.route(mapping, route()), { body: body() }); }
+                catch (error) {
+                    if (!['CORE_REGENERATION_SOURCE_REQUIRED','CORE_REGENERATION_HISTORY_CHANGED',
+                        'CORE_REGENERATION_LATEST_REPLY_REQUIRED','MESSAGE_REVISION_CONFLICT','WORK_REVIEW_REQUIRED',
+                        'CORE_CHECKPOINT_IMMUTABLE','WORK_SAFE_BOUNDARY_PENDING'].includes(error.code)) throw error;
+                    receipt = await settle();
+                    if (!receipt) throw error;
+                }
             }
-            if (!receipt) receipt = await authority.send(this.route(mapping, route), { body });
             if (!receipt?.id) throw fail('SHARED_REGENERATION_RECEIPT_INVALID');
             await writeDraft({});
             authority.assertCurrent();

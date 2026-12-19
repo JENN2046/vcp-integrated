@@ -465,8 +465,27 @@ function showContextMenu(event, messageItem, message) {
             closeContextMenu();
         };
 
+        const questionIndex = currentChatHistoryArray.findIndex(row => row.id === message.id);
+        const later = currentChatHistoryArray.slice(questionIndex + 1);
+        if (message.role === 'user' && questionIndex >= 0 && later.length &&
+            later.every(row => row.missingReplyNotice === true) &&
+            currentSelectedItemVal.type === 'agent' && mainRefs.messageCommands?.regenerateSharedReply) {
+            const retry = ownerDocument.createElement('div');
+            retry.classList.add('context-menu-item', 'regenerate-text');
+            retry.innerHTML = '<i class="fas fa-reply"></i> 重新回答';
+            const original = structuredClone(message);
+            const scope = { itemId: currentSelectedItemVal.id, itemType: 'agent', topicId: currentTopicIdVal };
+            retry.onclick = async () => {
+                closeContextMenu();
+                if (mainRefs.currentSelectedItemRef.get()?.id !== scope.itemId ||
+                    mainRefs.currentTopicIdRef.get() !== scope.topicId) return;
+                try { await mainRefs.messageCommands.regenerateSharedReply(scope, original); }
+                catch (error) { uiHelper.showToastNotification(sharedRegenerationError(error), 'warning'); }
+            };
+            menu.appendChild(retry);
+        }
         // Regenerate option should be here to maintain order
-        if (message.role === 'assistant' && !message.isGroupMessage && currentSelectedItemVal.type === 'agent') {
+        if (!message.missingReplyNotice && message.role === 'assistant' && !message.isGroupMessage && currentSelectedItemVal.type === 'agent') {
             const regenerationScope = { itemId: currentSelectedItemVal.id, itemType: 'agent', topicId: currentTopicIdVal };
             const regenerationTarget = mainRefs.messageCommands?.regenerateSharedReply ? structuredClone(message) : message;
             const regenerateOption = ownerDocument.createElement('div');
@@ -480,7 +499,7 @@ function showContextMenu(event, messageItem, message) {
         }
 
         // 新增：群聊中的“重新回复”功能
-        if (message.role === 'assistant' && message.isGroupMessage) {
+        if (!message.missingReplyNotice && message.role === 'assistant' && message.isGroupMessage) {
             const redoGroupOption = ownerDocument.createElement('div');
             redoGroupOption.classList.add('context-menu-item', 'regenerate-text');
             redoGroupOption.innerHTML = `<i class="fas fa-sync-alt"></i> 重新回复`;
@@ -502,7 +521,7 @@ function showContextMenu(event, messageItem, message) {
 
         // 这条回复对应的模型调用：在侧栏「调用轨迹」里定位到发出它的那次请求
         const ownerCommands = ownerWindow?.VCPContributions?.commands;
-        if (message.role === 'assistant' && message.id && ownerCommands?.get('sidepane.open-trajectory')) {
+        if (!message.missingReplyNotice && message.role === 'assistant' && message.id && ownerCommands?.get('sidepane.open-trajectory')) {
             const trajectoryOption = ownerDocument.createElement('div');
             trajectoryOption.classList.add('context-menu-item');
             trajectoryOption.innerHTML = `<i class="fas fa-route"></i> 调用轨迹`;
@@ -881,6 +900,8 @@ function sharedRegenerationError(error) {
         CORE_REGENERATION_IN_PROGRESS: '此话题的回复正在重新生成。',
         CORE_PREVIOUS_SUBMISSION_UNCONFIRMED: '上次提交的结果尚未确认，请查看任务状态。',
         CORE_PREVIOUS_REGENERATION_RECOVERED: '已找回上次重新回复的任务。本次选择的回复尚未提交，请重新操作。',
+        CORE_REGENERATION_SOURCE_REQUIRED: '这条消息没有可重新生成的答复，请在原发起设备核对任务状态。',
+        WORK_SAFE_BOUNDARY_PENDING: '请等待当前任务结束，或先在任务状态中核对待处理请求。',
         CORE_PREVIOUS_REGENERATION_SETTLED: '上次重新回复未被接纳，已结清。本次未提交，请重新选择并确认。',
         CORE_REGENERATION_AUTHORITY_UNCONFIRMED: '无法核对原请求的 Core 设备身份。请求仍未确认，草稿已保留。',
         SHARED_TOPIC_BUSY: '此话题还有执行正在处理，请查看任务状态。',
@@ -912,6 +933,10 @@ async function handleRegenerateResponse(originalAssistantMessage, requestedScope
     let streamContext = null;
     let regenerationThinkingItem = null;
 
+    if (originalAssistantMessage?.missingReplyNotice) {
+        uiHelper.showToastNotification('这是任务提醒。请右键原问题选择「重新回答」。', 'info');
+        return;
+    }
     if (!currentSelectedItemVal.id || currentSelectedItemVal.type !== 'agent' || !currentTopicIdVal || !originalAssistantMessage || originalAssistantMessage.role !== 'assistant') {
         uiHelper.showToastNotification("只能为 Agent 的回复进行重新生成。", "warning");
         return;

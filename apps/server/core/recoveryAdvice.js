@@ -241,7 +241,10 @@ async function discuss({ runner, topic, work, config, signal, fence, sink }) {
             throw Error('DISCUSSION_AUTHORITY_CHANGED');
     };
     check();
-    const recent = () => db.prepare(`SELECT m.role,m.content FROM messages m
+    const recent = () => config.answerOriginal
+        ? db.prepare("SELECT role,content FROM messages WHERE conversation_id=? AND id=? AND rev=? AND role='user' AND deleted=0")
+            .all(topic.key,work.user_message_id,config.regenerateReply.revision)
+        : db.prepare(`SELECT m.role,m.content FROM messages m
         JOIN works w ON (m.id=w.user_message_id OR m.id=w.reply_message_id)
         WHERE w.conversation_id=? AND m.conversation_id=w.conversation_id AND w.principal=?
           AND json_extract(w.frozen_config_json,'$.reviewDiscussion')=1 AND m.deleted=0
@@ -250,7 +253,9 @@ async function discuss({ runner, topic, work, config, signal, fence, sink }) {
     const rows = recent();
     if (rows[0]?.role !== 'user') throw Error('DISCUSSION_SOURCE_CHANGED');
     const body = { model:config.model, stream:false, messages:[
-        {role:'system',content:'只作文字讨论，分析原因和建议。没有执行操作，不调用工具、不声称已处理、解除或重试。你仅能看到近期文字讨论和本话题的计数。pending 是待核工作总数，unknownTools 是其中含有工具执行结果未确认的工作数。工具可能已生效，不能推断成功或失败。用自然语言解释，不必复述字段名。可建议核对原工作回执或另行授权只读核查，不能建议重发未知操作。'},
+        {role:'system',content:config.answerOriginal ?
+            '请直接用文字回答原问题。之前的操作可能已经生效，不调用工具、不重复执行、不声称操作成功。仅能看到原问题文字，缺少的资料请说明。' :
+            '只作文字讨论，分析原因和建议。没有执行操作，不调用工具、不声称已处理、解除或重试。你仅能看到近期文字讨论和本话题的计数。pending 是待核工作总数，unknownTools 是其中含有工具执行结果未确认的工作数。工具可能已生效，不能推断成功或失败。用自然语言解释，不必复述字段名。可建议核对原工作回执或另行授权只读核查，不能建议重发未知操作。'},
         ...rows.slice().reverse()
     ] };
     const expected = JSON.stringify(body.messages);

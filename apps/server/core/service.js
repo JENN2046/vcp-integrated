@@ -286,7 +286,7 @@ class CoreService {
             if (targetIndex < 0 || this.store.head(work.conversation_id) !== work.admitted_seq) {
                 throw failure('CORE_REGENERATION_HISTORY_CHANGED');
             }
-            history = rows.slice(0, targetIndex);
+            history = rows.slice(0, targetIndex + (config.answerOriginal ? 1 : 0));
         } else if (regeneration) {
             history = rows.filter(message => message.id !== regeneration.id);
         }

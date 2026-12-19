@@ -295,3 +295,37 @@ test('a missed release explanation follows its original owner and receipt withou
     assert.equal(reopened.db.prepare("SELECT count(*) n FROM messages WHERE id IN (?,?)").get('released_'+id,'notice_'+id).n,2);
     assert.equal(provider.calls.length,0);
 });
+
+test('a released unanswered question gets one text-only answer without replay or removal of either notice',async t=>{
+    const {f,provider,device}=await setup(t);
+    const {owner,headers}=await device();
+    const {key}=await f.define({});
+    const {store}=f.core;
+    const topic=f.core.topic(f.core.liveActor(owner),f.workspace,key,'execute');
+    const {workId:id,messageId}=store.admit(topic,owner,randomUUID(),{text:'original question'},()=>({config:{model:'synthetic'}}));
+    store.transaction(()=>store.review(id,'TOOL_EXECUTION_UNCONFIRMED'));
+    store.control(key,owner,randomUUID(),id,'release',reviewVersion(store,store.work(id)));
+    const base='/core/api/personal/'+key+'/messages';
+    const history=async()=> (await (await f.request(base,{headers})).json()).messages;
+    const first=await history();
+    assert.equal(first.length,3);
+    assert.ok(first.slice(1).every(m=>m.missingReplyNotice===true));
+    const expectedTail=first.slice(1).map(({id,revision})=>({id,revision}));
+    const requestId=randomUUID();
+    const post=(h=headers,req=requestId)=>f.request(base+'/'+messageId+'/redo',{headers:h,body:{requestId:req,revision:1,expectedTail}});
+    assert.equal((await post((await device()).headers)).status,409);
+    const response=await post();
+    assert.equal(response.status,202);
+    const accepted=await response.json();
+    await wait(()=>store.work(accepted.id)?.status==='completed','re-answer original');
+    assert.equal((await (await post()).json()).id,accepted.id);
+    assert.equal((await post(headers,randomUUID())).status,409);
+    const after=await history();
+    assert.deepEqual(after.slice(0,3),first);
+    assert.equal(after.length,4);
+    assert.equal(after[3].content,'core reply');
+    assert.equal(provider.calls.length,1);
+    assert.equal(provider.calls[0].messages.at(-1).content,'original question');
+    assert.equal(store.work(id).status,'review_released');
+    assert.equal(store.db.prepare('SELECT count(*) n FROM work_invocations WHERE work_id=?').get(accepted.id).n,0);
+});

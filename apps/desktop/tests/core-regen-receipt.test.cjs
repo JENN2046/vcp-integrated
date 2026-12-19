@@ -186,10 +186,9 @@ test('settlement releases a changed P0 target only after an authoritative closur
     client.observe = () => {};
     const next = { id: 'second', revision: 2 };
     await assert.rejects(client.regenerate({}, { id: 'first', revision: 1 }), { code: 'SUBMISSION_RATE_LIMIT' });
-    await assert.rejects(client.regenerate({}, next), { code: 'CORE_PREVIOUS_REGENERATION_SETTLED' });
-    assert.deepEqual(calls, ['messages/first/redo', 'receipt?requestId=' + original.requestId,
-        'messages/first/redo/settle']);
     assert.equal((await client.regenerate({}, next)).workId, 'work-2');
+    assert.deepEqual(calls, ['messages/first/redo', 'receipt?requestId=' + original.requestId,
+        'messages/first/redo/settle', 'messages/second/redo']);
 });
 
 test('once settlement is pending, a restart cannot send the old redo even when selection changes back', async t => {
@@ -231,4 +230,24 @@ test('once settlement is pending, a restart cannot send the old redo even when s
     await assert.rejects(open().regenerate({}, target, before), { code: 'CORE_PREVIOUS_REGENERATION_SETTLED' });
     assert.equal(calls.filter(route => route === 'messages/old/redo').length, 1);
     assert.equal(calls.filter(route => route.endsWith('/settle')).length, 3);
+});
+
+test('definitive invalid target is closed immediately and notices never submit',async t=>{
+    const dir=await mkdtemp(path.join(os.tmpdir(),'redo-rejected-'));
+    t.after(()=>rm(dir,{recursive:true,force:true}));
+    const calls=[];
+    const client=createClient({dir,root:dir,execution:{run:(_,fn)=>fn()},async define(){},
+        async send(route,{body}={}){
+            calls.push(route);
+            if(route.endsWith('/settle'))return {state:'settled',requestId:body.requestId};
+            if(route.includes('old'))throw Object.assign(Error(),{code:'CORE_REGENERATION_SOURCE_REQUIRED'});
+            return {id:'accepted'};
+        }});
+    client.mapping=()=>({sharedId:'topic'});
+    client.route=(_,route)=>route;
+    client.observe=()=>{};
+    await assert.rejects(client.regenerate({},{id:'notice',revision:1,missingReplyNotice:true}),{code:'CORE_REGENERATION_SOURCE_REQUIRED'});
+    await assert.rejects(client.regenerate({},{id:'old',revision:1}),{code:'CORE_REGENERATION_SOURCE_REQUIRED'});
+    assert.equal((await client.regenerate({},{id:'new',revision:1})).workId,'accepted');
+    assert.deepEqual(calls,['messages/old/redo','messages/old/redo/settle','messages/new/redo']);
 });

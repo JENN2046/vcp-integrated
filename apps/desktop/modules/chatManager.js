@@ -1919,6 +1919,9 @@ export const chatManager = (() => {
             if (!visibleTarget || messagePreconditionValue(visibleTarget) !== messagePreconditionValue(targetMessage)) {
                 throw failure('SHARED_REGENERATION_TARGET_CHANGED');
             }
+            const answering = visibleTarget.role === 'user';
+            if (visibleTarget.missingReplyNotice || (answering && authority.core !== true))
+                throw failure('SHARED_REGENERATION_TARGET_UNAVAILABLE');
             if (authority.kind === 'local') return { handled: false };
             if (visibleTarget.isThinking || visibleTarget.isPendingStream || visibleTarget.contextCompaction
                 || !effectiveContextHistory(currentChatHistoryRef.get()).includes(visibleTarget)) {
@@ -1927,6 +1930,8 @@ export const chatManager = (() => {
             if (isContextCompacting(descriptor)) throw failure('SHARED_REGENERATION_COMPACTING');
             const visibleHistory = currentChatHistoryRef.get();
             const suffix = visibleHistory.slice(visibleHistory.indexOf(visibleTarget) + 1);
+            if (answering && (!suffix.length || suffix.some(row => !row.missingReplyNotice)))
+                throw failure('CORE_REGENERATION_HISTORY_CHANGED');
             let expectedTail;
             if (authority.core === true && suffix.length) {
                 expectedTail = suffix.map(({ id, revision }) => ({ id, revision }));
@@ -1935,8 +1940,9 @@ export const chatManager = (() => {
                     throw failure('SHARED_REGENERATION_TARGET_UNAVAILABLE');
                 }
                 const confirmed = await uiHelper.showConfirmDialog(
+                    answering ? '保留原问题和状态提醒，追加一条新回答。若上次操作可能已执行，仅作文字回答，不重发工具。是否继续？' :
                     `新回复保存后，将替换所选回复并删除其后的 ${suffix.length} 条消息。是否继续？`,
-                    '重新回复', '继续', '取消', true);
+                    answering ? '重新回答' : '重新回复', '继续', '取消', !answering);
                 if (!confirmed || !isCurrent()) return { handled: true };
                 if (currentChatHistoryRef.get() !== visibleHistory) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
             }
@@ -1956,7 +1962,7 @@ export const chatManager = (() => {
             });
             if (prepared?.success === false) throw failure(prepared.error || 'SHARED_SEND_UNAVAILABLE');
             if (prepared?.coreRegenerated && prepared?.workId) {
-                if (isCurrent()) uiHelper.showToastNotification('已提交重新生成，原回复将在新回复保存后替换。', 'info');
+                if (isCurrent()) uiHelper.showToastNotification(answering ? '已提交重新回答，原记录将保留。' : '已提交重新生成，原回复将在新回复保存后替换。', 'info');
                 return { handled: true };
             }
             if (!prepared?.handled || prepared.turn?.kind !== 'regenerate' || prepared.turn.targetId !== targetMessage.id

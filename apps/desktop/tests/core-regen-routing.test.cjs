@@ -41,7 +41,7 @@ function fixture(authority, error, { history = [target], confirmed = false } = {
         uiHelper: { showToastNotification() {}, async showConfirmDialog(prompt) { confirmations.push(prompt); return confirmed; } },
         notifySendStateChanged() {}
     });
-    return { run: () => regenerate(descriptor, target), calls, confirmations };
+    return { run: (selected=target) => regenerate(descriptor, selected), calls, confirmations };
 }
 
 test('Core redo uses the topic authority and works without a legacy VCP URL', async () => {
@@ -85,4 +85,24 @@ test('an older Core reply sends the exact confirmed suffix, and cancellation sen
     assert.equal(JSON.stringify(accepted.calls[0].expectedTail), JSON.stringify([
         { id: 'later-user', revision: 2 }, { id: 'later-assistant', revision: 1 }
     ]));
+});
+
+test('only an unanswered user question with an all-notice tail can be re-answered',async()=>{
+    const q={id:'question',role:'user',revision:1};
+    const notice={id:'notice',role:'assistant',revision:1,missingReplyNotice:true};
+    const core={kind:'shared',core:true};
+    const history=[q,notice];
+    const cancelled=fixture(core,null,{history});
+    await cancelled.run(q);
+    assert.equal(cancelled.calls.length,0);
+    const ok=fixture(core,null,{history,confirmed:true});
+    await assert.rejects(ok.run(notice),{code:'SHARED_REGENERATION_TARGET_UNAVAILABLE'});
+    await ok.run(q);
+    assert.equal(ok.calls.length,1);
+    assert.equal(ok.calls[0].targetId,q.id);
+    assert.equal(ok.calls[0].expectedTail[0].id,notice.id);
+    assert.doesNotMatch(ok.confirmations[0],/删除/);
+    const stale=fixture(core,null,{history:[...history,target],confirmed:true});
+    await assert.rejects(stale.run(q),{code:'CORE_REGENERATION_HISTORY_CHANGED'});
+    assert.equal(stale.calls.length,0);
 });

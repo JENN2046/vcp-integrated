@@ -256,11 +256,44 @@ class CoreStore {
         ) AS value`).get(key, key).value + 1024;
     }
 
+    // Reuse the original user row. Only status notices belonging to that
+    // exact failed work may follow it, never a newer question or real reply.
+    unanswered(key, target, principal) {
+        const source=this.db.prepare("SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0")
+            .get(key,target.id);
+        if (source?.role!=='user') return null;
+        if (!principal.startsWith('desktop:') || source.rev!==target.revision || source.checkpoint_json ||
+            !target.expectedTail?.length || target.speaker) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        const tail=this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal>? ORDER BY ordinal')
+            .all(key,source.ordinal);
+        if (tail.length!==target.expectedTail.length) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+        let original;
+        for (const [index,row] of tail.entries()) {
+            const expected=target.expectedTail[index];
+            const meta=row.history_metadata_json && parse(row.history_metadata_json);
+            const id=meta?.workId || row.source_work_id;
+            if (row.id!==expected.id || row.rev!==expected.revision || row.role!=='assistant' || row.checkpoint_json ||
+                !meta?.missingReplyNotice || !id || (original && original!==id))
+                throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+            original=id;
+        }
+        const work=this.work(original);
+        if (!work || work.conversation_id!==key || work.user_message_id!==source.id || work.principal!==principal ||
+            work.group_ordinal!==null || work.external_source_json || !['failed','review_released'].includes(work.status))
+            throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        const previous=parse(work.frozen_config_json);
+        if (previous.game || previous.sponsoredByWorkId || previous.privateResult || previous.regenerateReply ||
+            this.db.prepare("SELECT 1 FROM works WHERE user_message_id=? AND status='completed'").get(source.id))
+            throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        return {source, textOnly:work.status==='review_released'||this.hasEffects(original)||Boolean(previous.reviewDiscussion)};
+    }
+
     regenerationAnchor(key, { id, revision, speaker, expectedTail }) {
         const latest = expectedTail
             ? this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0').get(key, id)
             : this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 ORDER BY ordinal DESC LIMIT 1').get(key);
-        if (!latest || latest.id !== id || latest.role !== 'assistant' || latest.checkpoint_json) {
+        if (!latest || latest.id !== id || latest.role !== 'assistant' || latest.checkpoint_json ||
+            (latest.history_metadata_json && parse(latest.history_metadata_json).missingReplyNotice)) {
             throw failure(expectedTail ? 'CORE_REGENERATION_HISTORY_CHANGED' : 'CORE_REGENERATION_LATEST_REPLY_REQUIRED');
         }
         if (latest.rev !== revision) throw failure('MESSAGE_REVISION_CONFLICT');
@@ -284,8 +317,9 @@ class CoreStore {
         if (!anchor) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
         // An invitation without a user message is anchored to the preceding assistant reply.
         if (speaker) return anchor;
-        const preceding = this.db.prepare('SELECT id FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal<? ORDER BY ordinal DESC LIMIT 1')
-            .get(key, latest.ordinal);
+        const preceding = this.db.prepare(`SELECT id FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal<?
+            AND (?=0 OR coalesce(json_extract(history_metadata_json,'$.missingReplyNotice'),0)=0) ORDER BY ordinal DESC LIMIT 1`)
+            .get(key, latest.ordinal, Number(Boolean(parse(work.frozen_config_json).answerOriginal)));
         if (anchor.role !== 'user' || preceding?.id !== anchor.id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
         return anchor;
     }
@@ -323,7 +357,7 @@ class CoreStore {
                 throw failure('SUBMISSION_RATE_LIMIT', 429);
             }
             const { attachments, config, link, recovery, desktopReferences, senderName, senderRole, historyMetadata, externalSource, sourceMessageId } = prepare();
-            if (Object.hasOwn(config,'reviewDiscussion')) throw failure('INVALID_CORE_SUBMISSION',400);
+            if (Object.hasOwn(config,'reviewDiscussion') || Object.hasOwn(config,'answerOriginal')) throw failure('INVALID_CORE_SUBMISSION',400);
             if (blocked && (config.game || config.group || config.sponsoredByWorkId || config.regenerateReply ||
                 externalSource || sourceMessageId || desktopReferences?.length || attachments?.length))
                 throw failure('WORK_REVIEW_REQUIRED');
@@ -341,7 +375,12 @@ class CoreStore {
             const regeneration = config.regenerateReply;
             if (regeneration) this.requireIdleCompaction(topic.key);
             const invitation = Boolean(input.inviteAgentId);
-            const anchor = regeneration ? this.regenerationAnchor(topic.key, regeneration) : invitation && this.db.prepare(`SELECT id FROM messages
+            const retry = regeneration && !group && this.unanswered(topic.key,regeneration,principal);
+            if (retry) {
+                frozen.answerOriginal=true;
+                if (retry.textOnly) frozen.reviewDiscussion=1;
+            }
+            const anchor = retry ? retry.source : regeneration ? this.regenerationAnchor(topic.key, regeneration) : invitation && this.db.prepare(`SELECT id FROM messages
                 WHERE conversation_id=? AND deleted=0 ORDER BY role='user' DESC,ordinal DESC LIMIT 1`).get(topic.key);
             // A signed follow-up references an existing message. Never synthesize
             // another user utterance or insert the result beside an old reply.
@@ -386,7 +425,8 @@ class CoreStore {
         const metadata = row.history_metadata_json && parse(row.history_metadata_json);
         const { agentId, groupId, topicId, isGroupMessage, finishReason, gameEvent, gameEventId, externalSpeaker } = metadata || {};
         const desktopReferences = includeAttachmentText ? refs : refs?.map(({ sourceId, ...reference }) => reference);
-        return { agentId, groupId, topicId, isGroupMessage, finishReason, ...(externalSpeaker && { externalSpeaker }), ...(gameEvent && { gameEvent, gameEventId }), id: row.id, role: row.role, content: row.content, timestamp: row.created_at,
+        return { agentId, groupId, topicId, isGroupMessage, finishReason,
+            ...(metadata?.missingReplyNotice === true && {missingReplyNotice:true}), ...(externalSpeaker && { externalSpeaker }), ...(gameEvent && { gameEvent, gameEventId }), id: row.id, role: row.role, content: row.content, timestamp: row.created_at,
             ordinal: row.ordinal, ...(row.sender_name && { name: row.sender_name }), ...(desktopReferences && { desktopReferences }), ...(row.checkpoint_json && { contextCompaction: parse(row.checkpoint_json) }), ...(row.source_work_id && { sourceWorkId: row.source_work_id }), revision: row.rev, attachments };
     }
 
@@ -742,11 +782,16 @@ class CoreStore {
                 this.db.prepare('UPDATE works SET pending_final_json=NULL WHERE id=?').run(id);
                 return this.finishIncomplete(id, 'CORE_REGENERATION_HISTORY_CHANGED');
             }
-            const anchor = this.regenerationAnchor(work.conversation_id, config.regenerateReply);
-            if ((anchor?.id ?? null) !== work.user_message_id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
-            this.applyMessageMutation(work.conversation_id, targetId, { revision, delete: true }, true);
-            for (const row of expectedTail || []) {
-                this.applyMessageMutation(work.conversation_id, row.id, { revision: row.revision, delete: true }, true);
+            if (config.answerOriginal) {
+                const retry=this.unanswered(work.conversation_id,config.regenerateReply,work.principal);
+                if (retry?.source.id!==work.user_message_id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+            } else {
+                const anchor = this.regenerationAnchor(work.conversation_id, config.regenerateReply);
+                if ((anchor?.id ?? null) !== work.user_message_id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+                this.applyMessageMutation(work.conversation_id, targetId, { revision, delete: true }, true);
+                for (const row of expectedTail || []) {
+                    this.applyMessageMutation(work.conversation_id, row.id, { revision: row.revision, delete: true }, true);
+                }
             }
         }
         if (work.group_ordinal !== null) {
