@@ -254,6 +254,11 @@ function retireCoreAuthorityFailure(ws, error) {
 }
 
 function checkCoreSocket(ws) {
+    if (ws.panelAuthority) {
+        if (ws.coreWsRetired) return false;
+        try { ws.panelAuthority(); return true; }
+        catch { retireCoreSocket(ws, 4403, 'ADMIN_SESSION_ENDED'); return false; }
+    }
     if (!ws.coreWsBinding) return true;
     if (ws.coreWsRetired) return false;
     try {
@@ -267,6 +272,7 @@ function checkCoreSocket(ws) {
 }
 
 function approvalVisible(ws, payload) {
+    if (ws.panelAuthority && !checkCoreSocket(ws)) return false;
     if (ws.browserNotifications && payload?.type === 'tool_approval_request' &&
         (payload.data?.requiresTrustedHumanAuthorization || payload.data?.workId)) return false;
     return !ws.coreWsBinding || payload?.type !== 'tool_approval_request' ||
@@ -345,7 +351,7 @@ function initialize(httpServer, config) {
         let isAuthenticated = false;
         let clientType = null;
         let connectionKey = null;
-        let coreBinding = null;
+        let coreBinding = null, panelAuthority = null;
 
         if (pathname === '/core/ws/vcplog' || pathname === '/core/ws/distributed' || pathname === '/core/ws/browser') {
             const channel = pathname.slice('/core/ws/'.length);
@@ -362,6 +368,14 @@ function initialize(httpServer, config) {
             rejectCoreUpgrade(socket, { code: 'WS_PATH_INVALID' });
             return;
         } else if (browserNotifications) {
+            // Keep the native browser ticket. A paired panel additionally
+            // needs its original live Owner session for this socket's life.
+            const ingress = require('./modules/modelConnections/adminIngress.cjs');
+            if (request.headers[ingress.HEADER] || ingress.hasOwnerCookie(request.headers)) {
+                try {
+                    panelAuthority = serverConfig.coreWsAccess.pairedAdmin.notificationAuthority(request);
+                } catch { socket.destroy(); return; }
+            }
             clientType = 'VCPLog';
             if (!verifyBrowserNotificationTicket(serverConfig.vcpKey, parsedUrl.query.ticket)) {
                 socket.destroy();
@@ -438,6 +452,7 @@ function initialize(httpServer, config) {
                 ws.clientId = clientId;
                 ws.clientType = clientType;
                 ws.browserNotifications = browserNotifications;
+                if (panelAuthority) ws.panelAuthority = panelAuthority;
                 ws.clientIp = clientIp || null;
                 ws.deviceName = deviceName;
                 if (coreBinding) {
@@ -770,7 +785,7 @@ function initialize(httpServer, config) {
         coreAuthorityInterval = setInterval(() => {
             serverConfig.coreWsAccess.wsTickets.sweep();
             if (wssInstance) for (const client of wssInstance.clients) {
-                if (client.coreWsBinding && !client.coreWsRetired && client.readyState === WebSocket.OPEN) checkCoreSocket(client);
+                if ((client.coreWsBinding || client.panelAuthority) && !client.coreWsRetired && client.readyState === WebSocket.OPEN) checkCoreSocket(client);
             }
         }, CORE_AUTHORITY_INTERVAL_MS);
         coreAuthorityInterval.unref();

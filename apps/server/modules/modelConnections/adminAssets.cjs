@@ -1,6 +1,7 @@
 "use strict";
 
 const express=require("express");
+const path=require("node:path");
 const {route}=require("./adminIngress.cjs");
 
 /**
@@ -8,10 +9,11 @@ const {route}=require("./adminIngress.cjs");
  * replacement for the standalone Admin Server's existing auth middleware.
  * Pair authority is held in Core. Never forward a paired cookie to port+1.
  */
-function createAdminAssets({authority,assetRoot,models}){
+function createAdminAssets({authority,assetRoot,models,logout}){
     const serve=express.static(assetRoot,{dotfiles:"deny",fallthrough:false,redirect:false,index:"index.html",cacheControl:false});
     return function isolatedPairedAdmin(req,res,next) {
         const kind=route(req.originalUrl,req.method,req.headers);
+        if(kind==="logout")return logout?logout(req,res):res.sendStatus(403);
         if(!["asset","state","model"].includes(kind))return next();
         res.set("Cache-Control","no-store");
         res.set("Referrer-Policy","no-referrer");
@@ -21,10 +23,15 @@ function createAdminAssets({authority,assetRoot,models}){
         try{authority(req);}catch(e){
             return res.status(e.status??403).json({code:/^R3_ADMIN_[A-Z0-9_]+$/.test(e.code||"")?e.code:"R3_ADMIN_SESSION_DENIED"});
         }
-        if(kind==="state")return res.status(200).json({authenticated:true,user:{username:"R3 Owner",role:"r3-model-owner"}});
+        if(kind==="state")return res.status(200).json({authenticated:true,user:{username:"R3 Owner",role:"admin"}});
         if(kind==="model")return models?models(req,res):res.status(404).json({code:"R3_ADMIN_MODEL_CONNECTIONS_NOT_ENABLED"});
         const saved=req.url;
-        req.url=["/AdminPanel/base-config","/AdminPanel/dashboard"].includes(req.originalUrl)?"/index.html":req.originalUrl.slice("/AdminPanel".length);
+        // History-mode Vue routes (including plugin/:name/config) all use
+        // the same application shell. Static files stay inside the Vue dist.
+        const relative=req.originalUrl.split("?")[0].slice("/AdminPanel".length);
+        const extension=path.posix.extname(relative);
+        if(extension&&!/^\.(?:html|js|mjs|css|svg|png|gif|webp|ico|woff2?|ttf|eot)$/i.test(extension))return res.sendStatus(404);
+        req.url=extension?relative:"/index.html";
         return serve(req,res,error=>{
             req.url=saved;
             return res.status(error?.status===404?404:503).json({code:"R3_ADMIN_ASSET_UNAVAILABLE"});

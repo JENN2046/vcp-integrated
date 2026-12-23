@@ -117,7 +117,9 @@ test("the production window helper uses an ephemeral isolated partition and keep
     seen.verify({hostname:"not-the-core",certificate:{data:"synthetic"}},r=>assert.equal(r,-2));
     seen.route({method:"GET",webContentsId:1,url:identity.origin+"/AdminPanel/assets/js/index-abc.js"},x=>assert.equal(x.cancel,false));
     seen.route({method:"GET",webContentsId:1,url:identity.origin+"/AdminPanel/assets/css/index-abc.css"},x=>assert.equal(x.cancel,false));
-    seen.route({method:"GET",webContentsId:1,url:identity.origin+"/AdminPanel/assets/other/index-abc.js"},x=>assert.equal(x.cancel,true));
+    seen.route({method:"GET",webContentsId:1,url:identity.origin+"/AdminPanel/plugin/Example/config?tab=actions"},x=>assert.equal(x.cancel,false));
+    seen.route({method:"GET",webContentsId:1,url:identity.origin+"/AdminPanel/assets/other/index-abc.js"},x=>assert.equal(x.cancel,false));
+    seen.route({method:"GET",webContentsId:1,url:identity.origin+"/AdminPanelOther/assets/index.js"},x=>assert.equal(x.cancel,true));
     seen.route({method:"GET",webContentsId:1,url:"https://different.invalid/AdminPanel/"},x=>assert.equal(x.cancel,true));
     seen.route({method:"GET",webContentsId:2,url:identity.origin+"/AdminPanel/"},x=>assert.equal(x.cancel,true));
     seen.headers({method:"POST",webContentsId:1,url:identity.origin+"/admin_api/model-connections/default",
@@ -125,6 +127,33 @@ test("the production window helper uses an ephemeral isolated partition and keep
         assert.equal(x.requestHeaders.Authorization,undefined);
         assert.equal(x.requestHeaders["X-R3-Admin-CSRF"],csrf);
     });
+    function downloadAllowed(url,source=loaded.window.webContents){
+        let allowed=true;
+        partition.emit("will-download",{preventDefault(){allowed=false;}},{getURL:()=>url},source);
+        return allowed;
+    }
+    assert.equal(downloadAllowed("blob:"+identity.origin+"/test"),true);
+    assert.equal(downloadAllowed(identity.origin+"/admin_api/export"),true);
+    assert.equal(downloadAllowed("blob:https://other.invalid/test"),false);
+    assert.equal(downloadAllowed(identity.origin+"/admin_api/export",{}),false);
+    const prior={...process.env};
+    try {
+        process.env.VCPCHAT_R3_ADMIN_ORIGIN=process.env.VCPCHAT_CORE_REMOTE_ORIGIN=identity.origin;
+        for(const [method,path] of [["PUT","onering-config"],["PATCH","schedules/42"],["DELETE","knowledge/note/fixture"],["POST","agents/fixture.txt?scope=example"]]){
+            const req={method,url:identity.origin+"/admin_api/"+path,webContentsId:1};
+            seen.route(req,x=>assert.equal(x.cancel,false));
+            seen.headers({...req,requestHeaders:{origin:identity.origin}},x=>assert.equal(x.requestHeaders["X-R3-Admin-CSRF"],csrf));
+            seen.headers({...req,requestHeaders:{Origin:"https://other.invalid"}},x=>assert.equal(x.cancel,true));
+        }
+        seen.route({method:"POST",webContentsId:1,url:identity.origin+"/admin_api/verify-login"},x=>assert.equal(x.cancel,true));
+        const socket=identity.origin.replace("https:","wss:");
+        seen.route({method:"GET",webContentsId:1,url:socket+"/VCPlog/browser-notifications?ticket=test"},x=>assert.equal(x.cancel,false));
+        seen.route({method:"GET",webContentsId:1,url:socket+"/core/ws/distributed"},x=>assert.equal(x.cancel,true));
+    } finally {
+        for(const key of ["VCPCHAT_R3_ADMIN_ORIGIN","VCPCHAT_CORE_REMOTE_ORIGIN"]){
+            if(prior[key]===undefined)delete process.env[key];else process.env[key]=prior[key];
+        }
+    }
     seen.headers({method:"POST",webContentsId:1,url:"https://different.invalid/admin_api/model-connections/default",
         requestHeaders:{}},x=>assert.equal(x.cancel,true));
 });

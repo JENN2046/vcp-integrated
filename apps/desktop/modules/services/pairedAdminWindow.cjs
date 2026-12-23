@@ -2,21 +2,23 @@
 
 const {randomUUID,X509Certificate}=require("node:crypto");
 const {COOKIE}=require("./pairedAdminHandoff.cjs");
-const ownerView=origin=>process.platform==='win32' && (process.env.VCPCHAT_R3_OWNER_BINDING==='1' ||
-    (process.env.VCPCHAT_R3_ADMIN_ORIGIN===origin && process.env.VCPCHAT_CORE_REMOTE_ORIGIN===origin));
-const USERS=/^\/AdminPanel\/(?:index\.html|dashboard|base-config)?$/;
-const ASSETS=/^\/AdminPanel\/(?:[A-Za-z0-9_.-]+\.(?:css|js|woff2?|png|ico|svg)|assets\/(?:(?:css|js)\/)?[A-Za-z0-9_.-]+\.(?:css|js|woff2?|png|ico|svg|webp|ttf))$/;
+const ownerView=origin=>(process.platform==='win32' && process.env.VCPCHAT_R3_OWNER_BINDING==='1') ||
+    (process.env.VCPCHAT_R3_ADMIN_ORIGIN===origin && process.env.VCPCHAT_CORE_REMOTE_ORIGIN===origin);
+const USERS=/^\/AdminPanel(?:\/|$)/;
 const MODELS=/^\/admin_api\/model-connections(?:\/(?:default|catalog-consent|catalog-refresh|secure-editor))?$/;
-// The native panel owns its forms. Core checks each management route and
-// revalidates the live Owner; the renderer never receives the CSRF secret.
 function panelWrite(u,method,origin){
-    return !u.search && ownerView(origin) && (method==="POST"||method==="DELETE") &&
-        /^\/admin_api\/(?:plugins|preprocessors|plugin-store|tool-list-editor|toolbox|dynamic-tools|tool-approval-config|jev-tool-review-config|jev\/registry|tool-call-records\/config)(?:\/|$)/.test(u.pathname);
+    return (method==="POST"&&MODELS.test(u.pathname)) ||
+        (ownerView(origin)&&["POST","PUT","PATCH","DELETE"].includes(method)&&
+        u.pathname.startsWith("/admin_api/")&&u.pathname!=="/admin_api/verify-login");
+}
+function notification(u,origin){
+    return u.protocol==="wss:" && "https://"+u.host===origin &&
+        u.pathname==="/VCPlog/browser-notifications" && ownerView(origin);
 }
 function urlAt(raw,origin){
     try {
         const u=new URL(raw);
-        return u.origin===origin&&!u.username&&!u.password&&(!u.search || (ownerView(origin) && u.pathname.startsWith("/admin_api/")))?u:null;
+        return !u.username&&!u.password&&(u.origin===origin||notification(u,origin))?u:null;
     } catch { return null; }
 }
 function prepareAdminWindow(electron,access,{onAllocated}={}){
@@ -33,7 +35,16 @@ function prepareAdminWindow(electron,access,{onAllocated}={}){
     });
     partition.setPermissionCheckHandler(()=>false);
     partition.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
-    partition.on("will-download",event=>event.preventDefault());
+    partition.on("will-download",(event,item,source)=>{
+        // Retain Electron's user-facing save dialog for native exports.
+        try {
+            access.assertCurrent();
+            const u=new URL(item.getURL());
+            if(source===window.webContents && access.expiresAt>Date.now() && u.origin===access.origin &&
+                (u.protocol==="blob:" || u.pathname.startsWith("/admin_api/")))return;
+        }catch{}
+        event.preventDefault();
+    });
     const window=new BrowserWindow({title:"后台管理",width:1200,height:820,show:false,
         webPreferences:{session:partition,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,devTools:false}});
     const dispose=()=>partition.clearStorageData({storages:["cookies","localstorage","cachestorage","serviceworkers"]}).catch(()=>{});
@@ -51,11 +62,12 @@ function prepareAdminWindow(electron,access,{onAllocated}={}){
         partition.webRequest.onBeforeRequest((details,callback)=>{
             try { access.assertCurrent(); } catch { return callback({cancel:true}); }
             const u=access.expiresAt>Date.now()?urlAt(details.url,access.origin):null;
-            callback({cancel: details.webContentsId!==window.webContents.id || !u ||
-                !((["GET","HEAD"].includes(details.method)&&
-                (USERS.test(u.pathname)||ASSETS.test(u.pathname)||u.pathname==="/admin_api/check-auth" || (ownerView(access.origin) && u.pathname.startsWith("/admin_api/"))))||
-                    (["GET","HEAD","POST"].includes(details.method)&&MODELS.test(u.pathname))||
-                    panelWrite(u,details.method,access.origin))});
+            if(details.webContentsId!==window.webContents.id||!u)return callback({cancel:true});
+            const read=["GET","HEAD"].includes(details.method);
+            callback({cancel:!(read && (USERS.test(u.pathname)||notification(u,access.origin)||
+                u.pathname==="/admin_api/check-auth"||MODELS.test(u.pathname)||
+                (ownerView(access.origin)&&u.pathname.startsWith("/admin_api/")))||
+                panelWrite(u,details.method,access.origin))});
         });
         partition.webRequest.onBeforeSendHeaders((details,callback)=>{
             const u=urlAt(details.url,access.origin);
@@ -63,7 +75,7 @@ function prepareAdminWindow(electron,access,{onAllocated}={}){
             for(const key of Object.keys(headers))if(key.toLowerCase()==="x-r3-admin-csrf"||
                 key.toLowerCase()==="authorization")delete headers[key];
             if(details.webContentsId!==window.webContents.id||!u)return callback({cancel:true});
-            if((details.method==="POST"&&MODELS.test(u.pathname))||panelWrite(u,details.method,access.origin)) {
+            if(panelWrite(u,details.method,access.origin)) {
                 for(const key of Object.keys(headers))if(key.toLowerCase()==="origin"){
                     if(headers[key]!==access.origin)return callback({cancel:true});
                     delete headers[key];
@@ -72,6 +84,9 @@ function prepareAdminWindow(electron,access,{onAllocated}={}){
                 headers["X-R3-Admin-CSRF"]=access.csrf;
             }
             callback({requestHeaders:headers});
+        });
+        partition.webRequest.onCompleted?.({urls:[access.origin+"/admin_api/logout"]},details=>{
+            if(details.webContentsId===window.webContents.id&&details.statusCode===200&&!window.isDestroyed())window.close();
         });
         window.once("ready-to-show",()=>window.show());
         const ready=(async()=>{

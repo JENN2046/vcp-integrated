@@ -123,7 +123,7 @@ async function start(){
         layout.env.VCP_R3_ADMIN_OWNER_READ='1';
         if(signerBinding)layout.env.VCP_R3_LOCAL_SIGNER_BINDING="1";
         if(signed && signerBinding)layout.env.VCP_CORE_R3_LOCAL_OWNER_ID=readBinding(fingerprint()).deviceId;
-        layout.pairedAdmin={ownerRead:true,sign:require('../../../apps/server/modules/modelConnections/adminIngress.cjs')
+        layout.pairedAdmin={ownerPanel:true,sign:require('../../../apps/server/modules/modelConnections/adminIngress.cjs')
             .createSigner({origin,secret:seed})};
     }
     const childEnv={...env,...core,...layout.env,PORT:String(port),VCP_LOCAL_LISTEN_HOST:'127.0.0.1',

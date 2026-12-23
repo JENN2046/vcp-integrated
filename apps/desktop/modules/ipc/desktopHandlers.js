@@ -915,7 +915,7 @@ async function confirmLocalOwner(identity, assertCurrent) {
     const answer=await dialog.showMessageBox(mainWindow,{
         type:'question',title:'本机 Core · Owner',message:'将这台已配对的电脑登记为本机 Core 的 Owner？',
         detail:origin+' · '+workspace+'\n设备 '+deviceId+'\n存储 '+storageId+
-            '\n可查看后台配置和角色正文。写入仍按原授权处理。此操作不登记长期责任，也不启动自主活动。',
+            '\n可通过原生后台管理配置、角色、记忆和插件，也可操作任务及重启服务。此操作不登记长期责任，也不启动自主活动。',
         buttons:['取消','登记 Owner 并打开后台'],defaultId:0,cancelId:0,noLink:true
     });
     if(answer.response!==1)return false;

@@ -4,51 +4,47 @@ const {createHmac,randomBytes,timingSafeEqual}=require("node:crypto");
 const HEADER="x-r3-admin-ingress";
 const LOOPBACK=new Set(["127.0.0.1","::1","::ffff:127.0.0.1"]);
 const CORE=/^\/core\/api\/r3-admin\/(?:handoff|session(?:\/exchange)?|logout)$/;
-const STATIC=/^\/AdminPanel\/(?:index\.html|dashboard|base-config|[A-Za-z0-9_.-]+\.(?:css|js|woff2?|png|ico|svg)|assets\/(?:(?:css|js)\/)?[A-Za-z0-9_.-]+\.(?:css|js|woff2?|png|ico|svg|webp|ttf))?$/;
+const {BROWSER_NOTIFICATION_PATH}=require("../browserNotificationTicket");
 const MODEL=/^\/admin_api\/model-connections(?:\/(?:default|catalog-consent|catalog-refresh|secure-editor))?$/;
 const OWNER_COOKIE=/(?:^|;)\s*__Host-r3-admin(?:=|;|$)/;
 const hasOwnerCookie=headers=>OWNER_COOKIE.test(String(headers.cookie??""));
 
-// Only the opt-in Windows Owner view may use the existing native read routes.
-// Keep the raw path + query in the ingress proof. Session proofs stay in headers.
-function nativeRead(url,method,headers){
-    if(headers.authorization!==undefined||!hasOwnerCookie(headers)||!["GET","HEAD"].includes(method)||typeof url!=="string"||
-        url.length>4096||!url.startsWith("/admin_api/")||/[#\\\x00-\x1f]/.test(url))return false;
+// Keep the exact same path and query in the signature and in the native
+// router. Credentials belong to the session, never to an admin URL.
+function panelPath(raw){
+    if(typeof raw!=="string"||!raw.startsWith("/")||/[#\\\x00-\x1f]/.test(raw))return null;
     try{
-        const parsed=new URL(url,"https://127.0.0.1");
-        if(parsed.pathname!==url.split("?")[0]||/^\/admin_api\/(?:model-connections|verify-login|logout|check-auth)(?:\/|$)/i.test(parsed.pathname))return false;
-        for(const name of parsed.searchParams.keys())
-            if(/^(?:token|ticket|auth|password|secret|credential|proof|session|csrf|bearer|api[_-]?key|access_token|clientProof)$/i.test(name))return false;
-        return true;
-    }catch{return false;}
+        const url=new URL(raw,"https://127.0.0.1");
+        if(url.pathname!==raw.split("?")[0])return null;
+        for(const name of url.searchParams.keys())
+            if(/^(?:token|ticket|auth|password|secret|credential|proof|session|csrf|bearer|api[_-]?key|access_token|clientProof)$/i.test(name))return null;
+        return url.pathname;
+    }catch{return null;}
 }
-// Match native plugin/tool APIs only. Resource names stay encoded until
-// Express and the native route validate them (including toolbox subfolders).
-const MANAGE_POST=[
-    /^plugins\/[^/]+\/(?:toggle|config|description|commands\/[^/]+\/(?:description|metadata))$/,
-    /^plugin-store\/(?:sources|install|uninstall|upload)$/,
-    /^preprocessors\/order$/,
-    /^dynamic-tools\/(?:config|rebuild|override)$/,
-    /^tool-list-editor\/(?:config|export)\/[^/]+$/,
-    /^toolbox\/(?:map|new-file|file\/[^/]+)$/,
-    /^(?:tool-approval-config|jev-tool-review-config|tool-call-records\/config)$/,
-    /^jev\/registry\/(?:policy|rebuild|plan-preview)$/
-];
-const MANAGE_DELETE=/^(?:plugin-store\/sources|tool-list-editor\/config|toolbox\/file)\/[^/]+$/;
+function nativeApi(url,headers){
+    if(headers.authorization!==undefined||!hasOwnerCookie(headers))return false;
+    const pathname=panelPath(url);
+    return !!pathname && pathname.startsWith("/admin_api/") &&
+        !/^\/admin_api\/(?:model-connections|verify-login|logout|check-auth)(?:\/|$)/i.test(pathname);
+}
+function nativeRead(url,method,headers){
+    return ["GET","HEAD"].includes(method)&&nativeApi(url,headers);
+}
 function nativeManagement(url,method,headers){
-    if(!["POST","DELETE"].includes(method)||headers.authorization!==undefined||!hasOwnerCookie(headers)||
-        typeof url!=="string"||url.length>4096||!url.startsWith("/admin_api/")||/[?#\\\x00-\x1f]/.test(url))return false;
-    try{if(new URL(url,"https://127.0.0.1").pathname!==url)return false;}catch{return false;}
-    const path=url.slice("/admin_api/".length);
-    return method==="DELETE"?MANAGE_DELETE.test(path):MANAGE_POST.some(pattern=>pattern.test(path));
+    return ["POST","PUT","PATCH","DELETE"].includes(method)&&nativeApi(url,headers);
 }
 function route(url,method,headers){
-    if(nativeManagement(url,method,headers))return "manage";
-    if(typeof url!=="string"||url.length>512||url.includes("?")||url.includes("#"))return null;
+    if(typeof url!=="string")return null;
     if(CORE.test(url)&&["GET","HEAD","POST"].includes(method))return "core";
-    if(!hasOwnerCookie(headers))return null;
-    if(STATIC.test(url)&&["GET","HEAD"].includes(method))return "asset";
-    if(url==="/admin_api/check-auth"&&["GET","HEAD"].includes(method))return "state";
+    if(!hasOwnerCookie(headers)||headers.authorization!==undefined)return null;
+    if(method==="GET"&&url.startsWith(BROWSER_NOTIFICATION_PATH+"?"))return "notifications";
+    if(url==="/admin_api/logout"&&method==="POST")return "logout";
+    if(nativeManagement(url,method,headers))return "manage";
+    if(["GET","HEAD"].includes(method)){
+        const path=panelPath(url);
+        if(path==="/admin_api/check-auth")return "state";
+        if(path==="/AdminPanel"||path?.startsWith("/AdminPanel/"))return "asset";
+    }
     if(MODEL.test(url)&&["GET","HEAD","POST"].includes(method))return "model";
     return null;
 }
@@ -145,9 +141,10 @@ function routeProxy(req,url,headers,pairedAdmin){
     delete headers[HEADER];
     const ingressRoute=route(req.url,req.method,req.headers)||
         ((pairedAdmin?.ownerPanel||pairedAdmin?.ownerRead) && nativeRead(req.url,req.method,req.headers)?"read":null);
-    if(ingressRoute==="manage"&&!pairedAdmin?.ownerPanel)return "deny";
+    if(["manage","notifications","logout"].includes(ingressRoute)&&!pairedAdmin?.ownerPanel)return "deny";
     const ownerSession=hasOwnerCookie(headers);
-    const adminRequest=/^\/(AdminPanel|admin_api)(\/|$)/.test(url.pathname);
+    const adminRequest=url.pathname===BROWSER_NOTIFICATION_PATH||/^\/(AdminPanel|admin_api)(\/|$)/.test(url.pathname);
+    if(url.pathname===BROWSER_NOTIFICATION_PATH&&ingressRoute!=="notifications")return "deny";
     if(ingressRoute==="core"||(ownerSession&&adminRequest)){
         // Paired credentials have no Basic-auth fallback and can never land on +1.
         const proof=ingressRoute&&pairedAdmin?.sign(req);

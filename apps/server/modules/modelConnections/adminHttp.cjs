@@ -21,7 +21,7 @@ function value(req,key){return req.get?.(key)??req.headers?.[key];}
 function createAdminProtocol({handoff,listener,workspace,storageId}){
     if(!handoff||typeof listener!=="function")throw fail("R3_ADMIN_TRANSPORT_UNBOUND",503);
     const ingressForRequest=new WeakMap();
-    function info(req,allowReadQuery=false){
+    function info(req,allowPanelQuery=false){
         // The private proxy proof is single-use, but long-running protected
         // model work must recheck this same request's live Owner repeatedly.
         const t=ingressForRequest.get(req)??listener(req);
@@ -30,7 +30,7 @@ function createAdminProtocol({handoff,listener,workspace,storageId}){
         const target=String(req.originalUrl??req.url??req.path??"");
         // Endpoints for this protocol never accept query params/fragments,
         // which prevents bad integrations from stashing a ticket in the URL.
-        const hasUrlCredentials=(!allowReadQuery && target.includes("?"))||target.includes("#");
+        const hasUrlCredentials=(!allowPanelQuery && target.includes("?"))||target.includes("#");
         return {method:req.method,trustedTls:true,hostOrigin:t.hostOrigin,
             origin:value(req,"origin"),hasUrlCredentials,
             cookie:value(req,"cookie"),csrf:value(req,"x-r3-admin-csrf")};
@@ -63,13 +63,22 @@ function createAdminProtocol({handoff,listener,workspace,storageId}){
         res.set("Set-Cookie",result.setCookie);
         return res.status(200).json({landingPath:result.landingPath,csrf:result.csrf,expiresAt:result.expiresAt});
     });
-    function authority(req){return handoff.requireSession(info(req));}
+    function authority(req){
+        const kind=require("./adminIngress.cjs").route(req.originalUrl??req.url,req.method,req.headers);
+        return handoff.requireSession(info(req,kind==="asset"||kind==="state"));
+    }
+    function notificationAuthority(req){
+        const session=info(req,true);
+        const check=()=>handoff.requireSession(session);
+        check();
+        return check;
+    }
     function nativeAuthority(req,res,next){
         try {
             const ingress=require("./adminIngress.cjs");
             const read=ingress.nativeRead(req.originalUrl,req.method,req.headers);
             if(!read&&!ingress.nativeManagement(req.originalUrl,req.method,req.headers))return res.sendStatus(403);
-            if(!handoff.requireSession(info(req,read)).coreAdminOwner)return res.sendStatus(403);
+            if(!handoff.requireSession(info(req,true)).coreAdminOwner)return res.sendStatus(403);
         } catch {return res.status(403).json({code:"R3_ADMIN_OWNER_REQUIRED"});}
         res.locals.vcpAdminName="R3 Owner";
         res.set("Cache-Control","no-store");
@@ -83,6 +92,6 @@ function createAdminProtocol({handoff,listener,workspace,storageId}){
         res.set("Set-Cookie",handoff.revoke(info(req)));
         return res.status(200).json({ok:true});
     });
-    return Object.freeze({nativeAuthority,issue,exchange,status,logout,authority});
+    return Object.freeze({nativeAuthority,notificationAuthority,issue,exchange,status,logout,authority});
 }
 module.exports={createAdminProtocol};

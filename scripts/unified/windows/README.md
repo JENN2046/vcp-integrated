@@ -17,7 +17,7 @@ Windows 版不具备 Linux 的 bwrap 文件系统隔离和工程测试沙箱。�
 
 本机启动器提供本地 Node 和 Core 目录。桌面主进程通过原有设备管理命令把 Owner 授权记在这个 Core 的配对设备上。普通配对、配置权限和长期责任签署均不自动授予 Owner。长期责任继续使用原签署身份，撤销签署不撤销后台权限。需要单独撤销 Owner 时，在当前 Core 的设备管理环境使用 `node apps/server/core/pairDevice.js owner <设备ID> off <工作区> <存储ID>`，需指定该实例的 VCP_CORE_DATA_DIR 和 VCP_CORE_REMOTE_ORIGIN。旧会话在下次请求时失效。撤销配对也会使其失效。
 
-点击后台入口时，桌面主进程通过当前 Core 的本机 HTTPS 连接换取最长十分钟的独立会话。过期后重新打开入口。页面使用 AdminPanel-Vue 的构建产物和原后台查询接口，左侧悬停或点击展开启动台。这个入口不新增写入、重启、任务触发或审批权限。依赖插件、数据源或独立运行服务的页面仍需相应服务可用。
+点击后台入口时，桌面主进程通过当前 Core 的本机 HTTPS 连接换取最长十分钟的独立会话。过期后重新打开入口。页面使用 AdminPanel-Vue 的构建产物和原后台查询接口，左侧悬停或点击展开启动台。登记 Owner 的设备可在当前 Core 使用原生后台管理接口，包括配置、角色、记忆、插件、任务和重启。原生操作确认、可信人类授权与主机保险库边界继续生效。依赖插件、数据源或独立运行服务的页面仍需相应服务可用。
 
 更新界面时，在 apps/server/AdminPanel-Vue 按锁文件安装开发依赖并执行 npm run build，随程序更新该目录下的 dist。验证用合成身份，执行桌面 paired-admin-menu 和 tests/native/core-r3-admin-* 测试。本机登记测试需要临时目录和独立卷的私有 R3_TEST_ANCHOR_ROOT，不得使用实际签署目录。
 
