@@ -11,6 +11,7 @@ try {
 }
 
 let db = null;
+const translating = new Map();
 let pluginConfig = {};
 let fetchInstance = null; // Cache fetch instance
 
@@ -85,7 +86,6 @@ function normalizeUrl(url) {
 }
 
 async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexForLabel, currentConfig) {
-    const fetch = await getFetch();
     const base64PrefixPattern = /^data:(image|audio|video)\/[^;]+;base64,/;
     const {model, part} = require('./mediaInput').mediaInput(base64DataWithPrefix, currentConfig);
     const mediaMimeType = (base64DataWithPrefix.match(base64PrefixPattern) || ['data:application/octet-stream;base64,'])[0].replace('base64,', '');
@@ -103,13 +103,35 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
         disableCache(dbError);
     }
 
-    console.log(`[MultiModalProcessor] Translating media ${mediaIndexForLabel + 1} (hash: ${hash})...`);
     if (!model || !currentConfig.MultiModalPrompt || !currentConfig.API_Key || !currentConfig.API_URL) {
         console.error('[MultiModalProcessor] Multimodal translation config incomplete.');
         return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: 多模态数据转译服务配置不完整]`;
     }
 
     const apiUrl = normalizeUrl(currentConfig.API_URL);
+    // Recovery may arrive after dispatch but before SQLite has a description.
+    // Share the pending inference, never the per-message label or a failed cache entry.
+    const key = JSON.stringify([hash, apiUrl, model, currentConfig.MultiModalPrompt,
+        currentConfig.MultiModalModelOutputMaxTokens, currentConfig.MultiModalModelThinkingBudget]);
+    let pending = translating.get(key);
+    if (!pending) {
+        console.log(`[MultiModalProcessor] Translating media ${mediaIndexForLabel + 1} (hash: ${hash})...`);
+        pending = translate({apiUrl, model, part, currentConfig, hash, base64DataWithPrefix,
+            mediaMimeType, mediaIndexForLabel, cache: db});
+        translating.set(key, pending);
+    } else {
+        console.log(`[MultiModalProcessor] Joining pending translation (hash: ${hash}).`);
+    }
+    try {
+        return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${await pending}]`;
+    } finally {
+        if (translating.get(key) === pending) translating.delete(key);
+    }
+}
+
+async function translate({apiUrl, model, part, currentConfig, hash, base64DataWithPrefix,
+    mediaMimeType, mediaIndexForLabel, cache}) {
+    const fetch = await getFetch();
     const maxRetries = 3;
     let attempt = 0;
     let lastError = null;
@@ -165,7 +187,7 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
                 const cleanedDescription = description.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
                 
                 // Save to SQLite
-                if (db) try {
+                if (db && db === cache) try {
                     db.prepare(`
                         INSERT OR REPLACE INTO multimodal_cache (hash, base64, description, mime_type, timestamp)
                         VALUES (?, ?, ?, ?, ?)
@@ -175,7 +197,7 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
                     disableCache(dbSaveError);
                 }
 
-                return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${cleanedDescription}]`;
+                return cleanedDescription;
             } else if (description) {
                 lastError = new Error(`Description too short (length: ${description.length}, attempt ${attempt}).`);
             } else {
@@ -196,12 +218,13 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
         }
         if (attempt < maxRetries) await new Promise(resolve => setTimeout(resolve, 500));
     }
-    console.error(`[MultiModalProcessor] Failed to translate media ${mediaIndexForLabel + 1} after ${maxRetries} attempts.`);
-    return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: 多模态数据转译失败: ${lastError ? lastError.message.substring(0, 100) : '未知错误'}]`;
+    console.error(`[MultiModalProcessor] Failed to translate media ${mediaIndexForLabel + 1} after ${attempt} attempts.`);
+    return `多模态数据转译失败: ${lastError ? lastError.message.substring(0, 100) : '未知错误'}`;
 }
 
 module.exports = {
     async initialize(initialConfig = {}) {
+        translating.clear();
         pluginConfig = initialConfig; 
         db?.close();
         db = null;
@@ -270,6 +293,7 @@ module.exports = {
     },
 
     async shutdown() {
+        translating.clear();
         if (db) {
             db.close();
             db = null;
