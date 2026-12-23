@@ -6,17 +6,15 @@
           {{ statusMessage }}
         </UiBadge>
         <UiButton
-          v-if="pluginData"
+          v-if="pluginData && !isDistributedPlugin"
           type="button"
           @click="togglePlugin"
           :variant="pluginData.enabled ? 'danger' : 'secondary'"
-          :disabled="isDistributedPlugin"
-          :title="isDistributedPlugin ? '分布式插件状态由所属节点管理' : undefined"
         >
           {{ pluginData.enabled ? '禁用插件' : '启用插件' }}
         </UiButton>
         <UiButton
-          v-if="pluginData"
+          v-if="pluginData && !isDistributedPlugin"
           type="button"
           variant="secondary"
           @click="savePluginConfig"
@@ -57,6 +55,15 @@
 
         <PluginJevDeclaration :declaration="pluginData.manifest.jev" />
 
+        <div v-if="isDistributedPlugin" class="config-warning">
+          <div class="warning-content">
+            <h3>在提供工具的设备上管理此插件</h3>
+            <p>在该设备的 VCPChat 启动台打开「插件」，搜索 <code>{{ pluginName }}</code>，
+              选择「编辑配置」→ <code>config.env</code> 即可保存。启停和调用说明也在这里管理。</p>
+            <a v-if="isDesktop" href="/AdminPanel/#local-plugins" target="_blank" rel="noopener">打开本机插件管理器</a>
+          </div>
+        </div>
+        <template v-else>
         <div v-if="!hasEnvContent && !hasConfigSchema" class="config-warning">
           <div class="warning-content">
             <p class="warning-title">该插件暂无配置文件</p>
@@ -272,6 +279,7 @@
           </div>
         </div>
 
+        </template>
         <div v-if="invocationCommands.length > 0" class="invocation-commands-section">
           <h3>调用命令 AI 指令编辑</h3>
           <div
@@ -280,6 +288,11 @@
             class="command-item"
           >
             <h4>命令: {{ getCommandIdentifier(cmd) }}</h4>
+            <template v-if="isDistributedPlugin">
+              <p class="description">{{ cmd.description }}</p>
+              <pre v-if="cmd.example">{{ cmd.example }}</pre>
+            </template>
+            <template v-else>
             <UiField label="指令描述 (AI Instructions)" :for-id="`cmd-desc-${getCommandIdentifier(cmd)}`">
               <UiTextarea
                 :id="`cmd-desc-${getCommandIdentifier(cmd)}`"
@@ -307,7 +320,6 @@
                 {{ typeof cmd.example === 'string' ? '已设置调用示例。' : '未设置调用示例，可在下方添加。' }}
                 描述与示例分别保存；清空后保存会保留空字符串，“移除示例”才会删除字段。
               </p>
-              <p v-if="isDistributedPlugin" class="description">分布式插件的调用示例需在所属节点侧编辑。</p>
               <UiTextarea
                 :id="`cmd-example-${index}`"
                 v-model="commandExamples[getCommandIdentifier(cmd)]"
@@ -315,14 +327,14 @@
                 rows="7"
                 spellcheck="false"
                 placeholder="可粘贴完整工具调用示例，保留原始格式及换行。"
-                :disabled="isDistributedPlugin || !getCommandIdentifier(cmd) || commandExamplePending[getCommandIdentifier(cmd)]"
+                :disabled="!getCommandIdentifier(cmd) || commandExamplePending[getCommandIdentifier(cmd)]"
               />
               <div class="command-example-actions">
                 <UiButton
                   type="button"
                   variant="outline"
                   size="sm"
-                  :disabled="isDistributedPlugin || !getCommandIdentifier(cmd) || commandExamplePending[getCommandIdentifier(cmd)]"
+                  :disabled="!getCommandIdentifier(cmd) || commandExamplePending[getCommandIdentifier(cmd)]"
                   @click="saveInvocationCommandExample(cmd)"
                 >{{ commandExamplePending[getCommandIdentifier(cmd)] ? '保存中…' : '保存此调用示例' }}</UiButton>
                 <UiButton
@@ -330,7 +342,7 @@
                   type="button"
                   variant="danger"
                   size="sm"
-                  :disabled="isDistributedPlugin || !getCommandIdentifier(cmd) || commandExamplePending[getCommandIdentifier(cmd)]"
+                  :disabled="!getCommandIdentifier(cmd) || commandExamplePending[getCommandIdentifier(cmd)]"
                   @click="saveInvocationCommandExample(cmd, true)"
                 >移除示例</UiButton>
               </div>
@@ -341,6 +353,7 @@
                 :variant="getStatusVariant(commandExampleStatuses[getCommandIdentifier(cmd)]?.type)"
               >{{ commandExampleStatuses[getCommandIdentifier(cmd)]?.message }}</UiBadge>
             </UiField>
+            </template>
           </div>
         </div>
 
@@ -399,7 +412,7 @@
           </div>
         </div>
 
-        <div class="form-actions">
+        <div v-if="!isDistributedPlugin" class="form-actions">
           <UiButton variant="outline" @click="addCustomField">添加自定义配置项</UiButton>
         </div>
       </form>
@@ -479,6 +492,7 @@ const {
   hasCustomFields,
   invocationCommands
 } = storeToRefs(pluginConfigStore)
+const isDesktop = /Electron\//.test(navigator.userAgent)
 const isDistributedPlugin = computed(() => Boolean(pluginData.value?.isDistributed))
 const isReadmeOpen = ref(false)
 const isReadmeLoading = ref(false)

@@ -43,6 +43,18 @@ describe("plugin config store", () => {
     vi.clearAllMocks();
   });
 
+  it("keeps distributed settings off the Core plugin write endpoint", async () => {
+    const store = usePluginConfigStore();
+    mockGetPlugins.mockResolvedValueOnce([{
+      manifest: { name: "DesktopTool" }, enabled: true, isDistributed: true
+    }]);
+    mockParseEnvToList.mockReturnValue([]);
+    await store.loadPluginConfig("DesktopTool");
+    await store.savePluginConfig("DesktopTool");
+    expect(mockSavePluginConfig).not.toHaveBeenCalled();
+    expect(mockShowMessage).toHaveBeenCalledWith(expect.stringContaining("插件管理器"), "warning");
+  });
+
   it("loads plugin config and infers entry types", async () => {
     const store = usePluginConfigStore();
 

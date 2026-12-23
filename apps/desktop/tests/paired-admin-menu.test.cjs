@@ -95,13 +95,14 @@ test("the production window helper uses an ephemeral isolated partition and keep
     });
     class Window extends EventEmitter {
         constructor(options){super();seen.options=options;this.webContents=Object.assign(new EventEmitter(),{
-            id:1,setWindowOpenHandler(fn){seen.popup=fn;}
+            id:1,getURL(){return seen.url;},setWindowOpenHandler(fn){seen.popup=fn;}
         });}
         setMenu(){}
         async loadURL(url){seen.url=url;}
     }
     const electron={BrowserWindow:Window,session:{fromPartition(reference){seen.partition=reference;return partition;}}};
-    const loaded=prepareAdminWindow(electron,access);
+    let opens=0;
+    const loaded=prepareAdminWindow(electron,access,{openPluginManager(){opens++;}});
     await loaded.ready;
     assert.equal(seen.options.webPreferences.sandbox,true);
     assert.equal(seen.options.webPreferences.preload,undefined);
@@ -113,6 +114,14 @@ test("the production window helper uses an ephemeral isolated partition and keep
     assert.equal(seen.url,identity.origin+"/AdminPanel/dashboard");
     for(const secret of [pair,ticket,cookie,csrf])assert.equal(seen.url.includes(secret),false);
     assert.deepEqual(seen.popup(),{action:"deny"});
+    const link=identity.origin+"/AdminPanel/#local-plugins";
+    for(const url of [link+"-other","https://else.invalid/AdminPanel/#local-plugins"]) {
+        assert.deepEqual(seen.popup({url}),{action:"deny"});
+    }
+    assert.deepEqual(seen.popup({url:link,postBody:{}}),{action:"deny"});
+    assert.equal(opens,0);
+    assert.deepEqual(seen.popup({url:link}),{action:"deny"});
+    assert.equal(opens,1);
     assert.equal(seen.check(),false);
     seen.verify({hostname:"not-the-core",certificate:{data:"synthetic"}},r=>assert.equal(r,-2));
     seen.route({method:"GET",webContentsId:1,url:identity.origin+"/AdminPanel/assets/js/index-abc.js"},x=>assert.equal(x.cancel,false));

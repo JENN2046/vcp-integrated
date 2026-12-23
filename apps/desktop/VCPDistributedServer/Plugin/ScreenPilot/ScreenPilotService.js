@@ -129,6 +129,7 @@ function handleWorkerLine(line, generation) {
         );
         error.code = message.error?.code || 'SCREENPILOT_WORKER_ERROR';
         error.details = message.error?.details;
+        error.workerReply = true;
         entry.reject(error);
         return;
     }
@@ -334,10 +335,15 @@ async function processToolCall(args = {}, executionContext = {}) {
             const normalizedCommand = String(args.command)
                 .toLowerCase()
                 .replace(/[_-]/g, '');
-            const retryable = (
-                error.code !== 'SCREENPILOT_TIMEOUT'
-                && READ_ONLY_COMMANDS.has(normalizedCommand)
-            );
+            // Serial commands take precedence over command in the Python worker.
+            const singleRead = READ_ONLY_COMMANDS.has(normalizedCommand)
+                && !Object.keys(args).some(key => /^command[0-9]+$/.test(key));
+            if (singleRead && error.workerReply) {
+                // A matched worker reply is a tool result, not a lost transport.
+                return { success: false, error: error.message, code: error.code,
+                    content: [{ type: 'text', text: error.message }] };
+            }
+            const retryable = singleRead && error.code !== 'SCREENPILOT_TIMEOUT';
             if (!retryable) throw error;
 
             restarted = true;

@@ -17,7 +17,7 @@ function urlAt(raw,origin){
         return !u.username&&!u.password&&(u.origin===origin||notification(u,origin))?u:null;
     } catch { return null; }
 }
-function prepareAdminWindow(electron,access,{onAllocated}={}){
+function prepareAdminWindow(electron,access,{onAllocated,openPluginManager}={}){
     const {BrowserWindow,session}=electron;
     access.assertCurrent();
     const partition=session.fromPartition("r3-admin-"+randomUUID(),{cache:false});
@@ -39,7 +39,18 @@ function prepareAdminWindow(electron,access,{onAllocated}={}){
     try {
         onAllocated?.(window);
         window.setMenu(null);
-        window.webContents.setWindowOpenHandler(()=>({action:"deny"}));
+        window.webContents.setWindowOpenHandler(details=>{
+            // Only focus the trusted local editor. No configuration or IPC crosses the panel boundary.
+            if(openPluginManager && details?.url===access.origin+"/AdminPanel/#local-plugins" &&
+                access.expiresAt>Date.now() && !details.postBody) {
+                try {
+                    access.assertCurrent();
+                    const source=urlAt(window.webContents.getURL(),access.origin);
+                    if(source && USERS.test(source.pathname)) openPluginManager();
+                } catch { /* A stale panel cannot open desktop windows. */ }
+            }
+            return {action:"deny"};
+        });
         const stay=(event,target)=>{
             const u=urlAt(event.url??target,access.origin);
             if(!u||!USERS.test(u.pathname))event.preventDefault();

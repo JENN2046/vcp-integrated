@@ -35,3 +35,9 @@ pack 只打包 codex/r3-use-1219 的已提交源码，校验后输出到工程�
 本机专属 host/、Windows 启动器、依赖和构建产物不进入 Git。host/hostname 保存已核实的目标主机名。host/ 里的 PM2、HTTPS、切换及检查脚本是对应服务器文件的副本，常规代码发布不会直接覆盖它们。SSH 配置和密钥继续由本机 SSH 管理。
 
 服务器上的 switch.py 与同目录的 core_update_idle.py 一起使用。后者来自仓库 scripts/core_update_idle.py，与 Linux 原生更新入口共享检查规则。仅适用于继续使用兼容账本的程序更新。
+
+## Windows 本机工具
+
+云端版的分布式插件在提供它的 Windows 设备上运行。在配对后台的插件配置页点「打开本机插件管理器」，搜索插件，选择「编辑配置」→ config.env，保存后按提示重开。插件参数由本机 Profile 保存。VirusTotal 的 GetReport 只查询文件哈希，需有效的 VT_API_KEY。
+
+Windows 启动器沿用系统时区。向 Windows Python 注入 IANA TZ 可能让 datetime.now() 与 dateparser 对相对时间的解析产生时差。验收短闹钟时核对到点窗口，不能只看设置回执。

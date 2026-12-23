@@ -955,6 +955,7 @@ async function openNativeAdminPanel() {
         if (getPairedAdminRuntime() !== runtime) throw Object.assign(Error('R3_ADMIN_CONNECTION_CHANGED'), { code: 'R3_ADMIN_CONNECTION_CHANGED' });
         const { prepareAdminWindow } = require('../services/pairedAdminWindow.cjs');
         const { window, ready } = prepareAdminWindow(require('electron'), access, {
+            openPluginManager: () => launchVchatApp('open-plugin-manager-window'),
             onAllocated(win) {
                 nativeAdminWindow = win;
                 nativeAdminAccess = { runtime, expiresAt: access.expiresAt, assertCurrent: access.assertCurrent };
