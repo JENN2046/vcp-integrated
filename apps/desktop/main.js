@@ -252,7 +252,7 @@ if (isolatedAppDataRoot || app.isPackaged) {
 const useUserDataDirectory = isolatedAppDataRoot || app.isPackaged;
 const APP_DATA_ROOT_IN_PROJECT = useUserDataDirectory ? app.getPath('userData') : path.join(PROJECT_ROOT, 'AppData');
 const nativePlugins = require('./VCPDistributedServer/pluginState.cjs');
-const pluginProfile = app.isPackaged ? app.getPath('userData') : undefined;
+const pluginProfile = app.isPackaged || isolatedAppDataRoot ? app.getPath('userData') : undefined;
 nativePlugins.bindPackagedProfile(pluginProfile);
 const distributedPluginState = nativePlugins.createPluginState({ profileRoot: pluginProfile });
 // Keep the native draft scope; attest its profile binding before the bundled preload exposes APIs.
@@ -584,9 +584,10 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
         // Optional native configuration must not block ordinary distributed tools.
         console.warn('[Main] Native conversation configuration unavailable; native WS disabled.');
     }
+    const profileRoot = app.isPackaged ? app.getPath('userData') : distributedPluginState.profileRoot;
     return new DistributedServer({
-        configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
-        appDataRoot: app.isPackaged ? APP_DATA_ROOT_IN_PROJECT : undefined,
+        configPath: profileRoot ? path.join(profileRoot, 'VCPDistributedServer', 'config.env') : undefined,
+        appDataRoot: profileRoot,
         pluginState: distributedPluginState,
         ...(coreWsAccess && isolatedR3 && process.platform === 'win32' && {
             currentTheme: () => ({ mode: nativeTheme.themeSource,

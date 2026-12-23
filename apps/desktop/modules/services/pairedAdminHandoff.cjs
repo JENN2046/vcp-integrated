@@ -15,7 +15,12 @@ const fail=code=>Object.assign(Error(code),{code});
 function checkedIdentity(identity) {
     let url;
     try{url=new URL(identity?.origin);}catch{}
-    if(!url||url.origin!==identity.origin||url.protocol!=="https:"||url.hostname!=="127.0.0.1"||
+    const remoteOwner=process.env.VCPCHAT_R3_ADMIN_ORIGIN;
+    const bound=remoteOwner && remoteOwner===identity?.origin &&
+        remoteOwner===process.env.VCPCHAT_CORE_REMOTE_ORIGIN &&
+        identity.storageId===process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID &&
+        identity.workspace===process.env.VCPCHAT_LOCAL_CORE_WORKSPACE;
+    if(!url||url.origin!==identity.origin||url.protocol!=="https:"||(remoteOwner?!bound:url.hostname!=="127.0.0.1")||
         !/^[a-zA-Z0-9_-]{1,96}$/.test(identity.workspace||"")||
         !ID.test(identity.storageId||"")||!ID.test(identity.deviceId||""))throw fail("R3_ADMIN_PAIR_REQUIRED");
     return url;
@@ -26,7 +31,7 @@ function checkedIdentity(identity) {
 function verifyLeaf(origin,ca) {
     const endpoint=new URL(origin);
     return new Promise((resolve,reject)=>{
-        const socket=connect({host:endpoint.hostname,port:Number(endpoint.port||443),rejectUnauthorized:true,...(ca&&{ca})});
+        const socket=connect({host:endpoint.hostname,...(require("node:net").isIP(endpoint.hostname)?{}:{servername:endpoint.hostname}),port:Number(endpoint.port||443),rejectUnauthorized:true,...(ca&&{ca})});
         const stop=()=>{socket.destroy();reject(fail("R3_ADMIN_TLS_UNVERIFIED"));};
         socket.once("error",stop);
         socket.setTimeout(5000,stop);

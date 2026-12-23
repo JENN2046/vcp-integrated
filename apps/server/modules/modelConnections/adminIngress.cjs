@@ -31,9 +31,9 @@ function route(url,method,headers){
     if(MODEL.test(url)&&["GET","HEAD","POST"].includes(method))return "model";
     return null;
 }
-function protocolOrigin(origin){
+function protocolOrigin(origin,pairedOrigin){
     const u=new URL(origin);
-    if(u.origin!==origin||u.protocol!=="https:"||u.hostname!=="127.0.0.1")throw Error("R3_ADMIN_PRIVATE_ORIGIN_REQUIRED");
+    if(u.origin!==origin||u.protocol!=="https:"||(u.hostname!=="127.0.0.1"&&origin!==pairedOrigin))throw Error("R3_ADMIN_PRIVATE_ORIGIN_REQUIRED");
     return u;
 }
 function value(headers,name){return typeof headers[name]==="string"&&headers[name].length<=8192?headers[name]:"";}
@@ -51,8 +51,8 @@ function mac(secret,parts,stamp,nonce){
     return createHmac("sha256",secret).update(JSON.stringify([stamp,nonce,...parts])).digest();
 }
 function validSecret(secret){return Buffer.isBuffer(secret)&&secret.length===32;}
-function createSigner({origin,secret,clock=Date.now}){
-    const u=protocolOrigin(origin);
+function createSigner({origin,secret,pairedOrigin,clock=Date.now}){
+    const u=protocolOrigin(origin,pairedOrigin);
     if(!validSecret(secret))throw Error("R3_ADMIN_TRANSPORT_UNBOUND");
     const key=Buffer.from(secret);
     return req=>{
@@ -63,8 +63,8 @@ function createSigner({origin,secret,clock=Date.now}){
         return at+"."+nonce+"."+mac(key,parts,at,nonce).toString("hex");
     };
 }
-function createVerifier({origin,secret,clock=Date.now}){
-    const u=protocolOrigin(origin);
+function createVerifier({origin,secret,pairedOrigin,clock=Date.now}){
+    const u=protocolOrigin(origin,pairedOrigin);
     if(!validSecret(secret))throw Error("R3_ADMIN_TRANSPORT_UNBOUND");
     const key=Buffer.from(secret), used=new Map();
     return req=>{
@@ -80,7 +80,31 @@ function createVerifier({origin,secret,clock=Date.now}){
         return {trustedTls:true,hostOrigin:u.origin};
     };
 }
+// Separate PM2 processes use the same ingress proof as the parent/child
+// launcher. Only a private operator directory can supply the shared key.
+function privateIngressKey(directory){
+    const fs=require("node:fs"),path=require("node:path");
+    const fail=()=>{throw Error("R3_ADMIN_TRANSPORT_UNBOUND");};
+    if(process.platform!=="linux" || !directory || !path.isAbsolute(directory) ||
+        fs.realpathSync(directory)!==directory)fail();
+    const dir=fs.statSync(directory);
+    if(!dir.isDirectory()||dir.uid!==process.getuid()||(dir.mode&0o077))fail();
+    const fd=fs.openSync(path.join(directory,"paired-ingress.key"),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+    try{
+        const st=fs.fstatSync(fd);
+        if(!st.isFile()||st.uid!==dir.uid||st.nlink!==1||(st.mode&0o077)||st.size!==32)fail();
+        return fs.readFileSync(fd);
+    }finally{fs.closeSync(fd);}
+}
 function fromParent(process,origin){
+    const pairedOrigin=process.env?.VCP_R3_ADMIN_ORIGIN;
+    if(pairedOrigin){
+        if(pairedOrigin!==origin)throw Error("R3_ADMIN_PRIVATE_ORIGIN_REQUIRED");
+        const secret=privateIngressKey(process.env.VCP_LOCAL_TRUST_DIR);
+        const verify=createVerifier({origin,pairedOrigin,secret});
+        Object.defineProperty(verify,"ready",{value:()=>true});
+        return verify;
+    }
     let verify;
     if(!process.connected)return ()=>null;
     const init=msg=>{
@@ -115,4 +139,4 @@ function routeProxy(req,url,headers,pairedAdmin){
     }
     return url.pathname.startsWith("/AdminPanel")?"legacy":"core";
 }
-module.exports={hasOwnerCookie,nativeRead,HEADER,route,createSigner,createVerifier,fromParent,routeProxy};
+module.exports={privateIngressKey,hasOwnerCookie,nativeRead,HEADER,route,createSigner,createVerifier,fromParent,routeProxy};

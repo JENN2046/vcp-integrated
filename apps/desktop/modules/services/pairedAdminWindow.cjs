@@ -2,14 +2,15 @@
 
 const {randomUUID,X509Certificate}=require("node:crypto");
 const {COOKIE}=require("./pairedAdminHandoff.cjs");
-const localOwner=()=>process.platform==='win32' && process.env.VCPCHAT_R3_OWNER_BINDING==='1';
+const ownerView=origin=>process.platform==='win32' && (process.env.VCPCHAT_R3_OWNER_BINDING==='1' ||
+    (process.env.VCPCHAT_R3_ADMIN_ORIGIN===origin && process.env.VCPCHAT_CORE_REMOTE_ORIGIN===origin));
 const USERS=/^\/AdminPanel\/(?:index\.html|dashboard|base-config)?$/;
 const ASSETS=/^\/AdminPanel\/(?:[A-Za-z0-9_.-]+\.(?:css|js|woff2?|png|ico|svg)|assets\/(?:(?:css|js)\/)?[A-Za-z0-9_.-]+\.(?:css|js|woff2?|png|ico|svg|webp|ttf))$/;
 const MODELS=/^\/admin_api\/model-connections(?:\/(?:default|catalog-consent|catalog-refresh|secure-editor))?$/;
 function urlAt(raw,origin){
     try {
         const u=new URL(raw);
-        return u.origin===origin&&!u.username&&!u.password&&(!u.search || (localOwner() && u.pathname.startsWith("/admin_api/")))?u:null;
+        return u.origin===origin&&!u.username&&!u.password&&(!u.search || (ownerView(origin) && u.pathname.startsWith("/admin_api/")))?u:null;
     } catch { return null; }
 }
 function prepareAdminWindow(electron,access,{onAllocated}={}){
@@ -46,7 +47,7 @@ function prepareAdminWindow(electron,access,{onAllocated}={}){
             const u=access.expiresAt>Date.now()?urlAt(details.url,access.origin):null;
             callback({cancel: details.webContentsId!==window.webContents.id || !u ||
                 !((["GET","HEAD"].includes(details.method)&&
-                (USERS.test(u.pathname)||ASSETS.test(u.pathname)||u.pathname==="/admin_api/check-auth" || (localOwner() && u.pathname.startsWith("/admin_api/"))))||
+                (USERS.test(u.pathname)||ASSETS.test(u.pathname)||u.pathname==="/admin_api/check-auth" || (ownerView(access.origin) && u.pathname.startsWith("/admin_api/"))))||
                     (["GET","HEAD","POST"].includes(details.method)&&MODELS.test(u.pathname)))});
         });
         partition.webRequest.onBeforeSendHeaders((details,callback)=>{
@@ -66,7 +67,7 @@ function prepareAdminWindow(electron,access,{onAllocated}={}){
             await partition.cookies.set({url:access.origin,name:COOKIE,value:access.cookie,
                 path:"/",secure:true,httpOnly:true,sameSite:"strict",expirationDate:access.expiresAt/1000});
             access.assertCurrent();
-            await window.loadURL(localOwner() ? access.origin+'/AdminPanel/dashboard' : access.landingUrl);
+            await window.loadURL(ownerView(access.origin) ? access.origin+'/AdminPanel/dashboard' : access.landingUrl);
         })();
         return {window,ready};
     } catch (e) {
