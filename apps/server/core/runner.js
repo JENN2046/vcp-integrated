@@ -565,6 +565,9 @@ class CoreRunner {
                     }),
                     authorizeToolRecords: ids => {
                         fence();
+                        if (ids.some(id => id.startsWith('tcr-core-'))) {
+                            return ids.length === 1 && require('./workRecovery').interruptedReceipt(this.store, work, ids[0]);
+                        }
                         return ids.every(recordId => this.store.db.prepare(
                             `SELECT 1 FROM work_invocations i JOIN works w ON w.id=i.work_id
                             WHERE w.principal=? AND w.conversation_id=? AND i.record_id=?`

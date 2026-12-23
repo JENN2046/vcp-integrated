@@ -271,7 +271,9 @@ class CoreService {
         if (topic.actor.kind === 'studioCoordination') return this.studioCoordination.packet(work, config);
         const delegated=topic.actor.kind==='commitment' && config.nativeWorkspace===true;
         const rows = delegated ? [{id:work.user_message_id,role:'user',content:
-            require('../modules/commitments/nativeWork').context(this.commitments.progress,work)}] : this.store.modelHistory(work.conversation_id, work);
+            require('../modules/commitments/nativeWork').context(this.commitments.progress,work)}] : this.store.modelHistory(work.conversation_id, work, {
+                resumeResults: !config.regenerateReply && !config.game && !config.sponsoredByWorkId
+            });
         if (['order', 'jsoDingTalk'].includes(topic.actor.kind)) {
             return {
                 requestId: work.id, model: config.model, stream: false,

@@ -400,7 +400,11 @@ module.exports = {
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
     authorizeToolRecords(ids) {
         const authorize = local.getStore()?.authorizeToolRecords;
-        if (!authorize || !ids.length || !authorize(ids)) throw require('../core/nativeCapabilityGrants').denied();
+        const authorized = ids.length && authorize?.(ids);
+        if (!authorized) throw require('../core/nativeCapabilityGrants').denied();
+        // The preflight only checks access. Deliver text inside the actual
+        // query dispatch, after the native approval and target checks.
+        return local.getStore()?.invocation?.pluginName === 'ToolCallRecordQuery' ? authorized : true;
     },
     currentResearch: () => local.getStore()?.research,
     ownsResearchReads(session, rows) {

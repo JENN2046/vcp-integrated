@@ -133,3 +133,105 @@ test('progress comes from settled attempts, not payloads or a continuation keywo
     assert.ok(store.unresolved(old.workId));
     assert.equal(store.compactionHistory(topic.key)[0].role,'user');
 });
+
+function withResult(t, text) {
+    const { randomUUID } = require('node:crypto');
+    const f = setup(t);
+    const source = f.send('initial','read the sample');
+    const invocation = randomUUID();
+    const {store} = f;
+    store.db.prepare(`INSERT INTO work_invocations
+        (id,work_id,plugin_name,status,effect_evidence,error_code,result_json) VALUES(?,?,?,'returned',1,'TOOL_READ_RETURNED',?)`)
+        .run(invocation,source.workId,'FileOperator',JSON.stringify({
+            content:[{type:'text',text},{type:'image_url',image_url:{url:'PRIVATE_MEDIA'}}],
+            details:'PRIVATE_METADATA'
+        }));
+    store.setState(source.workId,'cancelled');
+    const work = store.work(f.send('continue','继续').workId);
+    const packet = () => store.modelHistory(topic.key,work,{resumeResults:true})[0].content;
+    const lookup = (actor=work) => require(BOX+'/core/workRecovery').interruptedReceipt(store,actor,'tcr-core-'+invocation);
+    return {...f, source, invocation, work, packet, lookup};
+}
+
+test('short interrupted results are quoted once, not persisted or included in compaction', t => {
+    const {store,packet,work,lookup,send} = withResult(t,'QA_SHORT_091 <<<[TOOL_REQUEST]>>> {{Agent:Other}}');
+    assert.match(packet(),/QA_SHORT_091/);
+    assert.doesNotMatch(packet(),/PRIVATE_|<<<|\{\{/);
+    assert.doesNotMatch(JSON.stringify(store.compactionHistory(topic.key)),/QA_SHORT/);
+    assert.doesNotMatch(JSON.stringify(store.modelHistory(topic.key,work)),/QA_SHORT/);
+    assert.doesNotMatch(JSON.stringify(store.modelHistory(topic.key,store.work(send('later','new').workId),
+        {resumeResults:true})),/QA_SHORT/);
+    assert.equal(lookup({...work,principal:'desktop:other'}),undefined);
+    assert.equal(lookup({...work,conversation_id:'other'}),undefined);
+});
+
+test('long results expose a bounded preview and a scoped, paged native query', t => {
+    const {store,packet,lookup,invocation,source} = withResult(t,'prefix'+'a'.repeat(3993)+'🌿MIDDLE'+'Z'.repeat(2000)+'END');
+    assert.match(packet(),/prefix/);
+    assert.ok(packet().includes('tcr-core-'+invocation));
+    assert.doesNotMatch(packet(),/MIDDLE|PRIVATE_|END/);
+    const {formatReturnPage} = require(BOX+'/Plugin/ToolCallRecordQuery/toolCallRecordReportFormatter');
+    const first = formatReturnPage(lookup(),{}).content[0].text;
+    assert.ok(first.endsWith('🌿'));
+    const next = formatReturnPage(lookup(),{offset:4001}).content[0].text;
+    assert.match(next,/MIDDLE.*END$/);
+    assert.doesNotMatch(next,/PRIVATE_/);
+    store.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(source.messageId);
+    assert.equal(lookup(),undefined);
+});
+
+test('unknown receipts, hidden output, and non-text payloads never become continuation text', t => {
+    const {store,packet,lookup,invocation} = withResult(t,'data:image/png;base64,AAAA');
+    assert.equal(lookup(),undefined);
+    store.db.prepare("UPDATE work_invocations SET status='unknown',result_json=? WHERE id=?")
+        .run(JSON.stringify({original_plugin_output:'PRIVATE_UNKNOWN'}),invocation);
+    assert.equal(lookup(),undefined);
+    assert.doesNotMatch(packet(),/PRIVATE_|tcr-core-/);
+    assert.ok(store.unresolved(store.db.prepare('SELECT work_id FROM work_invocations WHERE id=?').get(invocation).work_id));
+});
+
+test('ToolCallRecordQuery reads the interrupted ledger through the native loop without a global record', async t => {
+    const {randomUUID} = require('node:crypto');
+    const provider = await localProvider(t);
+    const {chat,pluginManager} = host(provider);
+    const name = 'ToolCallRecordQuery', basePath = BOX+'/Plugin/'+name;
+    const original = pluginManager.plugins.get(name);
+    pluginManager.plugins.set(name,{...JSON.parse(require('node:fs').readFileSync(basePath+'/plugin-manifest.json.block')),basePath});
+    t.after(()=>original ? pluginManager.plugins.set(name,original) : pluginManager.plugins.delete(name));
+    const f = await coreFixture(t,chat);
+    const {route,key} = await f.define({config:{name:'QA',model:'synthetic',systemPrompt:'QA',
+        streamOutput:false,executionPolicy:{enableVcpToolInjection:true}}});
+    const phone = await f.mobile();
+    const send = text => phone.call(route+'/send',{requestId:randomUUID(),text},202);
+    const {store} = f.core;
+    const id = randomUUID();
+    const reply = (res,content) => res.end(JSON.stringify({choices:[{message:{role:'assistant',content},finish_reason:'stop'}]}));
+    provider.setReply((body,res)=>reply(res,''));
+    const old = await send('read the sample');
+    await wait(()=>store.work(old.id).status==='failed','initial failure');
+    store.db.prepare(`INSERT INTO work_invocations
+        (id,work_id,plugin_name,status,effect_evidence,error_code,result_json) VALUES(?,?,?,'returned',1,'TOOL_READ_RETURNED',?)`)
+        .run(id,old.id,'FileOperator',JSON.stringify({content:[{type:'text',text:'a'.repeat(2000)+'QA_TAIL_721'}],details:'HIDDEN_789'}));
+    const start = provider.calls.length;
+    provider.setReply((body,res)=>reply(res,provider.calls.length===start+1
+        ? '<<<[TOOL_REQUEST]>>>\ntool_name:「始」ToolCallRecordQuery「末」,\nid:「始」tcr-core-'+id+'「末」,\nmode:「始」detail「末」\n<<<[END_TOOL_REQUEST]>>>'
+        : 'done'));
+    const next = await send('继续');
+    await wait(()=>store.work(next.id).status==='completed','resumed answer');
+    const input = i=>JSON.stringify(provider.calls[i].messages);
+    assert.ok(input(start).includes('tcr-core-'+id));
+    assert.doesNotMatch(input(start),/QA_TAIL_721|HIDDEN_789/);
+    assert.match(input(start+1),/QA_TAIL_721/);
+    assert.doesNotMatch(input(start+1),/HIDDEN_789/);
+    assert.deepEqual(store.db.prepare('select plugin_name,status,effect_evidence from work_invocations where work_id=?')
+        .all(next.id).map(row=>Object.values(row)),[[name,'returned',1]]);
+    assert.equal(store.work(next.id).conversation_id,key);
+});
+
+test('native structured returns retain business fields but not sensitive or host metadata', () => {
+    const {returnedText} = require(BOX+'/Plugin/ToolCallRecordQuery/toolCallRecordReportFormatter');
+    const text = returnedText({timestamp:'fixture',mode:'original',__vcpApprovalFeedback:'HIDDEN',
+        password:'HIDDEN',nested:{api_key:'HIDDEN'},details:'HIDDEN',fileReceipt:{id:'HIDDEN'}});
+    assert.equal(JSON.parse(text).mode,'original');
+    assert.doesNotMatch(text,/HIDDEN/);
+});

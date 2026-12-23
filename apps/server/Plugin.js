@@ -2392,7 +2392,15 @@ class PluginManager extends EventEmitter {
                         acknowledge({ errorCode: 'TOOL_NOT_SENT', value: { stage: 'target_changed' } });
                         throw new Error('TOOL_TARGET_CHANGED');
                     }
-                    if (authorizedRecordIds) nativeExecution.authorizeToolRecords(authorizedRecordIds);
+                    if (authorizedRecordIds) {
+                        const record = nativeExecution.authorizeToolRecords(authorizedRecordIds);
+                        if (record !== true) {
+                            const { formatReturnPage } = require('./Plugin/ToolCallRecordQuery/toolCallRecordReportFormatter');
+                            const result = formatReturnPage(record, pluginSpecificArgs);
+                            acknowledge({ errorCode: 'TOOL_READ_RETURNED' });
+                            return { status: 'success', result };
+                        }
+                    }
                     return dispatch(invocation, (stage, items, status) => {
                         const receipt = stage === 'not_sent' ? { errorCode: 'TOOL_NOT_SENT', value: { stage } }
                             : receiptFor(pluginSpecificArgs, items, status, stage);

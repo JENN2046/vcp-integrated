@@ -440,7 +440,7 @@ class CoreStore {
 
     // Only the outbound model view changes. An interrupted user's input is still
     // visible in chat, searchable by the owner and available to an explicit redo.
-    modelHistory(key, work) {
+    modelHistory(key, work, { resumeResults = false } = {}) {
         const history = work ? this.history(work) : this.compactionHistory(key);
         const closed = new Map(), inputs = new Map();
         // A regeneration or follow-up reuses a user ID. Only the original admission
@@ -470,11 +470,15 @@ class CoreStore {
             const source = inputs.get(message.id) || closed.get(message.sourceWorkId);
             if (source) source.messages.push(message);
         }
+        // Only the immediately preceding request can contribute result text.
+        // Older history and compaction keep progress, never the tool body.
+        const previous = resumeResults && work && history.findLast(m => m.role === 'user' &&
+            !m.sourceWorkId && !m.contextCompaction && m.id !== work.user_message_id);
         const { interruptedTurn } = require('./workRecovery');
         return history.flatMap(m => {
             if (m.role !== 'user' || m.contextCompaction || m.id === work?.user_message_id) return [m];
             const source = inputs.get(m.id);
-            if (source) return [interruptedTurn(this, source, source.messages, work?.principal)];
+            if (source) return [interruptedTurn(this, source, source.messages, work?.principal, previous === m ? work : null)];
             return closed.has(m.sourceWorkId) ? [] : [m];
         });
     }

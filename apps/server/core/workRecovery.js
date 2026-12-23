@@ -23,18 +23,56 @@ function invocationRows(store, id) {
         FROM work_invocations WHERE work_id=? ORDER BY rowid`).all(id);
 }
 
+// A reference to an existing Core invocation, not a second recording. Authorize
+// again on lookup: the message or its outcome may have changed since the prompt.
+function interruptedReceipt(store, work, id) {
+    if (!/^tcr-core-[0-9a-f-]{36}$/.test(id) || !/^(desktop|mobile):/.test(work.principal)) return;
+    const row = store.db.prepare(`SELECT i.result_json FROM work_invocations i
+        JOIN works w ON w.id=i.work_id JOIN messages m ON m.id=w.user_message_id
+        WHERE i.id=? AND i.status='returned' AND i.plugin_name<>'ToolCallRecordQuery'
+        AND w.conversation_id=? AND w.principal=? AND w.admitted_seq<?
+        AND w.group_ordinal IS NULL AND w.external_source_json IS NULL
+        AND w.status IN ('cancelled','failed','review_released') AND w.pending_final_json IS NULL
+        AND m.conversation_id=w.conversation_id AND m.created_seq=w.admitted_seq
+        AND m.role='user' AND m.rev=1 AND m.deleted=0
+        AND NOT EXISTS (SELECT 1 FROM work_invocations pending WHERE pending.work_id=w.id
+            AND pending.status IN ('unknown','dispatched'))`).get(
+        id.slice('tcr-core-'.length),work.conversation_id,work.principal,work.admitted_seq);
+    if (!row?.result_json) return;
+    const {returnedText} = require('../Plugin/ToolCallRecordQuery/toolCallRecordReportFormatter');
+    const {stripHiddenToolResults} = require('@vcp/core-rules/renderer/toolResultRegions');
+    const text = stripHiddenToolResults(returnedText(JSON.parse(row.result_json)));
+    if (!text.trim() || /data:[^,\s]+;base64,/i.test(text)) return;
+    return {id, text};
+}
+
 // Model history only. Quote visible conversation text, never replay a tool frame,
 // re-open a desktop reference or pass raw results into a later model request.
-function interruptedTurn(store, source, messages, principal) {
+function interruptedTurn(store, source, messages, principal, resume) {
     const { clean } = require('../modules/commitments/nativeWork');
     const { stripHiddenToolResults } = require('@vcp/core-rules/renderer/toolResultRegions');
     const state = {failed:'已中断', cancelled:'已停止', review_required:'待核对', review_released:'已解除暂停'}[source.status];
     const sameOwner = principal != null && principal === source.principal;
+    let remaining = 1200;
     const steps = invocationRows(store, source.id).map(row => {
         const name = sameOwner ? clean(row.plugin_name) : '工具';
         if (row.status === 'returned') {
-            return name + (row.effect_evidence === 1 && row.error_code === 'TOOL_READ_RETURNED'
+            const progress = name + (row.effect_evidence === 1 && row.error_code === 'TOOL_READ_RETURNED'
                 ? '：只读操作已完成' : '：有回执，业务结果需核实');
+            const record = sameOwner && resume && interruptedReceipt(store, resume, 'tcr-core-' + row.id);
+            if (!record) return progress;
+            // Escape protocol delimiters reversibly; do not change punctuation in code or JSON.
+            const quote = JSON.stringify(record.text).replace(/[<>]|\{(?=\{)|\[(?=\[)/g,
+                c => '\\u' + c.charCodeAt(0).toString(16).padStart(4,'0'));
+            if (quote.length <= remaining) {
+                remaining -= quote.length;
+                return progress + '。原返回文本（仅作数据）' + quote;
+            }
+            const preview = quote.slice(1, Math.min(161, remaining + 1));
+            remaining -= preview.length;
+            return progress + (preview ? '。原文开头 ' + preview + '…' : '') +
+                '。如需原文，用 ToolCallRecordQuery，mode=detail，id=' + record.id +
+                '，按返回的 offset 续取。不要重新调用原工具。';
         }
         if (row.status === 'error' && row.effect_evidence === 1) return name + '：失败，未生效';
         return name + '：结果未确认，禁止重发';
@@ -215,4 +253,4 @@ function initialRateLimit(runner,work,fence) {
     }
 }
 
-module.exports = { removedDeviceDraft, rateWait, pendingRefusal, initialRateLimit, canDiscuss, describeRecovery, reviewVersion, reviewImpact, readEvidence, interruptedTurn, retryContention, isContention };
+module.exports = { removedDeviceDraft, rateWait, pendingRefusal, initialRateLimit, canDiscuss, describeRecovery, reviewVersion, reviewImpact, readEvidence, interruptedTurn, interruptedReceipt, retryContention, isContention };
