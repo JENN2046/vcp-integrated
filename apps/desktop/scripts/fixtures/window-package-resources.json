@@ -1025,18 +1025,18 @@
     },
     {
       "path": "VCPDistributedServer/Plugin/BladeGame/blade-electron.js",
-      "size": 44681,
-      "sha256": "0d9533d560fc72d76f6fc24412a103ff2600e3103f4326459e2a574496dc9a85"
+      "size": 44608,
+      "sha256": "36cbab8f8e26690e070e0fdee283c35c48fbb9510d10305e221be5eae967a544"
     },
     {
       "path": "VCPDistributedServer/Plugin/BladeGame/blade-preload.js",
-      "size": 1270,
-      "sha256": "49fdcecc3a11f285aef56d55f15f9938c22aba7ea151150851e7d39a9a57731a"
+      "size": 1336,
+      "sha256": "b54a230c16486167699dd53afbcffe479784212867c55ad5fcaeda3e21cef659"
     },
     {
       "path": "VCPDistributedServer/Plugin/BladeGame/blade-service.js",
-      "size": 13879,
-      "sha256": "6235c8ac2c415569182e35b86cfb0fde6de49d725ca28654344d4ed51c53ed0e"
+      "size": 14319,
+      "sha256": "a40a73f112b35d9c5a3b032716667c038e9c93756269fe5a515773ac30e37e49"
     },
     {
       "path": "VCPDistributedServer/Plugin/BladeGame/plugin-manifest.json",
