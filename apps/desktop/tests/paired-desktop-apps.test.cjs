@@ -60,7 +60,7 @@ test('IPC requires the registered top frame, does not reveal credentials, and ac
     const event={sender,senderFrame:sender.mainFrame};
     registerPairedApps({ipcMain,apps:h.apps,owns:(_,s)=>s===sender,embedded:()=>null});
     const call=handlers['native-app:request'];
-    assert.deepEqual(await call(event,{check:true}),{owner:true});
+    assert.deepEqual(await call(event,{check:true}),{paired:true,owner:true});
     assert.equal((await call({...event,senderFrame:{url}},{})).error,'NATIVE_APP_SENDER');
     const task=call(event,{id:'active',path:'/forum/posts'});
     await new Promise(setImmediate);
@@ -80,4 +80,92 @@ test('pairedFetch keeps the raw SSE chunks and releases its listener',async()=>{
     assert.equal(await result.text(),'data: first\n\ndata: [DONE]\n\n');
     assert.equal(off,true);
     assert.equal(await routes.paired({}),false);
+});
+
+test('shared admin connection never borrows a legacy account on refusal or resubmits a write',async()=>{
+    const calls=[];
+    const api={
+        async loadSettings(){assert.fail('paired pages must not read password settings');},
+        async loadForumConfig(){assert.fail('no Basic fallback');},
+        onNativeAppChunk(){return ()=>{};},
+        async nativeAppRequest(input){
+            if(input.check)return {paired:true,owner:false};
+            calls.push(input);
+            return {status:403,text:'{}',type:'application/json'};
+        }
+    };
+    await assert.rejects(routes.adminConnection(api),/Owner/);
+    const request=api.nativeAppRequest;
+    api.nativeAppRequest=opts=>opts.check?{paired:true,owner:true}:request(opts);
+    const admin=await routes.adminConnection(api);
+    assert.equal((await admin.request('/forum/posts',{method:'POST',body:'{}'})).status,403);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].path,'/forum/posts');
+});
+test('standalone forum keeps interactive sign-in, binds UTF-8 Basic to its own server',async t=>{
+    const api={loadSettings:async()=>({vcpServerUrl:'https://example.invalid/v1'})};
+    assert.equal(await routes.adminConnection(api,{interactive:true}),null);
+    const admin=await routes.adminConnection(api,{credentials:{username:'原生',password:'fixture'}});
+    assert.equal(admin.paired,false);
+    let calls=0;
+    t.mock.method(global,'fetch',async (url,opts)=>{
+        assert.equal(url,'https://example.invalid/admin_api/forum/posts');
+        assert.equal(opts.redirect,'error');
+        assert.equal(opts.headers.Authorization,'Basic '+Buffer.from('原生:fixture').toString('base64'));
+        calls++;
+        return new Response('{}');
+    });
+    await admin.request('/forum/posts');
+    assert.throws(()=>admin.request('/../other'));
+    assert.equal(calls,1);
+});
+test('paired forum changes the signature only, without returning or replacing legacy credentials',async t=>{
+    const Module=require('node:module'), handlers={}, original=Module._load;
+    let value={username:'old',password:'fake',rememberCredentials:true,replyUsername:'before'};
+    const files={ensureDir:async()=>{},pathExists:async()=>true,readJson:async()=>value,writeJson:async(_,v)=>{value=v}};
+    t.mock.method(Module,'_load',function(name,...args){
+        if(name==='electron')return {ipcMain:{handle:(key,fn)=>handlers[key]=fn}};
+        if(name==='fs-extra')return files;
+        return original.call(this,name,...args);
+    });
+    const pairedApps={configured:()=>true};
+    require('../modules/ipc/forumHandlers').initialize({USER_DATA_DIR:'/synthetic',pairedApps});
+    const prior={...value};
+    assert.deepEqual(await handlers['load-forum-config'](),{replyUsername:'before'});
+    const result=await handlers['save-forum-config'](null,{replyUsername:'after'});
+    assert.ok(result.success);
+    assert.deepEqual(value,{...prior,replyUsername:'after'});
+});
+test('new domain routes inherit their host scope without giving other documents access',()=>{
+    assert.ok(nativePath('forum','PATCH','/forum/next/abc'));
+    assert.ok(nativePath('memo','GET','/dailynotes/folder/%E4%BA%BA'));
+    for(const role of ['observer','log','desktop','chat','task','memo','translator']){
+        assert.equal(nativePath(role,'PATCH','/forum/next/abc'),false);
+        assert.equal(nativePath(role,'POST','/config/main'),false);
+    }
+});
+
+test('auxiliary model requests use only the selected transport and never submit a chat Work',async()=>{
+    const payload={model:'fixture',messages:[],stream:false};
+    const signal=new AbortController().signal;
+    let calls=0;
+    const api={onNativeAppChunk(){return ()=>{};},async nativeAppRequest(req){
+        calls++;assert.equal(req.path,'/ai/chat');
+        assert.equal(req.headers,undefined);
+        assert.deepEqual(JSON.parse(req.body),payload);
+        return {status:403,text:'{}',type:'application/json'};
+    }};
+    const fail=()=>assert.fail('no fallback');
+    const res=await routes.auxiliaryChat({api,fetcher:fail},payload,signal);
+    assert.equal(res.status,403);
+    assert.equal(calls,1);
+    const apps={chat(opts){calls++;assert.equal(opts.headers,undefined);assert.equal(opts.signal,signal);return new Response('{}')}};
+    await routes.auxiliaryChat({apps,fetcher:fail},payload,signal);
+    assert.equal(calls,2);
+    await routes.auxiliaryChat({url:'https://standalone.invalid',key:'fixture',fetcher:(url,opts)=>{
+        assert.equal(url,'https://standalone.invalid/v1/chat/completions');
+        assert.equal(opts.headers.Authorization,'Bearer fixture');
+        assert.equal(opts.redirect,'error');
+        assert.equal(opts.signal,signal);
+    }},payload,signal);
 });

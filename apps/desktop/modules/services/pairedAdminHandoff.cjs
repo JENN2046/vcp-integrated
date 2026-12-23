@@ -105,4 +105,37 @@ async function beginPairedAdmin({identity,assertCurrent,request,certificate,cloc
         throw fail(error?.status===401||error?.status===403 ? "R3_ADMIN_OWNER_REQUIRED" : "R3_ADMIN_UNAVAILABLE");
     }
 }
-module.exports={beginPairedAdmin,verifyLeaf,COOKIE};
+// Both remote windows use the same TLS pin, but have separate partitions
+// and navigation boundaries. VTrade renews through the desktop session.
+function pinPartition(partition,access){
+    const {X509Certificate}=require("node:crypto");
+    const host=new URL(access.origin).hostname;
+    partition.setCertificateVerifyProc((request,done)=>{
+        let leaf;
+        try{leaf=new X509Certificate(request.certificate.data).fingerprint256;}catch{}
+        done(request.hostname===host&&leaf&&leaf===access.leaf?0:-2);
+    });
+    partition.setPermissionCheckHandler(()=>false);
+    partition.setPermissionRequestHandler((_contents,_permission,done)=>done(false));
+}
+function sessionHeaders(access,method,source={},attachCookie=true){
+    access.assertCurrent();
+    if(access.expiresAt<=Date.now())throw fail("R3_ADMIN_SESSION_EXPIRED");
+    const headers={...source};
+    const write=!["GET","HEAD"].includes(method);
+    for(const key of Object.keys(headers)){
+        const name=key.toLowerCase();
+        if(name==="authorization"||name==="x-r3-admin-csrf"||(attachCookie&&name==="cookie"))delete headers[key];
+        if(write&&name==="origin"){
+            if(headers[key]!==access.origin)throw fail("R3_ADMIN_ORIGIN_DENIED");
+            delete headers[key];
+        }
+    }
+    if(attachCookie)headers.Cookie=COOKIE+"="+access.cookie;
+    if(write){
+        headers.Origin=access.origin;
+        headers["X-R3-Admin-CSRF"]=access.csrf;
+    }
+    return headers;
+}
+module.exports={beginPairedAdmin,verifyLeaf,COOKIE,pinPartition,sessionHeaders};

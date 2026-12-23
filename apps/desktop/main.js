@@ -2077,7 +2077,7 @@ if (!gotTheLock) {
         // open-rag-observer-window handler is registered once above and reuses openRagObserverWindow()
 
         windowHandlers.initialize(mainWindow, openChildWindows);
-        forumHandlers.initialize({ USER_DATA_DIR }); // Initialize forum handlers
+        forumHandlers.initialize({ USER_DATA_DIR, pairedApps }); // Initialize forum handlers
         memoHandlers.initialize({ USER_DATA_DIR }); // Initialize memo handlers
 
         // ⚠️ agentHandlers 必须在 assistantHandlers 之前初始化

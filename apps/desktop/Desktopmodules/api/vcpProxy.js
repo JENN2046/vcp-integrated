@@ -21,13 +21,12 @@
             return false;
         }
         try {
-            const current = await desktopApi.nativeAppRequest?.({});
-            if (current?.paired) {
+            const result = await desktopApi.desktopGetCredentials();
+            if (result?.paired) {
                 pairedCore = true;
-                _vcpApiCredentials = { defaultModel: current.defaultModel };
+                _vcpApiCredentials = { defaultModel: result.desktopWidgetModel };
                 return true;
             }
-            const result = await desktopApi.desktopGetCredentials();
             if (result?.success && result.apiBaseUrl) {
                 _vcpCredentials = {
                     apiBaseUrl: result.apiBaseUrl,
@@ -130,17 +129,9 @@
         requestBody.stream = false;
 
         try {
-            const complete = pairedCore
-                ? options => window.vcpServerRoutes.pairedFetch(desktopApi,'/ai/chat',options)
-                : options => fetch(_vcpApiCredentials.vcpChatUrl,options);
-            const response = await complete({
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${_vcpApiCredentials.vcpApiKey}`,
-                },
-                body: JSON.stringify(requestBody),
-            });
+            const response = await window.vcpServerRoutes.auxiliaryChat(
+                pairedCore ? {api:desktopApi} : {url:_vcpApiCredentials.vcpChatUrl,key:_vcpApiCredentials.vcpApiKey},
+                requestBody);
 
             if (!response.ok) {
                 let errorMsg = `HTTP ${response.status}`;

@@ -69,7 +69,7 @@ test("R3 packaged proxy mechanism serves the actual Core-routed Admin assets onl
     app.use(createAdminAssets({authority:remote.pairedAdmin.authority,logout:remote.pairedAdmin.logout,assetRoot:root}));
     app.use(express.json());
     writeFileSync(path.join(root,"sample.txt"),"sample role");
-    app.use("/admin_api",(req,res,next)=>paired.ownerRead||paired.ownerPanel?remote.pairedAdmin.nativeAuthority(req,res,next):res.sendStatus(401),
+    app.use("/admin_api",remote.pairedAdmin.nativeAuthority,
         require("../../apps/server/routes/admin/agents.js")({agentDirPath:root}));
     let toggles=0;
     app.post("/admin_api/plugins/Test/toggle",(_req,res)=>res.json({toggles:++toggles}));
@@ -103,9 +103,11 @@ test("R3 packaged proxy mechanism serves the actual Core-routed Admin assets onl
             req.on("error",reject);req.end(body?JSON.stringify(body):undefined);
         });
     }
-    assert.equal((await call("/AdminPanel/",{headers:{[HEADER]:"not-a-public-header"}})).status,302);
-    assert.equal(legacyCount,1);
-    assert.equal((await call("/admin_api/check-auth")).status,401);
+    assert.equal((await call("/AdminPanel/",{headers:{[HEADER]:"not-a-public-header"}})).status,403);
+    assert.equal(legacyCount,0);
+    assert.equal((await call("/admin_api/check-auth")).status,403);
+    assert.equal((await call("/admin_api/verify-login",{body:{}})).status,403);
+    assert.equal((await call("/core/api/r3-admin/handoff?extra=1",{body:{}})).status,403);
     const issue="/core/api/r3-admin/handoff",exchange="/core/api/r3-admin/session/exchange";
     const body={audience:AUDIENCE,clientProof:randomBytes(32).toString("base64url")};
     assert.equal((await call(issue,{body,bearer:ordinary.token})).status,403);
@@ -122,13 +124,11 @@ test("R3 packaged proxy mechanism serves the actual Core-routed Admin assets onl
     assert.match((await call("/AdminPanel/assets/css/index-abc.css",{cookie})).raw,/active Admin CSS/);
     assert.equal((await call("/AdminPanel/assets/other/index-abc.js",{cookie})).status,404);
     assert.equal((await call("/admin_api/check-auth",{cookie})).body.authenticated,true);
-    assert.equal((await call("/admin_api/config/main",{cookie})).status,403);
-    paired.ownerRead=true;
+    // The fixture has no config handler. Its native fallback, not a route allowlist, decides.
+    assert.equal((await call("/admin_api/config/main",{cookie})).status,401);
     const toggle="/admin_api/plugins/Test/toggle";
     const write={cookie,body:{enable:false},headers:{"x-r3-admin-csrf":opened.body.csrf}};
-    assert.equal((await call(toggle,write)).status,403);
-    paired.ownerPanel=true;
-    delete paired.ownerRead;
+    assert.equal((await call(toggle,{...write,headers:{...write.headers,authorization:"Basic fixture"}})).status,403);
     for(const patch of [{headers:{}},{headers:{"x-r3-admin-csrf":"A".repeat(43)}},
         {origin:"https://other.invalid"},{direct:true}])
         assert.equal((await call(toggle,{...write,...patch})).status,403);
@@ -178,7 +178,7 @@ test("R3 packaged proxy mechanism serves the actual Core-routed Admin assets onl
     assert.equal((await call(toggle,write)).status,403);
     assert.equal(toggles,1);
     assert.equal((await call("/admin_api/check-auth",{cookie})).status,403);
-    assert.equal(legacyCount,1);
+    assert.equal(legacyCount,0);
 });
 
 test("ingress key cannot be reassigned by a second launcher message or accepted on another path",()=>{
@@ -202,7 +202,8 @@ test("ingress key cannot be reassigned by a second launcher message or accepted 
 });
 
 test("native Owner uses the whole admin router, including new plugin routes, without crossing service boundaries",()=>{
-    const {nativeManagement}=require("../../apps/server/modules/modelConnections/adminIngress.cjs");
+    const {route}=require("../../apps/server/modules/modelConnections/adminIngress.cjs");
+    const nativeManagement=(url,method,headers)=>route(url,method,headers)==="manage";
     const headers={cookie:"__Host-r3-admin=fixture"};
     for(const [method,path] of [
         ["POST","plugins/Demo/toggle"],["POST","config/main"],["POST","server/restart"],

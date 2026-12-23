@@ -110,7 +110,7 @@ test("the production window helper uses an ephemeral isolated partition and keep
     assert.equal(seen.options.webPreferences.session,partition);
     assert.deepEqual(seen.cookie,{url:identity.origin,name:COOKIE,value:cookie,path:"/",secure:true,httpOnly:true,
         sameSite:"strict",expirationDate:access.expiresAt/1000});
-    assert.equal(seen.url,identity.origin+"/AdminPanel/base-config");
+    assert.equal(seen.url,identity.origin+"/AdminPanel/dashboard");
     for(const secret of [pair,ticket,cookie,csrf])assert.equal(seen.url.includes(secret),false);
     assert.deepEqual(seen.popup(),{action:"deny"});
     assert.equal(seen.check(),false);
@@ -136,24 +136,17 @@ test("the production window helper uses an ephemeral isolated partition and keep
     assert.equal(downloadAllowed(identity.origin+"/admin_api/export"),true);
     assert.equal(downloadAllowed("blob:https://other.invalid/test"),false);
     assert.equal(downloadAllowed(identity.origin+"/admin_api/export",{}),false);
-    const prior={...process.env};
-    try {
-        process.env.VCPCHAT_R3_ADMIN_ORIGIN=process.env.VCPCHAT_CORE_REMOTE_ORIGIN=identity.origin;
-        for(const [method,path] of [["PUT","onering-config"],["PATCH","schedules/42"],["DELETE","knowledge/note/fixture"],["POST","agents/fixture.txt?scope=example"]]){
-            const req={method,url:identity.origin+"/admin_api/"+path,webContentsId:1};
-            seen.route(req,x=>assert.equal(x.cancel,false));
-            seen.headers({...req,requestHeaders:{origin:identity.origin}},x=>assert.equal(x.requestHeaders["X-R3-Admin-CSRF"],csrf));
-            seen.headers({...req,requestHeaders:{Origin:"https://other.invalid"}},x=>assert.equal(x.cancel,true));
-        }
-        seen.route({method:"POST",webContentsId:1,url:identity.origin+"/admin_api/verify-login"},x=>assert.equal(x.cancel,true));
-        const socket=identity.origin.replace("https:","wss:");
-        seen.route({method:"GET",webContentsId:1,url:socket+"/VCPlog/browser-notifications?ticket=test"},x=>assert.equal(x.cancel,false));
-        seen.route({method:"GET",webContentsId:1,url:socket+"/core/ws/distributed"},x=>assert.equal(x.cancel,true));
-    } finally {
-        for(const key of ["VCPCHAT_R3_ADMIN_ORIGIN","VCPCHAT_CORE_REMOTE_ORIGIN"]){
-            if(prior[key]===undefined)delete process.env[key];else process.env[key]=prior[key];
-        }
+    // A verified Owner session is sufficient even without Windows launcher flags.
+    for(const [method,path] of [["PUT","onering-config"],["PATCH","schedules/42"],["DELETE","knowledge/note/fixture"],["POST","agents/fixture.txt?scope=example"]]){
+        const req={method,url:identity.origin+"/admin_api/"+path,webContentsId:1};
+        seen.route(req,x=>assert.equal(x.cancel,false));
+        seen.headers({...req,requestHeaders:{origin:identity.origin}},x=>assert.equal(x.requestHeaders["X-R3-Admin-CSRF"],csrf));
+        seen.headers({...req,requestHeaders:{Origin:"https://other.invalid"}},x=>assert.equal(x.cancel,true));
     }
+    seen.route({method:"POST",webContentsId:1,url:identity.origin+"/admin_api/verify-login"},x=>assert.equal(x.cancel,true));
+    const socket=identity.origin.replace("https:","wss:");
+    seen.route({method:"GET",webContentsId:1,url:socket+"/VCPlog/browser-notifications?ticket=test"},x=>assert.equal(x.cancel,false));
+    seen.route({method:"GET",webContentsId:1,url:socket+"/core/ws/distributed"},x=>assert.equal(x.cancel,true));
     seen.headers({method:"POST",webContentsId:1,url:"https://different.invalid/admin_api/model-connections/default",
         requestHeaders:{}},x=>assert.equal(x.cancel,true));
 });

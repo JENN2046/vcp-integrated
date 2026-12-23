@@ -1,5 +1,5 @@
 'use strict';
-const { vcpChatUrl } = require('../utils/vcpServerRoutes');
+const { auxiliaryChat } = require('../utils/vcpServerRoutes');
 const contract = require('../utils/translationContract');
 const languages = { 'zh-CN': '简体中文', en: '英语', ja: '日语' };
 function createTranslation({ pairedApps, getSettings, getTranslatorSettings, getQuality = () => 'balanced', fetcher = fetch }) {
@@ -8,17 +8,14 @@ function createTranslation({ pairedApps, getSettings, getTranslatorSettings, get
         const quality = getQuality();
         const extraRequirements = '保留学术术语、数字和换行结构。KEEP_ 开头的占位符必须原样保留，各出现一次且顺序不变。' +
             (profile === 'tex' ? '这是 LaTeX 源码中的单段文本。只翻译自然语言；不得增加命令、环境、数学分隔符或空行。返回可回填的片段。' : '仅翻译当前阅读块，不添加标题或编号。');
-        const [settings, translator] = await Promise.all([getSettings(), getTranslatorSettings()]);
-        if (!pairedApps?.configured() && (!settings?.vcpServerUrl || !settings?.vcpApiKey)) throw new Error('请先配置 V 翻译使用的 VCP 连接');
+        const apps = pairedApps?.configured() ? pairedApps : null;
+        const [settings, translator] = await Promise.all([apps ? null : getSettings(), getTranslatorSettings()]);
         const requested = contract.resolveModel(translator, quality);
-        const model = pairedApps?.configured() ? pairedApps.model(requested) : requested;
-        const complete = pairedApps?.configured() ? pairedApps.chat : options => fetcher(vcpChatUrl(settings.vcpServerUrl),options);
-        const response = await complete({
-            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90000),
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.vcpApiKey}` },
-            body: JSON.stringify({ model, temperature: 0.2, stream: false, max_tokens: 8192,
-                messages: contract.messages({ text, language: languages[language], extraRequirements }) })
-        });
+        const model = apps ? apps.model(requested) : requested;
+        const response = await auxiliaryChat(apps ? {apps} : {url:settings?.vcpServerUrl,key:settings?.vcpApiKey,fetcher}, {
+            model, temperature: 0.2, stream: false, max_tokens: 8192,
+            messages: contract.messages({ text, language: languages[language], extraRequirements })
+        }, AbortSignal.timeout(90000));
         if (!response.ok) { await response.body?.cancel(); throw new Error(`V 翻译请求失败 (${response.status})`); }
         const chunks = [];
         let size = 0;

@@ -53,9 +53,10 @@ class VTradeClient {
         const options = { method: 'POST', body: JSON.stringify({ action, ...input }), signal: AbortSignal.timeout(this.timeoutMs) };
         let response;
         try {
-            response = paired ? await this.pairedApps.request('/vtrade/api/duel', options)
+            const headers = { 'Content-Type': 'application/json', 'X-VTrade-Request': '1' };
+            response = paired ? await this.pairedApps.request('/vtrade/api/duel', {...options,headers})
                 : await this.fetchImpl(new URL(API, account.origin), { ...options,
-                    headers: { 'Content-Type': 'application/json', 'X-VTrade-Request': '1', Authorization: account.authorization } });
+                    headers: { ...headers, Authorization: account.authorization } });
         } catch (error) {
             throw new VTradeError('NETWORK', `无法连接 VCP 服务器：${error.message}`);
         }

@@ -699,7 +699,7 @@ export async function repairMermaidDiagram({
 
     const headers = { 'Content-Type': 'application/json' };
     const apiKey = typeof settings?.vcpApiKey === 'string' ? settings.vcpApiKey.trim() : '';
-    if (apiKey) {
+    if (!paired && apiKey) {
         headers.Authorization = `Bearer ${apiKey}`;
     }
 

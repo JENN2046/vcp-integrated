@@ -26,15 +26,9 @@ async function open(client) {
     const partition = pairedApps ? 'vcp-vtrade-' + require('node:crypto').randomUUID() : PARTITION;
     const scoped = session.fromPartition(partition);
     if (pairedApps) {
-        const { COOKIE } = require('../../services/pairedAdminHandoff.cjs');
-        const { X509Certificate } = require('node:crypto');
+        const { pinPartition, sessionHeaders } = require('../../services/pairedAdminHandoff.cjs');
         const initial = await pairedApps.session();
-        const host = new URL(origin).hostname;
-        scoped.setCertificateVerifyProc((req, done) => {
-            let leaf;
-            try { leaf = new X509Certificate(req.certificate.data).fingerprint256; } catch {}
-            done(req.hostname === host && leaf && leaf === initial.leaf ? 0 : -2);
-        });
+        pinPartition(scoped, initial);
         scoped.webRequest.onBeforeRequest((details, done) => done({cancel: !within(details.url, origin)}));
         scoped.webRequest.onBeforeSendHeaders(async (details, done) => {
             try {
@@ -42,12 +36,7 @@ async function open(client) {
                 const access = await pairedApps.session();
                 if (!within(details.url, origin) || origin !== access.origin || initial.leaf !== access.leaf)
                     return done({cancel: true});
-                const headers = { ...details.requestHeaders, Cookie: COOKIE+'='+access.cookie };
-                if (details.method === 'POST') {
-                    headers.Origin = origin;
-                    headers['X-R3-Admin-CSRF'] = access.csrf;
-                }
-                done({requestHeaders: headers});
+                done({requestHeaders: sessionHeaders(access, details.method, details.requestHeaders)});
             } catch { done({cancel: true}); }
         });
     } else scoped.webRequest.onBeforeSendHeaders({ urls: [`${origin}/admin_api/vtrade/*`] }, (details, callback) => {

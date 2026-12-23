@@ -5,7 +5,6 @@ const HEADER="x-r3-admin-ingress";
 const LOOPBACK=new Set(["127.0.0.1","::1","::ffff:127.0.0.1"]);
 const CORE=/^\/core\/api\/r3-admin\/(?:handoff|session(?:\/exchange)?|logout)$/;
 const {BROWSER_NOTIFICATION_PATH}=require("../browserNotificationTicket");
-const MODEL=/^\/admin_api\/model-connections(?:\/(?:default|catalog-consent|catalog-refresh|secure-editor))?$/;
 const OWNER_COOKIE=/(?:^|;)\s*__Host-r3-admin(?:=|;|$)/;
 const hasOwnerCookie=headers=>OWNER_COOKIE.test(String(headers.cookie??""));
 
@@ -21,32 +20,22 @@ function panelPath(raw){
         return url.pathname;
     }catch{return null;}
 }
-function nativeApi(url,headers){
-    if(headers.authorization!==undefined||!hasOwnerCookie(headers))return false;
-    const pathname=panelPath(url);
-    return !!pathname && pathname.startsWith("/admin_api/") &&
-        !/^\/admin_api\/(?:model-connections|verify-login|logout|check-auth)(?:\/|$)/i.test(pathname);
-}
-function nativeRead(url,method,headers){
-    return ["GET","HEAD"].includes(method)&&nativeApi(url,headers);
-}
-function nativeManagement(url,method,headers){
-    return ["POST","PUT","PATCH","DELETE"].includes(method)&&nativeApi(url,headers);
-}
+// Shared by the TLS launcher, the Core listener and the native router.
+// Identify the transport only. Owner rights come from the live device grant.
 function route(url,method,headers){
     if(typeof url!=="string")return null;
     if(CORE.test(url)&&["GET","HEAD","POST"].includes(method))return "core";
     if(!hasOwnerCookie(headers)||headers.authorization!==undefined)return null;
     if(method==="GET"&&url.startsWith(BROWSER_NOTIFICATION_PATH+"?"))return "notifications";
-    if(url==="/admin_api/logout"&&method==="POST")return "logout";
-    if(nativeManagement(url,method,headers))return "manage";
-    if(["GET","HEAD"].includes(method)){
-        const path=panelPath(url);
-        if(path==="/admin_api/check-auth")return "state";
-        if(path==="/AdminPanel"||path?.startsWith("/AdminPanel/"))return "asset";
-    }
-    if(MODEL.test(url)&&["GET","HEAD","POST"].includes(method))return "model";
-    return null;
+    const path=panelPath(url);
+    if(!path)return null;
+    const read=method==="GET"||method==="HEAD";
+    if(read&&(path==="/AdminPanel"||path.startsWith("/AdminPanel/")))return "asset";
+    if(read&&path==="/admin_api/check-auth")return "state";
+    if(method==="POST"&&url==="/admin_api/logout")return "logout";
+    if(!path.startsWith("/admin_api/")||/^\/admin_api\/(?:verify-login|logout|check-auth)(?:\/|$)/i.test(path))return null;
+    if(read)return "read";
+    return ["POST","PUT","PATCH","DELETE"].includes(method)?"manage":null;
 }
 function protocolOrigin(origin,pairedOrigin){
     const u=new URL(origin);
@@ -56,7 +45,7 @@ function protocolOrigin(origin,pairedOrigin){
 function value(headers,name){return typeof headers[name]==="string"&&headers[name].length<=8192?headers[name]:"";}
 function target(req,origin){
     const {headers,method}=req,url=req.originalUrl??req.url;
-    const kind=route(url,method,headers)||(nativeRead(url,method,headers)?"read":null);
+    const kind=route(url,method,headers);
     if(!kind||headers.host!==origin.host) return null;
     const from=value(headers,"origin");
     if (from && from!==origin.origin) return null;
@@ -123,7 +112,7 @@ function fromParent(process,origin){
         return verify;
     }
     let verify;
-    if(!process.connected)return ()=>null;
+    if(!process.connected)return null;
     const init=msg=>{
         if(msg?.kind!=="r3-admin:bootstrap"||msg?.origin!==origin||
             typeof msg?.seed!=="string"||!/^[A-Za-z0-9_-]{43}$/.test(msg.seed))return;
@@ -139,24 +128,20 @@ function fromParent(process,origin){
 }
 function routeProxy(req,url,headers,pairedAdmin){
     delete headers[HEADER];
-    const ingressRoute=route(req.url,req.method,req.headers)||
-        ((pairedAdmin?.ownerPanel||pairedAdmin?.ownerRead) && nativeRead(req.url,req.method,req.headers)?"read":null);
-    if(["manage","notifications","logout"].includes(ingressRoute)&&!pairedAdmin?.ownerPanel)return "deny";
-    const ownerSession=hasOwnerCookie(headers);
-    const adminRequest=url.pathname===BROWSER_NOTIFICATION_PATH||/^\/(AdminPanel|admin_api)(\/|$)/.test(url.pathname);
-    if(url.pathname===BROWSER_NOTIFICATION_PATH&&ingressRoute!=="notifications")return "deny";
-    if(ingressRoute==="core"||(ownerSession&&adminRequest)){
-        // Paired credentials have no Basic-auth fallback and can never land on +1.
-        const proof=ingressRoute&&pairedAdmin?.sign(req);
+    // A paired ingress never falls back to the standalone password listener.
+    const path=url.pathname;
+    if(path===BROWSER_NOTIFICATION_PATH||/^\/(?:AdminPanel|admin_api|core\/api\/r3-admin)(?:\/|$)/i.test(path)){
+        if(req.url.split("?")[0]!==path)return "deny";
+        const proof=pairedAdmin?.sign(req);
         if(!proof)return "deny";
         headers[HEADER]=proof;
         return "core";
     }
-    if(ownerSession){
+    if(hasOwnerCookie(headers)){
         const remaining=String(headers.cookie).split(";").filter(c=>!/^\s*__Host-r3-admin(?:=|$)/.test(c)).join(";");
         if(remaining)headers.cookie=remaining;
         else delete headers.cookie;
     }
-    return url.pathname.startsWith("/AdminPanel")?"legacy":"core";
+    return "core";
 }
-module.exports={privateIngressKey,hasOwnerCookie,nativeRead,nativeManagement,HEADER,route,createSigner,createVerifier,fromParent,routeProxy};
+module.exports={privateIngressKey,hasOwnerCookie,HEADER,route,createSigner,createVerifier,fromParent,routeProxy};

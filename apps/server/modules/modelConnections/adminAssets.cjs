@@ -9,12 +9,12 @@ const {route}=require("./adminIngress.cjs");
  * replacement for the standalone Admin Server's existing auth middleware.
  * Pair authority is held in Core. Never forward a paired cookie to port+1.
  */
-function createAdminAssets({authority,assetRoot,models,logout}){
+function createAdminAssets({authority,assetRoot,logout}){
     const serve=express.static(assetRoot,{dotfiles:"deny",fallthrough:false,redirect:false,index:"index.html",cacheControl:false});
     return function isolatedPairedAdmin(req,res,next) {
         const kind=route(req.originalUrl,req.method,req.headers);
         if(kind==="logout")return logout?logout(req,res):res.sendStatus(403);
-        if(!["asset","state","model"].includes(kind))return next();
+        if(!["asset","state"].includes(kind))return next();
         res.set("Cache-Control","no-store");
         res.set("Referrer-Policy","no-referrer");
         res.set("X-Content-Type-Options","nosniff");
@@ -24,7 +24,6 @@ function createAdminAssets({authority,assetRoot,models,logout}){
             return res.status(e.status??403).json({code:/^R3_ADMIN_[A-Z0-9_]+$/.test(e.code||"")?e.code:"R3_ADMIN_SESSION_DENIED"});
         }
         if(kind==="state")return res.status(200).json({authenticated:true,user:{username:"R3 Owner",role:"admin"}});
-        if(kind==="model")return models?models(req,res):res.status(404).json({code:"R3_ADMIN_MODEL_CONNECTIONS_NOT_ENABLED"});
         const saved=req.url;
         // History-mode Vue routes (including plugin/:name/config) all use
         // the same application shell. Static files stay inside the Vue dist.

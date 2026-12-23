@@ -1,37 +1,29 @@
 'use strict';
 
-const { COOKIE } = require('./pairedAdminHandoff.cjs');
+const { sessionHeaders } = require('./pairedAdminHandoff.cjs');
 const { createApplicationSenderGuard } = require('../ipc/applicationSender');
 
-// Each native document keeps its own API surface. Neither the session nor a
-// caller-selected host can cross the preload boundary.
-const pages = [
-    ['forum','Forummodules/forum.html','open-forum-window'],
-    ['memo','Memomodules/memo.html','open-memo-window'],
-    ['task','Agenttaskmodules/task.html','open-task-window'],
-    ['log','Logmodules/log.html','open-log-window'],
-    ['translator','Translatormodules/translator.html','open-translator-window'],
-    ['observer','RAGmodules/RAG_Observer.html'],
-    ['chat','main.html'],
-    ['desktop','Desktopmodules/desktop.html']
-];
+// A renderer can reach its own native resource, never the whole Owner panel.
+// Domain actions and permissions are resolved by the server's native router.
+const pages = {
+    forum: { page:'Forummodules/forum.html', action:'open-forum-window', domains:['forum'], read:['/weather'] },
+    memo: { page:'Memomodules/memo.html', action:'open-memo-window', domains:['dailynotes'] },
+    task: { page:'Agenttaskmodules/task.html', action:'open-task-window', domains:['task-assistant','agent-assistant'] },
+    log: { page:'Logmodules/log.html', action:'open-log-window', read:['/server-log'], post:['/server-log/clear'] },
+    translator: { page:'Translatormodules/translator.html', action:'open-translator-window', chat:true },
+    observer: { page:'RAGmodules/RAG_Observer.html' },
+    chat: { page:'main.html', read:['/weather','/openher-persona/status'], chat:true },
+    desktop: { page:'Desktopmodules/desktop.html', read:['/weather','/dailyhot'], chat:true }
+};
 function nativePath(role, method, path) {
-    if (typeof path !== 'string' || !path.startsWith('/') || /[\\#\x00-\x1f]/.test(path)) return false;
-    if (!URL.canParse(path,'https://localhost')) return false;
-    const url = new URL(path, 'https://localhost');
-    if (url.origin !== 'https://localhost' || url.pathname !== path.split('?')[0]) return false;
-    const p = url.pathname;
-    if (method === 'GET' && p === '/weather') return ['chat','forum','desktop'].includes(role);
-    if (method === 'POST' && path === '/ai/chat') return ['chat','translator','desktop'].includes(role);
-    switch (role) {
-        case 'chat': return method==='GET' && p==='/openher-persona/status';
-        case 'forum': return p.startsWith('/forum/');
-        case 'memo': return p.startsWith('/dailynotes/');
-        case 'task': return /^\/(?:task-assistant|agent-assistant)\//.test(p);
-        case 'log': return (method==='GET' && p==='/server-log') || (method==='POST' && p==='/server-log/clear');
-        case 'desktop': return method==='GET' && p==='/dailyhot';
-        default: return false;
-    }
+    const scope = pages[role];
+    if (!scope || typeof path !== 'string' || !/^\/[^/]/.test(path) || /[\\#\x00-\x1f]/.test(path)) return false;
+    const pathname = path.split('?')[0];
+    if (new URL(path,'https://localhost').pathname !== pathname) return false;
+    if (method==='POST' && path==='/ai/chat') return !!scope.chat;
+    if (method==='GET' && scope.read?.includes(pathname)) return true;
+    if (method==='POST' && scope.post?.includes(pathname)) return true;
+    return !!scope.domains?.some(domain=>pathname.startsWith('/'+domain+'/'));
 }
 function createPairedApps({runtime,fetchImpl=fetch}) {
     let pending, owner;
@@ -61,16 +53,17 @@ function createPairedApps({runtime,fetchImpl=fetch}) {
         }
         throw Error('R3_ADMIN_SESSION_EXPIRED');
     }
-    async function request(path,{method='GET',body,signal}={}){
+    async function request(path,{method='GET',body,signal,headers}={}){
         const access=await session();
         const url=new URL('/admin_api'+path,access.origin);
         if(url.origin!==access.origin || !url.pathname.startsWith('/admin_api/'))throw Error('NATIVE_APP_PATH');
         const response=await fetchImpl(url.href,{
             method,signal:AbortSignal.any([AbortSignal.timeout(180000),...(signal?[signal]:[])]),redirect:'error',cache:'no-store',
-            headers:{ Cookie:COOKIE+'='+access.cookie,Origin:access.origin,
-                ...(path==='/vtrade/api/duel' && {'X-VTrade-Request':'1'}),
-                ...(method!=='GET' && {'X-R3-Admin-CSRF':access.csrf}),
-                ...(body!==undefined && {'Content-Type':'application/json'})},
+            headers:sessionHeaders(access,method,{
+                ...headers,
+                Origin:access.origin,
+                ...(body!==undefined && {'Content-Type':'application/json'})
+            }),
             body
         });
         if([401,403].includes(response.status))pending=null; // never replay a submission
@@ -94,7 +87,7 @@ function createPairedApps({runtime,fetchImpl=fetch}) {
 }
 
 function registerPairedApps({ipcMain,apps,embedded,owns}){
-    const guards=pages.map(([role,page,action])=>({role,action,
+    const guards=Object.entries(pages).map(([role,{page,action}])=>({role,action,
         valid:createApplicationSenderGuard({pages:[page]})}));
     function caller(event){
         return guards.find(({role,action,valid})=>
@@ -116,7 +109,7 @@ function registerPairedApps({ipcMain,apps,embedded,owns}){
             url.searchParams.set('feed','info');
             const WebSocket=require('ws');
             observers.get(sender)?.close();
-            const ws=new WebSocket(url,{origin:access.origin,headers:{Cookie:COOKIE+'='+access.cookie},
+            const ws=new WebSocket(url,{origin:access.origin,headers:sessionHeaders(access,'GET'),
                 handshakeTimeout:15000,followRedirects:false});
             observers.set(sender,ws);
             const stop=()=>ws.terminate();
@@ -150,9 +143,9 @@ function registerPairedApps({ipcMain,apps,embedded,owns}){
         const role=caller(event);
         if(!role)return {error:'NATIVE_APP_SENDER'};
         if(options.check){
-            if(!apps.configured())return {owner:false};
-            try {await apps.session();return {owner:true};}
-            catch{return {owner:false};}
+            if(!apps.configured())return {paired:false};
+            try {await apps.session();return {paired:true,owner:true};}
+            catch{return {paired:true,owner:false};}
         }
         if(path===undefined)return {paired:apps.configured(),defaultModel:apps.configured()?apps.model():undefined};
         if(!apps.configured() || !['GET','POST','PUT','PATCH','DELETE'].includes(method) ||

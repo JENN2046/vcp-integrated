@@ -97,13 +97,14 @@ function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, mo
             env.VCP_CORE_R3_HOME && process.send &&
             !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
         function bindAdmin(){
-            if (env.VCP_R3_LOCAL_PAIRED_ADMIN!=='1' || !process.send || env.VCP_CORE_PUBLIC_ORIGIN ||
+            // The listener verifies either private launcher IPC or the bound PM2 ingress.
+            if (env.VCP_R3_LOCAL_PAIRED_ADMIN!=='1' || env.VCP_CORE_PUBLIC_ORIGIN ||
                 typeof r3AdminTlsIngress!=='function') return;
             const protocol=require('../modules/modelConnections/pairedAdmin.cjs').attachCoreOwnerAdmin(
                 core.remote,{listener:r3AdminTlsIngress});
             if(!protocol)return;
             core.remote.pairedAdmin=protocol;
-            if(env.VCP_R3_ADMIN_OWNER_READ==='1')core.pairedAdminNative=protocol.nativeAuthority;
+            core.pairedAdminNative=protocol.nativeAuthority;
             core.pairedAdminAssets=require('../modules/modelConnections/adminAssets.cjs').createAdminAssets({
                 authority:protocol.authority,logout:protocol.logout,assetRoot:require('node:path').join(__dirname,'../AdminPanel-Vue/dist')
             });

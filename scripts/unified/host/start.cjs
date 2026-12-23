@@ -72,7 +72,7 @@ function proxy(layout) {
         const url = new URL(req.url, origin);
         if (url.origin !== origin || req.headers.host !== url.host || (req.headers.origin && req.headers.origin !== origin) ||
             (!/^\/(core\/(api|ws)|mobile|admin_api|AdminPanel)(\/|$)/.test(url.pathname) &&
-                !(head && layout.pairedAdmin?.ownerPanel && url.pathname==='/VCPlog/browser-notifications' &&
+                !(head && layout.pairedAdmin && url.pathname==='/VCPlog/browser-notifications' &&
                     req.headers.origin===origin && req.headers.upgrade?.toLowerCase()==='websocket')) ||
             (url.pathname.startsWith('/core/api/human-client') && (cloud?!layout.env.VCP_CORE_R3_DEVICE_ID:!fs.existsSync(path.dirname(host)+'/profile/enrollment.ready')))) {
             return head ? socket.destroy() : socket.writeHead(403).end();
@@ -81,7 +81,7 @@ function proxy(layout) {
         const route = layout.pairedAdmin ?
             require('../../../apps/server/modules/modelConnections/adminIngress.cjs').routeProxy(req,url,headers,layout.pairedAdmin) :
             (url.pathname.startsWith('/AdminPanel') ? 'legacy':'core');
-        if(route==='deny'||(layout.pairedAdmin && route==='legacy'))
+        if(route==='deny')
             return head ? socket.destroy() : socket.writeHead(403).end();
         const target=route==='legacy'?port+1:port;
         const back = http.request({ host: address, port: target, method: req.method, path: url.pathname + url.search, headers });

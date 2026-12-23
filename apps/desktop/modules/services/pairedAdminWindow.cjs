@@ -1,19 +1,15 @@
 "use strict";
 
-const {randomUUID,X509Certificate}=require("node:crypto");
-const {COOKIE}=require("./pairedAdminHandoff.cjs");
-const ownerView=origin=>(process.platform==='win32' && process.env.VCPCHAT_R3_OWNER_BINDING==='1') ||
-    (process.env.VCPCHAT_R3_ADMIN_ORIGIN===origin && process.env.VCPCHAT_CORE_REMOTE_ORIGIN===origin);
+const {randomUUID}=require("node:crypto");
+const {COOKIE,pinPartition,sessionHeaders}=require("./pairedAdminHandoff.cjs");
 const USERS=/^\/AdminPanel(?:\/|$)/;
-const MODELS=/^\/admin_api\/model-connections(?:\/(?:default|catalog-consent|catalog-refresh|secure-editor))?$/;
-function panelWrite(u,method,origin){
-    return (method==="POST"&&MODELS.test(u.pathname)) ||
-        (ownerView(origin)&&["POST","PUT","PATCH","DELETE"].includes(method)&&
-        u.pathname.startsWith("/admin_api/")&&u.pathname!=="/admin_api/verify-login");
-}
 function notification(u,origin){
     return u.protocol==="wss:" && "https://"+u.host===origin &&
-        u.pathname==="/VCPlog/browser-notifications" && ownerView(origin);
+        u.pathname==="/VCPlog/browser-notifications";
+}
+function panelWrite(u,method){
+    return ["POST","PUT","PATCH","DELETE"].includes(method) &&
+        u.pathname.startsWith("/admin_api/") && u.pathname!=="/admin_api/verify-login";
 }
 function urlAt(raw,origin){
     try {
@@ -25,16 +21,7 @@ function prepareAdminWindow(electron,access,{onAllocated}={}){
     const {BrowserWindow,session}=electron;
     access.assertCurrent();
     const partition=session.fromPartition("r3-admin-"+randomUUID(),{cache:false});
-    const host=new URL(access.origin).hostname;
-    // Never affect the application's normal session or system trust. This
-    // short-lived, single-origin partition is pinned to the verified leaf.
-    partition.setCertificateVerifyProc((request,callback)=>{
-        let leaf;
-        try{leaf=new X509Certificate(request.certificate?.data).fingerprint256;}catch{}
-        callback(request.hostname===host&&leaf===access.leaf&&access.expiresAt>Date.now()?0:-2);
-    });
-    partition.setPermissionCheckHandler(()=>false);
-    partition.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
+    pinPartition(partition,access);
     partition.on("will-download",(event,item,source)=>{
         // Retain Electron's user-facing save dialog for native exports.
         try {
@@ -64,26 +51,16 @@ function prepareAdminWindow(electron,access,{onAllocated}={}){
             const u=access.expiresAt>Date.now()?urlAt(details.url,access.origin):null;
             if(details.webContentsId!==window.webContents.id||!u)return callback({cancel:true});
             const read=["GET","HEAD"].includes(details.method);
-            callback({cancel:!(read && (USERS.test(u.pathname)||notification(u,access.origin)||
-                u.pathname==="/admin_api/check-auth"||MODELS.test(u.pathname)||
-                (ownerView(access.origin)&&u.pathname.startsWith("/admin_api/")))||
-                panelWrite(u,details.method,access.origin))});
+            const view=read && (USERS.test(u.pathname)||notification(u,access.origin)||u.pathname.startsWith("/admin_api/"));
+            callback({cancel:!view&&!panelWrite(u,details.method)});
         });
         partition.webRequest.onBeforeSendHeaders((details,callback)=>{
             const u=urlAt(details.url,access.origin);
-            const headers={...details.requestHeaders};
-            for(const key of Object.keys(headers))if(key.toLowerCase()==="x-r3-admin-csrf"||
-                key.toLowerCase()==="authorization")delete headers[key];
             if(details.webContentsId!==window.webContents.id||!u)return callback({cancel:true});
-            if(panelWrite(u,details.method,access.origin)) {
-                for(const key of Object.keys(headers))if(key.toLowerCase()==="origin"){
-                    if(headers[key]!==access.origin)return callback({cancel:true});
-                    delete headers[key];
-                }
-                headers.Origin=access.origin;
-                headers["X-R3-Admin-CSRF"]=access.csrf;
-            }
-            callback({requestHeaders:headers});
+            try {
+                const requestHeaders=sessionHeaders(access, details.method, details.requestHeaders, false);
+                callback({requestHeaders});
+            } catch { callback({cancel:true}); }
         });
         partition.webRequest.onCompleted?.({urls:[access.origin+"/admin_api/logout"]},details=>{
             if(details.webContentsId===window.webContents.id&&details.statusCode===200&&!window.isDestroyed())window.close();
@@ -93,7 +70,7 @@ function prepareAdminWindow(electron,access,{onAllocated}={}){
             await partition.cookies.set({url:access.origin,name:COOKIE,value:access.cookie,
                 path:"/",secure:true,httpOnly:true,sameSite:"strict",expirationDate:access.expiresAt/1000});
             access.assertCurrent();
-            await window.loadURL(ownerView(access.origin) ? access.origin+'/AdminPanel/dashboard' : access.landingUrl);
+            await window.loadURL(access.origin+'/AdminPanel/dashboard');
         })();
         return {window,ready};
     } catch (e) {

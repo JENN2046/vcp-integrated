@@ -75,9 +75,8 @@ function createAdminProtocol({handoff,listener,workspace,storageId}){
     }
     function nativeAuthority(req,res,next){
         try {
-            const ingress=require("./adminIngress.cjs");
-            const read=ingress.nativeRead(req.originalUrl,req.method,req.headers);
-            if(!read&&!ingress.nativeManagement(req.originalUrl,req.method,req.headers))return res.sendStatus(403);
+            const kind=require("./adminIngress.cjs").route(req.originalUrl,req.method,req.headers);
+            if(kind!=="read"&&kind!=="manage")return res.sendStatus(403);
             if(!handoff.requireSession(info(req,true)).coreAdminOwner)return res.sendStatus(403);
         } catch {return res.status(403).json({code:"R3_ADMIN_OWNER_REQUIRED"});}
         res.locals.vcpAdminName="R3 Owner";
