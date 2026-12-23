@@ -43,12 +43,15 @@ test('simultaneous receipt recovery joins a cold translation; subsequent loads u
     const audio = {type:'image_url',image_url:{url:'data:audio/mpeg;base64,QUJD'}};
     const read = () => plugin.processMessages([{role:'user',content:[audio]}]);
     await plugin.initialize(cfg);
+    assert.equal(plugin.cachedDescription(audio.image_url.url),undefined);
     const [one,two] = await Promise.all([read(),read()]);
     assert.deepEqual(one,two);
     assert.match(one[0].content[0].text,/4217/);
     assert.equal(calls.length,1);
     await plugin.shutdown();
     await plugin.initialize(cfg);
+    assert.match(plugin.cachedDescription(audio.image_url.url),/4217/);
+    assert.equal(plugin.cachedDescription(audio.image_url.url+'AA'),undefined);
     assert.deepEqual(await read(),one);
     assert.equal(calls.length,1);
 });

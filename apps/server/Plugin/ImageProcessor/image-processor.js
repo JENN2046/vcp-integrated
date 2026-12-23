@@ -85,6 +85,18 @@ function normalizeUrl(url) {
     return url.replace(/^(https?:\/\/)localhost([:/].*|$)/i, '$1127.0.0.1$2');
 }
 
+// A lookup never starts a translation or opens a second database. Confirm
+// the exact original media as well as its native index key.
+function cachedDescription(uri, hash = calculateHash(uri)) {
+    try {
+        const text = db?.prepare('SELECT description FROM multimodal_cache WHERE hash = ? AND base64 = ?')
+            .get(hash, uri)?.description;
+        return typeof text === 'string' && text.trim() ? text : undefined;
+    } catch (error) {
+        disableCache(error);
+    }
+}
+
 async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexForLabel, currentConfig) {
     const base64PrefixPattern = /^data:(image|audio|video)\/[^;]+;base64,/;
     const {model, part} = require('./mediaInput').mediaInput(base64DataWithPrefix, currentConfig);
@@ -92,15 +104,10 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
 
     const hash = calculateHash(base64DataWithPrefix);
     
-    // Check SQLite cache
-    try {
-        const cachedRow = db?.prepare('SELECT description FROM multimodal_cache WHERE hash = ?').get(hash);
-        if (cachedRow) {
-            console.log(`[MultiModalProcessor] Cache hit (hash: ${hash}) for media ${mediaIndexForLabel + 1}.`);
-            return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${cachedRow.description}]`;
-        }
-    } catch (dbError) {
-        disableCache(dbError);
+    const cached = cachedDescription(base64DataWithPrefix, hash);
+    if (cached) {
+        console.log(`[MultiModalProcessor] Cache hit (hash: ${hash}) for media ${mediaIndexForLabel + 1}.`);
+        return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${cached}]`;
     }
 
     if (!model || !currentConfig.MultiModalPrompt || !currentConfig.API_Key || !currentConfig.API_URL) {
@@ -223,6 +230,7 @@ async function translate({apiUrl, model, part, currentConfig, hash, base64DataWi
 }
 
 module.exports = {
+    cachedDescription,
     async initialize(initialConfig = {}) {
         translating.clear();
         pluginConfig = initialConfig; 

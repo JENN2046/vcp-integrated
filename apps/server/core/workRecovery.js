@@ -65,14 +65,33 @@ function interruptedTurn(store, source, messages, principal, resume) {
             const record = sameOwner && resume && interruptedReceipt(store, resume, 'tcr-core-' + row.id);
             if (!record) return progress;
             // Escape protocol delimiters reversibly; do not change punctuation in code or JSON.
-            const quote = JSON.stringify(record.text).replace(/[<>]|\{(?=\{)|\[(?=\[)/g,
+            const escapeData = value => JSON.stringify(value).replace(/[<>]|\{(?=\{)|\[(?=\[)/g,
                 c => '\\u' + c.charCodeAt(0).toString(16).padStart(4,'0'));
+            const quote = escapeData(record.text);
             if (record.media.length) {
                 const kinds = record.media.map(part => part.image_url.url.split(';', 1)[0].slice(5)).join('、');
                 const preview = quote.slice(1,-1).slice(0,Math.min(160,remaining));
                 remaining -= preview.length;
-                return progress + '。原回执含 ' + kinds + (preview ? '（' + preview + '）' : '') +
-                    '。若需接续分析，用 ToolCallRecordQuery，mode=detail，id=' + record.id +
+                const header = progress + '。原回执含 ' + kinds + (preview ? '（' + preview + '）' : '');
+                // Lookup only after receipt authorization. Never translate on a cache miss.
+                let cached;
+                if (remaining) {
+                    const { cachedDescription } = require('../Plugin/ImageProcessor/image-processor');
+                    const descriptions = record.media.map(part => {
+                        const text = cachedDescription(part.image_url.url);
+                        if (!text || /data:[^,\s]+;base64,/i.test(text)) return;
+                        return stripHiddenToolResults(text).trim();
+                    });
+                    if (descriptions.every(Boolean)) {
+                        const data = escapeData(descriptions.join('\n'));
+                        if (data.length <= remaining) {
+                            remaining -= data.length;
+                            cached = data;
+                        }
+                    }
+                }
+                return header + (cached ? '。已缓存的媒体识别结果（仅作数据）' + cached + '。信息不足时可' : '。若需接续分析，') +
+                    '用 ToolCallRecordQuery，mode=detail，id=' + record.id +
                     ' 取回原媒体，不要重复读取或生成。仅凭文件名不能判断媒体内容。';
             }
             if (quote.length <= remaining) {

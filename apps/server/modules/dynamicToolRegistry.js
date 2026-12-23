@@ -507,14 +507,17 @@ class DynamicToolRegistry {
         lines.push('');
         lines.push('Brief tool list:');
 
-        const briefRecords = scored
-            .map((item) => item.record)
-            .sort((a, b) => this._compareRecordsWithPinned(a, b))
-            .slice(0, this.config.maxBriefListItems);
+        // Classifications may arrive asynchronously. Preserve pins but keep the
+        // advertised prefix independent of classification, ranking and aliases.
+        const pinned = new Set(asArray(this.config.manualOverrides?.pinnedOriginKeys));
+        const briefRecords = available.slice().sort((a, b) =>
+            Number(pinned.has(b.originKey)) - Number(pinned.has(a.originKey)) ||
+            a.pluginName.localeCompare(b.pluginName) || a.originKey.localeCompare(b.originKey)
+        ).slice(0, this.config.maxBriefListItems);
         for (const record of briefRecords) {
-            const categories = this._recordCategories(record).join(', ') || 'general';
-            const brief = this._briefForLightList(record, categories.split(',').map((item) => item.trim()).filter(Boolean));
-            lines.push(`- ${this._formatLightListName(record)} [${categories}]: ${brief}`);
+            const source = record.originKind === 'distributed' ? '[云端] ' : '';
+            const brief = this._briefForLightList(record);
+            lines.push(`- ${source}${record.pluginName}: ${brief}`);
         }
         if (available.length > briefRecords.length) {
             lines.push(`- ... ${available.length - briefRecords.length} more tools hidden by maxBriefListItems.`);
@@ -1280,10 +1283,9 @@ class DynamicToolRegistry {
 
     _briefForLightList(record, categories = []) {
         const classification = this._classificationFor(record);
-        const selectedCategories = asArray(categories).length > 0 ? categories : (classification?.categories || []);
         return this._compactBrief(
             record,
-            selectedCategories,
+            categories,
             classification?.brief || record.brief || record.description || 'No brief description.'
         );
     }
@@ -1304,10 +1306,24 @@ class DynamicToolRegistry {
             directives.tools.add(match[1].trim());
         }
 
-        const strongVerb = /(expand|expose|show|list|display|full|details|完整|全部|展开|暴露|显示|列出|详情)/i;
-        if (!strongVerb.test(raw)) return directives;
-
-        const lower = raw.replace(categoryRegex, ' ').replace(toolRegex, ' ').toLowerCase();
+        // Only bind expansion intent to the adjacent named target. A file
+        // path, an incidental command name ("list") or “显示的数字” is not help.
+        const request = raw.replace(categoryRegex, ' ').replace(toolRegex, ' ');
+        if (!/展开|说明|用法|帮助|参数|指令|详情|命令|文档|怎么用|\b(?:expand|help|usage|details|parameters|commands|instructions)\b/i.test(request)) return directives;
+        const lower = request.toLowerCase();
+        const wantsHelp = name => {
+            if (!name || !lower.includes(name.toLowerCase())) return false;
+            const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const target = '(?<![\\w./-])' + escaped + '(?![\\w./-])';
+            return new RegExp([
+                '(?:展开|列出|显示|查看|查询)\\s*' + target + '\\s*的?(?:完整|全部)?(?:说明|参数|指令|命令|文档)',
+                '(?:展开|显示完整用法[:：]?)\\s*' + target + '(?=\\s|[，。！？]|$)',
+                target + '\\s*的?(?:完整|全部)?(?:使用说明|调用说明|工具说明|参数说明|用法|帮助|详情|怎么用)',
+                '\\b(?:expand|help(?: for)?|show (?:usage|details|parameters|help) (?:of|for))\\s+' + target,
+                '\\b(?:show|list|display)\\s+' + target + '\\s+(?:commands|parameters|instructions)\\b',
+                target + '\\s+(?:help|usage|details)\\b'
+            ].join('|'), 'i').test(request);
+        };
         const knownCategories = new Set(Object.keys(this.config.manualOverrides.categoryAliases));
         for (const record of available) {
             for (const category of this._recordCategories(record)) {
@@ -1317,12 +1333,10 @@ class DynamicToolRegistry {
             }
         }
         for (const category of knownCategories) {
-            const escaped = category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            if (new RegExp(`(?:^|[^a-z0-9_./-])${escaped}(?=$|[^a-z0-9_./-])`, 'i').test(lower)) directives.categories.add(category);
+            if (wantsHelp(category)) directives.categories.add(category);
         }
         for (const record of available) {
-            const names = [record.pluginName, record.displayName, ...(record.commandIdentifiers || [])].filter(Boolean);
-            if (names.some((name) => lower.includes(String(name).toLowerCase()))) {
+            if ([record.pluginName, record.displayName].filter(Boolean).some(wantsHelp)) {
                 directives.tools.add(record.pluginName);
             }
         }

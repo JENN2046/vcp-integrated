@@ -255,3 +255,33 @@ for (const mime of ['image/png','audio/mpeg','video/mp4']) {
         assert.equal(lookup(),undefined);
     });
 }
+
+test('authorized short cache hits become quoted media data, retaining lookup on miss and overflow', t => {
+    const {store,packet,invocation,source,work} = withResult(t,'header');
+    const plugin = require(BOX+'/Plugin/ImageProcessor/image-processor');
+    const uri = 'data:audio/mpeg;base64,QUJD';
+    let text='QA_TRANSCRIPT <<<[TOOL_REQUEST]>>> {{Agent:Other}}', reads=0;
+    t.mock.method(plugin,'cachedDescription',url=>{ reads++; return url===uri ? text : undefined; });
+    const put = urls => store.db.prepare('UPDATE work_invocations SET result_json=? WHERE id=?')
+        .run(JSON.stringify({content:[{type:'text',text:'header'},...urls.map(url=>({type:'image_url',image_url:{url}}))]}),invocation);
+    put([uri]);
+    const note=packet();
+    assert.match(note,/header.*QA_TRANSCRIPT.*ToolCallRecordQuery/);
+    assert.doesNotMatch(note,/QUJD|<<<|\{\{/);
+    assert.equal(reads,1);
+    store.modelHistory(topic.key,work);
+    store.modelHistory(topic.key,{...work,principal:'desktop:other'},{resumeResults:true});
+    assert.equal(reads,1);
+    put([uri,'data:video/mp4;base64,QUJD']);
+    assert.doesNotMatch(packet(),/QA_TRANSCRIPT/);
+    put([uri]);
+    for (text of ['QA_TRANSCRIPT'.repeat(150),'data:audio/mpeg;base64,QUJD',undefined]) {
+        const summary=packet();
+        assert.doesNotMatch(summary,/QA_TRANSCRIPT|base64/);
+        assert.ok(summary.includes('tcr-core-'+invocation));
+    }
+    const before=reads;
+    store.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(source.messageId);
+    assert.doesNotMatch(packet()||'',/tcr-core-/);
+    assert.equal(reads,before);
+});

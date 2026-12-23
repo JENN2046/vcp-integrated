@@ -108,3 +108,25 @@ test('paired desktops with the same tool name see and resolve only their own reg
     a.socket.close();await once(a.socket,'close');
     native.runCoreTurn(a.scope,()=>assert.equal(pm.getPlugin('Common'),undefined));
 });
+
+test('brief preserves source and names across classification changes, only explicit help expands',async()=>{
+    const r=new registry.DynamicToolRegistry();
+    const a={...demo('FileOperator','FILE_DETAIL'),displayName:'[云端] 文件操作',isDistributed:true,serverId:'mac'};
+    const b={...demo('Alpha','OTHER_DETAIL'),displayName:'Alpha别名'};
+    const pm={sourceServerId:'mac',plugins:new Map([[a.name,a],[b.name,b]])};
+    Object.assign(r.config,{maxExpandedPlugins:0,maxInjectionChars:10000});
+    const render=text=>r.buildInjection({pluginManager:pm,messages:[{role:'user',content:text}]});
+    const brief=await render('继续');
+    assert.match(brief,/- Alpha: short\n- \[云端\] FileOperator: short/);
+    assert.doesNotMatch(brief,/别名|文件操作|_DETAIL/);
+    r.categories.set('local:Alpha',{categories:['zzz','ccc'],brief:'short'});
+    r.categories.set('distributed:mac:FileOperator',{categories:['aaa'],brief:'short'});
+    for (const text of ['FileOperator 读取 /Alpha/list.png，识别显示的数字。','请列出 FileOperator 读取的文件','display full list FileOperator','FileOperator 参数齐全，只显示结果','继续']) {
+        assert.equal(await render(text),brief);
+    }
+    for (const text of ['展开 FileOperator','显示 FileOperator 的完整参数','FileOperator 怎么用','show usage for FileOperator','[[VCPDynamicTools:tool=FileOperator]]']) {
+        const full=await render(text);
+        assert.match(full,/FILE_DETAIL/);
+        assert.doesNotMatch(full,/OTHER_DETAIL/);
+    }
+});
