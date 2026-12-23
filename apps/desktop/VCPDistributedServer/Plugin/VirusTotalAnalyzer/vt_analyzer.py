@@ -19,7 +19,8 @@ class LocalFileNotFoundError(Exception):
         self.failed_parameter = failed_parameter
 
 # --- 配置和常量 ---
-LOG_FILE = "VTAnalyzer.log"
+PROFILE = os.environ.get("VCPCHAT_APP_DATA_DIR")
+LOG_FILE = os.path.join(PROFILE, "diagnostics", "VTAnalyzer.log") if PROFILE else "VTAnalyzer.log"
 VT_API_BASE = "https://www.virustotal.com/api/v3"
 PLUGIN_NAME = "VirusTotalAnalyzer"
 
@@ -33,6 +34,8 @@ def log_event(level, message, data=None):
         except Exception:
             log_entry += f" | Data: [Unserializable Data]"
     try:
+        if PROFILE:
+            os.makedirs(os.path.dirname(LOG_FILE), mode=0o700, exist_ok=True)
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.write(log_entry + "\n")
     except Exception as e:

@@ -53,3 +53,29 @@ test('非法动作返回业务错误，同一绑定可修正；传输/磁盘错�
         ...args, command: 'SubmitAction', action: 'disk', submissionId: 'x',
     }), /disk unavailable/);
 });
+test('pre-submit validation is returned, storage and post-submit errors remain failures', async () => {
+    const { createSignatureAuthorizer } = require('../modules/game/gameSeatResolver');
+    const { GameService } = require('../modules/services/gameService');
+    const real = new GameService({ appDataRoot: __dirname });
+    const adapter = new GameToolAdapter({ gameService: real, authorize: createSignatureAuthorizer(real) });
+    const invalid = decode(await adapter.processToolCall({ command: 'GetObservation', matchId: 'invalid' }));
+    assert.equal(invalid.code, 'INVALID_MATCH');
+    assert.equal(invalid.stateChanged, false);
+    const fixture = {
+        async read(id) {
+            if (id === 'm') return {matchId:id, seats:[]};
+            throw Object.assign(new Error('untrusted path'), { code:id });
+        },
+        async submit() { throw Object.assign(new Error('late failure'), {code:'INVALID_MATCH'}); },
+    };
+    const game = new GameToolAdapter({gameService:fixture, authorize:createSignatureAuthorizer(fixture)});
+    for (const [matchId,code] of [['ENOENT','MATCH_NOT_FOUND'],['m','INVALID_SEAT_SIGNATURE']]) {
+        const result = decode(await game.processToolCall({...args,matchId,command:'SubmitAction'}));
+        assert.equal(result.stateChanged,false);
+        assert.equal(result.code,code);
+        assert.doesNotMatch(result.message,/untrusted path/);
+    }
+    await assert.rejects(game.processToolCall({...args, matchId:'EIO'}), {code:'EIO'});
+    const late = new GameToolAdapter({gameService:fixture, authorize:async()=>binding});
+    await assert.rejects(late.processToolCall({...args,command:'SubmitAction'}),/late failure/);
+});

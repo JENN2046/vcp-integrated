@@ -32,7 +32,12 @@ class AlarmWindow:
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.root.config(bg=self.transparent_color)
-        self.root.attributes("-transparentcolor", self.transparent_color)
+        if self.root.tk.call('tk', 'windowingsystem') == 'win32':
+            self.root.attributes("-transparentcolor", self.transparent_color)
+        else:
+            self.transparent_color = self.theme["main_bg_hex"]
+            self.root.configure(bg=self.transparent_color)
+        self.root.bind("<Escape>", lambda event: self.close())
         
         # 窗口尺寸：存在提醒事项时适当增高，为正文留出展示空间
         self.window_width = 320
@@ -569,20 +574,27 @@ def create_rounded_rectangle(self, x1, y1, x2, y2, radius=25, **kwargs):
 tk.Canvas.create_rounded_rectangle = create_rounded_rectangle
 
 def main(time_description, audio_path, image_path, reminder_text=""):
-    target_dt = dateparser.parse(time_description, settings={'PREFER_DATES_FROM': 'future'})
+    if time_description.startswith('due-ms='):
+        # The scheduler has already resolved the relative time. A slow launch
+        # must not postpone the reminder or cause a short alarm to be skipped.
+        due_at = int(time_description.split('=', 1)[1]) / 1000
+        time.sleep(max(0, due_at - time.time()))
+    else:
+        # Retain the original standalone command line.
+        target_dt = dateparser.parse(time_description, settings={'PREFER_DATES_FROM': 'future'})
 
-    if not target_dt:
-        print(f"Error: Could not understand the time description: '{time_description}'", file=sys.stderr)
-        return
+        if not target_dt:
+            print(f"Error: Could not understand the time description: '{time_description}'", file=sys.stderr)
+            return
 
-    now = datetime.datetime.now()
-    wait_seconds = (target_dt - now).total_seconds()
+        now = datetime.datetime.now()
+        wait_seconds = (target_dt - now).total_seconds()
 
-    if wait_seconds < 0:
-        print(f"Warning: Parsed time '{target_dt}' is in the past. Alarm will not be set.", file=sys.stderr)
-        return
-        
-    time.sleep(wait_seconds)
+        if wait_seconds < 0:
+            print(f"Warning: Parsed time '{target_dt}' is in the past. Alarm will not be set.", file=sys.stderr)
+            return
+
+        time.sleep(wait_seconds)
 
     root = tk.Tk()
     app = AlarmWindow(root, image_path, audio_path, reminder_text)

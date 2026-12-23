@@ -1,9 +1,12 @@
 'use strict';
 
 // Household signature convention, not cryptographic identity.
+function signatureError(message) {
+    return Object.assign(new Error(message), { code: 'INVALID_SEAT_SIGNATURE' });
+}
 function resolveSeat(seats, signature) {
     if (typeof signature !== 'string' || !signature.trim()) {
-        throw new Error('游戏工具缺少maid/valet署名。');
+        throw signatureError('游戏工具缺少maid/valet署名。');
     }
     const name = signature.trim().toLowerCase();
     const candidates = seats.map((seat, index) => ({ ...seat, index }))
@@ -14,17 +17,23 @@ function resolveSeat(seats, signature) {
         return name.includes(configured) || configured.includes(name);
     });
     if (matches.length !== 1) {
-        throw new Error(matches.length ? '署名同时命中本桌多个座位，请使用完整名字。' : '署名不属于本桌Agent。');
+        throw signatureError(matches.length ? '署名同时命中本桌多个座位，请使用完整名字。' : '署名不属于本桌Agent。');
     }
     return matches[0].index;
 }
 function createSignatureAuthorizer(gameService) {
     return async (args) => {
-        const record = await gameService.read(args.matchId);
+        let record;
+        try {
+            record = await gameService.read(args.matchId);
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+            throw Object.assign(new Error('未找到对局，请核对当前邀请。'), { code: 'MATCH_NOT_FOUND' });
+        }
         const signatures = [args.maid, args.valet].filter(value => typeof value === 'string' && value.trim());
         const seat = resolveSeat(record.seats, signatures[0]);
         if (signatures.some(signature => resolveSeat(record.seats, signature) !== seat)) {
-            throw new Error('maid和valet署名指向不同座位。');
+            throw signatureError('maid和valet署名指向不同座位。');
         }
         if (typeof args.decisionId !== 'string' || !args.decisionId.trim()
             || args.revision === undefined || args.revision === null
