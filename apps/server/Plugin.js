@@ -1684,9 +1684,14 @@ class PluginManager extends EventEmitter {
         return localScope(plugin, () => this._getPluginConfig(plugin))?.revision;
     }
 
-    captureToolBindings() {
-        return Object.fromEntries([...this.plugins].map(([name, plugin]) => [name, this._toolBinding(plugin)])
+    captureToolBindings(target) {
+        const plugins = require('./modules/nodeToolScope').pluginsForDevice(this, target);
+        return Object.fromEntries([...plugins].map(([name, plugin]) => [name, this._toolBinding(plugin)])
             .filter(([, binding]) => binding));
+    }
+
+    requestToolScope() {
+        return require('./modules/nodeToolScope').createNodeToolScope(this);
     }
 
     toolAvailability(plugin) {
@@ -1956,7 +1961,11 @@ class PluginManager extends EventEmitter {
 
     getPlugin(name) {
         const coreMemory = coreHistoryTools.includes(name) && nativeExecution.currentCoreMemory();
-        return this.plugins.get(name) || ((name === 'TopicSponsor' && nativeExecution.currentCoreSponsor() || coreMemory)
+        const target = nativeExecution.currentNotificationTarget();
+        const registered = target && !coreMemory && !(name === 'TopicSponsor' && nativeExecution.currentCoreSponsor())
+            ? require('./modules/nodeToolScope').pluginsForDevice(this, target).get(name)
+            : this.plugins.get(name);
+        return registered || ((name === 'TopicSponsor' && nativeExecution.currentCoreSponsor() || coreMemory)
             ? { name, pluginType: 'hybridservice', isDistributed: true, communication: { protocol: 'direct' } }
             : undefined);
     }
@@ -2144,7 +2153,7 @@ class PluginManager extends EventEmitter {
         const localRoute = nativeExecution.isCoreTurn() && (
             (['DeepMemo', 'TopicMemo'].includes(toolName) && nativeExecution.currentCoreMemory()) ||
             (toolName === 'TopicSponsor' && nativeExecution.currentCoreSponsor()));
-        const sameTarget = () => !!localRoute || (!binding || (this.plugins.get(toolName) === plugin && this._toolBinding(plugin) === binding)) &&
+        const sameTarget = () => !!localRoute || (!binding || (this.getPlugin(toolName) === plugin && this._toolBinding(plugin) === binding)) &&
             (bindings ? (Object.hasOwn(bindings, toolName) ? bindings[toolName] : undefined) === binding
                 : !binding || !nativeExecution.isCoreTurn());
         const refuse = message => {
@@ -3278,6 +3287,7 @@ class PluginManager extends EventEmitter {
     }
     // --- 新增分布式插件管理方法 ---
     registerDistributedTools(serverId, tools, transport = {}) {
+        const registrations = new Map();
         if (this.debugMode) console.log(`[PluginManager] Registering ${tools.length} tools from distributed server: ${serverId}`);
         for (const toolManifest of tools) {
             if (!toolManifest.name || !toolManifest.pluginType || !toolManifest.entryPoint) {
@@ -3307,6 +3317,7 @@ class PluginManager extends EventEmitter {
                 ? rawDisplayName
                 : `[云端] ${rawDisplayName}`;
 
+            registrations.set(normalizedManifest.name, normalizedManifest);
             this.plugins.set(normalizedManifest.name, normalizedManifest);
             console.log(`[PluginManager] Registered distributed tool: ${normalizedManifest.displayName} (${normalizedManifest.name}) from ${serverId}`);
         }
@@ -3314,6 +3325,7 @@ class PluginManager extends EventEmitter {
         this.buildVCPDescription();
         this._scheduleJevRegistryRebuild('distributed_register');
         this.emit('tools_changed', { reason: 'distributed_register', serverId });
+        return registrations;
     }
 
     unregisterAllDistributedTools(serverId) {

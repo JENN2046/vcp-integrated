@@ -69,7 +69,9 @@ class CoreService {
         this.defaultAgentModel = defaultAgentModel?.trim() || null;
         this.observers = new Set();
         this.store = new CoreStore(filename, workspace);
-        this.store.captureToolBindings = () => chat?.config?.pluginManager?.captureToolBindings?.();
+        this.store.captureToolBindings = principal => chat?.config?.pluginManager?.captureToolBindings?.(
+            remoteConfig && principal?.startsWith('desktop:')
+                ? { deviceId: principal.slice(8), workspace, storageId: this.store.storageId } : undefined);
         try {
             this.local = new (require('./localWorkspace').LocalWorkspace)(this.store, workspace, agentManager);
             if (remoteConfig) {

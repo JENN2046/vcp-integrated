@@ -1075,7 +1075,7 @@ async function handleDistributedServerMessage(serverId, message) {
                 serverEntry.coreContext = message.data.tools.some(tool => tool.name === 'internal_core_context');
                 const { platform, fileScope } = message.data.capabilities || {};
                 const verifiedChannel = serverEntry.ws.coreWsBinding?.channel === 'distributed';
-                pluginManager.registerDistributedTools(serverId, externalTools, {
+                serverEntry.toolManifests = pluginManager.registerDistributedTools(serverId, externalTools, {
                     platform, ...(verifiedChannel && fileScope?.version === 1 &&
                         /^[a-f0-9]{64}$/.test(fileScope.revision) &&
                         ['ready', 'unconfigured', 'empty', 'invalid'].includes(fileScope.state) &&
@@ -1216,7 +1216,9 @@ async function handleDistributedServerMessage(serverId, message) {
             if (binding?.scope) {
                 const receipt = message.data.fileReceipt;
                 if (receipt?.invocationId !== binding.invocationId || receipt.revision !== binding.scope.revision ||
-                    pluginManager.getPlugin(binding.plugin.name) !== binding.plugin) break;
+                    (pending.server.toolManifests
+                        ? pending.server.toolManifests.get(binding.plugin.name)
+                        : pluginManager.getPlugin(binding.plugin.name)) !== binding.plugin) break;
                 try { binding.report('desktop', receipt.items, message.data.status); }
                 catch { break; } // Invalid or stale frames cannot consume the pending call.
             }
@@ -1448,6 +1450,12 @@ function findServersByConnectionIp(ip) {
     return list.reverse();
 }
 
+// Use the authenticated Core binding, never a device id from the model.
+function getCoreDesktopManifests(target) {
+    const connected = [...distributedServers].filter(([id]) => matchesCoreDesktop(id, target));
+    return connected.length === 1 ? connected[0][1].toolManifests : undefined;
+}
+
 function matchesCoreDesktop(serverId, target) {
     const socket = distributedServers.get(serverId)?.ws;
     const binding = socket?.coreWsBinding;
@@ -1551,6 +1559,7 @@ module.exports = {
     findServersByReportedIp,
     findServersByConnectionIp,
     getDistributedServerSnapshot,
+    getCoreDesktopManifests,
     matchesCoreDesktop,
     formatDistributedServerListForPrompt,
     shutdown,

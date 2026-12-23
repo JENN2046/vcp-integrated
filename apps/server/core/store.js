@@ -362,7 +362,7 @@ class CoreStore {
                 externalSource || sourceMessageId || desktopReferences?.length || attachments?.length))
                 throw failure('WORK_REVIEW_REQUIRED');
             const frozen = blocked ? {reviewDiscussion:1,model:config.model} :
-                {...config,toolBindings:this.captureToolBindings?.()};
+                {...config,toolBindings:this.captureToolBindings?.(principal)};
             const group = topic.ownerType === 'group';
             const ordinal = group ? this.nextGroupOrdinal(topic.key) : null;
             if (input.redo && !config.regenerateReply) {

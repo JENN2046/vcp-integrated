@@ -185,6 +185,7 @@ function scanJevStructure(raw) {
         i++;
     }
 
+    withoutSlots = withoutSlots.replace(/｛\s*(查询指令|指令查询)\s*｝/g, '{$1}');
     let withoutCategories = '';
     i = 0;
     while (i < withoutSlots.length) {
@@ -301,6 +302,12 @@ class JevToolCallExp {
             actionSkeleton,
             actionText
         } = scanned;
+        if (categories.some(label => ['查询指令', '指令查询'].includes(label))) {
+            if (categories.length !== 1 || backtickTools.length !== 1 || quotedTools.length !== 1 || primary.length || rawConstraints.length) {
+                throw new Error('请使用 {查询指令} `插件名`，一次查询一个插件。');
+            }
+            return { ...scanned, raw, categoryKey: 'tool_query' };
+        }
 
         const imageUrls = [];
         const semanticConstraints = [];
@@ -469,6 +476,21 @@ class JevToolCallExp {
         return [toolKey, tool.plugin, ...(tool.aliases || [])];
     }
 
+    queryToolNames(input, plugins) {
+        if (plugins.has(input)) return [input];
+        const key = normalizeAlias(input);
+        if (!key) return [];
+        const names = [...plugins.keys()].filter(name => normalizeAlias(name) === key);
+        if (names.length) return names;
+        const matches = new Set();
+        for (const category of Object.values(this.config.categories || {})) {
+            for (const [id, tool] of Object.entries(category.tools || {})) {
+                if (plugins.has(tool.plugin) && this._toolAliases(id, tool).some(alias => normalizeAlias(alias) === key)) matches.add(tool.plugin);
+            }
+        }
+        return [...matches];
+    }
+
     _resolveRequestedTools(parsed, category) {
         const selected = [];
         const addTool = toolKey => {
@@ -514,8 +536,9 @@ class JevToolCallExp {
         if (parsed.thirdParty) {
             return this._planThirdParty(parsed, inheritedCall || {}, admitTargets);
         }
-        const category = this.config.categories[parsed.categoryKey];
-        let toolKeys = this._resolveRequestedTools(parsed, category);
+        const query = parsed.categoryKey === 'tool_query';
+        const category = query ? { tools: { query: { plugin: 'ToolQuery' } } } : this.config.categories[parsed.categoryKey];
+        let toolKeys = query ? ['query'] : this._resolveRequestedTools(parsed, category);
 
         // 兼容历史上直接传 args 的调用方式，同时允许 ToolExecutor 传入完整
         // 虚拟调用，以继承 archery、ink、river、vref 等调用级元数据。
@@ -537,7 +560,7 @@ class JevToolCallExp {
 
         // Resolve the complete target set before any semantic-provider I/O.
         // Legacy/native standalone callers omit this optional Core fence.
-        const localOnly = parsed.categoryKey === 'daily_tools' || toolKeys.every(key =>
+        const localOnly = query || parsed.categoryKey === 'daily_tools' || toolKeys.every(key =>
             category.tools[key]?.argumentMode === 'semantic_passthrough');
         const admission = { thirdParty: false, localOnly };
         admitTargets?.(toolKeys.map(key => category.tools[key]?.plugin), admission);
@@ -549,7 +572,9 @@ class JevToolCallExp {
             admitTargets?.([tool.plugin], admission);
             let args;
             const hasArgumentMode = Object.hasOwn(tool, 'argumentMode');
-            if (hasArgumentMode && tool.argumentMode === 'semantic_passthrough') {
+            if (query) {
+                args = { targetTool: parsed.backtickTools[0] };
+            } else if (hasArgumentMode && tool.argumentMode === 'semantic_passthrough') {
                 args = this._buildSemanticPassthroughArgs(toolKey, tool, parsed);
             } else if (hasArgumentMode) {
                 throw new Error('JEV 工具 "' + toolKey + '" 使用了不支持的 argumentMode "' + tool.argumentMode + '"。');

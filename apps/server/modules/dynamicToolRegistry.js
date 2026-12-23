@@ -59,32 +59,6 @@ function normalizeName(value) {
     return String(value || '').trim().toLowerCase();
 }
 
-function extractMessageText(messages) {
-    if (!Array.isArray(messages)) return '';
-    const chunks = [];
-    for (const message of messages.slice(-12)) {
-        if (!message) continue;
-        const content = message.content;
-        if (typeof content === 'string') {
-            chunks.push(content);
-        } else if (Array.isArray(content)) {
-            for (const part of content) {
-                if (!part) continue;
-                if (typeof part === 'string') chunks.push(part);
-                else if (typeof part.text === 'string') chunks.push(part.text);
-                else if (typeof part.content === 'string') chunks.push(part.content);
-            }
-        } else if (content && typeof content === 'object') {
-            try {
-                chunks.push(JSON.stringify(content));
-            } catch {
-                // Ignore non-serializable message fragments.
-            }
-        }
-    }
-    return chunks.join('\n');
-}
-
 function tokenSet(text) {
     const lower = String(text || '').toLowerCase();
     const tokens = new Set();
@@ -467,7 +441,8 @@ class DynamicToolRegistry {
 
     async buildInjection(options = {}) {
         if (!this.config.enabled) return '[Dynamic VCP Tools disabled]';
-        if (options.pluginManager && options.pluginManager !== this.pluginManager) {
+        const scope = options.pluginManager?.sourceServerId ? options.pluginManager : null;
+        if (!scope && options.pluginManager && options.pluginManager !== this.pluginManager) {
             this.pluginManager = options.pluginManager;
             this._bindPluginManagerEvents(this.pluginManager);
         }
@@ -476,9 +451,18 @@ class DynamicToolRegistry {
         }
 
         const messages = options.messages || [];
-        const queryText = extractMessageText(messages);
-        const directives = this._parseDirectives(queryText);
-        const available = this._getAvailableRecords();
+        // System placeholders such as VarToolList are not user requests to expand "list".
+        const { findLastRealUserMessage } = require('./messageProcessor');
+        const intent = findLastRealUserMessage(messages).sanitizedContent;
+        // Keep deliberate template directives without treating VarToolList as a "list" command.
+        const explicit = asArray(messages).filter(m => m?.role === 'system')
+            .flatMap(m => extractTextFromContent(m.content).match(/\[\[VCPDynamicTools:(?:category|tool)=[^\]]+\]\]/gi) || []);
+        const queryText = [intent, ...explicit].join('\n');
+        // A same-name entry in the global catalog may describe another node's methods.
+        const available = scope
+            ? this._extractRecords(scope, new Date().toISOString()).filter(record => record.available)
+            : this._getAvailableRecords();
+        const directives = this._parseDirectives(queryText, available);
         if (available.length === 0) return 'Dynamic VCP Tools: no currently available tools.';
 
         const scored = available.map((record) => ({
@@ -509,6 +493,7 @@ class DynamicToolRegistry {
         }
 
         for (const item of scored) {
+            if (!this.config.maxExpandedPlugins) break;
             if (expandedKeys.size >= this.config.maxExpandedPlugins + directives.tools.size + (directives.categories.size * this.config.maxForcedCategoryPlugins)) break;
             if (item.score <= 0) continue;
             if (expandedKeys.has(item.record.originKey)) continue;
@@ -535,23 +520,28 @@ class DynamicToolRegistry {
             lines.push(`- ... ${available.length - briefRecords.length} more tools hidden by maxBriefListItems.`);
         }
 
-        const expandedRecords = Array.from(expandedKeys)
-            .map((originKey) => this.catalog.get(originKey))
-            .filter((record) => record && record.available)
+        const expandedRecords = available
+            .filter(record => expandedKeys.has(record.originKey))
             .sort((a, b) => this._compareRecordsWithPinned(a, b));
         if (expandedRecords.length > 0) {
             lines.push('');
             lines.push('Expanded tool usage:');
             for (const record of expandedRecords) {
-                lines.push(`--- ${record.displayName || record.pluginName} (${record.pluginName}) ---`);
-                lines.push(await this._expandedDescriptionFor(record, options));
+                const heading = `--- ${record.displayName || record.pluginName} (${record.pluginName}) ---`;
+                const detail = await this._expandedDescriptionFor(record, options);
+                // Don't turn a partial example into an apparent tool contract.
+                if (lines.join('\n').length + heading.length + detail.length + 2 > this.config.maxInjectionChars) {
+                    notices.push(`${record.pluginName}: full instructions omitted (maxInjectionChars).`);
+                    continue;
+                }
+                lines.push(heading, detail);
             }
         }
 
         if (notices.length > 0) {
-            lines.push('');
-            lines.push('Expansion notices:');
-            for (const notice of notices) lines.push(`- ${notice}`);
+            const remaining = this.config.maxInjectionChars - lines.join('\n').length;
+            const noticeText = '\nExpansion notices:\n' + notices.map(notice => '- ' + notice).join('\n');
+            if (noticeText.length < remaining) lines.push(noticeText);
         }
 
         return this._truncateInjection(lines.join('\n'));
@@ -761,7 +751,7 @@ class DynamicToolRegistry {
         const records = [];
 
         for (const manifest of pluginManager.plugins.values()) {
-            if (!manifest || !manifest.name) continue;
+            if (!manifest?.name || manifest.agentCallable === false) continue;
             const commands = asArray(manifest.capabilities?.invocationCommands);
             if (commands.length === 0) continue;
 
@@ -1097,9 +1087,10 @@ class DynamicToolRegistry {
 
     _resolveSmallModelRequestConfig(smallModel = {}) {
         if (!smallModel.enabled || !smallModel.model) return null;
-        const endpoint = normalizeOpenAIChatEndpoint(require('./trustRuntime').upstream().apiUrl);
+        const { apiUrl, apiKey } = require('./trustRuntime').upstream();
+        const endpoint = normalizeOpenAIChatEndpoint(apiUrl);
         if (!endpoint) return null;
-        return { endpoint, apiKey: require('./trustRuntime').upstream().apiKey || '', model: smallModel.model };
+        return { endpoint, apiKey: apiKey || '', model: smallModel.model };
     }
 
     _normalizeClassification(result, record, classifiedBy) {
@@ -1297,7 +1288,7 @@ class DynamicToolRegistry {
         );
     }
 
-    _parseDirectives(text) {
+    _parseDirectives(text, available = this._getAvailableRecords()) {
         const directives = {
             categories: new Set(),
             tools: new Set()
@@ -1316,7 +1307,6 @@ class DynamicToolRegistry {
         const strongVerb = /(expand|expose|show|list|display|full|details|完整|全部|展开|暴露|显示|列出|详情)/i;
         if (!strongVerb.test(raw)) return directives;
 
-        const available = this._getAvailableRecords();
         const lower = raw.replace(categoryRegex, ' ').replace(toolRegex, ' ').toLowerCase();
         const knownCategories = new Set(Object.keys(this.config.manualOverrides.categoryAliases));
         for (const record of available) {
@@ -1378,7 +1368,9 @@ class DynamicToolRegistry {
     }
 
     _classificationFor(record) {
-        return this.categories.get(record.originKey) || this._fallbackClassify(record);
+        const cached = this.categories.get(record.originKey);
+        return cached && (!cached.sourceHash || cached.sourceHash === record.sourceHash)
+            ? cached : this._fallbackClassify(record);
     }
 
     _categoryMatches(actual, requested) {

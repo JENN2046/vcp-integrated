@@ -1164,7 +1164,8 @@ async function replaceOtherVariables(text, model, role, context) {
             processedText = await injectStaticPluginPlaceholders(processedText, context);
         }
 
-        const individualPluginDescriptions = pluginManager.getIndividualPluginDescriptions();
+        const toolScope = pluginManager.requestToolScope?.() || pluginManager;
+        const individualPluginDescriptions = toolScope.getIndividualPluginDescriptions();
         if (processedText.includes('{{VCPDynamicTools}}')) {
             if (context.expandedGlobalPlaceholders && context.expandedGlobalPlaceholders.has('VCPDynamicTools')) {
                 processedText = processedText.replaceAll('{{VCPDynamicTools}}', '');
@@ -1173,7 +1174,7 @@ async function replaceOtherVariables(text, model, role, context) {
                 try {
                     dynamicToolsText = await dynamicToolRegistry.buildInjection({
                         messages: context.messages || context.originalMessages || [],
-                        pluginManager,
+                        pluginManager: toolScope,
                         debugMode: DEBUG_MODE
                     });
                 } catch (error) {
