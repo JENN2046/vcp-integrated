@@ -160,7 +160,7 @@ function resolveFrontendPluginResource(pluginDir, folderName, fileName) {
 
 async function listEnabledFrontendPlugins() {
     const pluginsRoot = path.join(PROJECT_ROOT, 'VCPDistributedServer', 'Plugin');
-    if (!app.isPackaged) await fs.ensureDir(pluginsRoot);
+    if (!distributedPluginState.profileRoot) await fs.ensureDir(pluginsRoot);
     const entries = await fs.readdir(pluginsRoot, { withFileTypes: true });
     const plugins = [];
 
@@ -2595,7 +2595,7 @@ function initialize(params) {
         if (!isPluginManagerSenderAllowed(event)) return { success: false, code: 'PLUGIN_MANAGER_REQUIRED', error: '当前窗口无权管理插件。' };
         try {
             const pluginsRoot = path.join(PROJECT_ROOT, 'VCPDistributedServer', 'Plugin');
-            if (!app.isPackaged) await fs.ensureDir(pluginsRoot);
+            if (!distributedPluginState.profileRoot) await fs.ensureDir(pluginsRoot);
             const entries = await fs.readdir(pluginsRoot, { withFileTypes: true });
             const plugins = [];
 
@@ -2626,7 +2626,7 @@ function initialize(params) {
             if (!data.manifest || typeof data.manifest !== 'object' || Array.isArray(data.manifest)) {
                 throw new Error('Manifest 必须是 JSON 对象');
             }
-            if (app.isPackaged) {
+            if (distributedPluginState.profileRoot) {
                 await distributedPluginState.update(data.folderName, { manifest: data.manifest });
                 return { success: true, restartRequired: true };
             }
@@ -2650,7 +2650,7 @@ function initialize(params) {
         try {
             if (getFeatureName(data.folderName)) return { success: false, error: '应用功能模块没有 config.env' };
             const content = String(data.content ?? '');
-            if (app.isPackaged) {
+            if (distributedPluginState.profileRoot) {
                 await distributedPluginState.update(data.folderName, { configText: content });
                 return { success: true, restartRequired: true };
             }
@@ -2675,7 +2675,7 @@ function initialize(params) {
                 return { success: true, enabled: result.enabled, restartRequired: result.restartRequired };
             }
             const targetEnabled = Boolean(data.enabled);
-            if (app.isPackaged) {
+            if (distributedPluginState.profileRoot) {
                 await distributedPluginState.update(data.folderName, { enabled: targetEnabled });
                 return { success: true, enabled: targetEnabled, restartRequired: true };
             }

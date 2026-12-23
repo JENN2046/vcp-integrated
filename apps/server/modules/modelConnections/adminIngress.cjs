@@ -22,7 +22,28 @@ function nativeRead(url,method,headers){
         return true;
     }catch{return false;}
 }
+// Match native plugin/tool APIs only. Resource names stay encoded until
+// Express and the native route validate them (including toolbox subfolders).
+const MANAGE_POST=[
+    /^plugins\/[^/]+\/(?:toggle|config|description|commands\/[^/]+\/(?:description|metadata))$/,
+    /^plugin-store\/(?:sources|install|uninstall|upload)$/,
+    /^preprocessors\/order$/,
+    /^dynamic-tools\/(?:config|rebuild|override)$/,
+    /^tool-list-editor\/(?:config|export)\/[^/]+$/,
+    /^toolbox\/(?:map|new-file|file\/[^/]+)$/,
+    /^(?:tool-approval-config|jev-tool-review-config|tool-call-records\/config)$/,
+    /^jev\/registry\/(?:policy|rebuild|plan-preview)$/
+];
+const MANAGE_DELETE=/^(?:plugin-store\/sources|tool-list-editor\/config|toolbox\/file)\/[^/]+$/;
+function nativeManagement(url,method,headers){
+    if(!["POST","DELETE"].includes(method)||headers.authorization!==undefined||!hasOwnerCookie(headers)||
+        typeof url!=="string"||url.length>4096||!url.startsWith("/admin_api/")||/[?#\\\x00-\x1f]/.test(url))return false;
+    try{if(new URL(url,"https://127.0.0.1").pathname!==url)return false;}catch{return false;}
+    const path=url.slice("/admin_api/".length);
+    return method==="DELETE"?MANAGE_DELETE.test(path):MANAGE_POST.some(pattern=>pattern.test(path));
+}
 function route(url,method,headers){
+    if(nativeManagement(url,method,headers))return "manage";
     if(typeof url!=="string"||url.length>512||url.includes("?")||url.includes("#"))return null;
     if(CORE.test(url)&&["GET","HEAD","POST"].includes(method))return "core";
     if(!hasOwnerCookie(headers))return null;
@@ -122,7 +143,9 @@ function fromParent(process,origin){
 }
 function routeProxy(req,url,headers,pairedAdmin){
     delete headers[HEADER];
-    const ingressRoute=route(req.url,req.method,req.headers)||(pairedAdmin?.ownerRead && nativeRead(req.url,req.method,req.headers)?"read":null);
+    const ingressRoute=route(req.url,req.method,req.headers)||
+        ((pairedAdmin?.ownerPanel||pairedAdmin?.ownerRead) && nativeRead(req.url,req.method,req.headers)?"read":null);
+    if(ingressRoute==="manage"&&!pairedAdmin?.ownerPanel)return "deny";
     const ownerSession=hasOwnerCookie(headers);
     const adminRequest=/^\/(AdminPanel|admin_api)(\/|$)/.test(url.pathname);
     if(ingressRoute==="core"||(ownerSession&&adminRequest)){
@@ -139,4 +162,4 @@ function routeProxy(req,url,headers,pairedAdmin){
     }
     return url.pathname.startsWith("/AdminPanel")?"legacy":"core";
 }
-module.exports={privateIngressKey,hasOwnerCookie,nativeRead,HEADER,route,createSigner,createVerifier,fromParent,routeProxy};
+module.exports={privateIngressKey,hasOwnerCookie,nativeRead,nativeManagement,HEADER,route,createSigner,createVerifier,fromParent,routeProxy};

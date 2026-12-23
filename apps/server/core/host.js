@@ -103,7 +103,7 @@ function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, mo
                 core.remote,{listener:r3AdminTlsIngress});
             if(!protocol)return;
             core.remote.pairedAdmin=protocol;
-            if(env.VCP_R3_ADMIN_OWNER_READ==='1')core.pairedAdminRead=protocol.readAuthority;
+            if(env.VCP_R3_ADMIN_OWNER_READ==='1')core.pairedAdminNative=protocol.nativeAuthority;
             core.pairedAdminAssets=require('../modules/modelConnections/adminAssets.cjs').createAdminAssets({
                 authority:protocol.authority,assetRoot:require('node:path').join(__dirname,'../AdminPanel-Vue/dist')
             });

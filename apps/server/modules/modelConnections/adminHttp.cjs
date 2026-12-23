@@ -64,18 +64,16 @@ function createAdminProtocol({handoff,listener,workspace,storageId}){
         return res.status(200).json({landingPath:result.landingPath,csrf:result.csrf,expiresAt:result.expiresAt});
     });
     function authority(req){return handoff.requireSession(info(req));}
-    function readAuthority(req,res,next){
+    function nativeAuthority(req,res,next){
         try {
-            if(!verifyRead(req).coreAdminOwner)return res.sendStatus(403);
+            const ingress=require("./adminIngress.cjs");
+            const read=ingress.nativeRead(req.originalUrl,req.method,req.headers);
+            if(!read&&!ingress.nativeManagement(req.originalUrl,req.method,req.headers))return res.sendStatus(403);
+            if(!handoff.requireSession(info(req,read)).coreAdminOwner)return res.sendStatus(403);
         } catch {return res.status(403).json({code:"R3_ADMIN_OWNER_REQUIRED"});}
         res.locals.vcpAdminName="R3 Owner";
         res.set("Cache-Control","no-store");
         return next();
-    }
-    function verifyRead(req){
-        if(!require("./adminIngress.cjs").nativeRead(req.originalUrl,req.method,req.headers))
-            throw fail("R3_ADMIN_READ_DENIED");
-        return handoff.requireSession(info(req,true));
     }
     const status=api((req,res)=>{
         const a=authority(req);
@@ -85,6 +83,6 @@ function createAdminProtocol({handoff,listener,workspace,storageId}){
         res.set("Set-Cookie",handoff.revoke(info(req)));
         return res.status(200).json({ok:true});
     });
-    return Object.freeze({readAuthority,issue,exchange,status,logout,authority});
+    return Object.freeze({nativeAuthority,issue,exchange,status,logout,authority});
 }
 module.exports={createAdminProtocol};

@@ -68,8 +68,11 @@ test("R3 packaged proxy mechanism serves the actual Core-routed Admin assets onl
     app.use("/core/api",remote.router("desktop"));
     app.use(createAdminAssets({authority:remote.pairedAdmin.authority,assetRoot:root}));
     writeFileSync(path.join(root,"sample.txt"),"sample role");
-    app.use("/admin_api",(req,res,next)=>paired.ownerRead?remote.pairedAdmin.readAuthority(req,res,next):res.sendStatus(401),
+    app.use("/admin_api",(req,res,next)=>paired.ownerRead||paired.ownerPanel?remote.pairedAdmin.nativeAuthority(req,res,next):res.sendStatus(401),
         require("../../apps/server/routes/admin/agents.js")({agentDirPath:root}));
+    let toggles=0;
+    app.post("/admin_api/plugins/Test/toggle",(_req,res)=>res.json({toggles:++toggles}));
+    app.delete("/admin_api/tool-list-editor/config/demo",(_req,res)=>res.sendStatus(204));
     app.use((_req,res)=>res.sendStatus(401));
     let lastProof;
     incoming.on("request",(req,res)=>{
@@ -83,11 +86,11 @@ test("R3 packaged proxy mechanism serves the actual Core-routed Admin assets onl
         back.on("error",()=>res.destroy());req.pipe(back);
     });
 
-    function call(route,{body,bearer,cookie,origin=endpoint,direct=false,headers={}}={}){
+    function call(route,{body,bearer,cookie,origin=endpoint,direct=false,headers={},method}={}){
         return new Promise((resolve,reject)=>{
             const transport=direct?http:https;
             const target=direct?"http://127.0.0.1:"+port:endpoint;
-            const req=transport.request(target+route,{method:body?"POST":"GET",ca:certificate,agent:false,
+            const req=transport.request(target+route,{method:method??(body?"POST":"GET"),ca:certificate,agent:false,
                 headers:{host:new URL(endpoint).host,origin,"x-vcp-core-storage-id":store.storageId,
                     ...(body&&{"content-type":"application/json"}),
                     ...(bearer&&{authorization:"Bearer "+bearer}),...(cookie&&{cookie}),...headers}},res=>{
@@ -120,6 +123,18 @@ test("R3 packaged proxy mechanism serves the actual Core-routed Admin assets onl
     assert.equal((await call("/admin_api/check-auth",{cookie})).body.authenticated,true);
     assert.equal((await call("/admin_api/config/main",{cookie})).status,403);
     paired.ownerRead=true;
+    const toggle="/admin_api/plugins/Test/toggle";
+    const write={cookie,body:{enable:false},headers:{"x-r3-admin-csrf":opened.body.csrf}};
+    assert.equal((await call(toggle,write)).status,403);
+    paired.ownerPanel=true;
+    delete paired.ownerRead;
+    for(const patch of [{headers:{}},{headers:{"x-r3-admin-csrf":"A".repeat(43)}},
+        {origin:"https://other.invalid"},{direct:true}])
+        assert.equal((await call(toggle,{...write,...patch})).status,403);
+    for(const path of [toggle+"?ticket=x","/admin_api/config/main","/admin_api/server/restart","/admin_api/agents/sample.txt"])
+        assert.equal((await call(path,write)).status,403);
+    assert.equal((await call(toggle,write)).body.toggles,1);
+    assert.equal((await call("/admin_api/tool-list-editor/config/demo",{cookie,method:"DELETE",headers:write.headers})).status,204);
     const role="/admin_api/agents/sample.txt?page=1";
     assert.equal((await call(role,{cookie})).body.content,"sample role");
     assert.equal((await call(role,{cookie,direct:true})).status,403);
@@ -132,6 +147,8 @@ test("R3 packaged proxy mechanism serves the actual Core-routed Admin assets onl
     store.db.prepare("DELETE FROM mobile_sessions WHERE id=?").run(owner.id);
     assert.equal((await call("/AdminPanel/",{cookie})).status,403);
     assert.equal((await call(role,{cookie})).status,403);
+    assert.equal((await call(toggle,write)).status,403);
+    assert.equal(toggles,1);
     assert.equal((await call("/admin_api/check-auth",{cookie})).status,403);
     assert.equal(legacyCount,1);
 });
@@ -154,4 +171,28 @@ test("ingress key cannot be reassigned by a second launcher message or accepted 
     assert.equal(v(good),null);
     assert.equal(createVerifier({origin:endpoint,secret:seed})({...raw,socket:{remoteAddress:"192.0.2.25"},
         headers:{...raw.headers,[HEADER]:good}}),null);
+});
+
+test("Owner plugin management covers the native panel without granting general admin writes",()=>{
+    const {nativeManagement}=require("../../apps/server/modules/modelConnections/adminIngress.cjs");
+    const headers={cookie:"__Host-r3-admin=fixture"};
+    const check=(path,method="POST",h=headers)=>nativeManagement("/admin_api/"+path,method,h);
+    for(const path of [
+        "plugins/Demo/toggle","plugins/Demo/config","plugins/Demo/description",
+        "plugins/Demo/commands/%E8%AF%BB%E5%8F%96/metadata","plugins/Demo/commands/Test/description",
+        "plugin-store/sources","plugin-store/install","plugin-store/uninstall","plugin-store/upload",
+        "preprocessors/order","dynamic-tools/config","dynamic-tools/rebuild","dynamic-tools/override",
+        "tool-list-editor/config/sample","tool-list-editor/export/sample","toolbox/map",
+        "toolbox/new-file","toolbox/file/example%2Ftest.txt","tool-approval-config",
+        "jev-tool-review-config","tool-call-records/config","jev/registry/policy",
+        "jev/registry/rebuild","jev/registry/plan-preview"
+    ])assert.equal(check(path),true,path);
+    for(const path of ["plugin-store/sources/demo","tool-list-editor/config/sample","toolbox/file/test.txt"])
+        assert.equal(check(path,"DELETE"),true,path);
+    for(const path of ["server/restart","config/main","verify-login","agents/demo","tool-call-records/clear-all",
+        "plugins/Demo/toggle?key=x","plugins/../toggle","plugins/Demo/commands/Test/other"])
+        assert.equal(check(path),false,path);
+    assert.equal(check("plugins/Demo/toggle","DELETE"),false);
+    assert.equal(check("plugins/Demo/toggle","POST",{}),false);
+    assert.equal(check("plugins/Demo/toggle","POST",{...headers,authorization:"Basic fixture"}),false);
 });

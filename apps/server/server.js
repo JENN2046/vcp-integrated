@@ -787,9 +787,9 @@ const adminAuth = async (req, res, next) => {
     const isAdminPath = req.path.startsWith('/admin_api') || req.path.startsWith('/AdminPanel');
 
     if (isAdminPath) {
-        if (coreHost?.pairedAdminRead && req.path.startsWith('/admin_api/') &&
+        if (coreHost?.pairedAdminNative && req.path.startsWith('/admin_api/') &&
             require('./modules/modelConnections/adminIngress.cjs').hasOwnerCookie(req.headers)) {
-            return coreHost.pairedAdminRead(req,res,next);
+            return coreHost.pairedAdminNative(req,res,next);
         }
         // ========== 新增：允许登录页面和相关资源无需认证 ==========
         const publicPaths = [

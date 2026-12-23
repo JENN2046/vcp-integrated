@@ -11,7 +11,7 @@ function realGuard(standalone,view){
  allowed.closeEmbedded=()=>sessions.clear();return allowed;
 }
 function callback(channel,allow){
- const writes=[],ctx={path,PROJECT_ROOT:root,FEATURE_FOLDER_PREFIX:'feature:',isPluginManagerSenderAllowed:allow,appFeatures:{setEnabled(){writes.push('feature');return {}; }},fs:{ensureDir:async file=>writes.push(['mkdir',file]),writeFile:async file=>writes.push(['write',file]),pathExists:async file=>!file.endsWith('.block'),pathExistsSync:()=>false,move:async(a,b)=>writes.push(['move',a,b])}};
+ const writes=[],ctx={distributedPluginState:{profileRoot:undefined},path,PROJECT_ROOT:root,FEATURE_FOLDER_PREFIX:'feature:',isPluginManagerSenderAllowed:allow,appFeatures:{setEnabled(){writes.push('feature');return {}; }},fs:{ensureDir:async file=>writes.push(['mkdir',file]),writeFile:async file=>writes.push(['write',file]),pathExists:async file=>!file.endsWith('.block'),pathExistsSync:()=>false,move:async(a,b)=>writes.push(['move',a,b])}};
  ctx.getFeatureName=actualNamedFunction(desktop,'getFeatureName',ctx);ctx.isSafePluginFolderName=actualNamedFunction(desktop,'isSafePluginFolderName',ctx);ctx.getPluginManagerPluginDir=actualNamedFunction(desktop,'getPluginManagerPluginDir',ctx);ctx.findExistingManifestPath=actualNamedFunction(desktop,'findExistingManifestPath',ctx);
  return {writes,run:event=>actualIpcCallback(desktop,channel,ctx)(event,{folderName:'SyntheticPlugin',content:'SYNTHETIC_ONLY=1',manifest:{name:'SyntheticPlugin'},enabled:false})};
 }
@@ -39,4 +39,34 @@ test('closed/destroyed owners, stale frames, wrong documents and missing embedde
  allow.closeEmbedded();assert.equal(allow({sender:view,senderFrame:view.mainFrame}),false);
  standalone.isDestroyed=()=>true;assert.equal(allow({sender:standalone,senderFrame:standalone.mainFrame}),false);
  const absent=actualNamedFunction(desktop,'isPluginManagerSenderAllowed',{canUsePluginManagerWindow:()=>false,getEmbeddedAppSessions:()=>null});assert.equal(absent({sender:view,senderFrame:view.mainFrame}),false);
+});
+
+test('unpacked desktop with a profile persists disable, metadata and config through the loader state',async t=>{
+ const fs=require('node:fs/promises'),{createPluginState}=require('../VCPDistributedServer/pluginState.cjs');
+ const base=await fs.mkdtemp(path.join(require('node:os').tmpdir(),'vcp-profile-'));
+ t.after(()=>fs.rm(base,{recursive:true,force:true}));
+ const pluginRoot=path.join(base,'plugins'),profileRoot=path.join(base,'profile'),folderName='Example';
+ const dir=path.join(pluginRoot,folderName),file=path.join(dir,'plugin-manifest.json.block');
+ const source=JSON.stringify({name:folderName,description:'default'});
+ await fs.mkdir(dir,{recursive:true});await fs.writeFile(file,source);
+ const state=()=>createPluginState({profileRoot,pluginRoot});
+ await state().update(folderName,{enabled:true});
+ async function apply(channel,data){
+   const cb=actualIpcCallback(desktop,'plugin-manager-'+channel,{app:{isPackaged:false},getFeatureName:()=>null,
+     distributedPluginState:state(),isPluginManagerSenderAllowed:()=>true});
+   const result=await cb({},{folderName,...data});
+   assert.equal(result.success,true,result.error);
+   assert.equal(result.restartRequired,true);
+ }
+ await apply('set-plugin-enabled',{enabled:false});
+ await apply('save-config-env',{content:'SAMPLE=true'});
+ await apply('save-manifest',{manifest:JSON.parse('{"name":"Example","description":"changed"}')});
+ const fresh=await state().read(folderName);
+ assert.equal(fresh.enabled,false);
+ assert.equal(fresh.configEnvContent,'SAMPLE=true');
+ assert.equal(fresh.manifest.description,'changed');
+ await apply('set-plugin-enabled',{enabled:true});
+ assert.equal((await state().read(folderName)).enabled,true);
+ assert.deepEqual(await fs.readdir(dir),['plugin-manifest.json.block']);
+ assert.equal(await fs.readFile(file,'utf8'),source);
 });
