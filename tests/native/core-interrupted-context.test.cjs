@@ -235,3 +235,23 @@ test('native structured returns retain business fields but not sensitive or host
     assert.equal(JSON.parse(text).mode,'original');
     assert.doesNotMatch(text,/HIDDEN/);
 });
+
+for (const mime of ['image/png','audio/mpeg','video/mp4']) {
+    test('interrupted '+mime+' is resolved only through the scoped receipt, never a public URL', t => {
+        const { store, packet, lookup, invocation, work } = withResult(t,'header');
+        const put = value => store.db.prepare('UPDATE work_invocations SET result_json=? WHERE id=?')
+            .run(JSON.stringify(value),invocation);
+        const media = {type:'image_url',image_url:{url:'data:'+mime+';base64,QUJD'}};
+        const remote = {type:'image_url',image_url:{url:'https://example.invalid/private'}};
+        put({content:[remote,media]});
+        assert.ok(packet().includes('tcr-core-'+invocation));
+        assert.ok(packet().includes(mime));
+        assert.doesNotMatch(packet(),/base64|QUJD|example.invalid/);
+        assert.equal(lookup({...work,principal:'desktop:another'}),undefined);
+        const { formatReturnPage } = require(BOX+'/Plugin/ToolCallRecordQuery/toolCallRecordReportFormatter');
+        assert.deepEqual(formatReturnPage(lookup(),{}).content.slice(1),[media]);
+        assert.equal(formatReturnPage(lookup(),{offset:1}).content.length,1);
+        put({content:[remote],details:{media}});
+        assert.equal(lookup(),undefined);
+    });
+}

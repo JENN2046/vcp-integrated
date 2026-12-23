@@ -27,6 +27,8 @@ const CONFIG_PATH = path.join(__dirname, '..', 'multimodal-config.json');
 
 const FIELD_DEFAULTS = Object.freeze({
     MultiModalModel: '',
+    MultiModalAudioModel: '',
+    MultiModalVideoModel: '',
     MultiModalPrompt: '',
     MediaInsertPrompt: '服务器已处理多模态数据，VCP系统已自动提取多模态数据信息，信息元如下——',
     MultiModalModelOutputMaxTokens: 50000,
@@ -44,7 +46,7 @@ const INTEGER_FIELDS = new Set([
 ]);
 
 const STRING_FIELDS = new Set([
-    'MultiModalModel',
+    'MultiModalModel', 'MultiModalAudioModel', 'MultiModalVideoModel',
     'MultiModalPrompt',
     'MediaInsertPrompt'
 ]);
@@ -81,6 +83,8 @@ function normalizeForceTranslateArray(raw) {
 
 function readEnvDefaults() {
     return {
+        MultiModalAudioModel: process.env.MultiModalAudioModel || '',
+        MultiModalVideoModel: process.env.MultiModalVideoModel || '',
         MultiModalModel: process.env.MultiModalModel || FIELD_DEFAULTS.MultiModalModel,
         MultiModalPrompt: process.env.MultiModalPrompt || FIELD_DEFAULTS.MultiModalPrompt,
         MediaInsertPrompt: process.env.MediaInsertPrompt || FIELD_DEFAULTS.MediaInsertPrompt,
@@ -135,6 +139,8 @@ function writeConfigFileSync(config) {
     const json = JSON.stringify({
         ...payload,
         __description: {
+            MultiModalAudioModel: '音频模型，设置后使用 input_audio，留空沿用原协议',
+            MultiModalVideoModel: '视频模型，设置后使用 video_url，留空沿用原协议',
             MultiModalModel: '多模态识别模型 ID（如 gemini-2.5-flash）',
             MultiModalPrompt: '多模态识别系统提示词，发送给多模态模型用于结构化转译',
             MediaInsertPrompt: '识别完成后插入到 user 文本块的引导语',

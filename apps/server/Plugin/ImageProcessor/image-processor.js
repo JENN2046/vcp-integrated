@@ -25,7 +25,7 @@ function mergeWithJsonStore(baseConfig) {
         const merged = { ...baseConfig };
         // 字符串/数字字段：JSON 中存在且非空才覆盖，避免空字符串污染
         const overrideKeys = [
-            'MultiModalModel',
+            'MultiModalModel', 'MultiModalAudioModel', 'MultiModalVideoModel',
             'MultiModalPrompt',
             'MediaInsertPrompt',
             'MultiModalModelOutputMaxTokens',
@@ -87,7 +87,7 @@ function normalizeUrl(url) {
 async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexForLabel, currentConfig) {
     const fetch = await getFetch();
     const base64PrefixPattern = /^data:(image|audio|video)\/[^;]+;base64,/;
-    const pureBase64Data = base64DataWithPrefix.replace(base64PrefixPattern, '');
+    const {model, part} = require('./mediaInput').mediaInput(base64DataWithPrefix, currentConfig);
     const mediaMimeType = (base64DataWithPrefix.match(base64PrefixPattern) || ['data:application/octet-stream;base64,'])[0].replace('base64,', '');
 
     const hash = calculateHash(base64DataWithPrefix);
@@ -104,7 +104,7 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
     }
 
     console.log(`[MultiModalProcessor] Translating media ${mediaIndexForLabel + 1} (hash: ${hash})...`);
-    if (!currentConfig.MultiModalModel || !currentConfig.MultiModalPrompt || !currentConfig.API_Key || !currentConfig.API_URL) {
+    if (!model || !currentConfig.MultiModalPrompt || !currentConfig.API_Key || !currentConfig.API_URL) {
         console.error('[MultiModalProcessor] Multimodal translation config incomplete.');
         return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: 多模态数据转译服务配置不完整]`;
     }
@@ -118,12 +118,12 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
         attempt++;
         try {
             const payload = {
-                model: currentConfig.MultiModalModel,
+                model,
                 messages: [{
                     role: "user",
                     content: [
                         { type: "text", text: currentConfig.MultiModalPrompt },
-                        { type: "image_url", image_url: { url: `${mediaMimeType}base64,${pureBase64Data}` } }
+                        part
                     ]
                 }],
                 max_tokens: currentConfig.MultiModalModelOutputMaxTokens || 50000,
@@ -141,15 +141,24 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
                     'Connection': attempt > 1 ? 'keep-alive' : 'close' 
                 },
                 body: JSON.stringify(payload),
-                timeout: 60000 // 60s timeout for large images/busy servers
+                signal: AbortSignal.timeout(90000)
             });
 
             if (!fetchResponse.ok) {
-                const errorText = await fetchResponse.text();
-                throw new Error(`API call failed (attempt ${attempt}): ${fetchResponse.status} - ${errorText}`);
+                fetchResponse.body?.destroy();
+                lastError = new Error(`Media API HTTP ${fetchResponse.status}`);
+                if ([400, 401, 403, 404, 413, 415, 422].includes(fetchResponse.status)) break;
+                throw lastError;
             }
 
             const result = await fetchResponse.json();
+            if (result.usage) {
+                const {prompt_tokens, completion_tokens, total_tokens, prompt_tokens_details} = result.usage;
+                console.log('[MultiModalProcessor] Usage', JSON.stringify({
+                    hash, model, prompt_tokens, completion_tokens, total_tokens,
+                    cached_tokens: prompt_tokens_details?.cached_tokens
+                }));
+            }
             const description = result.choices?.[0]?.message?.content?.trim();
 
             if (description && description.length >= 20) {

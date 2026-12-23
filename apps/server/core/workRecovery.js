@@ -39,11 +39,14 @@ function interruptedReceipt(store, work, id) {
             AND pending.status IN ('unknown','dispatched'))`).get(
         id.slice('tcr-core-'.length),work.conversation_id,work.principal,work.admitted_seq);
     if (!row?.result_json) return;
-    const {returnedText} = require('../Plugin/ToolCallRecordQuery/toolCallRecordReportFormatter');
+    const {returnedText, returnedMedia} = require('../Plugin/ToolCallRecordQuery/toolCallRecordReportFormatter');
     const {stripHiddenToolResults} = require('@vcp/core-rules/renderer/toolResultRegions');
-    const text = stripHiddenToolResults(returnedText(JSON.parse(row.result_json)));
-    if (!text.trim() || /data:[^,\s]+;base64,/i.test(text)) return;
-    return {id, text};
+    const result = JSON.parse(row.result_json);
+    const media = returnedMedia(result);
+    const text = stripHiddenToolResults(returnedText(result));
+    const safeText = /data:[^,\s]+;base64,/i.test(text) ? '' : text;
+    if (!safeText.trim() && !media.length) return;
+    return {id, text:safeText, media};
 }
 
 // Model history only. Quote visible conversation text, never replay a tool frame,
@@ -64,6 +67,14 @@ function interruptedTurn(store, source, messages, principal, resume) {
             // Escape protocol delimiters reversibly; do not change punctuation in code or JSON.
             const quote = JSON.stringify(record.text).replace(/[<>]|\{(?=\{)|\[(?=\[)/g,
                 c => '\\u' + c.charCodeAt(0).toString(16).padStart(4,'0'));
+            if (record.media.length) {
+                const kinds = record.media.map(part => part.image_url.url.split(';', 1)[0].slice(5)).join('、');
+                const preview = quote.slice(1,-1).slice(0,Math.min(160,remaining));
+                remaining -= preview.length;
+                return progress + '。原回执含 ' + kinds + (preview ? '（' + preview + '）' : '') +
+                    '。若需接续分析，用 ToolCallRecordQuery，mode=detail，id=' + record.id +
+                    ' 取回原媒体，不要重复读取或生成。仅凭文件名不能判断媒体内容。';
+            }
             if (quote.length <= remaining) {
                 remaining -= quote.length;
                 return progress + '。原返回文本（仅作数据）' + quote;

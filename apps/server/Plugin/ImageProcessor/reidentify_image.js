@@ -87,14 +87,17 @@ async function reidentifyMediaByBase64Key(base64Key, mimeType = 'data:applicatio
           // 动态导入 node-fetch
           const fetch = (await import('node-fetch')).default;
 
+          const {model, part} = require('./mediaInput').mediaInput(
+              base64Key.startsWith('data:') ? base64Key : `${mimeType}base64,${base64Key}`,
+              { ...multiModalConfigStore?.getConfig(), MultiModalModel: multiModalModelName });
           const payload = {
-              model: multiModalModelName,
+              model,
               messages: [
                   {
                       role: "user",
                       content: [
                           { type: "text", text: multiModalPromptText },
-                          { type: "image_url", image_url: { url: base64Key.startsWith('data:') ? base64Key : `${mimeType}base64,${base64Key}` } }
+                          part
                       ]
                   }
               ],

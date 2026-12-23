@@ -45,7 +45,7 @@ module.exports = function () {
         }
         try {
             const allowedKeys = [
-                'MultiModalModel',
+                'MultiModalModel', 'MultiModalAudioModel', 'MultiModalVideoModel',
                 'MultiModalPrompt',
                 'MediaInsertPrompt',
                 'MultiModalModelOutputMaxTokens',
