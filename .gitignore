@@ -21,3 +21,5 @@ apps/server/Plugin/NativeSync/mobile-dist/
 **/target/
 
 /apps/server/Plugin/CodeSearcher/CodeSearcher-x86_64-unknown-linux-gnu
+
+/scripts/__pycache__/
