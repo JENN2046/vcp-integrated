@@ -438,6 +438,35 @@ class CoreStore {
             .map(row => this.message(row, true));
     }
 
+    // Only the outbound model view changes. An interrupted user's input is still
+    // visible in chat, searchable by the owner and available to an explicit redo.
+    modelHistory(key, work) {
+        const history = work ? this.history(work) : this.compactionHistory(key);
+        const closed = new Set(), inputs = new Set();
+        // A regeneration or follow-up reuses a user ID. Only the original admission
+        // created that row, and a later completed answer restores its context.
+        const interrupted = this.db.prepare(`SELECT w.id,w.user_message_id
+            FROM works w JOIN messages m ON m.id=w.user_message_id AND m.created_seq=w.admitted_seq
+            WHERE w.conversation_id=? AND w.admitted_seq<=? AND w.group_ordinal IS NULL
+            AND (w.principal GLOB 'desktop:*' OR w.principal GLOB 'mobile:*')
+            AND w.status IN ('failed','cancelled','review_required','review_released')
+            AND w.pending_final_json IS NULL`).all(key, work?.admitted_seq ?? Number.MAX_SAFE_INTEGER);
+        if (!interrupted.length) return history;
+        for (const row of interrupted) {
+            closed.add(row.id);
+            inputs.add(row.user_message_id);
+        }
+        for (const row of this.db.prepare(`SELECT user_message_id FROM works
+            WHERE conversation_id=? AND admitted_seq<=? AND status='completed'
+            AND (principal GLOB 'desktop:*' OR principal GLOB 'mobile:*')`).iterate(
+                key, work?.admitted_seq ?? Number.MAX_SAFE_INTEGER)) {
+            inputs.delete(row.user_message_id);
+        }
+        // Steering rows belong to the old attempt, even after a successful redo.
+        return history.filter(m => m.role !== 'user' || m.contextCompaction ||
+            m.id === work?.user_message_id || (!inputs.has(m.id) && !closed.has(m.sourceWorkId)));
+    }
+
     requireIdleCompaction(key) {
         if (this.db.prepare(`SELECT 1 FROM works WHERE conversation_id=?
             AND status IN ('queued','running','waiting_approval','cancelling','review_required')`).get(key)) {
