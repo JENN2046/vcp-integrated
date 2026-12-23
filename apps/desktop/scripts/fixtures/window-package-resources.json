@@ -100,8 +100,8 @@
     },
     {
       "path": "Agenttaskmodules/task.js",
-      "size": 59326,
-      "sha256": "35ce42549a98ec78df266f22f3cc8c4ff8f72abba821c9e1eb70fb7b9280e987"
+      "size": 58102,
+      "sha256": "0dd0bc2ef463c366accc1c04ccc2a0906d341344d3e0fde44352a2b503110210"
     },
     {
       "path": "Canvasmodules/canvas.css",
@@ -135,8 +135,8 @@
     },
     {
       "path": "Desktopmodules/api/vcpProxy.js",
-      "size": 7835,
-      "sha256": "0aaba75c196583369d98d6afc2bf6afb0120bff0cca81f84ef70d01696b2d858"
+      "size": 8171,
+      "sha256": "035b9b429439f42465a9764f80876034951cb1c0887379347e8d7695e2b90ef2"
     },
     {
       "path": "Desktopmodules/builtinWidgets/appTrayWidget.js",
@@ -290,8 +290,8 @@
     },
     {
       "path": "Desktopmodules/desktop.html",
-      "size": 26956,
-      "sha256": "7e2f145f11510183c38257b539e70c4ff5bb07145453798550bce8e9c11f35ed"
+      "size": 27020,
+      "sha256": "ab86cd343270bb03847154ee7ae49acd1d5d698346f818e791b58b995d2d733f"
     },
     {
       "path": "Desktopmodules/desktop.js",
@@ -380,8 +380,8 @@
     },
     {
       "path": "Forummodules/forum.js",
-      "size": 86762,
-      "sha256": "8f9c29688998aaa3347d7b7f5fbcf1b4efacb344068575c67ba8e5c73fb9379d"
+      "size": 86964,
+      "sha256": "c5d3eb04a4c06ab59ce3dbf84d4c0d4fcddf99631ecb3fec2bd4a408b99f51a9"
     },
     {
       "path": "Gamemodules/doudizhu/index.html",
@@ -695,8 +695,8 @@
     },
     {
       "path": "Logmodules/log.js",
-      "size": 16780,
-      "sha256": "352b484011348ceb2eba3a40cf07932a2ea1c3a6d921445bf3f600e7e85380b4"
+      "size": 15342,
+      "sha256": "4b05e28c0186363cf90982a5bf1ddb3e65db6fe77f31ad69323a97addafdf892"
     },
     {
       "path": "Loommodules/device-menu.html",
@@ -720,8 +720,8 @@
     },
     {
       "path": "Memomodules/memo-workbench.js",
-      "size": 13379,
-      "sha256": "9979c80bd44bce609095ca5ea499024551e4cff6707ebeed03c5f1ca95e573ff"
+      "size": 13276,
+      "sha256": "c7116185210cf54b7201645a6974552ed54c6be744112d93efcab32cbf1e2f8d"
     },
     {
       "path": "Memomodules/memo.css",
@@ -735,8 +735,8 @@
     },
     {
       "path": "Memomodules/memo.js",
-      "size": 66651,
-      "sha256": "c55a33710933b789c48045b5a32a1bb7952ace2c0c5bb67faa3bf16a48c449dd"
+      "size": 65576,
+      "sha256": "e1790afd4f7956df7f7966a970675a94da10f56c91200d50c0e5bf63b66fb489"
     },
     {
       "path": "Musicmodules/music-ambient-pixi.js",
@@ -995,8 +995,8 @@
     },
     {
       "path": "RAGmodules/rag-observer-config.js",
-      "size": 13560,
-      "sha256": "42475d6e93f422a7dd73ef8719c28703b084d0215b49288224efc13877be616a"
+      "size": 14567,
+      "sha256": "6cefb821a256ad9dd18168874f603eff57b8ba94b7d05e55d72741f88e85e842"
     },
     {
       "path": "Themesmodules/themes-module.css",
