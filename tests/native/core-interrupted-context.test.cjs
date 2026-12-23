@@ -97,6 +97,33 @@ test('a missing-reply notice remains visible and only explicit re-answer selects
     assert.deepEqual(view(send('later','next')).filter(m=>!m.missingReplyNotice).map(m=>m.content),['answer this','answer','next']);
 });
 
+test('completed reads retain only verified progress in the same caller’s live model view', t => {
+    const {store,send,finish,view} = setup(t);
+    const read = send('read','ticket');
+    const inv = store.db.prepare(`INSERT INTO work_invocations
+        (id,work_id,plugin_name,status,effect_evidence,error_code,result_json) VALUES(?,?,'FileOperator',?,?,?,?)`);
+    inv.run('proof',read.workId,'returned',1,'TOOL_READ_RETURNED','{"content":"PRIVATE_IMAGE"}');
+    const {replyId} = finish(read.workId);
+    const other = send('other','other');
+    inv.run('no-proof',other.workId,'returned',null,'TOOL_READ_RETURNED','{}');
+    inv.run('not-sent',other.workId,'error',1,'TOOL_NOT_SENT','{}');
+    finish(other.workId);
+    const next = send('new','new');
+    const work = store.work(next.workId);
+    const packet = (actor=work) => store.modelHistory(topic.key,actor,{resumeResults:true});
+    assert.match(packet()[1].content,/已完成的只读工具调用/);
+    assert.equal(packet()[3].content,'answer');
+    assert.doesNotMatch(JSON.stringify(packet()),/PRIVATE_IMAGE|FileOperator/);
+    assert.equal(packet({...work,principal:'desktop:other'})[1].content,'answer');
+    assert.equal(view(next)[1].content,'answer');
+    assert.equal(view()[1].content,'answer');
+    store.db.prepare('UPDATE messages SET rev=2 WHERE id=?').run(replyId);
+    assert.equal(packet()[1].content,'answer');
+    store.db.prepare('UPDATE messages SET rev=1 WHERE id=?').run(replyId);
+    store.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(read.messageId);
+    assert.doesNotMatch(JSON.stringify(packet()),/已完成的只读工具调用/);
+});
+
 test('a failed regeneration leaves the successful source exchange in context', t => {
     const {store,send,finish,view} = setup(t);
     const good = send('original','preserve question');

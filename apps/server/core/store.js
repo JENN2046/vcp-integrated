@@ -442,6 +442,23 @@ class CoreStore {
     // visible in chat, searchable by the owner and available to an explicit redo.
     modelHistory(key, work, { resumeResults = false } = {}) {
         const history = work ? this.history(work) : this.compactionHistory(key);
+        // Completed FC turns keep only the final answer. Preserve evidence of a
+        // read in the same caller's model view, without replaying a tool frame,
+        // its arguments or its output. Edited messages lose the association.
+        if (resumeResults && work && /^(desktop|mobile):/.test(work.principal) && work.group_ordinal == null) {
+            const reads = new Map(this.db.prepare(`SELECT w.reply_message_id, w.id FROM works w
+                JOIN messages u ON u.id=w.user_message_id AND u.conversation_id=w.conversation_id
+                WHERE w.conversation_id=? AND w.principal=? AND w.admitted_seq<?
+                AND w.status='completed' AND w.group_ordinal IS NULL AND w.external_source_json IS NULL
+                AND u.role='user' AND u.deleted=0 AND u.rev=1 AND u.created_seq=w.admitted_seq
+                AND EXISTS (SELECT 1 FROM work_invocations i WHERE i.work_id=w.id
+                    AND i.status='returned' AND i.effect_evidence=1 AND i.error_code='TOOL_READ_RETURNED')`)
+                .all(key,work.principal,work.admitted_seq).map(r => [r.reply_message_id,r.id]));
+            for (const m of history) {
+                if (m.role === 'assistant' && m.revision === 1 && m.sourceWorkId && reads.get(m.id) === m.sourceWorkId)
+                    m.content += '\n[该轮有已完成的只读工具调用，原始回执已省略。]';
+            }
+        }
         const closed = new Map(), inputs = new Map();
         // A regeneration or follow-up reuses a user ID. Only the original admission
         // created that row, and a later completed answer restores its context.
