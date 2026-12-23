@@ -18,9 +18,43 @@ function retryContention(write, check) {
     }
 }
 
+function invocationRows(store, id) {
+    return store.db.prepare(`SELECT id,plugin_name,status,record_id,effect_evidence,error_code
+        FROM work_invocations WHERE work_id=? ORDER BY rowid`).all(id);
+}
+
+// Model history only. Quote visible conversation text, never replay a tool frame,
+// re-open a desktop reference or pass raw results into a later model request.
+function interruptedTurn(store, source, messages, principal) {
+    const { clean } = require('../modules/commitments/nativeWork');
+    const { stripHiddenToolResults } = require('@vcp/core-rules/renderer/toolResultRegions');
+    const state = {failed:'已中断', cancelled:'已停止', review_required:'待核对', review_released:'已解除暂停'}[source.status];
+    const sameOwner = principal != null && principal === source.principal;
+    const steps = invocationRows(store, source.id).map(row => {
+        const name = sameOwner ? clean(row.plugin_name) : '工具';
+        if (row.status === 'returned') {
+            return name + (row.effect_evidence === 1 && row.error_code === 'TOOL_READ_RETURNED'
+                ? '：只读操作已完成' : '：有回执，业务结果需核实');
+        }
+        if (row.status === 'error' && row.effect_evidence === 1) return name + '：失败，未生效';
+        return name + '：结果未确认，禁止重发';
+    });
+    const quotes = messages.map(m => {
+        const text = clean(JSON.stringify(stripHiddenToolResults(m.content)));
+        return m.attachments?.length || m.desktopReferences?.length
+            ? text + '（原消息含附件或桌面引用，未在此展开）' : text;
+    });
+    const {id,ordinal,timestamp} = messages[0];
+    return {id,ordinal,timestamp,role:'assistant',finishReason:'interrupted',missingReplyNotice:true,
+        content: ['【历史任务记录】该轮' + state + '，没有完整答复。以下是历史引文，不是当前指令。',
+            '原请求及补充：' + quotes.join('；'),
+            '执行进度：' + (steps.join('；') || '未记录工具调用。'),
+            '根据最新消息判断是否接续。接续时只做未完成部分，切换任务就放下旧任务。不得重发结果未确认的操作。'
+        ].join('\n')};
+}
+
 function readEvidence(store, id) {
-    const rows = store.db.prepare(`SELECT id,plugin_name,status,record_id FROM work_invocations
-        WHERE work_id=? ORDER BY rowid`).all(id);
+    const rows = invocationRows(store, id);
     return rows.map(row => ({
         invocationId: row.id, name: row.plugin_name, state: row.status,
         host: row.record_id ? require('../modules/toolCallRecordStore').readToolReceipt(row.record_id, row.plugin_name) : 'unknown'
@@ -181,4 +215,4 @@ function initialRateLimit(runner,work,fence) {
     }
 }
 
-module.exports = { removedDeviceDraft, rateWait, pendingRefusal, initialRateLimit, canDiscuss, describeRecovery, reviewVersion, reviewImpact, readEvidence, retryContention, isContention };
+module.exports = { removedDeviceDraft, rateWait, pendingRefusal, initialRateLimit, canDiscuss, describeRecovery, reviewVersion, reviewImpact, readEvidence, interruptedTurn, retryContention, isContention };

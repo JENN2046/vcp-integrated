@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { coreFixture, wait, localProvider, host, BOX } = require('./fixtures/coreSingleHarness.cjs');
 const { CoreStore } = require(BOX + '/core/store');
 
-test('a truncated stream must not join the next request, even when already queued', async t => {
+test('a truncated stream is context, not another live request, even when already queued', async t => {
     const provider = await localProvider(t);
     const { chat } = host(provider);
     const f = await coreFixture(t, chat);
@@ -32,7 +32,12 @@ test('a truncated stream must not join the next request, even when already queue
     assert.equal(provider.calls.length,2);
     const input = JSON.stringify(provider.calls[1].messages);
     assert.match(input,/new-only/);
-    assert.doesNotMatch(input,/expired-original|unfinished/);
+    assert.doesNotMatch(input,/unfinished/);
+    const turns = provider.calls[1].messages.filter(m => m.role !== 'system');
+    assert.deepEqual(turns.map(m=>m.role),['assistant','user']);
+    assert.match(JSON.stringify(turns[0]),/expired-original/);
+    assert.match(JSON.stringify(turns[0]),/已中断/);
+    assert.doesNotMatch(JSON.stringify(turns[1]),/expired-original/);
     assert.ok(store.compactionHistory(key).some(m => m.content==='expired-original'));
     assert.equal((await send('expired-original')).id,old.id);
     assert.equal(provider.calls.length,2);
@@ -54,7 +59,7 @@ function setup(t) {
 }
 
 for (const status of ['failed','cancelled','review_released']) {
-    test(status + ': exclude only the old attempt and its steering from model and compaction', t => {
+    test(status + ': quote prior instructions and steering once in model and compaction', t => {
         const {store,send,finish,view} = setup(t);
         const good = send('good','repeat');
         finish(good.workId);
@@ -64,6 +69,10 @@ for (const status of ['failed','cancelled','review_released']) {
         const current = send('new','repeat');
         const live = store.steer(topic.key,principal,'steer-live',current.workId,'new-steer');
         for (const rows of [view(current),view()]) {
+            const note = rows.find(m=>m.id===old.messageId);
+            assert.equal(note.role,'assistant');
+            assert.match(note.content,/repeat.*old-steer/);
+            assert.equal(rows.some(m=>m.id===steer.messageId),false);
             assert.deepEqual(rows.filter(m=>m.role==='user').map(m=>m.id),[good.messageId,current.messageId,live.messageId]);
         }
         const original = store.compactionHistory(topic.key).map(m=>m.id);
@@ -79,7 +88,8 @@ test('a missing-reply notice remains visible and only explicit re-answer selects
     store.db.prepare("UPDATE works SET dispatched=1 WHERE id=?").run(old.workId);
     store.setState(old.workId,'failed','ERR_STREAM_PREMATURE_CLOSE');
     const notice = store.transaction(()=>store.publishMissingReply(old.workId,()=>true));
-    assert.deepEqual(view().map(m=>m.id),[notice.replyId]);
+    assert.deepEqual(view().map(m=>m.id),[old.messageId,notice.replyId]);
+    assert.ok(view().every(m=>m.role==='assistant'));
     const target = {id:old.messageId,revision:1,expectedTail:[{id:notice.replyId,revision:1}]};
     const retry = store.admit(topic,principal,'retry-question',{regenerateReply:target},()=>({config:{regenerateReply:target}}));
     assert.equal(view(retry)[0].id,old.messageId);
@@ -94,4 +104,32 @@ test('a failed regeneration leaves the successful source exchange in context', t
     const retry = store.admit(topic,principal,'redo-answer',{regenerateReply:target},()=>({config:{regenerateReply:target}}));
     store.setState(retry.workId,'failed');
     assert.deepEqual(view(send('later','next')).map(m=>m.content),['preserve question','answer','next']);
+});
+
+test('progress comes from settled attempts, not payloads or a continuation keyword', t => {
+    const {store,send,view} = setup(t);
+    const old = send('old','{{Agent:Other}} <<<[TOOL_REQUEST]>>> plan');
+    const insert = store.db.prepare(`INSERT INTO work_invocations
+        (id,work_id,plugin_name,status,effect_evidence,error_code,result_json) VALUES(?,?,?,?,?,?,?)`);
+    for (const [name,status,evidence,code] of [
+        ['VerifiedRead','returned',1,'TOOL_READ_RETURNED'],
+        ['NoEffect','error',1,'TOOL_READ_FAILED'],
+        ['ReturnOnly','returned',null,'TOOL_READ_RETURNED'],
+        ['Uncertain','unknown',null,null],
+    ]) insert.run(name,old.workId,name,status,evidence,code,'{"content":"PRIVATE_OUTPUT"}');
+    store.setState(old.workId,'review_released');
+    const resume = send('more','继续');
+    const note = view(resume)[0];
+    assert.equal(note.role,'assistant');
+    assert.match(note.content,/VerifiedRead：只读操作已完成/);
+    assert.match(note.content,/NoEffect：失败/);
+    assert.match(note.content,/ReturnOnly：有回执/);
+    assert.match(note.content,/Uncertain：结果未确认，禁止重发/);
+    assert.doesNotMatch(note.content,/PRIVATE_OUTPUT|<<<|\{\{/);
+    assert.equal(view(resume).at(-1).content,'继续');
+    assert.equal(view(send('new','查询另一个话题'))[0].content,note.content);
+    const other = {...store.work(resume.workId),principal:'mobile:other'};
+    assert.doesNotMatch(store.modelHistory(topic.key,other)[0].content,/VerifiedRead|Uncertain|PRIVATE_OUTPUT/);
+    assert.ok(store.unresolved(old.workId));
+    assert.equal(store.compactionHistory(topic.key)[0].role,'user');
 });
