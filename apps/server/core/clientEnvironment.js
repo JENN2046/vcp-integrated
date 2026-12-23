@@ -15,9 +15,11 @@ function desktopSample(pm, target, now) {
     const status = read('VCPChatStatus');
     const at = Date.parse(status.timestamp);
     // Plugin refresh is throttled to 10s and distributed snapshots are sent every 30s.
-    if (!Number.isFinite(at) || at > now || now-at > 90000 || status.platform !== 'win32') return null;
+    const platform = {win32:'Windows',darwin:'macOS',linux:'Linux'};
+    if (!Number.isFinite(at) || at > now || now-at > 90000 ||
+        typeof status.platform!=='string' || !Object.hasOwn(platform,status.platform)) return null;
     const theme = read('VCPChatTheme');
-    const view = { platform: 'Windows', observedAt: new Date(at).toISOString() };
+    const view = { platform: platform[status.platform], observedAt: new Date(at).toISOString() };
     if (['x64','arm64','ia32'].includes(status.architecture)) view.architecture = status.architecture;
     for (const key of ['enableDistributedServer','enableVcpToolInjection','assistantEnabled','settingsUnavailable'])
         if (typeof status[key] === 'boolean') view[key] = status[key];

@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {createHash,randomUUID} = require('node:crypto');
 
-const name = 'com.vcp.desktop.read';
+const defaultName = 'com.vcp.desktop.read';
 const windows=process.platform==='win32';
 const linux=process.platform==='linux';
 const executable = 'vcp-browser-host'+(windows?'.exe':'');
@@ -32,13 +32,16 @@ function make(p){
     if(!stat(p))fs.mkdirSync(p,{mode:0o700});
     directory(p);
 }
-function layout({home,profile,daily,resources,env={}}){
+function layout({home,profile,daily,resources,env={},macCloud=false}){
+    // Each Mac cloud profile owns a separate native host and unpacked extension ID.
+    const suffix=macCloud ? sha(profile).slice(0,12) : '';
+    const name=suffix ? defaultName+'.cloud_'+suffix : defaultName;
     // Explicit test profiles always receive a separate synthetic home.
-    const base=daily?(windows?env.LOCALAPPDATA:home):path.join(profile,'BrowserShareLab');
+    const base=daily||macCloud?(windows?env.LOCALAPPDATA:home):path.join(profile,'BrowserShareLab');
     check(path.isAbsolute(base));
     const parent=windows ? path.join(base,'VCPChat-Extensions') :
         linux ? path.join(base,'.local','vcpchat') : path.join(base,'Applications','VCPChat-Extensions');
-    const root=path.join(parent,'SinglePage');
+    const root=path.join(parent,suffix?'SinglePage-Cloud-'+suffix:'SinglePage');
     const chrome=windows ? base : linux ? path.join(daily && env.XDG_CONFIG_HOME || path.join(base,'.config'),'google-chrome') :
         path.join(base,'Library','Application Support','Google','Chrome');
     const registry=windows ? parent : path.join(chrome,'NativeMessagingHosts');
@@ -57,6 +60,13 @@ function layout({home,profile,daily,resources,env={}}){
 function materials(l){
     const items={[executable]:fs.readFileSync(l.source)};
     for(const f of extensionFiles)items['extension/'+f]=fs.readFileSync(path.join(__dirname,'extension',f));
+    if(l.name!==defaultName){
+        const script='extension/share.js', manifest='extension/manifest.json';
+        const source=items[script].toString();
+        check(source.split(defaultName).length===2);
+        items[script]=Buffer.from(source.replace(defaultName,l.name));
+        items[manifest]=encode({...JSON.parse(items[manifest]),name:'VCPChat Cloud · 单页分享'});
+    }
     return items;
 }
 function checkProfile(l){
@@ -153,8 +163,8 @@ async function prepareUpdate(l) {
     // Recheck the directory and ownership after the asynchronous socket probe.
     prepare(l);
 }
-function controller({app,profile,daily,getAccess,stopping}){
-    const l=layout({home:app.getPath('home'),profile,daily,env:process.env,resources:process.resourcesPath});
+function controller({app,profile,daily,macCloud=false,getAccess,stopping}){
+    const l=layout({home:app.getPath('home'),profile,daily,macCloud,env:process.env,resources:process.resourcesPath});
     let host,closing=false,busy=false;
     function stop(disabled=false){const h=host;host=null;h?.close({disabled});}
     app.once('will-quit',()=>{closing=true;stop();});

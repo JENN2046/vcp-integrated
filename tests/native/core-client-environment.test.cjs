@@ -54,6 +54,16 @@ test('isolated ChatRoomViewer reaches only the active owner on the paired deskto
     ws.send(JSON.stringify({type:'update_static_placeholders',data:{placeholders}}));
     await wait(()=>pm.staticPlaceholderValues.has('{{VCPChatStatus}}'),'viewer registration');
     const snapshot=deviceId=>f.core.clientEnvironment({agentId:'nobao',deviceId,personal:true}).desktop;
+    const statusRecord=pm.staticPlaceholderValues.get('{{VCPChatStatus}}');
+    const original=statusRecord.value;
+    for(const [platform,label] of [['win32','Windows'],['darwin','macOS'],['linux','Linux']]){
+        statusRecord.value=JSON.stringify({...JSON.parse(original),platform});
+        assert.equal(snapshot(pair.deviceId).status.platform,label);
+        assert.equal(snapshot('other'),null);
+    }
+    statusRecord.value=JSON.stringify({...JSON.parse(original),platform:'constructor'});
+    assert.equal(snapshot(pair.deviceId),null);
+    statusRecord.value=JSON.stringify({...JSON.parse(original),platform:'darwin'});
     assert.equal(snapshot(pair.deviceId).theme.mode,'system');
     assert.equal(snapshot(pair.deviceId).theme.effectiveMode,'dark');
     assert.equal(snapshot('other'),null);

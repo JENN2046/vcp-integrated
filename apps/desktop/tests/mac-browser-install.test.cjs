@@ -137,3 +137,20 @@ test('disable stops the transport even if the registration disappears or changes
         if(conflict)assert.equal(fs.readFileSync(l.file,'utf8'),'foreign');
     }
 });
+test('cloud and daily users can keep independent Chrome host registrations',t=>{
+    const {l,params}=setup(t);
+    prepare(l);
+    const before=fs.readFileSync(l.file);
+    const cloud=layout({...params,profile:params.profile+'-cloud',daily:false,macCloud:true});
+    assert.equal(cloud.registry,l.registry);
+    assert.notEqual(cloud.name,l.name);
+    assert.notEqual(cloud.origin,l.origin);
+    prepare(cloud);
+    assert.equal(inspect(cloud).update,false);
+    assert.equal(inspect(l).update,false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cloud.file)).allowed_origins,[cloud.origin]);
+    assert.ok(fs.readFileSync(cloud.extension+'/share.js','utf8').includes("connectNative('"+cloud.name+"')"));
+    unregister(cloud);
+    assert.deepEqual(fs.readFileSync(l.file),before);
+    assert.equal(inspect(l).registered,true);
+});

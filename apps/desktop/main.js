@@ -592,7 +592,7 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
         configPath: profileRoot ? path.join(profileRoot, 'VCPDistributedServer', 'config.env') : undefined,
         appDataRoot: profileRoot,
         pluginState: distributedPluginState,
-        ...(coreWsAccess && isolatedR3 && process.platform === 'win32' && {
+        ...(coreWsAccess && isolatedR3 && {
             currentTheme: () => ({ mode: nativeTheme.themeSource,
                 effectiveMode: nativeTheme.shouldUseDarkColors ? 'dark' : 'light' })
         }),
@@ -1294,7 +1294,7 @@ async function prepareHumanClientIdentity() {
 
 let browserShare;
 function browserShareMenu() {
-    if (cloud || !app.isPackaged || !ownsProfileLock) return [];
+    if (!app.isPackaged || !ownsProfileLock) return [];
     return [{
         label: 'Chrome 单页分享…',
         click: async () => {
@@ -2600,7 +2600,7 @@ if (!gotTheLock) {
         if (historyRequired) historyAuthority.assertNativeAdmission();
         finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' });
         markMainRendererStable();
-        if (!cloud && ownsProfileLock && (app.isPackaged || process.platform === 'darwin')) {
+        if (ownsProfileLock && (app.isPackaged || process.platform === 'darwin')) {
             // Only the owned, opt-in installation is eligible on normal launches.
             // Isolated source tests retain their explicit directory.
             void (async () => {
@@ -2610,7 +2610,8 @@ if (!gotTheLock) {
                     browserShare = require('./modules/services/browserShare/registration.cjs').controller({
                         app, profile: APP_DATA_ROOT_IN_PROJECT,
                         // Windows and Linux daily launchers explicitly select their original Profile.
-                        daily: process.platform === 'darwin' ? macDailyProfile : true, getAccess, stopping
+                        daily: process.platform === 'darwin' ? macDailyProfile : true,
+                        macCloud: Boolean(cloud), getAccess, stopping
                     });
                     await browserShare.start();
                 } else if (process.env.VCPCHAT_BROWSER_BRIDGE_DIR) {

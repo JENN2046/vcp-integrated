@@ -55,6 +55,10 @@ function configure(app, input, env = process.env) {
             old.storageId !== storageId) invalid();
     } else if (device || exported || pin) invalid();
 
+    // Finder does not inherit a shell PATH. Keep plugin runtimes scoped to this app.
+    const bin = path.join(base, 'python', 'bin');
+    if (stat(bin)?.isDirectory()) env.PATH = [bin, env.PATH].filter(Boolean).join(path.delimiter);
+    env.VCPCHAT_R3_ISOLATED = '1';
     app.setPath('userData', profile);
     app.setPath('sessionData', profile);
     Object.assign(env, {VCPCHAT_APP_DATA_DIR:profile, VCPCHAT_CORE_REMOTE_ORIGIN:origin,
