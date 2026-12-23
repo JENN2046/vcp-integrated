@@ -41,3 +41,15 @@ pack 只打包 codex/r3-use-1219 的已提交源码，校验后输出到工程�
 云端版的分布式插件在提供它的 Windows 设备上运行。在配对后台的插件配置页点「打开本机插件管理器」，搜索插件，选择「编辑配置」→ config.env，保存后按提示重开。插件参数由本机 Profile 保存。VirusTotal 的 GetReport 只查询文件哈希，需有效的 VT_API_KEY。
 
 Windows 启动器沿用系统时区。向 Windows Python 注入 IANA TZ 可能让 datetime.now() 与 dateparser 对相对时间的解析产生时差。验收短闹钟时核对到点窗口，不能只看设置回执。
+
+## 2026-12-23 按需查询工具说明
+
+本轮在 Integrated `53713fee` 上定向接入 [VCPToolBox 8484bc25](https://github.com/lioensky/VCPToolBox/tree/8484bc25e2ee1817a6cddab91b94d78e96b3293a)，候选 `69827725`。仅接入本功能，不推进全量继承基线。取用的 6 个上游文件中，ToolQuery 清单内容直接继承，按本仓惯例以 .block 交给原生插件状态管理。另 5 个文件按运行路径适配。
+
+- ToolQuery/index.js 仅将查询源改成本次请求可见的插件表。jevToolCallExp.js 继承指令查询和别名解析，沿用本地准入。nodeToolScope.js、messageProcessor.js 和 dynamicToolRegistry.js 复用已认证的设备绑定及原生动态清单。Core 虚拟话题工具继续走现有传输。执行、审批、撤销和未确认副作用均由原路径处理。
+- 2 号机用本目录 CoreAvailableTools.txt 作为 TVStxt 同名文件，启用 ToolQuery，动态工具 maxExpandedPlugins 设为 0，仍支持明确要求展开。角色移除重复工具箱和使用说明，保留日记检索。常规 switch.py 会带入现有 TVStxt、ToolConfigs，插件状态和角色在版本目录外。其他实例未更换模板。ContextFoldingV2 未改变。
+- 原生 Rust 单节点索引能生成却无法在重启后载入。保留非空、唯一标识及多节点连通性校验，单节点允许恰好一个零入度节点。更换构建件后用原快照通过冷启动召回。重新构建时需同时更新 assemble.sh 使用的 Linux .node 文件。
+
+可核实的部署与验收窗口为 22:02 至 22:20（UTC+8，约 18 分钟），前期调研用时未精确记录。定向取源未调用 Git 合并，整树预检分类不适用。服务端 pack 一次，复用前端资产，Rust 开发库构建一次，未运行远程 CI。最初 WebSocket 测试退出等待已修正。原 Rust 测试通过，增加单节点落盘重载后复现失败，修复后 cargo test --offline --locked --lib warped_chunks 通过 9 项。Node 24 定向原生套件 52 项通过，包括两个合成配对设备同名工具和重连。未做真实桌面验收。
+
+2 号机在用版本定向更新，未切换整包。真实 doubao-seed-2.1-pro 使用同一无历史问题，日记编号完全匹配，首轮输入从 95,360 降至 4,335 Token。未指名工具和指定计算器的请求均先查询用法再执行，回执与最终结果一致。普通聊天和计算仍召回唯一验收日记，保留当前原生召回策略。
