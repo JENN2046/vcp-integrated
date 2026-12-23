@@ -109,3 +109,28 @@ test('NCC04 read-only and uninitialized states are not mistaken for a genuinely 
     assert.match(manager.popoverEl.textContent,/尚未完成初始化/);
     assert.doesNotMatch(manager.popoverEl.textContent,/还没有任何规则/);
 });
+
+test('managed FC switch has its own slot and saves only a request description with the observed revision',async t=>{
+    const fc={id:'builtin_hosted_native_fc',source:'official',isBuiltin:true,runtimeSwitch:true,
+        name:'VCP 原生函数调用 (FC)',type:'system_suffix',scope:'agent',enabled:false,functionDescription:'simple'};
+    const sent=[];
+    const {manager,dom}=await fixture(t,{
+        tavernGetRules:async()=>({success:true,store:view(1,[fc,rule('text',true)])}),
+        tavernSaveRules:async draft=>{sent.push(plain(draft));return {success:true,store:view(2,[fc])};}
+    });
+    manager.popoverEl=dom.window.document.querySelector('.tavern-popover');
+    manager.popoverEl.insertAdjacentHTML('afterbegin','<div class="tavern-popover-runtime" hidden></div>');
+    manager._renderPopoverList();
+    assert.equal(manager.popoverEl.querySelector('.tavern-popover-runtime [data-rule-id]').dataset.ruleId,fc.id);
+    manager._renderPopoverList('no matching label');
+    assert(manager.popoverEl.querySelector('.tavern-popover-runtime').hidden);
+    await manager.openManagerModal();
+    const modal=manager.modalEl;
+    assert(!modal.querySelector('.tavern-runtime-rule .tavern-drag-handle'));
+    modal.querySelector('#tavern-hosted-fc-enabled').checked=true;
+    modal.querySelector('#tavern-hosted-fc-scope').value='global';
+    modal.querySelector('#tavern-hosted-fc-description').value='test description';
+    modal.querySelector('[data-action="save"]').click();
+    await tick();
+    assert.deepEqual(sent,[{__coreRuleBase:{revision:1},__hostedNativeFc:{enabled:true,scope:'global',description:'test description'}}]);
+});

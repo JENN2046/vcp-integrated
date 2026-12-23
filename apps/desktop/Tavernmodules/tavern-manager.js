@@ -107,7 +107,7 @@
             if (status) { status.hidden = false; status.textContent = message; }
         },
 
-        async saveStore() {
+        async saveStore(fcSettings) {
             const api = getApi(this);
             if (!api?.tavernSaveRules) return { success: false, error: 'API unavailable' };
             if (this.ruleAccessMessage()) return { success: false, error: 'CORE_RULE_READ_ONLY' };
@@ -117,7 +117,10 @@
             const pending = managed ? {} : null;
             if (pending) this.coreRuleSavePending = pending;
             try {
-                let result = await api.tavernSaveRules(managed ? JSON.parse(JSON.stringify(draft)) : draft);
+                const payload = fcSettings && managed
+                    ? {__coreRuleBase:draft.__coreRuleBase, __hostedNativeFc:fcSettings}
+                    : managed ? JSON.parse(JSON.stringify(draft)) : draft;
+                let result = await api.tavernSaveRules(payload);
                 if (managed && result?.success && (!result.store?.__coreRuleBase || !result.store.__coreRuleState?.editable)) {
                     result = { success: false, error: 'CORE_RULE_SAVE_UNCONFIRMED' };
                 }
@@ -218,6 +221,7 @@
                     <input type="text" class="tavern-popover-search-input" placeholder="搜索规则名称或标签..." spellcheck="false" autocomplete="off">
                     <button type="button" class="tavern-popover-search-clear" title="清空搜索" aria-label="清空搜索">×</button>
                 </div>
+                <div class="tavern-popover-runtime" hidden></div>
                 <div class="tavern-popover-body"></div>
                 <div class="tavern-popover-footer">
                     <span>开启的规则将用于下一次回复</span>
@@ -333,6 +337,8 @@
         _renderPopoverList(query = '') {
             if (!this.popoverEl) return;
             const body = this.popoverEl.querySelector('.tavern-popover-body');
+            const slot = this.popoverEl.querySelector('.tavern-popover-runtime');
+            if (slot) { slot.hidden = true; slot.innerHTML = ''; }
             const accessMessage = this.ruleAccessMessage();
             if (accessMessage) {
                 body.innerHTML = '<div class="tavern-popover-empty">' + escapeHtml(accessMessage) + '</div>';
@@ -358,7 +364,7 @@
             const filteredRules = rules.filter(rule => {
                 if (!q) return true;
                 const name = (rule.name || '').toLowerCase();
-                const typeText = (TYPE_LABELS[rule.type] || rule.type || '').toLowerCase();
+                const typeText = (rule.runtimeSwitch ? '请求开关' : TYPE_LABELS[rule.type] || rule.type || '').toLowerCase();
                 const scopeText = (SCOPE_LABELS[rule.scope || 'global'] || rule.scope || '').toLowerCase();
                 const builtinText = rule.isBuiltin ? '官方预置' : '';
                 return name.includes(q) || typeText.includes(q) || scopeText.includes(q) || builtinText.includes(q);
@@ -383,7 +389,9 @@
                 // 闭包里直接持有 rule 引用会指向"游魂对象",改了也不会被持久化
                 const ruleId = rule.id;
                 const row = document.createElement('div');
-                row.className = 'tavern-rule-row';
+                row.className = rule.runtimeSwitch ? 'tavern-rule-row tavern-runtime-row' : 'tavern-rule-row';
+                const container = rule.runtimeSwitch && slot ? slot : body;
+                if (rule.runtimeSwitch && slot) slot.hidden = false;
                 row.setAttribute('role', 'option');
                 row.setAttribute('data-rule-id', ruleId);
                 const typeTagClass = rule.type === 'system_suffix' ? 'tag-system'
@@ -393,7 +401,7 @@
                     <div class="tavern-rule-info">
                         <span class="tavern-rule-name" title="${escapeHtml(rule.name || '未命名规则')}">${escapeHtml(rule.name || '未命名规则')}</span>
                         <div class="tavern-rule-meta">
-                            <span class="tavern-rule-tag ${typeTagClass}">${TYPE_LABELS[rule.type] || rule.type}</span>
+                            <span class="tavern-rule-tag ${typeTagClass}">${rule.runtimeSwitch ? '请求开关' : (TYPE_LABELS[rule.type] || rule.type)}</span>
                             <span class="tavern-rule-tag ${scopeTagClass}">${SCOPE_LABELS[rule.scope || 'global']}</span>
                             ${rule.type === 'context_inject' ? `<span class="tavern-rule-tag">${rule.role === 'assistant' ? 'AI' : '用户'} · 深度 ${rule.depth || 0}</span>` : ''}
                             ${rule.isBuiltin ? '<span class="tavern-rule-tag tag-builtin">官方预置</span>' : ''}
@@ -523,7 +531,7 @@
                     });
                     paint(selected);
                     row.appendChild(capsule);
-                    body.appendChild(row);
+                    container.appendChild(row);
                     return;
                 }
                 row.addEventListener('click', (e) => {
@@ -550,7 +558,9 @@
                             return;
                         }
                         latestRule.enabled = desired;
-                        const result = await this.saveStore();
+                        const result = await this.saveStore(rule.runtimeSwitch ? {
+                            scope:rule.scope, enabled:desired, description:rule.functionDescription
+                        } : undefined);
                         if (!result || !result.success) {
                             // 保存失败时把开关回滚
                             checkbox.checked = !desired;
@@ -570,7 +580,7 @@
                         if (popover) popover.ruleWrites = 0;
                     }
                 });
-                body.appendChild(row);
+                container.appendChild(row);
             });
         },
 
@@ -676,13 +686,14 @@
             rules.forEach(rule => {
                 const item = document.createElement('div');
                 item.className = 'tavern-manager-list-item';
+                if (rule.runtimeSwitch) item.classList.add('tavern-runtime-rule');
                 item.setAttribute('data-id', rule.id);
                 if (rule.id === this.selectedRuleId) item.classList.add('selected');
                 if (rule.enabled === false) item.classList.add('disabled');
                 const typeTagClass = rule.type === 'system_suffix' ? 'tag-system'
                                     : rule.type === 'user_suffix' ? 'tag-user' : 'tag-context';
                 item.innerHTML = `
-                    <span class="tavern-rule-tag ${typeTagClass}" style="flex-shrink:0;">${TYPE_LABELS[rule.type] || rule.type}</span>
+                    <span class="tavern-rule-tag ${typeTagClass}" style="flex-shrink:0;">${rule.runtimeSwitch ? '请求开关' : (TYPE_LABELS[rule.type] || rule.type)}</span>
                     ${rule.isBuiltin ? '<span class="tavern-rule-tag" style="flex-shrink:0;">官方</span>' : ''}
                     <span class="item-name">${escapeHtml(rule.name || '未命名规则')}</span>
                     <div class="tavern-drag-handle" title="长按整行或拖拽手柄排序">
@@ -696,6 +707,7 @@
                         </svg>
                     </div>
                 `;
+                if (rule.runtimeSwitch) item.querySelector('.tavern-drag-handle')?.remove();
                 item.addEventListener('click', (e) => {
                     // 如果点击的是拖拽手柄，不触发选中
                     if (e.target.closest('.tavern-drag-handle')) return;
@@ -709,6 +721,7 @@
             // 初始化 Sortable
             if (window.Sortable) {
                 this.sortableInstance = window.Sortable.create(list, {
+                    draggable: '.tavern-manager-list-item:not(.tavern-runtime-rule)',
                     delay: 300, // 长按 300ms 触发拖拽
                     delayOnTouchOnly: false, // 桌面端也支持长按
                     touchStartThreshold: 5,
@@ -770,6 +783,60 @@
             const rule = (this.store.rules || []).find(r => r.id === this.selectedRuleId);
             if (!rule) {
                 panel.innerHTML = `<div class="tavern-manager-edit-empty">在左侧选择或新建一条规则</div>`;
+                return;
+            }
+            if (rule.runtimeSwitch) {
+                panel.innerHTML = `
+                    <div class="tavern-form-row">
+                        <label>${escapeHtml(rule.name)}</label>
+                        <div class="tavern-help-text">${escapeHtml(rule.description)}</div>
+                    </div>
+                    <div class="tavern-form-row-inline">
+                        <div>
+                            <label for="tavern-hosted-fc-scope">作用范围</label>
+                            <select id="tavern-hosted-fc-scope" data-field="scope">
+                                <option value="agent" ${rule.scope === 'agent' ? 'selected' : ''}>仅单聊</option>
+                                <option value="group" ${rule.scope === 'group' ? 'selected' : ''}>仅群聊</option>
+                                <option value="global" ${rule.scope === 'global' ? 'selected' : ''}>全局（单聊＋群聊）</option>
+                            </select>
+                        </div>
+                        <div class="tavern-form-toggle-cell">
+                            <label for="tavern-hosted-fc-enabled">默认启用</label>
+                            <label class="tavern-switch tavern-switch-large">
+                                <input id="tavern-hosted-fc-enabled" data-field="enabled" type="checkbox" ${rule.enabled ? 'checked' : ''}>
+                                <span class="tavern-slider"></span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="tavern-form-row tavern-form-row--content">
+                        <div class="tavern-form-row-header">
+                            <label for="tavern-hosted-fc-description">工具描述（function.description）</label>
+                            <button type="button" class="tavern-content-zoom-btn" data-action="zoom-content">放大编辑</button>
+                        </div>
+                        <textarea id="tavern-hosted-fc-description" data-field="description" maxlength="4000">${escapeHtml(rule.functionDescription)}</textarea>
+                        <div class="tavern-help-text">仅随 vcptools 工具声明发送。留空恢复内置描述。</div>
+                    </div>
+                    <div class="tavern-edit-actions"><button type="button" class="save-button" data-action="save">保存</button></div>`;
+                const description = panel.querySelector('[data-field="description"]');
+                const zoom = () => this.openContentZoomModal(description, '工具描述');
+                panel.querySelector('[data-action="zoom-content"]').addEventListener('click', zoom);
+                description.addEventListener('dblclick', zoom);
+                const save = panel.querySelector('[data-action="save"]');
+                save.addEventListener('click', async () => {
+                    const modal = this.modalEl;
+                    save.disabled = true;
+                    try {
+                        const result = await this.saveStore({
+                            enabled:panel.querySelector('[data-field="enabled"]').checked,
+                            scope:panel.querySelector('[data-field="scope"]').value,
+                            description:description.value
+                        });
+                        if (!result?.success || modal !== this.modalEl) return;
+                        this._renderManagerList();
+                        if (save.isConnected) this._renderManagerEditPanel();
+                        window.uiHelperFunctions?.showToastNotification?.('原生 FC 设置已保存', 'success');
+                    } finally { save.disabled = false; }
+                });
                 return;
             }
             const isContext = rule.type === 'context_inject';
@@ -1140,7 +1207,7 @@
             // A failed or unacknowledged Core draft is never an execution source.
             if (this.store.__coreRuleState && (this.coreRuleSavePending || this.coreRuleWriteError || this.ruleAccessMessage())) return [];
             return (this.store.rules || []).filter(r => {
-                if (!r || r.enabled === false) return false;
+                if (!r || r.runtimeSwitch || r.enabled === false) return false;
                 const ruleScope = r.scope || 'global';
                 return ruleScope === 'global' || ruleScope === scope;
             });

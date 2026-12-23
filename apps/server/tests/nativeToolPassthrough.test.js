@@ -33,6 +33,8 @@ function loadRetry(fetch) {
     assert.notEqual(code, source.slice(start, end));
     return vm.runInNewContext(`${code}\nfetchWithRetry`, {
         mockFetch: fetch,
+        ...require('../modules/geminiContextImages'), performance, AbortSignal,
+        require: require('node:module').createRequire(path.join(__dirname, '../modules/chatCompletionHandler.js')),
         nativeContext: require('../modules/requestExecutionContext'),
         diaryAuthority: require('../modules/nativeDiaryAuthority'),
 

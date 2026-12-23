@@ -415,7 +415,12 @@ class CoreRunner {
         let sink;
         let errorCode;
         const runTurn = (body, policy = config.executionPolicy) => {
-            if (policy?.enableVcpToolInjection && !config.game) {
+            if (!config.game && policy?.hostedNativeFc !== undefined) {
+                body = {...body};
+                if (policy.hostedNativeFc) require('../modules/hostedNativeFc').applyHostedNativeFc(body, policy.hostedNativeFc);
+                else body.vcpchatExtensions = {...body.vcpchatExtensions, hostedNativeFc:false};
+            } else if (policy?.enableVcpToolInjection && !config.game) {
+                // Already admitted work retains the old tool injection contract.
                 const { hostedNativeToolFields } = require('../modules/nativeToolDebug');
                 const fields = hostedNativeToolFields();
                 body = { ...body, ...fields, vcpchatExtensions: { ...body.vcpchatExtensions, ...fields.vcpchatExtensions } };

@@ -44,7 +44,7 @@ function resolveNativeVcpTools(body, extension, forbidden, debugEnabled) {
         for (const key of ['tools', 'tool_choice', 'parallel_tool_calls']) delete textBody[key];
         return { body: textBody, owned: false, explicitlyHosted: false };
     }
-    const outbound = forbidden ? body : withNativeToolDebug(body, debugEnabled);
+    const outbound = forbidden || extension?.hostedNativeFc === false ? body : withNativeToolDebug(body, debugEnabled);
     return { body: outbound, owned: outbound !== body, explicitlyHosted: false };
 }
 

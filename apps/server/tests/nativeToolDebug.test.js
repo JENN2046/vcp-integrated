@@ -40,3 +40,16 @@ for (const stream of [false, true]) {
         assert.deepEqual(body, { model: 'test', messages: [], stream });
     });
 }
+test('explicit hosted FC off wins over debug; no collision with external tools or forbidden turns',()=>{
+    const {resolveNativeVcpTools}=require('../modules/nativeToolDebug');
+    const {applyHostedNativeFc}=require('../modules/hostedNativeFc');
+    const explicit={tools:[{type:'function',function:{name:'other'}}]};
+    applyHostedNativeFc(explicit,'ignored');
+    assert.equal(explicit.tools[0].function.name,'other');
+    assert.equal(resolveNativeVcpTools({}, {hostedNativeFc:false},false,'true').body.tools,undefined);
+    const body={};
+    applyHostedNativeFc(body,'synthetic');
+    const ext=body.vcpchatExtensions;
+    assert.equal(resolveNativeVcpTools(body,ext,true).body.tools,undefined);
+    assert.equal(resolveNativeVcpTools(body,ext,false).owned,true);
+});

@@ -34,6 +34,12 @@ sha256sum -c --quiet FILES.sha256
 # Only the host tree is needed. Node 24 is installed on duannao2.
 exclude=vcp-integrated/apps/server/Plugin/VSearch/testgrouding/test.env
 test -f vcp-integrated/apps/server/AdminPanel-Vue/dist/index.html
+# A deployable Core must carry the real native catalog and runtime switch.
+node -e 'const root="./vcp-integrated/apps/";
+const defaults=require(root+"desktop/modules/defaults/VCPChatTarven.official.json");
+const fc=require(root+"server/modules/hostedNativeFc");
+if(defaults.version!==3 || !defaults.rules?.length || !fc.HOSTED_NATIVE_FC_RULE.runtimeSwitch ||
+    typeof require(root+"server/core/tavernAuthoring").TavernAuthoring.prototype.ensureDeployed!=="function") process.exit(1)'
 test -f vcp-integrated/apps/server/Plugin/NativeSync/mobile-dist/index.html
 if find vcp-integrated -type f ! -path "$exclude" \( -name '*.env' -o -name '.env' -o -name '.npmrc' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' -o -name '*.sqlite' -o -name '*.db' -o -name 'credentials.json' -o -name 'token.json' \) -print -quit | grep -q .; then echo "Review private file in assembly"; exit 2; fi
 node -e 'process.chdir("vcp-integrated/apps/server");const req=require("node:module").createRequire(process.cwd()+"/server.js");req("better-sqlite3")(":memory:").close();req("sharp");req("./core/store");req("./rust-vexus-lite/vexus-lite.linux-x64-gnu.node")'

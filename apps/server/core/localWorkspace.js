@@ -158,7 +158,11 @@ class LocalWorkspace {
         if (/^(?:order|jso-dingtalk):/.test(row.origin_source)) return { ...value, tavernRules: [],
             executionPolicy: { enableVcpToolInjection: false, enableContextCompaction: false } };
         const rules = this.ruleAuthoring.effective(row.owner_type, row.owner_id, ruleState);
-        return rules === null ? value : { ...value, tavernRules: rules };
+        if (rules === null) return value;
+        const fc = !privateOrigin(row.origin_source) ? this.ruleAuthoring.fcFor(row.owner_type, row.owner_id, ruleState) : undefined;
+        return { ...value, tavernRules: rules, ...(fc !== undefined && {
+            executionPolicy: { ...value.executionPolicy, hostedNativeFc:fc }
+        }) };
     }
 
     ownerRecord(kind, id) {

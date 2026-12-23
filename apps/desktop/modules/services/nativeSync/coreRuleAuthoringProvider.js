@@ -16,8 +16,17 @@ const viewMetadata = snapshot => ({
     ...(snapshot.canConfigure && snapshot.initialized && { __coreRuleBase: snapshot.base })
 });
 
+// Core serves the native request switch separately. Do not feed it to
+// text injection, drag ordering or ordinary rule replacements.
+function presented(snapshot, owner) {
+    const rules = structuredClone(snapshot.store?.rules || []);
+    const fc = snapshot.hostedNativeFc;
+    return fc && (!owner || fc.scope === 'global' || fc.scope === owner.type)
+        ? [structuredClone(fc), ...rules] : rules;
+}
+
 function storeView(snapshot) {
-    return { version: 3, rules: structuredClone(snapshot.store?.rules || []), ...viewMetadata(snapshot) };
+    return { version: 3, rules: presented(snapshot), ...viewMetadata(snapshot) };
 }
 
 function ownerView(snapshot, context) {
@@ -26,7 +35,7 @@ function ownerView(snapshot, context) {
     return {
         ...context,
         overrides: { ...context.overrides, rules: structuredClone(rules) },
-        rules: resolveRuleOverrides(structuredClone(snapshot.store?.rules || []), rules),
+        rules: resolveRuleOverrides(presented(snapshot, owner), rules),
         ...viewMetadata(snapshot)
     };
 }
@@ -125,11 +134,11 @@ function createCoreRuleAuthoringProvider(runtime, conversationContext) {
         async saveRules(draft) {
             try {
                 runtime.assertCanConfigure();
-                const snapshot = await runtime.editRuleAuthoring({
-                    action: 'replace',
-                    base: baseRequired(draft?.__coreRuleBase),
-                    store: { version: draft?.version, rules: draft?.rules }
-                });
+                const base = baseRequired(draft?.__coreRuleBase);
+                const snapshot = await runtime.editRuleAuthoring(draft.__hostedNativeFc
+                    ? { action:'hosted-fc', base, settings:draft.__hostedNativeFc }
+                    : { action:'replace', base, store:{ version:draft.version,
+                        rules:draft.rules.filter(rule => !rule.runtimeSwitch) } });
                 return { success: true, store: storeView(snapshot) };
             } catch (error) { return rejected(error); }
         },

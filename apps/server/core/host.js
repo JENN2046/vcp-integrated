@@ -199,9 +199,10 @@ async function startServerCoreHost(options, streamDependencies) {
     const jsoDingTalk = env.VCP_JSO_DINGTALK_ENABLED === '1'
         ? require('../modules/jsoDingTalkStartup').jsoDingTalkStartupConfig(env, streamDependencies) : undefined;
     const core = startCoreHost(options, jsoDingTalk);
-    if (!jsoDingTalk) return core;
+    if (!core) return core;
     try {
-        await core.jsoDingTalk.startStream();
+        core.local.ruleAuthoring.ensureDeployed(core.historyDeleted);
+        if (jsoDingTalk) await core.jsoDingTalk.startStream();
         return core;
     } catch (error) {
         await core.close();
