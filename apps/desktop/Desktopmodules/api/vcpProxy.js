@@ -7,6 +7,7 @@
 
 (function () {
     const desktopApi = window.desktopAPI || window.electronAPI;
+    let pairedCore = false;
     let _vcpCredentials = null; // 缓存凭据（admin API: Basic Auth）
     let _vcpApiCredentials = null; // 缓存凭据（VCP Chat API: Bearer Token）
 
@@ -20,6 +21,12 @@
             return false;
         }
         try {
+            const current = await desktopApi.nativeAppRequest?.({});
+            if (current?.paired) {
+                pairedCore = true;
+                _vcpApiCredentials = { defaultModel: current.defaultModel };
+                return true;
+            }
             const result = await desktopApi.desktopGetCredentials();
             if (result?.success && result.apiBaseUrl) {
                 _vcpCredentials = {
@@ -60,6 +67,11 @@
      * @returns {Promise<any>} JSON 响应
      */
     async function proxyFetch(endpoint, options = {}) {
+        if (pairedCore) {
+            const path = endpoint.replace(/^\/admin_api\//,'/');
+            const response = await window.vcpServerRoutes.pairedFetch(desktopApi,path,options);
+            return response.json();
+        }
         if (!_vcpCredentials) {
             throw new Error('vcpAPI not initialized - credentials not available');
         }
@@ -118,7 +130,10 @@
         requestBody.stream = false;
 
         try {
-            const response = await fetch(_vcpApiCredentials.vcpChatUrl, {
+            const complete = pairedCore
+                ? options => window.vcpServerRoutes.pairedFetch(desktopApi,'/ai/chat',options)
+                : options => fetch(_vcpApiCredentials.vcpChatUrl,options);
+            const response = await complete({
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -164,7 +179,7 @@
      * @returns {boolean}
      */
     function hasCredentials() {
-        return _vcpCredentials !== null;
+        return pairedCore || _vcpCredentials !== null;
     }
 
     /**

@@ -32,41 +32,45 @@ const weatherService = (() => {
      */
     async function fetchWeatherData() {
         try {
-            // 读取全局设置中的 vcpServerUrl
-            const settings = await chatAPI.loadSettings();
-            if (!settings || settings.error || !settings.vcpServerUrl) {
-                console.warn('[WeatherService] vcpServerUrl not configured');
-                return null;
-            }
-
-            // 读取 forum.config.json 中的账号密码
-            let forumConfig = null;
-            try {
-                forumConfig = await chatAPI.loadForumConfig();
-            } catch (e) {
-                console.warn('[WeatherService] Failed to read forum config:', e);
-            }
-
-            if (!forumConfig || !forumConfig.username || !forumConfig.password) {
-                console.warn('[WeatherService] Forum credentials not available');
-                return null;
-            }
-
-            const weatherApiUrl = deriveWeatherApiUrl(settings.vcpServerUrl);
-            if (!weatherApiUrl) {
-                console.warn('[WeatherService] Could not derive weather API URL');
-                return null;
-            }
-
-            console.log('[WeatherService] Fetching weather from:', weatherApiUrl);
-
-            const base64Credentials = btoa(forumConfig.username + ':' + forumConfig.password);
-            const response = await fetch(weatherApiUrl, {
-                headers: {
-                    'Authorization': `Basic ${base64Credentials}`
+            let response;
+            if (await globalThis.vcpServerRoutes?.paired?.(chatAPI)) {
+                response = await globalThis.vcpServerRoutes.pairedFetch(chatAPI,'/weather');
+            } else {
+                // 读取全局设置中的 vcpServerUrl
+                const settings = await chatAPI.loadSettings();
+                if (!settings || settings.error || !settings.vcpServerUrl) {
+                    console.warn('[WeatherService] vcpServerUrl not configured');
+                    return null;
                 }
-            });
 
+                // 读取 forum.config.json 中的账号密码
+                let forumConfig = null;
+                try {
+                    forumConfig = await chatAPI.loadForumConfig();
+                } catch (e) {
+                    console.warn('[WeatherService] Failed to read forum config:', e);
+                }
+
+                if (!forumConfig || !forumConfig.username || !forumConfig.password) {
+                    console.warn('[WeatherService] Forum credentials not available');
+                    return null;
+                }
+
+                const weatherApiUrl = deriveWeatherApiUrl(settings.vcpServerUrl);
+                if (!weatherApiUrl) {
+                    console.warn('[WeatherService] Could not derive weather API URL');
+                    return null;
+                }
+
+                console.log('[WeatherService] Fetching weather from:', weatherApiUrl);
+
+                const base64Credentials = btoa(forumConfig.username + ':' + forumConfig.password);
+                response = await fetch(weatherApiUrl, {
+                    headers: {
+                        'Authorization': `Basic ${base64Credentials}`
+                    }
+                });
+            }
             if (!response.ok) {
                 console.warn('[WeatherService] Weather API returned status:', response.status);
                 return null;

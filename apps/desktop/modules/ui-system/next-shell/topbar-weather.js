@@ -145,17 +145,24 @@
         async function refresh(settingsSnapshot) {
             let available = false;
             try {
-                const [settings, credentials] = await Promise.all([settingsSnapshot ?? api.loadSettings(), api.loadForumConfig()]);
-                if (lifetime.signal.aborted || !settings?.vcpServerUrl || !credentials?.username || !credentials?.password) return;
-                const url = window.vcpServerRoutes.vcpServerEndpoint(settings.vcpServerUrl, 'weather');
-                const bytes = new TextEncoder().encode(`${credentials.username}:${credentials.password}`);
-                const auth = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
-                const response = await fetch(url, {
-                    headers: { Authorization: `Basic ${auth}` },
-                    redirect: 'error',
-                    credentials: 'omit',
-                    signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)]),
-                });
+                let response;
+                if (await window.vcpServerRoutes?.paired?.(api)) {
+                    response = await window.vcpServerRoutes.pairedFetch(api,'/weather',{
+                        signal: AbortSignal.any([lifetime.signal,AbortSignal.timeout(8000)])
+                    });
+                } else {
+                    const [settings, credentials] = await Promise.all([settingsSnapshot ?? api.loadSettings(), api.loadForumConfig()]);
+                    if (lifetime.signal.aborted || !settings?.vcpServerUrl || !credentials?.username || !credentials?.password) return;
+                    const url = window.vcpServerRoutes.vcpServerEndpoint(settings.vcpServerUrl, 'weather');
+                    const bytes = new TextEncoder().encode(`${credentials.username}:${credentials.password}`);
+                    const auth = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
+                    response = await fetch(url, {
+                        headers: { Authorization: `Basic ${auth}` },
+                        redirect: 'error',
+                        credentials: 'omit',
+                        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)]),
+                    });
+                }
                 if (!response.ok) return;
                 const raw = await response.json();
                 const weather = raw?.data ?? raw;

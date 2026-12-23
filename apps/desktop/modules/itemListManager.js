@@ -553,29 +553,34 @@ window.itemListManager = (() => {
 
         personaStatusCache.pending = (async () => {
             try {
-                const settings = await electronAPI.loadSettings();
-                const origin = settings?.vcpServerUrl && globalThis.vcpServerRoutes.normalizeVcpServerUrl(settings.vcpServerUrl);
-                const baseUrl = origin ? `${origin}/` : '';
-                if (!baseUrl) throw new Error('VCP Server URL not configured');
+                let response;
+                if (await globalThis.vcpServerRoutes?.paired?.(electronAPI)) {
+                    response = await globalThis.vcpServerRoutes.pairedFetch(electronAPI, '/openher-persona/status');
+                } else {
+                    const settings = await electronAPI.loadSettings();
+                    const origin = settings?.vcpServerUrl && globalThis.vcpServerRoutes.normalizeVcpServerUrl(settings.vcpServerUrl);
+                    const baseUrl = origin ? `${origin}/` : '';
+                    if (!baseUrl) throw new Error('VCP Server URL not configured');
 
-                let username = settings?.adminUsername || '';
-                let password = settings?.adminPassword || '';
-                if ((!username || !password) && typeof electronAPI.loadForumConfig === 'function') {
-                    const forumConfig = await electronAPI.loadForumConfig();
-                    username = username || forumConfig?.username || '';
-                    password = password || forumConfig?.password || '';
-                }
-
-                if (!username || !password) {
-                    throw new Error('Admin credentials not configured');
-                }
-
-                const response = await fetch(`${baseUrl}admin_api/openher-persona/status`, {
-                    headers: {
-                        Authorization: `Basic ${btoa(`${username}:${password}`)}`,
-                        Accept: 'application/json'
+                    let username = settings?.adminUsername || '';
+                    let password = settings?.adminPassword || '';
+                    if ((!username || !password) && typeof electronAPI.loadForumConfig === 'function') {
+                        const forumConfig = await electronAPI.loadForumConfig();
+                        username = username || forumConfig?.username || '';
+                        password = password || forumConfig?.password || '';
                     }
-                });
+
+                    if (!username || !password) {
+                        throw new Error('Admin credentials not configured');
+                    }
+
+                    response = await fetch(`${baseUrl}admin_api/openher-persona/status`, {
+                        headers: {
+                            Authorization: `Basic ${btoa(`${username}:${password}`)}`,
+                            Accept: 'application/json'
+                        }
+                    });
+                }
 
                 if (!response.ok) {
                     throw new Error(`OpenHerPersona status ${response.status}`);

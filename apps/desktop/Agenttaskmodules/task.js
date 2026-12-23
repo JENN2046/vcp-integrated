@@ -4,6 +4,7 @@ const api = window.utilityAPI || window.electronAPI;
 
 // ========== Global State ==========
 let apiAuthHeader = null;
+let pairedCore = false;
 let serverBaseUrl = '';
 let agentsList = []; // Local agents list for avatars
 let avatarCache = {};
@@ -130,7 +131,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         await loadLocalAgentsList();
         await initializeApi();
 
-        if (apiAuthHeader) {
+        if (pairedCore || apiAuthHeader) {
             refreshAllData();
             // Start auto-refresh for status
             setInterval(fetchFAStatus, 15000);
@@ -224,6 +225,13 @@ function setupModals() {
 // ========== Networking Setup ==========
 async function initializeApi() {
     try {
+        pairedCore = await globalThis.vcpServerRoutes.paired(api);
+        if (pairedCore) {
+            await globalThis.vcpServerRoutes.checkOwner(api);
+            connectionStatus.textContent = '● 已连接 (Core Owner)';
+            connectionStatus.className = 'status-indicator connected';
+            return;
+        }
         const settings = await api.loadSettings();
         if (!settings?.vcpServerUrl) {
             connectionStatus.textContent = '❌ 未配置 URL';
@@ -246,22 +254,28 @@ async function initializeApi() {
             connectionStatus.className = 'status-indicator warning';
         }
     } catch (error) {
-        connectionStatus.textContent = '❌ 初始化失败';
+        pairedCore = false;
+        connectionStatus.textContent = error.message || '初始化失败';
         connectionStatus.className = 'status-indicator error';
     }
 }
 
 async function apiFetch(endpoint, options = {}) {
-    if (!apiAuthHeader) throw new Error('Auth Missing: 请前往内网论坛页面完成管理员登录以继承凭证');
-    
-    const response = await fetch(`${serverBaseUrl}admin_api${endpoint}`, {
-        ...options,
-        headers: {
-            'Authorization': apiAuthHeader,
-            'Content-Type': 'application/json',
-            ...(options.headers || {})
-        }
-    });
+    let response;
+    if (pairedCore) {
+        response = await globalThis.vcpServerRoutes.pairedFetch(api, '' + endpoint, options);
+    } else {
+        if (!apiAuthHeader) throw new Error('Auth Missing: 请前往内网论坛页面完成管理员登录以继承凭证');
+
+        response = await fetch(`${serverBaseUrl}admin_api${endpoint}`, {
+            ...options,
+            headers: {
+                'Authorization': apiAuthHeader,
+                'Content-Type': 'application/json',
+                ...(options.headers || {})
+            }
+        });
+    }
 
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));

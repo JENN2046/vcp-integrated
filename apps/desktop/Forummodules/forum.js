@@ -4,6 +4,7 @@ const api = window.utilityAPI || window.electronAPI;
 
 // ========== Global State ==========
 let apiAuthHeader = null;
+let pairedCore = false;
 let forumConfig = {
     username: '',
     password: '',
@@ -128,6 +129,16 @@ function handleResize() {
 
 async function loadForumConfig() {
     try {
+        pairedCore = await globalThis.vcpServerRoutes.paired(api);
+        if (pairedCore) {
+            await globalThis.vcpServerRoutes.checkOwner(api);
+            const local = await api.loadForumConfig();
+            const settings = await api.loadSettings();
+            forumConfig = { ...forumConfig, replyUsername: local?.replyUsername || settings?.userName || '' };
+            switchView('forum');
+            loadPosts();
+            return;
+        }
         const config = await api?.loadForumConfig();
         if (config && !config.error) {
             forumConfig = { ...forumConfig, ...config };
@@ -143,6 +154,10 @@ async function loadForumConfig() {
             switchView('login');
         }
     } catch (error) {
+        if (pairedCore) {
+            showError(loginError, error.message);
+            return;
+        }
         console.error('Config load error:', error);
         switchView('login');
     }
@@ -173,17 +188,22 @@ async function getServerUrl() {
 }
 
 async function apiFetch(endpoint, options = {}) {
-    if (!apiAuthHeader) throw new Error('Not logged in');
-    if (!serverBaseUrl) await getServerUrl();
+    let response;
+    if (pairedCore) {
+        response = await globalThis.vcpServerRoutes.pairedFetch(api, '/forum' + endpoint, options);
+    } else {
+        if (!apiAuthHeader) throw new Error('Not logged in');
+        if (!serverBaseUrl) await getServerUrl();
 
-    const response = await fetch(`${serverBaseUrl}admin_api/forum${endpoint}`, {
-        ...options,
-        headers: {
-            'Authorization': apiAuthHeader,
-            'Content-Type': 'application/json',
-            ...options.headers
-        }
-    });
+        response = await fetch(`${serverBaseUrl}admin_api/forum${endpoint}`, {
+            ...options,
+            headers: {
+                'Authorization': apiAuthHeader,
+                'Content-Type': 'application/json',
+                ...options.headers
+            }
+        });
+    }
 
     if (!response.ok) {
         if (response.status === 401) throw new Error('Authentication failed');
@@ -958,9 +978,9 @@ function loadPaperWeather() {
     if (paperWeatherPromise) return paperWeatherPromise;
     paperWeatherPromise = (async () => {
         try {
-            if (!apiAuthHeader) return '';
-            if (!serverBaseUrl) await getServerUrl();
-            const res = await fetch(`${serverBaseUrl}admin_api/weather`, {
+            if (!pairedCore && !apiAuthHeader) return '';
+            if (!pairedCore && !serverBaseUrl) await getServerUrl();
+            const res = pairedCore ? await globalThis.vcpServerRoutes.pairedFetch(api, '/weather') : await fetch(`${serverBaseUrl}admin_api/weather`, {
                 headers: { 'Authorization': apiAuthHeader }
             });
             if (!res.ok) return '';
@@ -2031,8 +2051,11 @@ submitPostBtn.addEventListener('click', async () => {
     submitPostBtn.disabled = true;
     submitPostBtn.textContent = '发布中...';
     try {
-        const settings = await api.loadSettings();
-        const res = await globalThis.vcpServerRoutes.postHumanTool(settings, 'VCPForum', {
+        const res = pairedCore
+            ? await globalThis.vcpServerRoutes.pairedFetch(api, '/forum/posts', {
+                method: 'POST', body: JSON.stringify({ maid: author, board, title, content })
+            })
+            : await globalThis.vcpServerRoutes.postHumanTool(await api.loadSettings(), 'VCPForum', {
             command: 'CreatePost', maid: author, board, title, content
         });
         if (!res.ok) throw new Error(await res.text());

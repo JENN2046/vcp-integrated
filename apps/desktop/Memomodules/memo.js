@@ -7,6 +7,7 @@
 const api = window.utilityAPI || window.electronAPI;
 
 let apiAuthHeader = null;
+let pairedCore = false;
 let serverBaseUrl = '';
 let forumConfig = null;
 let currentFolder = '';
@@ -111,23 +112,29 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 async function initApp() {
     try {
-        // 1. 获取服务器地址
-        const settings = await api.loadSettings();
-        if (!settings?.vcpServerUrl) {
-            alert('请先在主设置中配置 VCP 服务器 URL');
-            return;
-        }
-        serverBaseUrl = globalThis.vcpServerRoutes.normalizeVcpServerUrl(settings.vcpServerUrl);
-        if (!serverBaseUrl) throw new Error('Invalid VCP server address');
-        if (!serverBaseUrl.endsWith('/')) serverBaseUrl += '/';
-
-        // 2. 读取论坛配置获取 Auth
-        forumConfig = await api.loadForumConfig();
-        if (forumConfig && forumConfig.username && forumConfig.password) {
-            apiAuthHeader = `Basic ${btoa(`${forumConfig.username}:${forumConfig.password}`)}`;
+        pairedCore = await globalThis.vcpServerRoutes.paired(api);
+        if (pairedCore) {
+            const settings = await api.loadSettings();
+            forumConfig = { replyUsername: settings?.userName || '' };
         } else {
-            alert('未找到论坛模块的登录配置，请先在论坛模块登录。');
-            return;
+            // 1. 获取服务器地址
+            const settings = await api.loadSettings();
+            if (!settings?.vcpServerUrl) {
+                alert('请先在主设置中配置 VCP 服务器 URL');
+                return;
+            }
+            serverBaseUrl = globalThis.vcpServerRoutes.normalizeVcpServerUrl(settings.vcpServerUrl);
+            if (!serverBaseUrl) throw new Error('Invalid VCP server address');
+            if (!serverBaseUrl.endsWith('/')) serverBaseUrl += '/';
+
+            // 2. 读取论坛配置获取 Auth
+            forumConfig = await api.loadForumConfig();
+            if (forumConfig && forumConfig.username && forumConfig.password) {
+                apiAuthHeader = `Basic ${btoa(`${forumConfig.username}:${forumConfig.password}`)}`;
+            } else {
+                alert('未找到论坛模块的登录配置，请先在论坛模块登录。');
+                return;
+            }
         }
 
         // 3. 加载配置
@@ -500,16 +507,21 @@ function showContextMenu(e, items) {
 
 // ========== API 调用 ==========
 async function apiFetch(endpoint, options = {}) {
-    if (!apiAuthHeader) throw new Error('未认证');
+    let response;
+    if (pairedCore) {
+        response = await globalThis.vcpServerRoutes.pairedFetch(api, '/dailynotes' + endpoint, options);
+    } else {
+        if (!apiAuthHeader) throw new Error('未认证');
 
-    const response = await fetch(`${serverBaseUrl}admin_api/dailynotes${endpoint}`, {
-        ...options,
-        headers: {
-            'Authorization': apiAuthHeader,
-            'Content-Type': 'application/json',
-            ...(options.headers || {})
-        }
-    });
+        response = await fetch(`${serverBaseUrl}admin_api/dailynotes${endpoint}`, {
+            ...options,
+            headers: {
+                'Authorization': apiAuthHeader,
+                'Content-Type': 'application/json',
+                ...(options.headers || {})
+            }
+        });
+    }
 
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
@@ -1144,19 +1156,9 @@ async function handleDeleteFolder(folderName) {
     if (!confirmed) return;
 
     try {
-        const response = await fetch(`${serverBaseUrl}admin_api/dailynotes/folder/delete`, {
-            method: 'POST',
-            headers: {
-                'Authorization': apiAuthHeader,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ folderName })
+        await apiFetch('/folder/delete', {
+            method: 'POST', body: JSON.stringify({ folderName })
         });
-
-        const data = await response.json();
-        if (!response.ok) {
-            throw new Error(data.error || data.message || '删除失败');
-        }
 
         await customAlert('文件夹已成功删除', '成功');
         if (currentFolder === folderName) {
@@ -1188,6 +1190,12 @@ async function handleDeleteMemo() {
     }
 }
 
+function sendMemoRequest(settings,tool,args,options={}) {
+    if (!pairedCore) return globalThis.vcpServerRoutes.postHumanTool(settings,tool,args,options);
+    const path = tool==='DailyNote'?'/dailynotes/create':'/dailynotes/semantic-search';
+    return globalThis.vcpServerRoutes.pairedFetch(api,path,{...options,method:'POST',body:JSON.stringify(args)});
+}
+
 async function handleCreateMemo() {
     const date = newMemoDateInput.value;
     const maid = newMemoMaidInput.value.trim();
@@ -1207,7 +1215,7 @@ async function handleCreateMemo() {
 
     try {
         const settings = await api.loadSettings();
-        const res = await globalThis.vcpServerRoutes.postHumanTool(settings, 'DailyNote', {
+        const res = await sendMemoRequest(settings, 'DailyNote', {
             command: 'create',
             maid,
             Date: date,
@@ -1295,7 +1303,7 @@ async function performSemanticSearch(query) {
         // 竞态检查：如果在 await 期间有新搜索发起，放弃当前搜索
         if (myAbortController.signal.aborted || myAbortController !== searchAbortController) return;
 
-        const res = await globalThis.vcpServerRoutes.postHumanTool(settings, 'LightMemo', {
+        const res = await sendMemoRequest(settings, 'LightMemo', {
             maid: 'Memo',
             query,
             k: 10,

@@ -376,7 +376,8 @@ function initialize(httpServer, config) {
                     panelAuthority = serverConfig.coreWsAccess.pairedAdmin.notificationAuthority(request);
                 } catch { socket.destroy(); return; }
             }
-            clientType = 'VCPLog';
+            // The optional observer feed requires the live, signed Owner session above.
+            clientType = panelAuthority && parsedUrl.query.feed==='info' ? 'VCPInfo' : 'VCPLog';
             if (!verifyBrowserNotificationTicket(serverConfig.vcpKey, parsedUrl.query.ticket)) {
                 socket.destroy();
                 return;

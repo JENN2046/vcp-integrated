@@ -8,6 +8,7 @@ const STORAGE_KEYS = {
 const PRESET_FILTERS = ['IP', 'TOOL', 'RAG', 'POST', 'PLUGIN', 'ERROR'];
 const POLL_INTERVAL_MS = 1800;
 
+let pairedCore = false;
 let serverBaseUrl = '';
 let apiAuthHeader = '';
 let allLines = [];
@@ -49,7 +50,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     setupEvents();
 
     await initAuthAndServer();
-    if (serverBaseUrl && apiAuthHeader) {
+    if (pairedCore || (serverBaseUrl && apiAuthHeader)) {
         await fetchLog({ incremental: false, silent: false });
         startPolling();
     }
@@ -173,6 +174,8 @@ function setupEvents() {
 async function initAuthAndServer() {
     setStatus('正在读取 VCP 设置...');
     try {
+        pairedCore = await globalThis.vcpServerRoutes.paired(api);
+        if (pairedCore) return;
         const settings = await api?.loadSettings?.();
         if (!settings?.vcpServerUrl) {
             setStatus('未配置 VCP 服务器 URL');
@@ -210,26 +213,19 @@ function startPolling() {
 }
 
 async function fetchLog({ incremental, silent }) {
-    if (!serverBaseUrl || !apiAuthHeader || isLoading) return;
+    if (isLoading || (!pairedCore && (!serverBaseUrl || !apiAuthHeader))) return;
     isLoading = true;
     elements.refreshBtn?.classList.add('spinning');
 
     try {
         if (!silent) setStatus(incremental ? '正在增量刷新...' : '正在读取日志...');
 
-        const endpoint = new URL(`${serverBaseUrl}admin_api/server-log`);
-        if (incremental) {
-            endpoint.searchParams.set('incremental', 'true');
-            endpoint.searchParams.set('offset', String(currentOffset || 0));
-        }
-
-        const response = await fetch(endpoint.toString(), {
-            method: 'GET',
-            headers: {
-                Authorization: apiAuthHeader,
-                'Content-Type': 'application/json'
-            }
-        });
+        const query = incremental ? '?incremental=true&offset=' + encodeURIComponent(currentOffset || 0) : '';
+        const response = pairedCore
+            ? await globalThis.vcpServerRoutes.pairedFetch(api, '/server-log' + query)
+            : await fetch(serverBaseUrl + 'admin_api/server-log' + query, {
+                headers: { Authorization: apiAuthHeader, 'Content-Type': 'application/json' }
+            });
 
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
@@ -285,11 +281,13 @@ function closeClearConfirmModal() {
 }
 
 async function clearServerLog() {
-    if (!serverBaseUrl || !apiAuthHeader) return;
+    if (!pairedCore && (!serverBaseUrl || !apiAuthHeader)) return;
 
     try {
         setStatus('正在清空日志...');
-        const response = await fetch(`${serverBaseUrl}admin_api/server-log/clear`, {
+        const response = pairedCore
+            ? await globalThis.vcpServerRoutes.pairedFetch(api, '/server-log/clear', { method: 'POST' })
+            : await fetch(`${serverBaseUrl}admin_api/server-log/clear`, {
             method: 'POST',
             headers: {
                 Authorization: apiAuthHeader,

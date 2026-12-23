@@ -1184,6 +1184,14 @@ function initialize(params) {
     DOCK_CONFIG_PATH = path.join(DESKTOP_DATA_DIR, 'dock.json');
     LAYOUT_CONFIG_PATH = path.join(DESKTOP_DATA_DIR, 'layout.json');
     CATALOG_PATH = path.join(DESKTOP_WIDGETS_DIR, 'CATALOG.md');
+    const {createPairedApps,registerPairedApps}=require('../services/pairedDesktopApps.cjs');
+    const apps=params.pairedApps || createPairedApps({runtime:()=>getPairedAdminRuntime()});
+    registerPairedApps({ipcMain,apps,embedded:()=>getEmbeddedAppSessions(),owns(role,sender){
+        if(role==='chat')return sender===resolveWindowWebContents(()=>mainWindow);
+        if(role==='desktop')return sender===resolveWindowWebContents(()=>desktopWindow);
+        if(role==='observer')return sender===resolveWindowWebContents(()=>require('./ragHandlers').getRagObserverWindow());
+        return openChildWindows.some(win=>resolveWindowWebContents(()=>win)===sender);
+    }});
     registerManagedWindows();
     registerGameWindow();
     require('./mijiaHandlers').initialize();
@@ -1772,9 +1780,10 @@ function initialize(params) {
 
     // 获取 VCP 后端凭据（供桌面 widget 的 vcpAPI 使用）：
     ipcMain.handle('desktop-get-credentials', async () => {
+        if (apps.configured()) return { success: true, paired: true, desktopWidgetModel: apps.model() };
         try {
-            const settingsPath = path.join(PROJECT_ROOT, 'AppData', 'settings.json');
-            const forumConfigPath = path.join(PROJECT_ROOT, 'AppData', 'UserData', 'forum.config.json');
+            const settingsPath = path.join(appDataRoot, 'settings.json');
+            const forumConfigPath = path.join(appDataRoot, 'UserData', 'forum.config.json');
 
             let vcpServerUrl = '';
             let vcpApiKey = '';

@@ -64,7 +64,14 @@ async function fetchAndProcessData() {
     }
 
     const allResults = [];
-    const promises = allSources.map(source => fetchSource(source));
+    // Preserve completed feeds if one multi-request source hangs past the cycle.
+    const promises = allSources.map(source => {
+        let timer;
+        const deadline = new Promise(resolve => {
+            timer = setTimeout(() => resolve({source, error: 'timeout'}), INTERNAL_TIMEOUT_MS - 5000);
+        });
+        return Promise.race([fetchSource(source), deadline]).finally(() => clearTimeout(timer));
+    });
     const results = await Promise.allSettled(promises);
 
     results.forEach(result => {

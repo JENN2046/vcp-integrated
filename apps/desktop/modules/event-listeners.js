@@ -132,6 +132,20 @@ export function setupEventListeners(deps) {
             return;
         }
         const scope = { itemType: 'agent', itemId: selected.id, topicId };
+        if (chatAPI.getTopicExecutionAuthority) {
+            const authority = await chatAPI.getTopicExecutionAuthority(scope);
+            const current = refs.currentSelectedItem.get();
+            if (current?.id !== scope.itemId || current.type !== scope.itemType || refs.currentTopicId.get() !== topicId) return;
+            if (!authority?.success) {
+                uiHelperFunctions.showToastNotification('话题执行归属尚未确认，草稿已保留', 'warning');
+                return;
+            }
+            if (authority.core) {
+                // A manual gesture is a single Core request, never a scheduled Flowlock session.
+                const content = additionalPrompt || refs.globalSettings.get()?.continueWritingPrompt || '请继续。';
+                return chatManager.handleSendMessage({ content, attachments: [], preserveComposer: true });
+            }
+        }
         const token = `manual_${Date.now()}_${Math.random().toString(36).slice(2)}`;
         const acquired = await chatAPI.topicAdmissionAcquire(scope, token);
         if (!acquired?.success) {

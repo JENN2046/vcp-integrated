@@ -57,5 +57,44 @@
         });
     }
 
-    return Object.freeze({ normalizeVcpServerUrl, vcpServerEndpoint, vcpChatUrl, postHumanTool });
+    async function paired(api) {
+        if(!api?.nativeAppRequest)return false;
+        const status=await api.nativeAppRequest({});
+        return status?.paired===true;
+    }
+    // Adapt the original window's fetch call, retaining cancellation and SSE.
+    function pairedFetch(api,path,{method='GET',body,signal}={}){
+        const id=crypto.randomUUID();
+        return new Promise((resolve,reject)=>{
+            let stream, cancelled=false;
+            function begin(type){
+                if(!stream)resolve(new Response(new ReadableStream({
+                    start(controller){stream=controller;},
+                    cancel(){cancelled=true;stream=null;abort();}
+                }),{headers:{'content-type':type}}));
+            }
+            const abort=()=>api.cancelNativeAppRequest(id);
+            signal?.throwIfAborted();
+            const off=api.onNativeAppChunk(({id:source,chunk})=>{
+                if(cancelled||source!==id||signal?.aborted)return;
+                begin('text/event-stream');
+                stream.enqueue(new Uint8Array(chunk));
+            });
+            signal?.addEventListener('abort',abort,{once:true});
+            api.nativeAppRequest({path,method,body,id}).then(result=>{
+                if(cancelled)return;
+                if(signal?.aborted||result?.error==='ABORTED')throw new DOMException('Aborted','AbortError');
+                if(result?.error)throw Error(result.error);
+                if(result.stream){begin(result.type);stream.close();return;}
+                resolve(new Response(result.status===204?null:result.text,{status:result.status,headers:{'content-type':result.type}}));
+            }).catch(error=>stream?stream.error(error):reject(error)).finally(()=>{
+                signal?.removeEventListener('abort',abort);off();
+            });
+        });
+    }
+    async function checkOwner(api) {
+        const result = await api.nativeAppRequest({check:true});
+        if (!result?.owner) throw Error('当前 Core 设备未取得 Owner 会话，请检查连接和设备权限。');
+    }
+    return Object.freeze({ paired, pairedFetch, checkOwner, normalizeVcpServerUrl, vcpServerEndpoint, vcpChatUrl, postHumanTool });
 });

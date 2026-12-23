@@ -13,6 +13,7 @@ function fixture(mode) {
     let selected = { id: 'agent-1', type: 'agent', name: 'Kerr', config: { streamOutput: ['stream-failed', 'aborted-before-dispatch'].includes(mode) } };
     let topic = 'topic-1';
     const api = {
+        getTopicExecutionAuthority: async () => ({success:true, core:mode==='core'}),
         topicAdmissionAcquire: async () => { calls.push('acquire'); return { success: true }; },
         topicAdmissionRelease: async (scope, token) => {
             calls.push('release');
@@ -68,6 +69,12 @@ function fixture(mode) {
             currentChatHistory: { get: () => history },
         },
         chatManager: {
+            handleSendMessage: request => {
+                calls.push('core');
+                assert.equal(request.content, '请继续。');
+                assert.equal(request.attachments.length, 0);
+                assert.equal(request.preserveComposer, true);
+            },
             isContextCompacting: () => false,
             attemptTopicSummarizationIfNeeded: async () => {
                 calls.push('summary');
@@ -126,4 +133,10 @@ test('manual continuation releases a locally aborted pre-dispatch lease', async 
     await run();
     assert.deepEqual(calls, ['acquire', 'send', 'release']);
     assert.deepEqual(history.map(row => row.id), ['original', 'plugin']);
+});
+
+test('manual continuation on Core issues one submission without entering local admission',async()=>{
+    const {run, calls}=fixture('core');
+    await run();
+    assert.deepEqual(calls,['core']);
 });

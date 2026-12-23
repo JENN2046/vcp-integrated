@@ -174,7 +174,7 @@ const DiaryWorkbench = {
 
         try {
             const settings = await memoWorkbenchApi.loadSettings();
-            const res = await globalThis.vcpServerRoutes.postHumanTool(settings, 'DailyNote', {
+            const res = await sendMemoRequest(settings, 'DailyNote', {
                 command: 'create',
                 maid: folder,
                 Date: date,

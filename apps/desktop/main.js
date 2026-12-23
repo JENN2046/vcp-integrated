@@ -351,6 +351,9 @@ let chatDataService = null; // Optional VCP-CDS shadow service.
 let chatDataServiceStartPromise = null;
 let historyMutationQueue = null;
 let nativeSyncLifecycle = null;
+const pairedApps = require('./modules/services/pairedDesktopApps.cjs').createPairedApps({
+    runtime: () => isolatedR3 ? nativeSyncLifecycle?.getRuntime() : null
+});
 let startupTeardownStarted = false;
 let topicAdmissionHost = null;
 let topicConversationResolver = null;
@@ -682,7 +685,7 @@ function startAudioEngine() {
         isAudioEngineStopping = false;
 
         const args = ['--port', audioEnginePort];
-        const options = app.isPackaged
+        const options = useUserDataDirectory
             ? { env: {
                 ...process.env,
                 VCP_APP_DATA: APP_DATA_ROOT_IN_PROJECT,
@@ -1700,6 +1703,11 @@ if (!gotTheLock) {
             },
             onNotificationMessage: data => {
                 groupChat.noteToolApprovalMessage?.(data);
+                const observer=ragHandlers.getRagObserverWindow?.();
+                if (vcpLogWebSocket?.coreWs && observer && !observer.isDestroyed() &&
+                    !observer.webContents.isDestroyed() && data.type!=='tool_approval_request') {
+                    observer.webContents.send('native-app:info',{notification:data});
+                }
                 if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
                     mainWindow.webContents.send('vcp-log-message', data);
                 }
@@ -2136,6 +2144,7 @@ if (!gotTheLock) {
             await gameService.initialize();
         }
         groupChatHandlers.initialize(mainWindow, {
+            pairedApps,
             beforeOwnerDelete,
             saveOwnerConfig,
             saveOwnerAvatar,
@@ -2172,6 +2181,7 @@ if (!gotTheLock) {
             getMainWindow: () => mainWindow, historyQueue: historyMutationQueue, topicAuthority, openChildWindows
         });
         scholarAgent ??= require('./modules/ipc/scholarHandlers').initializeScholar({
+            pairedApps,
             listAgents: () => agentHandlers.getAgentsInternal({ AGENT_DIR }),
             readAgent: id => agentConfigManager.readAgentConfig(id),
             appDataRoot: app.isPackaged ? app.getPath('userData') : APP_DATA_ROOT_IN_PROJECT,
@@ -2249,7 +2259,7 @@ if (!gotTheLock) {
         musicHandlers.initialize({ mainWindow, openChildWindows, APP_DATA_ROOT_IN_PROJECT, startAudioEngine, stopAudioEngine, settingsManager: appSettingsManager });
         diceHandlers.initialize({ projectRoot: PROJECT_ROOT });
         themeHandlers.initialize({ mainWindow, openChildWindows, projectRoot: PROJECT_ROOT, APP_DATA_ROOT_IN_PROJECT, settingsManager: appSettingsManager });
-        emoticonHandlers.initialize({ SETTINGS_FILE, APP_DATA_ROOT_IN_PROJECT });
+        emoticonHandlers.initialize({ SETTINGS_FILE, APP_DATA_ROOT_IN_PROJECT, pairedApps: isolatedR3 ? pairedApps : null, protocol });
         emoticonHandlers.setupEmoticonHandlers();
         canvasHandlers.initialize({ mainWindow, openChildWindows, CANVAS_CACHE_DIR });
         await installChartEmbedProtocol({ protocol, net: require('electron').net, projectRoot: PROJECT_ROOT });
@@ -2277,7 +2287,7 @@ if (!gotTheLock) {
             logger: console,
         });
         desktopHandlers.initialize({
-            mainWindow,
+            mainWindow, pairedApps,
             openChildWindows,
             settingsManager: appSettingsManager,
             APP_DATA_ROOT_IN_PROJECT,
@@ -2423,7 +2433,7 @@ if (!gotTheLock) {
             mainWindow,
             openChildWindows
         });
-        desktopRemoteHandlers.initialize({ mainWindow });
+        desktopRemoteHandlers.initialize({ mainWindow, appDataRoot: APP_DATA_ROOT_IN_PROJECT });
         reportLauncherProgress('workspace-ready', 0.76, '工作空间与功能模块已连接');
         promptHandlers.initialize({ AGENT_DIR, APP_DATA_ROOT_IN_PROJECT });
         require('./modules/services/conversationContext').initialize({
@@ -2489,6 +2499,8 @@ if (!gotTheLock) {
             finally { await appFeatures.disposeAll(); }
         });
         appFeatures.registerAll({
+            readWarpedField: route => pairedApps.configured()
+                ? pairedApps.request('/warped-field-atlas'+route,{signal:AbortSignal.timeout(60000)}) : null,
             hooks: hostHooks,
             tts: sovitsHandlers,
             stt: localSttHandlers,
@@ -2544,13 +2556,13 @@ if (!gotTheLock) {
             }
         });
 
-        if (!isolatedRepair && process.platform !== 'darwin') {
+        if (process.platform !== 'darwin') {
             globalShortcut.register('Control+Shift+I', () => {
                 toggleDevToolsForWindow(BrowserWindow.getFocusedWindow());
             });
         }
 
-        const noteMiniShortcutRegistered = cloud || isolatedRepair || process.env.VCPCHAT_E2E_TEST === '1' || globalShortcut.register('Super+Alt+Z', () => {
+        const noteMiniShortcutRegistered = process.env.VCPCHAT_E2E_TEST === '1' || globalShortcut.register('Super+Alt+Z', () => {
             notesHandlers.createOrFocusNoteMiniWindow();
         });
         if (!noteMiniShortcutRegistered) {

@@ -98,7 +98,7 @@ function initialize(mainWindow, context) {
             return configs.filter(config => !config.error);
         };
         require('./gameHandlers').configureRuntime({
-            gameService, groupChat, loadAgent: getAgentConfigById,
+            gameService, groupChat, pairedApps: context.pairedApps, userDataDir: USER_DATA_DIR, loadAgent: getAgentConfigById,
             getCoreGame: ({ groupId, topicId }) => {
                 const descriptor = { itemType: 'group', itemId: groupId, topicId };
                 const client = historyMutationQueue.coreClient;
