@@ -515,7 +515,8 @@ class DynamicToolRegistry {
             a.pluginName.localeCompare(b.pluginName) || a.originKey.localeCompare(b.originKey)
         ).slice(0, this.config.maxBriefListItems);
         for (const record of briefRecords) {
-            const source = record.originKind === 'distributed' ? '[云端] ' : '';
+            const source = record.originKind === 'distributed'
+                ? (scope && record.platform ? '[' + record.platform + '本机] ' : '[云端] ') : '';
             const brief = this._briefForLightList(record);
             lines.push(`- ${source}${record.pluginName}: ${brief}`);
         }
@@ -783,6 +784,7 @@ class DynamicToolRegistry {
                 description: manifest.description || '',
                 pluginType: manifest.pluginType || '',
                 originKind,
+                platform: ({darwin:'Mac',win32:'Windows',linux:'Linux'})[manifest.platform],
                 originId,
                 enabled: true,
                 online: true,

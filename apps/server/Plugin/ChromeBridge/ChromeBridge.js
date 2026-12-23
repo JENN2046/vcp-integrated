@@ -964,6 +964,10 @@ function getManagedConnectionDiagnostics() {
     };
 }
 
+function notSent(message) {
+    return require('../../modules/requestExecutionContext').notSent('ChromeBridge', '浏览器命令未发送。' + message);
+}
+
 async function selectChromeClient(cmdParams = {}, options = {}) {
     const target = normalizeClientKind(cmdParams.browserTarget || options.browserTarget || 'managed');
     const allowAutoCreate = options.allowAutoCreate !== false;
@@ -979,6 +983,9 @@ async function selectChromeClient(cmdParams = {}, options = {}) {
     if (target === 'managed') {
         let managed = findByKind('managed');
         if (!managed && allowAutoCreate) {
+            if (options.firstDispatch && browserRuntimeManager.getManagedBrowserStatus().enabled === false) {
+                throw notSent('托管浏览器未连接且自动启动未启用。不要重复请求。本机文件请改用当前设备的文件工具。');
+            }
             await browserRuntimeManager.ensureManagedBrowser();
             managed = await waitForManagedClient();
         }
@@ -1759,10 +1766,14 @@ async function processToolCall(params) {
     }
 
     if (commands.length === 0) {
-        throw new Error('未提供任何命令参数');
+        throw notSent('缺少 command 参数。');
     }
 
     if (commands.length === 1 && LIFECYCLE_COMMANDS.has(commands[0].command)) {
+        if (commands[0].command === 'open_chrome' && !parseBoolean(params.interactiveSetup, false) &&
+            browserRuntimeManager.getManagedBrowserStatus().enabled === false) {
+            throw notSent('托管浏览器运行时未启用。');
+        }
         return normalizeToolResultForAi(await runLifecycleCommand(commands[0].command, params));
     }
 
@@ -1773,6 +1784,9 @@ async function processToolCall(params) {
 
     // 串行执行所有命令
     for (let i = 0; i < commands.length; i++) {
+        // Saved-script normalization may create a directory. Never attest
+        // no effect after that, a prior command, launch or transport attempt.
+        const firstDispatch = i === 0 && commands[i].command !== 'execute_saved_script';
         const cmd = await normalizeScriptCommand(commands[i]);
         const isLastCommand = (i === commands.length - 1);
 
@@ -1799,10 +1813,13 @@ async function processToolCall(params) {
         }
 
         if (!chromeEntry || cmd.browserTarget) {
-            chromeEntry = await selectChromeClient(cmd, { allowAutoCreate: true });
+            chromeEntry = await selectChromeClient(cmd, { allowAutoCreate: true, firstDispatch });
         }
 
         if (!chromeEntry) {
+            if (firstDispatch && cmd.browserTarget && normalizeClientKind(cmd.browserTarget) !== 'managed') {
+                throw notSent('指定的浏览器未连接。');
+            }
             throw new Error('没有可用的Chrome浏览器。请确认 VCP_BROWSER_RUNTIME_ENABLED=true 或手动连接 VCPChrome 扩展。');
         }
 

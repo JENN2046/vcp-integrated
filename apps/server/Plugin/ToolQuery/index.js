@@ -10,7 +10,7 @@ function block(value) {
     return `${fence}text\n${text}\n${fence}`;
 }
 
-exports.processToolCall = ({ targetTool, toolName, toolname }) => {
+exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand }) => {
     const input = targetTool ?? toolName ?? toolname;
     if (typeof input !== 'string' || !input.trim()) throw new Error('请指定 targetTool（插件名或 JEV 别名）');
     const { plugins } = manager.requestToolScope?.() || manager;
@@ -22,9 +22,16 @@ exports.processToolCall = ({ targetTool, toolName, toolname }) => {
     const commands = plugin.capabilities?.invocationCommands;
     if (!Array.isArray(commands) || !commands.length) return `${lines[0]}\n\n该插件配置文件未暴露调用指令。`;
     if (plugin.agentCallable === false) return `${lines[0]}\n\n该插件未开放模型调用。`;
+    const label = cmd => cmd?.commandIdentifier || cmd?.command || cmd?.name;
+    const wanted = typeof targetCommand === 'string' ? targetCommand.trim().toLowerCase() : '';
+    const matches = cmd => [label(cmd), cmd?.command, cmd?.invocation?.command]
+        .some(value => typeof value === 'string' && value.toLowerCase() === wanted);
+    if (wanted && !commands.some(matches)) {
+        return lines[0] + '\n未找到该指令，可查询：' + commands.map(label).filter(Boolean).join('、');
+    }
     if (plugin.description) lines.push(plugin.description);
     commands.forEach((cmd, i) => {
-        if (!cmd) return;
+        if (!cmd || (wanted && !matches(cmd))) return;
         lines.push(`## ${i + 1}. ${cmd.commandIdentifier || cmd.command || cmd.name || '未命名指令'}`);
         if (cmd.description) lines.push(cmd.description);
         const example = cmd.example || cmd.examples;

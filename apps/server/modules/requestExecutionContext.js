@@ -123,6 +123,16 @@ function assertToolOutcomeKnown() {
     if (error) throw error;
 }
 
+// Bind the adapter's pre-send refusal to this exact invocation. Error text,
+// serialized codes, stale receipts and sibling failures are not evidence.
+const beforeSend = new WeakMap();
+function notSent(pluginName, message) {
+    const error = Object.assign(new Error(message), {code:'TOOL_NOT_SENT'});
+    const scope = local.getStore();
+    if (scope?.core && scope.invocation?.pluginName === pluginName) beforeSend.set(error,scope.invocation);
+    return error;
+}
+
 // Only the selected transport calls dispatch. Approval, bridge selection and
 // result formatting stay with PluginManager. Checkpoint the same filtered
 // value the manager returns to its caller, never the raw plugin response.
@@ -163,6 +173,9 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
                 // The outer native formatter may wrap the error. Preserve
                 // the verified pre-effect denial's receipt, not arbitrary
                 // plugin error codes that imitate an authority rejection.
+                if (!receipt && beforeSend.get(error) === identity) {
+                    receipt = {errorCode:'TOOL_NOT_SENT', value:{stage:'not_sent'}};
+                }
                 if (preEffectDenied) deniedCode = error.code;
                 unconfirmed = !preEffectDenied && !receipt && isUnconfirmed(error);
                 if (unconfirmed) {
@@ -267,6 +280,7 @@ async function controlNativeTask(pluginName, identity, request) {
     return entry.provider.control({ ...identity, pluginName }, request);
 }
 module.exports = {
+    notSent,
     withTurnSignal, runCoreTurn, notifyCoreApproval, withTrustedToolApproval, assertTrustedToolApproval,
     toolBindings: () => local.getStore()?.toolBindings,
     rejectedToolAttempts: () => {

@@ -735,6 +735,19 @@ function createTextProtocolErrorResult(protocolError) {
   };
 }
 
+// FC values are already JSON. Only diagnose fields whose contract excludes
+// literal text wrappers. Never trim or rewrite file contents, queries or code.
+function nativeFormatIssue(name, args) {
+  const wrapped = value => typeof value === 'string' && /^\s*「始(ESCAPE)?」[\s\S]*「末\1」\s*$/.test(value);
+  const fields = [['tool_name',name], ['command',args?.command]];
+  if (name === 'ToolQuery') fields.push(['targetTool',args?.targetTool ?? args?.toolName ?? args?.toolname],
+    ['targetCommand',args?.targetCommand]);
+  if (name === 'SciCalculator') fields.push(['expression',args?.expression]);
+  const field = fields.find(([,value]) => wrapped(value));
+  if (!field) return;
+  return '本项未执行。原生函数参数 ' + field[0] + ' 使用了文本协议标记。请直接传 JSON 原值，去掉「始」「末」，只纠正本项，不重复其他已完成调用。';
+}
+
 /**
  * 为原生 FC 被拒批次生成人类/AI 均可读的精准原因诊断。
  */
@@ -834,6 +847,6 @@ module.exports = {
   inspectTextToolCalls,
   buildTextCorrectionPrompt,
   createTextProtocolErrorResult,
-  diagnoseNativeBatch,
+  nativeFormatIssue, diagnoseNativeBatch,
   buildNativeCorrectionPrompt
 };

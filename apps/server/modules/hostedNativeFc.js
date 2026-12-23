@@ -1,7 +1,7 @@
 // VCPChat modules/chat/hostedNativeFc.js @ 47e75611434bc601880f829bcfff503a9ecaf6c5
 'use strict';
 
-const DEFAULT_DESCRIPTION = 'Call one server-managed VCP tool per call. Supply tool_name, optional command and its parameters as top-level arguments, or JEV as a string for semantic routing. Parallel independent calls are supported. Do not duplicate the same call as a VCP text block.';
+const DEFAULT_DESCRIPTION = 'Call one server-managed VCP tool per call. Supply tool_name, optional command and its parameters as top-level arguments, or JEV as a string for semantic routing. Parallel independent calls are supported. Use plain JSON values, never wrap them in 「始」「末」 or copy text protocol delimiters from examples. Do not duplicate the same call as a VCP text block.';
 const HOSTED_NATIVE_FC_SCOPES = ['agent', 'group', 'global'];
 const MAX_DESCRIPTION_LENGTH = 4000;
 

@@ -1166,6 +1166,13 @@ async function replaceOtherVariables(text, model, role, context) {
 
         const toolScope = pluginManager.requestToolScope?.() || pluginManager;
         const individualPluginDescriptions = toolScope.getIndividualPluginDescriptions();
+        // Send exactly one syntax guide, selected from the actual request.
+        if (processedText.includes('{{VCPToolCallFormat}}')) {
+            const format = context.hostedNativeFc
+                ? '使用 vcptools 函数，每次传一个 JSON 对象，tool_name、command 和业务参数同级。查用法示例：{"tool_name":"ToolQuery","targetTool":"FileOperator","targetCommand":"ReadFile"}。说明中的文本协议示例仅供参考，参数值直接用 JSON 原值，不复制任何包裹标记。'
+                : '文本调用示例：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ToolQuery「末」,\ntargetTool:「始」FileOperator「末」,\ntargetCommand:「始」ReadFile「末」\n<<<[END_TOOL_REQUEST]>>>\n每个工具单独一块，参数逐行用「始」「末」包裹，复杂正文可用「始ESCAPE」「末ESCAPE」。';
+            processedText = processedText.replaceAll('{{VCPToolCallFormat}}', format);
+        }
         if (processedText.includes('{{VCPDynamicTools}}')) {
             if (context.expandedGlobalPlaceholders && context.expandedGlobalPlaceholders.has('VCPDynamicTools')) {
                 processedText = processedText.replaceAll('{{VCPDynamicTools}}', '');

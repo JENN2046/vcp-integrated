@@ -1189,6 +1189,8 @@ class ChatCompletionHandler {
       // 创建一个包含所有所需依赖的统一上下文
       throwIfRequestAborted();
       const processingContext = {
+        hostedNativeFc: !vcpToolUseForbidden && vcpchatExtensions?.hostedNativeFc === 'vcptools-v1' &&
+          resolveNativeVcpTools(originalBody, vcpchatExtensions, false, 'false').owned,
         pluginManager,
         webSocketServer,
         cachedEmojiLists: this.config.cachedEmojiLists,

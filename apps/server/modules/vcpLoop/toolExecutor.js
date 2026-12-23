@@ -292,6 +292,12 @@ class ToolExecutor {
     nativeExecution.assertToolsAllowed(name, args);
     const residentProposalCall = isResidentProposalCall(toolCall);
 
+    // Keep the native call ID and return a normal per-call correction even
+    // after an earlier tool succeeded. Never replay a whole batch here.
+    if (toolCall[NATIVE_CALL_ID] && !residentProposalCall) {
+      const issue = protocolCorrection.nativeFormatIssue(name, args);
+      if (issue) return this._createErrorResult('vcptools', issue);
+    }
     if (toolCall[JEV_PLANNING_ERROR]) {
       return this._createErrorResult(name, toolCall[JEV_PLANNING_ERROR]);
     }
