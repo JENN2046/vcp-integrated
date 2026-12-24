@@ -23,7 +23,8 @@ const keepAliveHttpAgent = new http.Agent(agentOptions);
 const keepAliveHttpsAgent = new https.Agent(agentOptions);
 
 const getFetchAgent = function(_parsedURL) {
-  return _parsedURL.protocol === 'http:' ? keepAliveHttpAgent : keepAliveHttpsAgent;
+  return require('../modules/modelTransport').agentFor(_parsedURL) ||
+    (_parsedURL.protocol === 'http:' ? keepAliveHttpAgent : keepAliveHttpsAgent);
 };
 
 const WHITELIST_IMAGE_MODELS = (process.env.WhitelistImageModel || '').split(',').map(m => m.trim()).filter(Boolean);

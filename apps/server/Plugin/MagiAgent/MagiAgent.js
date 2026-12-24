@@ -278,6 +278,7 @@ async function callLanguageModel(config, topic, history, systemPrompt) {
                     stream: false
                 },
                 {
+                    ...require('../../modules/modelTransport').axiosOptions(apiUrl),
                     headers: {
                         'Authorization': `Bearer ${apiKey}`,
                         'Content-Type': 'application/json'

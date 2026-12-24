@@ -42,7 +42,8 @@ const keepAliveHttpAgent = new http.Agent(agentOptions);
 const keepAliveHttpsAgent = new https.Agent(agentOptions);
 
 const getFetchAgent = function(_parsedURL) {
-  return _parsedURL.protocol === 'http:' ? keepAliveHttpAgent : keepAliveHttpsAgent;
+  return require('./modelTransport').agentFor(_parsedURL) ||
+    (_parsedURL.protocol === 'http:' ? keepAliveHttpAgent : keepAliveHttpsAgent);
 };
 
 const { getAuthCode } = require('./captchaDecoder');

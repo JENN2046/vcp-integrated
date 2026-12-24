@@ -356,6 +356,7 @@ async function sendCheckpoint(upstream, body, timeoutMs, fetchCheckpoint) {
     try {
         signal.throwIfAborted();
         const response = await fetchCheckpoint(upstream.apiUrl + '/v1/chat/completions', {
+            ...require('../modelTransport').fetchOptions(upstream.apiUrl),
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',

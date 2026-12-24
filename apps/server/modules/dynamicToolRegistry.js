@@ -1064,6 +1064,7 @@ class DynamicToolRegistry {
                 if (controller.signal.aborted) break;
                 try {
                     const response = await withinDeadline(fetch(requestConfig.endpoint, {
+                        ...require('./modelTransport').fetchOptions(requestConfig.endpoint),
                         method: 'POST', signal: controller.signal,
                         headers: { 'Content-Type': 'application/json', ...(requestConfig.apiKey ? { Authorization: `Bearer ${requestConfig.apiKey}` } : {}) },
                         body: JSON.stringify({ model: requestConfig.model, messages, temperature: smallModel.temperature, max_tokens: smallModel.maxTokens })

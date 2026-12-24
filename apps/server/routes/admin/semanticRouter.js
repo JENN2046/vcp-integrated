@@ -317,7 +317,7 @@ module.exports = function(options) {
                 });
             }
 
-            const { default: fetch } = await import('node-fetch');
+            const fetch = require('../../modules/modelTransport').fetchImpl;
             const response = await fetch(`${apiUrl}/v1/models`, {
                 method: 'GET',
                 headers: {

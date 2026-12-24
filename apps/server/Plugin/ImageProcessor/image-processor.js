@@ -52,7 +52,7 @@ function mergeWithJsonStore(baseConfig) {
 
 async function getFetch() {
     if (!fetchInstance) {
-        const { default: fetch } = await import('node-fetch');
+        const fetch = require('../../modules/modelTransport').fetchImpl;
         fetchInstance = fetch;
     }
     return fetchInstance;

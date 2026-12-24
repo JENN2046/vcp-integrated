@@ -85,7 +85,7 @@ async function reidentifyMediaByBase64Key(base64Key, mimeType = 'data:applicatio
       console.log(`[Reidentify] 尝试 #${attempt}...`);
       try {
           // 动态导入 node-fetch
-          const fetch = (await import('node-fetch')).default;
+          const fetch = require('../../modules/modelTransport').fetchImpl;
 
           const {model, part} = require('./mediaInput').mediaInput(
               base64Key.startsWith('data:') ? base64Key : `${mimeType}base64,${base64Key}`,

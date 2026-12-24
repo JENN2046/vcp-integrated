@@ -143,7 +143,7 @@ function retryDelay(response, fallbackMs) {
 }
 
 async function _sendBatch(batchTexts, config, batchNumber) {
-    const { default: fetch } = await import('node-fetch');
+    const { fetchImpl: fetch } = require('./modules/modelTransport');
     const modelCandidates = _getEmbeddingModelCandidates(config);
     const baseDelay = 1000;
 

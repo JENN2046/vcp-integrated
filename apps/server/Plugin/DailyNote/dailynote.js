@@ -399,7 +399,7 @@ async function generateTagsWithAI(content, maxRetries = 3) {
         try {
             debugLog(`Calling AI API (attempt ${attempt}/${maxRetries}) with model: ${TAG_MODEL}`);
 
-            const fetch = (await import('node-fetch')).default;
+            const fetch = require('../../modules/modelTransport').fetchImpl;
             const response = await fetch(`${API_URL}/v1/chat/completions`, {
                 method: 'POST',
                 headers: {
