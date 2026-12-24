@@ -52,7 +52,7 @@ function openTrajectory(directory, storageId) {
     const recorder = createModelTrajectoryRecorder({ rootDir, maxRecords: MAX_RECORDS, recordPending: true });
     return {
         scope(topic, work, agent, replyMessageId) {
-            // Keep full model I/O within the initiating desktop principal.
+            // Keep the original per-device files. Sharing is resolved only at read time.
             if (topic.actor?.kind !== 'desktop') return;
             return {
                 recorder,
@@ -61,15 +61,25 @@ function openTrajectory(directory, storageId) {
                     ownerType: topic.ownerType, ownerId: topic.ownerId, replyMessageId }
             };
         },
-        async list(topic, actor, limit, replyId) {
-            const key = trajectoryKey(topic.key, actor.principal);
-            const page = await recorder.list(key, { limit: MAX_RECORDS });
+        async list(topic, actor, limit, replyId, peers = []) {
+            const rows = [];
+            let truncated = false;
+            for (const principal of [actor.principal, ...peers]) {
+                const key = trajectoryKey(topic.key, principal);
+                const page = await recorder.list(key, { limit: MAX_RECORDS });
+                truncated ||= page.truncated;
+                for (const row of page.records) {
+                    if (row.source?.topicKey !== topic.key) continue;
+                    rows.push({row, key, peer: principal !== actor.principal});
+                }
+            }
+            rows.sort((a,b) => a.row.startedAt - b.row.startedAt || a.row.id.localeCompare(b.row.id));
             let bytes = 0;
             let omitted = false;
             const records = [];
-            const candidates = replyId ? page.records.filter(row => row.source.replyMessageId === replyId) : page.records;
-            for (const row of candidates.slice(-limit).reverse()) {
-                const record = { ...row, replyMessageId: row.source.replyMessageId };
+            const candidates = replyId ? rows.filter(({row}) => row.source.replyMessageId === replyId) : rows;
+            for (const {row,key,peer} of candidates.slice(-limit).reverse()) {
+                const record = { ...row, ...(peer && {otherDesktop:true}), replyMessageId: row.source.replyMessageId };
                 if (row.status === 'running' && !recorder.isPending(key, row.id)) {
                     record.status = 'error';
                     record.error = { name: 'Interrupted', message: '上次运行未留下完整的模型响应。' };
@@ -90,8 +100,8 @@ function openTrajectory(directory, storageId) {
             return {
                 records,
                 total: candidates.length,
-                truncated: page.truncated || omitted || records.length < candidates.length,
-                earliestAt: page.records[0]?.startedAt
+                truncated: truncated || omitted || records.length < candidates.length,
+                earliestAt: rows[0]?.row.startedAt
             };
         }
     };

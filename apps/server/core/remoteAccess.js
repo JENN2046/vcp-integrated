@@ -64,6 +64,30 @@ class RemoteAccess {
         return { kind, principal: kind + ':' + row.id, sourceId: row.id, deviceId: row.id };
     }
 
+    // Same paired Owner grant for admin handoff and desktop trajectory reads.
+    ownerRole(row) {
+        const prefix = 'core-owner:' + this.core.workspace + ':';
+        const grants = JSON.parse(row.scopes).filter(s => s.startsWith(prefix));
+        if (grants.length !== 1) return null;
+        const version = Number(grants[0].slice(prefix.length));
+        if (!Number.isSafeInteger(version) || version < 1) return null;
+        this.actor(row, 'desktop', this.core.workspace, 'read');
+        this.actor(row, 'desktop', this.core.workspace, 'config');
+        return version;
+    }
+
+    trajectoryOwners(actor) {
+        if (actor.kind !== 'desktop') return [];
+        const owners = [];
+        for (const row of this.db.prepare("SELECT id,expires,scopes FROM mobile_sessions WHERE expires>? ORDER BY id").all(Date.now())) {
+            try {
+                const version = this.ownerRole(row);
+                if (version) owners.push({ principal: 'desktop:' + row.id, version });
+            } catch { /* an invalid or revoked pairing cannot participate */ }
+        }
+        return owners.some(x => x.principal === actor.principal) ? owners : [];
+    }
+
     live(principal, permission) {
         const [kind, id] = principal.split(':');
         if (!['desktop', 'mobile'].includes(kind) || !id) throw failure('WORK_AUTHORITY_REVOKED', 403);

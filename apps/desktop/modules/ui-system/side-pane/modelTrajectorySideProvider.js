@@ -431,6 +431,7 @@ export function createModelTrajectorySideProvider({
                 const agentName = record.source?.agentName;
                 if (agentName) source.title = agentName;
                 sourceWrap.appendChild(source);
+                if (record.otherDesktop) sourceWrap.appendChild(h('span', 'side-traj-pill', '其他桌面'));
                 if (agentName && record.source?.kind !== 'title') sourceWrap.appendChild(h('span', 'side-traj-call-agent', agentName));
                 if (status === 'running') {
                     const chip = h('span', 'side-traj-pill running');

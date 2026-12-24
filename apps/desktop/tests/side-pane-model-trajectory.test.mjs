@@ -676,3 +676,12 @@ test('picking a topic whose history renders slowly moves the trajectory tab at o
     await handle.dispose();
     assert.equal(intent.size + committed.size, 0, 'both notices are released with the tab');
 });
+
+test('only remote owner records show the other desktop tag', async () => {
+    const recs = records();
+    recs[0].otherDesktop = true;
+    const { provider, view } = makeEnv({ recs });
+    const handle = await provider.mountTab({ id: 'model-trajectory:main' }, view);
+    assert.equal(view.textContent.split('其他桌面').length, 2);
+    handle.dispose();
+});

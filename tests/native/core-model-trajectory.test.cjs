@@ -12,7 +12,21 @@ test('formal desktop reads real Provider attempts, tool rounds and usage from th
         streamOutput: true, executionPolicy: { enableVcpToolInjection: true } };
     const { key, route, descriptor } = await fixture.define({ config });
     const other = await fixture.define({ ownerId: 'another-owner', config });
-    const desktop = await fixture.desktop();
+    const sender = await fixture.pair('desktop', ['read','execute','config']);
+    const desktop = await fixture.desktop('A',sender);
+    const peer = await fixture.pair('desktop', ['read','execute','config']);
+    const setOwner=(grant,on)=>{
+        const db=fixture.core.store.db, row=fixture.core.remote.sessions.sessionForToken(grant.token);
+        const scopes=JSON.parse(db.prepare("SELECT scopes FROM mobile_sessions WHERE id=?").get(row.id).scopes)
+            .filter(s=>!s.startsWith('core-owner:'));
+        if(on)scopes.push('core-owner:personal:42');
+        db.prepare("UPDATE mobile_sessions SET scopes=? WHERE id=?").run(JSON.stringify(scopes),row.id);
+    };
+    const page=async(query='')=>{
+        const response=await fixture.request('/core/api/personal/'+key+'/model-trajectory'+query,{headers:{Authorization:'Bearer '+peer.token}});
+        assert.equal(response.status,200);
+        return response.json();
+    };
     const reader = await fixture.pair('desktop', ['read']);
     const phone = await fixture.mobile(['read']);
     const tool = 'CoreTrajectoryFixture';
@@ -55,6 +69,11 @@ test('formal desktop reads real Provider attempts, tool rounds and usage from th
         { id: 'trajectory-user', role: 'user', content: 'Inspect the real call chain.' });
     const workId = sent.serverSession.executionId;
     await wait(() => releaseFinal, 'two real native tool rounds reached the Provider again');
+    setOwner(sender,true);setOwner(peer,true);
+    const observed=await page();
+    assert.equal(observed.records.at(-1).status,'running');
+    assert.equal(observed.records.at(-1).otherDesktop,true);
+    setOwner(peer,false);setOwner(sender,false);
     const live = await desktop.runtime.coreSingle.modelTrajectory(descriptor, 20);
     assert.equal(live.records.at(-1).status, 'running');
     assert.ok(live.records.at(-1).request.messages.length > 0);
@@ -85,9 +104,33 @@ test('formal desktop reads real Provider attempts, tool rounds and usage from th
     assert.deepEqual((await sibling.json()).records, []);
     await phone.call(route + '/model-trajectory', undefined, 403);
 
+    assert.deepEqual((await page()).records,[]);
+    setOwner(peer,true);
+    assert.deepEqual((await page()).records,[]);
+    setOwner(sender,true);
+    const shared=await page('?replyId='+replyId);
+    assert.deepEqual(shared.records,records.map(r=>({...r,otherDesktop:true})));
+    assert.deepEqual((await page('?replyId=unrelated')).records,[]);
+    assert.deepEqual((await page('?limit=1')).records,[shared.records.at(-1)]);
+    const recorder=fixture.core.trajectory;
+    const list=recorder.list;
+    recorder.list=async function(...args){
+        const result=await list.apply(this,args);
+        setOwner(sender,false);
+        return result;
+    };
+    const revoked=await fixture.request('/core/api/personal/'+key+'/model-trajectory',{headers:{Authorization:'Bearer '+peer.token}});
+    recorder.list=list;
+    assert.equal(revoked.status,403);
+    assert.deepEqual((await page()).records,[]);
+    setOwner(sender,true);
+    setOwner(peer,false);
+    assert.deepEqual((await page()).records,[]);
+    setOwner(peer,true);
     await desktop.close();
     await fixture.restart();
     const reopened = await fixture.desktop();
     const afterRestart = await reopened.runtime.coreSingle.modelTrajectory(descriptor, 20, replyId);
     assert.deepEqual(afterRestart.records, records);
+    assert.deepEqual((await page()).records,shared.records);
 });

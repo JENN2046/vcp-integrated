@@ -1090,15 +1090,20 @@ class CoreService {
             if (replyId !== undefined && (typeof replyId !== 'string' || !replyId || replyId.length > 300)) {
                 throw failure('INVALID_CORE_TRAJECTORY_REPLY', 400);
             }
-            const { earliestAt, ...page } = await this.trajectory.list(topic, actor, limit, replyId);
+            const owners = () => this.remote?.trajectoryOwners(actor) || [];
+            const grants = owners();
+            const peers = grants.map(x => x.principal).filter(id => id !== actor.principal);
+            const { earliestAt, ...page } = await this.trajectory.list(topic, actor, limit, replyId, peers);
             scope(req, 'read');
+            if (peers.length && JSON.stringify(grants) !== JSON.stringify(owners()))
+                throw failure('CORE_TRAJECTORY_GRANT_CHANGED', 403);
             const missingHistoricalTraces = Boolean(this.store.db.prepare(`
                 SELECT 1 FROM messages m LEFT JOIN works w ON w.id=m.source_work_id
                 WHERE m.conversation_id=? AND m.role='assistant' AND m.deleted=0
-                  AND (m.source_work_id IS NULL OR w.principal=?)
+                  AND (m.source_work_id IS NULL OR w.principal IN (SELECT value FROM json_each(?)))
                   AND (? IS NULL OR m.id=?)
                   AND m.created_at < ? LIMIT 1`)
-                .get(topic.key, actor.principal, replyId ?? null, replyId ?? null, earliestAt ?? Number.MAX_SAFE_INTEGER));
+                .get(topic.key, JSON.stringify([actor.principal, ...peers]), replyId ?? null, replyId ?? null, earliestAt ?? Number.MAX_SAFE_INTEGER));
             res.set('Cache-Control', 'no-store').json({ ...page, missingHistoricalTraces });
         }));
         router.get('/:workspace/:key/messages', route((req, res) => {
