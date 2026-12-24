@@ -434,7 +434,7 @@ class CoreRunner {
             if (followup && !delegated) return this.chat.executeTurn({body,signal,clientIp:null,
                 authorizeTextAttempt:(url,payload)=>{
                     fence();
-                    if(research) research.seal(url,payload);
+                    if(research) return research.seal(url,payload);
                     else this.followup().seal(work,url,payload);
                 }
             },sink);

@@ -218,13 +218,27 @@ class PersonalTurn {
             // Restrict the native authority to this read, not the whole tool loop.
             const run=fn=>execution.runCoreTurn({workId:this.work.id,workspace:this.engine.core.workspace,
                 signal:this.signal,fence:this.fence,coreNativeAuthority:access.authority},fn);
-            const result=await run(()=>access.reader.readPersonalLatest());
+            let result=await run(()=>access.reader.readPersonalLatest());
             if(!result)return {path:'M1',empty:true};
             this.validateMemory=()=>{
                 try{
                     check(this.engine.activity.memoryOffer(owner)===this.memory);
                     run(result.validate);
                 }catch{throw fail('ACTIVITY_MEMORY_UNAVAILABLE');}
+            };
+            if(this.ownerAuthority)this.prepareDiaryRevision=(file,expected)=>{
+                const read=run(()=>result.prepareRevision?.(file));
+                if(!read)return;
+                return ()=>{
+                    // Never turn a completed rename into a failed write or
+                    // silently accept a concurrent edit as our own.
+                    try{
+                        const updated=run(read);
+                        if(updated.text!==expected)return;
+                        result=updated;
+                        this.revisedDiary=updated.text;
+                    }catch{ /* Original validation will still fence the next request. */ }
+                };
             };
             this.validateMemory();
             return {path:'M1',text:result.text};
@@ -247,11 +261,24 @@ class PersonalTurn {
         check(url===policy.endpoint && body.model===policy.model && body.stream===false && !body.tools &&
             !body.functions && Buffer.byteLength(raw)<=160000 && body.max_tokens===this.first.max_tokens &&
             digest(body.messages.slice(0,1))===digest(this.first.messages),'ACTIVITY_CHANNEL_CHANGED');
+        // Verify the immutable request first. Refresh just the diary quote
+        // on the wire; the native conversation and sealed prefix stay intact.
+        if(this.revisedDiary!==undefined){
+            const first=body.messages[0],at=first.content.lastIndexOf('\n')+1;
+            const context=JSON.parse(first.content.slice(at));
+            if(Object.hasOwn(context,'recentDiary')){
+                context.recentDiary=this.revisedDiary;
+                first.content=first.content.slice(0,at)+JSON.stringify(context);
+                raw=JSON.stringify(body);
+                check(Buffer.byteLength(raw)<=160000,'ACTIVITY_CHANNEL_CHANGED');
+            }
+        }
         const round=this.seen.size;
         check(!this.attempts.has(round),'ACTIVITY_NO_PROGRESS');
         this.attempts.add(round);
         if(this.attempts.size===1)check(this.engine.core.store.db.prepare(
             "UPDATE works SET dispatched=1 WHERE id=? AND status='running' AND dispatched=0").run(this.work.id).changes===1);
+        return raw;
     }
     normalize(content){return Investigation.prototype.normalize(content);}
     unfinished(content){return Investigation.prototype.unfinished(content);}

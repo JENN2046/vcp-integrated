@@ -1137,3 +1137,34 @@ test('a single explicit rest choice survives prose or single quotes without reco
         assert.equal(record(text).next,undefined);
     }
 });
+
+for(const external of [false,true])test('wake continuity: own update of the injected diary '+(external?'cannot bless a later external edit':'refreshes the next request'),async t=>{
+    const target='yesterday: waiting for the response',replace='today: response received, continue the blue border';
+    const env=await ownerScenario(t,[nativeCall('DailyNote',{command:'update',target,replace}),quiet]);
+    const {start,item,notes,provider,works}=env;
+    (await aliasOwner(t,env)).replace('test [[own日记本::Time]]');
+    const path=notes+'/own/2026-01-01-12_00_00.txt';
+    fs.writeFileSync(path,target);
+    if(external){
+        const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+        const seal=PersonalTurn.prototype.seal;
+        t.mock.method(PersonalTurn.prototype,'seal',function(url,raw){
+            if(this.revisedDiary!==undefined)fs.writeFileSync(path,'EXTERNAL_UPDATE');
+            return seal.call(this,url,raw);
+        });
+    }
+    await start();await wait(()=>item().outcome,'updated journal');
+    const quote=i=>JSON.parse(provider.calls[i].messages[0].content.split('\n').at(-1)).recentDiary;
+    assert.equal(quote(0),target);
+    if(external){
+        assert.equal(fs.readFileSync(path,'utf8'),'EXTERNAL_UPDATE');
+        assert.equal(provider.calls.length,1);
+        assert.notEqual(item().outcome,'quiet');
+    }else{
+        assert.equal(fs.readFileSync(path,'utf8'),replace);
+        assert.equal(item().outcome,'quiet',JSON.stringify(works().map(w=>w.error_code)));
+        assert.equal(quote(1),replace);
+        assert.equal(provider.calls.length,2);
+    }
+    assert.ok(!JSON.stringify([works(),item()]).includes(replace));
+});

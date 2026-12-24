@@ -557,17 +557,27 @@ class DirectDiaryTextProcessor {
             if(!s.isFile() || s.nlink!==1n || s.size>49152n)deny();
             return s;
         };
-        const before=inspect(),stamp=revision(before);
-        const validate=()=>{if(revision(inspect())!==stamp)deny();};
-        const fd=io.openSync(target,io.constants.O_RDONLY|io.constants.O_NONBLOCK|io.constants.O_NOFOLLOW);
-        try{
-            if(revision(io.fstatSync(fd,{bigint:true}))!==stamp)deny();
-            validate();
-            const buf=Buffer.alloc(Number(before.size)+1);
-            if(io.readSync(fd,buf,0,buf.length,0)!==buf.length-1)deny();
-            validate();
-            return {text:new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,-1)),validate};
-        }finally{io.closeSync(fd);}
+        // A native edit may replace the inode. Only the same bound path can
+        // supply a successor after the writer has committed the exact new text.
+        const snapshot=()=>{
+            const before=inspect(),stamp=revision(before);
+            const validate=()=>{if(revision(inspect())!==stamp)deny();};
+            const fd=io.openSync(target,io.constants.O_RDONLY|io.constants.O_NONBLOCK|io.constants.O_NOFOLLOW);
+            try{
+                if(revision(io.fstatSync(fd,{bigint:true}))!==stamp)deny();
+                validate();
+                const buf=Buffer.alloc(Number(before.size)+1);
+                if(io.readSync(fd,buf,0,buf.length,0)!==buf.length-1)deny();
+                validate();
+                const text=new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,-1));
+                return {text,validate,prepareRevision(file){
+                    if(file!==target)return;
+                    validate();
+                    return snapshot;
+                }};
+            }finally{io.closeSync(fd);}
+        };
+        return snapshot();
     }
 
     async getRecentDiaryFileMetas(characterName, limit = 10, privateRead = false) {

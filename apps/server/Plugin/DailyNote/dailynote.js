@@ -1188,7 +1188,10 @@ async function atomicReplaceIfUnchanged(filePath, content, expectedStats, check)
         }
 
         check?.(filePath);
+        const committed = check && require('../../modules/requestExecutionContext')
+            .currentResearch()?.prepareDiaryRevision?.(filePath,content);
         await fs.rename(tempPath, filePath);
+        committed?.();
     } catch (error) {
         try {
             await fs.unlink(tempPath);

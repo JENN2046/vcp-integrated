@@ -544,7 +544,8 @@ async function fetchWithRetry(
     if (authorizeTextAttempt || nativeContext.currentDelegation()) {
       try {
         nativeContext.currentDelegation()?.provider(url,attemptOptions.body);
-        authorizeTextAttempt?.(url,attemptOptions.body);
+        const sealedBody=authorizeTextAttempt?.(url,attemptOptions.body);
+        if (typeof sealedBody==='string' && nativeContext.currentResearch()?.temporary) attemptOptions.body=sealedBody;
       }
       catch (error) { cleanup(); throw error; }
     }
