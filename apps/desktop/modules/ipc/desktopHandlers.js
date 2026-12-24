@@ -855,6 +855,12 @@ function resolveAppActionToAppId(appAction) {
 const ADMIN_PANEL_ORIGIN = 'https://vcpadmin.skmt617.top';
 let publicAdminWindow = null;
 
+// Both sandboxed admin windows own their redirect and popup policy.
+function ownsNativeAdminWindow(contents) {
+    return Boolean(contents) && (nativeAdminWindow?.webContents === contents ||
+        publicAdminWindow?.webContents === contents);
+}
+
 function openPublicAdminPanel() {
     if (publicAdminWindow && !publicAdminWindow.isDestroyed()) {
         if (publicAdminWindow.isMinimized()) publicAdminWindow.restore();
@@ -3176,6 +3182,6 @@ module.exports = {
     generateCatalog,
     cleanupStandaloneAppProcesses,
     isPluginManagerSenderAllowed,
-    ownsNativeAdminWindow: contents => nativeAdminWindow?.webContents === contents,
+    ownsNativeAdminWindow,
     launchVchatApp,
 };
