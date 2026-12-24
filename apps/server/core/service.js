@@ -1011,6 +1011,9 @@ class CoreService {
                 if (error.status !== 403) throw error;
                 canConfigure = false;
             }
+            res.set('Cache-Control', 'no-store');
+            if (req.query.since && req.query.since === this.local.desktopTopicRevision(this.historyDeleted))
+                return res.json({ unchanged: true, topicRevision: req.query.since });
             res.json(this.local.desktopDirectory(this.historyDeleted, canConfigure));
         }));
         router.get('/:workspace/directory', route((req, res) => {
@@ -1259,11 +1262,14 @@ class CoreService {
                     }
                 } catch { res.end(); }
             });
+            // Reconnect and heartbeat carry only a hint. Clients reread the authenticated directory.
+            const checkpoint = () => write('change_seq', { seq: this.store.head(topic.key),
+                ...(actor.kind === 'desktop' && { topicRevision: this.local.desktopTopicRevision(this.historyDeleted) }) });
             const timer = setInterval(() => {
-                try { write('change_seq', { seq: this.store.head(topic.key) }); } catch { res.end(); }
+                try { checkpoint(); } catch { res.end(); }
             }, 10000);
             res.once('close', () => { this.observers.delete(res); stop(); clearInterval(timer); });
-            write('change_seq', { seq: this.store.head(topic.key) });
+            checkpoint();
         }));
         router.get('/:workspace/:key/models', route(async (req, res) => {
             const { topic } = scope(req, 'execute');

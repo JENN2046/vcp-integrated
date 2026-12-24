@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{JSDOM}=require('jsdom');
 const source=fs.readFileSync(process.env.NS_TOPIC_LIST_SOURCE || path.join(__dirname,'../modules/topicListManager.js'),'utf8'),turn=()=>new Promise(r=>setImmediate(r));
 async function mount(kind='agent'){
- const dom=new JSDOM('<section id="tabContentTopics" class="active"><ul class="topic-list" id="topicList"></ul></section>',{runScripts:'outside-only'}),w=dom.window;w.requestAnimationFrame=fn=>fn();
+ const dom=new JSDOM('<section id="tabContentTopics" class="active"><ul class="topic-list" id="topicList"></ul></section>',{runScripts:'outside-only'}),w=dom.window;w.requestAnimationFrame=fn=>fn();w.cancelAnimationFrame=()=>{};
  w.IntersectionObserver=class{constructor(callback){this.callback=callback}observe(li){queueMicrotask(()=>this.callback([{target:li,isIntersecting:true}]))}unobserve(){}disconnect(){}};
  let listener,removed=0,reads=0,hold=null,topics=[{id:'old',name:'Old'}],selection={id:'local_owner',type:kind,name:'Synthetic',config:{__nativeSyncSharedBase:{sharedId:'shared_owner'}}};
  w.eval(source);w.topicListManager.init({elements:{topicListContainer:w.document.querySelector('section')},electronAPI:{onSharedDirectoryChanged(fn){listener=fn;return()=>{removed++;listener=null}},getAgentConfig:load,getAgentGroupConfig:load},chatRepository:{getHistory:async()=>[]},refs:{currentSelectedItemRef:{get:()=>selection},currentTopicIdRef:{get:()=> 'old'}},uiHelper:{},mainRendererFunctions:{updateCurrentItemConfig(){}},topicSelectionReadiness:{isReady:()=>true,defer(){}}});

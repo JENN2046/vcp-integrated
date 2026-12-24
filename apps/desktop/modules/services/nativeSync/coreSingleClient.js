@@ -586,6 +586,7 @@ class CoreSingleClient {
         }
         if (type === 'native_task' || type === 'flowlock_state' || type === 'persistence_error') { r.notifyExecutionStatus({ topic }); return; }
         if (type === 'change_seq') {
+            if (data.topicRevision) r.onTopicRevision?.(data.topicRevision);
             const local = mapping.local;
             if (data.seq !== this.lastSeq || this.lastKey !== mapping.sharedId) {
                 this.lastKey = mapping.sharedId;

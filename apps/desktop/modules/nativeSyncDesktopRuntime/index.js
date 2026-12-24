@@ -78,9 +78,11 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                     writeOwner: (kind, id, value, exists) => kind === 'agent'
                         ? exists ? agentConfigManager.updateAgentConfig(id, () => value) : agentConfigManager.writeAgentConfig(id, value)
                         : exists ? groupChat.mutateGroupConfig(id, () => value) : groupChat.initializeAgentGroupConfig(id, value),
-                    notifyDirectory: () => {
+                    updateOwnerTopics: (kind, id, merge) => kind === 'agent'
+                        ? agentConfigManager.updateAgentConfig(id, merge) : groupChat.mutateGroupConfig(id, merge),
+                    notifyDirectory: change => {
                         invalidateAgentCaches();
-                        broadcast('native-sync:directory-changed', { core: true });
+                        broadcast('native-sync:directory-changed', { core: true, ...change });
                     },
                     readAgent: id => agentConfigManager.readAgentConfig(id),
                     readGroup: id => groupChat.getAgentGroupConfig(id),

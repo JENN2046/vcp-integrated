@@ -77,7 +77,7 @@ class LocalCoreClient extends CoreSingleClient {
 }
 
 async function openLocalCore({ queue, appDataRoot, workspace, readSettings, readAgent, readGroup,
-    ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, notifyTrustedApproval, reviewCommitment, storeAttachment, writeOwner, notifyDirectory,
+    ipcMain, getMainWindow, notify, notifyExecutionStatus, notifyGroupEvent, notifyTrustedApproval, reviewCommitment, storeAttachment, writeOwner, updateOwnerTopics, notifyDirectory,
     remoteOrigin, remoteToken, remotePairCode, expectedStorageId = process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID,
     assertActive = () => {}, connectionStatus, onStartupStage = () => {}, registerRuleProvider, pairedAdminEnabled = false }) {
     assertActive();
@@ -262,37 +262,100 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     const ownerFingerprint = (kind, owner, topic) => JSON.stringify([coreProjection(kind, owner), topic?.name]);
     const baseline = new Map();
     const remoteProjection = path.join(dir, 'catalog.json');
-    async function loadRemoteDirectory(reportStage = () => {}) {
-        const snapshot = await (await request(workspaceRoute + '/desktop-directory')).json();
+    let topicRevision, directoryTimer, directoryTask, directoryEpoch = 0;
+    const stopDirectory = new AbortController();
+    const confirmedNames = new Map(), changedOwners = new Map();
+    function watchDirectory() {
+        clearTimeout(directoryTimer);
+        // Normally the current topic's SSE heartbeat carries the revision.
+        // An empty desktop, deleted current topic or lost stream has no heartbeat.
+        if (remote && !runtime.closed && topicRevision)
+            directoryTimer = setTimeout(() => observeDirectory(), 16000).unref();
+    }
+    function observeDirectory(hint) {
+        return refreshDirectory(hint)?.catch(error => {
+            if (!runtime.closed) console.warn('[Core] Topic directory refresh pending', error.code || 'CORE_DIRECTORY_INVALID');
+        });
+    }
+    function refreshDirectory(hint) {
+        if (!remote || runtime.closed) return;
+        watchDirectory();
+        if (hint && hint === topicRevision) return;
+        if (directoryTask) return directoryTask;
+        directoryTask = loadRemoteDirectory(undefined, true)
+            .finally(() => { directoryTask = null; watchDirectory(); });
+        return directoryTask;
+    }
+    async function loadRemoteDirectory(reportStage = () => {}, live = false) {
+        const epoch = directoryEpoch;
+        const check = () => {
+            runtime.assertSharedAccess();
+            if (live && (epoch !== directoryEpoch || redoPairing)) throw fail('CORE_CONNECTION_CHANGED');
+        };
+        const suffix = live && topicRevision ? '?since=' + encodeURIComponent(topicRevision) : '';
+        const snapshot = await (await request(workspaceRoute + '/desktop-directory' + suffix, {
+            signal: AbortSignal.any([stopDirectory.signal, AbortSignal.timeout(15000)])
+        })).json();
+        check();
+        if (live && snapshot.unchanged === true && snapshot.topicRevision === topicRevision) return;
+        if (!Array.isArray(snapshot.agents) || !Array.isArray(snapshot.topics)) throw fail('CORE_DIRECTORY_INVALID');
         reportStage('directory-projection');
         const owners = new Map();
         for (const item of snapshot.agents) {
             owners.set('agent:' + item.id, { kind: 'agent', id: item.id, config: item.config, topics: [] });
-            ownerVersions.set(item.id, item.version);
+            if (!live || !ownerVersions.has(item.id)) ownerVersions.set(item.id, item.version);
         }
         for (const row of snapshot.topics) {
-            const { local, sharedId } = mapTopic({ itemType: row.ownerType, itemId: row.ownerId, topicId: row.topicId });
+            const { sharedId } = mapTopic({ itemType: row.ownerType, itemId: row.ownerId, topicId: row.topicId });
             if (row.key !== sharedId) throw fail('CORE_DIRECTORY_INVALID');
             const identity = row.ownerType + ':' + row.ownerId;
             let owner = owners.get(identity);
             if (!owner) owners.set(identity, owner = { kind: row.ownerType, id: row.ownerId, topics: [], config: row.config.group || row.config });
             owner.topics.push({ id: row.topicId, name: row.name, createdAt: row.createdAt ?? null });
-            versions.set(sharedId, row.version);
-            runtime.localTopics.set(sharedId, { local, sharedId });
-            if (row.config.group) runtime.groupModes.set(sharedId, row.config.group.mode);
+            if (live && versions.get(sharedId) > row.version) throw fail('CORE_DIRECTORY_STALE');
         }
         const last = await ownedJson(root, remoteProjection, { optional: true });
         for (const [identity, owner] of owners) {
             const { kind, id, config, topics } = owner;
             const current = await ownedJson(root, nativeFile(kind, id), { optional: true });
             const managedTopics = new Set(last?.[identity] || []);
+            check();
+            if (live && current) {
+                // Re-merge inside the native writer. A topic notice must never
+                // replace local ordering, drafts, agent settings or the selection.
+                const incoming = new Map(topics.map(t => [t.id, t]));
+                const key = topicId => mapTopic({ itemType: kind, itemId: id, topicId }).sharedId;
+                const merge = value => {
+                    check();
+                    if (value._historyDeleting) return value;
+                    const seen = new Set(value._historyDeletedTopics || []);
+                    const kept = [];
+                    for (const t of value.topics || []) {
+                        seen.add(t.id);
+                        const next = incoming.get(t.id);
+                        if (!next && managedTopics.has(t.id)) continue;
+                        kept.push(next && confirmedNames.get(key(t.id)) === t.name && next.name !== t.name
+                            ? { ...t, name: next.name } : t);
+                    }
+                    const added = topics.filter(t => !seen.has(t.id)).reverse();
+                    if (!added.length && kept.length === value.topics.length && kept.every((t,i) => t === value.topics[i])) return value;
+                    const list = [...added, ...kept];
+                    return { ...value, topics: list, current_topic_id: managedTopics.has(value.current_topic_id) &&
+                        !incoming.has(value.current_topic_id) ? list[0]?.id ?? null : value.current_topic_id };
+                };
+                if (merge(current) !== current) {
+                    await updateOwnerTopics(kind, id, merge);
+                    changedOwners.set(identity, { ownerType: kind, ownerId: id });
+                }
+                continue;
+            }
             const kept = (current?.topics || []).filter(topic => !managedTopics.has(topic.id) && !topics.some(row => row.id === topic.id));
             const projected = {
                 ...current, ...coreProjection(kind, kind === 'agent' && config.promptTemplate ? { ...config, systemPrompt: config.promptTemplate } : config), id, _historyDeleting: false, topics: [...topics, ...kept],
                 current_topic_id: topics.some(row => row.id === current?.current_topic_id) ? current.current_topic_id : topics[0]?.id || kept[0]?.id
             };
             await writeOwner(kind, id, projected, Boolean(current));
-            for (const topic of topics) baseline.set(mapTopic({ itemType: kind, itemId: id, topicId: topic.id }).sharedId, ownerFingerprint(kind, projected, topic));
+            changedOwners.set(identity, { ownerType: kind, ownerId: id });
         }
         for (const [identity, topics] of Object.entries(last || {})) {
             if (owners.has(identity)) continue;
@@ -301,10 +364,37 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             const current = await ownedJson(root, nativeFile(kind, id), { optional: true });
             if (!current) continue;
             const remaining = current.topics.filter(topic => !topics.includes(topic.id));
-            await writeOwner(kind, id, { ...current, topics: remaining, _historyDeleting: !remaining.length }, true);
+            check();
+            if (live) await updateOwnerTopics(kind, id, value => {
+                check();
+                const kept = value.topics.filter(topic => !topics.includes(topic.id));
+                return { ...value, topics: kept, _historyDeleting: !kept.length };
+            });
+            else await writeOwner(kind, id, { ...current, topics: remaining, _historyDeleting: !remaining.length }, true);
+            changedOwners.set(identity, { ownerType: kind, ownerId: id });
+        }
+        check();
+        for (const row of snapshot.topics) {
+            const mapping = mapTopic({ itemType: row.ownerType, itemId: row.ownerId, topicId: row.topicId });
+            const key = mapping.sharedId;
+            const { kind, config } = owners.get(row.ownerType + ':' + row.ownerId);
+            const projected = kind === 'agent' && config.promptTemplate ? { ...config, systemPrompt: config.promptTemplate } : config;
+            if (!live || !versions.has(key) || confirmedNames.get(key) !== row.name) {
+                versions.set(key, row.version);
+                baseline.set(key, ownerFingerprint(kind, projected, row));
+                written.delete(key);
+            }
+            confirmedNames.set(key, row.name);
+            runtime.localTopics.set(key, mapping);
+            if (row.config.group) runtime.groupModes.set(key, row.config.group.mode);
         }
         await durableJson(remoteProjection, Object.fromEntries([...owners].map(([key, row]) => [key, row.topics.map(topic => topic.id)])));
-        notifyDirectory?.();
+        check();
+        if (live) {
+            for (const change of changedOwners.values()) notifyDirectory?.(change);
+        } else notifyDirectory?.();
+        changedOwners.clear();
+        topicRevision = snapshot.topicRevision;
     }
     const redoAuthorityInstance = randomUUID();
     let redoAuthorityGeneration = 0, redoDraftWrites = 0, redoPairing = false;
@@ -347,7 +437,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         enabled: true, root, dir, workspace, base, queue, notify, notifyExecutionStatus, notifyGroupEvent, storeAttachment, readOnly: false,
         notifyTrustedApproval: remote ? (type, event) => notifyTrustedApproval?.(type, event, endpoint.origin, workspace) : undefined,
         connectionStatus: status,
-        groupModes: new Map(), localTopics: new Map(),
+        groupModes: new Map(), localTopics: new Map(), onTopicRevision: observeDirectory,
         attachments: { localFile: DesktopAttachments.prototype.localFile.bind({ root }) },
         execution: { async run(key, fn) {
             const op = (commands.get(key) || Promise.resolve()).catch(() => {}).then(fn);
@@ -414,6 +504,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         async configureConnection(options) {
             if (!options.pairCode) return configureConnection(options);
             if (redoPairing || redoDraftWrites) throw fail('CORE_CONFIGURATION_BUSY');
+            directoryEpoch++;
             redoPairing = true;
             redoAuthorityGeneration++;
             try {
@@ -604,6 +695,8 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                     const result = await send(runtime.coreSingle.route(mapping, 'definition'), { method: 'PUT',
                         body: { ...body, ...(remote && { version: versions.get(sharedId) ?? 0 }) } });
                     redoAuthority?.assertCurrent();
+                    directoryEpoch++;
+                    confirmedNames.set(sharedId, topic.name);
                     versions.set(sharedId, result.version);
                     baseline.set(sharedId, ownerFingerprint(itemType, owner, topic));
                     written.set(sharedId, signature);
@@ -630,7 +723,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             const branch = await runtime.send(workspaceRoute + '/topic-creation', {
                 body: { requestId: message.id, name, sourceKey: mapping.sharedId, branchFrom: target }
             });
-            if (remote) await loadRemoteDirectory();
+            if (remote) {
+                directoryEpoch++;
+                await directoryTask?.catch(() => {});
+                await refreshDirectory();
+            }
             else {
                 const { itemType, itemId } = descriptor;
                 const read = itemType === 'agent' ? readAgent : readGroup;
@@ -671,6 +768,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 if (error.status !== 404) throw error;
             });
             const { removed } = await runtime.send(workspaceRoute + '/remove-definition', { body: { kind: itemType, id: itemId, topicId, requestId } });
+            directoryEpoch++;
             const observer = runtime.coreSingle.observer;
             if (observer && removed.some(topic => topic.id === observer.key)) await runtime.coreSingle.close();
             const remaining = topicId ? current.topics.filter(topic => topic.id !== topicId) : [];
@@ -756,10 +854,17 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         queue.configureSync(previousPolicy);
         throw error;
     }
-    runtime.beginShutdown = () => { runtime.closed = true; status?.close(); };
+    watchDirectory();
+    runtime.beginShutdown = () => {
+        runtime.closed = true;
+        clearTimeout(directoryTimer);
+        stopDirectory.abort();
+        status?.close();
+    };
     runtime.close = async () => {
         unregisterRuleProvider?.();
         runtime.beginShutdown();
+        await directoryTask?.catch(() => {});
         await rulePublication?.catch(() => {});
         await runtime.coreSingle.close();
         await queries?.close();

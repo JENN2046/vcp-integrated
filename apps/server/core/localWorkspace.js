@@ -256,6 +256,12 @@ class LocalWorkspace {
         return this.db.prepare(`SELECT id FROM core_topics WHERE deleted=0 AND ${publicTopics} ORDER BY id`).all().map(({ id }) => this.row(this.workspace, id));
     }
 
+    // Same visibility and order as desktopDirectory, without loading prompts or History.
+    desktopTopicRevision(historyDeleted) {
+        const rows = this.db.prepare(`SELECT id,version FROM core_topics WHERE deleted=0 AND ${publicTopics} ORDER BY id`).all();
+        return signature(rows.filter(row => !historyDeleted?.get(row.id)).map(row => [row.id, row.version]));
+    }
+
     desktopDirectory(historyDeleted, canConfigure) {
         const displayConfig = config => canConfigure ? config : {
             name: config.name, model: config.model, ...(config.group && {
@@ -274,7 +280,7 @@ class LocalWorkspace {
         });
         const agents = this.db.prepare("SELECT id,configuration,version FROM core_owners WHERE owner_type='agent' AND deleted=0 ORDER BY id")
             .all().map(row => ({ id: row.id, config: displayConfig(JSON.parse(row.configuration)), version: row.version }));
-        return { topics, agents };
+        return { topics, agents, topicRevision: signature(topics.map(row => [row.key, row.version])) };
     }
 
     mobileDirectory(_subject, execute, historyDeleted) {

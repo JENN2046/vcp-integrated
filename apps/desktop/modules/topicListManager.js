@@ -38,6 +38,46 @@ window.topicListManager = (() => {
     let draggingTopic = false;
     let activityDuringDrag = false;
     let stopTopicActivity = null;
+    let stopDirectory = null, directoryEpoch = 0, queuedDirectory;
+    function observeDirectory() {
+        stopDirectory?.();
+        const epoch = ++directoryEpoch;
+        queuedDirectory = null;
+        stopDirectory = electronAPI.onSharedDirectoryChanged?.(change => {
+            const selected = currentSelectedItemRef?.get?.();
+            if (epoch !== directoryEpoch || !selected || !['agent','group'].includes(change?.ownerType) ||
+                change.ownerType !== selected.type || change.ownerId !== selected.id) return;
+            if (!change.core) {
+                const owner = (selected.config || selected).__nativeSyncSharedBase?.sharedId;
+                if (change.kind !== 'topic' || !/^[A-Za-z0-9_-]{1,200}$/.test(change.topicId || '') ||
+                    change.id !== change.topicId || !change.sharedId || !change.ownerSharedId ||
+                    (owner && owner !== change.ownerSharedId)) return;
+            }
+            // Notifications are invalidations only. Read native config after
+            // the writer commits, coalescing bursts for the same selection.
+            const target = selected.type + ':' + selected.id;
+            if (queuedDirectory === target) return;
+            queuedDirectory = target;
+            return Promise.resolve().then(() => {
+                if (epoch !== directoryEpoch || queuedDirectory !== target) return;
+                queuedDirectory = null;
+                const now = currentSelectedItemRef.get();
+                if (now?.id !== change.ownerId || now.type !== change.ownerType) return;
+                snapshotDirty = true;
+                if (!isTopicSurfaceVisible() || !topicListContainer.closest('.sidebar') &&
+                    topicListContainer.id === 'tabContentTopics' && !topicListContainer.classList.contains('active')) return;
+                if (draggingTopic) { activityDuringDrag = true; return; }
+                const editing = topicListContainer.querySelector('.topic-title-edit-input');
+                if (editing) {
+                    editing.addEventListener('blur', () => {
+                        if (epoch === directoryEpoch && snapshotDirty) void loadTopicList();
+                    }, { once: true });
+                    return;
+                }
+                return loadTopicList({ sortChanged: true });
+            }).catch(() => console.warn('[TopicListManager] Directory refresh pending'));
+        });
+    }
     let activityTimes = new Map();
 
     const TOPIC_OVERSCAN = 8;
@@ -157,6 +197,7 @@ window.topicListManager = (() => {
         }
         stopTopicActivity?.();
         stopTopicActivity = electronAPI.onTopicActivityChanged?.(onTopicActivityChanged);
+        observeDirectory();
 
         chatRepositorySubscription?.();
         chatRepositorySubscription = null;
@@ -1427,6 +1468,7 @@ window.topicListManager = (() => {
                 writeSortPreference(manualKey, '1');
                 topicSortMode = 'manual';
                 syncSortBell();
+                const reloadAfterSave = activityDuringDrag;
                 activityDuringDrag = false;
                 availableTopics = reordered;
                 displayedTopics.splice(0, displayedTopics.length, ...reordered);
@@ -1442,6 +1484,7 @@ window.topicListManager = (() => {
                     }
 
                     if (!result?.success) throw new Error(result?.error || '未知错误');
+                    if (reloadAfterSave) void loadTopicList();
                 } catch (error) {
                     if (sortGeneration === topicListRenderGeneration && topicSortMode === 'manual') {
                         writeSortPreference(manualKey, previousPreference);
@@ -2051,6 +2094,10 @@ window.topicListManager = (() => {
     }
 
     function dispose() {
+        directoryEpoch++;
+        stopDirectory?.();
+        stopDirectory = null;
+        queuedDirectory = null;
         management?.dispose?.();
         stopTopicActivity?.();
         stopTopicActivity = null;

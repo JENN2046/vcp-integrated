@@ -174,6 +174,7 @@ async function coreFixture(t, chat, { root, origin, proxyCertificate, ...extensi
         const { token } = grant;
         const runtime = await openLocalCore({ queue, appDataRoot: data, workspace, readSettings: async () => ({}),
             remoteOrigin: endpoint, remoteToken: token, writeOwner,
+            updateOwnerTopics: async (kind, id, merge) => writeOwner(kind, id, merge(await readOwner(kind, id))),
             notify() {}, notifyExecutionStatus() {}, notifyGroupEvent() {},
             readAgent: id => readOwner('agent', id), readGroup: id => readOwner('group', id), readRules: async () => [],
             storeAttachment: async (bytes, name, id, topic) => {
