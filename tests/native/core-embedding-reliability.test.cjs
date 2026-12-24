@@ -80,6 +80,8 @@ function fixture(t,fail=false) {
 }
 test('desktop reconnect keeps live location but reuses classification, cold misses use one native batch',async t=>{
     const {reg,register,kv,batches,singles}=fixture(t);
+    let persisted;
+    reg._writeCategories=async()=>{persisted=new Map(reg.categories);};
     await register('first');
     assert.equal(batches.length,1);
     assert.equal(batches[0].length,28+reg.config.classification.categoryRules.length);
@@ -92,6 +94,9 @@ test('desktop reconnect keeps live location but reuses classification, cold miss
     assert.equal(current.sourceHash,original.sourceHash);
     assert.match(current.fullDescription,/connection second/);
     assert.equal(reg.categories.get(current.originKey).classifiedAt,original.classifiedAt);
+    assert.equal(persisted.get(current.originKey).sourceHash,original.sourceHash);
+    assert.equal(persisted.has('distributed:first:Tool0'),false);
+    reg.categories=persisted;
     assert.equal(batches.length,1);
     await register('third',true);
     assert.equal(batches.length,2);

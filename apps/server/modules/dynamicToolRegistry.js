@@ -230,10 +230,13 @@ class DynamicToolRegistry {
             this.catalog.set(originKey, next);
         }
 
-        this._compactDistributedHistory();
+        const moved = this._compactDistributedHistory();
 
         this.snapshotId += 1;
         await this._writeCatalog();
+        // A reconnect with unchanged tools queues no classifier. Persist its
+        // new origin keys now so the next process can reuse the same entries.
+        if (moved) await this._writeCategories();
         this._scheduleClassificationFlush();
     }
 
@@ -299,9 +302,10 @@ class DynamicToolRegistry {
             }
         }
         if (changed) {
-            this._compactDistributedHistory();
+            const moved = this._compactDistributedHistory();
             this.snapshotId += 1;
             await this._writeCatalog();
+            if (moved) await this._writeCategories();
             this._scheduleClassificationFlush();
         }
     }
@@ -325,6 +329,7 @@ class DynamicToolRegistry {
 
     _compactDistributedHistory() {
         const groups = new Map();
+        let moved = false;
         for (const record of this.catalog.values()) {
             if (!record || record.originKind !== 'distributed') continue;
             const identityKey = this._stableDistributedIdentityKey(record);
@@ -348,10 +353,11 @@ class DynamicToolRegistry {
                     });
                 }
                 this.catalog.delete(duplicate.originKey);
-                this.categories.delete(duplicate.originKey);
+                if (this.categories.delete(duplicate.originKey)) moved = true;
                 this._removeClassificationQueueEntriesForOrigin(duplicate.originKey);
             }
         }
+        return moved;
     }
 
     _removeClassificationQueueEntriesForOrigin(originKey) {
