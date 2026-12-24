@@ -358,6 +358,7 @@ class CoreService {
         assertPortableContext(prepared);
         return nativePacket(prepared, { agentId: topic.ownerId, agentName: config.name, topicId: topic.key }, work.id, {
             model: config.model, stream: config.streamOutput,
+            ...(config.reasoningEffort && {reasoning_effort: config.reasoningEffort}),
             contextTokenLimit: config.contextTokenLimit ?? 32000,
             ...(config.temperature !== undefined && { temperature: config.temperature }),
             ...(config.maxOutputTokens !== undefined && { max_tokens: config.maxOutputTokens })
@@ -395,6 +396,10 @@ class CoreService {
         }
         const prepared = await this.prepareAdmissionConfiguration(topic);
         const config = hasModel ? { ...prepared.config, model } : prepared.config;
+        const effort = require('../modules/chatReasoningEffort').chatReasoningEffort({
+            topic, actor, config, options, text, hasFiles: !!(attachments.length || refs.length)
+        }, this.runner.chat?.config);
+        if (effort) config.reasoningEffort = effort;
         if (topic.ownerType === 'group') {
             if (!this.supportsGroup(config.group) || topic.game) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
             Object.assign(config, { groupId: topic.ownerId, topicId: topic.topicId });
