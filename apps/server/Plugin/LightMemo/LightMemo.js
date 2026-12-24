@@ -99,6 +99,23 @@ class LightMemoPlugin {
         };
     }
 
+    get personalResource(){return 'diary';}
+    describeScope(scope){
+        if(scope.personal && scope.hasDiary)return '用 query 检索本人日记，支持日期范围，可选 k。省略 folder 和 maid。';
+    }
+    assertCoreAuthority(args){
+        if (!execution.currentResearch()?.ownerAuthority) return;
+        const diary=require('../../modules/nativeDiaryAuthority');
+        const folder=diary.resolveFolder(args);
+        if(!diary.ownsDiary(folder) || this._isMemoryABRequest(args) ||
+            String(args.query||'').includes('[音乐检索]') || this._detectColdKnowledgeRoute(args.query,args.knowledge_base))
+            throw require('../../core/nativeCapabilityGrants').denied();
+        args.folder=folder;
+        delete args.maid;
+        delete args.search_all_knowledge_bases;
+        return {folder,access:'read'};
+    }
+
     async processToolCall(args) {
         try {
             if (/^(tagmemo[-_](ab|compare)|v91_compare)$/i.test(String(args.command || args.action || ''))) {

@@ -87,6 +87,7 @@ class Activity {
         }
         return {state,id,version,...(state==='revoked'?{ownerModeAvailable:true}:policy.nativeOwner?{nativeOwner:true}:{}),until:policy.until,directory:policy.directory,
             ...(modelMismatch && {modelMismatch}),
+            ...(state!=='revoked' && policy.contact==='owner-topic' && {shareTopic:policy.recipient}),
             ...(state==='revoked' && memoryOffer && {memoryOffer}),
             ...(state!=='revoked' && policy.memory && {memoryEnabled:true,memoryAvailable:policy.memory===memoryOffer}),
             waiting:Boolean(item.event && !['unknown','blocked'].includes(item.outcome) && state==='enabled' && policy.until>Date.now() && item.event.at<policy.until),
@@ -114,7 +115,7 @@ class Activity {
     workPersona(item){
         return item.policy.persona?.snapshot ?? digest(this.owner(item.owner).systemPrompt);
     }
-    policy(owner,id,until,memory,nativeOwner,persona){
+    policy(owner,id,until,memory,nativeOwner,persona,shareTopic){
         const {model,agentAlias}=this.owner(owner);
         const host=this.core.runner.chat.config;
         const api=new URL(host.apiUrl+'/v1/chat/completions');
@@ -127,7 +128,7 @@ class Activity {
         return {purpose:'personal',access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner&&{nativeOwner:true}),...(!nativeOwner&&{directory:inbox.directory(this.engine.root,id)}),
             ...(memory && {memory}),
             ...(agentAlias && {persona:{alias:agentAlias,...(persona && {snapshot:persona.snapshot})}}),
-            recipient:'self',contact:false,retention:'choice-only',model,endpoint:api.href,until};
+            recipient:shareTopic||'self',contact:shareTopic?'owner-topic':false,retention:'choice-only',model,endpoint:api.href,until};
     }
     prepare(actor,topic,request,controller){
         const {kind,operationId,expected,at,until}=request;
@@ -135,14 +136,15 @@ class Activity {
         const grant=kind==='activityGrant', renewal=kind==='activityRenew', window=kind==='activityWindow';
         requireValid(Object.hasOwn(operations,kind) && actor.kind==='desktop' && this.domain.permitted(actor,topic) &&
             uuid.test(operationId) && Number.isSafeInteger(expected) && (grant || uuid.test(request.id)) &&
-            Object.keys(request).sort().join()===['kind','operationId','expected',...(!grant?['id']:[]),...(grant&&request.nativeOwner===true?['nativeOwner']:[]),...(grant&&Object.hasOwn(request,'memory')?['memory']:[]),
+            Object.keys(request).sort().join()===['kind','operationId','expected',...(!grant?['id']:[]),...(grant&&request.nativeOwner===true?['nativeOwner']:[]),
+                ...(grant&&request.nativeOwner===true&&request.share===true?['share']:[]),...(grant&&Object.hasOwn(request,'memory')?['memory']:[]),
                 ...(grant||window?['at']:[]),...(grant||renewal?['until']:[])].sort().join(),'ACTIVITY_INVALID');
         const id=grant?operationId:request.id;
         const base={...request,id,owner,controller,topic:topic.key,workspace:this.core.workspace,storageId:this.core.store.storageId,
             domain:this.store.id,principal:actor.principal,scope:'personal-activity-v1'};
         const prior=this.store.prior(operationId);
         if(prior){
-            requireValid(prior.nativeOwner===request.nativeOwner && prior.memory===request.memory && Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
+            requireValid(prior.share===request.share && prior.nativeOwner===request.nativeOwner && prior.memory===request.memory && Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
             return prior;
         }
         const old=this.get(owner),now=Date.now();
@@ -157,9 +159,9 @@ class Activity {
         if(window)requireValid(!old.event && !old.pending && !['unknown','blocked'].includes(old.outcome),'ACTIVITY_PENDING');
         if(grant && Object.hasOwn(request,'memory'))
             requireValid(typeof request.memory==='string' && request.memory===this.memoryOffer(owner),'ACTIVITY_MEMORY_UNAVAILABLE');
-        const policy=grant?this.policy(owner,id,until,request.memory,request.nativeOwner):{...old.policy,...(renewal&&{until})};
+        const policy=grant?this.policy(owner,id,until,request.memory,request.nativeOwner,undefined,request.share?topic.key:undefined):{...old.policy,...(renewal&&{until})};
         if(renewal||window||kind==='activityResume')
-            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner,policy.persona))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
+            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner,policy.persona,policy.contact==='owner-topic'?policy.recipient:undefined))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
         return {...base,policy};
     }
     apply(d){
@@ -206,8 +208,75 @@ class Activity {
             signer.implementationProfileId==='vcp_chat.c2.r3' && d?.scope==='personal-activity-v1' &&
             d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&
             d.storageId===this.core.store.storageId && d.workspace===this.core.workspace &&
-            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona))===digest(item.policy));
+            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona,item.policy.contact==='owner-topic'?item.policy.recipient:undefined))===digest(item.policy));
         this.store.receipt(d);
+    }
+    // Resolve only the originally signed personal chat, even after a renewal on another tab.
+    shareTarget(work){
+        const cfg=JSON.parse(work.frozen_config_json);
+        const item=this.get(cfg.owner);
+        this.check(item);
+        const grant=this.store.prior(item.id);
+        const origin=this.topic(item);
+        requireValid(item.policy.nativeOwner && item.policy.contact==='owner-topic' && grant?.share===true &&
+            grant.kind==='activityGrant' && grant.owner===item.owner && grant.controller===item.controller &&
+            grant.topic===item.policy.recipient && grant.policy.recipient===grant.topic &&
+            grant.policy.contact===item.policy.contact && grant.workspace===this.core.workspace &&
+            grant.storageId===this.core.store.storageId && grant.domain===this.store.id &&
+            cfg.activity===item.id && cfg.privateResult===true && cfg.persona===this.workPersona(item) &&
+            work.conversation_id===origin.key && work.principal===origin.actor.principal);
+        this.store.receipt(grant);
+        const actor=this.core.liveActor(grant.principal,'execute');
+        const target=this.core.topic(actor,grant.workspace,grant.topic,'execute');
+        requireValid(actor.kind==='desktop' && target.ownerType==='agent' && target.ownerId===item.owner &&
+            !target.game && this.domain.permitted(actor,target));
+        return {...target,actor};
+    }
+    // A ToolBox timed call can outlive the private Work. Bind its exact payload
+    // to the admission receipt and check the live grant again at delivery.
+    timedTarget(work,task,admit=false){
+        const target=this.shareTarget(work);
+        const {tool_name:name,arguments:args}=task.tool_call;
+        const item=this.get(target.ownerId);
+        requireValid(name==='TopicSponsor' && Date.parse(task.scheduledLocalTime)<item.policy.until &&
+            task.principal===work.principal && task.conversation===work.conversation_id && task.workId===work.id);
+        this.noteText(args,target);
+        const input={task,target:target.key};
+        const key='schedule_'+task.requestId;
+        if(admit){
+            this.load(work);
+            this.core.store.command(work.principal,key,input,()=>({accepted:true}));
+        }else requireValid(work.status==='completed' && this.core.store.replay(work.principal,key,input)?.accepted);
+        return target;
+    }
+    noteText(args,target){
+        requireValid(args?.command==='ReplyToTopic' && typeof args.message==='string' &&
+            args.message.trim() && args.message.length<=12000 &&
+            (args.topic_id===undefined || args.topic_id===target.key) &&
+            Object.keys(args).every(k=>['command','message','topic_id','timely_contact','maid','__vcp_timed_call'].includes(k)),
+            'ACTIVITY_NOTE_INVALID');
+        return args.message.trim();
+    }
+    deliverNote(work,invocation,args,task){
+        const {store,runner}=this.core;
+        const live=store.work(work.id);
+        if(!task)this.load(live);
+        const target=task?this.timedTarget(live,task):this.shareTarget(live);
+        const content=this.noteText(args,target);
+        const {key,ownerId}=target;
+        const id='note_'+digest([work.id,content,task?.taskId||'now']);
+        const receipt=store.command(work.principal,id,{key,content},()=>{
+            requireValid(!runner.draining && (task || live.status==='running') &&
+                store.db.prepare("SELECT 1 FROM work_invocations WHERE id=? AND work_id=? AND plugin_name='TopicSponsor' AND status='dispatched'")
+                    .get(invocation.invocationId,work.id));
+            store.ensureConversation(target);
+            // Native self-post: one assistant entry, no synthetic user or new Work.
+            const seq=store.insertMessage({id,key,role:'assistant',content,
+                senderName:this.owner(ownerId).name,historyMetadata:{sponsorId:ownerId,isPluginReply:true}});
+            return {messageId:id,seq};
+        });
+        runner.publish(key,'change_seq',{seq:receipt.seq});
+        return {status:'success',result:{...receipt,delivered:true,triggerPolicy:'none'}};
     }
     topic(item){
         return {key:keyFor(this.core.store.storageId,item.owner,item.id),ownerId:item.owner,workspace:this.core.workspace,

@@ -206,7 +206,10 @@ function startTimedContactWatcher() {
     console.log(`[TaskScheduler] 启动目录监视: ${TIMED_CONTACTS_DIR}`);
     try {
         fsSync.mkdirSync(TIMED_CONTACTS_DIR, { recursive: true });
+        const extra=scopedCoreTasks?.queue && path.resolve(scopedCoreTasks.queue)!==path.resolve(TIMED_CONTACTS_DIR)
+            ? scopedCoreTasks.queue : null;
         const onFileChanged = (filePath) => {
+            if(extra && path.basename(filePath).startsWith('core-timed-') !== (path.dirname(filePath)===extra))return;
             const filename = path.basename(filePath);
             if (filename.endsWith('.json')) {
                 const taskId = filename.replace('.json', '');
@@ -230,7 +233,7 @@ function startTimedContactWatcher() {
         };
         const polling = process.env.VCP_TIMED_TASK_POLLING === '1';
         // Include the initial add events so one watcher owns both startup and later arrivals.
-        timedContactWatcher = chokidar.watch(TIMED_CONTACTS_DIR, {
+        timedContactWatcher = chokidar.watch(extra?[TIMED_CONTACTS_DIR,extra]:TIMED_CONTACTS_DIR, {
             depth: 0,
             ...(polling && { usePolling: true, interval: 1000 })
         }).on('add', onFileChanged)

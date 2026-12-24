@@ -986,3 +986,100 @@ test('read-only time marker never triggers an automatic personal diary or topic 
     assert.doesNotMatch(text,/NOT_AUTOMATIC|日记本::|recentTopic|recentDiary/);
     assert.match(text,/M1/);
 });
+
+test('signed owner note is durable in one chat without a self-reply, prior grants stay private',async t=>{
+    const body='分享_'+randomUUID();
+    const {a,b,act,grant,item,f,works,provider,restart}=await ownerScenario(t,[
+        nativeCall('TopicSponsor',{command:'ReplyToTopic',message:body}),quiet]);
+    await assert.rejects(act({...grant(null),share:true}));
+    await act({...grant(),nativeOwner:true,share:true});
+    await wait(()=>item().outcome,'personal note');
+    const rows=()=>f.core.store.db.prepare('select conversation_id,role,content from messages').all();
+    const calls=f.core.store.db.prepare('select plugin_name,status,error_code from work_invocations').all();
+    assert.equal(item().outcome,'quiet',JSON.stringify([works()[0].error_code,calls,provider.calls.length]));
+    assert.equal(item().policy.recipient,a.key);
+    assert.equal(rows().length,1);
+    assert.equal(rows()[0].role,'assistant');
+    assert.equal(rows()[0].content,body);
+    assert.equal(rows()[0].conversation_id,a.key);
+    assert.equal(f.core.store.db.prepare('select count(*) n from works').get().n,1);
+    assert.equal(provider.calls.length,2);
+    assert.match(provider.calls[0].messages[0].content,/TopicSponsor/);
+    assert.throws(()=>f.core.commitments.progress.activity.noteText({command:'ReplyToTopic',message:body,topic_id:b.key},a));
+    await restart();
+    assert.equal(rows().length,1);
+});
+function mountNoteTimer(f,pm,now=Date.now){
+    const core=f.core,store=core.store;
+    const queue=f.directory+'/timed-contacts';
+    fs.mkdirSync(queue,{recursive:true});
+    const tasks=require(BOX+'/core/timedTasks').createTimedTasks({
+        queue,results:f.directory+'/timed-results',pluginManager:pm,now,
+        getActivity:()=>core.commitments.progress.activity,
+        resolveTopic:w=>core.resolveAcceptedTopic(w),findWork:id=>store.work(id),
+        findInvocation:(id,workId)=>store.db.prepare('select * from work_invocations where id=? and work_id=?').get(id,workId),
+        recordDispatch:(work,e)=>require(BOX+'/core/fileEffectFence').record(store,work,e),
+        settleDispatch:(work,e)=>store.db.prepare("update work_invocations set status=? where id=? and work_id=?").run(e.outcome,e.invocationId,work.id)
+    });
+    core.timedTasks=tasks;
+    core.runner.scheduleTimed=(...args)=>tasks.scheduleNative(...args);
+    return tasks;
+}
+for(const behavior of ['deliver','revoke','alter'])test('owner timer after restart: '+behavior,async t=>{
+    const due=Date.now()+30000;
+    const args={command:'ReplyToTopic',message:'scheduled note',timely_contact:new Date(due).toISOString()};
+    const {f,pm,act,grant,command,item,restart,a,works}=await ownerScenario(t,[nativeCall('TopicSponsor',args),quiet]);
+    const {queue}=mountNoteTimer(f,pm);
+    await act({...grant(),nativeOwner:true,share:true});
+    await wait(()=>item().outcome,'scheduled note');
+    assert.equal(item().outcome,'quiet',works()[0]?.error_code||'');
+    const files=fs.readdirSync(queue);
+    assert.equal(files.length,1);
+    const file=queue+'/'+files[0],task=JSON.parse(fs.readFileSync(file));
+    assert.equal(f.core.store.head(a.key),0);
+    await restart();
+    const tasks=mountNoteTimer(f,pm,()=>due+5000);
+    if(behavior==='revoke')await act(command('activityRevoke'));
+    if(behavior==='alter'){
+        task.tool_call.arguments.message='changed';
+        fs.writeFileSync(file,JSON.stringify(task));
+    }
+    await tasks.execute(task.taskId);
+    await tasks.execute(task.taskId);
+    const rows=f.core.store.db.prepare('select role,content from messages where conversation_id=?').all(a.key);
+    const result=JSON.parse(fs.readFileSync(f.directory+'/timed-results/'+files[0]));
+    assert.equal(result.state,behavior==='deliver'?'returned':'rejected',JSON.stringify(result));
+    assert.equal(rows.length,behavior==='deliver'?1:0);
+    if(rows.length)assert.equal(rows[0].content,'scheduled note');
+    assert.equal(works().length,1);
+});
+
+test('owner LightMemo uses only the bound diary, including sparse-tag native KNN fallback',async t=>{
+    const {pm,provider,start,item}=await ownerScenario(t,[
+        nativeCall('LightMemo',{query:'receipt',search_all_knowledge_bases:'true'}),quiet]);
+    const light=new (require(BOX+'/Plugin/LightMemo/LightMemo').constructor)();
+    const seen=[];let embeddings=0;
+    light.getSingleEmbedding=async()=>{embeddings++;return [1,0]};
+    light.vectorDBManager={async executeLightMemoQuery(query,options){
+        seen.push([options.engineMode,options.scope.exactDiaryNames,options.scope.searchAll]);
+        if(seen.length===1)throw Object.assign(Error('warped insufficient joint coverage'),{code:'GenericFailure'});
+        return {results:[{dbName:'own',text:'LOCAL_MARK_931',id:4,score:0.95}]};
+    }};
+    pm.plugins.set('LightMemo',JSON.parse(fs.readFileSync(BOX+'/Plugin/LightMemo/plugin-manifest.json.block')));
+    pm.serviceModules.set('LightMemo',{module:light});
+    t.after(()=>{pm.serviceModules.delete('LightMemo');pm.plugins.delete('LightMemo')});
+    await start();await wait(()=>item().outcome,'personal recall');
+    assert.deepEqual(seen,[['rivermemo',['own'],false],['knn',['own'],false]]);
+    assert.equal(embeddings,1);
+    assert.ok(JSON.stringify(provider.calls.at(-1).messages.at(-1)).includes('LOCAL_MARK_931'));
+});
+test('signer rejects an unrequested note grant or a different recipient',()=>{
+    const {decision}=require('../../apps/desktop/modules/services/trustedConversation/activity.cjs');
+    const r={kind:'activityGrant',operationId:randomUUID(),expected:0,until:Date.now()+90000,at:null,nativeOwner:true};
+    const topic='local_'+'a'.repeat(64);
+    const d={domain:randomUUID(),policy:{model:'synthetic',endpoint:'https://example.org/v1/chat/completions',
+        until:r.until,nativeOwner:true,contact:'owner-topic',recipient:topic}};
+    assert.throws(()=>decision({topic},r,d));
+    assert.throws(()=>decision({topic:topic.replace('a'.repeat(64),'b'.repeat(64))},{...r,share:true},d));
+    assert.equal(decision({topic},{...r,share:true},d).policy.recipient,topic);
+});

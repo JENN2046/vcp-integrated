@@ -71,17 +71,25 @@ async function execute(plugin, request, args, { ab = false, topK = request.k } =
     const candidateK = ab
         ? Math.min(100, Math.max(topK, Math.floor(plugin._parseNumber(args.candidate_k ?? args.candidateK, 30))))
         : Math.min(2000, Math.max(topK, 256));
-    return manager.executeLightMemoQuery(
+    const run=mode=>manager.executeLightMemoQuery(
         { text: request.text, vector },
         {
-            scope: request.scope, engineMode: request.mode, k: topK, candidateK,
+            scope: request.scope, engineMode: mode, k: topK, candidateK,
             abMode: ab, ...(ab ? { warpedAb: true } : {}),
-            useBm25, queryTokens, tokenDiagnostics,
+            useBm25: mode===request.mode && useBm25, queryTokens, tokenDiagnostics,
             coreTags: request.coreTags, sourceObservationConfig: {
                 baseTagBoost: request.tagBoost, coreBoostFactor: request.coreBoostFactor
             }
         }
     );
+    try { return await run(request.mode); }
+    catch(error){
+        // Same sparse-tag case as KnowledgeBaseManager's native RiverMemo fallback.
+        if(ab || request.mode!=='rivermemo' || error.code!=='GenericFailure' ||
+            error.message!=='warped insufficient joint coverage')throw error;
+        diaryAuthority.assertCurrent();
+        return run('knn');
+    }
 }
 
 // Keep scores and order, but never reuse a hit whose source changed while
@@ -115,6 +123,10 @@ async function search(args) {
         rerank: args.rerank, jev: args.jev
     });
     const request = parseRequest(this, args);
+    if(require('../../modules/requestExecutionContext').currentResearch()?.ownerAuthority){
+        if(!diaryAuthority.ownsDiary(args.folder))throw require('../../core/nativeCapabilityGrants').denied();
+        request.scope.exactDiaryNames=[args.folder];
+    }
     const rerank = this._parseRerankOptions(args.rerank);
     const jev = this._parseRerankOptions(args.jev);
     const topK = Math.min(1000, (rerank.enabled || jev.enabled) ? request.k * 2 : request.k);

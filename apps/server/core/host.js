@@ -47,11 +47,20 @@ function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, mo
         let queue;
         try { queue = fs.realpathSync(timedQueue); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
+        // A versioned cloud install has a read-only release tree. Keep Core
+        // jobs with the persistent database, not inside a replaceable version.
+        if (env.VCP_CORE_R3_PERSISTENT==='1' && queue && path.relative(path.dirname(state),queue).startsWith('..')) {
+            const dir=path.join(state,'timed-contacts');
+            fs.mkdirSync(dir,{recursive:true,mode:0o700});
+            queue=fs.realpathSync(dir);
+            if(queue!==dir)throw Error('INVALID_CORE_TIMED_QUEUE');
+        }
         const relative = queue && path.relative(path.dirname(state), queue);
         const scoped = relative && !relative.startsWith('..') && !path.isAbsolute(relative);
         if (scoped) {
             core.timedTasks = require('./timedTasks').createTimedTasks({
                 queue, results: path.join(state, 'timed-results'), pluginManager,
+                getActivity:()=>core.commitments?.progress?.activity,
                 resolveTopic: (work, speaker) => core.resolveAcceptedTopic(work, speaker), findWork: id => core.store.work(id),
                 findInvocation: (id, workId) => core.store.db.prepare(
                     'SELECT plugin_name, status FROM work_invocations WHERE id=? AND work_id=?'

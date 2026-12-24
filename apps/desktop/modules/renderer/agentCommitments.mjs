@@ -195,7 +195,7 @@ export function agentCommitments(container,api,refresh) {
                     if(kind==='activityRenew')intent.until=Math.max(now,item.until)+86400000;
                     if(kind==='activityGrant'){
                         delete intent.id;
-                        if(access.value==='owner')intent.nativeOwner=true;
+                        if(access.value==='owner'){intent.nativeOwner=true;if(share.checked)intent.share=true;}
                         intent.until=validity.value==='standing'?8640000000000000:now+Number(validity.value)*60000;
                         if(!intent.nativeOwner && activity.memoryOffer && memory.checked)intent.memory=activity.memoryOffer;
                     }
@@ -239,7 +239,7 @@ export function agentCommitments(container,api,refresh) {
         }
         panel.append(element('p','同一 Agent 的有权话题共享。只有签署授权后，才会在后台工作。'));
         const activity=data.activity;
-        const delay=element('select',''),validity=element('select',''),access=element('select',''),memory=element('input','');
+        const delay=element('select',''),validity=element('select',''),access=element('select',''),memory=element('input',''),share=element('input','');
         if(activity && data.authority==='enrolled'){
             const box=element('details','');
             box.dataset.experiment='personal';box.open=opened.has('personal');
@@ -247,7 +247,7 @@ export function agentCommitments(container,api,refresh) {
             const status=activity.state==='enabled'?
                 (activity.until<=Date.now()?'已到期':activity.modelMismatch?'等待原模型恢复':activity.blocked?'待核实':activity.needsRenewal?'下次安排超出许可期':activity.waiting?'已有安排':activity.failed?'上次判断未完成':'无待执行安排'):states[activity.state]||'未开放';
             box.append(element('summary','自主时段 · '+status));
-            box.append(element('p','无需委托。可以自行思考、使用已授权的资源或休息，不自动联系他人。'));
+            box.append(element('p','无需委托。可以自行思考、使用已授权的资源或休息。'));
             if(granting && activity.ownerModeAvailable && !data.observerOnly){
                 access.setAttribute('aria-label','自主活动权限');
                 for(const [value,text] of [['owner','本人原生权限'],['read','临时只读']]){
@@ -258,6 +258,15 @@ export function agentCommitments(container,api,refresh) {
             if(activity.nativeOwner || granting && activity.ownerModeAvailable){
                 const info=element('p','本人原生权限可读本人话题、读写整理个人日记、读取绑定工程。可带入最近话题线索及角色配置的本人日记。');
                 box.append(info);
+                if(granting && !data.observerOnly){
+                    const label=element('label','');
+                    share.type='checkbox';
+                    label.append(share,' 允许主动给 Jenn 留言（仅当前单聊，可即时或定时，不自动回复）');
+                    box.append(label);
+                    access.addEventListener('change',()=>{label.hidden=access.value!=='owner';if(label.hidden)share.checked=false;});
+                }else if(activity.shareTopic){
+                    box.append(element('p','允许向签署时的单聊留言 · '+activity.shareTopic));
+                }
                 access.addEventListener('change',()=>{info.hidden=access.value!=='owner';});
             }
             if(granting && activity.memoryOffer && !data.observerOnly){

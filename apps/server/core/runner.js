@@ -483,6 +483,13 @@ class CoreRunner {
                 await native.runCoreTurn({workId:id,workspace:topic.workspace,signal,fence,observe,
                     ...(temporary?{research,bridge,...(research.ownerAuthority && {
                         coreNativeAuthority:research.ownerAuthority,
+                        ...(research.current().policy.contact==='owner-topic' && {
+                            coreSponsor:(invocation,args)=>research.engine.activity.deliverNote(work,invocation,args),
+                            ...(this.scheduleTimed && {scheduleTimed:(task,requestId)=>{
+                                research.claim(task.tool_call.tool_name,task.tool_call.arguments);
+                                return this.scheduleTimed(work,task,requestId);
+                            }})
+                        }),
                         coreMemory:(name,args,cfg)=>this.memoryTool(research.historyTopic(),name,{...args,rerank:false},{...cfg,DeepMemoExcludeCurrentTopic:false})
                     })}:research?{research,bridge,coreAA:this.assistantContext(work,topic,signal,fence),
                         coreMemory:(name,args)=>research.recall(name,args)}:{textOnly:true})},
