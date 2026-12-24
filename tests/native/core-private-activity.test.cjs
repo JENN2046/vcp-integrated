@@ -1083,3 +1083,57 @@ test('signer rejects an unrequested note grant or a different recipient',()=>{
     assert.throws(()=>decision({topic:topic.replace('a'.repeat(64),'b'.repeat(64))},{...r,share:true},d));
     assert.equal(decision({topic},{...r,share:true},d).policy.recipient,topic);
 });
+
+test('wake continuity: signed notes survive restart and regrant, later human turns are distinct from peer or deleted messages',async t=>{
+    const ask=message=>nativeCall('TopicSponsor',{command:'ReplyToTopic',message});
+    const answers=[ask('first invitation'),quiet,ask('a correction'),quiet];
+    const {a,c,f,item,grant,act,command,provider,send,restart}=await ownerScenario(t,answers);
+    const wake=async first=>{
+        await act(first?{...grant(660),nativeOwner:true,share:true}:command('activityWindow',{at:Date.now()+660}));
+        await wait(()=>item().outcome,'wake');
+        assert.equal(item().outcome,'quiet');
+        const prompt=provider.calls.at(-1).messages[0].content;
+        return JSON.parse(prompt.split('\n').at(-1));
+    };
+    const start=await wake(true);
+    assert.equal(start.myNotes,undefined);
+    await restart();
+    const again=await wake(false);
+    assert.deepEqual(again.myNotes.map(n=>n.note.text),['first invitation']);
+    assert.equal(again.myNotes[0].userAfter.length,0);
+    assert.deepEqual(again.lastActivity.tools,[{tool:'TopicSponsor',kind:'call',status:'returned',n:1}]);
+    answers.push('other reply','human reply',quiet,quiet);
+    await send(c,'NOT_MY_TOPIC');
+    const human=await send(a,'this evening is busy');
+    const db=f.core.store.db;
+    const notice=id=>f.core.store.insertMessage({id,key:a.key,role:'user',content:'NOT_A_HUMAN',senderName:'Notice'});
+    notice('fixture-notice');
+    await act(command('activityRevoke'));
+    const next=await wake(true);
+    assert.deepEqual(next.myNotes.map(n=>n.note.text),['first invitation','a correction']);
+    assert.deepEqual(next.myNotes.map(n=>n.userAfter.map(m=>m.text)),[[],['this evening is busy']]);
+    assert.equal(next.lastActivity.choice,'quiet');
+    assert.equal(next.myNotes.at(-1).userAfter[0].myReply.text,'human reply');
+    assert.doesNotMatch(JSON.stringify(next),/NOT_MY_TOPIC|NOT_A_HUMAN/);
+    db.prepare('UPDATE messages SET deleted=1 WHERE id=? OR content=?').run(human,'a correction');
+    const after=await wake(false);
+    assert.deepEqual(after.myNotes.map(n=>n.note.text),['first invitation']);
+    assert.equal(after.myNotes[0].userAfter.length,0);
+    assert.doesNotMatch(JSON.stringify(after),/this evening is busy|a correction/);
+});
+
+test('a single explicit rest choice survives prose or single quotes without recording prose or guessing',()=>{
+    const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+    const record=value=>JSON.parse(PersonalTurn.prototype.record.call({ownerAuthority:{},current(){},unfinished(){return false}},value));
+    const rest='{"choice":"rest","minutes":1}';
+    for(const text of [rest, "REMEMBER_NOTHING\n\n"+rest, "{'choice': 'rest', 'minutes': 1}"]){
+        const result=record(text);
+        assert.equal(result.choice,'rest');
+        assert.equal(result.next-result.at,60000);
+        assert.deepEqual(Object.keys(result),['choice','at','next']);
+    }
+    for(const text of [rest+'\n\n'+rest,'{"choice":"done"}\n\n'+rest, '试试 '+rest,
+        '休息一分钟',"{'choice': 'rest', 'minutes': 0}", "{'choice': 'rest', 'minutes': 43201}"]){
+        assert.equal(record(text).next,undefined);
+    }
+});
