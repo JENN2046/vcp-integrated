@@ -875,3 +875,66 @@ test('native path: personal wake discovers tools inside Core and finishes withou
     for(const name of ['DailyNote','DailyNoteManager','DeepMemo','TopicMemo'])assert.ok(discovered.includes(name),name);
     assert.ok(!discovered.includes('AgentAssistant'));
 });
+test('native grant and subsequent signed window use the current alias even when the owner row is stale',async t=>{
+    const env=await ownerScenario(t,[quiet,quiet]);
+    const {alias,marker,replace}=await aliasOwner(t,env);
+    const {digest}=require(BOX+'/modules/approvalReceiptAuthority');
+    const {start,act,command,provider,item,works,restart,f}=env;
+    const next=marker+' EDIT BEFORE GRANT';
+    replace(next);
+    await start();
+    const grant=item();
+    assert.deepEqual(grant.policy.persona,{alias,snapshot:digest(next)});
+    await wait(()=>item().outcome==='quiet','live grant');
+    assert.ok(provider.calls[0].messages[0].content.startsWith(next+'\n'));
+    const latest=marker+' EDIT BEFORE WINDOW';
+    replace(latest);
+    const req=command('activityWindow',{at:Date.now()+1250});
+    const receipt=await act(req);
+    assert.equal(item().id,grant.id);
+    assert.deepEqual(item().policy,{...grant.policy,persona:{alias,snapshot:digest(latest)}});
+    assert.equal(JSON.parse(f.core.local.ownerRecord('agent','nobao').configuration).systemPrompt,marker);
+    await restart();
+    await wait(()=>item().outcome==='quiet','fresh window');
+    assert.ok(provider.calls[1].messages[0].content.startsWith(latest+'\n'));
+    assert.equal(JSON.parse(works().find(w=>w.id===item().last.work).frozen_config_json).persona,digest(latest));
+    replace('Changed after delivery');
+    const {session}=await env.transport.authenticate();
+    assert.deepEqual(await env.call(env.a,'responsibilities',{
+        sessionId:session.sessionId,request:req,receiptOnly:true
+    }),receipt.receipt);
+    assert.equal(works().length,2);
+    assert.equal(provider.calls.length,2);
+    assert.ok(!JSON.stringify([item(),works()]).includes(marker));
+    assert.equal(f.core.commitments.store.prior(grant.grant).policy.persona.snapshot,digest(next));
+});
+
+test('native edit between preview and confirmation cannot be applied with the earlier proof',async t=>{
+    const env=await scenario(t,[quiet]);
+    const {replace}=await aliasOwner(t,env);
+    const req=env.grant(null);
+    await assert.rejects(env.control(env.a,req,async body=>{
+        const response=await env.call(env.a,'responsibilities',body);
+        if(!body.proof)replace('Changed after preview');
+        return response;
+    }));
+    assert.ok(!env.item());
+    assert.equal(env.provider.calls.length,0);
+});
+
+test('new signed window can recover an old persona failure without reissuing the failed work',async t=>{
+    const env=await scenario(t,[quiet]);
+    const {replace}=await aliasOwner(t,env);
+    await env.act(env.grant(600));
+    replace('Replacement test persona');
+    await wait(()=>env.item().outcome==='failed','old grant pre-dispatch failure');
+    const original=env.works()[0];
+    assert.equal(original.error_code,'ACTIVITY_PERSONA_CHANGED');
+    assert.equal(original.dispatched,0);
+    await env.act(env.command('activityWindow',{at:Date.now()+600}));
+    await wait(()=>env.item().outcome==='quiet','new signed window');
+    assert.equal(env.provider.calls.length,1);
+    assert.ok(env.provider.calls[0].messages[0].content.startsWith('Replacement test persona\n'));
+    assert.deepEqual(env.works().find(w=>w.id===original.id),original);
+    assert.equal(env.works().length,2);
+});

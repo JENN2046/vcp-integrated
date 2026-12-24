@@ -44,13 +44,13 @@ class PersonalTurn {
     }
     async packet(){
         const item=this.current();
-        const owner=this.engine.activity.owner(item.owner);
+        let owner=this.engine.activity.owner(item.owner);
         // Resolve via the same native owner path as chat. Do not put the
         // resulting text in the Work, control receipt, or private outcome.
         if(item.policy.persona){
-            const current=await this.engine.core.local.configValidator.refreshNativePersonas(owner);
+            owner=await this.engine.activity.nativePersona(item.owner);
             this.current();
-            check(digest(current.systemPrompt)===item.policy.persona.snapshot,'ACTIVITY_PERSONA_CHANGED');
+            check(owner.agentAlias===item.policy.persona.alias && digest(owner.systemPrompt)===item.policy.persona.snapshot,'ACTIVITY_PERSONA_CHANGED');
         }
         const data=item.policy.nativeOwner?{files:[]}:this.snapshot();
         this.source=data.hash;

@@ -103,8 +103,19 @@ class Activity {
                 typeof config.agentAlias==='string' && !/[\p{Cc}\p{Cf}]/u.test(config.agentAlias))),'ACTIVITY_PERSONA_UNAVAILABLE');
         return config;
     }
-    policy(owner,id,until,memory,nativeOwner){
-        const {model,agentAlias,systemPrompt}=this.owner(owner);
+    // An alias is live in AgentManager. The owner row only contains the
+    // prompt that happened to be current when its configuration was saved.
+    async nativePersona(owner){
+        const config=this.owner(owner);
+        const current=await this.core.local.configValidator.refreshNativePersonas(config);
+        requireValid(current.agentAlias && current.agentAlias===this.owner(owner).agentAlias,'ACTIVITY_PERSONA_CHANGED');
+        return current;
+    }
+    workPersona(item){
+        return item.policy.persona?.snapshot ?? digest(this.owner(item.owner).systemPrompt);
+    }
+    policy(owner,id,until,memory,nativeOwner,persona){
+        const {model,agentAlias}=this.owner(owner);
         const host=this.core.runner.chat.config;
         const api=new URL(host.apiUrl+'/v1/chat/completions');
         requireValid(!api.username&&!api.password&&!api.search&&!api.hash&&
@@ -115,7 +126,7 @@ class Activity {
         // silently pick up an alias, even when both prompts happen to match.
         return {purpose:'personal',access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner&&{nativeOwner:true}),...(!nativeOwner&&{directory:inbox.directory(this.engine.root,id)}),
             ...(memory && {memory}),
-            ...(agentAlias && {persona:{alias:agentAlias,snapshot:digest(systemPrompt)}}),
+            ...(agentAlias && {persona:{alias:agentAlias,...(persona && {snapshot:persona.snapshot})}}),
             recipient:'self',contact:false,retention:'choice-only',model,endpoint:api.href,until};
     }
     prepare(actor,topic,request,controller){
@@ -147,7 +158,7 @@ class Activity {
             requireValid(typeof request.memory==='string' && request.memory===this.memoryOffer(owner),'ACTIVITY_MEMORY_UNAVAILABLE');
         const policy=grant?this.policy(owner,id,until,request.memory,request.nativeOwner):{...old.policy,...(renewal&&{until})};
         if(renewal||window||kind==='activityResume')
-            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
+            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner,policy.persona))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
         return {...base,policy};
     }
     apply(d){
@@ -156,7 +167,11 @@ class Activity {
             const {owner,id,kind,operationId,controller,policy}=d;
             const item=kind==='activityGrant'?{id,owner,controller,state:'enabled',policy,grant:operationId}:this.get(owner);
             if(kind==='activityGrant' && !policy.nativeOwner)inbox.ensure(this.engine.root,id);
-            if(kind==='activityRenew'){item.policy=policy;item.grant=operationId;}
+            // A newly signed window can bind updated text for the same alias.
+            // Never mutate the original decision or revive its consumed event.
+            if(kind==='activityRenew'||(kind==='activityWindow' && policy.persona?.snapshot!==item.policy.persona?.snapshot)){
+                item.policy=policy;item.grant=operationId;
+            }
             if(d.at!=null){
                 item.event={key:digest([owner,id,operationId]),at:d.at,cause:kind==='activityGrant'?'first':'window'};
                 delete item.outcome;
@@ -190,7 +205,7 @@ class Activity {
             signer.implementationProfileId==='vcp_chat.c2.r3' && d?.scope==='personal-activity-v1' &&
             d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&
             d.storageId===this.core.store.storageId && d.workspace===this.core.workspace &&
-            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner))===digest(item.policy));
+            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona))===digest(item.policy));
         this.store.receipt(d);
     }
     topic(item){
@@ -208,7 +223,7 @@ class Activity {
         const item=this.get(JSON.parse(work.frozen_config_json).owner);
         this.check(item);
         requireValid(this.matches(item,work)&&!item.pending.stopped && item.pending.key===item.event?.key &&
-            digest(this.owner(item.owner).systemPrompt)===item.pending.persona);
+            this.workPersona(item)===item.pending.persona);
         return {topic:this.topic(item),item};
     }
     lookup(item){
@@ -296,7 +311,7 @@ class Activity {
         this.check(item);
         delete item.outcome;
         if(!item.pending){
-            item.pending={key:item.event.key,version:item.version,persona:digest(this.owner(item.owner).systemPrompt)};
+            item.pending={key:item.event.key,version:item.version,persona:this.workPersona(item)};
             this.save(item);
         }
         const topic=this.topic(item),request=item.pending.key;

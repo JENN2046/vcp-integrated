@@ -536,6 +536,16 @@ class Commitments {
             }
             return this.store.receipt(d);
         }
+        if ((d.kind==='activityGrant'||d.kind==='activityWindow') && d.policy.persona && !this.store.prior(d.operationId)) {
+            // Resolve on preview AND confirmation, then recheck the authority
+            // across the async read. A changed prompt invalidates the proof.
+            const current=await this.progress.activity.nativePersona(d.owner);
+            check(!this.progress.closed && !this.core.runner.draining,'RESPONSIBILITY_UNAVAILABLE',409);
+            check(this.admission.researchSession(sessionId)===controller &&
+                digest(this.prepare(actor,topic,request,controller))===digest(d) &&
+                current.agentAlias===d.policy.persona.alias,'ACTIVITY_CHANGED',409);
+            d.policy.persona={alias:current.agentAlias,snapshot:digest(current.systemPrompt)};
+        }
         if ((d.source || d.kind==='enable') && !this.store.prior(d.operationId)) {
             const result=assent.resolve(this,actor,topic,request,d,!proof);
             if(result.choice){
