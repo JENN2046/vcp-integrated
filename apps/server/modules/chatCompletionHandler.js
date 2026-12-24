@@ -419,6 +419,7 @@ function applyModelFallbackForAttempt(options, candidates, attemptIndex, debugMo
     if (!parsedBody || typeof parsedBody !== 'object') return options;
 
     const previousModel = parsedBody.model;
+    if (previousModel !== selectedModel) delete parsedBody.reasoning_effort;
     parsedBody.model = selectedModel;
 
     if (debugMode && previousModel !== selectedModel) {
@@ -1155,6 +1156,10 @@ class ChatCompletionHandler {
           const selectedBackendModel = semanticModelFallbackCandidates[0] || modelRedirectHandler.redirectModelForBackend(semanticRoutePlan.selectedModel);
           const previousModel = originalBody.model;
           originalBody = { ...originalBody, model: selectedBackendModel };
+          if (semanticRoutePlan.reasoning_effort && selectedBackendModel === semanticRoutePlan.selectedModel &&
+              originalBody.reasoning_effort == null) {
+            originalBody.reasoning_effort = semanticRoutePlan.reasoning_effort;
+          }
 
           if (DEBUG_MODE || previousModel !== selectedBackendModel) {
             console.log(

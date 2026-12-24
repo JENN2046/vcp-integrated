@@ -164,6 +164,14 @@
               <UiField label="默认模型">
                 <UiInput v-model.trim="selectedPreset.defaultModel" type="text" list="semantic-router-models" />
               </UiField>
+              <UiField label="默认推理强度" description="未匹配或向量不可用时生效。请确认模型支持所选档位。">
+                <UiSelect v-model="selectedPreset.defaultReasoningEffort" aria-label="默认推理强度">
+                  <option v-for="(label, value) in effortLabels" :key="value" :value="value">{{ label }}</option>
+                </UiSelect>
+              </UiField>
+              <UiField label="自动应用到角色" description="选填 Agent ID。仅在该角色使用默认模型私聊时自动选档。各路由须使用同一模型，容灾模型留空。">
+                <UiInput v-model.trim="selectedPreset.effortAgent" type="text" placeholder="留空仅作为虚拟模型使用" />
+              </UiField>
               <UiField label="预设阈值">
                 <UiInput v-model.number="selectedPreset.matchThreshold" type="number" min="0" max="1" step="0.01" />
               </UiField>
@@ -240,6 +248,13 @@
 
                   <label class="route-description-row">
                     <span class="route-description-spacer" aria-hidden="true"></span>
+                    <span class="route-description-label">推理强度</span>
+                    <UiSelect v-model="route.reasoning_effort" size="sm" aria-label="路由推理强度" style="max-width: 15rem">
+                      <option v-for="(label, value) in effortLabels" :key="value" :value="value">{{ label }}</option>
+                    </UiSelect>
+                  </label>
+                  <label class="route-description-row">
+                    <span class="route-description-spacer" aria-hidden="true"></span>
                     <span class="route-description-label">语义描述</span>
                     <UiTextarea v-model="route.description" rows="2" placeholder="该模型擅长的场景、关键词、任务类型……" />
                   </label>
@@ -253,7 +268,7 @@
 
           </UiSettingsCard>
 
-          <UiSettingsCard class="preview-card semantic-settings-surface" title="匹配预览" description="用示例上下文验证当前配置会选择哪个模型。">
+          <UiSettingsCard class="preview-card semantic-settings-surface" title="匹配预览" description="按已保存的配置预览模型与推理强度。修改后请先保存。">
             <template #action>
               <UiButton variant="outline" size="sm" :loading="isPreviewing" @click="runPreview">
                 <template #leading>
@@ -278,6 +293,10 @@
                 <strong>{{ previewResult.selectedModel || "-" }}</strong>
               </div>
               <div class="result-line">
+                <span>推理强度</span>
+                <strong>{{ effortLabels[previewResult.plan.reasoning_effort || ""] }}</strong>
+              </div>
+              <div class="result-line">
                 <span>原因</span>
                 <strong>{{ previewResult.plan.reason }}</strong>
               </div>
@@ -289,6 +308,7 @@
                   <tr>
                     <th>路由</th>
                     <th>模型</th>
+                    <th>推理强度</th>
                     <th>相似度</th>
                     <th>容灾</th>
                   </tr>
@@ -297,6 +317,7 @@
                   <tr v-for="route in previewResult.rankedRoutes" :key="`${route.name}-${route.model}`">
                     <td>{{ route.name || "-" }}</td>
                     <td>{{ route.model }}</td>
+                    <td>{{ effortLabels[route.reasoning_effort || ""] }}</td>
                     <td>{{ route.similarity.toFixed(4) }}</td>
                     <td>{{ route.failoverPool === false ? "否" : "是" }}</td>
                   </tr>
@@ -348,6 +369,9 @@ import {
 import { askConfirm } from "@/platform/feedback/feedbackBus";
 import { showMessage } from "@/utils";
 
+const effortLabels: Record<string, string> = {
+  "": "跟随模型", minimal: "极简 · minimal", low: "轻量 · low", medium: "适中 · medium", high: "深入 · high",
+};
 const isLoading = ref(true);
 const isSaving = ref(false);
 const isPreviewing = ref(false);
@@ -461,6 +485,8 @@ function normalizePreset(preset: SemanticRouterPreset): SemanticRouterPreset {
   return {
     displayName: preset.displayName ?? "",
     defaultModel: preset.defaultModel ?? "",
+    ...(preset.effortAgent && { effortAgent: preset.effortAgent }),
+    ...(preset.defaultReasoningEffort && { defaultReasoningEffort: preset.defaultReasoningEffort }),
     fallbackModels: Array.isArray(preset.fallbackModels) ? preset.fallbackModels : [],
     ...(preset.nativeToolFailover === true && { nativeToolFailover: true }),
     matchThreshold: Number.isFinite(Number(preset.matchThreshold)) ? Number(preset.matchThreshold) : config.value.matchThreshold,
@@ -475,6 +501,7 @@ function normalizeRoute(route: SemanticRouterRoute): SemanticRouterRoute {
   return {
     name: route.name ?? route.model ?? "unnamed",
     model: route.model ?? "",
+    ...(route.reasoning_effort && { reasoning_effort: route.reasoning_effort }),
     description: route.description ?? "",
     failoverPool: route.failoverPool !== false,
     enabled: route.enabled !== false,

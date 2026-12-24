@@ -1,3 +1,4 @@
+const { effortFields } = require('../../modules/chatReasoningEffort');
 const express = require('express');
 const fs = require('fs').promises;
 const path = require('path');
@@ -80,6 +81,7 @@ function normalizeConfig(rawConfig) {
                     name: asNonEmptyString(route.name, route.model || 'unnamed'),
                     model: asNonEmptyString(route.model),
                     description: asNonEmptyString(route.description),
+                ...effortFields(route),
                     failoverPool: route.failoverPool !== false,
                     enabled: route.enabled !== false
                 }))
@@ -89,6 +91,8 @@ function normalizeConfig(rawConfig) {
         normalized.presets[safeName] = {
             displayName: asNonEmptyString(preset.displayName, safeName === normalized.defaultPreset ? normalized.autoModelName : safeName),
             defaultModel: asNonEmptyString(preset.defaultModel),
+            ...effortFields(preset, 'defaultReasoningEffort'),
+            ...(asNonEmptyString(preset.effortAgent) && { effortAgent: preset.effortAgent.trim() }),
             fallbackModels: uniqueStrings(preset.fallbackModels),
             ...(preset.nativeToolFailover===true && {nativeToolFailover:true}),
             matchThreshold: Number.isFinite(Number(preset.matchThreshold))
@@ -246,10 +250,19 @@ module.exports = function(options) {
                 });
             }
 
-            const normalizer = typeof semanticModelRouter?.normalizeConfig === 'function'
-                ? semanticModelRouter.normalizeConfig.bind(semanticModelRouter)
-                : normalizeConfig;
-            const normalizedConfig = normalizer(incomingConfig);
+            // Persist disabled routes too. The runtime filters them when loading.
+            const normalizedConfig = normalizeConfig(incomingConfig);
+            const bindings = new Set();
+            for (const [name, preset] of Object.entries(normalizedConfig.presets)) {
+                if (!preset.effortAgent) continue;
+                const key = JSON.stringify([preset.effortAgent, preset.defaultModel]);
+                if (!preset.defaultModel || preset.fallbackModels.length || bindings.has(key) ||
+                    (name === normalizedConfig.autoModelName && name !== normalizedConfig.defaultPreset) ||
+                    preset.routes.some(route => route.enabled && route.model !== preset.defaultModel)) {
+                    return res.status(400).json({ error: '角色推理预设须唯一绑定同一模型，不可配置其他模型或容灾模型。' });
+                }
+                bindings.add(key);
+            }
             if (!isPlainObject(normalizedConfig.presets) || Object.keys(normalizedConfig.presets).length === 0) {
                 return res.status(400).json({
                     error: 'Invalid semantic router config',
@@ -267,7 +280,7 @@ module.exports = function(options) {
                 await semanticModelRouter.loadConfig();
             }
 
-            const activeConfig = semanticModelRouter?.config || normalizedConfig;
+            const activeConfig = normalizedConfig;
             res.json({
                 success: true,
                 message: '语义模型路由配置已保存并重新加载。',

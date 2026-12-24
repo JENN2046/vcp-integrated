@@ -356,8 +356,11 @@ class CoreService {
             content:'[[VCPToolUse=Forbidden]] 本轮仅确认意图。请用户在长期责任区核对签署身份，不访问文件，不执行工作，不声称已接纳。'});
         const prepared = sanitize(messages, config.executionPolicy, true);
         assertPortableContext(prepared);
+        // A queued turn keeps its real model even if the preset is disabled or edited.
+        const usePreset = config.effortPreset && config.effortPreset ===
+            this.runner.chat?.config?.semanticModelRouter?.effortPresetForAgent?.(topic.ownerId, config.model);
         return nativePacket(prepared, { agentId: topic.ownerId, agentName: config.name, topicId: topic.key }, work.id, {
-            model: config.model, stream: config.streamOutput,
+            model: usePreset ? config.effortPreset : config.model, stream: config.streamOutput,
             ...(config.reasoningEffort && {reasoning_effort: config.reasoningEffort}),
             contextTokenLimit: config.contextTokenLimit ?? 32000,
             ...(config.temperature !== undefined && { temperature: config.temperature }),
@@ -396,10 +399,9 @@ class CoreService {
         }
         const prepared = await this.prepareAdmissionConfiguration(topic);
         const config = hasModel ? { ...prepared.config, model } : prepared.config;
-        const effort = require('../modules/chatReasoningEffort').chatReasoningEffort({
-            topic, actor, config, options, text, hasFiles: !!(attachments.length || refs.length)
-        }, this.runner.chat?.config);
-        if (effort) config.reasoningEffort = effort;
+        Object.assign(config, require('../modules/chatReasoningEffort').chatReasoningEffort({
+            topic, actor, config, options, text
+        }, this.runner.chat?.config));
         if (topic.ownerType === 'group') {
             if (!this.supportsGroup(config.group) || topic.game) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
             Object.assign(config, { groupId: topic.ownerId, topicId: topic.topicId });
