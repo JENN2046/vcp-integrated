@@ -1,5 +1,8 @@
 'use strict';
 const jev = require('../../modules/jevToolCallExp');
+// A presentation threshold, not a truncation limit. Short and single-command
+// answers should not force another round trip to get the same information.
+const AUTO_INDEX_CHARS = 4096;
 let manager;
 
 exports.initialize = (_, { pluginManager }) => { manager = pluginManager; };
@@ -10,7 +13,7 @@ function block(value) {
     return `${fence}text\n${text}\n${fence}`;
 }
 
-exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand }) => {
+exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, detail }) => {
     const input = targetTool ?? toolName ?? toolname;
     if (typeof input !== 'string' || !input.trim()) throw new Error('请指定 targetTool（插件名或 JEV 别名）');
     const { plugins } = manager.requestToolScope?.() || manager;
@@ -22,17 +25,23 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand }) =>
     const commands = plugin.capabilities?.invocationCommands;
     if (!Array.isArray(commands) || !commands.length) return `${lines[0]}\n\n该插件配置文件未暴露调用指令。`;
     if (plugin.agentCallable === false) return `${lines[0]}\n\n该插件未开放模型调用。`;
-    const label = cmd => cmd?.commandIdentifier || cmd?.command || cmd?.name;
+    const label = cmd => cmd?.commandIdentifier || cmd?.command || cmd?.name || cmd?.invocation?.command;
     const wanted = typeof targetCommand === 'string' ? targetCommand.trim().toLowerCase() : '';
+    const mode = String(detail ?? '').trim().toLowerCase();
+    if (mode && mode !== 'index' && mode !== 'full') return 'detail 只接受 index（目录）或 full（完整说明），也可省略。';
+    const labels = [...new Set(commands.map(label).filter(v => typeof v === 'string' && v.trim()))];
+    const directory = () => lines[0] + '\n指令目录：' + labels.join('、') +
+        '\n只列名称。用 ToolQuery 传相同 targetTool 并加 targetCommand 查参数与示例，按指定设备和范围调用。需要全部说明时省略 targetCommand，传 detail="full"。';
     const matches = cmd => [label(cmd), cmd?.command, cmd?.invocation?.command]
         .some(value => typeof value === 'string' && value.toLowerCase() === wanted);
     if (wanted && !commands.some(matches)) {
-        return lines[0] + '\n未找到该指令，可查询：' + commands.map(label).filter(Boolean).join('、');
+        return '未找到该指令。\n' + directory();
     }
+    if (!wanted && mode === 'index' && labels.length) return directory();
     if (plugin.description) lines.push(plugin.description);
     commands.forEach((cmd, i) => {
         if (!cmd || (wanted && !matches(cmd))) return;
-        lines.push(`## ${i + 1}. ${cmd.commandIdentifier || cmd.command || cmd.name || '未命名指令'}`);
+        lines.push(`## ${i + 1}. ${label(cmd) || '未命名指令'}`);
         if (cmd.description) lines.push(cmd.description);
         const example = cmd.example || cmd.examples;
         if (example) lines.push('**调用示例**', block(example));
@@ -44,5 +53,10 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand }) =>
         }
         if (cmd.parameters) lines.push('**参数**', block(cmd.parameters));
     });
-    return lines.join('\n\n');
+    const text = lines.join('\n\n');
+    if (!wanted && !mode && labels.length > 1 && text.length > AUTO_INDEX_CHARS) {
+        const index = directory();
+        if (index.length < text.length) return index;
+    }
+    return text;
 };

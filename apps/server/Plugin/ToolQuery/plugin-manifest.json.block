@@ -3,13 +3,13 @@
   "displayName": "插件指令查询",
   "version": "1.0.0",
   "author": "VCP",
-  "description": "按 targetTool 查用法（可选 targetCommand 精确到指令）。只读说明，不执行目标。",
+  "description": "用 targetTool 查目录，加 targetCommand 查参数，detail=full 查全部。只读说明。",
   "pluginType": "hybridservice",
   "entryPoint": { "script": "index.js" },
   "communication": { "protocol": "direct" },
   "capabilities": { "invocationCommands": [{
     "commandIdentifier": "ToolQuery",
-    "description": "targetTool：插件正式名称或 JEV 工具别名。targetCommand 可选，精确指定要查的命令名。省略时返回完整说明与示例。无需 command。",
+    "description": "targetTool 为插件名或 JEV 别名。默认长说明先列指令目录，短说明和单指令直接返回用法。已知指令名时加 targetCommand，只查该指令的参数与示例。省略 targetCommand 时可传 detail=index 只列名称或 detail=full 查看完整说明。无需 command，不执行目标。",
     "example": "{\"tool_name\":\"ToolQuery\",\"targetTool\":\"BilibiliFetch\"}"
   }] }
 }

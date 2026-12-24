@@ -30,6 +30,49 @@ test('ToolQuery performs local JEV lookup only, including aliases, ambiguity and
     await assert.rejects(jev.plan('{查询指令} `A` `B`'));
 });
 
+test('ToolQuery indexes long help inside the request scope and retains exact and full help',()=>{
+    const chrome=JSON.parse(require('node:fs').readFileSync(BOX+'/Plugin/ChromeBridge/plugin-manifest.json.block'));
+    const plugins=new Map([[chrome.name,chrome],['Hidden',{...chrome,name:'Hidden',agentCallable:false}]]);
+    query.initialize({}, {pluginManager:{plugins:new Map([['Private',chrome]]),requestToolScope:()=>({plugins})}});
+    const ask=opts=>query.processToolCall({targetTool:chrome.name,...opts});
+    const index=ask({});
+    assert.equal(index,ask({detail:'index'}));
+    assert.match(index,/指令目录.*open_url/);
+    assert.match(index,/targetCommand/);
+    assert.doesNotMatch(index,/TOOL_REQUEST|调用示例|https:/);
+    const full=ask({detail:'full'});
+    const cmds=chrome.capabilities.invocationCommands;
+    assert.equal(full.match(/^## /gm).length,cmds.length);
+    for(const c of cmds) assert.ok(index.includes(c.command));
+    assert.ok(index.length<full.length/10);
+    const exact=ask({targetCommand:' OPEN_URL '});
+    assert.equal(exact,ask({targetCommand:'open_url',detail:'full'}));
+    assert.equal(exact.match(/^## /gm).length,1);
+    assert.match(exact,/browserTarget/);
+    assert.match(exact,/调用示例/);
+    assert.doesNotMatch(exact,/close_chrome/);
+    assert.match(ask({targetCommand:'typo'}),/未找到该指令.*\n[\s\S]*open_url/);
+    assert.match(ask({detail:'unexpected'}),/只接受/);
+    for(const detail of ['full','index']){
+        assert.match(ask({targetTool:'Private',detail}),/未找到/);
+        assert.doesNotMatch(ask({targetTool:'Hidden',detail}),/open_url/);
+    }
+});
+
+test('ToolQuery avoids extra calls for short tools and never truncates long single commands',()=>{
+    const one={commandIdentifier:'Only',description:'A'.repeat(5000),invocation:{command:'real'}};
+    const plugin={name:'Tool',capabilities:{invocationCommands:[one]}};
+    query.initialize({},{pluginManager:{plugins:new Map([[plugin.name,plugin]])}});
+    const ask=opts=>query.processToolCall({targetTool:plugin.name,...opts});
+    assert.ok(ask({}).includes(one.description));
+    assert.equal(ask({targetCommand:'real'}),ask({detail:'full'}));
+    assert.doesNotMatch(ask({detail:'index'}),/AAAA/);
+    one.description='first';
+    plugin.capabilities.invocationCommands.push({command:'Other',description:'second'});
+    assert.match(ask({}),/first[\s\S]*second/);
+    assert.doesNotMatch(ask({detail:'index'}),/first|second/);
+});
+
 test('light list ignores system and past reply keywords, honors directives, never cuts an example in half',async()=>{
     const r=new registry.DynamicToolRegistry();
     const pm={sourceServerId:'local',plugins:new Map([['Sample',demo('Sample','LONG_DETAIL'.repeat(200))]])};
