@@ -982,6 +982,38 @@ async function injectStaticPluginPlaceholdersInMessages(messages, context = {}) 
     return messages;
 }
 
+function replaceTimeVariables(processedText, now = new Date(), DEBUG_MODE = false) {
+    if (DEBUG_MODE) {
+        console.log(`[TimeVar] Raw Date: ${now.toISOString()}`);
+        console.log(`[TimeVar] Default Timezone (for internal use): ${DEFAULT_TIMEZONE}`);
+        console.log(`[TimeVar] Report Timezone (for AI prompt): ${REPORT_TIMEZONE}`);
+    }
+    // 使用 REPORT_TIMEZONE 替换时间占位符；REPORT_TIMEZONE 未配置时回退 DEFAULT_TIMEZONE
+    const date = now.toLocaleDateString('zh-CN', { timeZone: REPORT_TIMEZONE });
+    processedText = processedText.replace(/\{\{Date\}\}/g, date);
+    const time = now.toLocaleTimeString('zh-CN', { timeZone: REPORT_TIMEZONE });
+    processedText = processedText.replace(/\{\{Time\}\}/g, time);
+    const today = now.toLocaleDateString('zh-CN', { weekday: 'long', timeZone: REPORT_TIMEZONE });
+    processedText = processedText.replace(/\{\{Today\}\}/g, today);
+
+    // 农历/节气也必须按同一报告时区取年月日，不能使用服务器宿主机本地时区
+    const dateParts = new Intl.DateTimeFormat('zh-CN', {
+        timeZone: REPORT_TIMEZONE,
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric'
+    }).formatToParts(now);
+    const year = Number(dateParts.find(part => part.type === 'year')?.value);
+    const month = Number(dateParts.find(part => part.type === 'month')?.value);
+    const day = Number(dateParts.find(part => part.type === 'day')?.value);
+    const lunarDate = lunarCalendar.getLunar(year, month, day);
+    let yearName = lunarDate.lunarYear.replace('年', '');
+    let festivalInfo = `${yearName}${lunarDate.zodiac}年${lunarDate.dateStr}`;
+    if (lunarDate.solarTerm) festivalInfo += ` ${lunarDate.solarTerm}`;
+    processedText = processedText.replace(/\{\{Festival\}\}/g, festivalInfo);
+    return processedText;
+}
+
 async function replaceOtherVariables(text, model, role, context) {
     const { pluginManager, cachedEmojiLists, DEBUG_MODE } = context;
     if (text == null) return '';
@@ -1128,35 +1160,7 @@ async function replaceOtherVariables(text, model, role, context) {
             }
         }
 
-        const now = new Date();
-        if (DEBUG_MODE) {
-            console.log(`[TimeVar] Raw Date: ${now.toISOString()}`);
-            console.log(`[TimeVar] Default Timezone (for internal use): ${DEFAULT_TIMEZONE}`);
-            console.log(`[TimeVar] Report Timezone (for AI prompt): ${REPORT_TIMEZONE}`);
-        }
-        // 使用 REPORT_TIMEZONE 替换时间占位符；REPORT_TIMEZONE 未配置时回退 DEFAULT_TIMEZONE
-        const date = now.toLocaleDateString('zh-CN', { timeZone: REPORT_TIMEZONE });
-        processedText = processedText.replace(/\{\{Date\}\}/g, date);
-        const time = now.toLocaleTimeString('zh-CN', { timeZone: REPORT_TIMEZONE });
-        processedText = processedText.replace(/\{\{Time\}\}/g, time);
-        const today = now.toLocaleDateString('zh-CN', { weekday: 'long', timeZone: REPORT_TIMEZONE });
-        processedText = processedText.replace(/\{\{Today\}\}/g, today);
-
-        // 农历/节气也必须按同一报告时区取年月日，不能使用服务器宿主机本地时区
-        const dateParts = new Intl.DateTimeFormat('zh-CN', {
-            timeZone: REPORT_TIMEZONE,
-            year: 'numeric',
-            month: 'numeric',
-            day: 'numeric'
-        }).formatToParts(now);
-        const year = Number(dateParts.find(part => part.type === 'year')?.value);
-        const month = Number(dateParts.find(part => part.type === 'month')?.value);
-        const day = Number(dateParts.find(part => part.type === 'day')?.value);
-        const lunarDate = lunarCalendar.getLunar(year, month, day);
-        let yearName = lunarDate.lunarYear.replace('年', '');
-        let festivalInfo = `${yearName}${lunarDate.zodiac}年${lunarDate.dateStr}`;
-        if (lunarDate.solarTerm) festivalInfo += ` ${lunarDate.solarTerm}`;
-        processedText = processedText.replace(/\{\{Festival\}\}/g, festivalInfo);
+        processedText = replaceTimeVariables(processedText, new Date(), DEBUG_MODE);
 
         // 默认保持历史行为；主请求管线可通过 deferStaticPluginPlaceholders
         // 将静态/混合/分布式插件占位符延迟到可排序的虚拟阶段。
@@ -1339,6 +1343,7 @@ module.exports = {
     // 导出主函数，并重命名旧函数以供内部调用
     replaceAgentVariables: resolveAllVariables,
     replaceOtherVariables,
+    replaceTimeVariables,
     injectStaticPluginPlaceholders,
     injectStaticPluginPlaceholdersInMessages,
     replacePriorityVariables,

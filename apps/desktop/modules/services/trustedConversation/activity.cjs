@@ -17,14 +17,14 @@ function decision(target,r,d){
         (grant ? r.memory!==memory : Object.hasOwn(r,'memory')))throw Error('ACTIVITY_INVALID');
     const nativeOwner=d.policy?.nativeOwner;
     if((grant?r.nativeOwner!==nativeOwner:Object.hasOwn(r,'nativeOwner')) ||
-        (nativeOwner!==undefined && (nativeOwner!==true || memory!==undefined || renew || until!==8640000000000000)))
+        (nativeOwner!==undefined && (nativeOwner!==true || memory!==undefined)))
         throw Error('ACTIVITY_INVALID');
     const url=new URL(endpoint);
     // A cloud path belongs to the issuing Core, even on a Windows desktop.
     const path=directory?.startsWith?.('/') ? require('node:path').posix : require('node:path');
     if(!Object.hasOwn(labels,kind)||!uuid.test(id)||!uuid.test(operationId)||!uuid.test(d.domain)||
         !Number.isSafeInteger(expected)||expected<0||!Number.isSafeInteger(until)||
-        ((grant||renew)&&(until!==r.until||until<=Date.now()||!nativeOwner&&until>Date.now()+30*86400000))||
+        ((grant||renew)&&(until!==r.until||until<=Date.now()||!(grant&&nativeOwner&&until===8640000000000000)&&until>Date.now()+30*86400000))||
         ((window||grant)&&!(grant&&r.at===null)&&(!Number.isSafeInteger(r.at)||r.at<=Date.now()||r.at>=until))||
         !validSignedModel(model)||url.href!==endpoint||url.username||url.password||url.search||url.hash||
         !(url.protocol==='https:'||url.protocol==='http:'&&url.hostname==='127.0.0.1')||
@@ -40,12 +40,14 @@ function decision(target,r,d){
 function explain(d){
     const p=d.policy;
     const time=ms=>new Date(ms).toLocaleString('zh-CN',{hour12:false});
-    if(p.nativeOwner)return ['自主活动持续有效，可随时暂停或撤销。退出客户端后需保留后台才能运行。',
+    if(p.nativeOwner)return [p.until===8640000000000000?'本人原生权限 · 持续至撤销。':'本人原生权限 · 许可截止 '+time(p.until)+'（本机时间）。',
+        '可随时暂停或撤销。退出桌面后，在线的 Core 仍可在许可范围内运行。',
         '主体 '+d.owner+' · '+d.workspace+' · 存储 '+d.storageId+' · 许可 '+d.id+' · 当前版本 '+d.expected,
         ...(p.persona?['原生人格 '+p.persona.alias+' · '+p.persona.snapshot.slice(0,12)]:[]),
         d.at?'最早 '+time(d.at)+' 开始，随后自行安排。':'不新增唤醒。可自主休息。',
         '沿用本人原生权限，可读本人话题、读取及持久写入和整理个人日记、读取绑定工程。不自动联系他人。',
-        '人格、选读资料和工具结果可发给 '+p.model+' · '+p.endpoint+'，使用已有额度。服务方留存无法核验。',
+        '唤醒时可带入本人最近话题的标题和时间，按角色的时间召回设置带入本人最新日记。',
+        '人格、上述内容和工具结果可发给 '+p.model+' · '+p.endpoint+'，使用已有额度。服务方留存无法核验。',
         '活动只保存安排与执行凭据，原生工具的实际写入会保留。'];
     return ['独立于聊天和委托。仅本人临时思考或阅读，也可以休息。不会自动联系任何人或交付成果。',
         '主体 '+d.owner+' · '+d.workspace+' · 存储 '+d.storageId,'许可 '+d.id+' · 当前版本 '+d.expected,

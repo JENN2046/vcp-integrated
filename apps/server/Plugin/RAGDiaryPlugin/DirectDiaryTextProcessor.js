@@ -938,14 +938,18 @@ class DirectDiaryTextProcessor {
     }
 
     sanitizeNestedPlaceholders(diaryContent) {
+        return DirectDiaryTextProcessor.sanitizeNestedPlaceholders(diaryContent);
+    }
+
+    static sanitizeNestedPlaceholders(diaryContent, replacement = '[循环占位符已移除]') {
         return String(diaryContent || '')
-            .replace(/\[\[[^\]]*日记本[^\]]*\]\]/g, '[循环占位符已移除]')
-            .replace(/<<[^>]*日记本[^>]*>>/g, '[循环占位符已移除]')
-            .replace(/《《[^》]*日记本[^》]*》》/g, '[循环占位符已移除]')
-            .replace(/\{\{[^}]*日记本[^}]*\}\}/g, '[循环占位符已移除]')
-            .replace(/\[\[[^\]]*知识库[^\]]*\]\]/g, '[循环占位符已移除]')
-            .replace(/《《[^》]*知识库[^》]*》》/g, '[循环占位符已移除]')
-            .replace(/\[\[(?:VCP元思考|VCPTimeLine|OneRingMemo)[^\]]*\]\]/g, '[循环占位符已移除]');
+            .replace(/\[\[[^\]]*日记本[^\]]*\]\]/g, replacement)
+            .replace(/<<[^>]*日记本[^>]*>>/g, replacement)
+            .replace(/《《[^》]*日记本[^》]*》》/g, replacement)
+            .replace(/\{\{[^}]*日记本[^}]*\}\}/g, replacement)
+            .replace(/\[\[[^\]]*知识库[^\]]*\]\]/g, replacement)
+            .replace(/《《[^》]*知识库[^》]*》》/g, replacement)
+            .replace(/\[\[(?:VCP元思考|VCPTimeLine|OneRingMemo)[^\]]*\]\]/g, replacement);
     }
     async processContent(content, options = {}) {
         let processedContent = String(content || '');

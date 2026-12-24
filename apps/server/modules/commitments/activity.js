@@ -149,8 +149,9 @@ class Activity {
         requireValid((old?.version??0)===expected && operations[kind].includes(old?.state||'off') &&
             (!old || old.controller===controller && (grant||old.id===id)),'ACTIVITY_CHANGED');
         if(grant)requireValid(!old?.pending,'ACTIVITY_PENDING');
-        if(request.nativeOwner)requireValid(!Object.hasOwn(request,'memory') && until===8640000000000000,'ACTIVITY_INVALID');
-        else if(grant||renewal)requireValid(Number.isSafeInteger(until)&&until>now&&until<=now+30*day&&
+        if(request.nativeOwner)requireValid(!Object.hasOwn(request,'memory'),'ACTIVITY_INVALID');
+        const standing=grant && request.nativeOwner && until===8640000000000000;
+        if((grant||renewal) && !standing)requireValid(Number.isSafeInteger(until)&&until>now&&until<=now+30*day&&
             (grant||until>old.policy.until),'ACTIVITY_DEADLINE');
         if(grant||window)requireValid(grant&&at===null || Number.isSafeInteger(at)&&at>now&&at<(until??old.policy.until),'ACTIVITY_WINDOW');
         if(window)requireValid(!old.event && !old.pending && !['unknown','blocked'].includes(old.outcome),'ACTIVITY_PENDING');

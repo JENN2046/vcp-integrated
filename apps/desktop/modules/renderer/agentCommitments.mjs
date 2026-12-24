@@ -195,12 +195,9 @@ export function agentCommitments(container,api,refresh) {
                     if(kind==='activityRenew')intent.until=Math.max(now,item.until)+86400000;
                     if(kind==='activityGrant'){
                         delete intent.id;
-                        if(validity.value==='owner'){
-                            intent.nativeOwner=true;intent.until=8640000000000000;
-                        }else{
-                            intent.until=now+Number(validity.value)*60000;
-                            if(activity.memoryOffer && memory.checked)intent.memory=activity.memoryOffer;
-                        }
+                        if(access.value==='owner')intent.nativeOwner=true;
+                        intent.until=validity.value==='standing'?8640000000000000:now+Number(validity.value)*60000;
+                        if(!intent.nativeOwner && activity.memoryOffer && memory.checked)intent.memory=activity.memoryOffer;
                     }
                     if(intent.at && intent.at>=(intent.until||item.until)){
                         note='开放时间须早于许可截止时间。请调整时间或延长期限。';
@@ -242,7 +239,7 @@ export function agentCommitments(container,api,refresh) {
         }
         panel.append(element('p','同一 Agent 的有权话题共享。只有签署授权后，才会在后台工作。'));
         const activity=data.activity;
-        const delay=element('select',''),validity=element('select',''),memory=element('input','');
+        const delay=element('select',''),validity=element('select',''),access=element('select',''),memory=element('input','');
         if(activity && data.authority==='enrolled'){
             const box=element('details','');
             box.dataset.experiment='personal';box.open=opened.has('personal');
@@ -251,8 +248,17 @@ export function agentCommitments(container,api,refresh) {
                 (activity.until<=Date.now()?'已到期':activity.modelMismatch?'等待原模型恢复':activity.blocked?'待核实':activity.needsRenewal?'下次安排超出许可期':activity.waiting?'已有安排':activity.failed?'上次判断未完成':'无待执行安排'):states[activity.state]||'未开放';
             box.append(element('summary','自主时段 · '+status));
             box.append(element('p','无需委托。可以自行思考、使用已授权的资源或休息，不自动联系他人。'));
+            if(granting && activity.ownerModeAvailable && !data.observerOnly){
+                access.setAttribute('aria-label','自主活动权限');
+                for(const [value,text] of [['owner','本人原生权限'],['read','临时只读']]){
+                    const option=element('option',text);option.value=value;access.append(option);
+                }
+                box.append(access);
+            }
             if(activity.nativeOwner || granting && activity.ownerModeAvailable){
-                box.append(element('p','持续开放时沿用本人已有权限，可读本人历史、读写和整理个人日记、读取绑定工程。'));
+                const info=element('p','本人原生权限可读本人话题、读写整理个人日记、读取绑定工程。可带入最近话题线索及角色配置的本人日记。');
+                box.append(info);
+                access.addEventListener('change',()=>{info.hidden=access.value!=='owner';});
             }
             if(granting && activity.memoryOffer && !data.observerOnly){
                 const label=element('label','');
@@ -261,7 +267,7 @@ export function agentCommitments(container,api,refresh) {
                 label.append(memory,' 允许按需回忆本人日记（最新一篇，只读，内容可发给签署模型）');
                 if(activity.ownerModeAvailable){
                     label.hidden=true;
-                    validity.addEventListener('change',()=>{label.hidden=validity.value==='owner';});
+                    access.addEventListener('change',()=>{label.hidden=access.value==='owner';});
                 }
                 box.append(label);
             }else if(!activity.nativeOwner && !activity.ownerModeAvailable)box.append(element('p',activity.memoryEnabled?
@@ -269,7 +275,9 @@ export function agentCommitments(container,api,refresh) {
                 '本时段不读写日记。'));
             if(activity.modelMismatch && activity.state==='enabled' && activity.until>Date.now())
                 box.append(element('p','当前模型与签署时不一致，这次安排尚未执行。许可有效时恢复原模型，后台会重新核验原安排，无需另开时段。'));
-            if(!granting)box.append(element('p',activity.nativeOwner?'持续有效，可随时暂停或撤销':'有效至 '+fmt(activity.until)+' · 临时阅读目录 '+activity.directory));
+            const standing=activity.nativeOwner && activity.until===8640000000000000;
+            if(!granting)box.append(element('p',standing?'持续有效，可随时暂停或撤销':
+                '有效至 '+fmt(activity.until)+(activity.nativeOwner?'':' · 临时阅读目录 '+activity.directory)));
             if(!data.observerOnly && (granting || activity.state==='enabled'&&!activity.waiting&&!activity.needsRenewal&&!activity.blocked&&activity.until>Date.now())){
                 delay.setAttribute('aria-label','开放时间');
                 for(const n of [5,1,15,60,180,...(granting?['off']:[])]){
@@ -280,8 +288,12 @@ export function agentCommitments(container,api,refresh) {
                 if(granting){
                     validity.setAttribute('aria-label','自主许可期限');
                     if(activity.ownerModeAvailable){
-                        const option=element('option','沿用本人原生权限，持续至撤销');
-                        option.value='owner';validity.append(option);
+                        const option=element('option','持续至撤销');
+                        option.value='standing';validity.append(option);
+                        access.addEventListener('change',()=>{
+                            option.disabled=option.hidden=access.value!=='owner';
+                            if(option.disabled && validity.value==='standing')validity.value='60';
+                        });
                     }
                     for(const n of [1440,15,60,10080,43200]){
                         const option=element('option','许可 '+(n>=1440?n/1440+' 天':n+' 分钟'));
@@ -293,7 +305,7 @@ export function agentCommitments(container,api,refresh) {
             }
             if(!granting){
                 control(box,activity.state==='enabled'?'activityPause':'activityResume',activity);
-                if(!activity.nativeOwner)control(box,'activityRenew',activity);
+                if(!standing)control(box,'activityRenew',activity);
                 control(box,'activityRevoke',activity);
             }
             panel.append(box);

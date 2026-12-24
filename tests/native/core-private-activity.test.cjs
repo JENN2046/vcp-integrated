@@ -805,7 +805,12 @@ test('native owner: scope cannot be added to a replay, a renewal or a limited gr
     await assert.rejects(act(command('activityRenew',{nativeOwner:true,until:8640000000000000})));
     assert.equal(item().policy.access,'read');
     await act(command('activityRevoke'));
-    await assert.rejects(act({...grant(null),nativeOwner:true}));
+    await assert.rejects(act({...grant(null),nativeOwner:true,until:Date.now()+31*86400000}));
+    await assert.rejects(act({...grant(null),nativeOwner:true,memory:'f'.repeat(64)}));
+    await act({...grant(null),nativeOwner:true});
+    assert.equal(item().policy.access,'owner');
+    assert.equal(item().policy.directory,undefined);
+    assert.ok(item().policy.until<Date.now()+120000);
 });
 
 test('native owner: no second write after provider interruption and restart',async t=>{
@@ -937,4 +942,47 @@ test('new signed window can recover an old persona failure without reissuing the
     assert.ok(env.provider.calls[0].messages[0].content.startsWith('Replacement test persona\n'));
     assert.deepEqual(env.works().find(w=>w.id===original.id),original);
     assert.equal(env.works().length,2);
+});
+
+test('timed owner shares original clock, live native diary and last authorized topic, no fabricated messages',async t=>{
+    const answers=['own reply','foreign reply'];
+    const env=await ownerScenario(t,answers);
+    const {a,c,send,notes,grant,act,item,provider,works,command}=env;
+    await send(a,'NOT_A_TRANSCRIPT');
+    await send(c,'FOREIGN_TOPIC');
+    answers.push(quiet);
+    const {replace}=await aliasOwner(t,env);
+    replace('owner {{Date}} {{Time}} {{Today}}\n<---VCP记忆思维区Start--->[[own日记本::Time::Group]]<---VCP记忆思维区End--->\n[[other日记本::Time]] {{VCPForumLister}} {{TransBase64}}');
+    const marker='LATEST_'+randomUUID();
+    fs.writeFileSync(notes+'/own/first.md',marker+' {{Date}}');
+    fs.writeFileSync(notes+'/other/first.md','OTHER_PRIVATE');
+    const req={...grant(720),nativeOwner:true};
+    await act(req);
+    await wait(()=>item().outcome,'timed native owner');
+    assert.equal(item().outcome,'quiet',JSON.stringify(works().map(w=>w.error_code)));
+    const body=provider.calls.at(-1);
+    assert.deepEqual(body.messages.map(m=>m.role),['system']);
+    const prompt=body.messages[0].content;
+    const context=JSON.parse(prompt.split('\n').at(-1));
+    assert.equal(context.until,new Date(req.until).toISOString());
+    assert.equal(context.recentDiary,marker+' {{Date}}');
+    assert.equal(context.recentTopic.topic_id,a.key);
+    assert.ok(context.tools.some(x=>x.name==='DailyNote'));
+    assert.match(prompt,/^owner \d{4}/);
+    assert.doesNotMatch(prompt,/NOT_A_TRANSCRIPT|FOREIGN_TOPIC|OTHER_PRIVATE|日记本::|VCPForumLister|TransBase64|VCP记忆思维区/);
+    assert.ok(!JSON.stringify([works(),item()]).includes(marker));
+    await act(command('activityRenew',{until:req.until+60000}));
+    assert.equal(item().policy.nativeOwner,true);
+    assert.equal(item().policy.until,req.until+60000);
+});
+test('read-only time marker never triggers an automatic personal diary or topic read',async t=>{
+    const env=await memoryScenario(t,[quiet]);
+    const {replace}=await aliasOwner(t,env);
+    replace('role {{Date}} [[own日记本::Time]]');
+    fs.writeFileSync(env.notes+'/own/test.md','NOT_AUTOMATIC');
+    await env.open();
+    await wait(()=>env.item().outcome,'limited');
+    const text=env.provider.calls[0].messages[0].content;
+    assert.doesNotMatch(text,/NOT_AUTOMATIC|日记本::|recentTopic|recentDiary/);
+    assert.match(text,/M1/);
 });
