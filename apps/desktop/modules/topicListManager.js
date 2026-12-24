@@ -489,7 +489,21 @@ window.topicListManager = (() => {
         li.dataset.countLoaded = 'true';
     }
 
-    function loadTopicMessageCount(li) {
+    function refreshTopicMessageCount(event) {
+        const itemId = event?.ownerId || event?.itemId || event?.agentId || event?.groupId;
+        const selected = currentSelectedItemRef?.get();
+        const itemType = event?.ownerType || event?.itemType || (selected?.id === itemId ? selected.type : null);
+        if (!itemId || !itemType || !event?.topicId) return;
+        topicSummaryCache.delete(JSON.stringify([itemType, itemId, event.topicId]));
+        for (const li of topicListContainer?.querySelectorAll('.topic-item') || []) {
+            if (li.dataset.itemId !== itemId || li.dataset.itemType !== itemType || li.dataset.topicId !== event.topicId) continue;
+            li.__countRevision = (li.__countRevision || 0) + 1;
+            li.dataset.countLoaded = 'false';
+            loadTopicMessageCount(li);
+        }
+    }
+
+    function loadTopicMessageCount(li, retry = true) {
         if (!isTopicSurfaceVisible() || !li?.isConnected || li.dataset.countLoaded === 'true' || li.dataset.countLoading === 'true') return;
         const key = JSON.stringify([li.dataset.itemType, li.dataset.itemId, li.dataset.topicId]);
         const cached = topicSummaryCache.get(key);
@@ -498,7 +512,7 @@ window.topicListManager = (() => {
             return;
         }
         li.dataset.countLoading = 'true';
-        countQueue.push({ li, key, generation: topicListRenderGeneration });
+        countQueue.push({ li, key, generation: topicListRenderGeneration, retry });
         drainTopicCountQueue();
     }
 
@@ -508,9 +522,15 @@ window.topicListManager = (() => {
             const { li, key, generation } = job;
             if (generation !== topicListRenderGeneration || !li.isConnected || !isTopicSurfaceVisible()) continue;
             activeCountReads++;
-            const isCurrent = () => generation === topicListRenderGeneration && li.isConnected && isTopicSurfaceVisible();
+            const revision = li.__countRevision || 0;
+            const ownsRow = () => generation === topicListRenderGeneration && li.isConnected && isTopicSurfaceVisible();
+            const isCurrent = () => ownsRow() && revision === (li.__countRevision || 0);
             Promise.resolve().then(() => getHistory(li.dataset.itemId, li.dataset.itemType, li.dataset.topicId)).then(async history => {
                 if (!isCurrent()) return;
+                if (job.retry && history?.error === 'HISTORY_SCOPE_TRANSITION_PENDING') {
+                    setTimeout(() => { if (isCurrent()) loadTopicMessageCount(li, false); }, 80);
+                    return;
+                }
                 if (!Array.isArray(history)) throw new Error('Invalid topic history');
                 await clearStalePersistentUnreadMarker(li.__topicData, li.dataset.itemId, history);
                 if (!isCurrent()) return;
@@ -524,6 +544,8 @@ window.topicListManager = (() => {
             }).finally(() => {
                 li.dataset.countLoading = 'false';
                 activeCountReads--;
+                // Coalesce changes during this read. Never display an older count.
+                if (ownsRow() && !isCurrent()) loadTopicMessageCount(li);
                 drainTopicCountQueue();
             });
         }
@@ -565,11 +587,20 @@ window.topicListManager = (() => {
         return result;
     }
 
+    // A native desktop clock may be slightly ahead of Core. For ordering
+    // only, use the original topic ID when Core left creation time unknown.
+    function topicOrderTime(topic, now) {
+        if (topic.createdAt != null) return Number(topic.createdAt) || 0;
+        const match = /^topic_(\d{13})_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.exec(topic.id);
+        return match && Number(match[1]) <= now + 60000 ? Number(match[1]) : 0;
+    }
+
     function sortTopics(topics) {
+        const now = Date.now();
         if (topicSortMode === 'manual') return keepPinnedPositions(topics);
         return keepPinnedPositions([...topics].sort((a, b) =>
             (topicSortMode === 'activity' && ((activityTimes.get(b.id) || 0) - (activityTimes.get(a.id) || 0)))
-            || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)));
+            || topicOrderTime(b, now) - topicOrderTime(a, now)));
     }
 
     function onTopicActivityChanged({ itemId, itemType, topicId, time }) {
@@ -2132,6 +2163,7 @@ window.topicListManager = (() => {
         handleExportTopic,
         setupMouseShortcuts,
         updateTopicMessageCount,
+        refreshTopicMessageCount,
         dispose
     };
 })();
