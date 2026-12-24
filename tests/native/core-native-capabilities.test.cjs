@@ -189,3 +189,43 @@ test('native DailyNoteSearcher pre-effect scope rejection settles as a known too
     assert.equal(settlements[0].outcome,'error');
     assert.equal(settlements[0].errorCode,'CORE_NATIVE_CAPABILITY_DENIED');
 });
+
+test('DailyNote resolves native commands before the v3 folder and author checks',async t=>{
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'note-command-'));
+    const prior=process.env.KNOWLEDGEBASE_ROOT_PATH;
+    process.env.KNOWLEDGEBASE_ROOT_PATH=root;
+    const mod=require.resolve(BOX+'/Plugin/DailyNote/dailynote.js'),cached=require.cache[mod];
+    delete require.cache[mod];
+    const daily=require(mod);
+    t.after(async()=>{
+        delete require.cache[mod];if(cached)require.cache[mod]=cached;
+        if(prior===undefined)delete process.env.KNOWLEDGEBASE_ROOT_PATH;else process.env.KNOWLEDGEBASE_ROOT_PATH=prior;
+        await fs.rm(root,{recursive:true,force:true});
+    });
+    const grant={version:3,personalMemory:{nobao:'Nuobao',peer:'Other'}};
+    await grants(root,'personal',{},grant);
+    const read=createGrantReader(root,id=>id==='nobao');
+    const auth=createWorkAuthority(read,'personal','nobao',()=>{},{kind:'owner'});
+    await native.runCoreTurn({workId:'daily-command',signal:new AbortController().signal,fence(){},coreNativeAuthority:auth},async()=>{
+        const content='isolated marker 1234567890';
+        const args={command:'CreateDailyNote',folder:'Nuobao',title:'fixture',content,Tag:'synthetic'};
+        daily.assertCoreAuthority(args);
+        assert.equal(args.command,'create');assert.equal(args.maid,'nobao');
+        const created=await native.withResource(args.folder,()=>daily.dispatchCommand(Object.freeze(args)));
+        assert.equal(created.status,'success');
+        const update={target:content,replace:'revised synthetic marker',content:'must not append'};
+        daily.assertCoreAuthority(update);
+        assert.equal(update.command,'update');
+        assert.equal((await native.withResource(update.folder,()=>daily.dispatchCommand(update))).status,'success');
+        assert.equal((await fs.readdir(path.join(root,'Nuobao'))).length,1);
+        for(const arg of [{Content:content},{command:' CrEaTe ',contentText:content}]){
+            daily.assertCoreAuthority(arg);assert.equal(arg.command,'create');assert.equal(arg.folder,'Nuobao');
+        }
+        for(const change of [{folder:'Other'},{Folder:'Other'},{maid:'peer'},{folder:'../Other'}]){
+            assert.throws(()=>daily.assertCoreAuthority({...args,...change,command:'CreateDailyNote'}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+        }
+        assert.throws(()=>daily.assertCoreAuthority({command:'typo'}),{code:'DAILY_NOTE_INVALID_COMMAND'});
+        await grants(root,'personal',{}, {...grant,personalMemory:{nobao:null}});
+        assert.throws(()=>daily.assertCoreAuthority({...args}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    });
+});

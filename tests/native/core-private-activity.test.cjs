@@ -557,6 +557,36 @@ test('personal memory: no automatic read or approval per note, and a renewed gra
 });
 
 
+test('ordinary DailyNote recovers from an invalid command and accepts inferred personal creation without new grants',async t=>{
+    const marker='NATIVE_NOTE_'+randomUUID();
+    const tool=['<<<[TOOL_REQUEST]>>>','tool_name:「始」DailyNote「末」,','command:「始」CreateDailyNote「末」,',
+        'Content:「始」'+marker+'「末」,','Tag:「始」synthetic「末」','<<<[END_TOOL_REQUEST]>>>'].join('\n');
+    const env=await memoryScenario(t,[tool.replace('CreateDailyNote','typo').replace('Content:','unused:'),tool,'Saved.'],{});
+    const {notes,pm,send,a,provider}=env;
+    const prev=process.env.KNOWLEDGEBASE_ROOT_PATH;
+    process.env.KNOWLEDGEBASE_ROOT_PATH=notes;
+    const dir=BOX+'/Plugin/DailyNote';
+    const mod=require.resolve(dir+'/dailynote.js'),old=require.cache[mod];
+    delete require.cache[mod];
+    const daily=require(mod);
+    daily.initialize();
+    pm.plugins.set('DailyNote',JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')));
+    pm.serviceModules.set('DailyNote',{module:daily});
+    t.after(async()=>{
+        pm.plugins.delete('DailyNote');pm.serviceModules.delete('DailyNote');
+        await daily.shutdown();
+        delete require.cache[mod];if(old)require.cache[mod]=old;
+        if(prev===undefined)delete process.env.KNOWLEDGEBASE_ROOT_PATH;else process.env.KNOWLEDGEBASE_ROOT_PATH=prev;
+    });
+    await send(a,'Save the synthetic observation in your own diary.');
+    assert.equal(provider.calls.length,3);
+    assert.match(JSON.stringify(provider.calls[1]),/use create with content/);
+    const folders=fs.readdirSync(notes).filter(n=>n.startsWith('owner-'));
+    assert.equal(folders.length,1);
+    const entries=fs.readdirSync(notes+'/'+folders[0]);
+    assert.equal(entries.length,1);
+    assert.ok(fs.readFileSync(notes+'/'+folders[0]+'/'+entries[0],'utf8').includes(marker));
+});
 test('personal memory: ordinary DailyNote creation and private recall share the same v3 owner without a second diary',async t=>{
     const marker='NATIVE_NOTE_'+randomUUID();
     const tool=['<<<[TOOL_REQUEST]>>>','tool_name:「始」DailyNote「末」,','command:「始」create「末」,',
