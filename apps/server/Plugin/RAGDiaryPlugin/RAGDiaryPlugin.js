@@ -1235,11 +1235,16 @@ class RAGDiaryPlugin {
             const mainWeights = config.mainSearchWeights || [0.7, 0.3]; // 默认 用户0.7 : AI 0.3
 
             throwIfRagAborted();
+            const started = performance.now();
+            const assistantStats = {};
             const [userVector, aiVector] = await Promise.all([
                 userContent ? this.getSingleEmbeddingCached(userContent, { signal, contextRole: 'user' }) : Promise.resolve(null),
-                aiContent ? this.getSingleEmbeddingCached(aiContent, { signal, contextRole: 'assistant' }) : Promise.resolve(null)
+                aiContent ? this.getSingleEmbeddingCached(aiContent, { signal, contextRole: 'assistant', stats: assistantStats }) : Promise.resolve(null)
             ]);
             throwIfRagAborted();
+            if (pluginConfig?.replyEmbedding) {
+                console.log(`[RAGDiaryPlugin] Query vectors: assistant=${assistantStats.source || 'none'} wait=${Math.round(performance.now()-started)}ms`);
+            }
 
             const queryVector = this._getWeightedAverageVector([userVector, aiVector], mainWeights);
 
@@ -1534,6 +1539,9 @@ class RAGDiaryPlugin {
             }
 
             throwIfRagAborted();
+            if (pluginConfig?.replyEmbedding && userVector) {
+                pluginConfig.replyEmbedding.prepare = content => EmbeddingService.prefetchReply(this, content);
+            }
             return newMessages;
         } catch (error) {
             if (error?.name === 'AbortError' || signal?.aborted) {

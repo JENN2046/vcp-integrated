@@ -1002,6 +1002,11 @@ class ChatCompletionHandler {
       : {};
     // 请求独享，PluginManager 浅拷贝配置时仍保留此对象引用。
     requestPreprocessorConfig.tavernInteraction = {};
+    // Only a direct turn that actually ran semantic diary recall can opt in.
+    const prefetchAgent = process.env.VCP_RAG_PREFETCH_AGENT?.trim();
+    const replyEmbedding = prefetchAgent && nativeContext.isPrivateOwnerTurn() &&
+      nativeContext.currentCoreClientKind() && nativeContext.currentCoreNativeAuthority()?.agentId === prefetchAgent
+      ? {} : null;
     const isOriginalRequestStreaming = originalBody.stream === true;
     const abortController = { signal };
     // The upstream archive is owned by the native HTTP history contract. A
@@ -1320,7 +1325,8 @@ class ChatCompletionHandler {
             await pluginManager.executeMessagePreprocessor(
               name,
               processedMessages,
-              requestPreprocessorConfig
+              name === 'RAGDiaryPlugin' && replyEmbedding
+                ? { ...requestPreprocessorConfig, replyEmbedding } : requestPreprocessorConfig
             )
           );
         } catch (pluginError) {
@@ -1611,6 +1617,15 @@ class ChatCompletionHandler {
       if (scopedText && (delegatedText || studioCoordination || recoveryAdvice) && outcome?.errorCode) sink.onModelIncomplete?.(outcome.errorCode);
       if (outcome?.completed && !signal.aborted) loopCompaction?.atBreakpoint({ kind: 'reply_end', gateBusy: gateBusyAt({ handoffGate }) });
       interactionCompletion.accept(outcome);
+      if (sink.committed === true && outcome?.completed && !signal.aborted && replyEmbedding?.prepare) {
+        const { content } = outcome;
+        const { prepare } = replyEmbedding;
+        // No work on the stream, prior to durable commit or on an abandoned draft.
+        setImmediate(() => {
+          if (!signal.aborted) Promise.resolve().then(() => prepare(content))
+            .catch(() => console.warn('[RAGDiaryPlugin] Reply vector prefetch failed.'));
+        });
+      }
       interactionOutcomeAccepted = true;
       return outcome;
     } catch (error) {
