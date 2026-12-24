@@ -2,7 +2,8 @@
 
 const express = require('express');
 const path = require('node:path');
-const { PairedSessions, protectedHttps } = require('../Plugin/NativeSync/mobile/pairedSessions');
+const { randomBytes } = require('node:crypto');
+const { PairedSessions, protectedHttps, digest } = require('../Plugin/NativeSync/mobile/pairedSessions');
 const { entryId, sessionMarker } = require('../Plugin/NativeSync/mobile/submissionRecovery');
 const { failure } = require('./store');
 const { WsTickets, CHANNEL_SCOPES, WS_PATHS } = require('./wsTickets');
@@ -199,6 +200,29 @@ class RemoteAccess {
                 if (this.core.runner.draining) throw failure('HOST_DRAINING', 503);
                 const { token, id } = this.sessions.redeem(req.body, null, kind);
                 res.json({ token, deviceId: id, workspace });
+            });
+            // Only operator-bound desktop keys can renew. No online enrollment by bearer.
+            const renewalBinding = req => {
+                if (this.core.runner.draining) throw failure('HOST_DRAINING', 503);
+                const storageId = this.core.store.storageId;
+                const deviceId = req.body?.deviceId;
+                if (req.get('x-vcp-core-storage-id') !== storageId || typeof deviceId !== 'string' || !/^[a-f0-9-]{36}$/.test(deviceId))
+                    throw failure('PAIR_REQUIRED', 401);
+                const row = this.db.prepare('SELECT scopes FROM mobile_sessions WHERE id=?').get(deviceId);
+                const scopes = row && JSON.parse(row.scopes);
+                if (!scopes?.includes('desktop') || !scopes.includes('shared:' + workspace + ':read'))
+                    throw failure('PAIR_REQUIRED', 401);
+                return {origin:origin(req),storageId,deviceId};
+            };
+            router.post('/pair/challenge', exchange, (req,res) => {
+                const binding = renewalBinding(req);
+                res.json({challenge:sessions(req).pairRecovery.challenge(req.body, binding)});
+            });
+            router.post('/pair/recover', exchange, (req,res) => {
+                const binding = renewalBinding(req);
+                const token = randomBytes(32).toString('base64url');
+                const expires = sessions(req).pairRecovery.recover(req.body, digest(token), binding);
+                res.json({...binding, token, expires, serverTime:Date.now()});
             });
             router.get('/session', (req, res) => {
                 const actor = authorize(req, workspace, 'read');

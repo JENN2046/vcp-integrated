@@ -42,7 +42,7 @@ function keyring(t) {
     t.mock.method(Module, '_load', function (request, ...args) {
         return request === 'electron' ? { safeStorage: storage } : original.call(this, request, ...args);
     });
-    return { setAvailable: value => { available = value; } };
+    return { storage, setAvailable: value => { available = value; } };
 }
 
 function desktop(t, root, { agentManager, tavernHandlers } = {}) {
@@ -474,4 +474,105 @@ test('a confirmed missing Core topic stops observing while a transport failure k
     assert.equal(calls,3);
     assert.equal(single.observer,null);
     assert.equal(runtime.connectionStatus.snapshot().authenticated,true);
+});
+
+test('bound desktop renews after offline expiry, keeps current rights and cannot return after revoke',async t=>{
+    const {f,ring,code,files,counts}=await fixture(t);
+    const {administer}=require('../../apps/server/core/pairDevice');
+    const {createBinding}=require(CHAT+'/modules/services/desktopRenewal.cjs');
+    const env={VCP_CORE_DATA_DIR:f.directory,VCP_CORE_REMOTE_ORIGIN:f.endpoint};
+    const client=desktop(t,path.join(f.root,'daily'));
+    await client.configure({origin:f.endpoint,pairCode:code()});
+    await client.lifecycle.close();
+    const saved=JSON.parse((await files(client)).device);
+    const readToken=d=>ring.storage.decryptString(Buffer.from(d.encrypted,'base64'));
+    const session=token=>f.core.remote.sessions.sessionForToken(token);
+    const old=readToken(saved),deviceId=session(old).id,storageId=f.core.store.storageId;
+    const binding=createBinding(ring.storage,{origin:f.endpoint,deviceId,storageId});
+    const args=['desktop-renewal',deviceId,f.endpoint,storageId,binding.recoveryPublicKey];
+    assert.deepEqual(administer(env,args),{enrolled:true});
+    assert.throws(()=>administer(env,args));
+    await fs.writeFile(path.join(client.root,'.vcp-core/device.json'),JSON.stringify({...saved,desktopRenewal:binding}));
+    const before=counts();
+    const mobile=await f.request('/mobile/api/pair/challenge',{body:{recoveryPublicKey:binding.recoveryPublicKey}});
+    assert.equal(mobile.status,401);
+    f.core.store.db.prepare('UPDATE mobile_sessions SET expires=?,scopes=? WHERE id=?')
+        .run(Date.now()-8*86400000,JSON.stringify(['desktop','shared:personal:read']),deviceId);
+    await f.restart();
+    const next=desktop(t,client.root);
+    await next.lifecycle.ready;
+    const current=JSON.parse((await files(next)).device);
+    assert.ok(current.desktopRenewal.renewAt>Date.now());
+    assert.equal(session(old),null);
+    assert.equal(session(readToken(current)).id,deviceId);
+    assert.equal((await next.status()).connection.config,false);
+    assert.deepEqual(counts(),before);
+    await next.lifecycle.close();
+    assert.equal(administer(env,['revoke',deviceId]).revoked,true);
+    const revoked=desktop(t,client.root);
+    assert.equal((await revoked.status()).error,'PAIR_REQUIRED');
+    assert.deepEqual(counts(),before);
+});
+
+test('concurrent desktop proofs coalesce, rotate online, and recover from a lost reply without replaying work',async t=>{
+    const {f,ring,counts}=await fixture(t);
+    const {administer}=require('../../apps/server/core/pairDevice');
+    const {createBinding,desktopRenewal}=require(CHAT+'/modules/services/desktopRenewal.cjs');
+    const {deviceId}=await f.pair('desktop',['read']);
+    const storageId=f.core.store.storageId;
+    const binding=createBinding(ring.storage,{origin:f.endpoint,deviceId,storageId});
+    administer({VCP_CORE_DATA_DIR:f.directory,VCP_CORE_REMOTE_ORIGIN:f.endpoint},
+        ['desktop-renewal',deviceId,f.endpoint,storageId,binding.recoveryPublicKey]);
+    const headers={'x-vcp-core-storage-id':storageId};
+    let at=Date.now(),calls=0,latest,lost=true,proof;
+    const before=counts();
+    const renewal=desktopRenewal({binding,storage:ring.storage,now:()=>at,commit:async token=>{latest=token;},
+        request:async(route,{body})=>{
+            const res=await f.request(route,{body,headers});
+            assert.equal(res.status,200);
+            if(route.endsWith('recover')){
+                calls++; proof=body;
+                if(lost){lost=false;await res.text();throw Error('connection lost');}
+            }
+            return res;
+        }});
+    await assert.rejects(renewal.ensure(),/connection lost/);
+    await Promise.all(Array.from({length:8},()=>renewal.ensure()));
+    assert.equal(calls,2);
+    const old=latest;
+    assert.equal((await f.request('/core/api/pair/recover',{body:proof,headers})).status,401);
+    assert.equal((await f.request('/core/api/pair/challenge',{body:proof,headers:{'x-vcp-core-storage-id':randomUUID()}})).status,409);
+    at+=2800000;
+    await renewal.ensure();
+    assert.equal(calls,3);
+    assert.equal(f.core.remote.sessions.sessionForToken(old),null);
+    assert.equal(f.core.remote.sessions.sessionForToken(latest).id,deviceId);
+    assert.deepEqual(counts(),before);
+});
+
+test('idle desktop rotates on its own timer and stops scheduling on shutdown',async t=>{
+    const {f,ring}=await fixture(t);
+    const {administer}=require('../../apps/server/core/pairDevice');
+    const {createBinding,desktopRenewal}=require(CHAT+'/modules/services/desktopRenewal.cjs');
+    const {deviceId}=await f.pair('desktop',['read']);
+    const storageId=f.core.store.storageId;
+    const binding=createBinding(ring.storage,{origin:f.endpoint,deviceId,storageId});
+    administer({VCP_CORE_DATA_DIR:f.directory,VCP_CORE_REMOTE_ORIGIN:f.endpoint},
+        ['desktop-renewal',deviceId,f.endpoint,storageId,binding.recoveryPublicKey]);
+    let at=Date.now(),timer,count=0;
+    const renewal=desktopRenewal({binding,storage:ring.storage,now:()=>at,commit:async()=>{count++;},
+        request:(route,{body})=>f.request(route,{body,headers:{'x-vcp-core-storage-id':storageId}})});
+    await renewal.ensure();
+    const original=global.setTimeout;
+    const fake=t.mock.method(global,'setTimeout',(fn,delay,...args)=>{
+        if (delay>2600000 && delay<=2700000) { timer={fn,delay};return original(()=>{},delay).unref(); }
+        return original(fn,delay,...args);
+    });
+    renewal.arm();
+    assert.ok(timer);
+    at+=timer.delay;
+    await timer.fn();
+    assert.equal(count,2);
+    renewal.stop();
+    fake.mock.restore();
 });

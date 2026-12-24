@@ -27,6 +27,20 @@ function administer(env, [command, value, ...options]) {
         if (command === 'revoke' && !options.length && /^[0-9a-f-]{36}$/.test(value || '')) {
             return { revoked: Boolean(db.prepare('DELETE FROM mobile_sessions WHERE id=?').run(value).changes) };
         }
+        if (command === 'desktop-renewal') {
+            const { desktopKey, recoveryPublicKey } = require('../Plugin/NativeSync/mobile/pairRecovery');
+            const [target,storageId,key] = options;
+            if (options.length !== 3 || ![origin,env.VCP_CORE_PUBLIC_ORIGIN].includes(target) ||
+                storageId !== entries.storage_id || !recoveryPublicKey(key)) throw Error('INVALID_DESKTOP_BINDING');
+            const binding = desktopKey({origin:target,storageId,deviceId:value}, key);
+            const row = db.prepare('SELECT scopes FROM mobile_sessions WHERE id=?').get(value);
+            const scopes = row && JSON.parse(row.scopes);
+            if (!scopes?.includes('desktop') || !scopes.includes('shared:'+entries.local_workspace+':read') ||
+                !db.prepare(`UPDATE mobile_sessions SET recovery_public_key=?
+                    WHERE id=? AND scopes=? AND expires>? AND recovery_public_key IS NULL`)
+                    .run(binding,value,row.scopes,Date.now()).changes) throw Error('DESKTOP_BINDING_UNAVAILABLE');
+            return { enrolled:true };
+        }
         if (command === 'owner') {
             const [decision, workspace, storageId] = options;
             if (options.length !== 3 || !['on','off'].includes(decision) || !/^[0-9a-f-]{36}$/.test(value || '') ||

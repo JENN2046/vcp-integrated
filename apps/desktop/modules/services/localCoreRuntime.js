@@ -124,12 +124,14 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     if (storageId && !/^[0-9a-f-]{36}$/.test(storageId)) throw fail('CORE_DATABASE_IDENTITY_REQUIRED');
     const status = remote ? connectionStatus || createCoreConnectionStatus() : null;
     status?.begin({ origin: endpoint.origin, workspace, configured: Boolean(previous?.storageId) });
+    let renewal;
     const request = async (route, options = {}) => {
         // Explicit candidate credentials are inspected without changing the active binding's status.
         if (options.pairedAdmin && !['/core/api/r3-admin/handoff','/core/api/r3-admin/session/exchange'].includes(route))
             throw fail('R3_ADMIN_PAIR_REQUIRED');
         const ticket = options.connectionTicket || (!Object.hasOwn(options, 'credential') ? status?.startRequest() : null);
         try {
+            if (renewal && !Object.hasOwn(options, 'credential')) await renewal.ensure();
             const requestCredential = Object.hasOwn(options, 'credential') ? options.credential : credential;
             const response = await fetch(endpoint.origin + route, {
                 ...(cloud && {dispatcher:cloud.dispatcher}),
@@ -235,7 +237,28 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             }
         }
         if (!/^[A-Za-z0-9_-]{43}$/.test(credential || '')) throw fail('CORE_REMOTE_PAIR_REQUIRED');
-        const inspection = await inspectCredential(credential, null, onStartupStage);
+        const recovery = !remotePairCode && !remoteToken && stored?.desktopRenewal;
+        if (recovery) {
+            if (recovery.origin !== endpoint.origin || recovery.storageId !== previous?.storageId ||
+                !/^[a-f0-9-]{36}$/.test(recovery.deviceId)) throw fail('CORE_LOCAL_PROFILE_CHANGED');
+            renewal = require('./desktopRenewal.cjs').desktopRenewal({
+                binding: recovery, storage, request,
+                commit: async (token,device) => {
+                    await persistConnection(device);
+                    credential = token;
+                }
+            });
+            await renewal.ensure();
+        }
+        let inspection;
+        try { inspection = await inspectCredential(credential, null, onStartupStage); }
+        catch (error) {
+            // Only repeat the read-only handshake, never a chat or tool request.
+            if (!renewal || error.status !== 401) throw error;
+            await renewal.ensure(true);
+            inspection = await inspectCredential(credential, null, onStartupStage);
+        }
+        if (recovery && inspection.deviceId !== recovery.deviceId) throw fail('CORE_REMOTE_DEVICE_INVALID');
         permissions = inspection.permissions;
         remoteSession = inspection;
         storageId = inspection.storageId;
@@ -406,6 +429,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         if (rulePublication) throw fail('CORE_CONFIGURATION_BUSY');
         if (cloud && pairCode) throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
         if (!remote || origin !== endpoint.origin) throw fail('CORE_CONNECTION_SEPARATE_PROFILE_REQUIRED');
+        if (renewal) await renewal.ensure();
         const candidate = pairCode ? await enroll(pairCode) : credential;
         const ticket = pairCode ? null : status.startRequest();
         let inspection;
@@ -413,6 +437,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         catch (error) { if (ticket) status.sessionFailed(ticket, error); throw error; }
         runtime.assertSharedAccess();
         const device = pairCode ? { encrypted: storage.encryptString(candidate).toString('base64') } : null;
+        if (device && renewal) { await renewal.stop(); renewal = null; }
         await persistConnection(device);
         runtime.assertSharedAccess();
         if (ticket && !status.verifySession(ticket, inspection.permissions, { identityVerified: true })) {
@@ -490,6 +515,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             runtime.assertSharedAccess();
             const ticket = status.startRequest();
             try {
+                if (renewal) await renewal.ensure();
                 const current = await readRemotePermissions(credential, ticket);
                 runtime.assertSharedAccess();
                 if (!status.verifySession(ticket, current.permissions)) throw fail('CORE_CONNECTION_CHANGED');
@@ -854,9 +880,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         queue.configureSync(previousPolicy);
         throw error;
     }
+    renewal?.arm();
     watchDirectory();
     runtime.beginShutdown = () => {
         runtime.closed = true;
+        renewal?.stop();
         clearTimeout(directoryTimer);
         stopDirectory.abort();
         status?.close();
@@ -864,6 +892,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     runtime.close = async () => {
         unregisterRuleProvider?.();
         runtime.beginShutdown();
+        await renewal?.stop()?.catch(() => {});
         await directoryTask?.catch(() => {});
         await rulePublication?.catch(() => {});
         await runtime.coreSingle.close();

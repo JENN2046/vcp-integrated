@@ -31,6 +31,11 @@ function recoveryPublicKey(value) {
 
 const pairRequired = () => error('PAIR_REQUIRED', 401);
 
+// A mobile cookie proof must never select a desktop grant, even with the same P-256 key.
+function desktopKey({origin, storageId, deviceId}, key) {
+    return JSON.stringify(['desktop', origin, storageId, deviceId, key]);
+}
+
 class PairRecovery {
     constructor(db, origin, renewSeconds = 0) {
         this.db = db;
@@ -60,9 +65,10 @@ class PairRecovery {
             WHERE id=? AND recovery_public_key IS NOT NULL`).run(sessionId);
     }
 
-    challenge(body) {
+    challenge(body, desktop) {
         const key = body?.recoveryPublicKey;
         if (!canonicalBytes(key, 65)) throw pairRequired();
+        const lookup = desktop ? desktopKey(desktop, key) : key;
         const now = Date.now();
         // A request using only the public key can reuse a live challenge but
         // cannot invalidate one that another caller is already signing.
@@ -70,7 +76,7 @@ class PairRecovery {
         // device proof. Legacy callers keep the original session deadline.
         const read = this.db.prepare(`SELECT expires, recovery_challenge, recovery_challenge_expires FROM mobile_sessions
             WHERE recovery_public_key=? AND (expires>? OR ?=1)`);
-        const current = read.get(key, now, this.trustedDevice);
+        const current = read.get(lookup, now, this.trustedDevice);
         if (!current) throw pairRequired();
         if (current.recovery_challenge_expires > now) return current.recovery_challenge;
 
@@ -79,23 +85,26 @@ class PairRecovery {
             SET recovery_challenge=?, recovery_challenge_expires=?
             WHERE recovery_public_key=? AND (expires>? OR ?=1) AND coalesce(recovery_challenge_expires, 0)<=?
             RETURNING recovery_challenge`).get(randomBytes(32).toString('base64url'),
-                this.trustedDevice ? proofExpires : Math.min(current.expires, proofExpires), key, now, this.trustedDevice, now);
-        const challenge = row?.recovery_challenge ?? read.get(key, now, this.trustedDevice)?.recovery_challenge;
+                this.trustedDevice ? proofExpires : Math.min(current.expires, proofExpires), lookup, now, this.trustedDevice, now);
+        const challenge = row?.recovery_challenge ?? read.get(lookup, now, this.trustedDevice)?.recovery_challenge;
         if (!challenge) throw pairRequired();
         return challenge;
     }
 
-    recover(body, cookieHash) {
+    recover(body, cookieHash, desktop) {
         const { recoveryPublicKey: key, challenge, signature } = body ?? {};
         const proof = canonicalBytes(signature, 64);
         if (!proof || !canonicalBytes(challenge, 32) || !canonicalBytes(key, 65)) throw pairRequired();
+        const lookup = desktop ? desktopKey(desktop, key) : key;
         const startedAt = Date.now();
         const row = this.db.prepare(`SELECT id FROM mobile_sessions
             WHERE recovery_public_key=? AND recovery_challenge=? AND (expires>? OR ?=1) AND recovery_challenge_expires>?`)
-            .get(key, challenge, startedAt, this.trustedDevice, startedAt);
-        if (!row) throw pairRequired();
+            .get(lookup, challenge, startedAt, this.trustedDevice, startedAt);
+        if (!row || desktop && row.id !== desktop.deviceId) throw pairRequired();
         const publicKey = recoveryPublicKey(key);
-        const message = Buffer.from(JSON.stringify([proofContext, this.origin, challenge]));
+        const message = Buffer.from(JSON.stringify(desktop
+            ? ['vcp-desktop-renew-v1', this.origin, desktop.storageId, desktop.deviceId, challenge]
+            : [proofContext, this.origin, challenge]));
         if (!publicKey || !verify('sha256', message, { key: publicKey, dsaEncoding: 'ieee-p1363' }, proof)) throw pairRequired();
         const now = Date.now();
         const recovered = this.db.prepare(`UPDATE mobile_sessions
@@ -103,10 +112,10 @@ class PairRecovery {
                 recovery_challenge=NULL, recovery_challenge_expires=NULL
             WHERE id=? AND recovery_public_key=? AND recovery_challenge=? AND (expires>? OR ?=1) AND recovery_challenge_expires>?
             RETURNING expires`).get(cookieHash, this.trustedDevice, now + this.renewSeconds * 1000,
-                row.id, key, challenge, now, this.trustedDevice, now);
+                row.id, lookup, challenge, now, this.trustedDevice, now);
         if (!recovered) throw pairRequired();
         return recovered.expires;
     }
 }
 
-module.exports = { PairRecovery, recoveryPublicKey };
+module.exports = { PairRecovery, recoveryPublicKey, desktopKey };
