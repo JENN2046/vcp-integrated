@@ -68,7 +68,7 @@ export function agentCommitments(container,api,refresh) {
         const count=data.items.filter(row=>!row.progress?.fulfilled && ['accepted','paused'].includes(row.state)).length;
         const requestCount=data.items.filter(item=>item.proposal).length;
         const blocked=data.items.filter(i=>i.review||i.progress?.deliveryPending||['blocked','expired','stalled','invalidReview'].includes(i.progress?.state)).length;
-        const title=element('summary','长期责任'+(value.responsibilities?' · '+count:'')+(identity && data.authority!=='enrolled'?'　登记签署身份':'')+(requestCount?'　有 '+requestCount+' 项操作待确认':'')+(blocked?'　'+blocked+' 项需核对':'')+(data.mode==='offer'?'　可以接纳刚才的交代':''));
+        const title=element('summary','长期责任'+(value.responsibilities?' · '+count:'')+(identity && data.authority!=='enrolled'?'　登记签署身份':'')+(requestCount?'　有 '+requestCount+' 项操作待确认':'')+(blocked?'　'+blocked+' 项需核对':'')+(data.observerOnly?'　查看进度':data.mode==='offer'?'　可以接纳刚才的交代':''));
         panel.hidden=false;panel.replaceChildren(title);
         if(data.messageId!==seen){
             seen=data.messageId;
@@ -254,7 +254,7 @@ export function agentCommitments(container,api,refresh) {
             if(activity.nativeOwner || granting && activity.ownerModeAvailable){
                 box.append(element('p','持续开放时沿用本人已有权限，可读本人历史、读写和整理个人日记、读取绑定工程。'));
             }
-            if(granting && activity.memoryOffer){
+            if(granting && activity.memoryOffer && !data.observerOnly){
                 const label=element('label','');
                 memory.type='checkbox';memory.checked=false;
                 memory.setAttribute('aria-label','允许按需回忆本人日记');
@@ -270,7 +270,7 @@ export function agentCommitments(container,api,refresh) {
             if(activity.modelMismatch && activity.state==='enabled' && activity.until>Date.now())
                 box.append(element('p','当前模型与签署时不一致，这次安排尚未执行。许可有效时恢复原模型，后台会重新核验原安排，无需另开时段。'));
             if(!granting)box.append(element('p',activity.nativeOwner?'持续有效，可随时暂停或撤销':'有效至 '+fmt(activity.until)+' · 临时阅读目录 '+activity.directory));
-            if(granting || activity.state==='enabled'&&!activity.waiting&&!activity.needsRenewal&&!activity.blocked&&activity.until>Date.now()){
+            if(!data.observerOnly && (granting || activity.state==='enabled'&&!activity.waiting&&!activity.needsRenewal&&!activity.blocked&&activity.until>Date.now())){
                 delay.setAttribute('aria-label','开放时间');
                 for(const n of [5,1,15,60,180,...(granting?['off']:[])]){
                     const option=element('option',n==='off'?'暂不开启选择':n+' 分钟后');
@@ -298,7 +298,7 @@ export function agentCommitments(container,api,refresh) {
             }
             panel.append(box);
         }
-        if(data.candidate){
+        if(!data.observerOnly && data.candidate){
             const next=element('div','');
             next.className='r3-offer';
             next.append(element('p','待核对的原话　'+data.candidate.text));
@@ -494,13 +494,13 @@ export function agentCommitments(container,api,refresh) {
                 } else if(info.last)row.append(element('p','上次交付 '+fmt(info.last.at)+' · '+info.last.refs.map(r=>r.name+' ('+r.sha256.slice(0,8)+')').join('、')));
             }
             const closed=info?.fulfilled||info?.deliveryPending;
-            if(!closed && info?.renewableGrant && item.goal && !(info.state==='delivered' && info.watch===false))renewal(row,item);
-            if(item.state==='accepted'&&item.goal&&!info){
+            if(!data.observerOnly && !closed && info?.renewableGrant && item.goal && !(info.state==='delivered' && info.watch===false))renewal(row,item);
+            if(!data.observerOnly && item.state==='accepted'&&item.goal&&!info){
                 row.append(element('p','已接纳，尚未授权后台工作。可直接选择范围，无需重发原文。'));
                 waiting(row,item);study(row,'enable',item);
                 autonomous(row,'enable',item);
             }
-            if(['accepted','paused'].includes(item.state)) {
+            if(!data.observerOnly && ['accepted','paused'].includes(item.state)) {
                 if(!closed && item.goal)control(row,item.state==='paused'?'resume':'pause',item);
                 if(data.candidate) {
                     if(item.state==='accepted'&&info?.native)autonomous(row,'revise',item);

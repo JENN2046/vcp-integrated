@@ -213,3 +213,17 @@ test('native owner: standing grant is explicit and the limited opening stays sep
     assert.equal(button('activityRenew'),null);
     assert.ok(button('activityRevoke'));
 });
+
+test('observer shows progress without offering signing or an editable grant', t=>{
+    const {render,panel}=fixture(t);
+    const view={observerOnly:true,candidate,mode:'offer',messageId:candidate.id,items:[accepted],canWait:true,
+        activity:{state:'off',version:0,ownerModeAvailable:true,memoryOffer:'x'}};
+    render(view);
+    assert.match(panel.textContent,/查看进度/);
+    assert.match(panel.textContent,/已签目标/);
+    assert.doesNotMatch(panel.textContent,/可以接纳|请在桌面确认/);
+    assert.equal(panel.querySelector('select,button,input:not([readonly])'),null);
+    render({...view,activity:{state:'enabled',nativeOwner:true,waiting:true,until:Date.now()+60000}});
+    assert.match(panel.textContent,/已有安排/);
+    assert.equal(panel.querySelector('select,button'),null);
+});
