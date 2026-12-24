@@ -188,7 +188,7 @@ export function createMainChatStreamConsumer(initialEvent, capabilities) {
                 messageId,
                 finishReason,
                 terminal.context || context,
-                { fullResponse, error, streamOperationId: operationId, usage: terminal.kind === 'completed' ? terminal.usage : undefined,
+                { fullResponse, error, streamOperationId: operationId, ...(terminal.kind === 'completed' && terminal.usage !== undefined ? { usage: terminal.usage } : {}),
                     ...(pausedMessage && { authoritativeContent: true }),
                     ...(assistantSegments ? { assistantSegments } : {}) },
             );

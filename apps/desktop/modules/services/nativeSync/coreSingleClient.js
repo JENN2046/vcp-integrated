@@ -12,6 +12,41 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const projectionFile = (directory, sharedId) => path.join(directory, 'core-single', digest(sharedId) + '-projection.json');
 const active = new Set(['queued', 'running', 'waiting_approval', 'cancelling']);
 
+// VCPChat 5d33fd04 createDataLane cadence, applied only to Core display deltas.
+// Core already owns the model, budget, tool boundaries and terminal history.
+function observeFrames(deliver, current) {
+    let pending, timer, bytes = 0, count = 0, lastWrite = -Infinity;
+    function flush() {
+        clearTimeout(timer);
+        const frame = pending;
+        timer = pending = undefined;
+        bytes = count = 0;
+        if (frame && current()) deliver(frame, 'delta');
+    }
+    function write(data, type) {
+        if (type !== 'delta' || !data.workId || typeof data.text !== 'string') {
+            flush();
+            if (current()) deliver(data, type);
+            lastWrite = -Infinity;
+            return;
+        }
+        const size = Buffer.byteLength(data.text);
+        if (pending && (pending.workId !== data.workId || bytes + size > 65536)) flush();
+        if (pending) pending.text += data.text;
+        else pending = { ...data };
+        bytes += size;
+        const now = performance.now();
+        const fresh = now - lastWrite >= 24;
+        lastWrite = now;
+        count++;
+        if (fresh || count >= 32 || bytes >= 65536) flush();
+        else timer ??= setTimeout(() => {
+            try { flush(); } catch { console.warn('[Core] Preview delivery failed'); }
+        }, 12);
+    }
+    return { write, flush };
+}
+
 class CoreSingleClient {
     constructor(runtime) {
         this.runtime = runtime;
@@ -548,6 +583,7 @@ class CoreSingleClient {
             const { consumeSharedEvents } = await import('./sharedEventClient.mjs');
             const route = this.route(mapping, 'observe');
             while (!signal.aborted && !r.closed) {
+                const frames = observeFrames((data, type) => this.onEvent(mapping, data, type), current);
                 try {
                     const response = await r.observeRequest(route, signal);
                     await consumeSharedEvents(response, (data, type) => {
@@ -555,8 +591,8 @@ class CoreSingleClient {
                         clearTimeout(observer.wakeTimer);
                         observer.lastFrameAt = Date.now();
                         r.connectionStatus?.observationChanged(observation, 'open');
-                        this.onEvent(mapping, data, type);
-                    }, { signal, envelope: true });
+                        frames.write(data, type);
+                    }, { signal, envelope: true }).finally(frames.flush);
                 } catch (error) {
                     if (signal.aborted || r.closed || !current()) break;
                     // Core has no observable topic at this key anymore.
