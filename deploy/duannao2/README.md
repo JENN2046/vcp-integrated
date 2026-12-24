@@ -73,3 +73,17 @@ Windows 启动器沿用系统时区。向 Windows Python 注入 IANA TZ 可能�
 启用后，模型流量不经过入口 Cloudflare。直连在 2 秒内未建立 TLS 或出现可恢复的建连错误时，使用同一主机名的普通 DNS 建连。证书校验失败、收到 HTTP 错误、上传后中断都不会触发本层重发。原有上层重试与未知回执保护保持不变。PM2 中 ModelTransport 日志记录新建 TLS 连接的去向，长连接复用不会逐请求打印。
 
 迁移源站时同步核实地址和证书。如需恢复全公网路径，移除这两项并在空闲时重启 Core 和管理服务。发布更新时沿用已有的 config.env 保留机制。
+
+## R3 云端签署和运行状态
+
+2 号机使用 personal 工作区，角色为 nobao。QLL-6 云端版持有签署身份，Mac 云端版可发起委托、查看进度和交付。普通配对、后台 Owner 会话、签署身份登记、委托与自主许可各有独立的用途。更换设备时先核对原登记及授权状态，不能把旧身份私钥迁往另一台机器。
+
+- Core 的 config.env 沿用 VCP_CORE_R3_HOME、VCP_CORE_R3_ANCHOR、VCP_CORE_R3_PERSISTENT、VCP_CORE_R3_FINGERPRINT、VCP_CORE_R3_DEVICE_ID、VCP_CORE_R3_NATIVE_OWNER、VCP_CORE_R3_NATIVE_SPACE 和 VCP_CORE_R3_REVIEW_MODEL。HTTPS 入口仅转发携带认证和存储身份的原生登记、会话验证和撤销请求，Core 继续校验绑定设备、工作区、来源、指纹和权限。更新入口脚本时保留这些路由。
+- state/responsibility 存放签署登记、责任库、资料目录和公开绑定。state/workspace 是绑定工作区。签署端保留原 profile。更新保留这些资料及 Core 数据库，按原生流程核对待审和在途工作。更新后核对服务确实打开了原 responsibilities.sqlite，并查原话题的委托状态及交付次数。普通聊天可用不能证明 R3 已挂接。
+- 防回滚记录单独位于 /dev/shm。正常 PM2 重启和程序更新不会清空它。容器重启或重建可能丢失该记录，届时保留现场，停止派工并核对原签署和责任头。1 号机的备份任务包含 state 内的责任资料，不能用同一份备份重建独立信任锚或自动恢复派工。
+
+## 后续优先施工（Jenn，2026-12-24）
+
+**跨端新话题列表自动同步。** Mac 创建话题后，已打开的 QLL-6 只观察当前话题，重开应用才取得新目录。远程桌面在 localCoreRuntime.js 启动和创建分支时调用 loadRemoteDirectory。CoreSingleClient.observe 只订阅当前话题。先核对原生目录通知、现有 desktop-directory 接口、话题列表订阅及重连恢复，避免另建同步服务。
+
+验收需双向实测。Mac 与 QLL-6 分别创建话题，另一端打开的列表无需重启即可显示，断线重连后补齐。保留正在输入的草稿、当前选中项、本地未发布内容和原有历史写入队列。重复通知不重复建话题，旧通知不恢复已删除的话题。
