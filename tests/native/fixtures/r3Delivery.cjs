@@ -231,7 +231,7 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
     });
 
     test('R3 same-topic independent signed B finishes while A awaits evidence',async t=>{
-        const {a,request,control,current,counts,call,provider,send,turns,f}=await sample(t,'wait');
+        const {a,request,control,current,counts,call,provider,send,turns,f,gateway,state}=await sample(t,'wait');
         const [read,draft]=turns('Alpha');
         if(gateway){
             assert.deepEqual((await state(a)).independentSource,gateway.binding);
