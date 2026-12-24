@@ -16,7 +16,7 @@ function clock(now) {
         local:parts.filter(p=>['weekday','dayPeriod'].includes(p.type)).map(p=>p.value).join('')};
 }
 
-const guidance='以当地时间和带来源的观测为准。天气是城市观测，桌面是客户端状态，不能据此声称看见窗外或屏幕。空值表示未取得。区分眼前事实、过去记录和想象。写实日记让 DailyNote 自动落日期和时间，不在正文开头自填时间。';
+const guidance='当地时间由 Core 提供。weather 是 Core 从所列气象服务取得的城市观测，只有 desktop 来自配对客户端。空值表示未取得。区分现实、过去记录和想象，不能据此声称看见窗外或屏幕。写实日记由 DailyNote 自动落款，正文不自填时间前缀。';
 
 // Read the same atomic cache as WeatherInfoNow. A nearby forecast is not an observation.
 function weather(pm, now) {
