@@ -41,6 +41,14 @@ function cleanText(value, maxLength = 240) {
     return `${text.slice(0, Math.max(0, maxLength - 3)).trim()}...`;
 }
 
+function pluginEmbeddingText(record) {
+    return cleanText(`${record.pluginName} ${record.displayName} ${record.description} ${record.classificationDescription ?? record.fullDescription}`, 2000);
+}
+
+function categoryEmbeddingText(rule) {
+    return `${rule.category} (${rule.parent || ''}): ${rule.description}; ${rule.keywords.join(', ')}`;
+}
+
 function parseEnvBoolean(value, fallback = false) {
     if (value === undefined || value === null || value === '') return fallback;
     return String(value).trim().toLowerCase() === 'true';
@@ -392,6 +400,8 @@ class DynamicToolRegistry {
             while (this.classificationQueue.size > 0) {
                 const items = Array.from(this.classificationQueue.values());
                 this.classificationQueue.clear();
+                const batchGeneration = this.configGeneration;
+                const getEmbedding = await this._classificationBatch(items);
 
                 for (const item of items) {
                     const current = this.catalog.get(item.record.originKey);
@@ -399,7 +409,8 @@ class DynamicToolRegistry {
                     const generation = this.configGeneration;
                     this._activeClassificationRecord = current;
                     try {
-                        const classification = await this._classifyRecord(current, item.reason);
+                        const classification = await this._classifyRecord(current, item.reason,
+                            generation === batchGeneration ? getEmbedding : undefined);
                         if (generation !== this.configGeneration || this.catalog.get(current.originKey)?.sourceHash !== current.sourceHash) continue;
                         this.categories.set(current.originKey, {
                             pluginName: current.pluginName,
@@ -767,6 +778,13 @@ class DynamicToolRegistry {
             const rawFullDescription = descriptions.get(`VCP${manifest.name}`) || this._buildFullDescriptionFromManifest(manifest);
             const descriptionOverride = this._descriptionOverrideFor(originKey);
             const fullDescription = descriptionOverride.fullDescription || rawFullDescription;
+            // Desktop connection IDs and workspace revisions belong in live help,
+            // never in the semantic identity of a plugin or the embedding input.
+            const location = manifest.isDistributed && !descriptionOverride.fullDescription
+                && pluginManager.toolAvailability?.(manifest)?.location;
+            const classificationDescription = location && fullDescription.startsWith(location)
+                ? `桌面 ${manifest.platform || '未知平台'}` + fullDescription.slice(location.length)
+                : fullDescription;
             const manifestHash = sha256(stableStringify({
                 name: manifest.name,
                 displayName: manifest.displayName,
@@ -775,7 +793,7 @@ class DynamicToolRegistry {
                 entryPoint: manifest.entryPoint,
                 capabilities: manifest.capabilities
             }));
-            const descriptionHash = sha256(fullDescription);
+            const descriptionHash = sha256(classificationDescription);
             const sourceHash = sha256(`${manifestHash}:${descriptionHash}`);
             const record = {
                 originKey,
@@ -795,6 +813,7 @@ class DynamicToolRegistry {
                 commandIdentifiers: commands.map((cmd) => cmd.commandIdentifier || cmd.command || manifest.name).filter(Boolean),
                 brief: String(manifest.description || commands.map((cmd) => cmd.description).find(Boolean) || '').trim(),
                 fullDescription,
+                classificationDescription,
                 lastSeenAt: now
             };
             record.available = this._isAvailable(record);
@@ -991,7 +1010,7 @@ class DynamicToolRegistry {
         };
     }
 
-    async _classifyRecord(record, reason) {
+    async _classifyRecord(record, reason, getEmbedding) {
         const generation = this.configGeneration;
         if (this.classifier) {
             const result = await withTimeout(
@@ -1005,7 +1024,7 @@ class DynamicToolRegistry {
         const smallModelResult = await this._classifyWithSmallModel(record, reason);
         if (generation !== this.configGeneration) throw new Error('分类配置已变更，旧任务结束');
         if (smallModelResult) return smallModelResult;
-        const embeddingResult = await this._classifyWithEmbeddings(record);
+        const embeddingResult = await this._classifyWithEmbeddings(record, getEmbedding);
         if (generation !== this.configGeneration) throw new Error('分类配置已变更，旧任务结束');
         if (embeddingResult) return embeddingResult;
         return this._fallbackClassify(record);
@@ -1030,7 +1049,7 @@ class DynamicToolRegistry {
             `Write a short complete capability phrase in the description language. Target ${config.summary.briefTokenBudget} tokens, name + categories + brief target ${config.summary.lightListTokenBudget} tokens; semantic completeness overrides this soft target. Never split Chinese words or insert spaces between characters.`,
             `Select at most ${config.classification.maxCategories} categories. Definitions: ${JSON.stringify(config.classification.categoryRules)}`,
             `Reason: ${reason}`, `Name: ${record.pluginName}`, `Display: ${record.displayName}`,
-            `Description: ${record.description}`, `Usage: ${cleanText(record.fullDescription, 2000)}`
+            `Description: ${record.description}`, `Usage: ${cleanText(record.classificationDescription ?? record.fullDescription, 2000)}`
         ].join('\n');
         const messages = [{ role: 'system', content: 'You classify tool capabilities. Return JSON only; preserve complete phrases.' }, { role: 'user', content: prompt }];
         let diagnostic = '请求失败';
@@ -1138,13 +1157,52 @@ class DynamicToolRegistry {
         }
     }
 
-    async _classifyWithEmbeddings(record) {
+    // Reuse the native KV and RAG batch APIs on a cold registration. Keep the
+    // result local to this flush, including misses: never fan a failed batch
+    // back out into one upstream request per tool.
+    async _classificationBatch(items) {
+        if (this.classifier || this.config.smallModel.enabled || !this.config.useRagEmbeddings) return;
+        const rag = this.pluginManager?.messagePreprocessors?.get?.('RAGDiaryPlugin');
+        const db = this.pluginManager?.vectorDBManager || rag?.vectorDBManager;
+        if (!rag?.getBatchEmbeddingsCached || !db?.getPluginDescriptionVector) return;
+        const texts = new Set();
+        for (const { record } of items) {
+            const current = this.catalog.get(record.originKey);
+            if (current?.sourceHash === record.sourceHash) texts.add(pluginEmbeddingText(current));
+        }
+        if (!texts.size) return;
+        for (const rule of this.config.classification.categoryRules) {
+            if (!this.categoryEmbeddingCache.has(stableStringify(rule))) texts.add(categoryEmbeddingText(rule));
+        }
+        const results = new Map();
+        const missing = [];
+        try {
+            for (const text of texts) {
+                const key = `dynamic_tool_registry:${text.trim()}`;
+                const cached = await db.getPluginDescriptionVector(key);
+                if (cached) results.set(text, cached);
+                else missing.push({ text, key });
+            }
+            if (missing.length) {
+                const vectors = await withTimeout(rag.getBatchEmbeddingsCached(missing.map(m => m.key)),
+                    this.config.classifierTimeoutMs, 'RAG tool classification batch');
+                for (const [i, { text, key }] of missing.entries()) {
+                    const vector = vectors[i];
+                    if (vector?.length) results.set(text, await db.getPluginDescriptionVector(key, () => vector));
+                }
+            }
+        } catch (error) {
+            this.lastError = error.message;
+        }
+        return text => results.get(text) || null;
+    }
+
+    async _classifyWithEmbeddings(record, getEmbedding = this._resolveEmbeddingProvider()) {
         if (!this.config.useRagEmbeddings) return null;
-        const getEmbedding = this._resolveEmbeddingProvider();
         if (!getEmbedding) return null;
 
         try {
-            const text = cleanText(`${record.pluginName} ${record.displayName} ${record.description} ${record.fullDescription}`, 2000);
+            const text = pluginEmbeddingText(record);
             const pluginVector = await withTimeout(
                 Promise.resolve(getEmbedding(text)),
                 this.config.classifierTimeoutMs,
@@ -1186,7 +1244,7 @@ class DynamicToolRegistry {
         if (this.categoryEmbeddingCache.has(cacheKey)) {
             return this.categoryEmbeddingCache.get(cacheKey);
         }
-        const text = `${rule.category} (${rule.parent || ''}): ${rule.description}; ${rule.keywords.join(', ')}`;
+        const text = categoryEmbeddingText(rule);
         const vector = await withTimeout(
             Promise.resolve(getEmbedding(text)),
             this.config.classifierTimeoutMs,
@@ -1562,7 +1620,7 @@ class DynamicToolRegistry {
     async _writeCatalog() {
         const plugins = {};
         for (const [originKey, record] of this.catalog.entries()) {
-            const { fullDescription, ...serializable } = record;
+            const { fullDescription, classificationDescription, ...serializable } = record;
             plugins[originKey] = serializable;
         }
         await this._queueWrite(this.catalogPath, {

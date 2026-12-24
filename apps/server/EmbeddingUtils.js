@@ -124,9 +124,24 @@ function _getEmbeddingModelCandidates(config = {}) {
     return candidates.length > 0 ? candidates : ['google/gemini-embedding-001'];
 }
 
-/**
- * 内部函数：发送单个批次
- */
+// Some New API gateways report their per-minute request limit as HTTP 503.
+// Recognize that response separately from a transient upstream outage.
+function isRateLimit(response, body) {
+    if (response.status === 429) return true;
+    if (response.status !== 503) return false;
+    try {
+        const error = JSON.parse(body)?.error;
+        return error?.type === 'new_api_error' && /达到请求数限制/.test(error.message);
+    } catch { return false; }
+}
+
+function retryDelay(response, fallbackMs) {
+    const raw = response.headers?.get?.('retry-after')?.trim();
+    if (!raw) return fallbackMs;
+    const delay = /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - Date.now();
+    return Number.isNaN(delay) ? fallbackMs : Math.max(0, delay);
+}
+
 async function _sendBatch(batchTexts, config, batchNumber) {
     const { default: fetch } = await import('node-fetch');
     const modelCandidates = _getEmbeddingModelCandidates(config);
@@ -140,6 +155,7 @@ async function _sendBatch(batchTexts, config, batchNumber) {
         }
     };
 
+    let retried = false;
     for (let attempt = 1; attempt <= modelCandidates.length; attempt++) {
         throwIfEmbeddingAborted();
         const model = modelCandidates[attempt - 1];
@@ -174,16 +190,30 @@ async function _sendBatch(batchTexts, config, batchNumber) {
             const responseBodyText = await response.text();
 
             if (!response.ok) {
-                if (response.status === 429) {
+                const limited = isRateLimit(response, responseBodyText);
+                // With no backup, retry one short transient failure on the same
+                // model. Never switch vector spaces or ignore a longer Retry-After.
+                if (!retried && modelCandidates.length === 1 &&
+                    (limited || [502, 503, 504].includes(response.status))) {
+                    const delay = retryDelay(response, limited ? 5000 : baseDelay);
+                    if (delay <= 5000) {
+                        retried = true;
+                        console.warn(`[Embedding] Batch ${batchNumber} HTTP ${response.status}, retry once in ${delay}ms`);
+                        await _sleepAbortable(delay, config?.signal, 'Embedding retry wait aborted');
+                        attempt--;
+                        continue;
+                    }
+                }
+                if (limited) {
                     throwIfEmbeddingAborted();
                     if (attempt === modelCandidates.length) {
-                        const rateLimitErr = new Error(`Rate limited (429) on model "${model}" (no remaining fallback candidates)`);
-                        rateLimitErr.status = 429;
+                        const rateLimitErr = new Error(`Rate limited (${response.status}) on model "${model}" (no remaining fallback candidates)`);
+                        rateLimitErr.status = response.status;
                         rateLimitErr.code = 'EMBEDDING_RATE_LIMITED';
                         throw rateLimitErr;
                     }
                     const waitTime = Math.min(5000 * attempt, 15000);
-                    console.warn(`[Embedding] Batch ${batchNumber} model "${model}" rate limited (429). Switching fallback in ${waitTime / 1000}s...`);
+                    console.warn(`[Embedding] Batch ${batchNumber} model "${model}" rate limited (${response.status}). Switching fallback in ${waitTime / 1000}s...`);
                     await _sleepAbortable(waitTime, config?.signal, 'Embedding 429 backoff aborted');
                     continue;
                 }
@@ -233,17 +263,24 @@ async function _sendBatch(batchTexts, config, batchNumber) {
                 console.warn(`[Embedding] Warning: Batch ${batchNumber} returned empty embeddings array`);
             }
 
-            const sortedData = data.data.sort((a, b) => a.index - b.index);
-            const successfullyVectorizedTexts = sortedData
-                .filter(item => item && item.embedding && Number.isInteger(item.index) && item.index >= 0 && item.index < batchTexts.length)
-                .map(item => batchTexts[item.index]);
+            // A missing item must not shift later vectors onto unrelated cache keys.
+            const vectors = new Array(batchTexts.length).fill(null);
+            for (const [position, item] of data.data.entries()) {
+                const index = item?.index === undefined && data.data.length === batchTexts.length
+                    ? position : item?.index;
+                if (!Number.isInteger(index) || index < 0 || index >= vectors.length || vectors[index]) {
+                    throw new Error('Invalid or duplicate embedding index');
+                }
+                vectors[index] = item?.embedding || null;
+            }
+            const successfullyVectorizedTexts = batchTexts.filter((_, index) => vectors[index]);
 
             await _writeEmbeddingAuditLog(successfullyVectorizedTexts);
 
             // 简单的 Log，证明并发正在跑
             // console.log(`[Embedding] ✅ Batch ${batchNumber} completed (${batchTexts.length} items) via ${model}.`);
 
-            return sortedData.map(item => item.embedding);
+            return vectors;
 
         } catch (e) {
             if (config?.signal?.aborted) {
