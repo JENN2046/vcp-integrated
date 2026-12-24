@@ -714,7 +714,7 @@ class CoreStore {
 
     // Called only inside the original settlement transaction. A public notice
     // is not an execution verdict and never releases an unknown tool outcome.
-    publishMissingReply(id, authorize, signed) {
+    publishMissingReply(id, authorize, signed, diagnostic) {
         const work = this.work(id);
         const deadline = signed?.issue.category === 'local_grant_deadline';
         const preDispatchNotice = deadline || signed?.issue.category === 'local_context_budget';
@@ -724,8 +724,10 @@ class CoreStore {
         // R1.1 owns the review notice and its replay protection.
         if (!signed && work.status === 'review_required' && this.reviewNotice) return;
         const config = parse(work.frozen_config_json);
+        const daily = !signed && config.replyRecovery === 'daily-receipt-notice-v1';
+        if (daily && this.unresolved(id)) return;
         if (signed ? !work.principal.startsWith('r3:') || !config.privateResult || config.r3ProviderReceipt !== 1
-            : !/^(desktop|mobile):/.test(work.principal) || config.replyRecovery !== 'receipt-notice-v1' ||
+            : !/^(desktop|mobile):/.test(work.principal) || (!daily && config.replyRecovery !== 'receipt-notice-v1') ||
                 config.privateResult || config.game || config.regenerateReply || config.sponsoredByWorkId) return;
         if (!authorize(work)) return;
         const user = this.db.prepare("SELECT ordinal FROM messages WHERE id=? AND conversation_id=? AND role='user' AND deleted=0")
@@ -734,21 +736,38 @@ class CoreStore {
         // An accepted child already has a native outcome path. Do not turn
         // active delegation into a final notice or poll it from here. A
         // signed deadline is an explicit stop; its notice claims no outcome.
+        if (daily && this.db.prepare('SELECT 1 FROM core_aa_tasks WHERE work_id=?').get(id)) return;
         if (!signed?.scopeEnded && this.db.prepare(`SELECT 1 FROM core_aa_tasks WHERE work_id=?
             AND state IN ('accepted','waiting','running','cancelling')`).get(id)) return;
         const replyId = 'reply_' + id;
         if (this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(replyId)) return;
-        const receipts = require('./workRecovery').readEvidence(this, id);
-        const returned = receipts.filter(row => row.state === 'returned').length;
-        const details = returned
-            ? `收到 ${returned} 条原工具回执。${receipts.length > returned ? '还有调用结果待核对。' : ''}仅凭回执不能确认业务是否办成。`
-            : receipts.length ? '还没有可确认的工具回执，操作结果未知。' : '没有可核实的执行结果。';
-        const content = signed
-            ? require('../modules/providerFailure').explain(signed.issue) +
-                (signed.unknown ? '原操作结果仍待核对。'
-                 : signed.applied ? '已确认这次有一笔整组写入，但尚未完成交付。'
-                 : details) + '我不会自动重做。'
-            : '这次没有收到可确认的最终答复。' + details + '我不会自动重做。';
+        let content;
+        if (daily) {
+            // Only the categorical Core receipt ledger; don't load plugin output
+            // or infer success from a returned effect.
+            const receipts = this.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').all(id);
+            // No new reply is inferred for ownership handoffs, an unavailable
+            // transport, or any other tool-free turn with no positive evidence.
+            const { bodyGap, describeReply } = require('./replyNoticeDiagnostics');
+            if (!receipts.length && !bodyGap(diagnostic)) return;
+            const returned = receipts.filter(row => row.status === 'returned').length;
+            const details = returned
+                ? `收到 ${returned} 条原工具回执。仅凭回执不能确认业务是否办成。`
+                : receipts.length ? '有原工具调用记录，但没有返回回执。' : '没有可核实的执行结果。';
+            content = '这次没有收到可确认的最终答复。' + describeReply(diagnostic) + details + '我不会自动重做。';
+        } else {
+            const receipts = require('./workRecovery').readEvidence(this, id);
+            const returned = receipts.filter(row => row.state === 'returned').length;
+            const details = returned
+                ? `收到 ${returned} 条原工具回执。${receipts.length > returned ? '还有调用结果待核对。' : ''}仅凭回执不能确认业务是否办成。`
+                : receipts.length ? '还没有可确认的工具回执，操作结果未知。' : '没有可核实的执行结果。';
+            content = signed
+                ? require('../modules/providerFailure').explain(signed.issue) +
+                    (signed.unknown ? '原操作结果仍待核对。'
+                     : signed.applied ? '已确认这次有一笔整组写入，但尚未完成交付。'
+                     : details) + '我不会自动重做。'
+                : '这次没有收到可确认的最终答复。' + details + '我不会自动重做。';
+        }
         const seq = this.insertMessage({ id: replyId, key: work.conversation_id, role:'assistant',
             content, ...(signed ? {} : {after: user.ordinal + 1023}), sourceWorkId: id,
             historyMetadata: { missingReplyNotice: true } });

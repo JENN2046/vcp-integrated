@@ -5,8 +5,26 @@ const assert = require('node:assert/strict');
 const { createHash, generateKeyPairSync, sign } = require('node:crypto');
 const fs = require('node:fs');
 const express = require('express');
-const { createTrustedHuman, createTrustedHumanRouter } = require('../core/trustedHuman');
+const { createTrustedHuman, createTrustedHumanRouter, parseApprovalTargets } = require('../core/trustedHuman');
 const { createHumanClientTransport } = require('../../desktop/modules/services/trustedConversation/humanClientTransport.cjs');
+
+test('trusted approval scope is explicit, exact and fails closed on malformed input', () => {
+    assert.equal(parseApprovalTargets(undefined), null);
+    assert.deepEqual([...parseApprovalTargets('[]')], []);
+    const targets = [['JsoPendingOrder', 'CreatePendingOrder'], ['JsoPendingOrder', 'EditPendingOrder'],
+        ['JsoPendingOrder', 'RecordSharedDriveDelivery'], ['JsoPendingOrder', 'CommitExactSchedule']];
+    const config = parseApprovalTargets(JSON.stringify(targets));
+    for (const target of targets) assert.equal(config.has(JSON.stringify(target)), true);
+    for (const target of [['OtherTool','CreatePendingOrder'], ['JsoPendingOrder','CreatePendingOrderExtra'],
+        ['JsoPendingOrder','PreviewCalendar'], ['JsoPendingOrder','ReadCalendarRange'],
+        ['JsoPendingOrder','PrepareExactSchedule'], ['JsoPendingOrder','ReadExactScheduleReceipt']]) assert.equal(config.has(JSON.stringify(target)), false);
+    for (const invalid of ['', 'null', '{}', '["JsoPendingOrder:CreatePendingOrder"]',
+        '[["JsoPendingOrder","Create*"]]', JSON.stringify([targets[0], targets[0]])])
+        assert.throws(() => parseApprovalTargets(invalid), { message:'TRUSTED_APPROVAL_SCOPE_INVALID' });
+    assert.throws(() => createTrustedHuman({ origin:'https://fixture.invalid',
+        env:{VCP_CORE_TRUSTED_APPROVAL_TARGETS:JSON.stringify(targets)} }),
+        { message:'TRUSTED_CLIENT_HOST_CONFIGURATION_INVALID' });
+});
 
 test('production admission requires the mounted block device to match the configured anchor UUID', t => {
     const origin = 'https://desktop.fixture.invalid';
@@ -100,4 +118,58 @@ test('trusted desktop registration, authentication, replay rejection and revocat
         '/core/api/human-client/sessions/' + authenticated.session.sessionId + '/revoke');
     await assert.rejects(client.authenticate(), { code: 'SESSION_UNKNOWN' });
     await assert.rejects(client.enroll(), { code: 'TRUSTED_CLIENT_NOT_PROVISIONED' });
+});
+
+test('unconfigured signed transport preserves existing behavior; explicit scopes filter pending and decision', async t => {
+    const { digest } = require('../modules/approvalReceiptAuthority');
+    const { HumanClientAdmission } = require('../modules/humanClientAdmission');
+    // This router unit test represents an already admitted C2 signer, while still
+    // running the actual signed HTTP protocol. The public-profile denial is
+    // independently tested above. No fixture can mutate any application state.
+    const original = HumanClientAdmission.prototype.productionHuman;
+    t.mock.method(HumanClientAdmission.prototype, 'productionHuman', function(lease) {
+        if (this.validLease(lease)) return true;
+        return original.call(this, lease);
+    });
+    const origin = 'https://scope.fixture.invalid';
+    const keys = generateKeyPairSync('ed25519');
+    const spki = keys.publicKey.export({ type:'spki', format:'der' });
+    const identity = {publicKeySpki:spki.toString('base64url'),
+        fingerprint:createHash('sha256').update(spki).digest('hex'),
+        sign:bytes=>sign(null,bytes,keys.privateKey).toString('base64url')};
+    const actions = [['JsoPendingOrder','CreatePendingOrder'], ['OtherTool','CreatePendingOrder'],
+        ['JsoPendingOrder','CreatePendingOrderExtra'], ['JsoPendingOrder','PreviewCalendar']];
+    const pending = actions.map(([toolName,command],i)=>({requestId:'approve-scope-'+i,toolName,
+        args:{command,operationId:'SYN-'+i}, requiresTrustedHumanAuthorization:true}));
+    const allowedScope = parseApprovalTargets(JSON.stringify([actions[0]]));
+    for (const [scope, expected] of [[undefined,pending], [parseApprovalTargets('[]'),[]], [allowedScope,pending.slice(0,1)]]) {
+        const clients = new Map(), settled = [];
+        const store = {testOnly:false,get:id=>clients.get(id),snapshot:()=>({clients:[...clients.values()]}),
+            add:record=>clients.set(record.clientEnrollmentId,record)};
+        const pluginManager = {pendingWorkApprovals:()=>pending.map(data=>({data})),
+            handleSignedHumanApproval(_workspace,decision,authority,req) {
+                assert.equal(authority.isHuman(req), true);
+                settled.push(decision.requestId);
+                return true;
+            }};
+        const app = express();
+        app.use('/core/api/human-client',createTrustedHumanRouter({origin,store,
+            fingerprint:identity.fingerprint,pluginManager,workspace:'synthetic',approvalTargets:scope}).router);
+        const server = await new Promise(resolve=>{ const listener=app.listen(0,'127.0.0.1',()=>resolve(listener)); });
+        try {
+            const client=createHumanClientTransport(origin,identity,(url,options)=>
+                fetch('http://127.0.0.1:'+server.address().port+new URL(url).pathname,options));
+            const {session:{sessionId}}=await client.enroll();
+            assert.deepEqual((await client.pendingApprovals(sessionId)).map(row=>row.requestId),expected.map(row=>row.requestId));
+            for (const row of pending) {
+                const decision=client.decideApproval(sessionId,{...row,targetDigest:digest(row.args)},'deny');
+                if(expected.includes(row)) assert.equal((await decision).settled,true);
+                else await assert.rejects(decision,{code:'TRUSTED_APPROVAL_NOT_SETTLED'});
+            }
+            assert.deepEqual(settled,expected.map(row=>row.requestId));
+        } finally {
+            server.closeAllConnections();
+            await new Promise(resolve=>server.close(resolve));
+        }
+    }
 });

@@ -1,12 +1,15 @@
 'use strict';
 
 class CoreTurnSink {
-    constructor({ signal, observe, present, commit, providerFailure }) {
+    constructor({ signal, observe, present, commit, providerFailure, replyDiagnostics = false }) {
         this.signal = signal;
         this.observe = observe;
         this.commit = commit;
         this.present = present;
         if (providerFailure) this.onProviderFailure = providerFailure;
+        if (replyDiagnostics) this.onProviderBody = (status, text) => {
+            this.replyDiagnostic = require('./replyNoticeDiagnostics').classifyReply(status, text);
+        };
     }
 
     isClosed() { return this.signal.aborted; }
@@ -42,12 +45,16 @@ class CoreTurnSink {
         if (response.ok) return true;
         this.onUpstreamError({ status: response.status, phase: 'initial' });
         if (this.onProviderFailure) response.body?.destroy();
-        else await response.text();
+        else {
+            const body = await response.text();
+            this.onProviderBody?.(response.status, body);
+        }
         return false;
     }
 
-    onUpstreamError({ status, phase }) {
+    onUpstreamError({ status, phase, bodyText }) {
         this.errorCode = 'UPSTREAM_ERROR';
+        if (typeof bodyText === 'string' || !this.replyDiagnostic) this.onProviderBody?.(status, bodyText);
         this.observe('upstream_error', { status, phase });
     }
 

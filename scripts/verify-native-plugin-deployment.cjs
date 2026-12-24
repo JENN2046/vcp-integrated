@@ -47,7 +47,9 @@ function verifyFiles(app, root, target, read) {
         return bytes;
     }
 
-    for (const folder of plugins) {
+    // Integrated-only additions do not change the pinned upstream inventory.
+    const local = app === 'server' ? ['JennShootingOperations', 'JsoPendingOrder'] : [];
+    for (const folder of [...plugins, ...local]) {
         if (exclusions[folder]) continue;
         const dir = pluginRoot + '/' + folder + '/';
         const enabled = read(dir + manifestName);
@@ -84,7 +86,13 @@ function verifyFiles(app, root, target, read) {
             } else requireFile(asset, 'MISSING_BUILD_ASSET');
         }
     }
-    if (app === 'server') requireFile('Plugin/DailyHot/dist/config.js', 'MISSING_PLUGIN_RESOURCE');
+    if (app === 'server') {
+        requireFile('Plugin/DailyHot/dist/config.js', 'MISSING_PLUGIN_RESOURCE');
+        for (const file of ['ShootingOperationsPackages/JsoAgentAdapter/readState.cjs',
+            'modules/nativeConversationTransport.js', 'modules/jsoReadAuthority.js']) {
+            requireFile(file, 'MISSING_JSO_READ_DEPENDENCY');
+        }
+    }
     if (app === 'desktop') {
         for (const asset of [
             'styles/themes/themes雷奥奈达.css',
@@ -168,6 +176,8 @@ async function main() {
             'The bundled plugin with optional credentials must pass while disabled and unconfigured');
         for (const [file, reason] of [
             ['Plugin/KeenableSearch/plugin-manifest.json.block', 'MISSING_MANIFEST'],
+            ['Plugin/JennShootingOperations/plugin-manifest.json.block', 'MISSING_MANIFEST'],
+            ['ShootingOperationsPackages/JsoAgentAdapter/readState.cjs', 'MISSING_JSO_READ_DEPENDENCY'],
             ['Plugin/CodeSearcher/CodeSearcher-x86_64-unknown-linux-gnu', 'MISSING_BUILD_ASSET'],
         ]) {
             fs.renameSync(path.join(root, file), path.join(root, file + '.negative-test'));

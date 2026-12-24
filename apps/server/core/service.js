@@ -421,14 +421,22 @@ class CoreService {
                     throw failure('ATTACHMENT_TEXT_UNAVAILABLE', 422);
                 }
             }
+            let frozen = config;
+            if (actor.kind === 'dws') frozen = { ...config, externalActor: actor.identity };
+            else if (topic.ownerType === 'agent' && ['desktop', 'mobile'].includes(actor.kind) &&
+                !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId) {
+                frozen = { ...config };
+                // An interrupted ordinary stream keeps its unverified preview out of the reply slot.
+                if (this.commitments) frozen.replyRecovery = 'receipt-notice-v1';
+                else if (!config.streamOutput) frozen.replyRecovery = 'daily-receipt-notice-v1';
+                if (this.commitments || this.remote?.isolatedEnrollment || this.commitmentUnavailable) {
+                    const { isProposal, readOnlyNow } = require('../modules/commitments');
+                    if (isProposal(text)) frozen.proposalOnly = true;
+                    if (readOnlyNow(text)) frozen.readOnlyNow = true;
+                }
+            }
             return {
-                config: actor.kind === 'dws' ? { ...config, externalActor: actor.identity } :
-                    (this.commitments || this.remote?.isolatedEnrollment || this.commitmentUnavailable) &&
-                    topic.ownerType === 'agent' && ['desktop', 'mobile'].includes(actor.kind) &&
-                    !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId
-                        ? { ...config, ...(this.commitments && {replyRecovery:'receipt-notice-v1'}),
-                            ...(require('../modules/commitments').isProposal(text) && {proposalOnly:true}),
-                            ...(require('../modules/commitments').readOnlyNow(text) && {readOnlyNow:true}) } : config,
+                config: frozen,
                 ...(options.externalSource && { externalSource: options.externalSource }),
                 ...(actor.kind === 'dws' && options.externalSpeaker && {
                     senderName: options.externalSpeaker.name, historyMetadata: { externalSpeaker: options.externalSpeaker }

@@ -169,7 +169,7 @@ async function readNonStreamResponseWithSemanticRetry({
   label = 'non_stream',
   timelineTrace,
   onProviderFailure,
-  signal
+  onProviderBody, signal
 }) {
   const maxAttempts = Math.max(Number.isFinite(Number(retries)) && Number(retries) > 0 ? Math.floor(Number(retries)) : 1, 1);
   let response = initialResponse;
@@ -178,6 +178,9 @@ async function readNonStreamResponseWithSemanticRetry({
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (!response) {
+      // An earlier reply symptom does not diagnose a later transport attempt
+      // that never returned a body. This clears metadata, not the retry.
+      onProviderBody?.();
       response = await fetchResponse(attempt);
     }
 
@@ -207,6 +210,7 @@ async function readNonStreamResponseWithSemanticRetry({
     }
     responseText = Buffer.from(arrayBuffer).toString('utf-8');
     endNonStream(response, responseText);
+    onProviderBody?.(response.status, responseText);
     const terminalIssue=onProviderFailure && !signal?.aborted && signedResultIssue(responseText,response,performance.now()-started);
     if (terminalIssue) {
       onProviderFailure(terminalIssue);
@@ -418,7 +422,7 @@ class NonStreamHandler {
       delay: apiRetryDelay,
       debugMode: DEBUG_MODE,
       label: 'initial',
-      timelineTrace, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
+      timelineTrace, onProviderBody: sink.onProviderBody, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
     });
     firstAiAPIResponse = firstReadResult.response;
     const aiResponseText = firstReadResult.text;
@@ -627,7 +631,7 @@ class NonStreamHandler {
             delay: apiRetryDelay,
             debugMode: DEBUG_MODE,
             label: `native_correction_${correctionRetries}`,
-            timelineTrace, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
+            timelineTrace, onProviderBody: sink.onProviderBody, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
           });
           if (!retryReadResult.response.ok) break;
           validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(retryReadResult);
@@ -732,7 +736,7 @@ class NonStreamHandler {
             delay: apiRetryDelay,
             debugMode: DEBUG_MODE,
             label: `text_correction_${correctionRetries}`,
-            timelineTrace, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
+            timelineTrace, onProviderBody: sink.onProviderBody, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
           });
           if (!retryReadResult.response.ok) break;
           validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(retryReadResult);
@@ -850,7 +854,7 @@ class NonStreamHandler {
             delay: apiRetryDelay,
             debugMode: DEBUG_MODE,
             label: `archery_error_depth_${recursionDepth}`,
-            timelineTrace, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
+            timelineTrace, onProviderBody: sink.onProviderBody, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
           });
           const recursionAiResponse = recursionReadResult.response;
 
@@ -1017,7 +1021,7 @@ class NonStreamHandler {
           delay: apiRetryDelay,
           debugMode: DEBUG_MODE,
           label: `tool_loop_depth_${recursionDepth}`,
-          timelineTrace, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
+          timelineTrace, onProviderBody: sink.onProviderBody, onProviderFailure: sink.onProviderFailure, signal: abortController?.signal
         });
         const recursionAiResponse = recursionReadResult.response;
 
