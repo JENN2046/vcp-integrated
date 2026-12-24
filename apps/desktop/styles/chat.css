@@ -2172,3 +2172,20 @@ body.chat-presentation-immersive .message-item.message-item-editing .message-edi
     overflow-wrap: anywhere;
 }
 .native-sync-execution-status .work-continuity p { margin: .35rem 0; line-height: 1.55; }
+
+.agent-commitments:not([hidden]) {
+    flex: 0 0 auto;
+    margin: 4px 12px;
+    padding: 7px 12px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--primary-text) 5%, transparent);
+    max-height: min(34vh, 320px);
+}
+.agent-commitments > summary { cursor: pointer; font-weight: 600; }
+.agent-commitments section { border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent); padding: 10px 0; }
+.agent-commitments p { white-space: pre-wrap; }
+.agent-commitments button { margin: 2px 6px 2px 0; }
+
+.agent-commitments .r3-directory { display:block; width:100%; box-sizing:border-box; font-size:12px; padding:5px 8px; margin:5px 0; }
+.agent-commitments select { color:inherit; background:transparent; border:1px solid currentColor; border-radius:6px; padding:4px; margin-right:8px; }
+.agent-commitments [data-action="accept-wait"] { background:#215f53; color:white; }

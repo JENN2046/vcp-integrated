@@ -4,6 +4,7 @@ const path = require('path');
 const { readPluginDashboardCards } = require('./lib/dashboardCards');
 const { assertSafePath } = require('../../modules/safeFilePath');
 const { discoverLegacyManifestRecordsFromRoot } = require('../../modules/pluginRootResolver');
+const { localScope } = require('../../modules/fileOperationReceipt');
 const nativePluginState = require('../../modules/nativePluginState');
 const localRoot = path.join(__dirname, '..', '..', 'Plugin');
 
@@ -105,6 +106,9 @@ module.exports = function(options) {
         typeof body.enable === 'boolean' ? { enabled: body.enable } : null));
     router.post('/plugins/:pluginName/config', manage((body, _params, record) => {
         if (typeof body.content !== 'string' || !nativePluginState.validConfig(body.content, record.manifest)) return null;
+        const scope = localScope({ ...record.manifest, basePath: record.pluginPath },
+            () => nativePluginState.parseConfig(body.content, record.manifest));
+        if (scope?.state === 'invalid') return null;
         return { configText: body.content };
     }));
     router.post('/plugins/:pluginName/description', manage(body =>
@@ -152,6 +156,7 @@ module.exports = function(options) {
                 pluginDataMap.set(p.name, {
                     name: p.name,
                     manifest: p,
+                    availability: pluginManager.toolAvailability?.(p),
                     dashboardCards: readPluginDashboardCards(p.name, p),
                     enabled: true,
                     ...(byPath.has(p.basePath) && {

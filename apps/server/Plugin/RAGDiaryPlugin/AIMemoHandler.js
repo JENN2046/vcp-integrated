@@ -3,7 +3,8 @@ const diaryAuthority = require('../../modules/nativeDiaryAuthority');
 // AI驱动的记忆召回处理器
 
 const axios = require('axios');
-const fs = require('fs').promises;
+const fsSync = require('fs');
+const fs = fsSync.promises;
 const path = require('path');
 const dayjs = require('dayjs');
 const crypto = require('crypto');
@@ -14,7 +15,62 @@ dayjs.extend(timezone);
 
 const DEFAULT_TIMEZONE = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai';
 
+function diaryRoot() {
+    return process.env.KNOWLEDGEBASE_ROOT_PATH ||
+        path.join(process.env.PROJECT_BASE_PATH || path.join(__dirname, '..', '..'), 'dailynote');
+}
+
+// A Core summary can outlive a file or a grant while a model is running.
+// Bind the request to local revisions, without retaining any diary text.
+function sourceRevision(names) {
+    const root = diaryRoot();
+    const stamp = crypto.createHash('sha256');
+    for (const name of names) {
+        const dir = path.join(root, name);
+        if (!diaryAuthority.allowsPath(root, dir, name)) continue;
+        const files = fsSync.readdirSync(dir, { recursive: true, withFileTypes: true })
+            .filter(entry => entry.isFile() && /\.(?:txt|md)$/i.test(entry.name))
+            .map(entry => path.join(entry.parentPath, entry.name)).sort();
+        for (const target of files) {
+            if (!diaryAuthority.allowsPath(root, target, name)) continue;
+            const stat = fsSync.statSync(target, { bigint: true });
+            stamp.update(JSON.stringify([name, target, String(stat.dev), String(stat.ino),
+                String(stat.ctimeNs), String(stat.mtimeNs), String(stat.size)]));
+        }
+    }
+    return stamp.digest('hex');
+}
+
+function captureSources(names) {
+    if (!diaryAuthority.isCoreTurn()) return;
+    const revision = sourceRevision(names);
+    return () => {
+        diaryAuthority.assertCurrent();
+        if (sourceRevision(names) !== revision) throw new Error('DIARY_SOURCE_CHANGED');
+    };
+}
+
+// Bridge candidates were already collected. Require an actual source for
+// each excerpt before binding it to a new snapshot. A generated display
+// label by itself is not evidence of current access.
+function currentExcerpts(files, names) {
+    const root = diaryRoot();
+    return files.every(file => {
+        const name = file.dbName || names[0];
+        if (!names.includes(name) || !file.name) return false;
+        const target = path.resolve(root, name, file.name);
+        if (!diaryAuthority.allowsPath(root, target, name)) return false;
+        const stat = fsSync.statSync(target);
+        if (!stat.isFile()) return false;
+        return fsSync.readFileSync(target, 'utf8').includes(file.content || file.text);
+    });
+}
+
 class AIMemoHandler {
+    captureSources(names) {
+        return captureSources(names);
+    }
+
     constructor(ragPlugin, cacheManager) {
         this.ragPlugin = ragPlugin;
         this.config = {};
@@ -60,7 +116,7 @@ class AIMemoHandler {
      * @param {string} presetName - 预设名称（可选）
      * @returns {string} - 格式化的聚合AI召回结果
      */
-    async processAIMemoAggregated(dbNames, userContent, aiContent, combinedQueryForDisplay, presetName = null) {
+    async processAIMemoAggregated(dbNames, userContent, aiContent, combinedQueryForDisplay, presetName = null, checkSources) {
         if (!this.isConfigured() && !presetName) {
             console.warn('[AIMemoHandler] AIMemo is not configured. Skipping.');
             return '[AIMemo功能未配置]';
@@ -114,7 +170,9 @@ class AIMemoHandler {
 
             // --- 缓存机制 ---
             const cacheKey = this._getCacheKey(dbNames, userContent, aiContent, presetContentForCache);
-            const cached = this.cacheManager.get('aimemo', cacheKey);
+            if (!diaryAuthority.allows(dbNames)) return '[所有日记本均为空或无法访问]';
+            currentConfig.checkSources = checkSources || captureSources(dbNames);
+            const cached = diaryAuthority.isCoreTurn() ? null : this.cacheManager.get('aimemo', cacheKey);
             if (cached) {
                 console.log(`[AIMemoHandler] ✅ 命中统一缓存 (aimemo)，直接返回结果。Key: ${cacheKey.substring(0, 8)}...`);
                 if (this.ragPlugin.pushVcpInfo && cached.vcpInfo) {
@@ -163,6 +221,7 @@ class AIMemoHandler {
                 resultObject = await this._processSingleAggregated(loadedDiaries, allDiaryFiles, userContent, aiContent, combinedQueryForDisplay, currentConfig, currentPromptTemplate);
             }
 
+            currentConfig.checkSources?.();
             // VCP Info 广播 (非缓存)
             if (this.ragPlugin.pushVcpInfo && resultObject.vcpInfo) {
                 try {
@@ -172,7 +231,7 @@ class AIMemoHandler {
                 }
             }
 
-            this.cacheManager.set('aimemo', cacheKey, resultObject);
+            if (!diaryAuthority.isCoreTurn()) this.cacheManager.set('aimemo', cacheKey, resultObject);
             return resultObject.content;
 
         } catch (error) {
@@ -436,7 +495,15 @@ class AIMemoHandler {
                 aiContent,
                 `${presetContentForCache}|plus|sK${searchK}|src:${sourceFingerprint}`
             );
-            const cached = this.cacheManager.get('aimemo', cacheKey);
+            if (!diaryAuthority.allows(dbNames)) return '[所有日记本均为空或无法访问]';
+            if (diaryAuthority.isCoreTurn()) {
+                currentConfig.checkSources = tagMemoOptions?.checkSources || captureSources(dbNames);
+                if (hasSourceFiles && !tagMemoOptions?.checkSources && !currentExcerpts(sourceFiles, dbNames)) {
+                    throw new Error('DIARY_SOURCE_CHANGED');
+                }
+                currentConfig.checkSources();
+            }
+            const cached = diaryAuthority.isCoreTurn() ? null : this.cacheManager.get('aimemo', cacheKey);
             if (cached) {
                 console.log(`[AIMemoHandler+] ✅ 命中缓存。Key: ${cacheKey.substring(0, 8)}...`);
                 if (this.ragPlugin.pushVcpInfo && cached.vcpInfo) {
@@ -504,6 +571,7 @@ class AIMemoHandler {
                 score: chunk.score
             }));
 
+            currentConfig.checkSources?.();
             // --- 单批 / 分批处理 ---
             const FIXED_OVERHEAD = 10000;
             const totalTokens = totalChunkTokens + FIXED_OVERHEAD;
@@ -514,6 +582,7 @@ class AIMemoHandler {
                 resultObject = await this._processSingleAggregated(dbNames, fakeFiles, userContent, aiContent, combinedQueryForDisplay, currentConfig, currentPromptTemplate);
             }
 
+            currentConfig.checkSources?.();
             // 标记为 Plus 模式 + 内容前缀
             if (resultObject.vcpInfo) {
                 resultObject.vcpInfo.mode = (resultObject.vcpInfo.mode || 'aggregated') + '_plus';
@@ -536,7 +605,7 @@ class AIMemoHandler {
                 }
             }
 
-            this.cacheManager.set('aimemo', cacheKey, resultObject);
+            if (!diaryAuthority.isCoreTurn()) this.cacheManager.set('aimemo', cacheKey, resultObject);
             return resultObject.content;
         } catch (error) {
             console.error(`[AIMemoHandler+] 处理失败: ${error?.message || error}`);
@@ -606,8 +675,7 @@ class AIMemoHandler {
      */
     async _getDiaryFiles(dbName) {
         if (!diaryAuthority.allows(dbName)) return [];
-        const projectBasePath = process.env.PROJECT_BASE_PATH;
-        const dailyNoteRootPath = process.env.KNOWLEDGEBASE_ROOT_PATH || (projectBasePath ? path.join(projectBasePath, 'dailynote') : path.join(__dirname, '..', '..', 'dailynote'));
+        const dailyNoteRootPath = diaryRoot();
 
         const characterDirPath = path.join(dailyNoteRootPath, dbName);
         const files = [];
@@ -764,7 +832,8 @@ class AIMemoHandler {
             try {
                 console.log(`[AIMemoHandler] Calling AI model (attempt ${attempt}/${maxRetries})...`);
 
-                diaryAuthority.assertCurrent();
+                if (currentConfig.checkSources) currentConfig.checkSources();
+                else diaryAuthority.assertCurrent();
                 const response = await axios.post(
                     `${currentConfig.url}v1/chat/completions`,
                     {

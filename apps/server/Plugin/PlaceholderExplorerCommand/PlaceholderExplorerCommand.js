@@ -18,7 +18,7 @@ function readInput() {
 }
 
 function createEditorConfig(scanConfig) {
-    const pluginDir = path.resolve(sharedRoot);
+    const pluginDir = require('../../modules/pluginData').pluginDir('PlaceholderExplorer');
     const backupRoot = path.isAbsolute(process.env.PLACEHOLDER_BACKUP_DIR || '')
         ? path.resolve(process.env.PLACEHOLDER_BACKUP_DIR)
         : path.resolve(pluginDir, process.env.PLACEHOLDER_BACKUP_DIR || 'backups');
@@ -46,15 +46,19 @@ async function dispatch(request) {
         return { command, indexFile: config.indexPath, stats: index.stats, errors: index.errors };
     }
 
+    if (command === 'Edit' && process.env.VCP_PLUGIN_DATA_DIR && process.env.PLACEHOLDER_ALLOW_EDIT !== 'true') {
+        throw Error('占位符仅开放查询，未授权编辑和备份');
+    }
     const { index } = await ensureIndex(scanConfig);
+    const generatedAt = index.generatedAt;
     if (command === 'Locate') {
         const placeholder = requirePlaceholder(request);
         const entry = locate(index, placeholder);
         if (!entry) throw new Error(`索引中找不到占位符：${placeholder}`);
-        return { command, entry };
+        return { command, generatedAt, entry };
     }
     if (command === 'CheckDeadLinks') {
-        return { command, stats: index.stats, ...index.checks, errors: index.errors };
+        return { command, generatedAt, stats: index.stats, ...index.checks, errors: index.errors };
     }
     if (command === 'Edit') {
         const placeholder = requirePlaceholder(request);
@@ -62,7 +66,12 @@ async function dispatch(request) {
             ...createEditorConfig(scanConfig),
             scope: request.scope === 'file' ? 'file' : 'definition'
         });
-        const rescanned = await scanProject(scanConfig);
+        let rescanned;
+        try {
+            rescanned = await scanProject(scanConfig);
+        } catch (error) {
+            return { command, edit: editResult, generatedAt, message: '已保存，索引未刷新: ' + error.message };
+        }
         return {
             command,
             edit: editResult,

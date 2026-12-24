@@ -1,0 +1,16 @@
+{
+ "manifestVersion":"1.0.0","name":"ProjectForge","displayName":"ProjectForge · 独立工作区",
+ "description":"已绑定的隔离工程。仅项目内文件，原生读取与精确编辑，Node 测试在隔离快照中运行。",
+ "version":"1.0.0","pluginType":"hybridservice",
+ "entryPoint":{"script":"index.cjs"},"communication":{"protocol":"direct","timeout":45000},
+ "capabilities":{"invocationCommands":[
+  {"command":"ListWorkspaces","description":"查询该执行节点已绑定的独立工作区和目录。"},
+  {"command":"ListFiles","description":"查看本项目相对文件名和版本。"},
+  {"command":"Outline","description":"查看源码符号与行号，path 为相对路径。"},
+  {"command":"ReadCode","description":"读取一个文件，path 指定相对路径。"},
+  {"command":"EditCode","description":"替换已读取文件中的一个唯一片段。path 相对文件名，target 精确旧文本，content 新文本。"},
+  {"command":"Develop","description":"在临时快照上创造或修复单个 JS 模块，运行现有测试和自写用例，全部符合后才写回。operation 取 create、repair 或 check。参数 path、hypothesis、design、probe、content，repair 另给唯一 target。"},
+  {"command":"RunExperiment","description":"独立编写并运行实验。参数 path、hypothesis、design、probe，先用 ReadCode 读入口文件。design 写 check(名称,输入,预期) 代码，probe 写 return 实测值的函数体。"},
+  {"command":"RunTests","description":"在只读隔离快照运行项目自带的 Node 测试，无参数。"}
+ ]}
+}

@@ -8,6 +8,7 @@ const { maskString, normalizeConfig, isSensitiveKey } = require('./toolResultPri
 const { extractReasoningText } = require('./reasoningContentAdapter');
 const { hasResidentProposalSurface } = require('./vcpLoop/residentPresentation');
 
+const BACKGROUND = 'r3:metadata';
 const MAX_RECORDS = 200;
 const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 const PARAMS = ['model', 'stream', 'stream_options', 'temperature', 'top_p', 'max_tokens',
@@ -52,7 +53,18 @@ function openTrajectory(directory, storageId) {
     const recorder = createModelTrajectoryRecorder({ rootDir, maxRecords: MAX_RECORDS, recordPending: true });
     return {
         scope(topic, work, agent, replyMessageId) {
-            // Keep full model I/O within the initiating desktop principal.
+            const activity = topic.actor?.kind === 'activity';
+            if (activity || topic.actor?.kind === 'commitment') {
+                const topicKey = activity ? topic.grantTopic : topic.key;
+                if (!topicKey || work?.principal !== topic.actor.principal || !work.principal.startsWith('r3:')) return;
+                return {
+                    recorder, sessionKey: trajectoryKey(topicKey, BACKGROUND), metadataOnly: true,
+                    source: { topicKey, workId: work.id, kind: activity ? 'activity' : 'commitment',
+                        displayLabel: activity ? '自主活动' : '长期责任', metadataOnly: true,
+                        ...(!activity && replyMessageId && {replyMessageId}) }
+                };
+            }
+            // Keep the original per-device files. Sharing is resolved only at read time.
             if (topic.actor?.kind !== 'desktop') return;
             return {
                 recorder,
@@ -61,15 +73,25 @@ function openTrajectory(directory, storageId) {
                     ownerType: topic.ownerType, ownerId: topic.ownerId, replyMessageId }
             };
         },
-        async list(topic, actor, limit, replyId) {
-            const key = trajectoryKey(topic.key, actor.principal);
-            const page = await recorder.list(key, { limit: MAX_RECORDS });
+        async list(topic, actor, limit, replyId, peers = [], owner = false) {
+            const rows = [];
+            let truncated = false;
+            for (const principal of [actor.principal, ...peers, ...(owner ? [BACKGROUND] : [])]) {
+                const key = trajectoryKey(topic.key, principal);
+                const page = await recorder.list(key, { limit: MAX_RECORDS });
+                truncated ||= page.truncated;
+                for (const row of page.records) {
+                    if (row.source?.topicKey !== topic.key) continue;
+                    rows.push({row, key, peer: principal !== BACKGROUND && principal !== actor.principal});
+                }
+            }
+            rows.sort((a,b) => a.row.startedAt - b.row.startedAt || a.row.id.localeCompare(b.row.id));
             let bytes = 0;
             let omitted = false;
             const records = [];
-            const candidates = replyId ? page.records.filter(row => row.source.replyMessageId === replyId) : page.records;
-            for (const row of candidates.slice(-limit).reverse()) {
-                const record = { ...row, replyMessageId: row.source.replyMessageId };
+            const candidates = replyId ? rows.filter(({row}) => row.source.replyMessageId === replyId) : rows;
+            for (const {row,key,peer} of candidates.slice(-limit).reverse()) {
+                const record = { ...row, ...(peer && {otherDesktop:true}), replyMessageId: row.source.replyMessageId };
                 if (row.status === 'running' && !recorder.isPending(key, row.id)) {
                     record.status = 'error';
                     record.error = { name: 'Interrupted', message: '上次运行未留下完整的模型响应。' };
@@ -90,8 +112,8 @@ function openTrajectory(directory, storageId) {
             return {
                 records,
                 total: candidates.length,
-                truncated: page.truncated || omitted || records.length < candidates.length,
-                earliestAt: page.records[0]?.startedAt
+                truncated: truncated || omitted || records.length < candidates.length,
+                earliestAt: rows[0]?.row.startedAt
             };
         }
     };
@@ -101,6 +123,16 @@ function beginAttempt(scope, bodyText) {
     if (!scope) return;
     try {
         const body = JSON.parse(bodyText);
+        // Project BEFORE begin/chunk/finish. Even pending and compacted rows
+        // must never receive the packet, choice, tool arguments or provider text.
+        if (scope.metadataOnly) {
+            const model = typeof body.model === 'string' ? redact(body.model, scope.credential) : '';
+            const call = scope.recorder.begin({ sessionKey: scope.sessionKey, source: scope.source,
+                model, showPendingResponse: false });
+            const attempt = { call, pending: scope.pending, metadataOnly: true };
+            scope.pending.add(attempt);
+            return attempt;
+        }
         // Resident challenges and proposals use the native transient presentation path.
         if (hasResidentProposalSurface(body.messages)) return;
         const scrub = value => redact(value, scope.credential);
@@ -123,11 +155,18 @@ function acceptResponse(attempt, response) {
 
 function finish(attempt, code, aborted = false, response) {
     if (!attempt || !attempt.pending.delete(attempt)) return;
+    if (code && attempt.metadataOnly) code = 'PROVIDER_ATTEMPT_FAILED';
     attempt.call.finish({ response, aborted, ...(code && { error: { name: 'ProviderError', message: code } }) });
 }
 
 function safeCompletion(payload, attempt, field) {
     const choice = payload?.choices?.[0];
+    if (attempt.metadataOnly) {
+        const reason = choice?.finish_reason;
+        const finish = ['stop', 'length', 'tool_calls', 'function_call', 'content_filter'].includes(reason);
+        // The native recorder normalizes usage to numeric counters only.
+        return { usage: payload?.usage, choices: finish ? [{ finish_reason: reason }] : [] };
+    }
     const part = choice?.[field];
     const reasoning = [part?.reasoning_content, part?.reasoning].find(value => typeof value === 'string')
         ?? extractReasoningText(part);

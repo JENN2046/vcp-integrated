@@ -231,8 +231,14 @@ impl Store {
             Some("syntaxRejected") => "syntaxRejected",
             _ => "committed",
         };
-        Ok(json!({"state":state,"requestHash":row["request_hash"],"createdAt":row["created_at"],
-            "result":result}))
+        let mut status = json!({"state":state,"requestHash":row["request_hash"],"createdAt":row["created_at"],
+            "result":result});
+        if result["kind"] == "applyGroup" {
+            status["operationId"] = result["operationId"].clone();
+            status["projectId"] = result["projectId"].clone();
+            status["files"] = result["files"].clone();
+        }
+        Ok(status)
     }
 }
 

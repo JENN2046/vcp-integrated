@@ -22,7 +22,9 @@ From the checkout root, using the existing Node 24, Python 3, Git and locked nat
 
 This fetches the exact origin commit and prints a plan. It does not stop or update the instance. Resolve reported conflicts first; the installed revision must be an ancestor of the target.
 
-Close external ingress and let all Work and AgentAssistant activity settle. Run as the configured service account, with the same Node and PM2_HOME, using a new private backup directory outside checkout and data roots:
+Close external ingress and let all Work and AgentAssistant activity settle. Queued, running, approval and cancellation work, pending final replies, dispatched tools and active delegations block the update. A paused review by itself can survive a compatible code update. The updater preserves its topic fence and unknown receipts without releasing or replaying them.
+
+Run as the configured service account, with the same Node and PM2_HOME, using a new private backup directory outside checkout and data roots:
 
 ```sh
 PM2_HOME=/var/lib/vcp-integrated-core/pm2 ./update.sh <approved-40-character-commit> \

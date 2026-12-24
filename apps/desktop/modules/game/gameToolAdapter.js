@@ -14,7 +14,10 @@ class GameToolAdapter {
         try {
             binding = await this.authorize(args, executionContext);
         } catch (error) {
-            if (!['MISSING_DECISION_BINDING', 'INVALID_DECISION_BINDING'].includes(error.code)) throw error;
+            // Authorization is read-only. Return its domain rejections through the
+            // normal tool result, without swallowing I/O errors or failed submissions.
+            if (!['MISSING_DECISION_BINDING', 'INVALID_DECISION_BINDING',
+                'INVALID_MATCH', 'MATCH_NOT_FOUND', 'INVALID_SEAT_SIGNATURE'].includes(error.code)) throw error;
             return this.result({
                 accepted: false, code: error.code, message: error.message,
                 stateChanged: false,

@@ -35,6 +35,7 @@ const fsSync = require('fs');
 const crypto = require('crypto');
 const util = require('util');
 const { createSanitizedUserCommandEnv } = require('../../modules/sensitiveEnv');
+const { pluginDir } = require('../../modules/pluginData');
 const { taskStore } = require('./core/TaskStore');
 const HostOutputFormatter = require('./core/OutputFormatter');
 
@@ -1274,7 +1275,7 @@ class ASTAnalyzer {
 // ============================================
 class AuditLogger {
     constructor() {
-        this.logDir = process.env.AUDIT_LOG_DIR || path.join(__dirname, 'logs', 'audit');
+        this.logDir = process.env.AUDIT_LOG_DIR || path.join(pluginDir('LinuxShellExecutor'), 'logs', 'audit');
         this.alertWebhook = process.env.ALERT_WEBHOOK;
         this.alertThreshold = parseInt(process.env.ALERT_THRESHOLD) || 5;
         this.failureWindow = new Map();
@@ -1282,7 +1283,7 @@ class AuditLogger {
     
     async init() {
         try {
-            await fs.mkdir(this.logDir, { recursive: true });
+            await fs.mkdir(this.logDir, { recursive: true, mode: 0o700 });
         } catch (e) {
             console.error(`创建审计日志目录失败: ${e.message}`);
         }
@@ -1299,9 +1300,10 @@ class AuditLogger {
         
         try {
             const logFile = path.join(this.logDir, `${timestamp.split('T')[0]}.jsonl`);
-            await fs.appendFile(logFile, JSON.stringify(logEntry) + '\n');
+            await fs.appendFile(logFile, JSON.stringify(logEntry) + '\n', { mode: 0o600, flush: true });
         } catch (e) {
             console.error(`写入审计日志失败: ${e.message}`);
+            throw Error('审计写入失败: ' + e.code);
         }
         
         if (entry.status === 'blocked' || entry.status === 'failed') {
@@ -1551,7 +1553,8 @@ class LinuxShellExecutor {
     async validateCommandSecurity(command, options = {}) {
         const hostId = options.hostId || 'local';
         const hostConfig = options.hostConfig || {};
-        const requestedLevel = String(
+        const requiredLevel = String(hostConfig.securityLevel || process.env.DEFAULT_SECURITY_LEVEL || '').toLowerCase();
+        const requestedLevel = requiredLevel === 'maximum' ? 'maximum' : String(
             options.securityLevel
             || hostConfig.securityLevel
             || process.env.DEFAULT_SECURITY_LEVEL
@@ -1943,6 +1946,13 @@ class LinuxShellExecutor {
             mode: 'detached'
         });
 
+        try {
+            await taskStore.flush();
+        } catch (error) {
+            taskStore.tasks.delete(task.runId);
+            return { hostId, status: 'error', durationMs: 0, output: '未派发，任务状态保存失败: ' + error.message };
+        }
+
         const immediate = options.isLongRunning === true;
         const syncWaitMs = immediate
             ? 0
@@ -2329,6 +2339,20 @@ class LinuxShellExecutor {
                 break;
             }
 
+            const needsAudit = security.enabledLayers.includes('audit') || args.requireAdmin
+                || ['write', 'danger'].includes(String(presetInfo?.securityLevel).toLowerCase());
+            if (needsAudit) {
+                try {
+                    security.auditEntry.dispatchId = await this.auditLogger.log({
+                        ...security.auditEntry, status: 'pending'
+                    });
+                } catch (error) {
+                    blocks.push({ hostId, status: 'error', durationMs: 0, auditDenied: true,
+                        output: '未派发: ' + error.message });
+                    break;
+                }
+            }
+
             let block;
             if (interactive) {
                 const interactiveTimeout = options.interactiveOnly === true
@@ -2352,7 +2376,7 @@ class LinuxShellExecutor {
 
             blocks.push(block);
 
-            if (security.auditEntry && security.enabledLayers.includes('audit')) {
+            if (needsAudit) {
                 security.auditEntry.status = block.status === 'error'
                     ? 'failed'
                     : (block.status === 'completed' ? 'success' : block.status);
@@ -2360,7 +2384,18 @@ class LinuxShellExecutor {
                 security.auditEntry.outputLength = (block.output || '').length;
                 try {
                     await this.auditLogger.log(security.auditEntry);
-                } catch (_) {}
+                } catch (error) {
+                    const completedCount = blocks.filter(item => item.status === 'completed').length;
+                    const notDispatchedCount = commands.length - blocks.length;
+                    return {
+                        hostId, status: 'error', terminalId, taskId: block.taskId,
+                        completedCount, notDispatchedCount,
+                        auditPending: { dispatchId: security.auditEntry.dispatchId, executionStatus: block.status },
+                        durationMs: blocks.reduce((sum, item) => sum + item.durationMs, 0),
+                        output: blocks.map(item => item.output).filter(Boolean).join('\n'),
+                        note: `已完成 ${completedCount}，后续未派发 ${notDispatchedCount}。审计回执待核，请勿重发: ${error.message}`
+                    };
+                }
             }
 
             if (block.status === 'error' || block.status === 'detached' || block.status === 'running') {
@@ -2411,6 +2446,7 @@ class LinuxShellExecutor {
             terminalId,
             note,
             commandCount: blocks.length,
+            ...(last.auditDenied && { auditDenied: true }),
             preset: presetInfo || undefined,
             executionType: hostConfig.type || 'local'
         };
@@ -2687,7 +2723,12 @@ function buildDetachedBody(task, partialLog, waitMs, immediate = false) {
 function makeMultiToolResult(blocks, extra = {}) {
     const normalized = (blocks || []).filter(Boolean);
     const text = HostOutputFormatter.renderBlocks(normalized);
-    return HostOutputFormatter.buildToolResult(text, normalized, extra);
+    const result = HostOutputFormatter.buildToolResult(text, normalized, extra);
+    if (normalized.some(block => block.auditPending || block.auditDenied)) {
+        result.status = 'error';
+        result.error = text;
+    }
+    return result;
 }
 
 function makeToolResult(block, extra = {}) {
@@ -3040,6 +3081,7 @@ async function handleCancelTask(executor, args = {}, options = {}) {
 
     const startedAt = Date.now();
     try {
+        await executor.auditLogger.log({ hostId: task.hostId, action: 'cancelTask', taskId: task.runId, status: 'pending' });
         const raw = await executor._runRaw(
             task.hostId,
             taskStore.buildCancelCommand(task),
@@ -3098,6 +3140,7 @@ async function handleSendKey(executor, args = {}) {
 
     const startedAt = Date.now();
     try {
+        await executor.auditLogger.log({ hostId, terminalId, action: 'sendKey', status: 'pending' });
         const result = await manager.sendTerminalKey(hostId, terminalId, key, repeat);
         return makeToolResult({
             hostId,
@@ -3148,6 +3191,7 @@ async function handlePasteText(executor, args = {}) {
     const startedAt = Date.now();
 
     try {
+        await executor.auditLogger.log({ hostId, terminalId, action: 'pasteText', status: 'pending' });
         const result = await manager.writeTerminal(hostId, terminalId, String(text), submit);
         return makeToolResult({
             hostId,

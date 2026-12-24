@@ -145,7 +145,7 @@ export function useDashboardState(
 
   const activityCanvas = ref<HTMLCanvasElement | null>(null);
 
-  const { data: systemData, execute: fetchSystemData } =
+  const { data: systemData, error: systemReadError, execute: fetchSystemData } =
     useRequest<Awaited<ReturnType<typeof systemApi.getSystemResources>>>(
       (context) =>
         systemApi.getSystemResources(
@@ -153,14 +153,14 @@ export function useDashboardState(
             signal: context?.signal,
             timeoutMs: 10000,
           },
-          { showLoader: false }
+          { showLoader: false, suppressErrorMessage: true }
         ),
       {
         globalLoadingKey: "dashboard.system-monitor",
       }
     );
 
-  const { data: pm2Data, execute: fetchPM2Data } = useRequest<
+  const { data: pm2Data, error: processReadError, execute: fetchPM2Data } = useRequest<
     Awaited<ReturnType<typeof systemApi.getPM2Processes>>
   >(
     (context) =>
@@ -169,7 +169,7 @@ export function useDashboardState(
           signal: context?.signal,
           timeoutMs: 10000,
         },
-        { showLoader: false }
+        { showLoader: false, suppressErrorMessage: true }
       ),
     {
       globalLoadingKey: "dashboard.pm2-processes",
@@ -184,7 +184,7 @@ export function useDashboardState(
             signal: context?.signal,
             timeoutMs: 10000,
           },
-          { showLoader: false }
+          { showLoader: false, suppressErrorMessage: true }
         ),
       {
         globalLoadingKey: "dashboard.memory-profile",
@@ -199,7 +199,7 @@ export function useDashboardState(
             signal: context?.signal,
             timeoutMs: 10000,
           },
-          { showLoader: false }
+          { showLoader: false, suppressErrorMessage: true }
         ),
       {
         globalLoadingKey: "dashboard.auth-code",
@@ -372,6 +372,7 @@ export function useDashboardState(
         },
         {
           showLoader: false,
+          suppressErrorMessage: true,
           loadingKey: "dashboard.weather",
         }
       );
@@ -440,6 +441,7 @@ export function useDashboardState(
         },
         {
           showLoader: false,
+          suppressErrorMessage: true,
           loadingKey: "dashboard.news",
         }
       );
@@ -617,6 +619,7 @@ export function useDashboardState(
               },
               {
                 showLoader: false,
+                suppressErrorMessage: true,
               }
             )
           : await systemApi.getServerLog(
@@ -626,6 +629,7 @@ export function useDashboardState(
               },
               {
                 showLoader: false,
+                suppressErrorMessage: true,
               }
             );
 
@@ -718,7 +722,7 @@ export function useDashboardState(
         timeoutMs: 10000,
         retry: LOG_RETRY_POLICY,
       },
-      { showLoader: false }
+      { showLoader: false, suppressErrorMessage: true }
     );
     const { displayedLines, trailingFragment } = splitLogChunk(
       fullLogData.content || ""
@@ -892,6 +896,10 @@ export function useDashboardState(
   });
 
   return {
+    systemData,
+    systemReadError,
+    pm2Data,
+    processReadError,
     cpuUsage,
     cpuPlatform,
     cpuArch,

@@ -26,6 +26,13 @@ def print_json_output(status, result=None, error=None, ai_message=None):
             output["error"] = error
     print(json.dumps(output, ensure_ascii=False))
 
+class MissingCosConfig(ValueError):
+    pass
+
+
+def declined(message):
+    return {"success": False, "stateChanged": False, "error": message}
+
 # --- 权限管理类 ---
 class FolderPermission:
     def __init__(self, folder_name, upload, list_files, download, delete, copy_move):
@@ -115,10 +122,10 @@ class COSClientManager:
             self.compress_threshold_mb = int(os.environ.get('COMPRESS_THRESHOLD_MB', '100'))
             
             if not secret_id or not secret_key:
-                raise ValueError("TENCENTCLOUD_SECRET_ID 或 TENCENTCLOUD_SECRET_KEY 未配置")
+                raise MissingCosConfig("TENCENTCLOUD_SECRET_ID 或 TENCENTCLOUD_SECRET_KEY 未配置")
             
             if not self.bucket_name or not self.region:
-                raise ValueError("COS_BUCKET_NAME 或 COS_REGION 未配置")
+                raise MissingCosConfig("COS_BUCKET_NAME 或 COS_REGION 未配置")
             
             # 初始化COS配置
             config = CosConfig(
@@ -180,11 +187,11 @@ class FileOperations:
             # 检查权限
             allowed, message = self.cos_manager.permission_manager.check_permission(cos_folder, 'upload')
             if not allowed:
-                return {"success": False, "error": message}
+                return declined(message)
             
             # 检查本地文件是否存在
             if not os.path.exists(local_path):
-                return {"success": False, "error": f"本地文件不存在: {local_path}"}
+                return declined("本地文件不存在。")
             
             # 确定远程文件名
             if not remote_filename:
@@ -254,14 +261,14 @@ class FileOperations:
             # 解析COS键获取文件夹信息
             key_parts = cos_key.split('/')
             if len(key_parts) < 3 or key_parts[0] != self.cos_manager.agent_parent_dir:
-                return {"success": False, "error": f"无效的COS键格式: {cos_key}"}
+                return declined("无效的 COS 键格式，请核对目录。")
             
             cos_folder = key_parts[1]
             
             # 检查权限
             allowed, message = self.cos_manager.permission_manager.check_permission(cos_folder, 'download')
             if not allowed:
-                return {"success": False, "error": message}
+                return declined(message)
             
             # 确定本地保存路径
             if not local_path:
@@ -306,8 +313,11 @@ def main():
     
     try:
         # 初始化COS客户端管理器
-        cos_manager = COSClientManager()
-        
+        try:
+            cos_manager = COSClientManager()
+        except MissingCosConfig as exc:
+            return print_json_output("success", result=declined(str(exc)))
+
         # 初始化文件操作
         file_ops = FileOperations(cos_manager)
         
@@ -316,8 +326,7 @@ def main():
             input_str = sys.stdin.read()
             input_data = json.loads(input_str)
         except json.JSONDecodeError:
-            print_json_output("error", error="无效的JSON输入")
-            sys.exit(1)
+            return print_json_output("success", result=declined("无效的JSON输入"))
         
         command = input_data.get("command")
         
@@ -327,11 +336,10 @@ def main():
             remote_filename = input_data.get("remote_filename")
             
             if not local_path or not cos_folder:
-                print_json_output("error", error="缺少必需参数: local_path, cos_folder")
-                sys.exit(1)
+                return print_json_output("success", result=declined("缺少必需参数: local_path, cos_folder"))
             
             result = file_ops.upload_file(local_path, cos_folder, remote_filename)
-            if result["success"]:
+            if result["success"] or result.get("stateChanged") is False:
                 print_json_output("success", result=result)
             else:
                 print_json_output("error", error=result["error"])
@@ -342,19 +350,17 @@ def main():
             local_path = input_data.get("local_path")
             
             if not cos_key:
-                print_json_output("error", error="缺少必需参数: cos_key")
-                sys.exit(1)
+                return print_json_output("success", result=declined("缺少必需参数: cos_key"))
             
             result = file_ops.download_file(cos_key, local_path)
-            if result["success"]:
+            if result["success"] or result.get("stateChanged") is False:
                 print_json_output("success", result=result)
             else:
                 print_json_output("error", error=result["error"])
                 sys.exit(1)
         
         else:
-            print_json_output("error", error=f"命令 '{command}' 暂未实现")
-            sys.exit(1)
+            return print_json_output("success", result=declined("不支持的 COS 命令。"))
     
     except Exception as e:
         print_json_output("error", error=f"发生意外错误: {e}")

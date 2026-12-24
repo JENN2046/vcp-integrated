@@ -667,13 +667,17 @@ export async function repairMermaidDiagram({
     }
 
     const vcpServerUrl = typeof settings?.vcpServerUrl === 'string' ? settings.vcpServerUrl.trim() : '';
-    if (!vcpServerUrl) {
+    const paired = await globalThis.vcpServerRoutes?.paired?.(globalThis.chatAPI);
+    if (!vcpServerUrl && !paired) {
         return { ok: false, reason: 'missing-endpoint', error: 'VCP 服务器地址未配置。' };
     }
 
     let chatUrl = '';
     try {
-        chatUrl = typeof vcpChatUrlFn === 'function' ? vcpChatUrlFn(vcpServerUrl) : '';
+        if (paired) {
+            chatUrl = '/ai/chat';
+            fetchImpl = (url,options) => globalThis.vcpServerRoutes.pairedFetch(globalThis.chatAPI,url,options);
+        } else chatUrl = typeof vcpChatUrlFn === 'function' ? vcpChatUrlFn(vcpServerUrl) : '';
     } catch (urlError) {
         return { ok: false, reason: 'missing-endpoint', error: urlError?.message || 'VCP 服务器地址无效。' };
     }
@@ -695,7 +699,7 @@ export async function repairMermaidDiagram({
 
     const headers = { 'Content-Type': 'application/json' };
     const apiKey = typeof settings?.vcpApiKey === 'string' ? settings.vcpApiKey.trim() : '';
-    if (apiKey) {
+    if (!paired && apiKey) {
         headers.Authorization = `Bearer ${apiKey}`;
     }
 

@@ -2,6 +2,10 @@
 
 const jevClient = require('./jevClient');
 
+// These are the virtual history transports already owned by Core. The
+// registry, discovery and actual dispatch must agree on their destination.
+const coreHistoryTools=Object.freeze(['TopicMemo','DeepMemo']);
+
 class PluginDependencyBridgeRegistry {
     constructor() {
         this.bridges = [];
@@ -44,7 +48,7 @@ class PluginExecutionBridgeRegistry {
     async execute(plugin, toolArgs, context) {
         const native = require('./requestExecutionContext');
         if (native.isCoreTurn()) {
-            if (['TopicMemo', 'DeepMemo'].includes(plugin.name)) {
+            if (coreHistoryTools.includes(plugin.name)) {
                 if (!context.executeCoreMemory) throw Error('CORE_NATIVE_CAPABILITY_DENIED');
                 return { result: await context.executeCoreMemory(toolArgs) };
             }
@@ -253,9 +257,19 @@ function createDefaultExecutionBridgeRegistry() {
                 `Processing distributed tool call for: ${context.toolName} ` +
                 `on server ${plugin.serverId}`
             );
-            const dispatch = () => context.webSocketServer.executeDistributedTool(
-                plugin.serverId, context.toolName, toolArgs, ...(context.signal ? [undefined, undefined, context.signal] : [])
-            );
+            const dispatch = async (invocation, report) => {
+                const options = invocation ? [undefined,
+                    server => !!server && server.tools.includes(context.toolName), context.signal,
+                    { invocationId: invocation.invocationId, plugin, scope: context.fileScope, report }
+                ] : context.signal ? [undefined, undefined, context.signal] : [];
+                const result = await context.webSocketServer.executeDistributedTool(
+                    plugin.serverId, context.toolName, toolArgs, ...options);
+                // Old file batches report success even when every item failed.
+                if (invocation && !context.fileScope && context.toolName === 'FileOperator' && toolArgs.command1) {
+                    throw new Error('FILE_BATCH_RECEIPT_UNCONFIRMED');
+                }
+                return result;
+            };
             const result = await (context.dispatchTransport ? context.dispatchTransport(dispatch) : dispatch());
             return { result };
         }
@@ -377,7 +391,7 @@ function createDefaultExecutionBridgeRegistry() {
                 logParam
             );
 
-            const dispatch = () => {
+            const dispatch = async (invocation, report) => {
                 if (context.toolName === 'VCPSleep') {
                     // Keep the dream parallel with sleep, but only for a duration the
                     // stdio plugin itself will accept. Invalid calls still reach the
@@ -390,12 +404,14 @@ function createDefaultExecutionBridgeRegistry() {
                     }
                 }
 
-                return context.executeStdio(
+                const output = await context.executeStdio(
                     context.toolName,
                     executionParam,
                     context.requestIp,
                     context.executionOptions
                 );
+                if (invocation && context.fileScope) report('stdio', output.fileItems, output.status);
+                return output;
             };
             const pluginOutput = await (context.dispatchTransport ? context.dispatchTransport(dispatch) : dispatch());
 
@@ -440,6 +456,7 @@ function createDefaultExecutionBridgeRegistry() {
 }
 
 module.exports = {
+    coreHistoryTools,
     PluginDependencyBridgeRegistry,
     PluginExecutionBridgeRegistry,
     createDefaultDependencyBridgeRegistry,

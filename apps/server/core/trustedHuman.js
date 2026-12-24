@@ -55,12 +55,12 @@ function createTrustedHuman({ origin, env, pluginManager, workspace }) {
     return createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets });
 }
 
-function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets = null }) {
+function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets = null, isolatedResearch = false, researchDeviceId }) {
     const authority = new ApprovalReceiptAuthority();
     const enrollmentIntents = new WeakSet();
     const admission = new HumanClientAdmission({
         authority, store, trustedHostOrigin: origin,
-        httpRoot: publicRoot,
+        httpRoot: publicRoot, isolatedResearch, researchDeviceId,
         humanIntentVerifier: event => enrollmentIntents.delete(event.context)
             && event.context.id === event.exactTarget && event.decision === 'approve'
     });
@@ -112,6 +112,16 @@ function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, w
         admission.selfRevoke(req.params.id, req.body);
         res.json({ revoked: true });
     });
+    function rejectRequest(error, _req, res, _next) {
+        const code = /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code || '') ? error.code : 'TRUSTED_CLIENT_REQUEST_REJECTED';
+        res.status(403).json({ error: { code } });
+    }
+    // The isolated signer can only enroll, authenticate and revoke here.
+    // It never gets a general approval or plugin authority.
+    if (isolatedResearch) {
+        router.use(rejectRequest);
+        return { router, mountPath, admission, ...(researchDeviceId && {deviceId:researchDeviceId}) };
+    }
     const challengeFor = (operation, payload) => {
         const valid = payload && Object.getPrototypeOf(payload) === Object.prototype && (operation === 'pending'
             ? Object.keys(payload).length === 0
@@ -151,10 +161,7 @@ function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, w
                 targetDigest: payload.targetDigest });
         });
     }
-    router.use((error, _req, res, _next) => {
-        const code = /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code || '') ? error.code : 'TRUSTED_CLIENT_REQUEST_REJECTED';
-        res.status(403).json({ error: { code } });
-    });
+    router.use(rejectRequest);
     return { router, mountPath, authority, admission };
 }
 

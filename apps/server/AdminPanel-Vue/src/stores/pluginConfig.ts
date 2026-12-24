@@ -270,6 +270,10 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
   }
 
   async function saveInvocationCommandDescription(pluginName: string, cmd: InvocationCommand) {
+    if (pluginData.value?.isDistributed) {
+      showMessage('请在提供工具的设备上打开 VCPChat 插件管理器。', 'warning')
+      return
+    }
     const identifier = getCommandIdentifier(cmd)
     if (!identifier) return
 
@@ -400,6 +404,10 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
   }
 
   async function savePluginConfig(pluginName: string) {
+    if (pluginData.value?.isDistributed) {
+      showMessage('请在提供工具的设备上打开 VCPChat 插件管理器。', 'warning')
+      return
+    }
     const allEntriesMap = new Map<string, ConfigEntry>()
 
     schemaEntries.value.forEach((entry) => {

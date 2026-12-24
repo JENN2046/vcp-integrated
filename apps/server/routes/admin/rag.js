@@ -8,6 +8,7 @@ module.exports = function(options) {
     const router = express.Router();
     const { dailyNoteRootPath, vectorDBManager } = options;
     const semanticGroupRoot = path.resolve(process.env.RAG_NATIVE_STATE_DIR || path.join(__dirname, '..', '..', 'Plugin', 'RAGDiaryPlugin'));
+    const chainSource = require('../../Plugin/RAGDiaryPlugin/chainSource');
     const ragParamsPath = path.join(__dirname, '..', '..', 'rag_params.json');
     const ragParamThemesDir = path.join(__dirname, '..', '..', 'rag_params_themes');
 
@@ -240,17 +241,15 @@ module.exports = function(options) {
     });
 
     router.get('/thinking-chains', async (req, res) => {
-        const chainsPath = path.join(__dirname, '..', '..', 'Plugin', 'RAGDiaryPlugin', 'meta_thinking_chains.json');
         try {
-            const content = await fs.readFile(chainsPath, 'utf-8');
+            const content = await fs.readFile(await chainSource(), 'utf-8');
             res.json(JSON.parse(content));
         } catch (error) { res.status(500).json({ error: 'Failed' }); }
     });
 
     router.post('/thinking-chains', async (req, res) => {
-        const chainsPath = path.join(__dirname, '..', '..', 'Plugin', 'RAGDiaryPlugin', 'meta_thinking_chains.json');
         try {
-            await writeJsonFile(chainsPath, req.body);
+            await writeJsonFileAtomic(await chainSource(true), req.body, semanticGroupRoot);
             res.json({ message: 'Saved' });
         } catch (error) { res.status(500).json({ error: 'Failed' }); }
     });

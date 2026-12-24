@@ -115,7 +115,7 @@ async function openGame(gameId) {
     }
 }
 
-function configureRuntime({ gameService, groupChat, loadAgent, listAgents, listModels, getCoreGame }) {
+function configureRuntime({ pairedApps, userDataDir, gameService, groupChat, loadAgent, listAgents, listModels, getCoreGame }) {
     listGameAgents = listAgents;
     if (typeof listModels === 'function') listGameModels = listModels;
     if (gameRuntime) {
@@ -157,9 +157,10 @@ function configureRuntime({ gameService, groupChat, loadAgent, listAgents, listM
         },
     });
     const { VTradeOrchestrator } = require('../game/vtrade/orchestrator');
+    vtradeFeature().client.pairedApps = pairedApps;
     vtradeFeature().orchestrator = new VTradeOrchestrator({
         client: vtradeFeature().client, groupChat, listAgents, runAgent,
-        sessionsFile: path.join(ROOT, 'AppData', 'UserData', 'vtrade-duel-sessions.json'),
+        sessionsFile: path.join(userDataDir || path.join(ROOT, 'AppData', 'UserData'), 'vtrade-duel-sessions.json'),
     });
     // Only explicit game opening starts VTrade orchestration; startup does not resume Agent rounds.
     initialize();

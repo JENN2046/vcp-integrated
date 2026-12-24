@@ -563,6 +563,7 @@ async function exchange(args, context, packet, operationIntent = null, query = n
 }
 
 module.exports = {
+    describeScope() { return null; }, // A workspace grant does not include this resource.
     async assertCoreAuthority(args) {
         if(isExactSchedule(args)){
             const {cfg}=scope(args);

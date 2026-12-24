@@ -110,6 +110,11 @@ pub fn create_image(path:&ProjectPath,bytes:&[u8])->Result<(),String> {
     if bytes.len()>MAX_IMAGE_BYTES {return Err("image exceeds commit budget".into());}
     let parent=path.absolute.parent().ok_or("target has no parent")?;
     fs::create_dir_all(parent).map_err(|e|e.to_string())?;
+    create_in_existing_dir(path, bytes)
+}
+
+/// Signed groups cannot implicitly create another directory if it disappeared.
+pub fn create_in_existing_dir(path:&ProjectPath,bytes:&[u8])->Result<(),String> {
     let checked=crate::project_path::resolve(&path.root,&path.relative,true)?;
     if checked.absolute!=path.absolute {return Err("path identity changed".into());}
     match fs::symlink_metadata(&checked.absolute) {

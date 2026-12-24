@@ -1,8 +1,7 @@
 "use strict";
 
-const fs = require("fs").promises;
-const path = require("path");
-const { normalizePlaceholder, pathExists } = require("./pathUtils");
+const { readOptional, replaceFile } = require("../../../modules/pluginData");
+const { normalizePlaceholder } = require("./pathUtils");
 
 function uniqueLocations(items) {
   const seen = new Set();
@@ -256,17 +255,23 @@ function buildIndex({
   };
 }
 
+function validateIndex(index) {
+  if (index?.schemaVersion !== 1 || !Array.isArray(index.entries)
+    || index.stats?.placeholders !== index.entries.length
+    || !Number.isFinite(Date.parse(index.generatedAt))) {
+    throw new SyntaxError("占位符索引格式错误");
+  }
+  return index;
+}
+
 async function saveIndex(indexPath, index) {
-  await fs.mkdir(path.dirname(indexPath), { recursive: true });
-  const tempPath = `${indexPath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tempPath, `${JSON.stringify(index, null, 2)}\n`, "utf8");
-  await fs.rename(tempPath, indexPath);
+  await replaceFile(indexPath, JSON.stringify(validateIndex(index), null, 2) + "\n");
   return indexPath;
 }
 
 async function loadIndex(indexPath) {
-  if (!(await pathExists(indexPath))) return null;
-  return JSON.parse(await fs.readFile(indexPath, "utf8"));
+  const raw = await readOptional(indexPath);
+  return raw === null ? null : validateIndex(JSON.parse(raw));
 }
 
 function locate(index, placeholder) {

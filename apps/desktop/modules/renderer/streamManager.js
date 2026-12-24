@@ -2186,6 +2186,16 @@ function renderResidentEphemeralPresentation(messageId, presentation, context) {
     return true;
 }
 
+function stopStreamFrames(messageId) {
+    streamingTimers.delete(messageId);
+    pendingDirectRenderMessages.delete(messageId);
+    if (streamingTimers.size === 0 && globalRenderLoopFrameHandle !== null) {
+        cancelScheduledAnimationFrame(globalRenderLoopFrameHandle);
+        globalRenderLoopFrameHandle = null;
+        globalRenderLoopRunning = false;
+    }
+}
+
 /**
  * Applies the terminal message model and DOM projection without writing durable history.
  * The StreamCoordinator owns the production commit point.
@@ -2198,13 +2208,7 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
     const stillOwnsTerminal = () => !disposed && messageRuntimeKeys.get(String(messageId)) === runtimeKey;
     if (expectedOperationId && activeContext?.streamOperationId && activeContext.streamOperationId !== expectedOperationId) return null;
     // 原子停止流式帧；最终 DOM 投影期间不允许旧帧重新创建 stable/tail 根。
-    streamingTimers.delete(messageId);
-    pendingDirectRenderMessages.delete(messageId);
-    if (streamingTimers.size === 0 && globalRenderLoopFrameHandle !== null) {
-        cancelScheduledAnimationFrame(globalRenderLoopFrameHandle);
-        globalRenderLoopFrameHandle = null;
-        globalRenderLoopRunning = false;
-    }
+    stopStreamFrames(messageId);
     let initStatusAtFinalize = messageInitializationStatus.get(messageId);
     if (initStatusAtFinalize === 'pending') {
         console.warn(`[StreamManager] Finalization is waiting for message initialization: ${messageId}`);
@@ -2218,13 +2222,7 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
     }
     if (!stillOwnsTerminal()) return null;
     // 初始化回放预缓冲 chunk 可能重新注册帧；唤醒后必须再撤销一次。
-    streamingTimers.delete(messageId);
-    pendingDirectRenderMessages.delete(messageId);
-    if (streamingTimers.size === 0 && globalRenderLoopFrameHandle !== null) {
-        cancelScheduledAnimationFrame(globalRenderLoopFrameHandle);
-        globalRenderLoopFrameHandle = null;
-        globalRenderLoopRunning = false;
-    }
+    stopStreamFrames(messageId);
     if (!initStatusAtFinalize) {
         console.warn(`[StreamManager] Finalization ignored because message initialization is absent: ${messageId}`);
         discardStreamingMessage(messageId);
@@ -2286,6 +2284,7 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
             finishReason,
             usage: finalPayload?.usage,
             visible: isForCurrentView,
+            stillVisible: () => stillOwnsTerminal() && isMessageForCurrentView(storedContext),
         });
     } catch (error) {
         console.error(`[StreamManager] Could not finalize transient history for ${messageId}`, storedContext, error);
@@ -2477,13 +2476,7 @@ function discardStreamingMessage(messageId) {
     if (scrollTimer) clearOwnedTimeout(scrollTimer);
     scrollThrottleTimers.delete(messageId);
     streamingChunkQueues.delete(messageId);
-    streamingTimers.delete(messageId);
-    pendingDirectRenderMessages.delete(messageId);
-    if (streamingTimers.size === 0 && globalRenderLoopFrameHandle !== null) {
-        cancelScheduledAnimationFrame(globalRenderLoopFrameHandle);
-        globalRenderLoopFrameHandle = null;
-        globalRenderLoopRunning = false;
-    }
+    stopStreamFrames(messageId);
     accumulatedStreamText.delete(messageId);
     streamSegmentStates.delete(messageId);
     messageDomCache.delete(messageId);

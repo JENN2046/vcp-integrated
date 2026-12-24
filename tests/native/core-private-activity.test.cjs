@@ -1,0 +1,1212 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs');
+const {randomUUID}=require('node:crypto');
+const {BOX,wait}=require('./fixtures/coreSingleHarness.cjs');
+const {setup}=require('./fixtures/commitmentSession.cjs');
+const {readHealth}=require(BOX+'/modules/commitments/health');
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+test.after(async()=>{
+    await require(BOX+'/Plugin').toolApprovalManager.shutdown();
+    require(BOX+'/modules/toolCallRecordStore').shutdown();
+});
+async function scenario(t,answers){
+    const env=await setup(t,true,undefined,false,true);
+    const {f,provider,a,control,ctx,mount}=env;
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic isolated owner.'}},()=>{});
+    const pm=f.core.runner.chat.config.pluginManager;
+    pm.plugins.set('R3Source',JSON.parse(fs.readFileSync(BOX+'/Plugin/R3Source/plugin-manifest.json.block')));
+    pm.serviceModules.set('R3Source',{module:require(BOX+'/Plugin/R3Source/index.cjs')});
+    t.after(()=>{pm.plugins.delete('R3Source');pm.serviceModules.delete('R3Source');});
+    provider.setReply((_body,res)=>res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:answers.shift()||'Unexpected'}}]})));
+    ctx.VCP_CORE_R3_NATIVE_OWNER='nobao';
+    ctx.VCP_CORE_R3_NATIVE_SPACE=ctx.VCP_CORE_R3_HOME;
+    ctx.VCP_CORE_R3_REVIEW_MODEL='review';
+    const item=()=>f.core.commitments.progress.activity.get('nobao');
+    const works=()=>f.core.store.db.prepare("SELECT * FROM works WHERE principal GLOB 'r3:activity:*'").all();
+    const health=()=>readHealth(f.core,ctx.VCP_CORE_R3_FINGERPRINT);
+    const restart=async()=>{await f.restart();mount();};
+    const command=(kind,args={})=>({kind,operationId:randomUUID(),expected:item()?.version||0,
+        ...(kind!=='activityGrant'&&{id:item().id}),...args});
+    const grant=(delay=850)=>command('activityGrant',{until:Date.now()+90000,at:delay?Date.now()+delay:null});
+    const act=request=>control(a,request);
+    return {...env,item,works,health,restart,command,grant,act};
+}
+const read=id=>'<<<[TOOL_REQUEST]>>>\ntool_name:「始」R3Source「末」,\ncommand:「始」Read「末」,\npath:「始」'+id+'「末」\n<<<[END_TOOL_REQUEST]>>>';
+const quiet='{"choice":"quiet"}';
+test('private scoped native tool and terminal receipt never persist a title, return or draft',async t=>{
+    const marker='EPHEMERAL_'+randomUUID().replaceAll('-','');
+    const {f,provider,a,c,act,state,grant,item,works,events,health,restart}=await scenario(t,[read('R1'),JSON.stringify({choice:'done',note:marker})]);
+    const req=grant();
+    await act(req);
+    fs.writeFileSync(item().policy.directory+'/'+marker+'.txt','material-'+marker);
+    assert.equal(health().backgroundUntil,req.until);
+    assert.equal((await state(c)).activity,undefined);
+    await restart();
+    await wait(()=>item().last||item().outcome,'settled');
+    const [w]=works();
+    console.log('private turn',item().outcome,w?.status,w?.error_code,provider.calls.length);
+    assert.equal(item().outcome,'done');
+    assert.equal(w.user_message_id,null);
+    assert.equal(w.reply_message_id,null);
+    assert.equal(provider.calls.length,2);
+    assert.ok(JSON.stringify(provider.calls[1]).includes('material-'+marker));
+    const rows=f.core.store.db.prepare('SELECT * FROM work_invocations WHERE work_id=?').all(w.id);
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].result_json,null);
+    assert.equal(rows[0].status,'returned');
+    assert.equal(health().backgroundUntil,undefined);
+    await restart();
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM messages').get().n,0);
+    assert.ok(!JSON.stringify([events,await state(a),await state(c)]).includes(marker));
+    for(const db of [f.core.store.db,f.core.commitments.store.db]){
+        for(const {name} of db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all())
+            assert.ok(!JSON.stringify(db.prepare('SELECT * FROM "'+name+'"').all()).includes(marker),name);
+    }
+});
+test('one signed opening, quiet survives reboots, renewal and pause, later independent window permits rest',async t=>{
+    const {a,b,control,provider,act,grant,item,works,health,restart,command}=await scenario(t,[quiet,'{"choice":"rest","minutes":1}']);
+    const req=grant();
+    const result=await act(req);
+    assert.deepEqual(await act(req),result);
+    await assert.rejects(control(b,req));
+    assert.equal(works().length,0);
+    await wait(()=>item().outcome,'quiet');
+    assert.equal(item().outcome,'quiet');
+    assert.equal(health().backgroundUntil,undefined);
+    await restart();await restart();
+    await act(command('activityRenew',{until:req.until+90000}));
+    await act(command('activityPause'));
+    await act(command('activityResume'));
+    await sleep(850);
+    assert.equal(provider.calls.length,1);
+    await act(command('activityWindow',{at:Date.now()+600}));
+    await wait(()=>item().outcome==='rest','rest');
+    assert.equal(health().backgroundUntil,req.until+90000);
+    await restart();
+    await act(command('activityRevoke'));
+    assert.equal(health().backgroundUntil,undefined);
+    assert.equal(works().length,2);
+    assert.equal(provider.calls.length,2);
+});
+test('no opening or revoked grant cannot wake, modified scope cannot be signed and pairing alone is insufficient',async t=>{
+    const {f,a,act,grant,provider,control,call,command,mobile,health,works,restart}=await scenario(t,[]);
+    const req=grant(null);
+    await assert.rejects(call(a,'responsibilities',{request:req}));
+    await mobile.call(a.route+'/responsibilities',{request:req},403);
+    await assert.rejects(control(a,req,async body=>{
+        const r=await call(a,'responsibilities',body);
+        r.decision.policy.contact=true;
+        return r;
+    }));
+    await act(req);
+    assert.equal(health().backgroundUntil,undefined);
+    await restart();
+    await act(command('activityWindow',{at:Date.now()+700}));
+    await act(command('activityRevoke'));
+    await restart();
+    await sleep(800);
+    assert.equal(works().length+provider.calls.length,0);
+    assert.equal(health().backgroundUntil,undefined);
+});
+test('recover settled choice after R3 interruption, even across pause',async t=>{
+    const {f,act,grant,item,works,provider,restart,command}=await scenario(t,[quiet]);
+    const engine=f.core.commitments.progress;
+    const tick=engine.activity.tick.bind(engine.activity);
+    t.mock.method(engine.activity,'tick',()=>{
+        tick();
+        if(item()?.pending)engine.activity.tick=()=>{};
+    });
+    await act(grant(450));
+    await wait(()=>works()[0]?.status==='completed','Core settlement');
+    assert.ok(item().pending && !item().last);
+    await act(command('activityPause'));
+    await restart();
+    await wait(()=>item().last,'recover by key');
+    assert.equal(item().outcome,'quiet');
+    assert.equal(item().state,'paused');
+    await restart();
+    assert.equal(provider.calls.length,1);
+});
+test('scope and malformed result failures do not assert quiet or retry on restart',async t=>{
+    const marker='NOT_RETAINED_'+randomUUID();
+    const {f,act,grant,item,works,provider,restart,command}=await scenario(t,['我休息了 '+marker,read('R2')]);
+    await act(grant(400));
+    await wait(()=>item().last,'invalid');
+    assert.equal(item().outcome,'failed');
+    const id=item().last.work;
+    assert.ok(!f.core.store.privateOutput(f.core.store.work(id)).content.includes(marker));
+    await act(command('activityWindow',{at:Date.now()+500}));
+    fs.writeFileSync(item().policy.directory+'/'+marker+'.md',marker);
+    await wait(()=>!item().event,'tool failure');
+    assert.notEqual(item().outcome,'quiet');
+    assert.ok(!JSON.stringify(works()).includes(marker));
+    const n=provider.calls.length;
+    await restart();await sleep(800);
+    assert.equal(provider.calls.length,n);
+    assert.equal(works().length,2);
+});
+test('revocation after staging protects body-free draft and never publishes or repeats',async t=>{
+    const marker='FENCE_'+randomUUID();
+    const {f,act,grant,works,provider,restart,command,health}=await scenario(t,[JSON.stringify({choice:'quiet',note:marker})]);
+    const store=f.core.store;
+    const finish=store.finish.bind(store);
+    t.mock.method(store,'finish',id=>{if(store.work(id)?.principal.startsWith('r3:activity:'))throw Error('cut');return finish(id);});
+    await act(grant(450));
+    await wait(()=>works()[0]?.pending_final_json,'draft');
+    const [w]=works();
+    assert.ok(!w.pending_final_json.includes(marker));
+    await act(command('activityRevoke'));
+    await restart();
+    const receipt=f.core.store.commandReceipt(w.principal,'fenced_draft_'+w.id);
+    assert.ok(receipt && !receipt.result_json.includes(marker));
+    assert.equal(health().backgroundUntil,undefined);
+    assert.equal(works()[0].reply_message_id,null);
+    assert.equal(provider.calls.length,1);
+});
+test('unconsumed grant survives model mismatch and lost admission, no new choice on model change after consumption',async t=>{
+    const {f,act,grant,item,restart,works,provider,health}=await scenario(t,[quiet]);
+    const switchModel=model=>{
+        const row=f.core.local.ownerRecord('agent','nobao');
+        return f.core.local.defineAgent('nobao',{config:{name:'Nobao',systemPrompt:'Synthetic isolated owner.',model},version:row.version},()=>{});
+    };
+    await act(grant(500));
+    const original=item().event.key;
+    await switchModel('other');
+    await wait(()=>item().outcome==='blocked','ineligible model');
+    assert.equal(item().event.key,original);
+    assert.equal(health().backgroundUntil,undefined);
+    assert.equal(works().length,0);
+    await switchModel('synthetic');
+    await restart();
+    const admit=f.core.store.admit.bind(f.core.store);
+    let lost=false;
+    t.mock.method(f.core.store,'admit',(...args)=>{admit(...args);lost=true;throw Error('lost admission');});
+    await wait(()=>item().last,'recover original');
+    assert.ok(lost);
+    assert.equal(item().last.key,original);
+    await switchModel('other');
+    await restart();
+    assert.equal(works().length,1);
+    assert.equal(provider.calls.length,1);
+});
+test('a rest beyond this grant defers until renewal, never turns into a fresh choice',async t=>{
+    const {a,state,act,grant,item,command,health,provider}=await scenario(t,['{"choice":"rest","minutes":5}']);
+    await act(grant(400));
+    await wait(()=>item().outcome,'rest');
+    const event=item().event;
+    assert.equal((await state(a)).activity.needsRenewal,true);
+    assert.equal(health().backgroundUntil,undefined);
+    await act(command('activityRenew',{until:event.at+60000}));
+    assert.deepEqual(item().event,event);
+    assert.equal(health().backgroundUntil,event.at+60000);
+    assert.equal(provider.calls.length,1);
+});
+test('a temporary read losing filesystem access cannot expose its title in native diagnostics',async t=>{
+    const marker='PRIVATE_'+randomUUID().replaceAll('-','');
+    const {provider,act,grant,item,works,restart,events}=await scenario(t,[]);
+    await act(grant(650));
+    const src=item().policy.directory+'/'+marker+'.md';
+    fs.writeFileSync(src,'ephemeral-'+marker,{mode:0o600});
+    const log=[];
+    for(const level of ['error','log','warn'])t.mock.method(console,level,(...args)=>log.push(require('node:util').format(...args)));
+    provider.setReply((body,res)=>{
+        fs.chmodSync(src,0);
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:read('R1')}}]}));
+    });
+    try{await wait(()=>item().outcome,'lookup failure');}
+    finally{fs.chmodSync(src,0o600);}
+    assert.ok(log.some(line=>line.includes('ACTIVITY_SOURCE_UNAVAILABLE')));
+    assert.ok(!log.some(line=>line.includes(marker)));
+    assert.ok(!JSON.stringify([events,works(),item()]).includes(marker));
+    assert.notEqual(item().outcome,'quiet');
+    const contexts=require(BOX+'/modules/finalContextStore');
+    for(const {id} of contexts.listFinalContexts())assert.ok(!JSON.stringify(contexts.getFinalContextById(id)).includes(marker));
+    const n=provider.calls.length;
+    await restart();await sleep(800);
+    assert.equal(provider.calls.length,n);
+});
+
+test('restoring the signed model resumes only an unconsumed opening without restarting Core',async t=>{
+    const {f,a,c,state,act,grant,item,command,provider,works,health}=await scenario(t,[quiet]);
+    const setModel=model=>f.core.local.defineAgent('nobao',{config:{name:'Nobao',model,systemPrompt:'Synthetic isolated owner.'},
+        version:f.core.local.ownerRecord('agent','nobao').version},()=>{});
+    await act(grant(650));
+    const original=item().event.key;
+    await setModel('offline');
+    await wait(()=>item().outcome==='blocked','preflight blocked');
+    const status=(await state(a)).activity;
+    assert.equal(status.modelMismatch,true);
+    assert.equal(status.waiting,false);
+    assert.equal((await state(c)).activity,undefined);
+    await setModel('another');
+    await sleep(150);
+    assert.equal(provider.calls.length,0);
+    assert.equal(health().backgroundUntil,undefined);
+    await setModel('synthetic');
+    await wait(()=>item().outcome==='quiet','restored original signed channel');
+    assert.equal(item().last.key,original);
+    assert.equal((await state(a)).activity.modelMismatch,undefined);
+    assert.equal(works().length,1);
+    await setModel('offline');await setModel('synthetic');
+    await sleep(850);
+    assert.equal(provider.calls.length,1);
+    await act(command('activityWindow',{at:Date.now()+650}));
+    await setModel('offline');
+    await wait(()=>item().outcome==='blocked','second preflight');
+    await act(command('activityRevoke'));
+    await setModel('synthetic');
+    await sleep(850);
+    assert.equal(works().length,1);
+    assert.equal(provider.calls.length,1);
+});
+
+
+test('a personal rest survives Core restart and returns once on the original clock',
+    {skip:process.env.R3_TEST_WALL_CLOCK!=='1',timeout:100000},async t=>{
+    const {f,act,grant,item,provider,works,restart,health}=await scenario(t,[
+        '{"choice":"rest","minutes":1}',read('R1'),quiet]);
+    await act(grant(650));
+    await wait(()=>item().outcome==='rest','personal rest');
+    const {event,last,policy}=item();
+    assert.equal(event.at-last.at,60000);
+    const marker='PUBLIC_TEST_'+randomUUID();
+    fs.writeFileSync(policy.directory+'/sample.md',marker);
+    await restart();
+    assert.equal(health().backgroundUntil,policy.until);
+    assert.equal(item().event.key,event.key);
+    assert.equal(works().length,1);
+    await sleep(Math.max(0,event.at-Date.now()-500));
+    assert.equal(provider.calls.length,1);
+    await wait(()=>item().outcome==='quiet','self-scheduled return');
+    assert.equal(works().length,2);
+    assert.equal(item().last.key,event.key);
+    assert.equal(provider.calls.length,3);
+    const packet=JSON.parse(provider.calls[1].messages[0].content.split('\n').at(-1));
+    assert.equal(packet.trigger,'rest');
+    assert.equal(packet.previous,'rest');
+    assert.equal(Date.parse(packet.previousAt),last.at);
+    assert.equal(Date.parse(packet.scheduledFor),event.at);
+    assert.ok(Date.parse(packet.now)>=event.at);
+    assert.ok(JSON.stringify(provider.calls[2]).includes(marker));
+    assert.equal(health().backgroundUntil,undefined);
+    await restart();await sleep(850);
+    assert.equal(provider.calls.length,3);
+    assert.equal(works().length,2);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM messages').get().n,0);
+    assert.ok(!JSON.stringify([works(),item()]).includes(marker));
+});
+
+async function aliasOwner(t,env){
+    const manager=env.f.core.local.configValidator.agentManager;
+    const alias='SynthOwner',file='synthetic-persona.txt';
+    const dir=fs.mkdtempSync(require('node:os').tmpdir()+'/persona-');
+    const original=manager.agentDir;
+    const marker='SYNTHETIC_PERSONA_'+randomUUID();
+    assert.equal(manager.isAgent(alias),false);
+    manager.setAgentDir(dir);
+    manager.agentMap.set(alias,file);
+    t.after(()=>{
+        manager.promptCache.delete(alias);manager.agentMap.delete(alias);
+        manager.setAgentDir(original);fs.rmSync(dir,{recursive:true,force:true});
+    });
+    const replace=text=>{fs.writeFileSync(dir+'/'+file,text);manager.promptCache.delete(alias);};
+    replace(marker);
+    await env.f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',systemPrompt:'{{agent:'+alias+'}}'},
+        version:env.f.core.local.ownerRecord('agent','nobao').version},()=>{});
+    return {alias,marker,replace};
+}
+test('a newly signed personal opening uses the native persona once, keeping the original read scope',async t=>{
+    const env=await scenario(t,[read('R1'),quiet]);
+    const {alias,marker}=await aliasOwner(t,env);
+    const {act,grant,item,works,provider,health,restart}=env;
+    await act(grant(1100));
+    const original=item();
+    assert.equal(original.policy.persona.alias,alias);
+    assert.equal(original.policy.contact,false);
+    assert.equal(original.policy.retention,'choice-only');
+    assert.equal(original.policy.tool,'R3Source');
+    assert.deepEqual(original.policy.access,'read');
+    fs.writeFileSync(original.policy.directory+'/sample.md','Synthetic read.');
+    await restart();
+    await wait(()=>item().outcome==='quiet','alias settled');
+    assert.ok(provider.calls[0].messages[0].content.startsWith(marker+'\n'));
+    assert.equal(works().length,1);
+    assert.equal(works()[0].user_message_id,null);
+    assert.ok(!JSON.stringify([item(),works()]).includes(marker));
+    assert.equal(health().backgroundUntil,undefined);
+    await restart();await sleep(400);
+    assert.equal(provider.calls.length,2);
+});
+test('a desktop-persona grant cannot acquire a native alias after signing',async t=>{
+    const env=await scenario(t,[quiet]);
+    await env.act(env.grant(850));
+    assert.equal(env.item().policy.persona,undefined);
+    await aliasOwner(t,env);
+    await wait(()=>env.item().outcome==='blocked','original scope only');
+    assert.equal(env.provider.calls.length,0);
+    assert.equal(env.works().length,0);
+    await env.act(env.command('activityRevoke'));
+});
+test('a changed native snapshot cannot reach the model on an older signed opening',async t=>{
+    const env=await scenario(t,[quiet]);
+    const {replace}=await aliasOwner(t,env);
+    await env.act(env.grant(650));
+    replace('Changed synthetic text');
+    await wait(()=>env.item().outcome,'changed snapshot');
+    assert.notEqual(env.item().outcome,'quiet');
+    assert.equal(env.provider.calls.length,0);
+    assert.equal(env.works().filter(w=>w.dispatched).length,0);
+    await env.act(env.command('activityRevoke'));
+});
+test('direct personal model IDs may contain Han characters, without redirect or automatic fallback',async t=>{
+    const env=await scenario(t,[quiet]);
+    const {f,act,grant,item,provider}=env;
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'合成模型-1',systemPrompt:'Synthetic owner.'},
+        version:f.core.local.ownerRecord('agent','nobao').version},()=>{});
+    await act(grant(550));
+    await wait(()=>item().outcome==='quiet','direct model');
+    assert.equal(provider.calls[0].model,'合成模型-1');
+});
+
+
+test('a native persona change cannot change the owner or quietly enlarge the approval',async t=>{
+    const env=await scenario(t,[quiet]);
+    const {alias,marker}=await aliasOwner(t,env);
+    const {a,call,control,act,grant,provider,works,item,command}=env;
+    const req=grant(null);
+    await assert.rejects(control(a,req,async body=>{
+        const r=await call(a,'responsibilities',body);
+        r.decision.policy.persona.contact=true;
+        return r;
+    }));
+    await act(req);
+    const current=env.f.core.local.ownerRecord('agent','nobao');
+    await env.f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',systemPrompt:marker},
+        version:current.version},()=>{});
+    assert.equal(item().policy.persona.alias,alias);
+    await assert.rejects(act(command('activityWindow',{at:Date.now()+500})));
+    assert.equal(provider.calls.length,0);
+    assert.equal(works().length,0);
+    await act(command('activityRevoke'));
+});
+test('desktop validates native persona fields and exact model labels without credential or control characters',()=>{
+    const {decision,explain}=require('../../apps/desktop/modules/services/trustedConversation/activity.cjs');
+    const id=randomUUID(),until=Date.now()+90000;
+    const r={kind:'activityGrant',operationId:id,expected:0,until,at:null};
+    const d={domain:randomUUID(),policy:{model:'中文/合成-1',endpoint:'http://127.0.0.1/v1/chat/completions',
+        directory:'/test/inbox/'+id,until,persona:{alias:'合成角色',snapshot:'f'.repeat(64)}}};
+    const ok=decision({owner:'nobao'},r,d);
+    assert.equal(ok.policy.model,d.policy.model);
+    assert.match(explain(ok).join('\n'),/合成角色/);
+    for(const model of ['x\nrole','x\u202e','x\u200b','x\ufe00',{},'a'.repeat(129),'','test?key=1','a b']){
+        assert.throws(()=>decision({},r,{...d,policy:{...d.policy,model}}));
+    }
+    for(const persona of [{alias:'x\n',snapshot:'a'.repeat(64)},{alias:'alias',snapshot:'x'},null]){
+        assert.throws(()=>decision({},r,{...d,policy:{...d.policy,persona}}));
+    }
+});
+
+async function memoryScenario(t,answers,personalMemory={nobao:'own',someoneElse:'other'}){
+    const env=await scenario(t,answers);
+    const {f}=env;
+    const notes=require('node:path').join(f.root,'synthetic-diaries');
+    fs.mkdirSync(notes,{mode:0o700});
+    for(const name of ['own','other','shared'])fs.mkdirSync(notes+'/'+name,{mode:0o700});
+    const grantFile=f.directory+'/native-capability-grants.json';
+    const grantMemory=(bindings,version=3)=>{
+        fs.writeFileSync(grantFile+'.new',JSON.stringify({version,workspace:f.workspace,
+            agents:{nobao:{diaries:['shared','other']}},personalMemory:bindings}),{mode:0o600});
+        fs.renameSync(grantFile+'.new',grantFile);
+    };
+    grantMemory(personalMemory);
+    const pm=f.core.runner.chat.config.pluginManager;
+    const rag=require(BOX+'/Plugin/RAGDiaryPlugin/RAGDiaryPlugin');
+    const processor=rag.directDiaryTextProcessor;
+    const previous=processor.dailyNoteRootPath;
+    processor.dailyNoteRootPath=notes;
+    pm.plugins.set('RAGDiaryPlugin',{name:'RAGDiaryPlugin'});
+    pm.messagePreprocessors.set('RAGDiaryPlugin',rag);
+    t.after(()=>{
+        processor.dailyNoteRootPath=previous;
+        pm.messagePreprocessors.delete('RAGDiaryPlugin');pm.plugins.delete('RAGDiaryPlugin');
+    });
+    const offer=async()=> (await env.state(env.a)).activity.memoryOffer;
+    const open=async()=>env.act({...env.grant(700),memory:await offer()});
+    return {...env,notes,grantMemory,offer,open,processor,pm};
+}
+test('personal memory: signed owner reads current native diary on demand after restart, no shared or stale text',async t=>{
+    const env=await memoryScenario(t,[read('M1'),quiet,read('M1'),quiet]);
+    const {notes,offer,open,provider,item,works,restart,events,a,c,state,act,command,f}=env;
+    const old='OLD_'+randomUUID(),fresh='FRESH_'+randomUUID(),denied='OTHER_'+randomUUID();
+    const file=notes+'/own/private-title.md';
+    fs.writeFileSync(file,old);
+    for(const name of ['shared','other'])fs.writeFileSync(notes+'/'+name+'/private.md',denied);
+    assert.match(await offer(),/^[0-9a-f]{64}$/);
+    assert.equal((await state(c)).activity,undefined);
+    await open();
+    await wait(()=>item().outcome==='quiet','first memory');
+    assert.equal(provider.calls.length,2);
+    assert.ok(!JSON.stringify(provider.calls[0]).includes(old));
+    assert.ok(JSON.stringify(provider.calls[1]).includes(old));
+    fs.writeFileSync(file,fresh);
+    await restart();
+    await act(command('activityWindow',{at:Date.now()+600}));
+    await wait(()=>item().outcome==='quiet','updated memory');
+    assert.equal(provider.calls.length,4);
+    assert.ok(JSON.stringify(provider.calls[3]).includes(fresh));
+    assert.ok(!JSON.stringify(provider.calls.slice(2)).includes(old));
+    assert.ok(!JSON.stringify(provider.calls).includes(denied));
+    assert.ok(!JSON.stringify(provider.calls).includes('private-title'));
+    assert.equal(works().length,2);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM messages').get().n,0);
+    const visible=JSON.stringify([works(),item(),events,await state(a)]);
+    for(const marker of [old,fresh,denied,'private-title']){
+        assert.ok(!visible.includes(marker));
+        for(const db of [f.core.store.db,f.core.commitments.store.db]){
+            for(const {name} of db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all())
+                assert.ok(!JSON.stringify(db.prepare('SELECT * FROM "'+name+'"').all()).includes(marker),name);
+        }
+    }
+    await restart();await sleep(800);
+    assert.equal(provider.calls.length,4);
+});
+test('personal memory: no v2 read list, disabled grant or foreign binding is a personal capability',async t=>{
+    const env=await memoryScenario(t,[]);
+    const {grantMemory,offer,act,grant}=env;
+    const binding=await offer();
+    assert.ok(binding);
+    for (const [map,v] of [[{nobao:'own'},2],[{nobao:null},3],[{nobao:'other',someoneElse:'other'},3]]){
+        grantMemory(map,v);
+        assert.equal(await offer(),undefined);
+        await assert.rejects(act({...grant(null),memory:binding}));
+    }
+    grantMemory({nobao:'other'});
+    assert.notEqual(await offer(),binding);
+    await assert.rejects(act({...grant(null),memory:binding}));
+});
+test('personal memory: ordinary opening never inherits memory through renewal or forged tool input',async t=>{
+    const env=await memoryScenario(t,[read('M1'),quiet]);
+    const {act,grant,item,notes,provider,command,offer}=env;
+    const marker='LEGACY_'+randomUUID();
+    fs.writeFileSync(notes+'/own/a.txt',marker);
+    const originalOffer=await offer();
+    const request=grant(null);
+    await act(request);
+    assert.equal(item().policy.memory,undefined);
+    await assert.rejects(act({...request,memory:originalOffer}));
+    await assert.rejects(act(command('activityRenew',{until:request.until+60000,memory:originalOffer})));
+    await act(command('activityRenew',{until:request.until+60000}));
+    await act(command('activityWindow',{at:Date.now()+550}));
+    await wait(()=>item().outcome,'legacy');
+    assert.ok(!JSON.stringify(provider.calls).includes(marker));
+    assert.equal(provider.calls.length,1);
+});
+
+
+for(const change of ['revoke','replace','edit','disable','unlink','symlink','hardlink','oversize','foreign']){
+    test('personal memory: '+change+' cannot deliver stale or foreign text',async t=>{
+        const env=await memoryScenario(t,[read(change==='foreign'?'../other/secret.md':'M1'),quiet]);
+        const {notes,processor,pm,grantMemory,provider,item,open,works,restart}=env;
+        const file=notes+'/own/never-publish-title.md',other=notes+'/other/secret.md';
+        const marker='RESTRICTED_'+randomUUID();
+        fs.writeFileSync(other,marker);
+        if(change==='symlink')fs.symlinkSync(other,file);
+        else if(change==='hardlink')fs.linkSync(other,file);
+        else fs.writeFileSync(file,marker+(change==='oversize'?'x'.repeat(49152):''));
+        const readLatest=processor.readPersonalLatest.bind(processor);
+        let calls=0;
+        t.mock.method(processor,'readPersonalLatest',async()=>{
+            const result=await readLatest();
+            calls++;
+            if(change==='revoke')grantMemory({nobao:null});
+            if(change==='replace')grantMemory({nobao:'other'});
+            if(change==='edit')fs.writeFileSync(file,'changed '+marker);
+            if(change==='disable')pm.messagePreprocessors.delete('RAGDiaryPlugin');
+            if(change==='unlink')fs.unlinkSync(file);
+            return result;
+        });
+        await open();
+        await wait(()=>item().outcome,'memory denied');
+        if(['revoke','replace','edit','disable','unlink'].includes(change))assert.equal(calls,1);
+        assert.ok(!JSON.stringify([provider.calls,works(),item()]).includes(marker));
+        assert.ok(!JSON.stringify([provider.calls,works(),item()]).includes('never-publish-title'));
+        const total=provider.calls.length;
+        assert.equal(works().length,1);
+        await restart();await sleep(150);
+        assert.equal(provider.calls.length,total);
+    });
+}
+test('personal memory: no automatic read or approval per note, and a renewed grant follows revocation',async t=>{
+    const env=await memoryScenario(t,[quiet,read('M1'),quiet]);
+    const {a,state,act,grantMemory,notes,open,provider,processor,command,item}=env;
+    const marker='NO_READ_'+randomUUID();
+    fs.writeFileSync(notes+'/own/test.txt',marker);
+    const calls=t.mock.method(processor,'readPersonalLatest');
+    await open();await wait(()=>item().outcome==='quiet','no read');
+    assert.equal(calls.mock.callCount(),0);
+    assert.equal((await state(a)).activity.memoryAvailable,true);
+    await act(command('activityRenew',{until:item().policy.until+60000}));
+    grantMemory({nobao:null});
+    assert.equal((await state(a)).activity.memoryAvailable,false);
+    await act(command('activityWindow',{at:Date.now()+550}));
+    await wait(()=>item().outcome,'no new access');
+    assert.equal(calls.mock.callCount(),0);
+    assert.ok(!JSON.stringify(provider.calls).includes(marker));
+    await act(command('activityRevoke'));
+});
+
+
+test('ordinary DailyNote recovers from an invalid command and accepts inferred personal creation without new grants',async t=>{
+    const marker='NATIVE_NOTE_'+randomUUID();
+    const tool=['<<<[TOOL_REQUEST]>>>','tool_name:「始」DailyNote「末」,','command:「始」CreateDailyNote「末」,',
+        'Content:「始」'+marker+'「末」,','Tag:「始」synthetic「末」','<<<[END_TOOL_REQUEST]>>>'].join('\n');
+    const env=await memoryScenario(t,[tool.replace('CreateDailyNote','typo').replace('Content:','unused:'),tool,'Saved.'],{});
+    const {notes,pm,send,a,provider}=env;
+    const prev=process.env.KNOWLEDGEBASE_ROOT_PATH;
+    process.env.KNOWLEDGEBASE_ROOT_PATH=notes;
+    const dir=BOX+'/Plugin/DailyNote';
+    const mod=require.resolve(dir+'/dailynote.js'),old=require.cache[mod];
+    delete require.cache[mod];
+    const daily=require(mod);
+    daily.initialize();
+    pm.plugins.set('DailyNote',JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')));
+    pm.serviceModules.set('DailyNote',{module:daily});
+    t.after(async()=>{
+        pm.plugins.delete('DailyNote');pm.serviceModules.delete('DailyNote');
+        await daily.shutdown();
+        delete require.cache[mod];if(old)require.cache[mod]=old;
+        if(prev===undefined)delete process.env.KNOWLEDGEBASE_ROOT_PATH;else process.env.KNOWLEDGEBASE_ROOT_PATH=prev;
+    });
+    await send(a,'Save the synthetic observation in your own diary.');
+    assert.equal(provider.calls.length,3);
+    assert.match(JSON.stringify(provider.calls[1]),/use create with content/);
+    const folders=fs.readdirSync(notes).filter(n=>n.startsWith('owner-'));
+    assert.equal(folders.length,1);
+    const entries=fs.readdirSync(notes+'/'+folders[0]);
+    assert.equal(entries.length,1);
+    assert.ok(fs.readFileSync(notes+'/'+folders[0]+'/'+entries[0],'utf8').includes(marker));
+});
+test('personal memory: ordinary DailyNote creation and private recall share the same v3 owner without a second diary',async t=>{
+    const marker='NATIVE_NOTE_'+randomUUID();
+    const tool=['<<<[TOOL_REQUEST]>>>','tool_name:「始」DailyNote「末」,','command:「始」create「末」,',
+        'Content:「始」'+marker+'「末」,','Tag:「始」synthetic「末」','<<<[END_TOOL_REQUEST]>>>'].join('\n');
+    const env=await memoryScenario(t,[tool,'Saved.',read('M1'),quiet],{});
+    const {notes,pm,send,a,provider,item,open,restart,works}=env;
+    const prev=process.env.KNOWLEDGEBASE_ROOT_PATH;
+    process.env.KNOWLEDGEBASE_ROOT_PATH=notes;
+    const dir=BOX+'/Plugin/DailyNote';
+    const mod=require.resolve(dir+'/dailynote.js'),old=require.cache[mod];
+    delete require.cache[mod];
+    const daily=require(mod);
+    daily.initialize();
+    pm.plugins.set('DailyNote',JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')));
+    pm.serviceModules.set('DailyNote',{module:daily});
+    t.after(async()=>{
+        pm.plugins.delete('DailyNote');pm.serviceModules.delete('DailyNote');
+        await daily.shutdown();
+        delete require.cache[mod];if(old)require.cache[mod]=old;
+        if(prev===undefined)delete process.env.KNOWLEDGEBASE_ROOT_PATH;else process.env.KNOWLEDGEBASE_ROOT_PATH=prev;
+    });
+    await send(a,'Save the synthetic observation in your own diary.');
+    const folders=fs.readdirSync(notes).filter(n=>n.startsWith('owner-'));
+    assert.equal(folders.length,1);
+    const dirPath=notes+'/'+folders[0];
+    const noteNames=fs.readdirSync(dirPath);
+    assert.equal(noteNames.length,1);
+    const content=fs.readFileSync(dirPath+'/'+noteNames[0],'utf8');
+    assert.ok(content.includes(marker) && content.includes('nobao'));
+    await restart();
+    await open();
+    await wait(()=>item().outcome==='quiet','native note recalled');
+    assert.ok(JSON.stringify(provider.calls.at(-1)).includes(marker));
+    assert.ok(!JSON.stringify(provider.calls.at(-2)).includes(marker));
+    assert.ok(!JSON.stringify([item(),works()]).includes(marker));
+    assert.equal(works().length,1);
+    assert.deepEqual(fs.readdirSync(dirPath),noteNames);
+    assert.equal(fs.readFileSync(dirPath+'/'+noteNames[0],'utf8'),content);
+});
+
+
+test('personal memory: permission is checked again after tool return, before another model request',async t=>{
+    const env=await memoryScenario(t,[read('M1'),quiet]);
+    const {provider,notes,item,open,works,grantMemory}=env;
+    const marker='BEFORE_SEND_'+randomUUID();
+    fs.writeFileSync(notes+'/own/only.md',marker);
+    const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+    const seal=PersonalTurn.prototype.seal;
+    let attempted=false;
+    t.mock.method(PersonalTurn.prototype,'seal',function(url,raw){
+        if(raw.includes(marker)){
+            attempted=true;
+            grantMemory({nobao:null});
+        }
+        return seal.call(this,url,raw);
+    });
+    await open();
+    await wait(()=>item().outcome,'dispatch check');
+    assert.equal(attempted,true);
+    assert.equal(provider.calls.length,1);
+    assert.ok(!JSON.stringify([provider.calls,works(),item()]).includes(marker));
+});
+test('personal memory: desktop confirms the original read domain and refuses altered choices',async t=>{
+    const env=await memoryScenario(t,[]);
+    const {offer,grant,control,a,call,act,command,item}=env;
+    const req={...grant(null),memory:await offer()};
+    const {explain}=require('../../apps/desktop/modules/services/trustedConversation/activity.cjs');
+    await assert.rejects(control(a,req,async body=>{
+        const result=await call(a,'responsibilities',body);
+        assert.match(explain(result.decision).join('\n'),/本人原生日记/);
+        result.decision.policy.memory='0'.repeat(64);
+        return result;
+    }));
+    assert.equal(item(),undefined);
+    const accepted=await act(req);
+    assert.deepEqual(await act(req),accepted);
+    const {memory,...downgrade}=req;
+    await assert.rejects(act(downgrade));
+    await act(command('activityRevoke'));
+});
+
+const nativeCall=(tool_name,params)=>['<<<[TOOL_REQUEST]>>>',...Object.entries({tool_name,...params})
+    .map(([k,v])=>k+':「始」'+v+'「末」, '),'<<<[END_TOOL_REQUEST]>>>'].join('\n');
+async function ownerScenario(t,answers){
+    const env=await memoryScenario(t,answers);
+    const {notes,pm}=env;
+    const prev=process.env.KNOWLEDGEBASE_ROOT_PATH;
+    process.env.KNOWLEDGEBASE_ROOT_PATH=notes;
+    const dir=BOX+'/Plugin/DailyNote';
+    const mod=require.resolve(dir+'/dailynote.js'),old=require.cache[mod];
+    delete require.cache[mod];
+    const daily=require(mod);
+    daily.initialize();
+    pm.plugins.set('DailyNote',JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')));
+    pm.serviceModules.set('DailyNote',{module:daily});
+    t.after(async()=>{
+        pm.plugins.delete('DailyNote');pm.serviceModules.delete('DailyNote');
+        await daily.shutdown();
+        delete require.cache[mod];if(old)require.cache[mod]=old;
+        if(prev===undefined)delete process.env.KNOWLEDGEBASE_ROOT_PATH;else process.env.KNOWLEDGEBASE_ROOT_PATH=prev;
+    });
+    const manager=require(BOX+'/Plugin/DailyNoteManager/daily-note-manager.js');
+    manager.initialize({});
+    pm.plugins.set('DailyNoteManager',JSON.parse(fs.readFileSync(BOX+'/Plugin/DailyNoteManager/plugin-manifest.json.block')));
+    pm.serviceModules.set('DailyNoteManager',{module:manager});
+    t.after(async()=>{
+        pm.plugins.delete('DailyNoteManager');pm.serviceModules.delete('DailyNoteManager');
+        await manager.shutdown();
+    });
+    return {...env,start:()=>env.act({...env.grant(600),nativeOwner:true,until:8640000000000000})};
+}
+test('native owner: write and list personal diary through real services, no transcript or replay',async t=>{
+    const marker='OWNER_'+randomUUID();
+    const answers=[nativeCall('DailyNote',{command:'create',Content:marker,Tag:'synthetic'}),
+        nativeCall('DailyNoteManager',{command:'list',startDate:'2000-01-01',endDate:'2099-12-31'}),quiet];
+    const {start,item,works,provider,f,notes,restart,act,command}=await ownerScenario(t,answers);
+    await start();
+    await wait(()=>item().outcome,'owner finished');
+    const rows=f.core.store.db.prepare('SELECT * FROM work_invocations WHERE work_id=?').all(works()[0].id);
+    assert.equal(item().outcome,'quiet',JSON.stringify([works()[0].error_code,rows.map(r=>[r.plugin_name,r.status,r.error_code]),provider.calls.length]));
+    assert.equal(rows.length,2);
+    assert.ok(rows.every(r=>r.result_json===null && r.status==='returned'));
+    assert.notEqual(rows[0].error_code,'TOOL_READ_RETURNED');
+    const files=fs.readdirSync(notes+'/own');
+    assert.equal(files.length,1);
+    assert.ok(fs.readFileSync(notes+'/own/'+files[0],'utf8').includes(marker));
+    assert.ok(JSON.stringify(provider.calls.at(-1).messages.at(-1)).includes(marker));
+    assert.ok(!JSON.stringify([works(),item(),rows]).includes(marker));
+    await restart();
+    await act(command('activityPause'));
+    await act(command('activityResume'));
+    await act(command('activityRevoke'));
+    assert.equal(works().length,1);
+    assert.deepEqual(fs.readdirSync(notes+'/own'),files);
+});
+test('native owner: signed activity reads own formal history through TopicMemo',async t=>{
+    const answers=['synthetic reply'];
+    const {start,item,provider,send,a}=await ownerScenario(t,answers);
+    const marker='HISTORY_'+randomUUID();
+    await send(a,marker);
+    answers.push(nativeCall('TopicMemo',{command:'GetTopicContent',topic_id:a.key}),quiet);
+    await start();
+    await wait(()=>item().outcome,'owner history');
+    assert.equal(item().outcome,'quiet');
+    assert.ok(JSON.stringify(provider.calls.at(-1).messages.at(-1)).includes(marker));
+});
+test('native owner: even readable foreign diaries cannot be written or borrowed',async t=>{
+    const {start,item,notes,provider}=await ownerScenario(t,[nativeCall('DailyNote',{command:'create',folder:'other',Content:'foreign',Tag:'example'}),quiet]);
+    await start();
+    await wait(()=>item().outcome,'foreign denied');
+    assert.deepEqual(fs.readdirSync(notes+'/other'),[]);
+    assert.deepEqual(fs.readdirSync(notes+'/own'),[]);
+    assert.equal(provider.calls.length,1);
+});
+
+test('native owner: DeepMemo searches own history while excluding a different owner',async t=>{
+    const answers=['synthetic reply','synthetic reply'];
+    const {start,item,provider,send,a,c}=await ownerScenario(t,answers);
+    await send(a,'红外光谱 OWN_SIGNAL');
+    await send(c,'红外光谱 OTHER_SIGNAL');
+    answers.push(nativeCall('DeepMemo',{keyword:'红外光谱'}),quiet);
+    await start();
+    await wait(()=>item().outcome,'owner search');
+    assert.equal(item().outcome,'quiet');
+    const result=JSON.stringify(provider.calls.at(-1).messages.at(-1));
+    assert.match(result,/OWN_SIGNAL/);
+    assert.doesNotMatch(result,/OTHER_SIGNAL/);
+});
+test('native owner: organize personal notes with native archive',async t=>{
+    const {start,item,notes,provider}=await ownerScenario(t,[nativeCall('DailyNoteManager',{command:'organize',
+        urls:'own/2026-10-01.txt',Date:'2026-10-02',Content:'organized synthetic result',Tag:'test'}),quiet]);
+    fs.writeFileSync(notes+'/own/2026-10-01.txt','synthetic original');
+    await start();
+    await wait(()=>item().outcome,'owner organize');
+    assert.equal(item().outcome,'quiet');
+    assert.ok(fs.existsSync(notes+'/own/已整理/2026-10-01.txt'),JSON.stringify(provider.calls.at(-1).messages.at(-1)).slice(-400));
+    assert.ok(fs.readdirSync(notes+'/own').some(x=>x.endsWith('.txt') && fs.readFileSync(notes+'/own/'+x,'utf8').includes('organized synthetic result')));
+});
+test('native owner: read the bound project without desktop impersonation',async t=>{
+    const {start,item,f,provider}=await ownerScenario(t,[nativeCall('ProjectForge',{command:'ReadCode',path:'sample.js'}),quiet]);
+
+    const root=await fs.promises.mkdtemp(require('node:path').join(f.root,'space-'));
+    f.core.commitments.progress.space=root;
+    const manager=f.core.runner.chat.config.pluginManager;
+    const prev={space:process.env.VCP_CORE_R3_NATIVE_SPACE,db:process.env.VCP_CORE_DATA_DIR};
+    const owner=process.env.VCP_CORE_R3_NATIVE_OWNER;
+    process.env.VCP_CORE_R3_NATIVE_OWNER='nobao';
+    process.env.VCP_CORE_R3_NATIVE_SPACE=root;
+    process.env.VCP_CORE_DATA_DIR=f.directory;
+    const plugin=BOX+'/Plugin/ProjectForge';
+    const service=require(plugin+'/index.cjs');
+    manager.plugins.set('ProjectForge',JSON.parse(await fs.promises.readFile(plugin+'/plugin-manifest.json.block')));
+    manager.serviceModules.set('ProjectForge',{module:service});
+    t.after(async()=>{
+        manager.plugins.delete('ProjectForge');manager.serviceModules.delete('ProjectForge');
+        await service.shutdown();
+        delete require.cache[require.resolve(plugin+'/index.cjs')];
+        for(const [name,value] of [['VCP_CORE_R3_NATIVE_OWNER',owner],['VCP_CORE_R3_NATIVE_SPACE',prev.space],['VCP_CORE_DATA_DIR',prev.db]]){
+            if(value===undefined)delete process.env[name];else process.env[name]=value;
+        }
+    });
+    fs.writeFileSync(root+'/sample.js','module.exports="SYNTHETIC_PROJECT";');
+    await start();
+    await wait(()=>item().outcome,'owner project');
+    // Windows cannot unlink the fixture database while the native service owns it.
+    await service.shutdown();
+    assert.equal(item().outcome,'quiet');
+    assert.match(JSON.stringify(provider.calls.at(-1).messages.at(-1)),/SYNTHETIC_PROJECT/);
+});
+
+test('native owner: RAG latest remains optional and does not limit date-range recall',async t=>{
+    const {notes,start,item,provider}=await ownerScenario(t,[read('M1'),nativeCall('DailyNoteManager',
+        {command:'list',startDate:'2026-01-01',endDate:'2026-01-01'}),quiet]);
+    fs.writeFileSync(notes+'/own/2026-01-01-12_00_00.txt','EARLIER_NOTE');
+    fs.writeFileSync(notes+'/own/2026-02-01-12_00_00.txt','LATER_NOTE');
+    const later=new Date(Date.now()+60000);
+    fs.utimesSync(notes+'/own/2026-02-01-12_00_00.txt',later,later);
+    await start();
+    await wait(()=>item().outcome,'native range');
+    assert.equal(item().outcome,'quiet');
+    assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/LATER_NOTE/);
+    assert.match(JSON.stringify(provider.calls[2].messages.at(-1)),/EARLIER_NOTE/);
+});
+test('native owner: loss of native ownership blocks next model dispatch',async t=>{
+    const {notes,start,item,provider,grantMemory}=await ownerScenario(t,[nativeCall('DailyNoteManager',
+        {command:'list',startDate:'2026-01-01',endDate:'2026-01-01'}),quiet]);
+    const marker='BEFORE_REVOKE_'+randomUUID();
+    fs.writeFileSync(notes+'/own/2026-01-01-12_00_00.txt',marker);
+    const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+    const seal=PersonalTurn.prototype.seal;
+    let revoked=false;
+    t.mock.method(PersonalTurn.prototype,'seal',function(url,raw){
+        if(raw.includes(marker)){grantMemory({nobao:null});revoked=true;}
+        return seal.call(this,url,raw);
+    });
+    await start();
+    await wait(()=>item().outcome,'owner revoked');
+    assert.equal(revoked,true);
+    assert.equal(provider.calls.length,1);
+});
+test('native owner: scope cannot be added to a replay, a renewal or a limited grant',async t=>{
+    const {grant,act,command,item}=await scenario(t,[]);
+    const original=grant(null);
+    await act(original);
+    await assert.rejects(act({...original,nativeOwner:true,until:8640000000000000}));
+    await assert.rejects(act(command('activityRenew',{nativeOwner:true,until:8640000000000000})));
+    assert.equal(item().policy.access,'read');
+    await act(command('activityRevoke'));
+    await assert.rejects(act({...grant(null),nativeOwner:true,until:Date.now()+31*86400000}));
+    await assert.rejects(act({...grant(null),nativeOwner:true,memory:'f'.repeat(64)}));
+    await act({...grant(null),nativeOwner:true});
+    assert.equal(item().policy.access,'owner');
+    assert.equal(item().policy.directory,undefined);
+    assert.ok(item().policy.until<Date.now()+120000);
+});
+
+test('native owner: no second write after provider interruption and restart',async t=>{
+    const {start,item,provider,notes,restart,works}=await ownerScenario(t,[]);
+    provider.setReply((_body,res)=>{
+        if(provider.calls.length>1)return res.destroy();
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',
+            content:nativeCall('DailyNote',{command:'create',Content:'write once',Tag:'test'})}}]}));
+    });
+    await start();
+    await wait(()=>item().outcome,'interrupted owner');
+    assert.notEqual(item().outcome,'quiet');
+    assert.equal(provider.calls.length,2);
+    const before=fs.readdirSync(notes+'/own');
+    assert.equal(before.length,1);
+    await restart();await sleep(800);
+    assert.equal(provider.calls.length,2);
+    assert.equal(works().length,1);
+    assert.deepEqual(fs.readdirSync(notes+'/own'),before);
+});
+test('native owner: native range list refuses linked foreign notes',async t=>{
+    const {start,item,provider,notes}=await ownerScenario(t,[nativeCall('DailyNoteManager',
+        {command:'list',startDate:'2026-01-01',endDate:'2026-01-03'}),quiet]);
+    fs.writeFileSync(notes+'/other/source.txt','FOREIGN_MARKER');
+    fs.linkSync(notes+'/other/source.txt',notes+'/own/2026-01-01-12_00_00.txt');
+    fs.symlinkSync(notes+'/other/source.txt',notes+'/own/2026-01-02-12_00_00.txt');
+    fs.writeFileSync(notes+'/own/2026-01-03-12_00_00.txt','VISIBLE_MARKER');
+    await start();
+    await wait(()=>item().outcome,'linked notes');
+    const result=JSON.stringify(provider.calls.at(-1).messages.at(-1));
+    assert.match(result,/VISIBLE_MARKER/);
+    assert.doesNotMatch(result,/FOREIGN_MARKER/);
+});
+
+test('native owner: exact revision touches only the own native note',async t=>{
+    const target='original synthetic detail',replace='corrected synthetic detail';
+    const {start,item,notes,provider}=await ownerScenario(t,[nativeCall('DailyNote',{command:'update',target,replace}),quiet]);
+    const file='/2026-01-01-12_00_00.txt';
+    for(const dir of ['own','other'])fs.writeFileSync(notes+'/'+dir+file,target);
+    await start();
+    await wait(()=>item().outcome,'owner revision');
+    assert.equal(item().outcome,'quiet');
+    assert.equal(fs.readFileSync(notes+'/other'+file,'utf8'),target);
+    assert.ok(fs.readFileSync(notes+'/own'+file,'utf8').includes(replace),JSON.stringify(provider.calls.at(-1).messages.at(-1)).slice(-400));
+});
+
+test('native path: personal wake discovers tools inside Core and finishes without JSON or an inbox',async t=>{
+    const marker='PRIVATE_'+randomUUID();
+    const {start,pm,item,provider,works,f}=await ownerScenario(t,[marker]);
+    const describe=pm.describeCoreTools.bind(pm);
+    f.core.clientEnvironment=require(BOX+'/core/clientEnvironment').forOwner(f.core,'nobao');
+    let discovered;
+    t.mock.method(pm,'describeCoreTools',function(scope,...args){
+        const tools=describe(scope,...args);
+        if(scope.personal)discovered=tools.map(tool=>tool.name);
+        return tools;
+    });
+    await start();
+    await wait(()=>item().outcome,'natural end');
+    assert.equal(item().policy.directory,undefined);
+    assert.equal(fs.existsSync(f.core.commitments.progress.root+'/inbox/'+item().id),false);
+    assert.equal(item().outcome,'done');
+    assert.equal(item().event,undefined);
+    assert.ok(!JSON.stringify([item(),works()]).includes(marker));
+    assert.equal(provider.calls.length,1);
+    assert.match(provider.calls[0].messages[0].content,/"desktop":null/);
+    for(const name of ['DailyNote','DailyNoteManager','DeepMemo','TopicMemo'])assert.ok(discovered.includes(name),name);
+    assert.ok(!discovered.includes('AgentAssistant'));
+});
+test('native grant and subsequent signed window use the current alias even when the owner row is stale',async t=>{
+    const env=await ownerScenario(t,[quiet,quiet]);
+    const {alias,marker,replace}=await aliasOwner(t,env);
+    const {digest}=require(BOX+'/modules/approvalReceiptAuthority');
+    const {start,act,command,provider,item,works,restart,f}=env;
+    const next=marker+' EDIT BEFORE GRANT';
+    replace(next);
+    await start();
+    const grant=item();
+    assert.deepEqual(grant.policy.persona,{alias,snapshot:digest(next)});
+    await wait(()=>item().outcome==='quiet','live grant');
+    assert.ok(provider.calls[0].messages[0].content.startsWith(next+'\n'));
+    const latest=marker+' EDIT BEFORE WINDOW';
+    replace(latest);
+    const req=command('activityWindow',{at:Date.now()+1250});
+    const receipt=await act(req);
+    assert.equal(item().id,grant.id);
+    assert.deepEqual(item().policy,{...grant.policy,persona:{alias,snapshot:digest(latest)}});
+    assert.equal(JSON.parse(f.core.local.ownerRecord('agent','nobao').configuration).systemPrompt,marker);
+    await restart();
+    await wait(()=>item().outcome==='quiet','fresh window');
+    assert.ok(provider.calls[1].messages[0].content.startsWith(latest+'\n'));
+    assert.equal(JSON.parse(works().find(w=>w.id===item().last.work).frozen_config_json).persona,digest(latest));
+    replace('Changed after delivery');
+    const {session}=await env.transport.authenticate();
+    assert.deepEqual(await env.call(env.a,'responsibilities',{
+        sessionId:session.sessionId,request:req,receiptOnly:true
+    }),receipt.receipt);
+    assert.equal(works().length,2);
+    assert.equal(provider.calls.length,2);
+    assert.ok(!JSON.stringify([item(),works()]).includes(marker));
+    assert.equal(f.core.commitments.store.prior(grant.grant).policy.persona.snapshot,digest(next));
+});
+
+test('native edit between preview and confirmation cannot be applied with the earlier proof',async t=>{
+    const env=await scenario(t,[quiet]);
+    const {replace}=await aliasOwner(t,env);
+    const req=env.grant(null);
+    await assert.rejects(env.control(env.a,req,async body=>{
+        const response=await env.call(env.a,'responsibilities',body);
+        if(!body.proof)replace('Changed after preview');
+        return response;
+    }));
+    assert.ok(!env.item());
+    assert.equal(env.provider.calls.length,0);
+});
+
+test('new signed window can recover an old persona failure without reissuing the failed work',async t=>{
+    const env=await scenario(t,[quiet]);
+    const {replace}=await aliasOwner(t,env);
+    await env.act(env.grant(600));
+    replace('Replacement test persona');
+    await wait(()=>env.item().outcome==='failed','old grant pre-dispatch failure');
+    const original=env.works()[0];
+    assert.equal(original.error_code,'ACTIVITY_PERSONA_CHANGED');
+    assert.equal(original.dispatched,0);
+    await env.act(env.command('activityWindow',{at:Date.now()+600}));
+    await wait(()=>env.item().outcome==='quiet','new signed window');
+    assert.equal(env.provider.calls.length,1);
+    assert.ok(env.provider.calls[0].messages[0].content.startsWith('Replacement test persona\n'));
+    assert.deepEqual(env.works().find(w=>w.id===original.id),original);
+    assert.equal(env.works().length,2);
+});
+
+test('timed owner shares original clock, live native diary and last authorized topic, no fabricated messages',async t=>{
+    const answers=['own reply','foreign reply'];
+    const env=await ownerScenario(t,answers);
+    const {a,c,send,notes,grant,act,item,provider,works,command}=env;
+    await send(a,'NOT_A_TRANSCRIPT');
+    await send(c,'FOREIGN_TOPIC');
+    answers.push(quiet);
+    const {replace}=await aliasOwner(t,env);
+    replace('owner {{Date}} {{Time}} {{Today}}\n<---VCP记忆思维区Start--->[[own日记本::Time::Group]]<---VCP记忆思维区End--->\n[[other日记本::Time]] {{VCPForumLister}} {{TransBase64}}');
+    const marker='LATEST_'+randomUUID();
+    fs.writeFileSync(notes+'/own/first.md',marker+' {{Date}}');
+    fs.writeFileSync(notes+'/other/first.md','OTHER_PRIVATE');
+    const req={...grant(720),nativeOwner:true};
+    await act(req);
+    await wait(()=>item().outcome,'timed native owner');
+    assert.equal(item().outcome,'quiet',JSON.stringify(works().map(w=>w.error_code)));
+    const body=provider.calls.at(-1);
+    assert.deepEqual(body.messages.map(m=>m.role),['system']);
+    const prompt=body.messages[0].content;
+    const context=JSON.parse(prompt.split('\n').at(-1));
+    assert.equal(Date.parse(context.until),req.until);
+    assert.equal(context.recentDiary,marker+' {{Date}}');
+    assert.equal(context.recentTopic.topic_id,a.key);
+    assert.ok(context.tools.some(x=>x.name==='DailyNote'));
+    assert.match(prompt,/^owner \d{4}/);
+    assert.doesNotMatch(prompt,/NOT_A_TRANSCRIPT|FOREIGN_TOPIC|OTHER_PRIVATE|日记本::|VCPForumLister|TransBase64|VCP记忆思维区/);
+    assert.ok(!JSON.stringify([works(),item()]).includes(marker));
+    await act(command('activityRenew',{until:req.until+60000}));
+    assert.equal(item().policy.nativeOwner,true);
+    assert.equal(item().policy.until,req.until+60000);
+});
+test('read-only time marker never triggers an automatic personal diary or topic read',async t=>{
+    const env=await memoryScenario(t,[quiet]);
+    const {replace}=await aliasOwner(t,env);
+    replace('role {{Date}} [[own日记本::Time]]');
+    fs.writeFileSync(env.notes+'/own/test.md','NOT_AUTOMATIC');
+    await env.open();
+    await wait(()=>env.item().outcome,'limited');
+    const text=env.provider.calls[0].messages[0].content;
+    assert.doesNotMatch(text,/NOT_AUTOMATIC|日记本::|recentTopic|recentDiary/);
+    assert.match(text,/M1/);
+});
+
+test('signed owner note is durable in one chat without a self-reply, prior grants stay private',async t=>{
+    const body='分享_'+randomUUID();
+    const {a,b,act,grant,item,f,works,provider,restart}=await ownerScenario(t,[
+        nativeCall('TopicSponsor',{command:'ReplyToTopic',message:body}),quiet]);
+    await assert.rejects(act({...grant(null),share:true}));
+    await act({...grant(),nativeOwner:true,share:true});
+    await wait(()=>item().outcome,'personal note');
+    const rows=()=>f.core.store.db.prepare('select conversation_id,role,content from messages').all();
+    const calls=f.core.store.db.prepare('select plugin_name,status,error_code from work_invocations').all();
+    assert.equal(item().outcome,'quiet',JSON.stringify([works()[0].error_code,calls,provider.calls.length]));
+    assert.equal(item().policy.recipient,a.key);
+    assert.equal(rows().length,1);
+    assert.equal(rows()[0].role,'assistant');
+    assert.equal(rows()[0].content,body);
+    assert.equal(rows()[0].conversation_id,a.key);
+    assert.equal(f.core.store.db.prepare('select count(*) n from works').get().n,1);
+    assert.equal(provider.calls.length,2);
+    assert.match(provider.calls[0].messages[0].content,/TopicSponsor/);
+    const stats=async owner=>(await f.core.trajectory.list(a,{principal:'desktop:test'},200,undefined,[],owner)).records;
+    assert.deepEqual(await stats(false),[]);
+    const traces=await stats(true);
+    assert.equal(traces.length,2);
+    for(const trace of traces){
+        assert.equal(trace.source.kind,'activity');
+        assert.equal(trace.source.metadataOnly,true);
+        assert.equal(trace.status,'completed');
+        assert.deepEqual(trace.request.messages,[]);
+        assert.ok(!trace.response?.text && !trace.response?.reasoningText && !trace.response?.toolCalls.length);
+        assert.ok(!JSON.stringify(trace).includes(body));
+    }
+    assert.throws(()=>f.core.commitments.progress.activity.noteText({command:'ReplyToTopic',message:body,topic_id:b.key},a));
+    await restart();
+    assert.equal(rows().length,1);
+});
+function mountNoteTimer(f,pm,now=Date.now){
+    const core=f.core,store=core.store;
+    const queue=f.directory+'/timed-contacts';
+    fs.mkdirSync(queue,{recursive:true});
+    const tasks=require(BOX+'/core/timedTasks').createTimedTasks({
+        queue,results:f.directory+'/timed-results',pluginManager:pm,now,
+        getActivity:()=>core.commitments.progress.activity,
+        resolveTopic:w=>core.resolveAcceptedTopic(w),findWork:id=>store.work(id),
+        findInvocation:(id,workId)=>store.db.prepare('select * from work_invocations where id=? and work_id=?').get(id,workId),
+        recordDispatch:(work,e)=>require(BOX+'/core/fileEffectFence').record(store,work,e),
+        settleDispatch:(work,e)=>store.db.prepare("update work_invocations set status=? where id=? and work_id=?").run(e.outcome,e.invocationId,work.id)
+    });
+    core.timedTasks=tasks;
+    core.runner.scheduleTimed=(...args)=>tasks.scheduleNative(...args);
+    return tasks;
+}
+for(const behavior of ['deliver','revoke','alter'])test('owner timer after restart: '+behavior,async t=>{
+    const due=Date.now()+30000;
+    const args={command:'ReplyToTopic',message:'scheduled note',timely_contact:new Date(due).toISOString()};
+    const {f,pm,act,grant,command,item,restart,a,works}=await ownerScenario(t,[nativeCall('TopicSponsor',args),quiet]);
+    const {queue}=mountNoteTimer(f,pm);
+    await act({...grant(),nativeOwner:true,share:true});
+    await wait(()=>item().outcome,'scheduled note');
+    assert.equal(item().outcome,'quiet',works()[0]?.error_code||'');
+    const files=fs.readdirSync(queue);
+    assert.equal(files.length,1);
+    const file=queue+'/'+files[0],task=JSON.parse(fs.readFileSync(file));
+    assert.equal(f.core.store.head(a.key),0);
+    await restart();
+    const tasks=mountNoteTimer(f,pm,()=>due+5000);
+    if(behavior==='revoke')await act(command('activityRevoke'));
+    if(behavior==='alter'){
+        task.tool_call.arguments.message='changed';
+        fs.writeFileSync(file,JSON.stringify(task));
+    }
+    await tasks.execute(task.taskId);
+    await tasks.execute(task.taskId);
+    const rows=f.core.store.db.prepare('select role,content from messages where conversation_id=?').all(a.key);
+    const result=JSON.parse(fs.readFileSync(f.directory+'/timed-results/'+files[0]));
+    assert.equal(result.state,behavior==='deliver'?'returned':'rejected',JSON.stringify(result));
+    assert.equal(rows.length,behavior==='deliver'?1:0);
+    if(rows.length)assert.equal(rows[0].content,'scheduled note');
+    assert.equal(works().length,1);
+});
+
+test('owner LightMemo uses only the bound diary, including sparse-tag native KNN fallback',async t=>{
+    const {pm,provider,start,item}=await ownerScenario(t,[
+        nativeCall('LightMemo',{query:'receipt',search_all_knowledge_bases:'true'}),quiet]);
+    const light=new (require(BOX+'/Plugin/LightMemo/LightMemo').constructor)();
+    const seen=[];let embeddings=0;
+    light.getSingleEmbedding=async()=>{embeddings++;return [1,0]};
+    light.vectorDBManager={async executeLightMemoQuery(query,options){
+        seen.push([options.engineMode,options.scope.exactDiaryNames,options.scope.searchAll]);
+        if(seen.length===1)throw Object.assign(Error('warped insufficient joint coverage'),{code:'GenericFailure'});
+        return {results:[{dbName:'own',text:'LOCAL_MARK_931',id:4,score:0.95}]};
+    }};
+    pm.plugins.set('LightMemo',JSON.parse(fs.readFileSync(BOX+'/Plugin/LightMemo/plugin-manifest.json.block')));
+    pm.serviceModules.set('LightMemo',{module:light});
+    t.after(()=>{pm.serviceModules.delete('LightMemo');pm.plugins.delete('LightMemo')});
+    await start();await wait(()=>item().outcome,'personal recall');
+    assert.deepEqual(seen,[['rivermemo',['own'],false],['knn',['own'],false]]);
+    assert.equal(embeddings,1);
+    assert.ok(JSON.stringify(provider.calls.at(-1).messages.at(-1)).includes('LOCAL_MARK_931'));
+});
+test('signer rejects an unrequested note grant or a different recipient',()=>{
+    const {decision}=require('../../apps/desktop/modules/services/trustedConversation/activity.cjs');
+    const r={kind:'activityGrant',operationId:randomUUID(),expected:0,until:Date.now()+90000,at:null,nativeOwner:true};
+    const topic='local_'+'a'.repeat(64);
+    const d={domain:randomUUID(),policy:{model:'synthetic',endpoint:'https://example.org/v1/chat/completions',
+        until:r.until,nativeOwner:true,contact:'owner-topic',recipient:topic}};
+    assert.throws(()=>decision({topic},r,d));
+    assert.throws(()=>decision({topic:topic.replace('a'.repeat(64),'b'.repeat(64))},{...r,share:true},d));
+    assert.equal(decision({topic},{...r,share:true},d).policy.recipient,topic);
+});
+
+test('wake continuity: signed notes survive restart and regrant, later human turns are distinct from peer or deleted messages',async t=>{
+    const ask=message=>nativeCall('TopicSponsor',{command:'ReplyToTopic',message});
+    const answers=[ask('first invitation'),quiet,ask('a correction'),quiet];
+    const {a,c,f,item,grant,act,command,provider,send,restart}=await ownerScenario(t,answers);
+    const wake=async first=>{
+        await act(first?{...grant(660),nativeOwner:true,share:true}:command('activityWindow',{at:Date.now()+660}));
+        await wait(()=>item().outcome,'wake');
+        assert.equal(item().outcome,'quiet');
+        const prompt=provider.calls.at(-1).messages[0].content;
+        return JSON.parse(prompt.split('\n').at(-1));
+    };
+    const start=await wake(true);
+    assert.equal(start.myNotes,undefined);
+    await restart();
+    const again=await wake(false);
+    assert.deepEqual(again.myNotes.map(n=>n.note.text),['first invitation']);
+    assert.equal(again.myNotes[0].userAfter.length,0);
+    assert.deepEqual(again.lastActivity.tools,[{tool:'TopicSponsor',kind:'call',status:'returned',n:1}]);
+    answers.push('other reply','human reply',quiet,quiet);
+    await send(c,'NOT_MY_TOPIC');
+    const human=await send(a,'this evening is busy');
+    const db=f.core.store.db;
+    const notice=id=>f.core.store.insertMessage({id,key:a.key,role:'user',content:'NOT_A_HUMAN',senderName:'Notice'});
+    notice('fixture-notice');
+    await act(command('activityRevoke'));
+    const next=await wake(true);
+    assert.deepEqual(next.myNotes.map(n=>n.note.text),['first invitation','a correction']);
+    assert.deepEqual(next.myNotes.map(n=>n.userAfter.map(m=>m.text)),[[],['this evening is busy']]);
+    assert.equal(next.lastActivity.choice,'quiet');
+    assert.equal(next.myNotes.at(-1).userAfter[0].myReply.text,'human reply');
+    assert.doesNotMatch(JSON.stringify(next),/NOT_MY_TOPIC|NOT_A_HUMAN/);
+    db.prepare('UPDATE messages SET deleted=1 WHERE id=? OR content=?').run(human,'a correction');
+    const after=await wake(false);
+    assert.deepEqual(after.myNotes.map(n=>n.note.text),['first invitation']);
+    assert.equal(after.myNotes[0].userAfter.length,0);
+    assert.doesNotMatch(JSON.stringify(after),/this evening is busy|a correction/);
+});
+
+test('a single explicit rest choice survives prose or single quotes without recording prose or guessing',()=>{
+    const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+    const record=value=>JSON.parse(PersonalTurn.prototype.record.call({ownerAuthority:{},current(){},unfinished(){return false}},value));
+    const rest='{"choice":"rest","minutes":1}';
+    for(const text of [rest, "REMEMBER_NOTHING\n\n"+rest, "{'choice': 'rest', 'minutes': 1}"]){
+        const result=record(text);
+        assert.equal(result.choice,'rest');
+        assert.equal(result.next-result.at,60000);
+        assert.deepEqual(Object.keys(result),['choice','at','next']);
+    }
+    for(const text of [rest+'\n\n'+rest,'{"choice":"done"}\n\n'+rest, '试试 '+rest,
+        '休息一分钟',"{'choice': 'rest', 'minutes': 0}", "{'choice': 'rest', 'minutes': 43201}"]){
+        assert.equal(record(text).next,undefined);
+    }
+});
+
+for(const external of [false,true])test('wake continuity: own update of the injected diary '+(external?'cannot bless a later external edit':'refreshes the next request'),async t=>{
+    const target='yesterday: waiting for the response',replace='today: response received, continue the blue border';
+    const env=await ownerScenario(t,[nativeCall('DailyNote',{command:'update',target,replace}),quiet]);
+    const {start,item,notes,provider,works}=env;
+    (await aliasOwner(t,env)).replace('test [[own日记本::Time]]');
+    const path=notes+'/own/2026-01-01-12_00_00.txt';
+    fs.writeFileSync(path,target);
+    if(external){
+        const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+        const seal=PersonalTurn.prototype.seal;
+        t.mock.method(PersonalTurn.prototype,'seal',function(url,raw){
+            if(this.revisedDiary!==undefined)fs.writeFileSync(path,'EXTERNAL_UPDATE');
+            return seal.call(this,url,raw);
+        });
+    }
+    await start();await wait(()=>item().outcome,'updated journal');
+    const quote=i=>JSON.parse(provider.calls[i].messages[0].content.split('\n').at(-1)).recentDiary;
+    assert.equal(quote(0),target);
+    if(external){
+        assert.equal(fs.readFileSync(path,'utf8'),'EXTERNAL_UPDATE');
+        assert.equal(provider.calls.length,1);
+        assert.notEqual(item().outcome,'quiet');
+    }else{
+        assert.equal(fs.readFileSync(path,'utf8'),replace);
+        assert.equal(item().outcome,'quiet',JSON.stringify(works().map(w=>w.error_code)));
+        assert.equal(quote(1),replace);
+        assert.equal(provider.calls.length,2);
+    }
+    assert.ok(!JSON.stringify([works(),item()]).includes(replace));
+});

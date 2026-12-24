@@ -6,8 +6,7 @@
 // ========== 全局状态 ==========
 const api = window.utilityAPI || window.electronAPI;
 
-let apiAuthHeader = null;
-let serverBaseUrl = '';
+let admin = null;
 let forumConfig = null;
 let currentFolder = '';
 let allMemos = [];
@@ -111,24 +110,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 async function initApp() {
     try {
-        // 1. 获取服务器地址
-        const settings = await api.loadSettings();
-        if (!settings?.vcpServerUrl) {
-            alert('请先在主设置中配置 VCP 服务器 URL');
-            return;
-        }
-        serverBaseUrl = globalThis.vcpServerRoutes.normalizeVcpServerUrl(settings.vcpServerUrl);
-        if (!serverBaseUrl) throw new Error('Invalid VCP server address');
-        if (!serverBaseUrl.endsWith('/')) serverBaseUrl += '/';
-
-        // 2. 读取论坛配置获取 Auth
-        forumConfig = await api.loadForumConfig();
-        if (forumConfig && forumConfig.username && forumConfig.password) {
-            apiAuthHeader = `Basic ${btoa(`${forumConfig.username}:${forumConfig.password}`)}`;
-        } else {
-            alert('未找到论坛模块的登录配置，请先在论坛模块登录。');
-            return;
-        }
+        admin = await globalThis.vcpServerRoutes.adminConnection(api);
+        forumConfig = { replyUsername: admin.paired ? (await api.loadSettings())?.userName : admin.replyUsername };
 
         // 3. 加载配置
         const memoConfig = await api.loadMemoConfig();
@@ -149,6 +132,7 @@ async function initApp() {
 
     } catch (error) {
         console.error('初始化失败:', error);
+        memoGridEl.textContent = error.message || '文脉连接失败';
     }
 }
 
@@ -500,17 +484,7 @@ function showContextMenu(e, items) {
 
 // ========== API 调用 ==========
 async function apiFetch(endpoint, options = {}) {
-    if (!apiAuthHeader) throw new Error('未认证');
-
-    const response = await fetch(`${serverBaseUrl}admin_api/dailynotes${endpoint}`, {
-        ...options,
-        headers: {
-            'Authorization': apiAuthHeader,
-            'Content-Type': 'application/json',
-            ...(options.headers || {})
-        }
-    });
-
+    const response = await admin.request('/dailynotes' + endpoint, options);
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
         let msg = err.error || `API 错误: ${response.status}`;
@@ -539,6 +513,12 @@ async function loadFolders() {
         }
     } catch (error) {
         console.error('加载文件夹失败:', error);
+        folderListEl.textContent = '文件夹加载失败';
+        memoGridEl.textContent = error.message || '无法连接日记服务';
+        const retry = document.createElement('button');
+        retry.textContent = '重试';
+        retry.onclick = () => { retry.disabled = true; void loadFolders(); };
+        folderListEl.appendChild(retry);
     }
 }
 
@@ -703,7 +683,6 @@ async function loadMemos(folderName) {
         memoGridEl.innerHTML = '<div style="padding: 20px;">加载中...</div>';
         const data = await apiFetch(`/folder/${encodeURIComponent(folderName)}`);
         const memos = data.memos || data.notes || [];
-        console.log('[MemoCenter] Raw data from folder API:', memos);
         allMemos = memos; // 更新全局变量，修复批量管理模式显示为空的问题
         renderMemos(memos);
     } catch (error) {
@@ -1144,19 +1123,9 @@ async function handleDeleteFolder(folderName) {
     if (!confirmed) return;
 
     try {
-        const response = await fetch(`${serverBaseUrl}admin_api/dailynotes/folder/delete`, {
-            method: 'POST',
-            headers: {
-                'Authorization': apiAuthHeader,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ folderName })
+        await apiFetch('/folder/delete', {
+            method: 'POST', body: JSON.stringify({ folderName })
         });
-
-        const data = await response.json();
-        if (!response.ok) {
-            throw new Error(data.error || data.message || '删除失败');
-        }
 
         await customAlert('文件夹已成功删除', '成功');
         if (currentFolder === folderName) {
@@ -1188,6 +1157,12 @@ async function handleDeleteMemo() {
     }
 }
 
+async function sendMemoRequest(tool,args,options={}) {
+    if (!admin.paired) return globalThis.vcpServerRoutes.postHumanTool(await api.loadSettings(),tool,args,options);
+    const path = tool==='DailyNote'?'/dailynotes/create':'/dailynotes/semantic-search';
+    return admin.request(path,{...options,method:'POST',body:JSON.stringify(args)});
+}
+
 async function handleCreateMemo() {
     const date = newMemoDateInput.value;
     const maid = newMemoMaidInput.value.trim();
@@ -1206,8 +1181,7 @@ async function handleCreateMemo() {
     submitBtn.textContent = '正在发布...';
 
     try {
-        const settings = await api.loadSettings();
-        const res = await globalThis.vcpServerRoutes.postHumanTool(settings, 'DailyNote', {
+        const res = await sendMemoRequest('DailyNote', {
             command: 'create',
             maid,
             Date: date,
@@ -1290,12 +1264,10 @@ async function performSemanticSearch(query) {
     // 捕获当前的 abort controller 本地引用，防止竞态
     const myAbortController = searchAbortController;
     try {
-        const settings = await api.loadSettings();
-
         // 竞态检查：如果在 await 期间有新搜索发起，放弃当前搜索
         if (myAbortController.signal.aborted || myAbortController !== searchAbortController) return;
 
-        const res = await globalThis.vcpServerRoutes.postHumanTool(settings, 'LightMemo', {
+        const res = await sendMemoRequest('LightMemo', {
             maid: 'Memo',
             query,
             k: 10,

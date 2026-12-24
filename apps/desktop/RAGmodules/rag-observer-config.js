@@ -37,11 +37,53 @@ class RAGObserverConfig {
         }
     }
 
+    receiveInfo(data) {
+        const type = data.type;
+        if (type === 'RAG_RETRIEVAL_DETAILS' ||
+            type === 'META_THINKING_CHAIN' ||
+            type === 'AGENT_PRIVATE_CHAT_PREVIEW' ||
+            type === 'AI_MEMO_RETRIEVAL' ||
+            type === 'DailyNote' ||
+            data.source === 'AgentAssistant' ||
+            (type && type.startsWith('AGENT_DREAM_'))) {
+            if (window.startSpectrumAnimation) {
+                window.startSpectrumAnimation(3000);
+            }
+            displayRagInfo(data);
+        }
+    }
+
+    retryPaired() {
+        this.isConnecting=false;
+        updateStatus('closed','Core 信息流已断开');
+        this.reconnect();
+    }
+
+    startPaired(api) {
+        this.paired=api;
+        api.onNativeInfo(({state,data,notification})=>{
+            if(state==='closed')return this.retryPaired();
+            if(state==='open'){
+                this.reconnectAttempts=0;
+                this.isConnecting=false;
+                updateStatus('open','VCPInfo 已连接！');
+                return;
+            }
+            if(notification&&this.isNotificationChannelEnabled)displayRagInfo(notification);
+            if(data)this.receiveInfo(data);
+        });
+    }
+
     // 自动连接WebSocket
     autoConnect(isReconnect = false) {
         if (this.isConnecting) return;
         this.isConnecting = true;
 
+        if(this.paired){
+            updateStatus('connecting','正在连接 Core 信息流');
+            this.paired.openNativeObserver().then(ok=>{if(!ok)this.retryPaired();},()=>this.retryPaired());
+            return;
+        }
         const settings = this.loadSettings();
         
         // Theme is now handled by the async DOMContentLoaded listener.
@@ -81,19 +123,7 @@ class RAGObserverConfig {
                 
                 // 性能优化：移除高频DEBUG日志，减少console开销
                 // 检查是否为RAG、元思考链、Agent私聊预览或Agent梦境的详细信息
-                const type = data.type;
-                if (type === 'RAG_RETRIEVAL_DETAILS' ||
-                    type === 'META_THINKING_CHAIN' ||
-                    type === 'AGENT_PRIVATE_CHAT_PREVIEW' ||
-                    type === 'AI_MEMO_RETRIEVAL' ||
-                    type === 'DailyNote' ||
-                    data.source === 'AgentAssistant' ||
-                    (type && type.startsWith('AGENT_DREAM_'))) {
-                    if (window.startSpectrumAnimation) {
-                        window.startSpectrumAnimation(3000);
-                    }
-                    displayRagInfo(data);
-                }
+                this.receiveInfo(data);
             } catch (e) {
                 console.error('解析消息失败:', e);
             }
@@ -213,6 +243,7 @@ class RAGObserverConfig {
     setNotificationChannelEnabled(enabled) {
         const nextEnabled = !!enabled;
         this.isNotificationChannelEnabled = nextEnabled;
+        if(this.paired)return;
 
         if (!nextEnabled) {
             this.vcpLogReconnectAttempts = 0;
@@ -304,7 +335,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     window.sendVcpLogMessageFromObserver = (data) => config.sendVcpLogMessage(data);
     window.setNotificationChannelEnabledFromObserver = (enabled) => config.setNotificationChannelEnabled(enabled);
 
-    // Now connect to WebSocket
+    const api=window.utilityAPI || window.electronAPI;
+    if((await api?.nativeAppRequest?.({}))?.paired)config.startPaired(api);
     config.autoConnect();
 
     // --- Platform Detection ---

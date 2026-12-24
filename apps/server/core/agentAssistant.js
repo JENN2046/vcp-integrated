@@ -47,7 +47,13 @@ class CoreAgentAssistant {
             parentFence();
             if (this.closed || !this.resolveAcceptedTopic(work)) throw failure('CORE_AA_REQUEST_FENCED');
         };
+        const research=native.currentResearch();
         const body = structuredClone(packet);
+        if (research) {
+            research.assertPeer(agent);
+            body.max_tokens=Math.min(body.max_tokens,3200);
+            body.stream=false;
+        }
         fence();
         const config = createWorkAuthority(this.grantsForTopic?.(topic) || this.readNativeGrants, topic.workspace,
             'aa:' + agent.baseName, fence, persona);
@@ -63,7 +69,9 @@ class CoreAgentAssistant {
                 kind: 'agentAssistant', agentId: 'aa:' + agent.baseName, agentName: agent.name, invocationId: identity.invocationId
             })
         }, async () => {
-            await this.chat.executeTurn({ body, signal, clientIp: null, admittedAgentAssistant: true }, sink);
+            await this.chat.executeTurn({ body, signal, clientIp: null, admittedAgentAssistant: true,
+                ...(research&&{authorizeTextAttempt:(url,raw)=>{fence();research.assertPeer(agent);research.seal(url,raw,true);}})
+            }, sink);
             if (typeof committed !== 'string') throw failure(sink.errorCode || 'CORE_AA_REQUEST_UNCONFIRMED');
             return { data: { model: packet.model, choices: [{ message: { content: committed } }] } };
         });
@@ -128,13 +136,14 @@ class CoreAgentAssistant {
         this.store.db.prepare("INSERT INTO core_aa_tasks(id,work_id,invocation_id,identity_json,state) VALUES(?,?,?,?,'accepted')")
             .run(identity.nativeTaskId, work.id, identity.invocationId, JSON.stringify(identity));
         this.update(work, identity, { state: 'accepted' });
+        const delegation=native.currentDelegation();
         return {
             identity, core: true, observe: value => {
                 this.update(work,identity,value);
                 if (value.state==='completed') this.highlights?.start(work.id);
             },
             requests: {
-                execute: body => this.runRound(work, identity, body, persona, grantReader),
+                execute: body => this.runRound(work, identity, body, persona, grantReader, delegation),
                 confirmFinal: requestId => {
                     const unresolved = this.store.db.prepare("SELECT 1 FROM core_aa_attempts WHERE task_id=? AND state='dispatched'").get(identity.nativeTaskId);
                     if (unresolved || requestId && !this.store.db.prepare('SELECT 1 FROM core_aa_attempts WHERE task_id=? AND id=?')
@@ -155,7 +164,7 @@ class CoreAgentAssistant {
         if (row.state !== state) this.publish(work.conversation_id, 'native_task', { workId: work.id, taskId: row.id, state });
     }
 
-    async runRound(work, identity, packet, persona, grantReader) {
+    async runRound(work, identity, packet, persona, grantReader, delegation) {
         const taskId = identity.nativeTaskId, id = packet.requestId;
         if (typeof id !== 'string' || !id.startsWith(taskId + '-round-')) throw failure('CORE_AA_REQUEST_IDENTITY_INVALID');
         const controller = new AbortController();
@@ -189,6 +198,8 @@ class CoreAgentAssistant {
         const body = structuredClone(packet);
         try {
             await native.runCoreTurn({
+                toolBindings: JSON.parse(work.frozen_config_json || '{}').toolBindings,
+                ...(delegation&&{delegation,textOnly:true}),
                 coreNativeAuthority: createWorkAuthority(grantReader, topic.workspace,
                     'aa:' + identity.agentBaseName, fence, persona),
                 ...(persona?.prompt !== undefined && { agentAlias: persona.alias, agentPrompt: persona.prompt }),
@@ -198,12 +209,14 @@ class CoreAgentAssistant {
                     invocationId: identity.invocationId, nativeTaskId: taskId
                 }),
                 bridge: {
-                    onToolDispatch: ({ invocationId }) => {
+                    onToolDispatch: ({ invocationId, effectScope }) => {
                         fence();
+                        if (effectScope) require('./fileEffectFence').check(this.store, effectScope);
                         this.store.db.prepare("INSERT INTO core_aa_attempts VALUES(?,?,'dispatched')")
                             .run(invocationId, taskId);
                     },
-                    onToolSettled: ({ invocationId }) => {
+                    onToolSettled: ({ invocationId, outcome }) => {
+                        if (outcome === 'unknown') return; // retain the task's original dispatched attempt
                         const saved = this.store.db.prepare(
                             "UPDATE core_aa_attempts SET state='settled' WHERE id=? AND task_id=? AND state='dispatched'"
                         ).run(invocationId, taskId);

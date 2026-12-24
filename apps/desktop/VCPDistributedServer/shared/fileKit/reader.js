@@ -4,7 +4,7 @@
 
 const fs = require('fs').promises;
 const path = require('path');
-const { detectEncoding, applyLineRangeToContent, formatFileSize, markdownFence, languageOf, numberLines, splitLines } = require('./text');
+const { decodeText, detectEncoding, applyLineRangeToContent, formatFileSize, markdownFence, languageOf, numberLines, splitLines } = require('./text');
 const { isBinaryExtension, readBinaryAsContent } = require('./binaryReader');
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
@@ -88,7 +88,7 @@ async function readFileRaw(filePath, options = {}) {
         text = await extractDocumentText(filePath, buffer);
     } else {
         encodingInfo = detectEncoding(buffer);
-        text = buffer.toString(encoding);
+        text = decodeText(buffer, encoding);
         if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
     }
     const sliced = applyLineRangeToContent(text, lines);

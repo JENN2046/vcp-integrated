@@ -3,8 +3,7 @@
 const api = window.utilityAPI || window.electronAPI;
 
 // ========== Global State ==========
-let apiAuthHeader = null;
-let serverBaseUrl = '';
+let admin = null;
 let agentsList = []; // Local agents list for avatars
 let avatarCache = {};
 let avatarPendingCache = new Map();
@@ -130,7 +129,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         await loadLocalAgentsList();
         await initializeApi();
 
-        if (apiAuthHeader) {
+        if (admin) {
             refreshAllData();
             // Start auto-refresh for status
             setInterval(fetchFAStatus, 15000);
@@ -224,45 +223,18 @@ function setupModals() {
 // ========== Networking Setup ==========
 async function initializeApi() {
     try {
-        const settings = await api.loadSettings();
-        if (!settings?.vcpServerUrl) {
-            connectionStatus.textContent = '❌ 未配置 URL';
-            connectionStatus.className = 'status-indicator error';
-            return;
-        }
-
-        serverBaseUrl = globalThis.vcpServerRoutes.normalizeVcpServerUrl(settings.vcpServerUrl);
-        if (!serverBaseUrl) throw new Error('Invalid VCP server address');
-        if (!serverBaseUrl.endsWith('/')) serverBaseUrl += '/';
-        
-        // Use the same Basic Auth as the forum module since they all share /admin_api
-        const forumConfig = await api?.loadForumConfig();
-        if (forumConfig && forumConfig.username && forumConfig.password) {
-            apiAuthHeader = `Basic ${btoa(`${forumConfig.username}:${forumConfig.password}`)}`;
-            connectionStatus.textContent = '● 已连接 (Admin)';
-            connectionStatus.className = 'status-indicator connected';
-        } else {
-            connectionStatus.textContent = '⚠️ 凭证缺失 (需在Forum页登录)';
-            connectionStatus.className = 'status-indicator warning';
-        }
+        admin = await globalThis.vcpServerRoutes.adminConnection(api);
+        connectionStatus.textContent = admin.paired ? '● 已连接 (Core Owner)' : '● 已连接 (Admin)';
+        connectionStatus.className = 'status-indicator connected';
     } catch (error) {
-        connectionStatus.textContent = '❌ 初始化失败';
+        admin = null;
+        connectionStatus.textContent = error.message || '初始化失败';
         connectionStatus.className = 'status-indicator error';
     }
 }
 
 async function apiFetch(endpoint, options = {}) {
-    if (!apiAuthHeader) throw new Error('Auth Missing: 请前往内网论坛页面完成管理员登录以继承凭证');
-    
-    const response = await fetch(`${serverBaseUrl}admin_api${endpoint}`, {
-        ...options,
-        headers: {
-            'Authorization': apiAuthHeader,
-            'Content-Type': 'application/json',
-            ...(options.headers || {})
-        }
-    });
-
+    const response = await admin.request(endpoint, options);
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
         throw new Error(err.message || `API Error: ${response.status}`);

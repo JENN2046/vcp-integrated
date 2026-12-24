@@ -292,6 +292,12 @@ class ToolExecutor {
     nativeExecution.assertToolsAllowed(name, args);
     const residentProposalCall = isResidentProposalCall(toolCall);
 
+    // Keep the native call ID and return a normal per-call correction even
+    // after an earlier tool succeeded. Never replay a whole batch here.
+    if (toolCall[NATIVE_CALL_ID] && !residentProposalCall) {
+      const issue = protocolCorrection.nativeFormatIssue(name, args);
+      if (issue) return this._createErrorResult('vcptools', issue);
+    }
     if (toolCall[JEV_PLANNING_ERROR]) {
       return this._createErrorResult(name, toolCall[JEV_PLANNING_ERROR]);
     }
@@ -595,7 +601,7 @@ class ToolExecutor {
     if (result && typeof result === 'object' && result.__vcpArcheryNoReplySilent) {
       try {
         const vcpLogFunctions = this.pluginManager?.getVCPLogFunctions?.();
-        if (!nativeExecution.isInlineAssistant() && typeof vcpLogFunctions?.pushVcpInfo === 'function') {
+        if (!nativeExecution.isInlineAssistant() && !nativeExecution.currentResearch() && !nativeExecution.currentDelegation() && typeof vcpLogFunctions?.pushVcpInfo === 'function') {
           vcpLogFunctions.pushVcpInfo({
             type: 'TOOL_NO_REPLY_ACCEPTED',
             toolName,
@@ -773,7 +779,7 @@ class ToolExecutor {
   }
 
   _broadcast(toolName, status, content) {
-    if (nativeExecution.isInlineAssistant()) return;
+    if (nativeExecution.isInlineAssistant() || nativeExecution.currentResearch() || nativeExecution.currentDelegation()) return;
     if (nativeExecution.isCoreTurn() && ['AgentAssistant','ToolCallRecordQuery'].includes(toolName)) content = undefined;
     this.webSocketServer?.broadcast?.({
       type: 'vcp_log',

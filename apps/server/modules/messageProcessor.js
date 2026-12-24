@@ -895,6 +895,13 @@ async function injectStaticPluginPlaceholders(text, context = {}) {
     }
 
     for (const [placeholder, entry] of staticPlaceholderValues.entries()) {
+        // In isolated Windows sessions these are projected by Core for the
+        // addressed owner. Never fall back to another desktop's global cache.
+        if (pluginManager.scopedChatRoomViewer &&
+            /^VCPChat(?:Status|Theme|SessionWatcher|Agent|SessionTimeElapsed|GroupSessionWatcher)$/.test(placeholder)) {
+            processedText = processedText.replaceAll('{{'+placeholder+'}}', '[当前请求无此客户端信息]');
+            continue;
+        }
         // 只处理当前文本实际包含的占位符，避免无效的动态折叠计算。
         const fullPlaceholder = `{{${placeholder}}}`;
         if (!processedText.includes(fullPlaceholder)) {
@@ -973,6 +980,38 @@ async function injectStaticPluginPlaceholdersInMessages(messages, context = {}) 
     }
 
     return messages;
+}
+
+function replaceTimeVariables(processedText, now = new Date(), DEBUG_MODE = false) {
+    if (DEBUG_MODE) {
+        console.log(`[TimeVar] Raw Date: ${now.toISOString()}`);
+        console.log(`[TimeVar] Default Timezone (for internal use): ${DEFAULT_TIMEZONE}`);
+        console.log(`[TimeVar] Report Timezone (for AI prompt): ${REPORT_TIMEZONE}`);
+    }
+    // 使用 REPORT_TIMEZONE 替换时间占位符；REPORT_TIMEZONE 未配置时回退 DEFAULT_TIMEZONE
+    const date = now.toLocaleDateString('zh-CN', { timeZone: REPORT_TIMEZONE });
+    processedText = processedText.replace(/\{\{Date\}\}/g, date);
+    const time = now.toLocaleTimeString('zh-CN', { timeZone: REPORT_TIMEZONE });
+    processedText = processedText.replace(/\{\{Time\}\}/g, time);
+    const today = now.toLocaleDateString('zh-CN', { weekday: 'long', timeZone: REPORT_TIMEZONE });
+    processedText = processedText.replace(/\{\{Today\}\}/g, today);
+
+    // 农历/节气也必须按同一报告时区取年月日，不能使用服务器宿主机本地时区
+    const dateParts = new Intl.DateTimeFormat('zh-CN', {
+        timeZone: REPORT_TIMEZONE,
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric'
+    }).formatToParts(now);
+    const year = Number(dateParts.find(part => part.type === 'year')?.value);
+    const month = Number(dateParts.find(part => part.type === 'month')?.value);
+    const day = Number(dateParts.find(part => part.type === 'day')?.value);
+    const lunarDate = lunarCalendar.getLunar(year, month, day);
+    let yearName = lunarDate.lunarYear.replace('年', '');
+    let festivalInfo = `${yearName}${lunarDate.zodiac}年${lunarDate.dateStr}`;
+    if (lunarDate.solarTerm) festivalInfo += ` ${lunarDate.solarTerm}`;
+    processedText = processedText.replace(/\{\{Festival\}\}/g, festivalInfo);
+    return processedText;
 }
 
 async function replaceOtherVariables(text, model, role, context) {
@@ -1121,35 +1160,7 @@ async function replaceOtherVariables(text, model, role, context) {
             }
         }
 
-        const now = new Date();
-        if (DEBUG_MODE) {
-            console.log(`[TimeVar] Raw Date: ${now.toISOString()}`);
-            console.log(`[TimeVar] Default Timezone (for internal use): ${DEFAULT_TIMEZONE}`);
-            console.log(`[TimeVar] Report Timezone (for AI prompt): ${REPORT_TIMEZONE}`);
-        }
-        // 使用 REPORT_TIMEZONE 替换时间占位符；REPORT_TIMEZONE 未配置时回退 DEFAULT_TIMEZONE
-        const date = now.toLocaleDateString('zh-CN', { timeZone: REPORT_TIMEZONE });
-        processedText = processedText.replace(/\{\{Date\}\}/g, date);
-        const time = now.toLocaleTimeString('zh-CN', { timeZone: REPORT_TIMEZONE });
-        processedText = processedText.replace(/\{\{Time\}\}/g, time);
-        const today = now.toLocaleDateString('zh-CN', { weekday: 'long', timeZone: REPORT_TIMEZONE });
-        processedText = processedText.replace(/\{\{Today\}\}/g, today);
-
-        // 农历/节气也必须按同一报告时区取年月日，不能使用服务器宿主机本地时区
-        const dateParts = new Intl.DateTimeFormat('zh-CN', {
-            timeZone: REPORT_TIMEZONE,
-            year: 'numeric',
-            month: 'numeric',
-            day: 'numeric'
-        }).formatToParts(now);
-        const year = Number(dateParts.find(part => part.type === 'year')?.value);
-        const month = Number(dateParts.find(part => part.type === 'month')?.value);
-        const day = Number(dateParts.find(part => part.type === 'day')?.value);
-        const lunarDate = lunarCalendar.getLunar(year, month, day);
-        let yearName = lunarDate.lunarYear.replace('年', '');
-        let festivalInfo = `${yearName}${lunarDate.zodiac}年${lunarDate.dateStr}`;
-        if (lunarDate.solarTerm) festivalInfo += ` ${lunarDate.solarTerm}`;
-        processedText = processedText.replace(/\{\{Festival\}\}/g, festivalInfo);
+        processedText = replaceTimeVariables(processedText, new Date(), DEBUG_MODE);
 
         // 默认保持历史行为；主请求管线可通过 deferStaticPluginPlaceholders
         // 将静态/混合/分布式插件占位符延迟到可排序的虚拟阶段。
@@ -1157,7 +1168,15 @@ async function replaceOtherVariables(text, model, role, context) {
             processedText = await injectStaticPluginPlaceholders(processedText, context);
         }
 
-        const individualPluginDescriptions = pluginManager.getIndividualPluginDescriptions();
+        const toolScope = pluginManager.requestToolScope?.() || pluginManager;
+        const individualPluginDescriptions = toolScope.getIndividualPluginDescriptions();
+        // Send exactly one syntax guide, selected from the actual request.
+        if (processedText.includes('{{VCPToolCallFormat}}')) {
+            const format = context.hostedNativeFc
+                ? '使用 vcptools 函数，每次传一个 JSON 对象，tool_name、command 和业务参数同级。查用法示例：{"tool_name":"ToolQuery","targetTool":"FileOperator","targetCommand":"ReadFile"}。说明中的文本协议示例仅供参考，参数值直接用 JSON 原值，不复制任何包裹标记。'
+                : '文本调用示例：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ToolQuery「末」,\ntargetTool:「始」FileOperator「末」,\ntargetCommand:「始」ReadFile「末」\n<<<[END_TOOL_REQUEST]>>>\n每个工具单独一块，参数逐行用「始」「末」包裹，复杂正文可用「始ESCAPE」「末ESCAPE」。';
+            processedText = processedText.replaceAll('{{VCPToolCallFormat}}', format);
+        }
         if (processedText.includes('{{VCPDynamicTools}}')) {
             if (context.expandedGlobalPlaceholders && context.expandedGlobalPlaceholders.has('VCPDynamicTools')) {
                 processedText = processedText.replaceAll('{{VCPDynamicTools}}', '');
@@ -1166,7 +1185,7 @@ async function replaceOtherVariables(text, model, role, context) {
                 try {
                     dynamicToolsText = await dynamicToolRegistry.buildInjection({
                         messages: context.messages || context.originalMessages || [],
-                        pluginManager,
+                        pluginManager: toolScope,
                         debugMode: DEBUG_MODE
                     });
                 } catch (error) {
@@ -1324,6 +1343,7 @@ module.exports = {
     // 导出主函数，并重命名旧函数以供内部调用
     replaceAgentVariables: resolveAllVariables,
     replaceOtherVariables,
+    replaceTimeVariables,
     injectStaticPluginPlaceholders,
     injectStaticPluginPlaceholdersInMessages,
     replacePriorityVariables,

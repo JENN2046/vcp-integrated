@@ -7,6 +7,7 @@ const SR = require('./symbolResolver');
 
 const BLOCK_FIELDS = ['target', 'start', 'end', 'lines', 'symbol', 'range', 'line', 'pick', 'expect'];
 const KIND_BY_COMMAND = {
+    applygroup: 'applyGroup',
     createfile: 'create',
     removefile: 'remove',
     movefile: 'move',
@@ -113,6 +114,16 @@ function common(command, context) {
 function buildFileRequest(command, context, rawArgs) {
     const args = A.lowerKeys(rawArgs || {});
     const { key, params } = common(command, context);
+
+    if (key === 'applygroup') {
+        if (!/^[a-f0-9]{64}$/.test(params.operationId) || !Array.isArray(args.changes)
+            || args.changes.length < 2 || args.changes.length > 8 || !params.maid || params.todo !== undefined) {
+            throw new Error('Invalid ApplyGroup identity or scope');
+        }
+        // Keep the signed array order, replacement bytes and digests intact.
+        params.changes = Object.freeze(args.changes.map(change => Object.freeze({ ...change })));
+        return { method: 'file.execute', params: Object.freeze(params) };
+    }
 
     if (key === 'createfile') {
         params.filePath = requiredText(A.str(args, 'path', 'file', 'filePath'), 'filePath');

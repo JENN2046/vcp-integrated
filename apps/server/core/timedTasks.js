@@ -23,7 +23,7 @@ async function load(root, id) {
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
-function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWork, findInvocation, readNativeGrants, grantsForTopic, nativeContext, recordDispatch, settleDispatch, observe, canDispatch = () => true, now = Date.now }) {
+function createTimedTasks({ queue, results, pluginManager, getActivity, resolveTopic, findWork, findInvocation, readNativeGrants, grantsForTopic, nativeContext, recordDispatch, settleDispatch, observe, canDispatch = () => true, now = Date.now }) {
     const running = new Map();
     const pendingApprovals = new Map();
     const taskKey = task => identify(task.conversation, task.principal, task.requestId);
@@ -68,7 +68,12 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
         } catch (error) {
             return { state: 'rejected', code: error.code || 'CORE_TIMED_SPEAKER_UNAVAILABLE' };
         }
-        const topic = work && resolveTopic(work, identity.speaker);
+        const personal=work?.principal.startsWith('r3:activity:');
+        const resolve=current=>{
+            try { return personal ? getActivity?.()?.timedTarget(current,task) : resolveTopic(current, identity.speaker); }
+            catch { return null; }
+        };
+        const topic = work && resolve(work);
         if (!topic || work.principal !== task.principal || work.conversation_id !== task.conversation) {
             return { state: 'rejected', code: 'WORK_AUTHORITY_REVOKED' };
         }
@@ -80,7 +85,7 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
         const fence = () => {
             const fresh = findWork(work.id);
             if (!canDispatch() || !fresh || ['cancelled','cancelling','failed','review_required','review_released'].includes(fresh.status) ||
-                !resolveTopic(fresh, speaker)) throw failure('WORK_AUTHORITY_REVOKED', 403);
+                !resolve(fresh)) throw failure('WORK_AUTHORITY_REVOKED', 403);
         };
         let attempted = false;
         let settled;
@@ -91,7 +96,11 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
         try {
             fence();
             const result = await execution.runCoreTurn({
-                ...nativeContext?.(work, topic, signal, fence, identity),
+                ...(personal ? {coreSponsor:(invocation,params)=>{
+                    fence();
+                    return getActivity().deliverNote(work,invocation,params,task);
+                }} : nativeContext?.(work, topic, signal, fence, identity)),
+                toolBindings: identity.config.toolBindings,
                 workId: work.id, requestId: task.taskId, workspace: topic.workspace,
                 clientKind: topic.actor?.kind, signal, fence,
                 agentAlias: agent.agentAlias, agentPrompt: agent.systemPrompt,
@@ -115,6 +124,7 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
                 coreNativeAuthority: createWorkAuthority(grantsForTopic?.(topic) || readNativeGrants, topic.workspace,
                     speaker || topic.ownerId, fence, { kind: 'owner', ...(agent.promptPolicy === 'native-alias-snapshot' && agent.agentAlias && { alias: agent.agentAlias }) })
             }, () => pluginManager.processToolCall(task.tool_call.tool_name, args, null, 'scheduler'));
+            if (settled?.outcome === 'unknown') return { state: 'unknown', code: 'CORE_TIMED_RESULT_UNCONFIRMED' };
             if (!settled || settled.outcome !== 'returned') {
                 return { state: 'rejected', code: settled?.errorCode || 'NATIVE_TOOL_REJECTED' };
             }
@@ -147,6 +157,7 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
     }
 
     return {
+        queue,
         async scheduleNative(work, input, requestId) {
             const current = findWork && canDispatch() && findWork(work.id);
             if (!current) throw failure('WORK_AUTHORITY_REVOKED', 403);
@@ -159,6 +170,7 @@ function createTimedTasks({ queue, results, pluginManager, resolveTopic, findWor
             const task = { ...input, taskId: identify(work.conversation_id, work.principal, requestId),
                 principal: work.principal, conversation: work.conversation_id, requestId, workId: work.id,
                 ...(speaker && { speakerStep: current.group_step }) };
+            if (work.principal.startsWith('r3:activity:')) getActivity().timedTarget(current,task,true);
             if (await writeJson(queue, taskPath(queue, task.taskId), task, { publishOnce: true, durable: true }) === 'conflict') {
                 throw failure('CORE_TIMED_REQUEST_CONFLICT', 409);
             }

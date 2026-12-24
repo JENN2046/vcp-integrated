@@ -28,7 +28,7 @@ function allowsPath(root, file, diary) {
         const target = path.resolve(root, file);
         const relative = path.relative(realRoot, fs.realpathSync(target));
         if (relative !== diary && !relative.startsWith(diary + path.sep)) return false;
-        if (usesPublicDiary(diary)) {
+        if (usesPublicDiary(diary) || execution.currentResearch()?.ownerAuthority) {
             const canonical = resolveSafePath(realRoot, path.relative(path.resolve(root), target));
             assertSafePathSync(realRoot, canonical);
             const stat = fs.lstatSync(canonical);
@@ -40,8 +40,28 @@ function allowsPath(root, file, diary) {
     }
 }
 
-// Public access cannot depend on a stale index label. Match the existing
-// KBM content checksum against a regular, unlinked source in that public root.
+// Cache only a verified digest for unchanged private files, never the grant
+// or the text. Even a warm hit must have a live path within the current scope.
+const verified = new Map();
+function matchesIndexedSource(root, relative, diary, checksum) {
+    if (usesPublicDiary(diary)) return matchesPublicSource(root, relative, diary, checksum);
+    try {
+        const target = resolveSafePath(root, relative);
+        if (!allowsPath(root, target, diary)) return false;
+        const stat = fs.lstatSync(target, { bigint: true });
+        if (!stat.isFile() || stat.nlink !== 1n) return false;
+        const revision = [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs, checksum].join(':');
+        if (verified.get(target) === revision) return true;
+        if (!matchesPublicSource(root, relative, diary, checksum)) return false;
+        if (verified.size >= 8192) verified.delete(verified.keys().next().value);
+        verified.set(target, revision);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// Match the existing KBM content checksum against the current source.
 function matchesPublicSource(root, relative, diary, checksum) {
     let fd;
     try {
@@ -176,6 +196,6 @@ function canRefresh(block) {
     return !execution.isCoreTurn() || execution.currentCoreNativeAuthority()?.blocks.has(block) === true;
 }
 
-module.exports = { allows, usesPublicDiary, matchesPublicSource, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, assertPath,
+module.exports = { allows, usesPublicDiary, matchesPublicSource, matchesIndexedSource, rememberBlock, canRefresh, assertCurrent, allowedNames, allowsPath, assertPath,
     allowsWrite, assertWrite, allowsWritePath, assertWritePath, assertWriteCurrent, resolveFolder, ownsDiary, bindAuthor,
     stripOldBlocks, isCoreTurn: execution.isCoreTurn };

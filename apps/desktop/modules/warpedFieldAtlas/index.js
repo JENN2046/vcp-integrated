@@ -14,19 +14,22 @@ const OPEN = 'warped-field-atlas:open';
 const ROUTE = /^\/(?:status|messages(?:\?q=[^&#\s]{0,600})?|field\/(?:tag|chunk)(?:\/node\/\d{1,15}|\/query\?(?:node=\d{1,15}|message=[A-Za-z0-9_-]{8,128}(?:&radius=0\.\d{1,4})?))?)$/;
 
 /** allowed(event)：这次请求是不是来自允许的页面（主窗口，或双曲场图自己的窗口）。 */
-function createHandler({ allowed, readSettings, fetchImpl = globalThis.fetch }) {
+function createHandler({ allowed, readSettings, readWarpedField, fetchImpl = globalThis.fetch }) {
     return async (event, route) => {
         if (!allowed(event)) return { success: false, message: '此页面不能读取双曲场。' };
         if (typeof route !== 'string' || !ROUTE.test(route)) return { success: false, message: '请求不对。' };
         try {
-            const settings = await readSettings();
-            const origin = normalizeVcpServerUrl(settings.vcpServerUrl);
-            if (!origin) throw new Error('invalid base');
-            const response = await fetchImpl(new URL(`/api/plugins/WarpedFieldAtlas${route}`, origin), {
-                headers: { Authorization: `Bearer ${settings.vcpApiKey}` },
-                signal: AbortSignal.timeout(60000),
-                redirect: 'error',
-            });
+            let response = await readWarpedField?.(route);
+            if (!response) {
+                const settings = await readSettings();
+                const origin = normalizeVcpServerUrl(settings.vcpServerUrl);
+                if (!origin) throw new Error('invalid base');
+                response = await fetchImpl(new URL(`/api/plugins/WarpedFieldAtlas${route}`, origin), {
+                    headers: { Authorization: `Bearer ${settings.vcpApiKey}` },
+                    signal: AbortSignal.timeout(60000),
+                    redirect: 'error',
+                });
+            }
             const body = await response.json().catch(() => null);
             if (!response.ok || body == null) {
                 const fallback = response.status === 404 ? '后端的双曲场图插件尚未加载。' : '读取双曲场失败。';
@@ -81,7 +84,7 @@ function register(host) {
 
     ipcMain.handle(CHANNEL, createHandler({
         allowed: event => isMainFrameOf(host.mainWindow, event) || isMainFrameOf(atlasWindow, event),
-        readSettings: host.readSettings,
+        readSettings: host.readSettings, readWarpedField:host.readWarpedField,
     }));
     ipcMain.handle(OPEN, event => {
         if (!isMainFrameOf(host.mainWindow, event)) return { success: false };

@@ -23,16 +23,19 @@ function createManager(manifests, modules = {}) {
             if (id === 'fs') return { promises: {
                 async readdir() {
                     return manifests.map((_, i) => ({ name: String(i), isDirectory: () => true }));
-                },
-                async readFile(file) {
-                    activeReads++;
-                    maxReads = Math.max(maxReads, activeReads);
-                    await new Promise(resolve => setImmediate(resolve));
-                    activeReads--;
-                    if (file.endsWith('config.env')) throw new Error('ENOENT');
-                    return JSON.stringify(manifests[Number(path.basename(path.dirname(file)))]);
                 }
             } };
+            if (id === './pluginState.cjs') return {
+                createPluginState: () => ({
+                    async read(folder) {
+                        activeReads++;
+                        maxReads = Math.max(maxReads, activeReads);
+                        await new Promise(resolve => setImmediate(resolve));
+                        activeReads--;
+                        return { enabled:true, manifest:{...manifests[Number(folder)]}, configEnvContent:'' };
+                    }
+                })
+            };
             if (id === 'path') return path;
             if (id === 'child_process') return { spawn() { throw new Error('Unexpected spawn'); } };
             if (id === 'node-schedule') return {};
@@ -112,4 +115,13 @@ test('cancelled discovery does not submit manifests or initialize static plugins
     await manager.loadPlugins({ shouldStop: () => true });
     assert.equal(manager.plugins.size, 0);
     assert.equal(staticStarted, false);
+});
+test('profile override drops only the disabled terminal from tool discovery', async () => {
+    const plugins = ['MacPowerShell','PowerShellExecutor','PTYShellExecutor'].map(direct);
+    const {manager} = createManager(plugins);
+    await manager.loadPlugins({pluginState:{async read(folder) {
+        const manifest = plugins[Number(folder)];
+        return { manifest, configEnvContent:'', enabled:manifest.name !== 'PowerShellExecutor' };
+    }}});
+    assert.deepEqual(Array.from(manager.plugins.keys()), ['MacPowerShell','PTYShellExecutor']);
 });

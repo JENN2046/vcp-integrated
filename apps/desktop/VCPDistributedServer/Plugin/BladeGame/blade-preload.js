@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const subscriptions = new Map();
 
 contextBridge.exposeInMainWorld('bladeGame', Object.freeze({
+    readState: () => ipcRenderer.invoke('blade-game:read-state'),
     submitMove: moveKey => ipcRenderer.invoke('blade-game:submit-move', moveKey),
 
     findAvatar: maidName => ipcRenderer.invoke('blade-game:find-avatar', maidName),

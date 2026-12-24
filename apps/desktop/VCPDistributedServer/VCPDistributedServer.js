@@ -170,6 +170,7 @@ class DistributedServer {
         this.bindAddress = '127.0.0.1';
         this.configPath = config.configPath || path.join(__dirname, 'config.env');
         this.pluginState = config.pluginState;
+        this.currentTheme = config.currentTheme;
         this.appDataRoot = config.appDataRoot || path.join(__dirname, '..', 'AppData');
         this.musicPlaylistFile = path.join(this.appDataRoot, 'songlist.json');
         this.port = config.port || 0; // 0 表示随机选择一个可用端口
@@ -626,7 +627,11 @@ class DistributedServer {
                     ...(this.nodeId !== undefined ? { nodeId: this.nodeId } : {}),
                     ...(this.nativeSyncRouteId ? { nativeSyncRouteId: this.nativeSyncRouteId } : {}),
                     serverName: this.serverName,
-                    capabilities: { platform: process.platform, arch: process.arch },
+                    capabilities: { platform: process.platform, arch: process.arch,
+                        ...(pluginManager.getServiceModule('FileOperator')?.fileScope && {
+                            fileScope: { version: 1, ...pluginManager.getServiceModule('FileOperator').fileScope }
+                        })
+                    },
                     tools: this.readCoreContext ? [...manifests, { name: 'internal_core_context' }] : manifests
                 }
             };
@@ -711,6 +716,19 @@ class DistributedServer {
 
         // 检查是否在settings.json中禁用了静态插件日志
         const logStaticPlugins = await this.shouldLogStaticPlugins();
+        // Electron owns the effective theme even before settings are saved.
+        // Enrich only this outgoing sample, never synthesize a disabled plugin.
+        const key = '{{VCPChatTheme}}';
+        if (this.currentTheme && placeholderValues.has(key)) {
+            try {
+                const saved = JSON.parse(placeholderValues.get(key));
+                const { mode, effectiveMode } = this.currentTheme();
+                if (saved && typeof saved === 'object' && !Array.isArray(saved) &&
+                    ['dark','light','system'].includes(mode) && ['dark','light'].includes(effectiveMode)) {
+                    placeholderValues.set(key, JSON.stringify({ ...saved, mode, effectiveMode }));
+                }
+            } catch { /* Loading or unavailable. Preserve the original placeholder. */ }
+        }
 
         const payload = {
             type: 'update_static_placeholders',
@@ -922,7 +940,7 @@ class DistributedServer {
         if (this.debugMode) console.log(`[${this.serverName}] Executing tool '${toolName}' for request ID: ${requestId}`);
 
         this.crownEvidenceService.receive(data, frameSha);
-        let responsePayload;
+        let responsePayload, fileReceipt;
         try {
             if (toolName === 'internal_core_context') {
                 try {
@@ -977,9 +995,16 @@ class DistributedServer {
             // --- 结束：处理内部文件请求 ---
 
             // _vcpContext 来自受信任的 execute_tool 传输层，与模型生成的 toolArgs 隔离。
+            const fileRequest = toolName === 'FileOperator' && data.fileRequest;
+            if (fileRequest && pluginManager.getServiceModule(toolName)?.fileScope?.revision !== fileRequest.revision) {
+                throw new Error('FILE_SCOPE_CHANGED');
+            }
             this.crownEvidenceService.dispatch(data);
             const result = await pluginManager.processToolCall(toolName, toolArgs, {
                 requestId,
+                ...(fileRequest && { reportFileItems(items) {
+                    fileReceipt = { invocationId: fileRequest.invocationId, revision: fileRequest.revision, items };
+                } }),
                 vcpContext: _vcpContext && typeof _vcpContext === 'object'
                     ? { ..._vcpContext, requestId }
                     : { requestId }
@@ -1188,6 +1213,7 @@ class DistributedServer {
             };
         }
 
+        if (fileReceipt) responsePayload.data.fileReceipt = fileReceipt;
         this.crownEvidenceService.result(requestId);
         this.sendMessage(responsePayload, nativeSocket);
         if (this.debugMode) console.log(`[${this.serverName}] Sent result for request ID: ${requestId}`);

@@ -743,11 +743,15 @@ mod tests {
             table.synchronize(&db).unwrap();
             assert_eq!(table.search_warped(&db,&vector(1),5,|_|true).unwrap().0.len(),count);
         }
+        for count in [1, 24] { check_file_snapshot_restore(count); }
+    }
+
+    fn check_file_snapshot_restore(count: usize) {
         let root=std::env::temp_dir().join(format!("warped-chunks-{}-{}",
             std::process::id(),std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&root).unwrap();
-        let source=fixture(24);
+        let source=fixture(count);
         source.execute_batch("COMMIT").unwrap();
         let path=root.join("test.sqlite");
         source.execute("VACUUM INTO ?1",[path.to_str().unwrap()]).unwrap();

@@ -1836,9 +1836,11 @@ window.GroupRenderer = (() => {
         }
         try {
             const currentGlobalSettings = globalSettings.get();
-            if (!currentGlobalSettings.vcpServerUrl) {
-                if (uiHelper && uiHelper.showToastNotification) uiHelper.showToastNotification('请先在全局设置中配置VCP服务器URL！', 'error'); else console.warn('请先在全局设置中配置VCP服务器URL！');
-                if (uiHelper && uiHelper.openModal) uiHelper.openModal('globalSettingsModal');
+            const authority = !currentGlobalSettings.vcpServerUrl &&
+                await electronAPI.getTopicExecutionAuthority?.({itemType:'group', itemId:groupId, topicId});
+            if (!currentGlobalSettings.vcpServerUrl && !(authority?.success && authority.core)) {
+                uiHelper?.showToastNotification?.('请先在全局设置中配置VCP服务器URL！', 'error');
+                uiHelper?.openModal?.('globalSettingsModal');
                 return;
             }
             // Renderer informs main process to trigger the invitation.

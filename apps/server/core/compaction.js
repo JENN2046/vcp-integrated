@@ -62,7 +62,7 @@ class CoreCompaction {
         }
         if (this.draining || this.running.has(key)) throw failure('CORE_COMPACTION_BUSY');
         this.validateManual(key);
-        const history = effectiveContextHistory(this.store.compactionHistory(key));
+        const history = effectiveContextHistory(this.store.modelHistory(key));
         if (!history.length) throw failure('CORE_COMPACTION_EMPTY');
         if (history.some(message => message.desktopReferences?.length)) throw failure('CORE_COMPACTION_LIVE_REFERENCES');
         const source = this.sourceHash(topic, principal, body.requestId);
@@ -119,7 +119,7 @@ class CoreCompaction {
         if (frozen.inviteAgentId || frozen.regenerateReply) return;
         if (!policy?.enableContextCompaction || !policy.contextCompactionModel || this.unsettled(topic.key) ||
             this.running.has(topic.key)) return;
-        const history = effectiveContextHistory(this.store.history(work));
+        const history = effectiveContextHistory(this.store.modelHistory(work.conversation_id, work));
         const input = history.find(message => message.id === work.user_message_id);
         const previous = history.filter(message => message.ordinal < input?.ordinal);
         if (!input || previous.some(message => message.desktopReferences?.length)) return;

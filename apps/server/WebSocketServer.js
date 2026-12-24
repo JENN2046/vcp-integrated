@@ -254,6 +254,11 @@ function retireCoreAuthorityFailure(ws, error) {
 }
 
 function checkCoreSocket(ws) {
+    if (ws.panelAuthority) {
+        if (ws.coreWsRetired) return false;
+        try { ws.panelAuthority(); return true; }
+        catch { retireCoreSocket(ws, 4403, 'ADMIN_SESSION_ENDED'); return false; }
+    }
     if (!ws.coreWsBinding) return true;
     if (ws.coreWsRetired) return false;
     try {
@@ -267,6 +272,7 @@ function checkCoreSocket(ws) {
 }
 
 function approvalVisible(ws, payload) {
+    if (ws.panelAuthority && !checkCoreSocket(ws)) return false;
     if (ws.browserNotifications && payload?.type === 'tool_approval_request' &&
         (payload.data?.requiresTrustedHumanAuthorization || payload.data?.workId)) return false;
     return !ws.coreWsBinding || payload?.type !== 'tool_approval_request' ||
@@ -345,7 +351,7 @@ function initialize(httpServer, config) {
         let isAuthenticated = false;
         let clientType = null;
         let connectionKey = null;
-        let coreBinding = null;
+        let coreBinding = null, panelAuthority = null;
 
         if (pathname === '/core/ws/vcplog' || pathname === '/core/ws/distributed' || pathname === '/core/ws/browser') {
             const channel = pathname.slice('/core/ws/'.length);
@@ -362,7 +368,16 @@ function initialize(httpServer, config) {
             rejectCoreUpgrade(socket, { code: 'WS_PATH_INVALID' });
             return;
         } else if (browserNotifications) {
-            clientType = 'VCPLog';
+            // Keep the native browser ticket. A paired panel additionally
+            // needs its original live Owner session for this socket's life.
+            const ingress = require('./modules/modelConnections/adminIngress.cjs');
+            if (request.headers[ingress.HEADER] || ingress.hasOwnerCookie(request.headers)) {
+                try {
+                    panelAuthority = serverConfig.coreWsAccess.pairedAdmin.notificationAuthority(request);
+                } catch { socket.destroy(); return; }
+            }
+            // The optional observer feed requires the live, signed Owner session above.
+            clientType = panelAuthority && parsedUrl.query.feed==='info' ? 'VCPInfo' : 'VCPLog';
             if (!verifyBrowserNotificationTicket(serverConfig.vcpKey, parsedUrl.query.ticket)) {
                 socket.destroy();
                 return;
@@ -438,6 +453,7 @@ function initialize(httpServer, config) {
                 ws.clientId = clientId;
                 ws.clientType = clientType;
                 ws.browserNotifications = browserNotifications;
+                if (panelAuthority) ws.panelAuthority = panelAuthority;
                 ws.clientIp = clientIp || null;
                 ws.deviceName = deviceName;
                 if (coreBinding) {
@@ -545,6 +561,9 @@ function initialize(httpServer, config) {
         // 发送连接确认消息给特定类型的客户端
         if (ws.clientType === 'VCPLog') {
             ws.send(JSON.stringify({ type: 'connection_ack', message: 'WebSocket connection successful for VCPLog.' }));
+            if (ws.coreWsBinding?.channel === 'vcplog' && checkCoreSocket(ws)) {
+                serverConfig.coreWsAccess.core?.runner?.advice?.resume('desktop:' + ws.coreWsBinding.deviceId);
+            }
             for (const request of pluginManager?.pendingWorkApprovals?.(ws.coreWsBinding?.workspace) || []) {
                 if (approvalVisible(ws, request)) ws.send(JSON.stringify(request));
             }
@@ -767,7 +786,7 @@ function initialize(httpServer, config) {
         coreAuthorityInterval = setInterval(() => {
             serverConfig.coreWsAccess.wsTickets.sweep();
             if (wssInstance) for (const client of wssInstance.clients) {
-                if (client.coreWsBinding && !client.coreWsRetired && client.readyState === WebSocket.OPEN) checkCoreSocket(client);
+                if ((client.coreWsBinding || client.panelAuthority) && !client.coreWsRetired && client.readyState === WebSocket.OPEN) checkCoreSocket(client);
             }
         }, CORE_AUTHORITY_INTERVAL_MS);
         coreAuthorityInterval.unref();
@@ -911,7 +930,7 @@ function broadcast(data, targetClientType = null, abortController = null, sensit
 }
 
 // User notifications from a formal Work belong to its originating desktop.
-function sendCoreUserNotification(target, toolName, message) {
+function sendCoreUserNotification(target, toolName, message, beforeSend) {
     if (!target?.deviceId) return false;
     const key = coreBindingKey({ ...target, channel: 'vcplog' });
     const recipient = [...clients.values()].find(ws => ws.coreWsBinding?.channel === 'vcplog' &&
@@ -927,6 +946,7 @@ function sendCoreUserNotification(target, toolName, message) {
         content: JSON.stringify({ original_plugin_output: { message } })
     } });
     try {
+        if (beforeSend && !beforeSend()) return false;
         recipient.send(frame);
         return true;
     } catch {
@@ -1053,7 +1073,14 @@ async function handleDistributedServerMessage(serverId, message) {
                 // 过滤掉内部工具，不让它们显示在插件列表中
                 const externalTools = message.data.tools.filter(t => !['internal_request_file', 'internal_core_context'].includes(t.name));
                 serverEntry.coreContext = message.data.tools.some(tool => tool.name === 'internal_core_context');
-                pluginManager.registerDistributedTools(serverId, externalTools);
+                const { platform, fileScope } = message.data.capabilities || {};
+                const verifiedChannel = serverEntry.ws.coreWsBinding?.channel === 'distributed';
+                serverEntry.toolManifests = pluginManager.registerDistributedTools(serverId, externalTools, {
+                    platform, ...(verifiedChannel && fileScope?.version === 1 &&
+                        /^[a-f0-9]{64}$/.test(fileScope.revision) &&
+                        ['ready', 'unconfigured', 'empty', 'invalid'].includes(fileScope.state) &&
+                        { fileScope: { revision: fileScope.revision, state: fileScope.state } })
+                });
                 serverEntry.tools = externalTools.map(t => t.name);
                 serverEntry.toolRouteHash = toolRegistrationHash(message.data);
                 if (message.data.serverName) {
@@ -1101,6 +1128,16 @@ async function handleDistributedServerMessage(serverId, message) {
                 }
                 
                 // 将分布式服务器的静态占位符更新推送到主服务器的插件管理器
+                // Keep the sample on its authenticated registration. Global placeholders
+                // are last-writer-wins across desktops and cannot identify this caller.
+                const viewer = distributedServers.get(serverId)?.toolManifests?.get('ChatRoomViewer');
+                if (viewer && pluginManager.scopedChatRoomViewer) {
+                    const field = name => {
+                        const value = placeholders['{{VCPChat' + name + '}}'];
+                        return typeof value === 'string' && value.length <= 2048 ? value : undefined;
+                    };
+                    viewer.desktopSample = {status:field('Status'), theme:field('Theme')};
+                }
                 pluginManager.updateDistributedStaticPlaceholders(serverId, serverName, placeholders);
             }
             break;
@@ -1184,6 +1221,17 @@ async function handleDistributedServerMessage(serverId, message) {
                 break;
             }
 
+            if (pending.server !== distributedServers.get(serverId) || !checkCoreSocket(pending.server.ws)) break;
+            const binding = pending.binding;
+            if (binding?.scope) {
+                const receipt = message.data.fileReceipt;
+                if (receipt?.invocationId !== binding.invocationId || receipt.revision !== binding.scope.revision ||
+                    (pending.server.toolManifests
+                        ? pending.server.toolManifests.get(binding.plugin.name)
+                        : pluginManager.getPlugin(binding.plugin.name)) !== binding.plugin) break;
+                try { binding.report('desktop', receipt.items, message.data.status); }
+                catch { break; } // Invalid or stale frames cannot consume the pending call.
+            }
             clearTimeout(pending.timeout);
             if (message.data.status === 'success') {
                 pending.resolve(message.data.result);
@@ -1255,7 +1303,7 @@ function bindDistributedTool(toolName, routeHash) {
         server === registered && server.ws === socket && currentRecipient()?.[0] === id);
 }
 
-async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, acceptsServer, signal) {
+async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, acceptsServer, signal, binding) {
     signal?.throwIfAborted();
     // 优先从插件 manifest 获取超时设置
     const plugin = pluginManager.getPlugin(toolName);
@@ -1266,7 +1314,8 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
     let server = distributedServers.get(serverIdOrName); // 优先尝试通过 ID 查找
 
     // 如果通过 ID 找不到，则遍历并尝试通过 name 查找
-    if (acceptsServer && !acceptsServer(server)) {
+    if ((acceptsServer && !acceptsServer(server)) || (binding && binding.plugin !== plugin)) {
+        binding?.report('not_sent');
         throw Object.assign(new Error('Distributed tool recipient is no longer available.'), {code: 'DISTRIBUTED_TOOL_RECIPIENT_UNAVAILABLE'});
     }
     if (!server) {
@@ -1280,15 +1329,17 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
     }
 
     if (!server || server.ws.readyState !== WebSocket.OPEN || !checkCoreSocket(server.ws)) {
+        binding?.report('not_sent');
         throw new Error(`Distributed server ${serverIdOrName} is not connected or ready.`);
     }
 
-    const requestId = generateClientId();
+    const requestId = require('node:crypto').randomUUID();
     const payload = {
         type: 'execute_tool',
         data: {
             requestId,
             toolName,
+            ...(binding?.scope && { fileRequest: { invocationId: binding.invocationId, revision: binding.scope.revision } }),
             toolArgs
         }
     };
@@ -1303,6 +1354,7 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
         };
         const pending = {
             requestId,
+            binding,
             serverId: targetServerId,
             server,
             resolve(value) { cleanup(); resolve(value); },
@@ -1408,6 +1460,20 @@ function findServersByConnectionIp(ip) {
     return list.reverse();
 }
 
+// Use the authenticated Core binding, never a device id from the model.
+function getCoreDesktopManifests(target) {
+    const connected = [...distributedServers].filter(([id]) => matchesCoreDesktop(id, target));
+    return connected.length === 1 ? connected[0][1].toolManifests : undefined;
+}
+
+function matchesCoreDesktop(serverId, target) {
+    const socket = distributedServers.get(serverId)?.ws;
+    const binding = socket?.coreWsBinding;
+    return Boolean(target?.deviceId && binding?.channel === 'distributed' &&
+        binding.deviceId === target.deviceId && binding.storageId === target.storageId &&
+        binding.workspace === target.workspace && socket.readyState === WebSocket.OPEN && checkCoreSocket(socket));
+}
+
 function getDistributedServerSnapshot() {
     return Array.from(distributedServers.entries()).map(([serverId, serverInfo]) => {
         const ipInfo = distributedServerIPs.get(serverId) || {};
@@ -1503,6 +1569,8 @@ module.exports = {
     findServersByReportedIp,
     findServersByConnectionIp,
     getDistributedServerSnapshot,
+    getCoreDesktopManifests,
+    matchesCoreDesktop,
     formatDistributedServerListForPrompt,
     shutdown,
     // 暴露给 PluginManager,在审核响应到达时清除对应缓存

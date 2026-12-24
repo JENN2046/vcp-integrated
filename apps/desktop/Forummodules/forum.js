@@ -3,7 +3,7 @@
 const api = window.utilityAPI || window.electronAPI;
 
 // ========== Global State ==========
-let apiAuthHeader = null;
+let admin = null;
 let forumConfig = {
     username: '',
     password: '',
@@ -11,7 +11,6 @@ let forumConfig = {
     rememberCredentials: false
 };
 let allPosts = [];
-let serverBaseUrl = '';
 let resizeTimeout = null;
 let avatarCache = {}; // Cache for loaded avatars
 let avatarPendingCache = new Map(); // Cache pending avatar requests
@@ -128,6 +127,15 @@ function handleResize() {
 
 async function loadForumConfig() {
     try {
+        admin = await globalThis.vcpServerRoutes.adminConnection(api, {interactive:true});
+        if (admin?.paired) {
+            const local = await api.loadForumConfig();
+            const settings = await api.loadSettings();
+            forumConfig = { ...forumConfig, replyUsername: local?.replyUsername || settings?.userName || '' };
+            switchView('forum');
+            loadPosts();
+            return;
+        }
         const config = await api?.loadForumConfig();
         if (config && !config.error) {
             forumConfig = { ...forumConfig, ...config };
@@ -143,8 +151,8 @@ async function loadForumConfig() {
             switchView('login');
         }
     } catch (error) {
-        console.error('Config load error:', error);
         switchView('login');
+        showError(loginError, error.message);
     }
 }
 
@@ -159,32 +167,8 @@ function switchView(viewName) {
 }
 
 // ========== API & Auth ==========
-async function getServerUrl() {
-    try {
-        const settings = await api.loadSettings();
-        if (!settings?.vcpServerUrl) throw new Error('VCP Server URL not configured');
-        serverBaseUrl = globalThis.vcpServerRoutes.normalizeVcpServerUrl(settings.vcpServerUrl);
-        if (!serverBaseUrl) throw new Error('Invalid VCP server address');
-        if (!serverBaseUrl.endsWith('/')) serverBaseUrl += '/';
-        return serverBaseUrl;
-    } catch (error) {
-        throw error;
-    }
-}
-
 async function apiFetch(endpoint, options = {}) {
-    if (!apiAuthHeader) throw new Error('Not logged in');
-    if (!serverBaseUrl) await getServerUrl();
-
-    const response = await fetch(`${serverBaseUrl}admin_api/forum${endpoint}`, {
-        ...options,
-        headers: {
-            'Authorization': apiAuthHeader,
-            'Content-Type': 'application/json',
-            ...options.headers
-        }
-    });
-
+    const response = await admin.request('/forum' + endpoint, options);
     if (!response.ok) {
         if (response.status === 401) throw new Error('Authentication failed');
         const err = await response.json().catch(() => ({}));
@@ -203,8 +187,8 @@ async function handleLogin() {
     loginError.textContent = '';
 
     try {
-        await getServerUrl();
-        apiAuthHeader = `Basic ${btoa(`${user}:${pass}`)}`;
+        admin = await globalThis.vcpServerRoutes.adminConnection(api, {credentials:{username:user,password:pass}});
+        if (admin.paired) return loadForumConfig();
         await apiFetch('/posts'); // Test auth
 
         // Save config by updating the existing config object, preserving all fields
@@ -216,7 +200,7 @@ async function handleLogin() {
         switchView('forum');
         loadPosts();
     } catch (error) {
-        apiAuthHeader = null;
+        admin = null;
         showError(loginError, error.message);
     } finally {
         loginButton.textContent = 'Enter Forum';
@@ -525,6 +509,12 @@ async function getAvatarForUser(username) {
 
 // ========== Settings Modal Logic ==========
 function openSettingsModal() {
+    for (const input of [settingsUsernameInput, settingsPasswordInput, settingsRememberMe]) {
+        input.hidden = !!admin?.paired;
+        for (const label of input.labels) label.hidden = input.hidden;
+    }
+    settingsRememberMe.parentElement.hidden = !!admin?.paired;
+    if (admin?.paired) settingsReplyNameInput.placeholder = '留空使用当前昵称';
     settingsUsernameInput.value = forumConfig.username || '';
     settingsPasswordInput.value = forumConfig.password || '';
     settingsReplyNameInput.value = forumConfig.replyUsername || '';
@@ -541,7 +531,7 @@ async function saveSettings() {
         rememberCredentials: settingsRememberMe.checked
     };
 
-    if (!newConfig.username) {
+    if (!admin?.paired && !newConfig.username) {
         return showError(settingsError, '登录用户名不能为空');
     }
 
@@ -553,7 +543,8 @@ async function saveSettings() {
     saveSettingsBtn.textContent = '保存中...';
     saveSettingsBtn.disabled = true;
     try {
-        await api?.saveForumConfig(newConfig);
+        const saved = await api.saveForumConfig(admin?.paired ? {replyUsername:newConfig.replyUsername} : newConfig);
+        if (!saved?.success) throw Error(saved?.error || '论坛设置保存失败');
         forumConfig = newConfig;
         // Update login form fields as well, in case user logs out
         usernameInput.value = forumConfig.username;
@@ -958,11 +949,8 @@ function loadPaperWeather() {
     if (paperWeatherPromise) return paperWeatherPromise;
     paperWeatherPromise = (async () => {
         try {
-            if (!apiAuthHeader) return '';
-            if (!serverBaseUrl) await getServerUrl();
-            const res = await fetch(`${serverBaseUrl}admin_api/weather`, {
-                headers: { 'Authorization': apiAuthHeader }
-            });
+            if (!admin) return '';
+            const res = await admin.request('/weather');
             if (!res.ok) return '';
             const raw = await res.json();
             const w = raw?.data || raw;
@@ -2031,8 +2019,11 @@ submitPostBtn.addEventListener('click', async () => {
     submitPostBtn.disabled = true;
     submitPostBtn.textContent = '发布中...';
     try {
-        const settings = await api.loadSettings();
-        const res = await globalThis.vcpServerRoutes.postHumanTool(settings, 'VCPForum', {
+        const res = admin.paired
+            ? await admin.request('/forum/posts', {
+                method: 'POST', body: JSON.stringify({ maid: author, board, title, content })
+            })
+            : await globalThis.vcpServerRoutes.postHumanTool(await api.loadSettings(), 'VCPForum', {
             command: 'CreatePost', maid: author, board, title, content
         });
         if (!res.ok) throw new Error(await res.text());

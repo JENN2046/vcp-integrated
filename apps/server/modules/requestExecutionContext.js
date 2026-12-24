@@ -98,13 +98,23 @@ function assertToolsAllowed(pluginName, args) {
     assertToolOutcomeKnown();
     throwIfCancelled();
     const scope = local.getStore();
+    scope?.research?.allowed(pluginName,args);
+    scope?.delegation?.allowed(pluginName,args);
     if (scope?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
+    if (scope?.readOnlyNow && Object.hasOwn(args || {}, 'timely_contact')) throw toolError('READ_ONLY_REQUEST');
     if (scope?.core && (pluginName === 'TopicSponsor' && !scope.coreSponsor || Object.hasOwn(args || {}, 'timely_contact') && !scope.scheduleTimed)) {
         throw toolError('CORE_TOOL_NOT_MIGRATED');
     }
 }
 
 function assertToolBatch(calls) {
+    const delegation=local.getStore()?.delegation;
+    if(delegation)for(const call of calls)delegation.allowed(call.name,call.args);
+    const research=local.getStore()?.research;
+    if (research) for(const call of calls) {
+        if (call.archeryNoReply || call.river || call.vref) throw toolError('RESEARCH_SCOPE_DENIED');
+        research.allowed(call.name,call.args);
+    }
     if (calls.length && local.getStore()?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
 }
 
@@ -113,14 +123,29 @@ function assertToolOutcomeKnown() {
     if (error) throw error;
 }
 
+// Bind the adapter's pre-send refusal to this exact invocation. Error text,
+// serialized codes, stale receipts and sibling failures are not evidence.
+const beforeSend = new WeakMap();
+function notSent(pluginName, message) {
+    const error = Object.assign(new Error(message), {code:'TOOL_NOT_SENT'});
+    const scope = local.getStore();
+    if (scope?.core && scope.invocation?.pluginName === pluginName) beforeSend.set(error,scope.invocation);
+    return error;
+}
+
 // Only the selected transport calls dispatch. Approval, bridge selection and
 // result formatting stay with PluginManager. Checkpoint the same filtered
 // value the manager returns to its caller, never the raw plugin response.
 async function trackToolInvocation({ pluginName, recordId = null }, process, isUnconfirmed = () => true) {
     const context = local.getStore();
     if (!context?.bridge) return process(fn => fn());
+    let receipt;
+    // Share live read identifiers only inside this research turn. The durable
+    // invocation ledger still owns dispatch and settlement, including unknowns.
+    const reads = context.core && context.research && pluginName === 'R3Source'
+        ? (context.toolRun.sourceCalls ??= new Set()) : null;
     let invocation, began = false, unconfirmed = false, deniedCode = null;
-    const dispatch = async fn => {
+    const dispatch = async (fn, effectScope) => {
         assertToolOutcomeKnown();
         throwIfCancelled();
         const identity = Object.freeze({
@@ -128,23 +153,31 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
             invocationId: randomUUID(), pluginName,
             recordId: typeof recordId === 'string' && recordId ? recordId : null
         });
-        await context.bridge.onToolDispatch(identity);
+        reads?.add(identity.invocationId);
+        try { await context.bridge.onToolDispatch(effectScope === undefined ? identity : { ...identity, effectScope }); }
+        catch (error) { reads?.delete(identity.invocationId); throw error; }
         invocation = identity;
         return local.run({ ...context, invocation, resourceFolder: undefined }, async () => {
             assertToolOutcomeKnown();
             throwIfCancelled();
             context.fence?.();
             began = true;
-            try { return await fn(invocation); }
+            try {
+                return await fn(invocation, evidence => { receipt = evidence; });
+            }
             catch (error) {
                 // A direct plugin can throw or time out after its action took
                 // effect. A specialised transport can identify a lost receipt.
-                const preEffectDenied = context.core && require('../core/nativeCapabilityGrants').isDeniedBeforeEffect(error);
+                const preEffectDenied = context.core && (require('../core/nativeCapabilityGrants').isDeniedBeforeEffect(error) ||
+                    (['TopicMemo','DeepMemo'].includes(pluginName) && require('../core/memoryQuery').isInvalid(error)));
                 // The outer native formatter may wrap the error. Preserve
                 // the verified pre-effect denial's receipt, not arbitrary
                 // plugin error codes that imitate an authority rejection.
+                if (!receipt && beforeSend.get(error) === identity) {
+                    receipt = {errorCode:'TOOL_NOT_SENT', value:{stage:'not_sent'}};
+                }
                 if (preEffectDenied) deniedCode = error.code;
-                unconfirmed = !preEffectDenied && isUnconfirmed(error);
+                unconfirmed = !preEffectDenied && !receipt && isUnconfirmed(error);
                 if (unconfirmed) {
                     const code = 'NATIVE_TOOL_RESULT_UNCONFIRMED';
                     context.toolRun.unconfirmed = Object.assign(Error(code), { code });
@@ -162,9 +195,27 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
         errorCode = began ? deniedCode || error?.code || 'NATIVE_TOOL_ERROR' : 'NATIVE_CANCELLED_BEFORE_EXECUTION';
         throw error;
     } finally {
+        if (invocation) reads?.delete(invocation.invocationId);
         if (invocation && !unconfirmed) {
+            if (receipt) {
+                errorCode = outcome === 'error' && !receipt.errorCode ? 'TOOL_PARTIAL' : receipt.errorCode;
+                if (outcome === 'error') value = receipt.value;
+                else if (receipt.value?.items && value && typeof value === 'object') {
+                    value = { ...value, fileReceipt: receipt.value };
+                }
+                if (errorCode === 'TOOL_PARTIAL') {
+                    // A failed write can coexist with accepted siblings. Persist
+                    // the unresolved effect independently of the live ALS fence.
+                    outcome = 'unknown';
+                    context.toolRun.unconfirmed = toolError('NATIVE_TOOL_RESULT_UNCONFIRMED');
+                }
+            } else if (began && !deniedCode && /^TOOL_(READ_FAILED|READ_RETURNED|NOT_SENT|PARTIAL)$/.test(errorCode)) {
+                errorCode = 'NATIVE_TOOL_ERROR';
+            }
             try {
-                await confirmToolSettlement(context.bridge, { ...invocation, outcome, errorCode, ...(context.core && { value }) });
+                await confirmToolSettlement(context.bridge, { ...invocation, outcome, errorCode,
+                    ...(outcome === 'unknown' && receipt?.fileEffect && { fileEffect: receipt.fileEffect }),
+                    ...((receipt || deniedCode || !began) && { evidenceVersion: 1 }), ...(context.core && { value }) });
             } catch (error) {
                 context.toolRun.unconfirmed = error;
                 throw error;
@@ -175,7 +226,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
 
 async function runToolInvocation({ pluginName, recordId, unconfirmedError }, fn) {
     assertToolsAllowed(pluginName, null, { indirect: true });
-    return trackToolInvocation({ pluginName, recordId }, dispatch => dispatch(fn), error => error === unconfirmedError);
+    return trackToolInvocation({ pluginName, recordId }, dispatch => dispatch(invocation => fn(invocation)), error => error === unconfirmedError);
 }
 
 async function confirmToolSettlement(bridge, event) {
@@ -229,7 +280,13 @@ async function controlNativeTask(pluginName, identity, request) {
     return entry.provider.control({ ...identity, pluginName }, request);
 }
 module.exports = {
+    notSent,
     withTurnSignal, runCoreTurn, notifyCoreApproval, withTrustedToolApproval, assertTrustedToolApproval,
+    toolBindings: () => local.getStore()?.toolBindings,
+    rejectedToolAttempts: () => {
+        const run = local.getStore()?.toolRun;
+        if (run) return run.rejectedAttempts ??= new Set();
+    },
     isCoreTurn: () => local.getStore()?.core === true,
     // Per invocation, never shared between parallel tools. A nested private
     // read also restricts the outer result, but does not change the Work result.
@@ -266,7 +323,9 @@ module.exports = {
         // has its own bounded tool loop and its own native identity.
         const parent = local.getStore();
         return runCoreTurn({ ...scope, bridge: parent?.bridge, observe: parent?.observe,
-            phase: parent?.phase, coreMemory: parent?.coreMemory,
+            phase: parent?.phase, toolBindings: parent?.toolBindings, coreMemory: parent?.coreMemory,
+            ...(parent?.delegation && {delegation:parent.delegation,textOnly:true,coreMemory:undefined}),
+            ...(parent?.research && {textOnly:true,coreMemory:undefined}),
             inlineAssistant: true }, async () => {
             try {
                 return await execute();
@@ -355,8 +414,24 @@ module.exports = {
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
     authorizeToolRecords(ids) {
         const authorize = local.getStore()?.authorizeToolRecords;
-        if (!authorize || !ids.length || !authorize(ids)) throw require('../core/nativeCapabilityGrants').denied();
+        const authorized = ids.length && authorize?.(ids);
+        if (!authorized) throw require('../core/nativeCapabilityGrants').denied();
+        // The preflight only checks access. Deliver text inside the actual
+        // query dispatch, after the native approval and target checks.
+        return local.getStore()?.invocation?.pluginName === 'ToolCallRecordQuery' ? authorized : true;
     },
+    currentResearch: () => local.getStore()?.research,
+    ownsResearchReads(session, rows) {
+        const scope = local.getStore();
+        if (!session || scope?.research !== session || !scope.core ||
+            scope.workId !== session.work?.id || scope.invocation?.pluginName !== 'R3Source' ||
+            scope.toolRun?.unconfirmed || scope.signal?.aborted) return false;
+        return rows.some(row => row.id === scope.invocation.invocationId) &&
+            rows.every(row => row.status === 'dispatched' && row.plugin_name === 'R3Source' &&
+                scope.toolRun.sourceCalls?.has(row.id));
+    },
+    currentDelegation: () => local.getStore()?.delegation,
+    readOnlyNow: () => local.getStore()?.readOnlyNow===true,
     currentCoreMemory: () => local.getStore()?.coreMemory,
     currentCoreGame: () => local.getStore()?.coreGame,
     currentCoreSponsor: () => local.getStore()?.coreSponsor,

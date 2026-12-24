@@ -9,7 +9,7 @@
           </template>
           刷新
         </UiButton>
-        <UiButton variant="secondary" size="lg" :loading="isSaving" @click="saveConfig">
+        <UiButton variant="secondary" size="lg" :loading="isSaving" :disabled="isLoading || !!configUnavailable || isolatedReadOnly" @click="saveConfig">
           <template #leading>
             <span class="material-symbols-outlined">save</span>
           </template>
@@ -31,6 +31,10 @@
       </UiEmptyState>
     </UiCard>
 
+    <UiAlert v-else-if="configUnavailable" variant="warning">
+      <span>{{ configUnavailable }}</span>。没有读到有效路由配置；不会显示成已关或没有预设。
+    </UiAlert>
+
     <template v-else>
       <div class="summary-grid">
         <div class="summary-item summary-item--toggle">
@@ -49,9 +53,14 @@
           <strong>{{ presetEntries.length }}</strong>
         </div>
         <div class="summary-item">
-          <span>上游模型</span>
-          <strong>{{ upstreamModels.length }}</strong>
+          <span>上游模型目录</span>
+          <strong>{{ upstreamWarning ? "未取得" : upstreamModels.length }}</strong>
         </div>
+      </div>
+
+      <div class="routing-provenance" aria-label="路由证据来源">
+        <p><b>{{ isDirty ? "当前在编辑 · 尚未保存" : "已读取路由配置" }}</b> · 只说明设定，不证明上一笔实际用了哪一个模型。</p>
+        <p><b>实际调用 · 未采集</b> · 此页没有与单次请求匹配的运行回执。目录、配置和模拟结果都不会替代实际回报。</p>
       </div>
 
       <UiAlert v-if="upstreamWarning" variant="warning">
@@ -155,6 +164,14 @@
               <UiField label="默认模型">
                 <UiInput v-model.trim="selectedPreset.defaultModel" type="text" list="semantic-router-models" />
               </UiField>
+              <UiField label="默认推理强度" description="未匹配或向量不可用时生效。请确认模型支持所选档位。">
+                <UiSelect v-model="selectedPreset.defaultReasoningEffort" aria-label="默认推理强度">
+                  <option v-for="(label, value) in effortLabels" :key="value" :value="value">{{ label }}</option>
+                </UiSelect>
+              </UiField>
+              <UiField label="自动应用到角色" description="选填 Agent ID。仅在该角色使用默认模型私聊时自动选档。各路由须使用同一模型，容灾模型留空。">
+                <UiInput v-model.trim="selectedPreset.effortAgent" type="text" placeholder="留空仅作为虚拟模型使用" />
+              </UiField>
               <UiField label="预设阈值">
                 <UiInput v-model.number="selectedPreset.matchThreshold" type="number" min="0" max="1" step="0.01" />
               </UiField>
@@ -167,6 +184,11 @@
 
               <UiField label="容灾模型（每行一个，按顺序尝试）" data-settings-span="full">
                 <UiTextarea v-model="fallbackModelsText" rows="3" placeholder="gpt-5.5&#10;DeepSeek-V4-Pro" @blur="syncFallbackModels" />
+              </UiField>
+              <UiField label="允许签署 R3 原生工具容灾" data-settings-span="full">
+                <AppCheckbox :model-value="selectedPreset.nativeToolFailover === true" label="已核实默认模型和唯一备援兼容相同的 VCP 工具与上下文"
+                  @update:model-value="selectedPreset.nativeToolFailover = $event" />
+                <p class="text-xs">仅用于未配置语义路由项、且恰好有一个备援的预设；具体模型须在新签署中确认。</p>
               </UiField>
             </UiSettingsForm>
 
@@ -226,6 +248,13 @@
 
                   <label class="route-description-row">
                     <span class="route-description-spacer" aria-hidden="true"></span>
+                    <span class="route-description-label">推理强度</span>
+                    <UiSelect v-model="route.reasoning_effort" size="sm" aria-label="路由推理强度" style="max-width: 15rem">
+                      <option v-for="(label, value) in effortLabels" :key="value" :value="value">{{ label }}</option>
+                    </UiSelect>
+                  </label>
+                  <label class="route-description-row">
+                    <span class="route-description-spacer" aria-hidden="true"></span>
                     <span class="route-description-label">语义描述</span>
                     <UiTextarea v-model="route.description" rows="2" placeholder="该模型擅长的场景、关键词、任务类型……" />
                   </label>
@@ -239,7 +268,7 @@
 
           </UiSettingsCard>
 
-          <UiSettingsCard class="preview-card semantic-settings-surface" title="匹配预览" description="用示例上下文验证当前配置会选择哪个模型。">
+          <UiSettingsCard class="preview-card semantic-settings-surface" title="匹配预览" description="按已保存的配置预览模型与推理强度。修改后请先保存。">
             <template #action>
               <UiButton variant="outline" size="sm" :loading="isPreviewing" @click="runPreview">
                 <template #leading>
@@ -264,6 +293,10 @@
                 <strong>{{ previewResult.selectedModel || "-" }}</strong>
               </div>
               <div class="result-line">
+                <span>推理强度</span>
+                <strong>{{ effortLabels[previewResult.plan.reasoning_effort || ""] }}</strong>
+              </div>
+              <div class="result-line">
                 <span>原因</span>
                 <strong>{{ previewResult.plan.reason }}</strong>
               </div>
@@ -275,6 +308,7 @@
                   <tr>
                     <th>路由</th>
                     <th>模型</th>
+                    <th>推理强度</th>
                     <th>相似度</th>
                     <th>容灾</th>
                   </tr>
@@ -283,6 +317,7 @@
                   <tr v-for="route in previewResult.rankedRoutes" :key="`${route.name}-${route.model}`">
                     <td>{{ route.name || "-" }}</td>
                     <td>{{ route.model }}</td>
+                    <td>{{ effortLabels[route.reasoning_effort || ""] }}</td>
                     <td>{{ route.similarity.toFixed(4) }}</td>
                     <td>{{ route.failoverPool === false ? "否" : "是" }}</td>
                   </tr>
@@ -303,6 +338,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { isHttpError } from "@/platform/http/errors";
 import { onBeforeRouteLeave } from "vue-router";
 import AppCheckbox from "@/components/ui/AppCheckbox.vue";
 import AppSwitch from "@/components/ui/AppSwitch.vue";
@@ -333,12 +369,17 @@ import {
 import { askConfirm } from "@/platform/feedback/feedbackBus";
 import { showMessage } from "@/utils";
 
+const effortLabels: Record<string, string> = {
+  "": "跟随模型", minimal: "极简 · minimal", low: "轻量 · low", medium: "适中 · medium", high: "深入 · high",
+};
 const isLoading = ref(true);
 const isSaving = ref(false);
 const isPreviewing = ref(false);
 const selectedPresetId = ref("");
 const upstreamModels = ref<SemanticRouterUpstreamModel[]>([]);
 const upstreamWarning = ref("");
+const configUnavailable = ref("");
+const isolatedReadOnly = document.documentElement.dataset.workbenchFixture === "true";
 const previewUserText = ref("");
 const previewAssistantText = ref("");
 const previewResult = ref<SemanticRouterPreviewResponse | null>(null);
@@ -444,7 +485,10 @@ function normalizePreset(preset: SemanticRouterPreset): SemanticRouterPreset {
   return {
     displayName: preset.displayName ?? "",
     defaultModel: preset.defaultModel ?? "",
+    ...(preset.effortAgent && { effortAgent: preset.effortAgent }),
+    ...(preset.defaultReasoningEffort && { defaultReasoningEffort: preset.defaultReasoningEffort }),
     fallbackModels: Array.isArray(preset.fallbackModels) ? preset.fallbackModels : [],
+    ...(preset.nativeToolFailover === true && { nativeToolFailover: true }),
     matchThreshold: Number.isFinite(Number(preset.matchThreshold)) ? Number(preset.matchThreshold) : config.value.matchThreshold,
     contextWeights: Array.isArray(preset.contextWeights) && preset.contextWeights.length > 0
       ? preset.contextWeights
@@ -457,6 +501,7 @@ function normalizeRoute(route: SemanticRouterRoute): SemanticRouterRoute {
   return {
     name: route.name ?? route.model ?? "unnamed",
     model: route.model ?? "",
+    ...(route.reasoning_effort && { reasoning_effort: route.reasoning_effort }),
     description: route.description ?? "",
     failoverPool: route.failoverPool !== false,
     enabled: route.enabled !== false,
@@ -596,6 +641,7 @@ function validateConfigBeforeSave(): string | null {
 
 async function loadAll(): Promise<void> {
   isLoading.value = true;
+  configUnavailable.value = "";
   try {
     const [configResponse, modelsResponse] = await Promise.all([
       semanticRouterApi.getConfig(),
@@ -625,6 +671,7 @@ async function loadAll(): Promise<void> {
     markConfigClean();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    configUnavailable.value = isHttpError(error) && (error.status === 401 || error.status === 403) ? "没有权限读取模型路由" : "模型路由读取失败";
     showMessage(`加载语义模型路由配置失败：${message}`, "error");
   } finally {
     isLoading.value = false;
@@ -632,7 +679,7 @@ async function loadAll(): Promise<void> {
 }
 
 async function saveConfig(): Promise<void> {
-  if (isSaving.value) return;
+  if (isSaving.value || isLoading.value || configUnavailable.value || isolatedReadOnly) return;
 
   isSaving.value = true;
 
@@ -719,6 +766,10 @@ onBeforeRouteLeave(async () => {
 </script>
 
 <style scoped>
+.routing-provenance { padding: 12px 16px; border: 1px solid var(--border-color); border-radius: 12px; color: var(--secondary-text); background: var(--secondary-bg); }
+.routing-provenance p { margin: 3px 0; line-height: 1.58; }
+.routing-provenance b { color: var(--primary-text); }
+
 .semantic-router-page {
   display: flex;
   flex-direction: column;

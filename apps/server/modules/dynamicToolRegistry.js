@@ -41,6 +41,14 @@ function cleanText(value, maxLength = 240) {
     return `${text.slice(0, Math.max(0, maxLength - 3)).trim()}...`;
 }
 
+function pluginEmbeddingText(record) {
+    return cleanText(`${record.pluginName} ${record.displayName} ${record.description} ${record.classificationDescription ?? record.fullDescription}`, 2000);
+}
+
+function categoryEmbeddingText(rule) {
+    return `${rule.category} (${rule.parent || ''}): ${rule.description}; ${rule.keywords.join(', ')}`;
+}
+
 function parseEnvBoolean(value, fallback = false) {
     if (value === undefined || value === null || value === '') return fallback;
     return String(value).trim().toLowerCase() === 'true';
@@ -57,32 +65,6 @@ function normalizeOpenAIChatEndpoint(value) {
 
 function normalizeName(value) {
     return String(value || '').trim().toLowerCase();
-}
-
-function extractMessageText(messages) {
-    if (!Array.isArray(messages)) return '';
-    const chunks = [];
-    for (const message of messages.slice(-12)) {
-        if (!message) continue;
-        const content = message.content;
-        if (typeof content === 'string') {
-            chunks.push(content);
-        } else if (Array.isArray(content)) {
-            for (const part of content) {
-                if (!part) continue;
-                if (typeof part === 'string') chunks.push(part);
-                else if (typeof part.text === 'string') chunks.push(part.text);
-                else if (typeof part.content === 'string') chunks.push(part.content);
-            }
-        } else if (content && typeof content === 'object') {
-            try {
-                chunks.push(JSON.stringify(content));
-            } catch {
-                // Ignore non-serializable message fragments.
-            }
-        }
-    }
-    return chunks.join('\n');
 }
 
 function tokenSet(text) {
@@ -248,10 +230,13 @@ class DynamicToolRegistry {
             this.catalog.set(originKey, next);
         }
 
-        this._compactDistributedHistory();
+        const moved = this._compactDistributedHistory();
 
         this.snapshotId += 1;
         await this._writeCatalog();
+        // A reconnect with unchanged tools queues no classifier. Persist its
+        // new origin keys now so the next process can reuse the same entries.
+        if (moved) await this._writeCategories();
         this._scheduleClassificationFlush();
     }
 
@@ -317,9 +302,10 @@ class DynamicToolRegistry {
             }
         }
         if (changed) {
-            this._compactDistributedHistory();
+            const moved = this._compactDistributedHistory();
             this.snapshotId += 1;
             await this._writeCatalog();
+            if (moved) await this._writeCategories();
             this._scheduleClassificationFlush();
         }
     }
@@ -343,6 +329,7 @@ class DynamicToolRegistry {
 
     _compactDistributedHistory() {
         const groups = new Map();
+        let moved = false;
         for (const record of this.catalog.values()) {
             if (!record || record.originKind !== 'distributed') continue;
             const identityKey = this._stableDistributedIdentityKey(record);
@@ -366,10 +353,11 @@ class DynamicToolRegistry {
                     });
                 }
                 this.catalog.delete(duplicate.originKey);
-                this.categories.delete(duplicate.originKey);
+                if (this.categories.delete(duplicate.originKey)) moved = true;
                 this._removeClassificationQueueEntriesForOrigin(duplicate.originKey);
             }
         }
+        return moved;
     }
 
     _removeClassificationQueueEntriesForOrigin(originKey) {
@@ -418,6 +406,8 @@ class DynamicToolRegistry {
             while (this.classificationQueue.size > 0) {
                 const items = Array.from(this.classificationQueue.values());
                 this.classificationQueue.clear();
+                const batchGeneration = this.configGeneration;
+                const getEmbedding = await this._classificationBatch(items);
 
                 for (const item of items) {
                     const current = this.catalog.get(item.record.originKey);
@@ -425,7 +415,8 @@ class DynamicToolRegistry {
                     const generation = this.configGeneration;
                     this._activeClassificationRecord = current;
                     try {
-                        const classification = await this._classifyRecord(current, item.reason);
+                        const classification = await this._classifyRecord(current, item.reason,
+                            generation === batchGeneration ? getEmbedding : undefined);
                         if (generation !== this.configGeneration || this.catalog.get(current.originKey)?.sourceHash !== current.sourceHash) continue;
                         this.categories.set(current.originKey, {
                             pluginName: current.pluginName,
@@ -467,7 +458,8 @@ class DynamicToolRegistry {
 
     async buildInjection(options = {}) {
         if (!this.config.enabled) return '[Dynamic VCP Tools disabled]';
-        if (options.pluginManager && options.pluginManager !== this.pluginManager) {
+        const scope = options.pluginManager?.sourceServerId ? options.pluginManager : null;
+        if (!scope && options.pluginManager && options.pluginManager !== this.pluginManager) {
             this.pluginManager = options.pluginManager;
             this._bindPluginManagerEvents(this.pluginManager);
         }
@@ -476,9 +468,18 @@ class DynamicToolRegistry {
         }
 
         const messages = options.messages || [];
-        const queryText = extractMessageText(messages);
-        const directives = this._parseDirectives(queryText);
-        const available = this._getAvailableRecords();
+        // System placeholders such as VarToolList are not user requests to expand "list".
+        const { findLastRealUserMessage } = require('./messageProcessor');
+        const intent = findLastRealUserMessage(messages).sanitizedContent;
+        // Keep deliberate template directives without treating VarToolList as a "list" command.
+        const explicit = asArray(messages).filter(m => m?.role === 'system')
+            .flatMap(m => extractTextFromContent(m.content).match(/\[\[VCPDynamicTools:(?:category|tool)=[^\]]+\]\]/gi) || []);
+        const queryText = [intent, ...explicit].join('\n');
+        // A same-name entry in the global catalog may describe another node's methods.
+        const available = scope
+            ? this._extractRecords(scope, new Date().toISOString()).filter(record => record.available)
+            : this._getAvailableRecords();
+        const directives = this._parseDirectives(queryText, available);
         if (available.length === 0) return 'Dynamic VCP Tools: no currently available tools.';
 
         const scored = available.map((record) => ({
@@ -509,6 +510,7 @@ class DynamicToolRegistry {
         }
 
         for (const item of scored) {
+            if (!this.config.maxExpandedPlugins) break;
             if (expandedKeys.size >= this.config.maxExpandedPlugins + directives.tools.size + (directives.categories.size * this.config.maxForcedCategoryPlugins)) break;
             if (item.score <= 0) continue;
             if (expandedKeys.has(item.record.originKey)) continue;
@@ -522,36 +524,45 @@ class DynamicToolRegistry {
         lines.push('');
         lines.push('Brief tool list:');
 
-        const briefRecords = scored
-            .map((item) => item.record)
-            .sort((a, b) => this._compareRecordsWithPinned(a, b))
-            .slice(0, this.config.maxBriefListItems);
+        // Classifications may arrive asynchronously. Preserve pins but keep the
+        // advertised prefix independent of classification, ranking and aliases.
+        const pinned = new Set(asArray(this.config.manualOverrides?.pinnedOriginKeys));
+        const briefRecords = available.slice().sort((a, b) =>
+            Number(pinned.has(b.originKey)) - Number(pinned.has(a.originKey)) ||
+            a.pluginName.localeCompare(b.pluginName) || a.originKey.localeCompare(b.originKey)
+        ).slice(0, this.config.maxBriefListItems);
         for (const record of briefRecords) {
-            const categories = this._recordCategories(record).join(', ') || 'general';
-            const brief = this._briefForLightList(record, categories.split(',').map((item) => item.trim()).filter(Boolean));
-            lines.push(`- ${this._formatLightListName(record)} [${categories}]: ${brief}`);
+            const source = record.originKind === 'distributed'
+                ? (scope && record.platform ? '[' + record.platform + '本机] ' : '[云端] ') : '';
+            const brief = this._briefForLightList(record);
+            lines.push(`- ${source}${record.pluginName}: ${brief}`);
         }
         if (available.length > briefRecords.length) {
             lines.push(`- ... ${available.length - briefRecords.length} more tools hidden by maxBriefListItems.`);
         }
 
-        const expandedRecords = Array.from(expandedKeys)
-            .map((originKey) => this.catalog.get(originKey))
-            .filter((record) => record && record.available)
+        const expandedRecords = available
+            .filter(record => expandedKeys.has(record.originKey))
             .sort((a, b) => this._compareRecordsWithPinned(a, b));
         if (expandedRecords.length > 0) {
             lines.push('');
             lines.push('Expanded tool usage:');
             for (const record of expandedRecords) {
-                lines.push(`--- ${record.displayName || record.pluginName} (${record.pluginName}) ---`);
-                lines.push(await this._expandedDescriptionFor(record, options));
+                const heading = `--- ${record.displayName || record.pluginName} (${record.pluginName}) ---`;
+                const detail = await this._expandedDescriptionFor(record, options);
+                // Don't turn a partial example into an apparent tool contract.
+                if (lines.join('\n').length + heading.length + detail.length + 2 > this.config.maxInjectionChars) {
+                    notices.push(`${record.pluginName}: full instructions omitted (maxInjectionChars).`);
+                    continue;
+                }
+                lines.push(heading, detail);
             }
         }
 
         if (notices.length > 0) {
-            lines.push('');
-            lines.push('Expansion notices:');
-            for (const notice of notices) lines.push(`- ${notice}`);
+            const remaining = this.config.maxInjectionChars - lines.join('\n').length;
+            const noticeText = '\nExpansion notices:\n' + notices.map(notice => '- ' + notice).join('\n');
+            if (noticeText.length < remaining) lines.push(noticeText);
         }
 
         return this._truncateInjection(lines.join('\n'));
@@ -761,7 +772,7 @@ class DynamicToolRegistry {
         const records = [];
 
         for (const manifest of pluginManager.plugins.values()) {
-            if (!manifest || !manifest.name) continue;
+            if (!manifest?.name || manifest.agentCallable === false) continue;
             const commands = asArray(manifest.capabilities?.invocationCommands);
             if (commands.length === 0) continue;
 
@@ -773,6 +784,13 @@ class DynamicToolRegistry {
             const rawFullDescription = descriptions.get(`VCP${manifest.name}`) || this._buildFullDescriptionFromManifest(manifest);
             const descriptionOverride = this._descriptionOverrideFor(originKey);
             const fullDescription = descriptionOverride.fullDescription || rawFullDescription;
+            // Desktop connection IDs and workspace revisions belong in live help,
+            // never in the semantic identity of a plugin or the embedding input.
+            const location = manifest.isDistributed && !descriptionOverride.fullDescription
+                && pluginManager.toolAvailability?.(manifest)?.location;
+            const classificationDescription = location && fullDescription.startsWith(location)
+                ? `桌面 ${manifest.platform || '未知平台'}` + fullDescription.slice(location.length)
+                : fullDescription;
             const manifestHash = sha256(stableStringify({
                 name: manifest.name,
                 displayName: manifest.displayName,
@@ -781,7 +799,7 @@ class DynamicToolRegistry {
                 entryPoint: manifest.entryPoint,
                 capabilities: manifest.capabilities
             }));
-            const descriptionHash = sha256(fullDescription);
+            const descriptionHash = sha256(classificationDescription);
             const sourceHash = sha256(`${manifestHash}:${descriptionHash}`);
             const record = {
                 originKey,
@@ -790,6 +808,7 @@ class DynamicToolRegistry {
                 description: manifest.description || '',
                 pluginType: manifest.pluginType || '',
                 originKind,
+                platform: ({darwin:'Mac',win32:'Windows',linux:'Linux'})[manifest.platform],
                 originId,
                 enabled: true,
                 online: true,
@@ -800,6 +819,7 @@ class DynamicToolRegistry {
                 commandIdentifiers: commands.map((cmd) => cmd.commandIdentifier || cmd.command || manifest.name).filter(Boolean),
                 brief: String(manifest.description || commands.map((cmd) => cmd.description).find(Boolean) || '').trim(),
                 fullDescription,
+                classificationDescription,
                 lastSeenAt: now
             };
             record.available = this._isAvailable(record);
@@ -996,7 +1016,7 @@ class DynamicToolRegistry {
         };
     }
 
-    async _classifyRecord(record, reason) {
+    async _classifyRecord(record, reason, getEmbedding) {
         const generation = this.configGeneration;
         if (this.classifier) {
             const result = await withTimeout(
@@ -1010,7 +1030,7 @@ class DynamicToolRegistry {
         const smallModelResult = await this._classifyWithSmallModel(record, reason);
         if (generation !== this.configGeneration) throw new Error('分类配置已变更，旧任务结束');
         if (smallModelResult) return smallModelResult;
-        const embeddingResult = await this._classifyWithEmbeddings(record);
+        const embeddingResult = await this._classifyWithEmbeddings(record, getEmbedding);
         if (generation !== this.configGeneration) throw new Error('分类配置已变更，旧任务结束');
         if (embeddingResult) return embeddingResult;
         return this._fallbackClassify(record);
@@ -1035,7 +1055,7 @@ class DynamicToolRegistry {
             `Write a short complete capability phrase in the description language. Target ${config.summary.briefTokenBudget} tokens, name + categories + brief target ${config.summary.lightListTokenBudget} tokens; semantic completeness overrides this soft target. Never split Chinese words or insert spaces between characters.`,
             `Select at most ${config.classification.maxCategories} categories. Definitions: ${JSON.stringify(config.classification.categoryRules)}`,
             `Reason: ${reason}`, `Name: ${record.pluginName}`, `Display: ${record.displayName}`,
-            `Description: ${record.description}`, `Usage: ${cleanText(record.fullDescription, 2000)}`
+            `Description: ${record.description}`, `Usage: ${cleanText(record.classificationDescription ?? record.fullDescription, 2000)}`
         ].join('\n');
         const messages = [{ role: 'system', content: 'You classify tool capabilities. Return JSON only; preserve complete phrases.' }, { role: 'user', content: prompt }];
         let diagnostic = '请求失败';
@@ -1044,6 +1064,7 @@ class DynamicToolRegistry {
                 if (controller.signal.aborted) break;
                 try {
                     const response = await withinDeadline(fetch(requestConfig.endpoint, {
+                        ...require('./modelTransport').fetchOptions(requestConfig.endpoint),
                         method: 'POST', signal: controller.signal,
                         headers: { 'Content-Type': 'application/json', ...(requestConfig.apiKey ? { Authorization: `Bearer ${requestConfig.apiKey}` } : {}) },
                         body: JSON.stringify({ model: requestConfig.model, messages, temperature: smallModel.temperature, max_tokens: smallModel.maxTokens })
@@ -1097,9 +1118,10 @@ class DynamicToolRegistry {
 
     _resolveSmallModelRequestConfig(smallModel = {}) {
         if (!smallModel.enabled || !smallModel.model) return null;
-        const endpoint = normalizeOpenAIChatEndpoint(require('./trustRuntime').upstream().apiUrl);
+        const { apiUrl, apiKey } = require('./trustRuntime').upstream();
+        const endpoint = normalizeOpenAIChatEndpoint(apiUrl);
         if (!endpoint) return null;
-        return { endpoint, apiKey: require('./trustRuntime').upstream().apiKey || '', model: smallModel.model };
+        return { endpoint, apiKey: apiKey || '', model: smallModel.model };
     }
 
     _normalizeClassification(result, record, classifiedBy) {
@@ -1142,13 +1164,52 @@ class DynamicToolRegistry {
         }
     }
 
-    async _classifyWithEmbeddings(record) {
+    // Reuse the native KV and RAG batch APIs on a cold registration. Keep the
+    // result local to this flush, including misses: never fan a failed batch
+    // back out into one upstream request per tool.
+    async _classificationBatch(items) {
+        if (this.classifier || this.config.smallModel.enabled || !this.config.useRagEmbeddings) return;
+        const rag = this.pluginManager?.messagePreprocessors?.get?.('RAGDiaryPlugin');
+        const db = this.pluginManager?.vectorDBManager || rag?.vectorDBManager;
+        if (!rag?.getBatchEmbeddingsCached || !db?.getPluginDescriptionVector) return;
+        const texts = new Set();
+        for (const { record } of items) {
+            const current = this.catalog.get(record.originKey);
+            if (current?.sourceHash === record.sourceHash) texts.add(pluginEmbeddingText(current));
+        }
+        if (!texts.size) return;
+        for (const rule of this.config.classification.categoryRules) {
+            if (!this.categoryEmbeddingCache.has(stableStringify(rule))) texts.add(categoryEmbeddingText(rule));
+        }
+        const results = new Map();
+        const missing = [];
+        try {
+            for (const text of texts) {
+                const key = `dynamic_tool_registry:${text.trim()}`;
+                const cached = await db.getPluginDescriptionVector(key);
+                if (cached) results.set(text, cached);
+                else missing.push({ text, key });
+            }
+            if (missing.length) {
+                const vectors = await withTimeout(rag.getBatchEmbeddingsCached(missing.map(m => m.key)),
+                    this.config.classifierTimeoutMs, 'RAG tool classification batch');
+                for (const [i, { text, key }] of missing.entries()) {
+                    const vector = vectors[i];
+                    if (vector?.length) results.set(text, await db.getPluginDescriptionVector(key, () => vector));
+                }
+            }
+        } catch (error) {
+            this.lastError = error.message;
+        }
+        return text => results.get(text) || null;
+    }
+
+    async _classifyWithEmbeddings(record, getEmbedding = this._resolveEmbeddingProvider()) {
         if (!this.config.useRagEmbeddings) return null;
-        const getEmbedding = this._resolveEmbeddingProvider();
         if (!getEmbedding) return null;
 
         try {
-            const text = cleanText(`${record.pluginName} ${record.displayName} ${record.description} ${record.fullDescription}`, 2000);
+            const text = pluginEmbeddingText(record);
             const pluginVector = await withTimeout(
                 Promise.resolve(getEmbedding(text)),
                 this.config.classifierTimeoutMs,
@@ -1190,7 +1251,7 @@ class DynamicToolRegistry {
         if (this.categoryEmbeddingCache.has(cacheKey)) {
             return this.categoryEmbeddingCache.get(cacheKey);
         }
-        const text = `${rule.category} (${rule.parent || ''}): ${rule.description}; ${rule.keywords.join(', ')}`;
+        const text = categoryEmbeddingText(rule);
         const vector = await withTimeout(
             Promise.resolve(getEmbedding(text)),
             this.config.classifierTimeoutMs,
@@ -1289,15 +1350,14 @@ class DynamicToolRegistry {
 
     _briefForLightList(record, categories = []) {
         const classification = this._classificationFor(record);
-        const selectedCategories = asArray(categories).length > 0 ? categories : (classification?.categories || []);
         return this._compactBrief(
             record,
-            selectedCategories,
+            categories,
             classification?.brief || record.brief || record.description || 'No brief description.'
         );
     }
 
-    _parseDirectives(text) {
+    _parseDirectives(text, available = this._getAvailableRecords()) {
         const directives = {
             categories: new Set(),
             tools: new Set()
@@ -1313,11 +1373,24 @@ class DynamicToolRegistry {
             directives.tools.add(match[1].trim());
         }
 
-        const strongVerb = /(expand|expose|show|list|display|full|details|完整|全部|展开|暴露|显示|列出|详情)/i;
-        if (!strongVerb.test(raw)) return directives;
-
-        const available = this._getAvailableRecords();
-        const lower = raw.replace(categoryRegex, ' ').replace(toolRegex, ' ').toLowerCase();
+        // Only bind expansion intent to the adjacent named target. A file
+        // path, an incidental command name ("list") or “显示的数字” is not help.
+        const request = raw.replace(categoryRegex, ' ').replace(toolRegex, ' ');
+        if (!/展开|说明|用法|帮助|参数|指令|详情|命令|文档|怎么用|\b(?:expand|help|usage|details|parameters|commands|instructions)\b/i.test(request)) return directives;
+        const lower = request.toLowerCase();
+        const wantsHelp = name => {
+            if (!name || !lower.includes(name.toLowerCase())) return false;
+            const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const target = '(?<![\\w./-])' + escaped + '(?![\\w./-])';
+            return new RegExp([
+                '(?:展开|列出|显示|查看|查询)\\s*' + target + '\\s*的?(?:完整|全部)?(?:说明|参数|指令|命令|文档)',
+                '(?:展开|显示完整用法[:：]?)\\s*' + target + '(?=\\s|[，。！？]|$)',
+                target + '\\s*的?(?:完整|全部)?(?:使用说明|调用说明|工具说明|参数说明|用法|帮助|详情|怎么用)',
+                '\\b(?:expand|help(?: for)?|show (?:usage|details|parameters|help) (?:of|for))\\s+' + target,
+                '\\b(?:show|list|display)\\s+' + target + '\\s+(?:commands|parameters|instructions)\\b',
+                target + '\\s+(?:help|usage|details)\\b'
+            ].join('|'), 'i').test(request);
+        };
         const knownCategories = new Set(Object.keys(this.config.manualOverrides.categoryAliases));
         for (const record of available) {
             for (const category of this._recordCategories(record)) {
@@ -1327,12 +1400,10 @@ class DynamicToolRegistry {
             }
         }
         for (const category of knownCategories) {
-            const escaped = category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            if (new RegExp(`(?:^|[^a-z0-9_./-])${escaped}(?=$|[^a-z0-9_./-])`, 'i').test(lower)) directives.categories.add(category);
+            if (wantsHelp(category)) directives.categories.add(category);
         }
         for (const record of available) {
-            const names = [record.pluginName, record.displayName, ...(record.commandIdentifiers || [])].filter(Boolean);
-            if (names.some((name) => lower.includes(String(name).toLowerCase()))) {
+            if ([record.pluginName, record.displayName].filter(Boolean).some(wantsHelp)) {
                 directives.tools.add(record.pluginName);
             }
         }
@@ -1378,7 +1449,9 @@ class DynamicToolRegistry {
     }
 
     _classificationFor(record) {
-        return this.categories.get(record.originKey) || this._fallbackClassify(record);
+        const cached = this.categories.get(record.originKey);
+        return cached && (!cached.sourceHash || cached.sourceHash === record.sourceHash)
+            ? cached : this._fallbackClassify(record);
     }
 
     _categoryMatches(actual, requested) {
@@ -1554,7 +1627,7 @@ class DynamicToolRegistry {
     async _writeCatalog() {
         const plugins = {};
         for (const [originKey, record] of this.catalog.entries()) {
-            const { fullDescription, ...serializable } = record;
+            const { fullDescription, classificationDescription, ...serializable } = record;
             plugins[originKey] = serializable;
         }
         await this._queueWrite(this.catalogPath, {

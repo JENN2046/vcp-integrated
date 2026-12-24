@@ -7,6 +7,7 @@ const API_BASE_URL = "/admin_api/semantic-router";
 const DEFAULT_READ_UI_OPTIONS: RequestUiOptions = { showLoader: false };
 
 export interface SemanticRouterRoute {
+  reasoning_effort?: string;
   name?: string;
   model: string;
   description: string;
@@ -17,7 +18,10 @@ export interface SemanticRouterRoute {
 export interface SemanticRouterPreset {
   displayName?: string;
   defaultModel: string;
+  effortAgent?: string;
+  defaultReasoningEffort?: string;
   fallbackModels?: string[];
+  nativeToolFailover?: boolean;
   matchThreshold?: number;
   contextWeights?: number[];
   routes: SemanticRouterRoute[];
@@ -80,6 +84,7 @@ export interface SemanticRouterPreviewRequest {
 }
 
 export interface SemanticRouterRankedRoute {
+  reasoning_effort?: string;
   name?: string;
   model: string;
   description: string;
@@ -88,6 +93,7 @@ export interface SemanticRouterRankedRoute {
 }
 
 export interface SemanticRouterPlan {
+  reasoning_effort?: string;
   active: boolean;
   requestedModel: string;
   presetName: string | null;

@@ -6,6 +6,21 @@ const path = require('path');
 const { normalizeVcpServerUrl } = require('../utils/vcpServerRoutes');
 
 let emoticonLibrary = [];
+let pairedApps;
+async function pairedImage({ url }) {
+    const entry = emoticonLibrary.find(item => item.url === url);
+    if (entry && pairedApps?.configured()) {
+        try {
+            const file = encodeURIComponent(entry.category + '/' + entry.filename);
+            const res = await pairedApps.request('/emojis/file?path=' + file);
+            const type = res.headers.get('content-type')?.split(';')[0];
+            if (res.ok && /^image\/(png|gif|jpeg|webp|avif)$/i.test(type))
+                return new Response(res.body, {headers:{'Content-Type': type, 'Cache-Control':'no-store'}});
+            await res.body?.cancel();
+        } catch {}
+    }
+    return new Response(null, {status:404});
+}
 let settingsFilePath;
 let emoticonLibraryPath;
 let degradedReason = null;
@@ -28,6 +43,8 @@ function clearDegradedState() {
 }
 
 async function initialize(paths) {
+    pairedApps = paths.pairedApps;
+    if (pairedApps) paths.protocol.handle('vcp-emoji', pairedImage);
     settingsFilePath = paths.SETTINGS_FILE;
     emoticonLibraryPath = path.join(paths.APP_DATA_ROOT_IN_PROJECT, 'emoticon_library.json');
 }
@@ -36,42 +53,48 @@ async function generateEmoticonLibrary() {
     console.log('[EmoticonFixer] Starting to generate emoticon library...');
 
     try {
-        const settings = await fs.readJson(settingsFilePath);
-        const vcpServerUrl = settings.vcpServerUrl;
-        if (!vcpServerUrl) {
-            setDegradedState('missing vcpServerUrl in settings.json');
-            return [];
-        }
-
-        const fileKey = typeof settings.fileKey === 'string' ? settings.fileKey.trim() : '';
-        if (!fileKey) {
-            setDegradedState('missing fileKey in settings.json');
-            return [];
-        }
-
-        const baseUrl = normalizeVcpServerUrl(vcpServerUrl);
-        if (!baseUrl) {
-            setDegradedState('invalid VCP server address');
-            return [];
-        }
-
-        const forumConfigPath = path.join(path.dirname(settingsFilePath), 'UserData', 'forum.config.json');
-        let authHeader = null;
-        if (await fs.pathExists(forumConfigPath)) {
-            try {
-                const forumConfig = await fs.readJson(forumConfigPath);
-                if (forumConfig?.username && forumConfig?.password) {
-                    authHeader = `Basic ${Buffer.from(`${forumConfig.username}:${forumConfig.password}`).toString('base64')}`;
-                }
-            } catch (forumConfigError) {
-                console.warn(`[EmoticonFixer] Failed to read forum config for emoji API auth: ${forumConfigError.message}`);
+        const paired = pairedApps?.configured();
+        let response, baseUrl, fileKey;
+        if (paired) {
+            response = await pairedApps.request('/emojis/list');
+        } else {
+            const settings = await fs.readJson(settingsFilePath);
+            const vcpServerUrl = settings.vcpServerUrl;
+            if (!vcpServerUrl) {
+                setDegradedState('missing vcpServerUrl in settings.json');
+                return [];
             }
-        }
 
-        const response = await fetch(`${baseUrl}/admin_api/emojis/list`, {
-            method: 'GET',
-            headers: authHeader ? { Authorization: authHeader } : {}
-        });
+            fileKey = typeof settings.fileKey === 'string' ? settings.fileKey.trim() : '';
+            if (!fileKey) {
+                setDegradedState('missing fileKey in settings.json');
+                return [];
+            }
+
+            baseUrl = normalizeVcpServerUrl(vcpServerUrl);
+            if (!baseUrl) {
+                setDegradedState('invalid VCP server address');
+                return [];
+            }
+
+            const forumConfigPath = path.join(path.dirname(settingsFilePath), 'UserData', 'forum.config.json');
+            let authHeader = null;
+            if (await fs.pathExists(forumConfigPath)) {
+                try {
+                    const forumConfig = await fs.readJson(forumConfigPath);
+                    if (forumConfig?.username && forumConfig?.password) {
+                        authHeader = `Basic ${Buffer.from(`${forumConfig.username}:${forumConfig.password}`).toString('base64')}`;
+                    }
+                } catch (forumConfigError) {
+                    console.warn(`[EmoticonFixer] Failed to read forum config for emoji API auth: ${forumConfigError.message}`);
+                }
+            }
+
+            response = await fetch(`${baseUrl}/admin_api/emojis/list`, {
+                method: 'GET',
+                headers: authHeader ? { Authorization: authHeader } : {}
+            });
+        }
 
         if (!response.ok) {
             const authHint = response.status === 401 || response.status === 403
@@ -97,7 +120,8 @@ async function generateEmoticonLibrary() {
 
                 const encodedFilename = encodeURIComponent(filename);
                 const encodedCategory = encodeURIComponent(category);
-                const fullUrl = `${baseUrl}/pw=${fileKey}/images/${encodedCategory}/${encodedFilename}`;
+                const fullUrl = paired ? 'vcp-emoji://paired/' + encodedCategory + '/' + encodedFilename
+                    : `${baseUrl}/pw=${fileKey}/images/${encodedCategory}/${encodedFilename}`;
 
                 library.push({
                     url: fullUrl,
@@ -108,7 +132,7 @@ async function generateEmoticonLibrary() {
             }
         }
 
-        await fs.writeJson(emoticonLibraryPath, library, { spaces: 2 });
+        if (!paired) await fs.writeJson(emoticonLibraryPath, library, { spaces: 2 });
         emoticonLibrary = library;
         clearDegradedState();
         console.log(`[EmoticonFixer] Successfully generated emoticon library with ${library.length} items.`);
@@ -120,14 +144,14 @@ async function generateEmoticonLibrary() {
 }
 
 function setupEmoticonHandlers() {
-    generateEmoticonLibrary();
+    if (!pairedApps) generateEmoticonLibrary();
 
     ipcMain.handle('get-emoticon-library', async () => {
         if (emoticonLibrary.length > 0) {
             return emoticonLibrary;
         }
 
-        if (await fs.pathExists(emoticonLibraryPath)) {
+        if (!pairedApps?.configured() && await fs.pathExists(emoticonLibraryPath)) {
             try {
                 emoticonLibrary = await fs.readJson(emoticonLibraryPath);
                 if (Array.isArray(emoticonLibrary) && emoticonLibrary.length > 0) {

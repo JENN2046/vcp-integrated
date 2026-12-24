@@ -1,26 +1,27 @@
 const express = require('express');
 const fs = require('fs').promises;
 const path = require('path');
-const Database = require('better-sqlite3');
+const { openCache } = require('../../Plugin/ImageProcessor/mediaCache');
+const { pluginDir } = require('../../modules/pluginData');
 const { reidentifyMediaByBase64Key } = require('../../Plugin/ImageProcessor/reidentify_image');
 
 module.exports = function(options) {
     const router = express.Router();
 
     // --- SQLite Database Connection ---
-    const dbPath = path.join(__dirname, '..', '..', 'Plugin', 'ImageProcessor', 'multimodal_cache.sqlite');
     let db;
-    try {
-        db = new Database(dbPath, { fileMustExist: false });
-    } catch (err) {
-        console.error('[AdminAPI] Failed to open multimodal cache database:', err);
-    }
+    router.use('/multimodal-cache', (req, res, next) => {
+        try {
+            db ??= openCache();
+        } catch (error) {
+            return res.status(503).json({ error: 'Multimodal cache disabled', code: error.code });
+        }
+        next();
+    });
 
     // --- MultiModal Cache API (SQLite + Pagination + Search) ---
     router.get('/multimodal-cache', async (req, res) => {
-        if (!db) {
-            return res.status(503).json({ error: 'Database not available' });
-        }
+
 
         const page = parseInt(req.query.page) || 1;
         const pageSize = parseInt(req.query.pageSize) || 20;
@@ -106,24 +107,14 @@ module.exports = function(options) {
         }
 
         try {
-            // If we have hash, we need to get the base64 first
-            let base64 = base64Key;
-            if (hash && !base64) {
-                const row = db.prepare('SELECT base64 FROM multimodal_cache WHERE hash = ?').get(hash);
-                if (row) base64 = row.base64;
-            }
-
-            if (!base64) {
-                return res.status(404).json({ error: 'Media content not found for reidentification' });
-            }
-
-            const result = await reidentifyMediaByBase64Key(base64);
-            
-            // Update DB if hash is available
-            if (hash) {
-                db.prepare('UPDATE multimodal_cache SET description = ?, timestamp = ? WHERE hash = ?')
-                  .run(result.newDescription, result.newTimestamp, hash);
-            }
+            const row = hash
+                ? db.prepare('SELECT hash, base64, mime_type, description, timestamp FROM multimodal_cache WHERE hash = ?').get(hash)
+                : db.prepare('SELECT hash, base64, mime_type, description, timestamp FROM multimodal_cache WHERE base64 = ?').get(base64Key);
+            if (!row) return res.status(404).json({ error: 'Media content not found for reidentification' });
+            const result = await reidentifyMediaByBase64Key(row.base64, row.mime_type);
+            const updated = db.prepare('UPDATE multimodal_cache SET description = ?, timestamp = ? WHERE hash = ? AND description IS ? AND timestamp IS ?')
+                .run(result.newDescription, result.newTimestamp, row.hash, row.description, row.timestamp);
+            if (!updated.changes) return res.status(409).json({ error: 'Cache entry changed or removed' });
 
             res.json({
                 message: '媒体重新识别成功。',
@@ -140,7 +131,7 @@ module.exports = function(options) {
     // Note: If image_cache.json is still used, keep these. If not, they can be removed later.
 
     router.get('/image-cache', async (req, res) => {
-        const imageCachePath = path.join(__dirname, '..', '..', 'Plugin', 'ImageProcessor', 'image_cache.json');
+        const imageCachePath = path.join(pluginDir('ImageProcessor'), 'image_cache.json');
         try {
             const content = await fs.readFile(imageCachePath, 'utf-8');
             res.json(JSON.parse(content));
@@ -152,7 +143,7 @@ module.exports = function(options) {
 
     router.post('/image-cache', async (req, res) => {
         const { data } = req.body;
-        const imageCachePath = path.join(__dirname, '..', '..', 'Plugin', 'ImageProcessor', 'image_cache.json');
+        const imageCachePath = path.join(pluginDir('ImageProcessor'), 'image_cache.json');
         try {
             await fs.writeFile(imageCachePath, JSON.stringify(data, null, 2), 'utf-8');
             res.json({ message: '图像缓存已保存。' });

@@ -1,11 +1,14 @@
 'use strict';
 
-const { BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
 const PLUGIN_DIR = __dirname;
-const STATE_FILE = path.join(PLUGIN_DIR, 'game_state.json');
+// The packaged plugin lives in a read-only archive. Keep unpacked games in place.
+const STATE_FILE = app.isPackaged
+    ? path.join(app.getPath('userData'), 'games', 'BladeGame', 'game_state.json')
+    : path.join(PLUGIN_DIR, 'game_state.json');
 const PRELOAD_FILE = path.join(PLUGIN_DIR, 'blade-preload.js');
 const HTML_FILE = path.join(PLUGIN_DIR, 'blade-electron.html');
 const AVATAR_DIR = path.resolve(PLUGIN_DIR, '..', '..', '..', 'AppData', 'avatarimage');
@@ -40,7 +43,10 @@ function readState() {
 }
 
 function writeState(state) {
-    fs.writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+    const pending = STATE_FILE + '.tmp';
+    fs.writeFileSync(pending, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(pending, STATE_FILE);
 }
 
 function defaultSpeech(moveKey) {
@@ -311,6 +317,7 @@ function createOrFocusWindow() {
 }
 
 function registerIpc() {
+    ipcMain.handle('blade-game:read-state', event => isBladeSender(event) ? readState() : null);
     ipcMain.handle('blade-game:submit-move', (event, moveKey) => isBladeSender(event) ? submitMove(moveKey) : { success: false, error: '非法窗口请求。' });
     ipcMain.handle('blade-game:find-avatar', (event, maidName) => isBladeSender(event) ? findAvatar(maidName) : null);
     ipcMain.on('blade-game:window:minimize', event => { if (isBladeSender(event)) bladeWindow.minimize(); });

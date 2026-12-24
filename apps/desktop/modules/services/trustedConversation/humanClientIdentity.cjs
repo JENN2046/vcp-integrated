@@ -22,7 +22,7 @@ function createHumanClientIdentity({ root, safeStorage }) {
     async function readIdentity(file) {
         let handle;
         try {
-            handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+            handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
         } catch (error) {
             if (error.code === 'ENOENT') return null;
             throw error;

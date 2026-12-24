@@ -137,10 +137,11 @@ test('accepted Work retains its stable authority and frozen persona after a nati
     const native = require(BOX + '/modules/requestExecutionContext');
     const f = fixture(t), runner = Object.create(CoreRunner.prototype);
     const config = { name: 'Kerr', model: 'fixture', promptPolicy: 'native-alias-snapshot', agentAlias: 'Kerr', systemPrompt: prompt };
-    const work = { id: 'accepted-work', conversation_id: 'topic', status: 'running', group_ordinal: null, steering_count: 0, frozen_config_json: JSON.stringify(config) };
+    const work = { id: 'accepted-work', principal: 'desktop:fixture', conversation_id: 'topic', status: 'running', group_ordinal: null, steering_count: 0, frozen_config_json: JSON.stringify(config) };
     let resolved = 0, executed = 0;
     Object.assign(runner, {
         readNativeGrants: f.read,
+        isExternalWork: () => false, grantsForTopic: () => f.read,
         resolveAgentAlias: async () => { resolved++; return 'edited after acceptance'; },
         resolveAcceptedTopic: () => ({ workspace: 'personal', ownerId: 'Kerr' }),
         automaticCompaction: async () => {}, publish: () => {},

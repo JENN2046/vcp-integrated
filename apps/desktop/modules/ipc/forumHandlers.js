@@ -9,7 +9,7 @@ const path = require('path');
  * @param {string} paths.USER_DATA_DIR - The path to the user data directory.
  */
 function initialize(paths) {
-    const { USER_DATA_DIR } = paths;
+    const { USER_DATA_DIR, pairedApps } = paths;
     const FORUM_CONFIG_FILE = path.join(USER_DATA_DIR, 'forum.config.json');
 
     /**
@@ -20,6 +20,7 @@ function initialize(paths) {
             if (await fs.pathExists(FORUM_CONFIG_FILE)) {
                 const config = await fs.readJson(FORUM_CONFIG_FILE);
                 console.log('[Forum] Configuration loaded successfully');
+                if (pairedApps?.configured()) return { replyUsername: config.replyUsername || '' };
                 // Ensure all fields are present
                 return {
                     username: config.username || '',
@@ -57,7 +58,11 @@ function initialize(paths) {
             await fs.ensureDir(USER_DATA_DIR);
             
             // 只保存需要持久化的字段
-            const configToSave = {
+            const paired = pairedApps?.configured();
+            const configToSave = paired ? {
+                ...(await fs.pathExists(FORUM_CONFIG_FILE) ? await fs.readJson(FORUM_CONFIG_FILE) : {}),
+                replyUsername: config.replyUsername || ''
+            } : {
                 username: config.username || '',
                 password: config.rememberCredentials ? (config.password || '') : '',
                 replyUsername: config.replyUsername || '',

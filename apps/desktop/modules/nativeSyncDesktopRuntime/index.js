@@ -30,7 +30,7 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
     const {
         ipcMain, getMainWindow = () => mainWindow, BrowserWindow, agentConfigManager,
         groupChat, fileManager, waitForHistory, tavernHandlers,
-        isolated, invalidateAgentCaches, connectionStatus, notifyTrustedApproval, recordStartupFailure,
+        isolated, invalidateAgentCaches, connectionStatus, notifyTrustedApproval, reviewCommitment, recordStartupFailure,
     } = dependencies;
     function broadcast(channel, change) {
         let sent = false;
@@ -71,22 +71,25 @@ function registerIntegrated({ historyQueue, appDataRoot, readSettings, mainWindo
                 stage = 'core-binding';
                 return require('../services/localCoreRuntime').openLocalCore({
                     queue: historyQueue(), appDataRoot, workspace: localWorkspace, readSettings, ipcMain, getMainWindow,
-                    remoteOrigin, remoteToken: startup.connection ? undefined : process.env.VCPCHAT_CORE_DEVICE_TOKEN,
+                    remoteOrigin, pairedAdminEnabled: process.env.VCPCHAT_R3_ISOLATED === "1" || Boolean(require("../bootstrap/mac-cloud.cjs").active),
+                    remoteToken: startup.connection ? undefined : process.env.VCPCHAT_CORE_DEVICE_TOKEN,
                     remotePairCode: startup.connection ? startup.connection.pairCode : process.env.VCPCHAT_CORE_PAIR_CODE,
                     assertActive: startup.assertActive, connectionStatus, onStartupStage: value => { stage = value; },
                     writeOwner: (kind, id, value, exists) => kind === 'agent'
                         ? exists ? agentConfigManager.updateAgentConfig(id, () => value) : agentConfigManager.writeAgentConfig(id, value)
                         : exists ? groupChat.mutateGroupConfig(id, () => value) : groupChat.initializeAgentGroupConfig(id, value),
-                    notifyDirectory: () => {
+                    updateOwnerTopics: (kind, id, merge) => kind === 'agent'
+                        ? agentConfigManager.updateAgentConfig(id, merge) : groupChat.mutateGroupConfig(id, merge),
+                    notifyDirectory: change => {
                         invalidateAgentCaches();
-                        broadcast('native-sync:directory-changed', { core: true });
+                        broadcast('native-sync:directory-changed', { core: true, ...change });
                     },
                     readAgent: id => agentConfigManager.readAgentConfig(id),
                     readGroup: id => groupChat.getAgentGroupConfig(id),
                     storeAttachment: (...args) => fileManager.storeFile(...args),
                     notify: change => broadcast('history-file-updated', change),
                     notifyExecutionStatus: change => broadcast('native-sync:executions-changed', change),
-                    notifyTrustedApproval,
+                    notifyTrustedApproval, reviewCommitment,
                     notifyGroupEvent: event => broadcast('vcp-stream-event', event),
                     registerRuleProvider: tavernHandlers && (async instance => {
                         stage = 'tavern-rule-provider';

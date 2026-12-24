@@ -3,6 +3,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
+const { spaceOf, compatible } = require('./vectorSpace');
 
 const STATS_FLUSH_INTERVAL_MS = 60_000;
 
@@ -11,6 +12,7 @@ class SemanticGroupManager {
         this.ragPlugin = ragPlugin; // 引用 RAGDiaryPlugin 实例
         this.groups = {};
         this.config = {};
+        this.incompatibleGroups = new Set();
         this.groupVectorCache = new Map(); // 使用 Map 存储向量缓存
         this._saveTail = Promise.resolve();
         this._statsRevision = 0;
@@ -165,6 +167,8 @@ class SemanticGroupManager {
             const groupData = JSON.parse(data);
             this.config = groupData.config || {};
             this.groups = groupData.groups || {};
+            this.groupVectorCache.clear();
+            this.incompatibleGroups.clear();
             console.log('[SemanticGroup] 语义组配置文件加载成功。');
 
             let needsResave = false;
@@ -172,6 +176,11 @@ class SemanticGroupManager {
             // 加载向量并处理旧格式迁移
             for (const [groupName, group] of Object.entries(this.groups)) {
                 // 迁移逻辑：如果存在 vector 字段但不存在 vector_id
+                if (group.vector && !group.vector_id && !compatible(this.ragPlugin, group.space, [group.vector])) {
+                    this.incompatibleGroups.add(groupName);
+                    console.warn('[SemanticGroup] 旧向量与当前模型不匹配，保留原件，仅使用词元。');
+                    continue;
+                }
                 if (group.vector && !group.vector_id) {
                     console.log(`[SemanticGroup] 检测到旧格式组 "${groupName}"，正在迁移向量...`);
                     const vectorId = crypto.randomUUID();
@@ -186,7 +195,13 @@ class SemanticGroupManager {
                     try {
                         const vectorPath = path.join(this.vectorsDirPath, `${group.vector_id}.json`);
                         const vectorData = await fs.readFile(vectorPath, 'utf-8');
-                        this.groupVectorCache.set(groupName, JSON.parse(vectorData));
+                        const vector = JSON.parse(vectorData);
+                        if (!compatible(this.ragPlugin, group.space, [vector])) {
+                            this.incompatibleGroups.add(groupName);
+                            console.warn('[SemanticGroup] 来源或维度不匹配，保留原件，仅使用词元。');
+                            continue;
+                        }
+                        this.groupVectorCache.set(groupName, vector);
                     } catch (error) {
                         console.error(`[SemanticGroupManager] ❌ 更新向量缓存失败 (${groupName}):`, error.message);
                         // 如果向量文件丢失，清除ID以便重新计算
@@ -226,7 +241,7 @@ class SemanticGroupManager {
             // 创建一个不含实际向量数据的副本用于保存
             const groupsToSave = JSON.parse(JSON.stringify(this.groups));
             for (const group of Object.values(groupsToSave)) {
-                delete group.vector; // 确保内存中的临时向量不被保存
+                if (group.vector_id) delete group.vector; // 保留尚未迁移的旧向量
             }
 
             const dataToSave = {
@@ -261,6 +276,12 @@ class SemanticGroupManager {
             const oldGroups = this.groups;
             this.config = newData.config || this.config;
             this.groups = newData.groups || this.groups;
+            for (const name of Object.keys(oldGroups)) {
+                if (oldGroups[name].vector_id !== this.groups[name]?.vector_id) {
+                    this.incompatibleGroups.delete(name);
+                    this.groupVectorCache.delete(name);
+                }
+            }
             console.log('[SemanticGroup] 接收到来自管理面板的数据，内存已更新。');
 
             // 清理被删除的组的向量文件
@@ -381,6 +402,7 @@ class SemanticGroupManager {
         let changesMade = false;
 
         for (const [groupName, groupData] of Object.entries(this.groups)) {
+            if (this.incompatibleGroups.has(groupName)) continue;
             const autoLearnedWords = groupData.auto_learned || [];
             const allWords = [...groupData.words, ...autoLearnedWords];
 
@@ -413,25 +435,23 @@ class SemanticGroupManager {
                 }
 
                 const groupDescription = `${groupName}相关主题：${allWords.join(', ')}`;
+                const space = spaceOf(this.ragPlugin);
                 const vector = await this.ragPlugin.getSingleEmbeddingCached(groupDescription);
 
                 if (vector) {
-                    // If a vector existed before (even with a different ID), we should clean it up.
-                    // This case is mostly for when words change.
-                    if (groupData.vector_id) {
-                        try {
-                            const oldVectorPath = path.join(this.vectorsDirPath, `${groupData.vector_id}.json`);
-                            await fs.unlink(oldVectorPath);
-                        } catch (e) {
-                            if (e.code !== 'ENOENT') console.error(`[SemanticGroup] 删除旧向量文件失败: ${e.message}`);
-                        }
+                    if (!compatible(this.ragPlugin, space, [vector])) {
+                        this.groupVectorCache.delete(groupName);
+                        console.warn('[SemanticGroup] 向量维度不符，跳过写入。');
+                        continue;
                     }
-
+                    // Publish the replacement only after its bytes are written. Previous
+                    // generations remain valid until the manifest is durably replaced.
                     const vectorId = crypto.randomUUID();
                     const vectorPath = path.join(this.vectorsDirPath, `${vectorId}.json`);
                     await fs.writeFile(vectorPath, JSON.stringify(vector), 'utf-8');
 
                     this.groupVectorCache.set(groupName, vector);
+                    this.groups[groupName].space = space;
                     this.groups[groupName].vector_id = vectorId;
                     this.groups[groupName].words_hash = currentWordsHash;
                     delete this.groups[groupName].vector;

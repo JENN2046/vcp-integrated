@@ -1,5 +1,7 @@
 # VCP Core 文档导航
 
+**R3 设计 R1.1（2026-12-17）**　[自主运行架构 R1.1](R3-ARCHITECTURE-R1.1.md) · [执行、恢复与验证契约](R3-RUNTIME-R1.1.md) · [版本、上游与共识索引](R3-BASELINE-R1.1.md)。以下日期标注的运行记录保留当时口径。
+
 > **现行状态（2026-12-08，UTC+8）**：Core 与 PWA 运行 `5ca5341`，直接回退版本为 `6e85e75`。生产原生能力验收及客户端状态见[验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)。
 >
 > 正式原生后台已通过生产插件生命周期验收。旧 ToolBox 已停止并禁用开机自启，保留手动恢复能力及旧资料；尚未完成最终退役。2026-12-18 00:45（UTC+8）安排只读复核，不自动停止其他服务或清理数据。
@@ -7,6 +9,8 @@
 > 固定历史候选、开发主线、正式运行源码和实际验收证据必须区分。现行状态见[正式运维说明](ops-02-native-plugin-operations.md)、[能力矩阵](NATIVE-CAPABILITY-MATRIX.md)及[验收矩阵](NATIVE-ACCEPTANCE-MATRIX.md)。
 
 本项目已从 NativeSync 跨端同步体系演进为由 ToolBox 直接管理的 VCP Core。新开发、部署与故障排查请优先从现行文档进入，避免沿用早期施工方案。
+
+[首批必要修订与后续触发条件](R3-BASELINE-R1.1.md#十二项审查意见的去向) · [原 R1 设计留档](R3-ARCHITECTURE-R1.md)
 
 ## 现行文档
 
@@ -17,7 +21,8 @@
 | --- | --- |
 | [项目首页](../README.md) | 产品定位、功能范围、构建入口和版本 |
 | [PHILOSOPHY](PHILOSOPHY.md) | 长期架构哲学、八项设计原则及原则冲突裁决 |
-| [VISION](VISION.md) | 长期产品愿景、终局架构、领域权威及完成标准 |
+| [VISION](VISION.md) | 诺宝的持续自主存在、运行和自由活动，R3 长期责任的定位与目标架构 |
+| [R3 认知环境待完善事项](R3-COGNITIVE-ENVIRONMENT.md) | 八个方面的具体缺口、验证线索与待讨论事项 |
 | [AGENTS](../AGENTS.md) | 长期施工纪律、Core 主权契约（四项主权、四道逻辑接缝）与不可破坏的工程边界 |
 | [ARCHITECTURE](ARCHITECTURE.md) | 运行架构、数据权威、Work 生命周期、身份与原生能力边界 |
 | [正式日用运维（OPS-02）](ops-02-native-plugin-operations.md) | 当前发行、插件管理、依赖与资源边界、回退及旧实例停机观察 |

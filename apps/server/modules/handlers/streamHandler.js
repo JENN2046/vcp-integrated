@@ -31,18 +31,7 @@ function terminalTextAfterLastBatch(data, ToolCallParser, pluginManager) {
   // [DONE] or a closed connection is transport state, not a model verdict.
   if (!data.completed || data.finishReason !== 'stop' || data.sawToolSignal ||
       data.malformedFunctionCall || (data.residentFrame && data.residentFrame.kind !== 'NONE')) return null;
-  const text = ToolCallParser.stripReasoningBlocks(data.content);
-  const trimmed = text.trimEnd();
-  if (!trimmed || /(?:^|\n)[ \t]*<\s*\/?\s*(?:tool_call|function|parameter)$/i.test(trimmed)) return null;
-  // A literal example in quoted Markdown is not a tool request.
-  const marker = /<<<\s*\[|\[(?:END_)?TOOL_REQUEST\]|seed:\s*tool_call|<\s*\/?\s*(?:tool_call|function|parameter)(?:\s|=|>)/gi;
-  const protectedRanges = protocolCorrection.collectProtectedRanges(text);
-  for (const match of text.matchAll(marker)) {
-    if (!protectedRanges.some(range => range.start <= match.index && match.index + match[0].length <= range.end)) return null;
-  }
-  const { validCalls, protocolErrors, hasUnclosedBlock } =
-    protocolCorrection.inspectTextToolCalls(text, { ToolCallParser, pluginManager });
-  return validCalls.length || protocolErrors.length || hasUnclosedBlock ? null : text;
+  return protocolCorrection.terminalProse(data.content, ToolCallParser, pluginManager);
 }
 
 async function streamUpstreamErrorAndEnd(sink, nextAiAPIResponse, originalModel, label = 'Tool Loop') {
@@ -393,7 +382,7 @@ class StreamHandler {
                 (nativeReason != null && (typeof nativeReason !== 'string' || !normalNativeStop.test(nativeReason))) ||
                 [delta, msg].some(part =>
                   (part?.content != null && typeof part.content !== 'string') ||
-                  (part?.role != null && part.role !== 'assistant') ||
+                  (part?.role != null && part.role !== 'assistant') || part?.function_call != null ||
                   (part?.tool_calls != null && !Array.isArray(part.tool_calls)))) invalidPayload = true;
           }
           if (
@@ -904,8 +893,9 @@ class StreamHandler {
       round, sentCount: body.messages?.length ?? 0, loopCount: currentMessagesForLoop.length, body,
     });
 
-    const prepareLoopRequest = (roundStartIndex) => {
-      const build = () => projectToolBatchForUpstream({ ...originalBody, messages: currentMessagesForLoop, stream: true });
+    const prepareLoopRequest = (roundStartIndex, terminalOnly = false) => {
+      const build = () => projectToolBatchForUpstream(protocolCorrection.terminalRequest(
+        { ...originalBody, messages: currentMessagesForLoop, stream: true }, terminalOnly, this.context.ownsNativeVcpTools));
       let body = build();
       if (!budgetGuard?.active) return body;
       let check = budgetGuard.check(body, 'tool_loop', { silent: budgetGuard.enforcing });
@@ -1403,7 +1393,7 @@ class StreamHandler {
         if (abortController.signal.aborted || sink.isClosed()) break;
         const archeryRoundStart = await loopBreakpoint(roundStartIndex);
         if (abortController.signal.aborted || sink.isClosed()) break;
-        const archeryLoopBody = prepareLoopRequest(archeryRoundStart);
+        const archeryLoopBody = prepareLoopRequest(archeryRoundStart, recursionDepth + 1 >= maxRecursion);
         if (!archeryLoopBody) { completed = false; break; }
         const nextAiAPIResponse = await fetchWithRetry(
           `${apiUrl}/v1/chat/completions`,
@@ -1580,7 +1570,7 @@ class StreamHandler {
       if (sink.isClosed() || abortController?.signal.aborted) break;
       const loopRoundStart = await loopBreakpoint(roundStartIndex);
       if (sink.isClosed() || abortController?.signal.aborted) break;
-      const loopBody = prepareLoopRequest(loopRoundStart);
+      const loopBody = prepareLoopRequest(loopRoundStart, recursionDepth + 1 >= maxRecursion);
       if (!loopBody) break;
       const nextAiAPIResponse = await fetchWithRetry(
         `${apiUrl}/v1/chat/completions`,

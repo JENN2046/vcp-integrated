@@ -161,7 +161,7 @@ test('missing final reply: positively classified empty reply adds one notice wit
     const {f,provider,send,read}=await setup(t);
     provider.setReply((_body,res)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:''},finish_reason:'stop'}]})));
     const {id}=await send();
-    await wait(()=>f.core.store.work(id)?.status==='review_required'&&!f.core.runner.running.size,'missing response');
+    await wait(()=>f.core.store.work(id)?.status==='failed'&&!f.core.runner.running.size,'missing response');
     assert.match((await read(id)).content,/上游未返回可见正文.*没有可核实的执行结果/);
     assert.equal(provider.calls.length,1);
 });
@@ -209,7 +209,7 @@ test('missing final reply: pre-feature unknown history is not backfilled at star
     const {f,desk,provider,send,restart}=await setup(t,{previous:true});
     provider.setReply((_body,res)=>res.end(JSON.stringify({choices:[{message:{role:'assistant',content:''},finish_reason:'stop'}]})));
     const {id}=await send();
-    await wait(()=>f.core.store.work(id)?.status==='review_required'&&!f.core.runner.running.size,'old unknown');
+    await wait(()=>f.core.store.work(id)?.status==='failed'&&!f.core.runner.running.size,'old unknown');
     assert.equal(f.core.store.work(id).reply_message_id,null);
     await restart();
     assert.equal(f.core.store.work(id).reply_message_id,null);
@@ -236,7 +236,11 @@ test('daily missing reply: an existing adviser keeps its old unknown-tool outcom
     assert.equal(presents,1);
     assert.equal(f.core.store.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').get(id).status,'unknown');
     assert.equal(row.reply_message_id,null);
-    assert.equal((await desk('/messages')).value.messages.length,1);
+    // R1.1 owns the status notice; the original reply slot stays empty.
+    const rows=(await desk('/messages')).value.messages;
+    assert.equal(rows.length,2);
+    assert.equal(rows[1].id,'notice_'+id);
+    assert.match(rows[1].content,/工具执行回执未确认/);
 });
 
 test('daily missing reply: linked native task keeps the conversation slot',async t=>{

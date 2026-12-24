@@ -1,0 +1,183 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const { EventEmitter }=require('node:events');
+const { pathToFileURL }=require('node:url');
+const { resolve }=require('node:path');
+const { nativePath,createPairedApps,registerPairedApps }=require('../modules/services/pairedDesktopApps.cjs');
+const routes=require('../modules/utils/vcpServerRoutes');
+
+test('native documents reach their original endpoints only',()=>{
+    assert.ok(nativePath('forum','POST','/forum/posts'));
+    assert.ok(nativePath('memo','GET','/dailynotes/note/a/b'));
+    assert.ok(nativePath('task','GET','/agent-assistant/config'));
+    assert.ok(nativePath('log','POST','/server-log/clear'));
+    assert.ok(nativePath('desktop','GET','/dailyhot'));
+    assert.ok(nativePath('chat','GET','/openher-persona/status'));
+    for(const p of ['/forum/../config/main','//other.com/forum/','/forum/%2e%2e/config','/dailynotes/create','/forum/abc#x'])
+        assert.equal(nativePath('forum','GET',p),false);
+    assert.equal(nativePath('translator','POST','/ai/chat?bypass'),false);
+    assert.equal(nativePath('observer','GET','/config/main'),false);
+});
+function harness(respond){
+    const origin='https://fixture.invalid';
+    const calls=[];
+    let issued=0, expired=false;
+    const core={getNativeWsAccess:()=>({origin}),async beginPairedAdmin(){
+        const id=++issued;
+        return {origin,assertCurrent(){},cookie:'fake-'+id,csrf:'fixture',get expiresAt(){return expired&&id===1?0:Date.now()+50000}};
+    }};
+    const apps=createPairedApps({runtime:()=>core,fetchImpl:async (url,options)=>{
+        calls.push({url,options});
+        return respond?respond(options):new Response('{}');
+    }});
+    return {apps,calls,issued:()=>issued,expire:()=>{expired=true}};
+}
+test('one live session shared across launches and renewed before an expired submission',async()=>{
+    const h=harness();
+    await Promise.all([h.apps.session(),h.apps.session()]);
+    assert.equal(h.issued(),1);h.expire();
+    await h.apps.chat({body:JSON.stringify({messages:[],stream:true,tools:['not requested']})});
+    assert.equal(h.issued(),2);
+    const [{url,options}]=h.calls;
+    assert.equal(url,'https://fixture.invalid/admin_api/ai/chat');
+    assert.equal(options.headers.Cookie,'__Host-r3-admin=fake-2');
+    assert.equal(options.headers['X-R3-Admin-CSRF'],'fixture');
+    assert.equal(options.redirect,'error');
+    assert.deepEqual(JSON.parse(options.body),{messages:[],stream:true,tool_choice:'none'});
+});
+test('permission refusal retires the session without replaying a mutation',async()=>{
+    const h=harness(()=>new Response('',{status:403}));
+    assert.equal((await h.apps.request('/dailynotes/create',{method:'POST',body:'{}'})).status,403);
+    await h.apps.session();assert.equal(h.issued(),2);assert.equal(h.calls.length,1);
+});
+test('IPC requires the registered top frame, does not reveal credentials, and accepts cancellation',async()=>{
+    const h=harness(({signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('cancel')))));
+    const handlers={};
+    const ipcMain={handle:(key,fn)=>handlers[key]=fn,on:(key,fn)=>handlers[key]=fn};
+    const url=pathToFileURL(resolve(__dirname,'../Forummodules/forum.html')).href;
+    const sender=Object.assign(new EventEmitter(),{isDestroyed:()=>false,getType:()=>'window',getURL:()=>url,mainFrame:{url}});
+    const event={sender,senderFrame:sender.mainFrame};
+    registerPairedApps({ipcMain,apps:h.apps,owns:(_,s)=>s===sender,embedded:()=>null});
+    const call=handlers['native-app:request'];
+    assert.deepEqual(await call(event,{check:true}),{paired:true,owner:true});
+    assert.equal((await call({...event,senderFrame:{url}},{})).error,'NATIVE_APP_SENDER');
+    const task=call(event,{id:'active',path:'/forum/posts'});
+    await new Promise(setImmediate);
+    handlers['native-app:cancel'](event,'active');
+    assert.equal((await task).error,'ABORTED');
+    assert.equal(sender.listenerCount('destroyed'),0);
+});
+test('pairedFetch keeps the raw SSE chunks and releases its listener',async()=>{
+    let off=false,receive;
+    const api={onNativeAppChunk(fn){receive=fn;return ()=>{off=true}},
+        async nativeAppRequest({id}){
+            receive({id,chunk:Buffer.from('data: first\n\n')});
+            receive({id,chunk:Buffer.from('data: [DONE]\n\n')});
+            return {status:200,stream:true,type:'text/event-stream'};
+        }};
+    const result=await routes.pairedFetch(api,'/ai/chat',{method:'POST'});
+    assert.equal(await result.text(),'data: first\n\ndata: [DONE]\n\n');
+    assert.equal(off,true);
+    assert.equal(await routes.paired({}),false);
+});
+
+test('shared admin connection never borrows a legacy account on refusal or resubmits a write',async()=>{
+    const calls=[];
+    const api={
+        async loadSettings(){assert.fail('paired pages must not read password settings');},
+        async loadForumConfig(){assert.fail('no Basic fallback');},
+        onNativeAppChunk(){return ()=>{};},
+        async nativeAppRequest(input){
+            if(input.check)return {paired:true,owner:false};
+            calls.push(input);
+            return {status:403,text:'{}',type:'application/json'};
+        }
+    };
+    await assert.rejects(routes.adminConnection(api),/Owner/);
+    const request=api.nativeAppRequest;
+    api.nativeAppRequest=opts=>opts.check?{paired:true,owner:true}:request(opts);
+    const admin=await routes.adminConnection(api);
+    assert.equal((await admin.request('/forum/posts',{method:'POST',body:'{}'})).status,403);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].path,'/forum/posts');
+});
+test('standalone forum keeps interactive sign-in, binds UTF-8 Basic to its own server',async t=>{
+    const api={loadSettings:async()=>({vcpServerUrl:'https://example.invalid/v1'})};
+    assert.equal(await routes.adminConnection(api,{interactive:true}),null);
+    const admin=await routes.adminConnection(api,{credentials:{username:'原生',password:'fixture'}});
+    assert.equal(admin.paired,false);
+    let calls=0;
+    t.mock.method(global,'fetch',async (url,opts)=>{
+        assert.equal(url,'https://example.invalid/admin_api/forum/posts');
+        assert.equal(opts.redirect,'error');
+        assert.equal(opts.headers.Authorization,'Basic '+Buffer.from('原生:fixture').toString('base64'));
+        calls++;
+        return new Response('{}');
+    });
+    await admin.request('/forum/posts');
+    assert.throws(()=>admin.request('/../other'));
+    assert.equal(calls,1);
+});
+test('paired forum changes the signature only, without returning or replacing legacy credentials',async t=>{
+    const Module=require('node:module'), handlers={}, original=Module._load;
+    let value={username:'old',password:'fake',rememberCredentials:true,replyUsername:'before'};
+    const files={ensureDir:async()=>{},pathExists:async()=>true,readJson:async()=>value,writeJson:async(_,v)=>{value=v}};
+    t.mock.method(Module,'_load',function(name,...args){
+        if(name==='electron')return {ipcMain:{handle:(key,fn)=>handlers[key]=fn}};
+        if(name==='fs-extra')return files;
+        return original.call(this,name,...args);
+    });
+    const pairedApps={configured:()=>true};
+    require('../modules/ipc/forumHandlers').initialize({USER_DATA_DIR:'/synthetic',pairedApps});
+    const prior={...value};
+    assert.deepEqual(await handlers['load-forum-config'](),{replyUsername:'before'});
+    const result=await handlers['save-forum-config'](null,{replyUsername:'after'});
+    assert.ok(result.success);
+    assert.deepEqual(value,{...prior,replyUsername:'after'});
+});
+test('new domain routes inherit their host scope without giving other documents access',()=>{
+    assert.ok(nativePath('forum','PATCH','/forum/next/abc'));
+    assert.ok(nativePath('memo','GET','/dailynotes/folder/%E4%BA%BA'));
+    for(const role of ['observer','log','desktop','chat','task','memo','translator']){
+        assert.equal(nativePath(role,'PATCH','/forum/next/abc'),false);
+        assert.equal(nativePath(role,'POST','/config/main'),false);
+    }
+});
+
+test('auxiliary model requests use only the selected transport and never submit a chat Work',async()=>{
+    const payload={model:'fixture',messages:[],stream:false};
+    const signal=new AbortController().signal;
+    let calls=0;
+    const api={onNativeAppChunk(){return ()=>{};},async nativeAppRequest(req){
+        calls++;assert.equal(req.path,'/ai/chat');
+        assert.equal(req.headers,undefined);
+        assert.deepEqual(JSON.parse(req.body),payload);
+        return {status:403,text:'{}',type:'application/json'};
+    }};
+    const fail=()=>assert.fail('no fallback');
+    const res=await routes.auxiliaryChat({api,fetcher:fail},payload,signal);
+    assert.equal(res.status,403);
+    assert.equal(calls,1);
+    const apps={chat(opts){calls++;assert.equal(opts.headers,undefined);assert.equal(opts.signal,signal);return new Response('{}')}};
+    await routes.auxiliaryChat({apps,fetcher:fail},payload,signal);
+    assert.equal(calls,2);
+    await routes.auxiliaryChat({url:'https://standalone.invalid',key:'fixture',fetcher:(url,opts)=>{
+        assert.equal(url,'https://standalone.invalid/v1/chat/completions');
+        assert.equal(opts.headers.Authorization,'Bearer fixture');
+        assert.equal(opts.redirect,'error');
+        assert.equal(opts.signal,signal);
+    }},payload,signal);
+});
+
+test('Memo reuses only the bound Core transport for paired diary reads',async t=>{
+    const mac=require('../modules/bootstrap/mac-cloud.cjs');
+    const dispatcher={};
+    t.after(()=>{delete mac.active;});
+    for(const origin of ['https://fixture.invalid','https://elsewhere.invalid']){
+        mac.active={origin,dispatcher};
+        const h=harness();
+        await h.apps.request('/dailynotes/folders');
+        assert.equal(h.calls[0].options.dispatcher,origin==='https://fixture.invalid'?dispatcher:undefined);
+    }
+});

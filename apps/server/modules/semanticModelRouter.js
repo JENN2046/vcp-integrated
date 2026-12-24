@@ -1,4 +1,5 @@
 // modules/semanticModelRouter.js
+const { effortFields } = require('./chatReasoningEffort');
 const fs = require('fs').promises;
 const fsSync = require('fs');
 const path = require('path');
@@ -191,6 +192,7 @@ class SemanticModelRouter {
             name: asNonEmptyString(route.name, route.model || 'unnamed'),
             model: asNonEmptyString(route.model),
             description: asNonEmptyString(route.description),
+            ...effortFields(route),
             // failoverPool: 当此模型被语义命中后失败时，是否允许把其他 routes 也作为容灾尝试，
             // 以及它自身是否会被列为其他模型失败时的容灾候选。默认 true。
             // 设为 false 表示该模型只在语义命中时使用，命中后失败直接走 defaultModel + fallbackModels。
@@ -203,7 +205,10 @@ class SemanticModelRouter {
       normalized.presets[safeName] = {
         displayName: asNonEmptyString(preset.displayName, safeName === normalized.defaultPreset ? normalized.autoModelName : safeName),
         defaultModel: asNonEmptyString(preset.defaultModel),
+        ...effortFields(preset, 'defaultReasoningEffort'),
+        ...(asNonEmptyString(preset.effortAgent) && { effortAgent: preset.effortAgent.trim() }),
         fallbackModels: uniqueStrings(preset.fallbackModels),
+        ...(preset.nativeToolFailover===true && {nativeToolFailover:true}),
         matchThreshold: Number.isFinite(Number(preset.matchThreshold))
           ? Number(preset.matchThreshold)
           : normalized.matchThreshold,
@@ -308,6 +313,15 @@ class SemanticModelRouter {
     return !!this.resolvePresetName(requestedModel);
   }
 
+  effortPresetForAgent(agentId, model) {
+    if (!agentId || !model || !this.config.enabled || this.isRoutingModel(model)) return;
+    for (const [name, preset] of Object.entries(this.config.presets)) {
+      if (preset.effortAgent === agentId && preset.defaultModel === model &&
+          this.resolvePresetName(name) === name && !preset.fallbackModels.length &&
+          preset.routes.every(route => route.model === model)) return name;
+    }
+  }
+
   getRagPlugin(pluginManager) {
     const ragPlugin = pluginManager?.messagePreprocessors?.get('RAGDiaryPlugin');
     if (!ragPlugin || typeof ragPlugin.getSingleEmbeddingCached !== 'function') {
@@ -337,7 +351,7 @@ class SemanticModelRouter {
       vector = await ragPlugin.getSingleEmbeddingCached(key);
     }
 
-    this.descriptionVectorCache.set(key, vector);
+    if (vector?.length) this.descriptionVectorCache.set(key, vector);
     return vector;
   }
 
@@ -391,6 +405,18 @@ class SemanticModelRouter {
     return uniqueStrings(models);
   }
 
+  // The existing ordered pool can be bound to a signed native-tool packet
+  // without an embedding request or introducing a second routing algorithm.
+  nativeToolFailover(requestedModel) {
+    const presetName = this.resolvePresetName(requestedModel);
+    const preset = this.config.enabled && presetName && this.config.presets[presetName];
+    if (preset?.nativeToolFailover !== true || preset.routes.length ||
+        !preset.defaultModel || preset.fallbackModels.length !== 1) return null;
+    const chain = this.buildFallbackPlan(preset);
+    if (chain.length !== 2 || chain.some(model => this.isRoutingModel(model))) return null;
+    return chain;
+  }
+
   buildDefaultPlan({ requestedModel, presetName, preset, reason }) {
     const candidates = this.buildFallbackPlan(preset, []);
     const selectedModel = candidates[0] || requestedModel;
@@ -402,6 +428,7 @@ class SemanticModelRouter {
       selectedModel,
       candidates: candidates.length > 0 ? candidates : [selectedModel],
       match: null,
+      ...(preset.defaultReasoningEffort && selectedModel === preset.defaultModel && { reasoning_effort: preset.defaultReasoningEffort }),
       reason
     };
   }
@@ -457,11 +484,13 @@ class SemanticModelRouter {
       const scoredRoutes = [];
       for (const route of preset.routes || []) {
         const descriptionVector = await this.getDescriptionVector(ragPlugin, route.description);
+        if (!descriptionVector?.length) continue;
         const similarity = cosineSimilarity(contextVector, descriptionVector);
         scoredRoutes.push({
           name: route.name,
           model: route.model,
           description: route.description,
+          ...effortFields(route),
           failoverPool: route.failoverPool !== false,
           similarity
         });
@@ -490,6 +519,8 @@ class SemanticModelRouter {
         selectedModel,
         candidates: candidates.length > 0 ? candidates : [selectedModel],
         match: selectedRoutes[0] || null,
+        ...(selectedRoutes.length ? effortFields(selectedRoutes[0]) :
+          preset.defaultReasoningEffort && selectedModel === preset.defaultModel && { reasoning_effort: preset.defaultReasoningEffort }),
         rankedRoutes: scoredRoutes,
         reason: selectedRoutes.length > 0 ? 'semantic_match' : 'below_threshold_default'
       };

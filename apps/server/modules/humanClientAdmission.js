@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const C = require('./humanClientAdmissionCrypto');
 const { digest } = require('./approvalReceiptAuthority');
-const { profile, productionAdmitted } = require('./trustedClientImplementationProfile');
+const { PROFILES, profile, productionAdmitted } = require('./trustedClientImplementationProfile');
 
 const ROOT = '/v1/human-client';
 const WS_PATH = '/v1/human-client/ws';
@@ -30,6 +30,7 @@ const exactKeys = (value, expected) => {
 };
 
 class HumanClientAdmission {
+  #research = false;
   #enrollments = new Map();
   #sessions = new Map();
   #nonces = new Map();
@@ -37,7 +38,7 @@ class HumanClientAdmission {
   #starts = new Map();
   #terminal = [];
 
-  constructor({ authority, store, now = Date.now, trustedHostOrigin, humanIntentVerifier, httpRoot = ROOT }) {
+  constructor({ authority, store, now = Date.now, trustedHostOrigin, humanIntentVerifier, httpRoot = ROOT, isolatedResearch = false, researchDeviceId }) {
     if (!authority || !store || typeof humanIntentVerifier !== 'function') C.fail('ADMISSION_DISABLED');
     if (typeof httpRoot !== 'string' || !/^\/(?:[a-z0-9-]+\/)*[a-z0-9-]+$/u.test(httpRoot)) C.fail('ADMISSION_DISABLED');
     this.authority = authority;
@@ -46,7 +47,16 @@ class HumanClientAdmission {
     this.hostOrigin = C.origin(trustedHostOrigin);
     this.httpRoot = httpRoot;
     this.humanIntentVerifier = humanIntentVerifier;
-    this.implementationProfile = profile(store);
+    if (isolatedResearch) {
+      const { TrustedClientAuthorityStore } = require('./trustedClientAuthorityStore');
+      if (!(store instanceof TrustedClientAuthorityStore) || store.testOnly || authority.testOnly ||
+          (!/^https:\/\/127\.0\.0\.1:\d+$/.test(this.hostOrigin) &&
+           !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(researchDeviceId || '')) ||
+          httpRoot !== '/core/api/human-client')
+        C.fail('ADMISSION_DISABLED');
+      this.#research = true;
+    }
+    this.implementationProfile = this.#research ? PROFILES['vcp_chat.c2.r3'] : profile(store);
     authority.setHumanClientAdmission(this);
   }
 
@@ -261,6 +271,7 @@ class HumanClientAdmission {
   }
 
   nonce(sessionId, purpose) {
+    if (this.#research && purpose !== 'self-revoke') C.fail('SURFACE_NOT_ADMITTED');
     if (!['capability-mint', 'self-revoke'].includes(purpose)) C.fail('SURFACE_NOT_ADMITTED');
     const session = this.#session(sessionId);
     return this.#proof(purpose, {
@@ -302,6 +313,27 @@ class HumanClientAdmission {
     if (!expectedRequest || record.fields.method !== expectedRequest.method || record.fields.path !== expectedRequest.path || record.fields.bodyDigest !== expectedRequest.bodyDigest) C.fail('PROOF_INVALID');
     this.authority.bindHttpRequest(requestObject, session, { provenance: record.proof.boundFieldDigest });
     return this.authority.humanContext(requestObject);
+  }
+
+  // Resolve the signer from the verified lease, never from the request body.
+  get researchOnly() { return this.#research; }
+
+  researchSession(sessionId) {
+    if (!this.#research) C.fail('SURFACE_NOT_ADMITTED');
+    const session = this.#session(sessionId);
+    const client = this.store.get(session.clientEnrollmentId);
+    if (client.implementationProfileId !== 'vcp_chat.c2.r3' ||
+        client.publicKeyFingerprint !== session.fingerprint) C.fail('SESSION_REVOKED');
+    return session.clientEnrollmentId;
+  }
+
+  verifyCommitment(sessionId, target, proof) {
+    const id = this.researchSession(sessionId);
+    const { fields } = this.#consume('http-request', sessionId, proof, () => this.researchSession(sessionId));
+    if (target?.method !== 'POST' || !/^\/core\/api\/[a-zA-Z0-9_-]+\/local_[0-9a-f]{64}\/responsibilities$/.test(target.path) ||
+        fields.method !== target.method || fields.path !== target.path ||
+        fields.bodyDigest !== target.bodyDigest) C.fail('PROOF_INVALID');
+    return id;
   }
 
   beginChannel(ws, claim) {

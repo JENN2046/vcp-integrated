@@ -22,7 +22,7 @@ function slice(path, start, end) {
 function setup(globals = {}, { status = 200 } = {}) {
     const requests = [];
     const context = createContext({
-        api, URL, setTimeout() {},
+        api, URL, admin: { paired: false }, setTimeout() {},
         alert(message) { assert.fail(message); },
         console: { log() {}, error() {} },
         fetch: async (url, init) => {
@@ -32,6 +32,7 @@ function setup(globals = {}, { status = 200 } = {}) {
         ...globals
     });
     runInContext(read('modules/utils/vcpServerRoutes.js'), context);
+    runInContext(slice('Memomodules/memo.js', 'async function sendMemoRequest(', 'async function handleCreateMemo('), context);
     function check(name, args, signal) {
         assert.deepEqual(requests, [{
             url: 'http://127.0.0.1:6007/v1/human/tool', method: 'POST', redirect: 'error',
@@ -102,4 +103,28 @@ test('music semantic search keeps its mode and gain', async () => {
     app.processSemanticSearchResults = output => assert.equal(output, 'ok');
     await run('app.performSemanticSearch(text)');
     check('LightMemo', { maid: 'MusicPlay', query: `[音乐检索]${text}`, k: 10, tag_boost: 0.95 });
+});
+
+test('paired Memo folder read can recover without rewriting a note or using a human key', async()=>{
+    let retry, attempts=0;
+    const folderListEl={appendChild(button){retry=button;}};
+    const memoGridEl={};
+    const {run}=setup({
+        folderListEl,memoGridEl,document:{createElement:()=>({})},currentFolder:'fixture',
+        admin:{paired:true,async request(path,options){
+            assert.equal(path,'/dailynotes/folders');
+            assert.equal(options.method,undefined);
+            if(++attempts===1)throw Error('NATIVE_APP_REQUEST_FAILED');
+            return Response.json({folders:['fixture']});
+        }},
+        renderFolders(folders){folderListEl.textContent=folders.join();},
+        console:{error(){}}
+    });
+    await run(slice('Memomodules/memo.js','async function apiFetch(', 'function renderFolders(')+'\nloadFolders()');
+    assert.equal(folderListEl.textContent,'文件夹加载失败');
+    assert.equal(retry.textContent,'重试');
+    retry.onclick();
+    await new Promise(r=>setImmediate(r));
+    assert.equal(attempts,2);
+    assert.equal(folderListEl.textContent,'fixture');
 });

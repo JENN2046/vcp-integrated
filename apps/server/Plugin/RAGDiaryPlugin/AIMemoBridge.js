@@ -41,6 +41,7 @@ function createAIMemoBridge(self) {
 
                     return {
                         name: String(
+                            (diaryAuthority.isCoreTurn() ? candidate?.sourceFile : undefined) ??
                             candidate?.name ??
                             candidate?.sourceFile ??
                             candidate?.fullPath ??

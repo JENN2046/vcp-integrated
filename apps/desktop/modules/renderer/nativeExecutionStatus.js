@@ -1,3 +1,4 @@
+import {agentCommitments} from './agentCommitments.mjs';
 import {continuityLines} from './workContinuity.mjs';
 import {createControlledWorkView} from './controlledWorkView.mjs';
 import {createSharedSessionView} from '../services/nativeSync/sharedSessionView.mjs';
@@ -99,6 +100,7 @@ function agentAdvice(job) {
 
 function reviewAdvice(value, job) {
     if (value.connection !== 'online' || value.freshness !== 'current') return '这是上次记录。请先重新核对云端状态。';
+    if (job.recovery?.canDiscuss && !value.readOnly) return '可以继续文字对话。不会执行工具，也不会重发原操作。';
     if (job.recovery?.independentCoordination) return '旧的工作室建议未完成，不影响独立的新协调申请。普通聊天请另开话题。';
     if (job.recovery?.ownerAvailable === false) return '原设备已无法处理此请求。请联系管理员核对，或新建话题继续。';
     if (job.owner === false) return '本机无权解除。请由原发起设备或业务系统核对。也可以新建话题继续。';
@@ -135,6 +137,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
     refreshBar.append(observed, button);
     panel.append(summary, local, refreshBar, jobs, resultPanel);
     container.before(panel);
+    const responsibilities=api.manageCommitment && agentCommitments(container,api,refresh);
     const recovery = document.createElement('section'); recovery.hidden = true;
     recovery.className = 'native-sync-local-recovery'; recovery.setAttribute('aria-live', 'polite');
     recovery.classList.add('vcp-ui-scope');
@@ -213,6 +216,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         update(); row.append(confirm, abandon);
     }
     function render(value) {
+        responsibilities?.update(value,selection);
         settleSharedFlowlock(value);
         sharedSessionView.update(value);
         controls?.update(value, selection);
@@ -293,16 +297,18 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         const current = value.connection === 'online' && value.freshness === 'current';
         const actionable = attention.find(job => canRelease(value, job) && typeof api.abandonSharedSend === 'function');
         const needsAttention = executions.some(job => !['completed','cancelled','review_released'].includes(job.state));
-        panel.hidden = !hasTasks && !displayed.some(job => job.continuity?.observations?.length) && !needsAttention && !value.local?.pendingOperations &&
+        panel.hidden = !value.otherReviews && !hasTasks && !displayed.some(job => job.continuity?.observations?.length) && !needsAttention && !value.local?.pendingOperations &&
             !value.local?.blockedOperations && !value.local?.pendingLocalCommit;
         if (panel.hidden) panel.open = false;
         const network = value.connection === 'offline' ? ' · 离线' : !current ? ' · 暂未更新' : '';
         const responsibility = current && attention.length && !actionable
-            ? (value.readOnly ? ' · 本机只读' : attention.some(job => job.recovery?.ownerAvailable === false)
+            ? (value.readOnly ? ' · 本机只读' : attention.every(job=>job.recovery?.canDiscuss)
+                ? ' · 可继续文字对话' : attention.some(job => job.recovery?.ownerAvailable === false)
                 ? ' · 需管理员核对' : ' · 需原发起方处理') : '';
         summary.textContent = '任务状态' + network +
             (attention.length ? ' · ' + attention.length + ' 项待核对' + responsibility :
                 reviews.length ? ' · 工作室历史记录（普通聊天请新建话题）' : '');
+        if (current && value.otherReviews) summary.textContent += ' · 同一助手另有 '+value.otherReviews+' 个话题待核对';
         local.textContent = localDeliveryText(value.local);
         local.hidden = !local.textContent;
         if (actionable) {
@@ -310,7 +316,8 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             const notice = document.createElement('div');
             notice.className = 'native-sync-review-notice';
             const text = document.createElement('span');
-            text.textContent = reviewReason(actionable) + '。此话题已暂停，请勿重复发送。';
+            text.textContent = reviewReason(actionable) + (actionable.recovery?.canDiscuss
+                ? '。可以继续文字对话，请勿重复提交原操作。' : '。此话题已暂停，请勿重复发送。');
             const open = document.createElement('button');
             open.type = 'button'; open.textContent = '查看并核对原请求';
             open.addEventListener('click', () => {
@@ -348,8 +355,14 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             row.dataset.workId = job.id;
             row.dataset.workState = job.state;
             const content = document.createDocumentFragment();
-            const completed = job.replyMessageId ? '回复已保存' : '主请求已结束';
-            const state = job.persistence ? (job.persistence.state==='retrying'?'正在恢复':'恢复暂停') : job.state === 'completed' ? completed : labels[job.state] || `状态：${job.state}`;
+            const completed = job.responsibilityPhase ?
+                (job.replyMessageId ? '复核通过 · 已交付' :
+                    ({assent:'本人意愿已核对 · 以实际签署为准',review:'内部复核已完成',revise:'修订稿已保存 · 未发布',draft:'初稿已保存 · 未发布'})[job.responsibilityPhase]) :
+                job.replyMessageId ? '回复已保存' : '主请求已结束';
+            const state = job.errorCode==='UPSTREAM_RATE_WAIT' ? '上游限流，30 秒后核对并最多继续一次' :
+                job.state==='failed' && job.errorCode==='UPSTREAM_INCOMPLETE' ? '答复未完成，可继续提问' :
+                job.state==='failed' && job.errorCode==='EXECUTION_UNCONFIRMED' ? '回复未保存，上游结果未知，未重发' :
+                job.persistence ? (job.persistence.state==='retrying'?'正在恢复':'恢复暂停') : job.state === 'completed' ? completed : labels[job.state] || `状态：${job.state}`;
             const created = observedTime(job.createdAt);
             const title = document.createElement('strong');
             title.textContent = (job.recovery?.kind === 'history' ? '工作室历史记录' : state) + (created ? ' · ' + created.toLocaleString('zh-CN', { hour12: false }) : '');
@@ -583,6 +596,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             ownerWindow?.removeEventListener('native-sync:local-input-changed',localChanged);
             container.removeEventListener('native-sync:open-aa-report', openMessageReport);
             closeResult.removeEventListener('click', clearResult); clearResult();
+            responsibilities?.dispose();
             controls?.dispose();
             sharedSessionView.dispose();
             panel.remove(); recovery.remove();

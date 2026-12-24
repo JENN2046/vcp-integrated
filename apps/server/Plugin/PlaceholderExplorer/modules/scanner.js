@@ -1,6 +1,6 @@
 "use strict";
 
-const fs = require("fs").promises;
+const { withFileLock, pluginDir: dataDir } = require("../../../modules/pluginData");
 const path = require("path");
 const { scanEnvFile, scanSarPromptFile } = require("./envScanner");
 const { scanPluginManifests } = require("./manifestScanner");
@@ -9,9 +9,9 @@ const {
   scanEmojiSources,
   scanJsonMap,
 } = require("./sourceScanner");
-const { buildIndex, saveIndex } = require("./indexStore");
+const { buildIndex, saveIndex, loadIndex } = require("./indexStore");
 const { extractPlaceholders, scanUsageFiles } = require("./usageScanner");
-const { listFilesRecursive, pathExists, toRelative } = require("./pathUtils");
+const { listFilesRecursive, toRelative } = require("./pathUtils");
 
 function resolveConfiguredPath(projectRoot, value, fallback) {
   const candidate =
@@ -57,7 +57,7 @@ function createScanConfig(
     "sarprompt.json"
   );
   const indexPath = resolveConfiguredPath(
-    pluginDir,
+    env.VCP_PLUGIN_DATA_DIR ? dataDir("PlaceholderExplorer") : pluginDir,
     env.PLACEHOLDER_INDEX_FILE,
     "generated/placeholder-index.json"
   );
@@ -154,6 +154,14 @@ async function collectUsageFiles(config, manifestResult) {
 
 async function scanProject(configInput = {}) {
   const config = { ...createScanConfig(), ...configInput };
+  return withFileLock(config.indexPath, () => buildAndSave(config)).catch(async error => {
+    const previous = await loadIndex(config.indexPath).catch(() => null);
+    if (previous) error.message += "；沿用索引生成于 " + previous.generatedAt;
+    throw error;
+  });
+}
+
+async function buildAndSave(config) {
   const scanOptions = {
     projectRoot: config.projectRoot,
     tvsDir: config.tvsDir,
@@ -249,13 +257,12 @@ async function scanProject(configInput = {}) {
 
 async function ensureIndex(configInput = {}) {
   const config = { ...createScanConfig(), ...configInput };
-  if (!(await pathExists(config.indexPath))) return scanProject(config);
-  try {
-    const index = JSON.parse(await fs.readFile(config.indexPath, "utf8"));
-    return { index, config };
-  } catch (error) {
-    return scanProject(config);
-  }
+  const index = await loadIndex(config.indexPath).catch(error => {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  });
+  if (!index || index.projectRoot !== config.projectRoot) return scanProject(config);
+  return { index, config };
 }
 
 module.exports = {

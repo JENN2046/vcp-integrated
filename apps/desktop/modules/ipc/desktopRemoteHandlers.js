@@ -134,7 +134,9 @@ function requestFlowlock(commandPayload, options = {}) {
     );
 }
 
+let activeRoot = path.join(PROJECT_ROOT, 'AppData');
 function initialize(params) {
+    activeRoot = params.appDataRoot || path.join(PROJECT_ROOT, 'AppData');
     mainWindowRef = params.mainWindow;
     desktopHandlersRef = require('./desktopHandlers');
     canvasHandlersRef = require('./canvasHandlers');
@@ -314,7 +316,7 @@ async function _handleSetWallpaper(commandPayload, desktopWin) {
 
     if (isHtmlContent) {
         const htmlFileName = `ai_wallpaper_${Date.now()}.html`;
-        const htmlDir = path.join(PROJECT_ROOT, 'AppData', 'DesktopData');
+        const htmlDir = path.join(activeRoot, 'DesktopData');
         const htmlFilePath = path.join(htmlDir, htmlFileName);
         await fs.ensureDir(htmlDir);
         await fs.writeFile(htmlFilePath, wallpaperSource, 'utf-8');
@@ -639,7 +641,7 @@ async function _handleCreateWidget(commandPayload, desktopWin) {
 
     if (hasScriptCode) {
         savedId = `saved-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
-        const widgetDir = path.join(PROJECT_ROOT, 'AppData', 'DesktopWidgets', savedId);
+        const widgetDir = path.join(activeRoot, 'DesktopWidgets', savedId);
         await fs.ensureDir(widgetDir);
         await fs.writeFile(path.join(widgetDir, 'app.js'), scriptCode, 'utf-8');
         await fs.writeFile(path.join(widgetDir, 'widget.html'), htmlContent, 'utf-8');

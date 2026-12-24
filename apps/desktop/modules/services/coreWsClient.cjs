@@ -29,7 +29,7 @@ function normalizeError(error) {
 
 // Only the bound main-process service can supply request(). Nothing is handed
 // to the renderer, the generic settings owner, or an independent WS origin.
-async function openCoreWs({ origin, channel, request, isCurrent, reportFailure = () => {}, WebSocket, maxPayload }) {
+async function openCoreWs({ origin, channel, request, isCurrent, reportFailure = () => {}, WebSocket, maxPayload, ca }) {
     if (!Object.hasOwn(PATHS, channel)) throw fail('WS_TICKET_RESPONSE_INVALID');
     const endpoint = new URL(origin);
     if (endpoint.protocol !== 'https:' || endpoint.origin !== origin) throw fail('WS_TICKET_RESPONSE_INVALID');
@@ -42,6 +42,7 @@ async function openCoreWs({ origin, channel, request, isCurrent, reportFailure =
         !/^[A-Za-z0-9_-]{43}$/.test(data.ticket) || !Number.isFinite(data.expiresInSec) ||
         data.expiresInSec <= 0 || data.expiresInSec > 30) throw fail('WS_TICKET_RESPONSE_INVALID');
     const socket = new WebSocket('wss://' + endpoint.host + PATHS[channel], {
+        ...(ca && {ca, rejectUnauthorized:true}),
         headers: { Origin: origin, 'X-VCP-WS-Ticket': data.ticket },
         followRedirects: false, handshakeTimeout: 8000, ...(maxPayload && { maxPayload })
     });

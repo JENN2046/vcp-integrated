@@ -92,6 +92,12 @@ class CoreStore {
                 result_json TEXT NOT NULL, PRIMARY KEY(principal, op_id)
             );
         `);
+        if (!this.db.prepare('PRAGMA table_info(work_invocations)').all().some(column => column.name === 'effect_evidence')) {
+            this.db.exec('ALTER TABLE work_invocations ADD COLUMN effect_evidence INTEGER');
+        }
+        if (!this.db.prepare('PRAGMA table_info(work_invocations)').all().some(column => column.name === 'effect_scope_json')) {
+            this.db.exec('ALTER TABLE work_invocations ADD COLUMN effect_scope_json TEXT');
+        }
         if (!this.db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'checkpoint_json')) {
             this.db.exec('ALTER TABLE messages ADD COLUMN checkpoint_json TEXT');
         }
@@ -197,22 +203,25 @@ class CoreStore {
         return parse(prior.result_json);
     }
 
-    command(principal, requestId, data, apply) {
+    command(principal, requestId, data, apply, { nested = false } = {}) {
         const execute = () => {
             const prior = this.replay(principal, requestId, data);
             if (prior) return prior;
             const result = apply();
+            // SQLite can roll back the whole transaction even inside a savepoint.
+            // Never let a receipt autocommit after its state change was lost.
+            if (!this.db.isTransaction) throw failure('CORE_TRANSACTION_LOST', 503);
             this.db.prepare('INSERT INTO idempotency_receipts VALUES(?,?,?,?)').run(principal, requestId, digest(data), json(result));
             return result;
         };
-        if (!this.batchActive) return this.transaction(execute);
+        if (!this.batchActive && !nested) return this.transaction(execute);
         this.db.exec('SAVEPOINT core_command');
         try {
             const result = execute();
             this.db.exec('RELEASE core_command');
             return result;
         } catch (error) {
-            this.db.exec('ROLLBACK TO core_command; RELEASE core_command');
+            if (this.db.isTransaction) this.db.exec('ROLLBACK TO core_command; RELEASE core_command');
             throw error;
         }
     }
@@ -247,11 +256,44 @@ class CoreStore {
         ) AS value`).get(key, key).value + 1024;
     }
 
+    // Reuse the original user row. Only status notices belonging to that
+    // exact failed work may follow it, never a newer question or real reply.
+    unanswered(key, target, principal) {
+        const source=this.db.prepare("SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0")
+            .get(key,target.id);
+        if (source?.role!=='user') return null;
+        if (!principal.startsWith('desktop:') || source.rev!==target.revision || source.checkpoint_json ||
+            !target.expectedTail?.length || target.speaker) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        const tail=this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal>? ORDER BY ordinal')
+            .all(key,source.ordinal);
+        if (tail.length!==target.expectedTail.length) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+        let original;
+        for (const [index,row] of tail.entries()) {
+            const expected=target.expectedTail[index];
+            const meta=row.history_metadata_json && parse(row.history_metadata_json);
+            const id=meta?.workId || row.source_work_id;
+            if (row.id!==expected.id || row.rev!==expected.revision || row.role!=='assistant' || row.checkpoint_json ||
+                !meta?.missingReplyNotice || !id || (original && original!==id))
+                throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+            original=id;
+        }
+        const work=this.work(original);
+        if (!work || work.conversation_id!==key || work.user_message_id!==source.id || work.principal!==principal ||
+            work.group_ordinal!==null || work.external_source_json || !['failed','review_released'].includes(work.status))
+            throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        const previous=parse(work.frozen_config_json);
+        if (previous.game || previous.sponsoredByWorkId || previous.privateResult || previous.regenerateReply ||
+            this.db.prepare("SELECT 1 FROM works WHERE user_message_id=? AND status='completed'").get(source.id))
+            throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        return {source, textOnly:work.status==='review_released'||this.hasEffects(original)||Boolean(previous.reviewDiscussion)};
+    }
+
     regenerationAnchor(key, { id, revision, speaker, expectedTail }) {
         const latest = expectedTail
             ? this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0').get(key, id)
             : this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 ORDER BY ordinal DESC LIMIT 1').get(key);
-        if (!latest || latest.id !== id || latest.role !== 'assistant' || latest.checkpoint_json) {
+        if (!latest || latest.id !== id || latest.role !== 'assistant' || latest.checkpoint_json ||
+            (latest.history_metadata_json && parse(latest.history_metadata_json).missingReplyNotice)) {
             throw failure(expectedTail ? 'CORE_REGENERATION_HISTORY_CHANGED' : 'CORE_REGENERATION_LATEST_REPLY_REQUIRED');
         }
         if (latest.rev !== revision) throw failure('MESSAGE_REVISION_CONFLICT');
@@ -268,14 +310,16 @@ class CoreStore {
         const work = latest.source_work_id && this.work(latest.source_work_id);
         if (work?.status !== 'completed' || work.reply_message_id !== id &&
             !(speaker && work.group_ordinal !== null)) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+        if (parse(work.frozen_config_json).reviewDiscussion) throw failure('WORK_REVIEW_REQUIRED');
         if (!work.user_message_id && speaker && work.group_ordinal !== null) return null;
         const anchor = this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=? AND deleted=0 AND ordinal<?')
             .get(key, work.user_message_id, latest.ordinal);
         if (!anchor) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
         // An invitation without a user message is anchored to the preceding assistant reply.
         if (speaker) return anchor;
-        const preceding = this.db.prepare('SELECT id FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal<? ORDER BY ordinal DESC LIMIT 1')
-            .get(key, latest.ordinal);
+        const preceding = this.db.prepare(`SELECT id FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal<?
+            AND (?=0 OR coalesce(json_extract(history_metadata_json,'$.missingReplyNotice'),0)=0) ORDER BY ordinal DESC LIMIT 1`)
+            .get(key, latest.ordinal, Number(Boolean(parse(work.frozen_config_json).answerOriginal)));
         if (anchor.role !== 'user' || preceding?.id !== anchor.id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
         return anchor;
     }
@@ -285,7 +329,7 @@ class CoreStore {
             () => ({ redoSettled: true }));
     }
 
-    admit(topic, principal, requestId, input, prepare) {
+    admit(topic, principal, requestId, input, prepare, allowDiscussion = false) {
         const command={key:topic.key,op:'send',input};
         if (this.pendingRecovery.has(null) || this.pendingRecovery.has(topic.key)) {
             const prior=this.replay(principal,requestId,command);
@@ -294,7 +338,7 @@ class CoreStore {
         }
         return this.command(principal, requestId, command, () => {
             this.ensureConversation(topic);
-            if (this.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status='running' AND pending_final_json IS NOT NULL").get(topic.key))
+            if (this.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND pending_final_json IS NOT NULL").get(topic.key))
                 throw failure('WORK_PERSISTENCE_PENDING');
             if (this.db.prepare(`SELECT 1 FROM works WHERE conversation_id=?
                 AND status IN ('queued','running','waiting_approval','cancelling')
@@ -305,14 +349,20 @@ class CoreStore {
             // still needs review. A later release must not activate it.
             const cancelling=this.db.prepare("SELECT id FROM works WHERE conversation_id=? AND status='cancelling'").all(topic.key);
             if (cancelling.some(work=>this.hasEffects(work.id,true))) throw failure('WORK_REVIEW_REQUIRED');
-            if (this.db.prepare(`SELECT 1 FROM works b WHERE b.conversation_id=? AND b.status='review_required'
-                AND NOT (?='jsostudio:coordination' AND (${isolatedStudioResponseReview}))`).get(topic.key,principal)) {
-                throw failure('WORK_REVIEW_REQUIRED');
-            }
+            const blocked = this.db.prepare(`SELECT 1 FROM works b WHERE b.conversation_id=? AND b.status='review_required'
+                AND NOT (?='jsostudio:coordination' AND (${isolatedStudioResponseReview}))`).get(topic.key,principal);
+            if (blocked && (!allowDiscussion || topic.ownerType!=='agent' ||
+                !/^(desktop|mobile):/.test(principal))) throw failure('WORK_REVIEW_REQUIRED');
             if (this.db.prepare('SELECT count(*) AS n FROM works WHERE principal=? AND created_at>?').get(principal, Date.now() - 60000).n >= 20) {
                 throw failure('SUBMISSION_RATE_LIMIT', 429);
             }
-            const { attachments, config, link, recovery, desktopReferences, senderName, senderRole, historyMetadata, externalSource } = prepare();
+            const { attachments, config, link, recovery, desktopReferences, senderName, senderRole, historyMetadata, externalSource, sourceMessageId } = prepare();
+            if (Object.hasOwn(config,'reviewDiscussion') || Object.hasOwn(config,'answerOriginal')) throw failure('INVALID_CORE_SUBMISSION',400);
+            if (blocked && (config.game || config.group || config.sponsoredByWorkId || config.regenerateReply ||
+                externalSource || sourceMessageId || desktopReferences?.length || attachments?.length))
+                throw failure('WORK_REVIEW_REQUIRED');
+            const frozen = blocked ? {reviewDiscussion:1,model:config.model} :
+                {...config,toolBindings:this.captureToolBindings?.(principal)};
             const group = topic.ownerType === 'group';
             const ordinal = group ? this.nextGroupOrdinal(topic.key) : null;
             if (input.redo && !config.regenerateReply) {
@@ -325,10 +375,31 @@ class CoreStore {
             const regeneration = config.regenerateReply;
             if (regeneration) this.requireIdleCompaction(topic.key);
             const invitation = Boolean(input.inviteAgentId);
-            const anchor = regeneration ? this.regenerationAnchor(topic.key, regeneration) : invitation && this.db.prepare(`SELECT id FROM messages
+            const retry = regeneration && !group && this.unanswered(topic.key,regeneration,principal);
+            if (retry) {
+                frozen.answerOriginal=true;
+                if (retry.textOnly) frozen.reviewDiscussion=1;
+            }
+            const anchor = retry ? retry.source : regeneration ? this.regenerationAnchor(topic.key, regeneration) : invitation && this.db.prepare(`SELECT id FROM messages
                 WHERE conversation_id=? AND deleted=0 ORDER BY role='user' DESC,ordinal DESC LIMIT 1`).get(topic.key);
-            const existingUser = invitation || Boolean(regeneration);
-            const userId = existingUser ? anchor?.id ?? null : randomUUID();
+            // A signed follow-up references an existing message. Never synthesize
+            // another user utterance or insert the result beside an old reply.
+            if (sourceMessageId !== undefined && (group || invitation || regeneration ||
+                !principal.startsWith('r3:') || !this.db.prepare(
+                    "SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND role='user' AND deleted=0")
+                    .get(sourceMessageId,topic.key))) throw failure('INVALID_FOLLOWUP_SOURCE');
+            // Only the in-process authority can supply an activity actor.
+            // An ordinary submission cannot opt into message-free Work.
+            const personal=topic.actor?.kind==='activity';
+            if(personal || config.activity || principal.startsWith('r3:activity:')){
+                if(!personal || !config.activity || principal!=='r3:activity:'+config.activity ||
+                    topic.actor.principal!==principal || topic.ownerId!==config.owner || !config.privateResult ||
+                    !topic.key.startsWith('private_') || input.event!==requestId || group || invitation ||
+                    sourceMessageId!==undefined || externalSource || regeneration || config.game)
+                    throw failure('INVALID_ACTIVITY_SOURCE');
+            }
+            const existingUser = personal || invitation || Boolean(regeneration) || sourceMessageId !== undefined;
+            const userId = existingUser ? sourceMessageId ?? anchor?.id ?? null : randomUUID();
             const workId = randomUUID();
             const seq = existingUser ? this.head(topic.key) : this.insertMessage({
                 id: userId, key: topic.key, role: senderRole || 'user', content: input.text,
@@ -338,7 +409,7 @@ class CoreStore {
             if (!existingUser) link?.(userId);
             this.db.prepare(`INSERT INTO works
                 (id,conversation_id,principal,request_id,status,admitted_seq,user_message_id,frozen_config_json,created_at,group_ordinal,external_source_json)
-                VALUES(?,?,?,?,'queued',?,?,?,?,?,?)`).run(workId, topic.key, principal, requestId, seq, userId, json(config), Date.now(), ordinal, externalSource ? json(externalSource) : null);
+                VALUES(?,?,?,?,'queued',?,?,?,?,?,?)`).run(workId, topic.key, principal, requestId, seq, userId, json(frozen), Date.now(), ordinal, externalSource ? json(externalSource) : null);
             return { workId, messageId: userId, seq, ...(recovery && { recovery }) };
         });
     }
@@ -354,7 +425,8 @@ class CoreStore {
         const metadata = row.history_metadata_json && parse(row.history_metadata_json);
         const { agentId, groupId, topicId, isGroupMessage, finishReason, gameEvent, gameEventId, externalSpeaker } = metadata || {};
         const desktopReferences = includeAttachmentText ? refs : refs?.map(({ sourceId, ...reference }) => reference);
-        return { agentId, groupId, topicId, isGroupMessage, finishReason, ...(externalSpeaker && { externalSpeaker }), ...(gameEvent && { gameEvent, gameEventId }), id: row.id, role: row.role, content: row.content, timestamp: row.created_at,
+        return { agentId, groupId, topicId, isGroupMessage, finishReason,
+            ...(metadata?.missingReplyNotice === true && {missingReplyNotice:true}), ...(externalSpeaker && { externalSpeaker }), ...(gameEvent && { gameEvent, gameEventId }), id: row.id, role: row.role, content: row.content, timestamp: row.created_at,
             ordinal: row.ordinal, ...(row.sender_name && { name: row.sender_name }), ...(desktopReferences && { desktopReferences }), ...(row.checkpoint_json && { contextCompaction: parse(row.checkpoint_json) }), ...(row.source_work_id && { sourceWorkId: row.source_work_id }), revision: row.rev, attachments };
     }
 
@@ -364,6 +436,68 @@ class CoreStore {
                 SELECT id FROM works WHERE conversation_id=? AND admitted_seq<=?
             )) ORDER BY ordinal`).all(work.conversation_id, work.admitted_seq, work.conversation_id, work.admitted_seq)
             .map(row => this.message(row, true));
+    }
+
+    // Only the outbound model view changes. An interrupted user's input is still
+    // visible in chat, searchable by the owner and available to an explicit redo.
+    modelHistory(key, work, { resumeResults = false } = {}) {
+        const history = work ? this.history(work) : this.compactionHistory(key);
+        // Completed FC turns keep only the final answer. Preserve evidence of a
+        // read in the same caller's model view, without replaying a tool frame,
+        // its arguments or its output. Edited messages lose the association.
+        if (resumeResults && work && /^(desktop|mobile):/.test(work.principal) && work.group_ordinal == null) {
+            const reads = new Map(this.db.prepare(`SELECT w.reply_message_id, w.id FROM works w
+                JOIN messages u ON u.id=w.user_message_id AND u.conversation_id=w.conversation_id
+                WHERE w.conversation_id=? AND w.principal=? AND w.admitted_seq<?
+                AND w.status='completed' AND w.group_ordinal IS NULL AND w.external_source_json IS NULL
+                AND u.role='user' AND u.deleted=0 AND u.rev=1 AND u.created_seq=w.admitted_seq
+                AND EXISTS (SELECT 1 FROM work_invocations i WHERE i.work_id=w.id
+                    AND i.status='returned' AND i.effect_evidence=1 AND i.error_code='TOOL_READ_RETURNED')`)
+                .all(key,work.principal,work.admitted_seq).map(r => [r.reply_message_id,r.id]));
+            for (const m of history) {
+                if (m.role === 'assistant' && m.revision === 1 && m.sourceWorkId && reads.get(m.id) === m.sourceWorkId)
+                    m.content += '\n[该轮有已完成的只读工具调用，原始回执已省略。]';
+            }
+        }
+        const closed = new Map(), inputs = new Map();
+        // A regeneration or follow-up reuses a user ID. Only the original admission
+        // created that row, and a later completed answer restores its context.
+        const interrupted = this.db.prepare(`SELECT w.id,w.user_message_id,w.status,w.principal
+            FROM works w JOIN messages m ON m.id=w.user_message_id AND m.created_seq=w.admitted_seq
+            WHERE w.conversation_id=? AND w.admitted_seq<=? AND w.group_ordinal IS NULL
+            AND (w.principal GLOB 'desktop:*' OR w.principal GLOB 'mobile:*')
+            AND w.status IN ('failed','cancelled','review_required','review_released')
+            AND w.pending_final_json IS NULL`).all(key, work?.admitted_seq ?? Number.MAX_SAFE_INTEGER);
+        if (!interrupted.length) return history;
+        for (const row of interrupted) {
+            row.messages = [];
+            closed.set(row.id, row);
+            inputs.set(row.user_message_id, row);
+        }
+        for (const row of this.db.prepare(`SELECT user_message_id FROM works
+            WHERE conversation_id=? AND admitted_seq<=? AND status='completed'
+            AND (principal GLOB 'desktop:*' OR principal GLOB 'mobile:*')`).iterate(
+                key, work?.admitted_seq ?? Number.MAX_SAFE_INTEGER)) {
+            inputs.delete(row.user_message_id);
+        }
+        // Keep the original position in the native history window. The original
+        // and its steering form one historical note, never two active commands.
+        for (const message of history) {
+            if (message.role !== 'user' || message.contextCompaction) continue;
+            const source = inputs.get(message.id) || closed.get(message.sourceWorkId);
+            if (source) source.messages.push(message);
+        }
+        // Only the immediately preceding request can contribute result text.
+        // Older history and compaction keep progress, never the tool body.
+        const previous = resumeResults && work && history.findLast(m => m.role === 'user' &&
+            !m.sourceWorkId && !m.contextCompaction && m.id !== work.user_message_id);
+        const { interruptedTurn } = require('./workRecovery');
+        return history.flatMap(m => {
+            if (m.role !== 'user' || m.contextCompaction || m.id === work?.user_message_id) return [m];
+            const source = inputs.get(m.id);
+            if (source) return [interruptedTurn(this, source, source.messages, work?.principal, previous === m ? work : null)];
+            return closed.has(m.sourceWorkId) ? [] : [m];
+        });
     }
 
     requireIdleCompaction(key) {
@@ -450,7 +584,7 @@ class CoreStore {
         return { id, revision: rev, seq };
     }
 
-    control(key, principal, requestId, id, action, evidenceVersion, tasks) {
+    control(key, principal, requestId, id, action, evidenceVersion, tasks, signedRelease) {
         const input = {key,id,action,...(action==='release' && {evidenceVersion:evidenceVersion??null})};
         return this.command(principal, requestId, input, () => {
             const work = this.work(id);
@@ -462,13 +596,19 @@ class CoreStore {
                 return work.status==='queued' ? this.finishCancellation(id) : this.setState(id,'cancelling');
             }
             if (action === 'release' && work.status === 'review_required') {
+                if (work.pending_final_json || this.pendingRecovery.has(null) || this.pendingRecovery.has(key))
+                    throw failure('WORK_PERSISTENCE_PENDING');
                 // Same transaction as the transition and command receipt. Idempotent
                 // repeats of a successful command return before rechecking live facts.
                 if (typeof evidenceVersion!=='string'||!/^[a-f0-9]{64}$/.test(evidenceVersion))
                     throw failure('WORK_REVIEW_VERSION_REQUIRED',400);
                 if (require('./workRecovery').reviewVersion(this,work,undefined,tasks)!==evidenceVersion)
                     throw failure('WORK_REVIEW_STALE',409);
-                return this.setState(id, 'review_released');
+                const released = this.setState(id, 'review_released', work.error_code);
+                const explained = this.reviewNotice?.(id, evidenceVersion);
+                return { ...released, ...(signedRelease && principal.startsWith('r3:') && {signedRelease}),
+                    ...(explained === false && { releaseNoticeDeferred:true }),
+                    evidenceVersion, actorType:principal.split(':')[0], reviewedAt:Date.now() };
             }
             return { workId: id, status: work.status };
         });
@@ -479,6 +619,10 @@ class CoreStore {
             const work = this.work(id);
             if (!work || work.conversation_id !== key) throw failure('WORK_NOT_FOUND', 404);
             const config = parse(work.frozen_config_json);
+            // Cross-device steering is valid for ordinary turns. A signed
+            // background goal can only be revised through its own authority.
+            if (work.principal.startsWith('r3:')) throw failure('WORK_CONTROL_FORBIDDEN',403);
+            if (config.reviewDiscussion) throw failure('WORK_REVIEW_REQUIRED');
             if (this.pendingRecovery.has(null) || this.pendingRecovery.has(key)) throw failure('WORK_PERSISTENCE_PENDING');
             if (active.has(work.status) && config.regenerateReply) {
                 throw failure('CORE_REGENERATION_STEERING_FORBIDDEN');
@@ -528,8 +672,14 @@ class CoreStore {
     }
 
     hasEffects(id,excludeHandoffs=false) {
-        const calls=this.db.prepare('SELECT id,status FROM work_invocations WHERE work_id=?').all(id);
-        return calls.some(call=>!excludeHandoffs || call.status!=='returned' || !this.independentHandoff?.(id,call.id));
+        const calls=this.db.prepare('SELECT id,status,effect_evidence FROM work_invocations WHERE work_id=?').all(id);
+        return calls.some(call=>{
+            // Versioned evidence is written only by the host settlement bridge.
+            // Historical plugin errors and matching error strings are insufficient.
+            if (call.effect_evidence === 1 &&
+                ['returned','error'].includes(call.status)) return false;
+            return !excludeHandoffs || call.status!=='returned' || !this.independentHandoff?.(id,call.id);
+        });
     }
 
     finishIncomplete(id,code,{cancelled=false,stagingFailed=false}={}) {
@@ -545,57 +695,148 @@ class CoreStore {
     }
 
     review(id, code) {
+        // A private assent has no tools, public reply or signed responsibility
+        // to release. Use the existing lost text-response outcome. The dispatch
+        // and Work stay unknown to the proposal, preventing any resubmission.
+        const lostDecision=this.db.prepare(`SELECT 1 FROM works w WHERE id=?
+            AND status='running' AND dispatched=1 AND principal GLOB 'r3:assent:*'
+            AND group_ordinal IS NULL AND reply_message_id IS NULL AND pending_final_json IS NULL
+            AND json_extract(frozen_config_json,'$.phase')='assent'
+            AND json_extract(frozen_config_json,'$.privateResult')=1
+            AND json_extract(frozen_config_json,'$.assent.request.operationId')=request_id
+            AND NOT EXISTS (SELECT 1 FROM work_invocations WHERE work_id=w.id)`).get(id);
+        if(lostDecision)return this.setState(id,'failed','EXECUTION_UNCONFIRMED');
         this.db.prepare("UPDATE work_invocations SET status='unknown' WHERE work_id=? AND status='dispatched'").run(id);
-        return this.setState(id, 'review_required', code);
+        const held = this.setState(id, 'review_required', code);
+        this.reviewNotice?.(id);
+        return held;
     }
 
-    // This notice is not an execution verdict. Its Work and any unknown tool
-    // receipts stay pending human review; a staged original reply wins.
-    publishMissingReply(id, authorize, diagnostic) {
+    // Called only inside the original settlement transaction. A public notice
+    // is not an execution verdict and never releases an unknown tool outcome.
+    publishMissingReply(id, authorize, signed, diagnostic) {
         const work = this.work(id);
-        // Existing manual reconciliation requires an unoccupied reply slot
-        // when a dispatched action is still unknown, including expired devices.
-        if (!this.db.isTransaction || !work?.dispatched || work.reply_message_id || work.pending_final_json ||
-            this.unresolved(id) || !['review_required', 'failed'].includes(work.status) || work.group_ordinal !== null ||
-            work.external_source_json || work.external_delivery_json ||
-            !/^(desktop|mobile):/.test(work.principal)) return;
+        const deadline = signed?.issue.category === 'local_grant_deadline';
+        const preDispatchNotice = deadline || signed?.issue.category === 'local_context_budget';
+        if (!this.db.isTransaction || !work || (!work.dispatched && !preDispatchNotice) || work.reply_message_id ||
+            work.pending_final_json || !['review_required', 'failed', ...(deadline ? ['cancelled'] : [])].includes(work.status) || work.group_ordinal !== null ||
+            work.external_source_json || work.external_delivery_json) return;
+        // R1.1 owns the review notice and its replay protection.
+        if (!signed && work.status === 'review_required' && this.reviewNotice) return;
         const config = parse(work.frozen_config_json);
-        if (config.replyRecovery !== 'daily-receipt-notice-v1' || config.privateResult || config.game ||
-            config.regenerateReply || config.sponsoredByWorkId || !authorize(work)) return;
+        const daily = !signed && config.replyRecovery === 'daily-receipt-notice-v1';
+        if (daily && this.unresolved(id)) return;
+        if (signed ? !work.principal.startsWith('r3:') || !config.privateResult || config.r3ProviderReceipt !== 1
+            : !/^(desktop|mobile):/.test(work.principal) || (!daily && config.replyRecovery !== 'receipt-notice-v1') ||
+                config.privateResult || config.game || config.regenerateReply || config.sponsoredByWorkId) return;
+        if (!authorize(work)) return;
         const user = this.db.prepare("SELECT ordinal FROM messages WHERE id=? AND conversation_id=? AND role='user' AND deleted=0")
             .get(work.user_message_id, work.conversation_id);
-        // Native delegation already owns its result/reconciliation path.
-        if (!user || this.db.prepare('SELECT 1 FROM core_aa_tasks WHERE work_id=?').get(id)) return;
+        if (!user) return;
+        // An accepted child already has a native outcome path. Do not turn
+        // active delegation into a final notice or poll it from here. A
+        // signed deadline is an explicit stop; its notice claims no outcome.
+        if (daily && this.db.prepare('SELECT 1 FROM core_aa_tasks WHERE work_id=?').get(id)) return;
+        if (!signed?.scopeEnded && this.db.prepare(`SELECT 1 FROM core_aa_tasks WHERE work_id=?
+            AND state IN ('accepted','waiting','running','cancelling')`).get(id)) return;
         const replyId = 'reply_' + id;
         if (this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(replyId)) return;
-        // Only the categorical Core receipt ledger; don't load plugin output
-        // or infer success from a returned effect.
-        const receipts = this.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').all(id);
-        // No new reply is inferred for ownership handoffs, an unavailable
-        // transport, or any other tool-free turn with no positive evidence.
-        const { bodyGap, describeReply } = require('./replyNoticeDiagnostics');
-        if (!receipts.length && !bodyGap(diagnostic)) return;
-        const returned = receipts.filter(row => row.status === 'returned').length;
-        const details = returned
-            ? `收到 ${returned} 条原工具回执。仅凭回执不能确认业务是否办成。`
-            : receipts.length ? '有原工具调用记录，但没有返回回执。' : '没有可核实的执行结果。';
-        const content = '这次没有收到可确认的最终答复。' + describeReply(diagnostic) + details + '我不会自动重做。';
-        const seq = this.insertMessage({ id: replyId, key: work.conversation_id, role: 'assistant',
-            content, after: user.ordinal + 1023, sourceWorkId: id,
+        let content;
+        if (daily) {
+            // Only the categorical Core receipt ledger; don't load plugin output
+            // or infer success from a returned effect.
+            const receipts = this.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').all(id);
+            // No new reply is inferred for ownership handoffs, an unavailable
+            // transport, or any other tool-free turn with no positive evidence.
+            const { bodyGap, describeReply } = require('./replyNoticeDiagnostics');
+            if (!receipts.length && !bodyGap(diagnostic)) return;
+            const returned = receipts.filter(row => row.status === 'returned').length;
+            const details = returned
+                ? `收到 ${returned} 条原工具回执。仅凭回执不能确认业务是否办成。`
+                : receipts.length ? '有原工具调用记录，但没有返回回执。' : '没有可核实的执行结果。';
+            content = '这次没有收到可确认的最终答复。' + describeReply(diagnostic) + details + '我不会自动重做。';
+        } else {
+            const receipts = require('./workRecovery').readEvidence(this, id);
+            const returned = receipts.filter(row => row.state === 'returned').length;
+            const details = returned
+                ? `收到 ${returned} 条原工具回执。${receipts.length > returned ? '还有调用结果待核对。' : ''}仅凭回执不能确认业务是否办成。`
+                : receipts.length ? '还没有可确认的工具回执，操作结果未知。' : '没有可核实的执行结果。';
+            content = signed
+                ? require('../modules/providerFailure').explain(signed.issue) +
+                    (signed.unknown ? '原操作结果仍待核对。'
+                     : signed.applied ? '已确认这次有一笔整组写入，但尚未完成交付。'
+                     : details) + '我不会自动重做。'
+                : '这次没有收到可确认的最终答复。' + details + '我不会自动重做。';
+        }
+        const seq = this.insertMessage({ id: replyId, key: work.conversation_id, role:'assistant',
+            content, ...(signed ? {} : {after: user.ordinal + 1023}), sourceWorkId: id,
             historyMetadata: { missingReplyNotice: true } });
         const saved = this.db.prepare(`UPDATE works SET reply_message_id=? WHERE id=? AND status=?
             AND reply_message_id IS NULL AND pending_final_json IS NULL`).run(replyId, id, work.status);
         if (saved.changes !== 1) throw failure('WORK_FINAL_FENCED');
-        return { workId: id, status: work.status, errorCode: work.error_code, replyId, seq };
+        return { workId:id, status:work.status, errorCode:work.error_code, replyId, seq };
+    }
+
+    providerIssue(work) {
+        return this.replay(work.principal, 'provider_failure_' + work.id, { work: work.id, source: work.user_message_id });
+    }
+
+    recordProviderIssue(work, issue) {
+        if (parse(work.frozen_config_json).r3ProviderReceipt !== 1 || !work.principal.startsWith('r3:')) return;
+        const record=()=>{
+            const prior=this.providerIssue(work);
+            if(prior)return prior;
+            this.db.prepare('INSERT INTO idempotency_receipts VALUES(?,?,?,?)').run(
+                work.principal,'provider_failure_'+work.id,digest({work:work.id,source:work.user_message_id}),json(issue));
+            return issue;
+        };
+        return this.db.isTransaction ? record() : this.transaction(record);
     }
 
     saveFinal(work, content) {
+        if(work.principal.startsWith('r3:activity:')){
+            // Final staging is already durable. Reject any payload other than
+            // the canonical receipt produced by the private turn.
+            const {choice,at,next}=parse(content);
+            if(!['quiet','done','rest','invalid'].includes(choice)||!Number.isSafeInteger(at)||
+                (choice==='rest'?(!Number.isSafeInteger(next)||next<=at):next!==undefined)||
+                content!==json({choice,at,next}))throw failure('INVALID_ACTIVITY_RESULT');
+        }
         const result = this.db.prepare(`UPDATE works SET pending_final_json=? WHERE id=? AND status='running' AND dispatched=1
             AND pending_final_json IS NULL AND group_step=?`).run(json({
                 id: work.id, principal: work.principal, key: work.conversation_id, requestId: work.request_id,
                 userId: work.user_message_id, content, ...(work.group_ordinal !== null && { step: work.group_step })
             }), work.id, work.group_step ?? 0);
         if (result.changes !== 1) throw failure('WORK_FINAL_FENCED');
+    }
+
+    // An intermediate result is a private Core receipt, not conversation
+    // history. Only an authenticated follow-up can request this output mode.
+    privateOutput(work) {
+        if(!work || work.status!=='completed' || !work.principal.startsWith('r3:') ||
+            !parse(work.frozen_config_json).privateResult) throw failure('PRIVATE_RESULT_NOT_READY');
+        const result=this.replay(work.principal,'output_'+work.id,
+            {work:work.id,request:work.request_id,topic:work.conversation_id});
+        if(!result || result.hash!==digest(result.content))throw failure('PRIVATE_RESULT_UNCONFIRMED');
+        return result;
+    }
+
+    publishResult({principal,topic,workId,reviewId,output,verdict,content,operation},authorize) {
+        const input={topic,workId,reviewId,output,verdict,contentHash:digest(content)};
+        return this.command(principal,operation,input,()=>{
+            const work=this.work(workId), review=this.work(reviewId);
+            if (!work || !review || workId===reviewId || work.principal!==principal ||
+                review.principal!==principal || work.conversation_id!==topic || review.conversation_id!==topic ||
+                work.reply_message_id || review.reply_message_id || this.privateOutput(work).hash!==output ||
+                this.privateOutput(review).hash!==verdict || !content?.trim()) throw failure('PUBLICATION_MISMATCH');
+            authorize();
+            const replyId='reply_'+workId, at=Date.now();
+            const seq=this.insertMessage({id:replyId,key:topic,role:'assistant',content,sourceWorkId:workId,createdAt:at});
+            const saved=this.db.prepare("UPDATE works SET reply_message_id=? WHERE id=? AND status='completed' AND reply_message_id IS NULL")
+                .run(replyId,workId);
+            if(saved.changes!==1)throw failure('PUBLICATION_MISMATCH');
+            return {workId,reviewId,replyId,seq,contentHash:input.contentHash,at};
+        });
     }
 
     finish(id) {
@@ -610,7 +851,10 @@ class CoreStore {
         }
         const user = this.db.prepare("SELECT ordinal FROM messages WHERE id=? AND conversation_id=? AND deleted=0")
             .get(work.user_message_id, work.conversation_id);
-        if (!user && !(work.user_message_id === null && work.group_ordinal !== null && config.inviteAgentId)) {
+        const personal=config.activity && work.principal==='r3:activity:'+config.activity &&
+            work.conversation_id.startsWith('private_') && config.privateResult===true &&
+            work.user_message_id===null && work.group_ordinal===null;
+        if (!user && !personal && !(work.user_message_id === null && work.group_ordinal !== null && config.inviteAgentId)) {
             throw failure('WORK_FINAL_UNSETTLED');
         }
         if (config.regenerateReply) {
@@ -619,11 +863,16 @@ class CoreStore {
                 this.db.prepare('UPDATE works SET pending_final_json=NULL WHERE id=?').run(id);
                 return this.finishIncomplete(id, 'CORE_REGENERATION_HISTORY_CHANGED');
             }
-            const anchor = this.regenerationAnchor(work.conversation_id, config.regenerateReply);
-            if ((anchor?.id ?? null) !== work.user_message_id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
-            this.applyMessageMutation(work.conversation_id, targetId, { revision, delete: true }, true);
-            for (const row of expectedTail || []) {
-                this.applyMessageMutation(work.conversation_id, row.id, { revision: row.revision, delete: true }, true);
+            if (config.answerOriginal) {
+                const retry=this.unanswered(work.conversation_id,config.regenerateReply,work.principal);
+                if (retry?.source.id!==work.user_message_id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+            } else {
+                const anchor = this.regenerationAnchor(work.conversation_id, config.regenerateReply);
+                if ((anchor?.id ?? null) !== work.user_message_id) throw failure('CORE_REGENERATION_SOURCE_REQUIRED');
+                this.applyMessageMutation(work.conversation_id, targetId, { revision, delete: true }, true);
+                for (const row of expectedTail || []) {
+                    this.applyMessageMutation(work.conversation_id, row.id, { revision: row.revision, delete: true }, true);
+                }
             }
         }
         if (work.group_ordinal !== null) {
@@ -649,8 +898,16 @@ class CoreStore {
                 group_step=group_step+1,dispatched=0 WHERE id=?`).run(status, replyId, id);
             return { workId: id, replyId, seq, status, step: work.group_step, speaker: member.id };
         }
+        if(config.privateResult===true && work.principal.startsWith('r3:')){
+            const target={work:id,request:work.request_id,topic:work.conversation_id};
+            const output={content:final.content,hash:digest(final.content)};
+            this.db.prepare('INSERT INTO idempotency_receipts VALUES(?,?,?,?)')
+                .run(work.principal,'output_'+id,digest(target),json(output));
+            this.db.prepare("UPDATE works SET status='completed',pending_final_json=NULL,error_code=NULL WHERE id=?").run(id);
+            return {workId:id,status:'completed'};
+        }
         // Regeneration creates a new Work-bound reply; the old row retains its ordinal.
-        const after = config.regenerateReply ? undefined : user.ordinal + 1023;
+        const after = config.regenerateReply || work.principal.startsWith('r3:') ? undefined : user.ordinal + 1023;
         const replyId = 'reply_' + id;
         const seq = this.insertMessage({ id: replyId, key: work.conversation_id, role: 'assistant',
             content: final.content, after, sourceWorkId: id });
@@ -659,24 +916,57 @@ class CoreStore {
         return { workId: id, replyId, seq, status: 'completed' };
     }
 
-    recover(isValid, onFinal, shouldRecover = () => true, onMissingReply) {
+    // A loss of authority can occur between staging a private draft and
+    // archiving it. Keep the exact sealed bytes in the original Core ledger.
+    // No message, successful Work or new dispatch can result from this receipt.
+    preserveFencedDraft(work) {
+        if (!work.pending_final_json || !work.dispatched || work.reply_message_id) return;
+        const config = parse(work.frozen_config_json);
+        if (work.principal.startsWith('r3:') ? config.privateResult !== true :
+            !require('./workRecovery').removedDeviceDraft(this, work, config)) return;
+        const draft = parse(work.pending_final_json);
+        if (draft.id !== work.id || draft.principal !== work.principal || draft.key !== work.conversation_id ||
+            draft.requestId !== work.request_id || draft.userId !== work.user_message_id ||
+            typeof draft.content !== 'string' || !draft.content.trim()) return;
+        const input = { work:work.id, request:work.request_id, topic:work.conversation_id, hash:digest(work.pending_final_json) };
+        this.command(work.principal, 'fenced_draft_'+work.id, input, () => {
+            const result = this.db.prepare('UPDATE works SET pending_final_json=NULL WHERE id=? AND pending_final_json=?')
+                .run(work.id, work.pending_final_json);
+            if (result.changes !== 1) throw failure('WORK_FINAL_FENCED');
+            return { staged:work.pending_final_json };
+        }, { nested:true });
+    }
+
+    recover(isValid, onFinal, shouldRecover = () => true, onInterrupted, onMissingReply) {
         const reviews = [];
-        if (!this.db.prepare("SELECT 1 FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') LIMIT 1").get())
-            return reviews;
+        const candidates = `status IN ('queued','running','waiting_approval','cancelling') OR
+            (status='review_required' AND pending_final_json IS NOT NULL AND
+             (principal GLOB 'r3:*' OR principal GLOB 'desktop:*' OR principal GLOB 'mobile:*'))`;
+        if (!this.db.prepare('SELECT 1 FROM works WHERE '+candidates+' LIMIT 1').get()) return reviews;
         this.transaction(() => {
-            for (const work of this.db.prepare("SELECT * FROM works WHERE status IN ('queued','running','waiting_approval','cancelling') ORDER BY admitted_seq,rowid").all()) {
+            for (const work of this.db.prepare('SELECT * FROM works WHERE '+candidates+' ORDER BY admitted_seq,rowid').all()) {
                 if (!shouldRecover(work)) continue;
                 if (work.status === 'cancelling') {
+                    onInterrupted?.(work);
                     this.finishCancellation(work.id);
                     continue;
                 }
                 const valid = isValid(work);
+                if (valid === false) this.preserveFencedDraft(work);
+                if (work.status === 'review_required') continue;
+                if (work.status==='running' && work.dispatched && !work.pending_final_json &&
+                    work.principal.startsWith('r3:') && parse(work.frozen_config_json).r3ProviderReceipt===1)
+                    this.recordProviderIssue(work,require('../modules/providerFailure').interrupted());
                 if (valid === undefined) {
                     if (!work.pending_final_json && (this.unresolved(work.id) || work.dispatched)) {
                         this.review(work.id, 'EXECUTION_UNCONFIRMED');
                     } else if (work.status === 'running' || work.status === 'waiting_approval') {
                         if (!work.pending_final_json) this.setState(work.id, 'queued');
                     }
+                    continue;
+                }
+                if (valid && work.error_code==='UPSTREAM_RATE_WAIT' && require('./workRecovery').pendingRefusal(this,work)) {
+                    this.setState(work.id,'queued',work.error_code);
                     continue;
                 }
                 if (valid && work.status === 'running' && work.pending_final_json) {
@@ -688,7 +978,12 @@ class CoreStore {
                     }
                     catch (error) { if (error.code !== 'WORK_FINAL_UNSETTLED') throw error; }
                 }
-                if (this.unresolved(work.id) || work.dispatched) {
+                if (work.dispatched || !valid || this.hasEffects(work.id)) onInterrupted?.(work);
+                if (valid && work.dispatched && !work.pending_final_json && work.group_ordinal === null &&
+                    /^(desktop|mobile):/.test(work.principal) && !this.hasEffects(work.id)) {
+                    this.setState(work.id, 'failed', 'EXECUTION_UNCONFIRMED');
+                    if (work.status === 'running') onMissingReply?.(work.id);
+                } else if (this.unresolved(work.id) || work.dispatched || this.hasEffects(work.id)) {
                     this.review(work.id, 'EXECUTION_UNCONFIRMED');
                     if (valid) {
                         if (work.status === 'running' && !work.pending_final_json) onMissingReply?.(work.id);

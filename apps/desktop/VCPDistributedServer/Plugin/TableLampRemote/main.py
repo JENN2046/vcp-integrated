@@ -63,12 +63,14 @@ def build_control_plan(args):
 
 # --- 执行 ---
 
-def run_mijia(cli_args):
+def run_mijia(cli_args, timeout=None):
     """以参数数组方式调用 mijiaAPI，不经过 shell，参数值不会被解释为命令。"""
     try:
         result = subprocess.run(
             [sys.executable, "-m", "mijiaAPI", *cli_args],
             capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
             text=True,
             encoding="utf-8",
             check=True,
@@ -91,6 +93,10 @@ def send_response(status, result):
 
 # --- 命令处理函数 ---
 
+def decline(message):
+    send_response("success", {"success": False, "stateChanged": False, "error": message})
+
+
 def handle_get_status():
     properties_to_get = {
         "on": "开关状态",
@@ -99,9 +105,9 @@ def handle_get_status():
     }
     results = []
     for prop, desc_zh in properties_to_get.items():
-        res = run_mijia(["get", "--dev_name", DEVICE_NAME, "--prop_name", prop])
+        res = run_mijia(["get", "--dev_name", DEVICE_NAME, "--prop_name", prop], timeout=4)
         if not res["success"]:
-            send_response("error", f"获取属性 '{prop}' 失败: {res['output']}")
+            decline(f"未读到台灯属性 {prop}，请检查米家连接和登录状态。")
             return
         # mijiaAPI 的输出格式为 "设备名 的 属性名 值为 值"
         value = res["output"].split("值为")[-1].strip()
@@ -113,7 +119,7 @@ def handle_lamp_control(args):
     try:
         plan = build_control_plan(args)
     except ValueError as e:
-        send_response("error", str(e))
+        decline(str(e))
         return
 
     results_summary = []
@@ -144,7 +150,7 @@ def main():
             params = {k: v for k, v in request_data.items() if k != "command"}
             handle_lamp_control(params)
         else:
-            send_response("error", f"未知的 command: '{command}'")
+            decline("未知台灯指令。")
 
     except json.JSONDecodeError:
         send_response("error", "无法解析来自 stdin 的 JSON 输入。")

@@ -118,4 +118,9 @@ function shutdown() {
     return stopWorker('后端正在关闭。');
 }
 
-module.exports = { initialize, registerApiRoutes, shutdown };
+function registerRoutes(_app,admin,config,base) {
+    const router=require('express').Router();
+    registerApiRoutes(router,config,base);
+    admin.use('/warped-field-atlas',router);
+}
+module.exports = { initialize, registerApiRoutes, registerRoutes, shutdown };

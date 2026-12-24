@@ -32,7 +32,7 @@ function registerNativeSyncQueries({ipcMain,getRuntime,getMainWindow,projectRoot
             if (stopped) return Promise.resolve({success:false,error:'SYNC_BRIDGE_CLOSED'});
             const operation = Promise.resolve().then(()=>{
                 if (!trusted(args[0])) return {success:false,error:'NATIVE_SYNC_MAIN_WINDOW_REQUIRED'};
-                const mutation = ['native-sync:read-marker', 'native-sync:core-compact', 'native-sync:core-flowlock', 'native-sync:core-timed-tool', 'native-sync:task-stop',
+                const mutation = ['native-sync:commitment', 'native-sync:read-marker', 'native-sync:core-compact', 'native-sync:core-flowlock', 'native-sync:core-timed-tool', 'native-sync:task-stop',
                     'native-sync:session-cancel', 'native-sync:prepare-send', 'native-sync:steer', 'native-sync:abandon-send'].includes(name);
                 return mutation ? require('../quitAdmission.cjs').run(() => action(...args)) : action(...args);
             }).catch(error=>({success:false,error:error.code || fallback}));
@@ -67,6 +67,11 @@ function registerNativeSyncQueries({ipcMain,getRuntime,getMainWindow,projectRoot
             if (!client?.owns(descriptor)) throw fail('CORE_COMPACTION_UNAVAILABLE');
             return action === 'cancel' ? client.cancelCompact(descriptor) : client.compact(descriptor, settings, requestId);
         }, 'CORE_COMPACTION_UNAVAILABLE');
+        register('native-sync:commitment', async (_event,{descriptor,intent})=>{
+            const runtime=getRuntime();
+            if (!runtime?.manageCommitment) throw fail('RESPONSIBILITY_UNAVAILABLE');
+            return {success:true,...await runtime.manageCommitment(descriptor,intent)};
+        },'RESPONSIBILITY_UNAVAILABLE');
         register('native-sync:core-flowlock', async (_event, { descriptor, action, options }) => {
             const client = getRuntime()?.coreSingle;
             if (!client?.owns(descriptor)) throw fail('CORE_FLOWLOCK_UNAVAILABLE');

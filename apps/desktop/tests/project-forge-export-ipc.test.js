@@ -18,6 +18,7 @@ function fixture({ cancel = false, writeError = false, exportError = false } = {
                 dialog: { async showSaveDialog(...args) { dialogs.push(args); return { canceled: cancel, filePath: 'chosen.md' }; } },
             };
             if (name === 'path') return path;
+            if (name === 'url') return require('node:url');
             if (name === 'fs') return {
                 existsSync: () => false,
                 promises: { async writeFile(...args) { if (writeError) throw new Error('磁盘只读'); writes.push(args); } },

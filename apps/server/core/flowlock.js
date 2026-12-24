@@ -66,6 +66,8 @@ class CoreFlowlock {
             }
             if (body.action !== 'start' || body.prompt !== undefined &&
                 (typeof body.prompt !== 'string' || body.prompt.length > 12000)) throw failure('INVALID_FLOWLOCK_CONTROL', 400);
+            if (this.store.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status='review_required'").get(topic.key))
+                throw failure('WORK_REVIEW_REQUIRED');
             this.store.ensureConversation(topic);
             const seconds = boundedDelay(body.delaySeconds);
             const oldKey = row?.conversation_id;

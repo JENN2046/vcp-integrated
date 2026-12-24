@@ -146,7 +146,7 @@ for (const packaged of [true, false]) for (const present of [true, false]) {
         let selected, loaded;
         const noop = {};
         const ctx = { path, console, APP_DATA_ROOT_IN_PROJECT: userData, app:{isPackaged:packaged,isQuitting:false,getPath(name){assert.equal(name,'userData');return userData;}},
-            distributedServerStartPromise:null,distributedServer:null,isFinalizingQuit:false,
+            distributedPluginState:noop,scholarAgent:noop,distributedServerStartPromise:null,distributedServer:null,isFinalizingQuit:false,
             mainWindow:{isDestroyed:()=>false,webContents:{}},appSettingsManager:{readSettings:async()=>({enableDistributedServer:true})},
             musicHandlers:noop,diceHandlers:noop,desktopRemoteHandlers:noop,chatDataService:noop,loomManager:noop,scriptoriumAgentControl:noop,pluginAgentOperationService:noop,chartService:noop,gameService:noop,workspaceHandlers:noop,
             require(id) {
@@ -205,4 +205,23 @@ test('an acknowledged async plugin keeps the native busy guard until its process
     assert.equal(fs.readFileSync(path.join(dir, 'completed'), 'utf8'), 'yes');
     await server.stop();
     assert.equal(server.stopped, true);
+});
+
+test('desktop pushes effective theme without enabling missing or disabled ChatRoomViewer',async t=>{
+    const key='{{VCPChatTheme}}';
+    const source=new Map([[key,'{}']]);
+    const server=fixture(t,null,{currentTheme:()=>({mode:'system',effectiveMode:'dark'})},
+        {getAllPlaceholderValues:()=>new Map(source)});
+    const frames=[];
+    server.shouldLogStaticPlugins=async()=>false;
+    server.sendMessage=frame=>frames.push(frame.data.placeholders);
+    await server.pushStaticPlaceholderValues();
+    assert.deepEqual(JSON.parse(frames[0][key]),{mode:'system',effectiveMode:'dark'});
+    assert.equal(source.get(key),'{}');
+    source.set(key,'[ChatRoomViewer: Disabled]');
+    await server.pushStaticPlaceholderValues();
+    assert.equal(frames[1][key],source.get(key));
+    source.clear();
+    await server.pushStaticPlaceholderValues();
+    assert.equal(frames.length,2);
 });

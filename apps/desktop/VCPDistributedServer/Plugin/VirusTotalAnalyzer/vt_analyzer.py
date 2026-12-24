@@ -19,7 +19,8 @@ class LocalFileNotFoundError(Exception):
         self.failed_parameter = failed_parameter
 
 # --- 配置和常量 ---
-LOG_FILE = "VTAnalyzer.log"
+PROFILE = os.environ.get("VCPCHAT_APP_DATA_DIR")
+LOG_FILE = os.path.join(PROFILE, "diagnostics", "VTAnalyzer.log") if PROFILE else "VTAnalyzer.log"
 VT_API_BASE = "https://www.virustotal.com/api/v3"
 PLUGIN_NAME = "VirusTotalAnalyzer"
 
@@ -33,6 +34,8 @@ def log_event(level, message, data=None):
         except Exception:
             log_entry += f" | Data: [Unserializable Data]"
     try:
+        if PROFILE:
+            os.makedirs(os.path.dirname(LOG_FILE), mode=0o700, exist_ok=True)
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.write(log_entry + "\n")
     except Exception as e:
@@ -75,7 +78,8 @@ def resolve_file_path(image_url, param_name=None):
             log_event("error", f"Local file not found: {file_path}")
             raise LocalFileNotFoundError("本地文件未找到，需要远程获取。", image_url, param_name)
         return file_path
-    elif not parsed_url.scheme: # 假设是普通路径
+    elif not parsed_url.scheme or (os.name == "nt" and os.path.splitdrive(image_url)[0] and os.path.isabs(image_url)):
+        # urlparse treats a Windows drive letter as a URL scheme.
         if not os.path.exists(image_url):
              raise FileNotFoundError(f"文件不存在: {image_url}")
         return image_url
@@ -204,6 +208,14 @@ def format_report_summary(report, file_hash):
     result_summary += f"完整报告: https://www.virustotal.com/gui/file/{file_hash}"
     return result_summary
 
+def report_failure(message):
+    # Transport completed. VCP ToolExecutor consumes the inner failure flag.
+    print_json_output("success", result={
+        "success": False, "error": message,
+        "content": [{"type": "text", "text": message}],
+    })
+
+
 # --- 主函数 ---
 def main():
     dotenv_path = os.path.join(os.path.dirname(__file__), 'config.env')
@@ -212,9 +224,9 @@ def main():
     api_key = os.getenv("VT_API_KEY")
     callback_base_url = os.getenv("CALLBACK_BASE_URL")
     
-    if not api_key:
-        print_json_output("error", error="VT_API_KEY not found.")
-        sys.exit(1)
+    if not api_key or not api_key.strip():
+        report_failure("未配置 VT_API_KEY，请在本机插件管理器中配置 VirusTotalAnalyzer。")
+        return
 
     try:
         input_data = json.loads(sys.stdin.read())
@@ -263,6 +275,7 @@ def main():
         sys.exit(1)
 
     results_for_ai = []
+    failed_query = False
     for item in commands_to_process:
         try:
             file_path = resolve_file_path(item["filePath"], item["paramName"])
@@ -281,13 +294,28 @@ def main():
                 if report:
                     results_for_ai.append(f"文件 '{os.path.basename(file_path)}' 的查询结果：\n{format_report_summary(report, file_hash)}")
                 else:
-                    results_for_ai.append(f"文件 '{os.path.basename(file_path)}' 在 VirusTotal 上没有记录。请使用 AnalyzeFile 指令上传分析。")
+                    results_for_ai.append(f"文件 '{os.path.basename(file_path)}' 在 VirusTotal 上没有记录。仅查询了哈希，未上传文件。")
                     
         except LocalFileNotFoundError as e:
             print_json_output("error", code="FILE_NOT_FOUND_LOCALLY", error=str(e), file_url=e.file_url, failed_parameter=e.failed_parameter)
             sys.exit(0)
         except Exception as e:
-            results_for_ai.append(f"提交文件 '{item['filePath']}' 失败: {str(e)}")
+            if item["type"] == "query":
+                failed_query = True
+                status = getattr(getattr(e, "response", None), "status_code", None)
+                if status in (401, 403):
+                    reason = f"VirusTotal 拒绝访问 (HTTP {status})，请检查 VT_API_KEY 和访问权限。"
+                elif status:
+                    reason = f"VirusTotal HTTP {status}"
+                else:
+                    reason = type(e).__name__
+                results_for_ai.append(f"哈希报告查询失败，{reason}")
+            else:
+                results_for_ai.append(f"提交文件 '{item['filePath']}' 失败: {str(e)}")
+
+    if failed_query and all(item["type"] == "query" for item in commands_to_process):
+        report_failure("\n\n".join(results_for_ai))
+        return
 
     print_json_output("success", result="\n\n".join(results_for_ai))
 

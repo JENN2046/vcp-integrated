@@ -200,7 +200,7 @@ async function generateTagsWithAI(content, maxRetries = 3) {
     // 带退避重试的API调用
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
         try {
-            const fetch = (await import('node-fetch')).default;
+            const fetch = require('../modules/modelTransport').fetchImpl;
             
             log(`API Request (attempt ${attempt}): ${apiEndpoint}`);
             log(`Using model: ${TAG_MODEL}`);

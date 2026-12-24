@@ -21,7 +21,8 @@ pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::e
     let budget = config.as_ref().map(|config| config.query_budget).unwrap_or_default();
     let mut store = Store::open_with_read_concurrency(path, budget.max_read_concurrency)?;
     let reads = ReadPool::new(store.database_path().to_path_buf(), budget);
-    // Finish durable edits before advertising readiness. A prepared intent or plan that
+    // Finish ordinary edits before advertising readiness. Signed groups stay
+    // pending for an explicit reauthorized resume. A prepared intent or plan that
     // conflicts during recovery keeps its before snapshot, is marked conflict, releases
     // its lock immediately and returns an error; marked conflicts cannot block restart.
     match &config {
@@ -48,7 +49,7 @@ pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::e
         "type":"ready","service":"projectforge-storage","protocolVersion":1,
         "maxFrameBytes":transport::MAX_FRAME_BYTES,
         "capabilities":if config.is_some() {
-            vec!["businessQueries","atomicHistory","operationStatus","nativeEditV1",
+            vec!["businessQueries","atomicHistory","operationStatus","nativeEditV1","nativeApplyGroupV1",
                 "boundedConcurrentQueries"]
         } else {vec!["businessQueries","atomicHistory","operationStatus","boundedConcurrentQueries"]},
         "budgets":reads.budget_json(),
@@ -70,10 +71,11 @@ pub fn run(path: &Path, config_path: Option<&Path>) -> Result<(), Box<dyn std::e
                         | "store.addTodos" | "store.updateTodo" | "store.removeTodo"
                         | "store.softDeleteProjects" | "store.restoreProjects" | "store.purgeProjects"
                         => store.mutate(&method, &params),
-                    "edit.execute" | "edit.resolve" | "file.execute" => match (&config, &runtime) {
-                        (Some(config), Some(runtime)) => if method == "file.execute" {
+                    "edit.execute" | "edit.resolve" | "file.execute" | "file.resumeGroup" => match (&config, &runtime) {
+                        (Some(config), Some(runtime)) => if matches!(method.as_str(), "file.execute" | "file.resumeGroup") {
                             runtime.block_on(crate::file_service::execute(
-                                &mut store, &params, &config.allowed_roots, &config.validator))
+                                &mut store, &params, &config.allowed_roots, &config.validator,
+                                method == "file.resumeGroup"))
                         } else if method == "edit.resolve" {
                             runtime.block_on(crate::edit_tickets::resolve(
                                 &mut store, &params, &config.allowed_roots, &config.validator))
@@ -195,7 +197,7 @@ fn is_mutation(method: &str) -> bool {
         "store.createProject" | "store.recordBatch" | "store.updateProject"
         | "store.addTodos" | "store.updateTodo" | "store.removeTodo"
         | "store.softDeleteProjects" | "store.restoreProjects" | "store.purgeProjects"
-        | "edit.execute" | "edit.resolve" | "file.execute")
+        | "edit.execute" | "edit.resolve" | "file.execute" | "file.resumeGroup")
 }
 
 /// Bounded pool of read-only SQLite connections over the same WAL database. Reads never

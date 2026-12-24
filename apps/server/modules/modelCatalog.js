@@ -15,7 +15,7 @@ function createModelCatalog({ apiUrl, apiKey, modelRedirectHandler, semanticMode
         return value;
     }
     return async function query({ userAgent, accept, signal, chatOnly = false } = {}) {
-        const fetch = fetchImpl || (await import('node-fetch')).default;
+        const fetch = fetchImpl || require('./modelTransport').fetchImpl;
         const response = await fetch(apiUrl + '/v1/models', {
             method: 'GET',
             headers: {

@@ -25,6 +25,7 @@ let appSettingsManager = null;
 let distributedPluginState = createPluginState();
 let appFeatures = null; // modules/appFeatures.js：插件管理器里一并列出应用功能模块
 let getEmbeddedAppSessions = () => null;
+let getPairedAdminRuntime = () => null;
 let alwaysOnBottomEnabled = false;
 let alwaysOnBottomInterval = null;
 let pendingAutoSpawnQueue = []; // 🌟 开门迎客离线挂件待上屏队列
@@ -159,7 +160,7 @@ function resolveFrontendPluginResource(pluginDir, folderName, fileName) {
 
 async function listEnabledFrontendPlugins() {
     const pluginsRoot = path.join(PROJECT_ROOT, 'VCPDistributedServer', 'Plugin');
-    if (!app.isPackaged) await fs.ensureDir(pluginsRoot);
+    if (!distributedPluginState.profileRoot) await fs.ensureDir(pluginsRoot);
     const entries = await fs.readdir(pluginsRoot, { withFileTypes: true });
     const plugins = [];
 
@@ -852,13 +853,13 @@ function resolveAppActionToAppId(appAction) {
 }
 
 const ADMIN_PANEL_ORIGIN = 'https://vcpadmin.skmt617.top';
-let nativeAdminWindow = null;
+let publicAdminWindow = null;
 
-function openNativeAdminPanel() {
-    if (nativeAdminWindow && !nativeAdminWindow.isDestroyed()) {
-        if (nativeAdminWindow.isMinimized()) nativeAdminWindow.restore();
-        nativeAdminWindow.show();
-        nativeAdminWindow.focus();
+function openPublicAdminPanel() {
+    if (publicAdminWindow && !publicAdminWindow.isDestroyed()) {
+        if (publicAdminWindow.isMinimized()) publicAdminWindow.restore();
+        publicAdminWindow.show();
+        publicAdminWindow.focus();
         return;
     }
 
@@ -874,7 +875,7 @@ function openNativeAdminPanel() {
             nodeIntegration: false,
         }
     });
-    nativeAdminWindow = win;
+    publicAdminWindow = win;
     win.setMenu(null);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     const stayOnAdmin = (event, target) => {
@@ -885,12 +886,105 @@ function openNativeAdminPanel() {
     };
     win.webContents.on('will-navigate', stayOnAdmin);
     win.webContents.on('will-redirect', stayOnAdmin);
-    win.once('closed', () => { nativeAdminWindow = null; });
+    win.once('closed', () => { publicAdminWindow = null; });
     win.once('ready-to-show', () => win.show());
     return win.loadURL(ADMIN_PANEL_ORIGIN).catch(error => {
         if (!win.isDestroyed()) win.destroy();
         throw error;
     });
+}
+
+let nativeAdminWindow = null;
+let nativeAdminAccess = null;
+let nativeAdminOpening = null;
+const canLaunchAdminFrom = pages => createApplicationSenderGuard({ projectRoot: PROJECT_ROOT, pages,
+    getWebContents: () => resolveWindowWebContents(() => pages[0] === 'main.html' ? mainWindow : desktopWindow) });
+const adminMainSender = canLaunchAdminFrom(['main.html']);
+const adminDesktopSender = canLaunchAdminFrom(['Desktopmodules/desktop.html']);
+
+// Only the local launcher supplies the operator executable and database root.
+// No renderer-supplied identity, command or path enters the operator call.
+async function confirmLocalOwner(identity, assertCurrent) {
+    const {origin,workspace,storageId,deviceId}=identity;
+    const env=process.env;
+    const root=env.VCPCHAT_R3_OPERATOR_CORE;
+    const node=env.VCPCHAT_R3_OPERATOR_NODE;
+    if (process.platform!=='win32' || env.VCPCHAT_R3_OWNER_BINDING!=='1' ||
+        origin!==env.VCPCHAT_CORE_REMOTE_ORIGIN || workspace!==env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
+        !path.isAbsolute(node||'') || !path.isAbsolute(root||'')) throw Object.assign(Error(),{code:'R3_ADMIN_OWNER_REQUIRED'});
+    const answer=await dialog.showMessageBox(mainWindow,{
+        type:'question',title:'本机 Core · Owner',message:'将这台已配对的电脑登记为本机 Core 的 Owner？',
+        detail:origin+' · '+workspace+'\n设备 '+deviceId+'\n存储 '+storageId+
+            '\n可通过原生后台管理配置、角色、记忆和插件，也可操作任务及重启服务。此操作不登记长期责任，也不启动自主活动。',
+        buttons:['取消','登记 Owner 并打开后台'],defaultId:0,cancelId:0,noLink:true
+    });
+    if(answer.response!==1)return false;
+    assertCurrent();
+    const cli=path.resolve(PROJECT_ROOT,'../server/core/pairDevice.js');
+    await require('node:util').promisify(require('node:child_process').execFile)(node,
+        [cli,'owner',deviceId,'on',workspace,storageId],{windowsHide:true,timeout:10000,
+            env:{SystemRoot:env.SystemRoot,VCP_CORE_DATA_DIR:root,VCP_CORE_REMOTE_ORIGIN:origin}});
+    return true;
+}
+
+async function openNativeAdminPanel() {
+    const runtime = getPairedAdminRuntime();
+    if (!runtime?.beginPairedAdmin) throw Object.assign(Error('R3_ADMIN_PAIR_REQUIRED'), { code: 'R3_ADMIN_PAIR_REQUIRED' });
+    if (nativeAdminOpening) return nativeAdminOpening;
+    const task = (async () => {
+        if (nativeAdminWindow && !nativeAdminWindow.isDestroyed()) {
+            let reusable = false;
+            try {
+                nativeAdminAccess?.assertCurrent();
+                reusable = nativeAdminAccess?.runtime === runtime && nativeAdminAccess.expiresAt > Date.now();
+            } catch { /* Current pairing changed. Do not navigate the old window. */ }
+            if (reusable) {
+                if (nativeAdminWindow.isMinimized()) nativeAdminWindow.restore();
+                nativeAdminWindow.show();
+                nativeAdminWindow.focus();
+                return;
+            }
+            nativeAdminWindow.destroy();
+        }
+        const access = await runtime.beginPairedAdmin(process.env.VCPCHAT_R3_OWNER_BINDING==='1' ?
+            (identity,current)=>confirmLocalOwner(identity,()=>{
+                current();
+                if(getPairedAdminRuntime()!==runtime)throw Object.assign(Error(),{code:'R3_ADMIN_CONNECTION_CHANGED'});
+            }) : undefined);
+        if(!access)return false;
+        if (getPairedAdminRuntime() !== runtime) throw Object.assign(Error('R3_ADMIN_CONNECTION_CHANGED'), { code: 'R3_ADMIN_CONNECTION_CHANGED' });
+        const { prepareAdminWindow } = require('../services/pairedAdminWindow.cjs');
+        const { window, ready } = prepareAdminWindow(require('electron'), access, {
+            openPluginManager: () => launchVchatApp('open-plugin-manager-window'),
+            onAllocated(win) {
+                nativeAdminWindow = win;
+                nativeAdminAccess = { runtime, expiresAt: access.expiresAt, assertCurrent: access.assertCurrent };
+                win.once('closed', () => {
+                    if (nativeAdminWindow === win) {
+                        nativeAdminWindow = null;
+                        nativeAdminAccess = null;
+                    }
+                });
+            }
+        });
+        try { await ready; }
+        catch (error) {
+            if (!window.isDestroyed()) window.destroy();
+            throw error;
+        }
+    })();
+    nativeAdminOpening = task;
+    try { return await task; }
+    finally { if (nativeAdminOpening === task) nativeAdminOpening = null; }
+}
+
+function adminLaunchFailure(error) {
+    const code = error?.code;
+    if (code === 'R3_ADMIN_PAIR_REQUIRED' || code === 'R3_ADMIN_CONNECTION_CHANGED')
+        return { success: false, code, error: '当前隔离版没有可用的配对 Core，请确认当前连接后重试。' };
+    if (code === 'R3_ADMIN_OWNER_REQUIRED')
+        return { success: false, code, error: '当前设备没有这个 Core 的后台管理权限。' };
+    return { success: false, code: 'R3_ADMIN_UNAVAILABLE', error: '当前 Core 的后台管理入口不可用。' };
 }
 
 async function launchVchatApp(appAction) {
@@ -904,8 +998,17 @@ async function launchVchatApp(appAction) {
         }
 
         if (appAction === 'open-native-admin-panel') {
-            await openNativeAdminPanel();
-            return { success: true };
+            try {
+                if (process.env.VCPCHAT_R3_ISOLATED === '1' || getPairedAdminRuntime()) {
+                    if(await openNativeAdminPanel()===false)return {success:false,cancelled:true};
+                }
+                else await openPublicAdminPanel();
+                return { success: true };
+            } catch (error) {
+                const failure = adminLaunchFailure(error);
+                dialog.showErrorBox('后台管理',failure.error);
+                return failure;
+            }
         }
 
         if (appAction === 'launch-human-toolbox') {
@@ -1073,6 +1176,7 @@ function initialize(params) {
     appFeatures = params.appFeatures || null;
     distributedPluginState = params.distributedPluginState ?? distributedPluginState;
     getEmbeddedAppSessions = typeof params.getEmbeddedAppSessions === 'function' ? params.getEmbeddedAppSessions : () => null;
+    getPairedAdminRuntime = typeof params.getPairedAdminRuntime === 'function' ? params.getPairedAdminRuntime : () => null;
     const appDataRoot = params.APP_DATA_ROOT_IN_PROJECT
         || path.join(PROJECT_ROOT, 'AppData');
     DESKTOP_WIDGETS_DIR = path.join(appDataRoot, 'DesktopWidgets');
@@ -1081,6 +1185,14 @@ function initialize(params) {
     DOCK_CONFIG_PATH = path.join(DESKTOP_DATA_DIR, 'dock.json');
     LAYOUT_CONFIG_PATH = path.join(DESKTOP_DATA_DIR, 'layout.json');
     CATALOG_PATH = path.join(DESKTOP_WIDGETS_DIR, 'CATALOG.md');
+    const {createPairedApps,registerPairedApps}=require('../services/pairedDesktopApps.cjs');
+    const apps=params.pairedApps || createPairedApps({runtime:()=>getPairedAdminRuntime()});
+    registerPairedApps({ipcMain,apps,embedded:()=>getEmbeddedAppSessions(),owns(role,sender){
+        if(role==='chat')return sender===resolveWindowWebContents(()=>mainWindow);
+        if(role==='desktop')return sender===resolveWindowWebContents(()=>desktopWindow);
+        if(role==='observer')return sender===resolveWindowWebContents(()=>require('./ragHandlers').getRagObserverWindow());
+        return openChildWindows.some(win=>resolveWindowWebContents(()=>win)===sender);
+    }});
     registerManagedWindows();
     registerGameWindow();
     require('./mijiaHandlers').initialize();
@@ -1669,9 +1781,10 @@ function initialize(params) {
 
     // 获取 VCP 后端凭据（供桌面 widget 的 vcpAPI 使用）：
     ipcMain.handle('desktop-get-credentials', async () => {
+        const paired = apps.configured();
         try {
-            const settingsPath = path.join(PROJECT_ROOT, 'AppData', 'settings.json');
-            const forumConfigPath = path.join(PROJECT_ROOT, 'AppData', 'UserData', 'forum.config.json');
+            const settingsPath = path.join(appDataRoot, 'settings.json');
+            const forumConfigPath = path.join(appDataRoot, 'UserData', 'forum.config.json');
 
             let vcpServerUrl = '';
             let vcpApiKey = '';
@@ -1691,6 +1804,7 @@ function initialize(params) {
                 } catch (e) { /* ignore */ }
             }
 
+            if (paired || apps.configured()) return { success: true, paired: true, desktopWidgetModel: desktopWidgetModel || apps.model() };
             if (await fs.pathExists(forumConfigPath)) {
                 try {
                     const config = await fs.readJson(forumConfigPath);
@@ -1717,7 +1831,11 @@ function initialize(params) {
     });
 
     ipcMain.removeHandler('desktop-launch-vchat-app');
-    ipcMain.handle('desktop-launch-vchat-app', (_event, appAction) => launchVchatApp(appAction));
+    ipcMain.handle('desktop-launch-vchat-app', (event, appAction) => {
+        if (appAction === 'open-native-admin-panel' && !adminMainSender(event) && !adminDesktopSender(event))
+            return { success: false, code: 'R3_ADMIN_WINDOW_REQUIRED', error: '请从应用的后台管理入口打开。' };
+        return launchVchatApp(appAction);
+    });
 
     // ============================================================
     // --- IPC: 快捷方式解析 & 启动 ---
@@ -2488,7 +2606,7 @@ function initialize(params) {
         if (!isPluginManagerSenderAllowed(event)) return { success: false, code: 'PLUGIN_MANAGER_REQUIRED', error: '当前窗口无权管理插件。' };
         try {
             const pluginsRoot = path.join(PROJECT_ROOT, 'VCPDistributedServer', 'Plugin');
-            if (!app.isPackaged) await fs.ensureDir(pluginsRoot);
+            if (!distributedPluginState.profileRoot) await fs.ensureDir(pluginsRoot);
             const entries = await fs.readdir(pluginsRoot, { withFileTypes: true });
             const plugins = [];
 
@@ -2519,7 +2637,7 @@ function initialize(params) {
             if (!data.manifest || typeof data.manifest !== 'object' || Array.isArray(data.manifest)) {
                 throw new Error('Manifest 必须是 JSON 对象');
             }
-            if (app.isPackaged) {
+            if (distributedPluginState.profileRoot) {
                 await distributedPluginState.update(data.folderName, { manifest: data.manifest });
                 return { success: true, restartRequired: true };
             }
@@ -2543,7 +2661,7 @@ function initialize(params) {
         try {
             if (getFeatureName(data.folderName)) return { success: false, error: '应用功能模块没有 config.env' };
             const content = String(data.content ?? '');
-            if (app.isPackaged) {
+            if (distributedPluginState.profileRoot) {
                 await distributedPluginState.update(data.folderName, { configText: content });
                 return { success: true, restartRequired: true };
             }
@@ -2568,7 +2686,7 @@ function initialize(params) {
                 return { success: true, enabled: result.enabled, restartRequired: result.restartRequired };
             }
             const targetEnabled = Boolean(data.enabled);
-            if (app.isPackaged) {
+            if (distributedPluginState.profileRoot) {
                 await distributedPluginState.update(data.folderName, { enabled: targetEnabled });
                 return { success: true, enabled: targetEnabled, restartRequired: true };
             }

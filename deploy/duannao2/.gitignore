@@ -1,0 +1,5 @@
+# Machine-specific launchers stay on the operator's host.
+/host/
+/windows/*
+!/windows/source-list.py
+/app-hashes.json

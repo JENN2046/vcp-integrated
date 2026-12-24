@@ -596,11 +596,14 @@ fn compensate_and_fail(
 ) -> Result<Value> {
     let changes = change_rows(store, operation_id)?;
     let mut preserved = Vec::<String>::new();
+    // A signed group authorizes only the planned after images. A separate
+    // rollback was not authorized: do not mutate any more files on conflict.
+    let group = plan_header(store, operation_id)?.is_some_and(|plan| plan.kind == "applyGroup");
     // Undo only changes that are durably marked applied, newest first. A path
     // whose bytes are no longer this plan's after image belongs to a third party
     // and is never overwritten.
     for change in changes.iter().rev() {
-        if change.state != "applied" {
+        if group || change.state != "applied" {
             continue;
         }
         let path = match project_path::resolve(root, &change.file_path, true) {
@@ -685,15 +688,20 @@ fn compensate_and_fail(
 }
 
 fn apply_change(
+    group: bool,
     change: &ChangeRow,
     path: &ProjectPath,
     after: Option<&[u8]>,
 ) -> std::result::Result<(), String> {
     match (change.before_hash.as_deref(), change.after_hash.as_deref()) {
-        (None, Some(_)) => crate::file_replace::create_image(
-            path,
-            after.ok_or("create image snapshot missing")?,
-        ),
+        (None, Some(_)) => {
+            let bytes = after.ok_or("create image snapshot missing")?;
+            if group {
+                crate::file_replace::create_in_existing_dir(path, bytes)
+            } else {
+                crate::file_replace::create_image(path, bytes)
+            }
+        }
         (Some(expected), None) => crate::file_replace::remove_image(path, expected),
         (Some(expected), Some(_)) => crate::file_replace::replace_image(
             path,
@@ -860,6 +868,10 @@ fn resume_plan(
                 );
             }
             RecoveryPosition::Before => {
+                if header.kind == "applyGroup" && change.state == "applied" {
+                    return compensate_and_fail(store, operation_id, &root, allowed_roots,
+                        Some(change.ordinal), "applied group image was externally reverted");
+                }
                 let after = match change.after_hash.as_deref() {
                     Some(hash) => match Store::blob(&store.db, hash) {
                         Ok(bytes) => Some(bytes),
@@ -876,7 +888,7 @@ fn resume_plan(
                     },
                     None => None,
                 };
-                if let Err(apply_error) = apply_change(change, &path, after.as_deref()) {
+                if let Err(apply_error) = apply_change(header.kind == "applyGroup", change, &path, after.as_deref()) {
                     return compensate_and_fail(
                         store,
                         operation_id,
@@ -1197,7 +1209,7 @@ fn finalize(store: &mut Store, operation_id: &str) -> Result<Value> {
         "UPDATE projects SET updated_at=? WHERE id=?",
         params![ts, plan.project_id.as_str()],
     )?;
-    let result = json!({
+    let mut result = json!({
         "operationId": operation_id,
         "status": "ok",
         "batchId": batch_id,
@@ -1205,6 +1217,10 @@ fn finalize(store: &mut Store, operation_id: &str) -> Result<Value> {
         "files": files,
         "review": review,
     });
+    if plan.kind == "applyGroup" {
+        result["kind"] = json!(plan.kind);
+        result["projectId"] = json!(plan.project_id);
+    }
     let encoded = serde_json::to_string(&result)?;
     if encoded.len() > MAX_RESULT_BYTES {
         return Err("file commit result budget exceeded".into());
@@ -1337,6 +1353,9 @@ pub fn commit(
                     .as_deref()
                     .ok_or("committed file commit plan missing result")?,
             )?),
+            "prepared" if existing.kind == "applyGroup" => {
+                Err("group pending; reconcile and reauthorize before resume".into())
+            }
             "prepared" => resume_plan(store, operation_id, allowed_roots),
             "conflict" => Err(
                 "operation ended in conflict (before snapshot preserved, resource lock released); retry with a new operationId"
@@ -1383,20 +1402,71 @@ pub fn operation_status(store: &Store, operation_id: &str) -> Result<Option<Valu
             Some(encoded) => serde_json::from_str::<Value>(encoded)?,
             None => Value::Null,
         };
-        return Ok(Some(json!({
+        let mut status = json!({
             "state": plan.state,
             "requestHash": plan.request_hash,
             "result": result,
-        })));
+        });
+        if plan.kind == "applyGroup" {
+            // These are journal states, not fresh filesystem observations.
+            status["operationId"] = json!(operation_id);
+            status["projectId"] = json!(plan.project_id);
+            status["files"] = json!(change_rows(store, operation_id)?.iter().map(|row| json!({
+                "filePath": row.file_path, "beforeHash": row.before_hash,
+                "afterHash": row.after_hash, "state": row.state, "op": row.op,
+            })).collect::<Vec<_>>());
+        }
+        return Ok(Some(status));
     }
     Ok(None)
+}
+
+// Only the host may resume a known group with its original request and a fresh
+// grant. Startup is not proof of authority; leave these locks for reconciliation.
+pub(crate) fn resume_group(
+    store: &mut Store,
+    operation_id: &str,
+    request_hash: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<Value> {
+    let plan = plan_header(store, operation_id)?.ok_or("no durable group to resume")?;
+    if plan.kind != "applyGroup" || plan.request_hash != request_hash || plan.state != "prepared" {
+        return Err("resume requires the original prepared group".into());
+    }
+    let root = Path::new(&plan.root);
+    if root.canonicalize()? != root || !allowed_root(root, allowed_roots) {
+        return Err("group root changed or authorization revoked".into());
+    }
+    // Inspect the whole group before applying even the first missing image.
+    // A previously applied image reverting to before is a new external change.
+    let changes = change_rows(store, operation_id)?;
+    if !(2..=8).contains(&changes.len()) {
+        return Err("group journal incomplete".into());
+    }
+    for row in &changes {
+        let path = project_path::resolve(root, &row.file_path, true)?;
+        if !allowed_path(&path, allowed_roots) || !path.absolute.parent().is_some_and(Path::is_dir) {
+            return Err("group target unavailable or authorization revoked".into());
+        }
+        for hash in row.before_hash.iter().chain(row.after_hash.iter()) {
+            Store::blob(&store.db, hash)?;
+        }
+        let position = classify(row, read_image(&path.absolute)?.as_deref());
+        if position == RecoveryPosition::Conflict
+            || (row.state == "applied" && position != RecoveryPosition::After)
+        {
+            return compensate_and_fail(store, operation_id, root, allowed_roots,
+                Some(row.ordinal), "group target changed before authorized recovery");
+        }
+    }
+    resume_plan(store, operation_id, allowed_roots)
 }
 
 pub fn resume_all(store: &mut Store, allowed_roots: &[PathBuf]) -> Result<()> {
     let operations = {
         let mut query = store.db.prepare(
             "SELECT operation_id FROM file_commit_plans
-             WHERE state='prepared' ORDER BY created_at,operation_id LIMIT 201",
+             WHERE state='prepared' AND kind!='applyGroup' ORDER BY created_at,operation_id LIMIT 201",
         )?;
         let ids = query
             .query_map([], |row| row.get::<_, String>(0))?
@@ -1573,6 +1643,66 @@ mod tests {
         let status = operation_status(&store, "commit-1").unwrap().unwrap();
         assert_eq!(status["state"], "committed");
         assert_eq!(status["result"], first);
+    }
+
+    #[test]
+    fn group_restart_requires_fresh_grant_and_preserves_external_versions() {
+        for scenario in ["resume", "conflict", "reverted"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut store, root, roots) = open_project(dir.path());
+            let first = root.join("a.js");
+            let second = root.join("b.js");
+            let third = root.join("c.js");
+            fs::write(&first, "old").unwrap();
+            let mut plan = build_plan(&root, vec![
+                change("a.js", Some("old"), Some("new"), "edit"),
+                change("b.js", None, Some("new"), "create"),
+                change("c.js", None, Some("new"), "create"),
+            ]);
+            plan.kind = "applyGroup".into();
+            let prepared = normalize_changes(&plan, &root, &roots).unwrap();
+            let op = digest(b"group");
+            let request = digest(b"request");
+            claim(&mut store, &op, &request, &plan, &root, &prepared).unwrap();
+            let row = &change_rows(&store, &op).unwrap()[0];
+            let path = project_path::resolve(&root, &row.file_path, false).unwrap();
+            apply_change(true, row, &path, Some(b"new")).unwrap();
+            mark_applied(&mut store, &op, row.ordinal).unwrap();
+            drop(store);
+            let mut store = Store::open(&dir.path().join("pf.db")).unwrap();
+            resume_all(&mut store, &roots).unwrap();
+            let status = operation_status(&store, &op).unwrap().unwrap();
+            assert_eq!(status["state"], "prepared");
+            assert_eq!(status["files"][0]["state"], "applied");
+            assert_eq!(status["files"][1]["state"], "prepared");
+            assert!(resume_group(&mut store, &op, &request, &[]).is_err());
+            assert!(resume_group(&mut store, &op, &digest(b"other"), &roots).is_err());
+            assert!(!second.exists() && !third.exists());
+            assert_eq!(fs::read(&first).unwrap(), b"new");
+            if scenario == "resume" {
+                let result = resume_group(&mut store, &op, &request, &roots).unwrap();
+                assert_eq!(result["files"].as_array().unwrap().len(), 3);
+                assert_eq!(count(&store.db, "SELECT COUNT(*) FROM batches"), 1);
+                assert_eq!(fs::read(&third).unwrap(), b"new");
+                continue;
+            }
+            if scenario == "conflict" {
+                fs::write(&third, "someone else").unwrap();
+            } else {
+                fs::write(&first, "old").unwrap();
+            }
+            assert!(resume_group(&mut store, &op, &request, &roots).is_err());
+            assert_eq!(operation_status(&store, &op).unwrap().unwrap()["state"], "conflict");
+            assert!(!second.exists());
+            if scenario == "conflict" {
+                assert_eq!(fs::read(&first).unwrap(), b"new");
+                assert_eq!(fs::read(&third).unwrap(), b"someone else");
+            } else {
+                assert_eq!(fs::read(&first).unwrap(), b"old");
+                assert!(!third.exists());
+            }
+            assert_eq!(count(&store.db, "SELECT COUNT(*) FROM batches"), 0);
+        }
     }
 
     #[test]

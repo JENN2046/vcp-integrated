@@ -57,5 +57,82 @@
         });
     }
 
-    return Object.freeze({ normalizeVcpServerUrl, vcpServerEndpoint, vcpChatUrl, postHumanTool });
+    async function paired(api) {
+        if(!api?.nativeAppRequest)return false;
+        const status=await api.nativeAppRequest({});
+        return status?.paired===true;
+    }
+    // Adapt the original window's fetch call, retaining cancellation and SSE.
+    function pairedFetch(api,path,{method='GET',body,signal}={}){
+        const id=crypto.randomUUID();
+        return new Promise((resolve,reject)=>{
+            let stream, cancelled=false;
+            function begin(type){
+                if(!stream)resolve(new Response(new ReadableStream({
+                    start(controller){stream=controller;},
+                    cancel(){cancelled=true;stream=null;abort();}
+                }),{headers:{'content-type':type}}));
+            }
+            const abort=()=>api.cancelNativeAppRequest(id);
+            signal?.throwIfAborted();
+            const off=api.onNativeAppChunk(({id:source,chunk})=>{
+                if(cancelled||source!==id||signal?.aborted)return;
+                begin('text/event-stream');
+                stream.enqueue(new Uint8Array(chunk));
+            });
+            signal?.addEventListener('abort',abort,{once:true});
+            api.nativeAppRequest({path,method,body,id}).then(result=>{
+                if(cancelled)return;
+                if(signal?.aborted||result?.error==='ABORTED')throw new DOMException('Aborted','AbortError');
+                if(result?.error)throw Error(result.error);
+                if(result.stream){begin(result.type);stream.close();return;}
+                resolve(new Response(result.status===204?null:result.text,{status:result.status,headers:{'content-type':result.type}}));
+            }).catch(error=>stream?stream.error(error):reject(error)).finally(()=>{
+                signal?.removeEventListener('abort',abort);off();
+            });
+        });
+    }
+    // Stateless helpers (translation, title, tags, widgets) do not own chat
+    // history. Only standalone VCP needs to construct an API Authorization header.
+    function auxiliaryChat({api,apps,url,key,fetcher=fetch},payload,signal) {
+        const options = {method:'POST',body:JSON.stringify(payload),signal};
+        if (apps) return apps.chat(options);
+        if (api) return pairedFetch(api,'/ai/chat',options);
+        if (!url || !key) throw Error('未配置 VCP 对话连接');
+        return fetcher(vcpChatUrl(url),{...options,redirect:'error',
+            headers:{'Content-Type':'application/json',Authorization:'Bearer '+key}});
+    }
+
+    // Resolve one transport per page. Once paired, an expired/revoked session
+    // must never fall through to a stored password or replay a submission.
+    async function adminConnection(api, {settings, credentials, interactive=false}={}) {
+        const status = await api.nativeAppRequest?.({check:true});
+        if (api.nativeAppRequest && !status) throw Error('Core 连接状态不可用');
+        if (status?.error) throw Error(status.error);
+        if (status?.paired) {
+            if (!status.owner) throw Error('当前 Core 设备未取得 Owner 会话，请检查连接和设备权限。');
+            return {paired:true, request:(path,options)=>pairedFetch(api,path,options)};
+        }
+        if (interactive && !credentials) return null;
+        settings ??= await api.loadSettings();
+        const origin = normalizeVcpServerUrl(settings?.vcpServerUrl);
+        if (!origin) throw Error('请先在主设置中配置 VCP 服务器 URL');
+        const account = typeof credentials === 'function' ? await credentials(settings)
+            : credentials ?? await api.loadForumConfig();
+        if (!account?.username || !account.password) throw Error('请在论坛模块登录并保存管理员凭据');
+        const bytes = new TextEncoder().encode(account.username + ':' + account.password);
+        const auth = 'Basic ' + btoa(Array.from(bytes, b=>String.fromCharCode(b)).join(''));
+        return {
+            paired:false, replyUsername:account.replyUsername || account.username,
+            request(path,options={}) {
+                const url = new URL('/admin_api'+path,origin);
+                if (!path.startsWith('/') || url.origin!==origin || !url.pathname.startsWith('/admin_api/'))
+                    throw Error('Invalid VCP admin path');
+                return fetch(url.href,{...options,redirect:'error',credentials:'omit',
+                    headers:{'Content-Type':'application/json',...options.headers,Authorization:auth}});
+            }
+        };
+    }
+
+    return Object.freeze({ paired, pairedFetch, adminConnection, auxiliaryChat, normalizeVcpServerUrl, vcpServerEndpoint, vcpChatUrl, postHumanTool });
 });

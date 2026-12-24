@@ -7,6 +7,7 @@
 
 (function () {
     const desktopApi = window.desktopAPI || window.electronAPI;
+    let pairedCore = false;
     let _vcpCredentials = null; // 缓存凭据（admin API: Basic Auth）
     let _vcpApiCredentials = null; // 缓存凭据（VCP Chat API: Bearer Token）
 
@@ -21,6 +22,11 @@
         }
         try {
             const result = await desktopApi.desktopGetCredentials();
+            if (result?.paired) {
+                pairedCore = true;
+                _vcpApiCredentials = { defaultModel: result.desktopWidgetModel };
+                return true;
+            }
             if (result?.success && result.apiBaseUrl) {
                 _vcpCredentials = {
                     apiBaseUrl: result.apiBaseUrl,
@@ -60,6 +66,11 @@
      * @returns {Promise<any>} JSON 响应
      */
     async function proxyFetch(endpoint, options = {}) {
+        if (pairedCore) {
+            const path = endpoint.replace(/^\/admin_api\//,'/');
+            const response = await window.vcpServerRoutes.pairedFetch(desktopApi,path,options);
+            return response.json();
+        }
         if (!_vcpCredentials) {
             throw new Error('vcpAPI not initialized - credentials not available');
         }
@@ -118,14 +129,9 @@
         requestBody.stream = false;
 
         try {
-            const response = await fetch(_vcpApiCredentials.vcpChatUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${_vcpApiCredentials.vcpApiKey}`,
-                },
-                body: JSON.stringify(requestBody),
-            });
+            const response = await window.vcpServerRoutes.auxiliaryChat(
+                pairedCore ? {api:desktopApi} : {url:_vcpApiCredentials.vcpChatUrl,key:_vcpApiCredentials.vcpApiKey},
+                requestBody);
 
             if (!response.ok) {
                 let errorMsg = `HTTP ${response.status}`;
@@ -164,7 +170,7 @@
      * @returns {boolean}
      */
     function hasCredentials() {
-        return _vcpCredentials !== null;
+        return pairedCore || _vcpCredentials !== null;
     }
 
     /**

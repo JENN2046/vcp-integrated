@@ -4,6 +4,7 @@ const diaryAuthority = require('../../modules/nativeDiaryAuthority');
 
 const fs = require('fs').promises;
 const path = require('path');
+const { spaceOf, compatible } = require('./vectorSpace');
 
 class MetaThinkingManager {
     constructor(ragPlugin) {
@@ -17,11 +18,13 @@ class MetaThinkingManager {
         if (this._loadPromise) return this._loadPromise;
 
         this._loadPromise = (async () => {
-            // --- 加载元思考链配置 ---
+            let currentMetaChainHash;
             try {
-                const metaChainPath = path.join(__dirname, 'meta_thinking_chains.json');
+                const metaChainPath = await require('./chainSource')();
                 const metaChainData = await fs.readFile(metaChainPath, 'utf-8');
                 this.metaThinkingChains = JSON.parse(metaChainData);
+                // Hash the bytes we actually parsed, even across an atomic Admin replacement.
+                currentMetaChainHash = require('node:crypto').createHash('sha256').update(metaChainData).digest('hex');
                 console.log(`[MetaThinkingManager] 成功加载元思考链配置，包含 ${Object.keys(this.metaThinkingChains.chains || {}).length} 个链定义。`);
             } catch (error) {
                 if (error.code === 'ENOENT') {
@@ -34,9 +37,7 @@ class MetaThinkingManager {
 
             // --- 加载并缓存元思考链主题向量 ---
             try {
-                const metaChainPath = path.join(__dirname, 'meta_thinking_chains.json');
                 const metaChainCachePath = path.join(process.env.RAG_NATIVE_STATE_DIR || __dirname, 'meta_chain_vector_cache.json');
-                const currentMetaChainHash = await this.ragPlugin._getFileHash(metaChainPath);
 
                 if (currentMetaChainHash) {
                     let cache = null;
@@ -47,6 +48,10 @@ class MetaThinkingManager {
                         // Cache not found or corrupt
                     }
 
+                    if (cache && !compatible(this.ragPlugin, cache.space, Object.values(cache.vectors || {}))) {
+                        console.warn('[MetaThinkingManager] 模型签名或维度不匹配，保留原缓存，跳过主题向量。');
+                        return;
+                    }
                     if (cache && cache.sourceHash === currentMetaChainHash) {
                         console.log('[MetaThinkingManager] 元思考链主题向量缓存有效，从磁盘加载...');
                         this.metaChainThemeVectors = cache.vectors;
@@ -70,6 +75,7 @@ class MetaThinkingManager {
         console.log('[MetaThinkingManager] 正在为所有元思考链主题请求 Embedding API...');
         this.metaChainThemeVectors = {}; // 清空旧的内存缓存
 
+        const space = spaceOf(this.ragPlugin);
         const chainNames = Object.keys(this.metaThinkingChains.chains || {});
 
         for (const chainName of chainNames) {
@@ -89,7 +95,12 @@ class MetaThinkingManager {
             }
         }
 
+        if (!compatible(this.ragPlugin, space, Object.values(this.metaChainThemeVectors))) {
+            this.metaChainThemeVectors = {};
+            throw Error('META_CHAIN_VECTOR_DIMENSION_MISMATCH');
+        }
         const newCache = {
+            space,
             sourceHash: configHash,
             createdAt: new Date().toISOString(),
             vectors: this.metaChainThemeVectors,
@@ -1805,9 +1816,9 @@ class MetaThinkingManager {
         if (normalizedDiaries.length === 0) return null;
         if (!this._v3StarPoolCache) this._v3StarPoolCache = new Map();
         const scopeKey = `${dbPath}\0${normalizedDiaries.join('\0')}`;
-        // Public visibility includes the current source, not only the DB revision.
-        if (normalizedDiaries.some(diaryAuthority.usesPublicDiary)) {
-            return this._v3ReadStarPool(vdb, normalizedDiaries, manifold, { ...options, ttlMs: 0 }, scopeKey + '\0core-public');
+        // Core visibility depends on the current source as well as the DB revision.
+        if (diaryAuthority.isCoreTurn()) {
+            return this._v3ReadStarPool(vdb, normalizedDiaries, manifold, { ...options, ttlMs: 0 }, scopeKey + '\0core');
         }
         if (!this._v3StarPoolReads) this._v3StarPoolReads = new Map();
         const pending = this._v3StarPoolReads;
@@ -2170,7 +2181,7 @@ class MetaThinkingManager {
             return pool;
         } catch (err) {
             console.warn('[MetaThinkingManager][V3] 读取星池张量缓存失败，回退动态候选池:', err.message);
-            if (cached && cached.manifoldKey === manifoldKey) {
+            if (!diaryAuthority.isCoreTurn() && cached && cached.manifoldKey === manifoldKey) {
                 cached.checkedAt = now;
                 return cached;
             }

@@ -1,0 +1,135 @@
+'use strict';
+const path=require('node:path');
+const runtime=require('../../modules/requestExecutionContext');
+const {denied}=require('../../core/nativeCapabilityGrants');
+const {snapshot}=require('../../modules/commitments/nativeWork');
+const commands=JSON.parse(require('node:fs').readFileSync(path.join(__dirname,'plugin-manifest.json'+(require('node:fs').existsSync(path.join(__dirname,'plugin-manifest.json'))?'':'.block')),'utf8')).capabilities.invocationCommands;
+const root=process.env.VCP_CORE_R3_NATIVE_SPACE;
+let active;
+const reads=new Map();
+const {runExperiment}=require('./experiment.cjs');
+const lab=require('node:crypto').createHash('sha256').update(JSON.stringify([
+    process.versions.node,...['index.cjs','experiment.cjs','tests.cjs','isolatedNode.cjs','isolationHost.cjs'].map(name=>
+        require('node:fs').readFileSync(path.join(__dirname,name),'utf8'))
+])).digest('hex');
+
+const build=require('node:crypto').createHash('sha256').update(lab).update(
+    require('node:fs').readFileSync(path.join(__dirname,'develop.cjs'))).digest('hex');
+function assertCoreAuthority(args) {
+    runtime.assertWorkCurrent();
+    const grant=runtime.currentDelegation();
+    if(runtime.currentResearch()?.ownerAuthority && args.command==='RunTests')throw denied();
+    if(!root||!runtime.isCoreTurn()||!runtime.currentWork()||
+        runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER||
+        (grant ? grant.space!==root : (runtime.currentCoreClientKind()!=='desktop' && !runtime.currentResearch()?.ownerAuthority) || runtime.isInlineAssistant()))throw denied();
+    if(args.command==='RunExperiment' && (grant?.lab!==lab || grant.access!=='read'))throw denied();
+    if(args.command==='Develop' && (grant?.build!==build||grant.access!=='edit'))throw denied();
+    if(args.command==='Develop' && args.operation!=='check' && !!grant.group!==(args.operation==='group'))throw denied();
+    if(args.command==='EditCode' && (grant?.access!=='edit'||grant.build))throw denied();
+    if(!commands.some(c=>c.command===args.command))throw denied();
+    if(['ReadCode','EditCode','Outline','RunExperiment','Develop'].includes(args.command) && (typeof args.path!=='string'||!args.path ||
+        args.path.split('/').some(x=>!x||x.startsWith('.')||/[:\\,\x00-\x1f]/.test(x))))throw denied();
+    return {space:root,access:['EditCode','Develop'].includes(args.command)?'edit':'read'};
+}
+async function project() {
+    if(!active)active=(async()=>{
+        const desktop=path.resolve(path.dirname(require.resolve('@vcp/native-history-window')),'../../..');
+        const forge=require(path.join(desktop,'VCPDistributedServer/Plugin/ProjectForge/ProjectForgeService'));
+        const ws={id:'isolated',alias:'isolated',path:root,enabled:true};
+        forge.initialize({dbPath:path.join(process.env.VCP_CORE_DATA_DIR,'projectforge.sqlite'),
+            workspaceService:{list:()=>[ws],getActiveWorkspaceId:()=>ws.id}});
+        const projects=await forge.gui.listProjects();
+        if(projects.length>1)throw Error('AMBIGUOUS_ISOLATED_PROJECT');
+        const item=projects[0]||(await forge.processToolCall({command:'CreateProject',workspace:ws.alias,name:'Isolated'})).details.project;
+        if(!item.id||item.workspace_id!==ws.id||item.subpath)throw Error('UNBOUND_PROJECT');
+        return {forge,projectId:item.id};
+    })().catch(error=>{active=null;throw error;});
+    return active;
+}
+function result(value){
+    if(value.version)runtime.currentDelegation()?.observed(value.version);
+    return {status:'success',result:JSON.stringify(value)};
+}
+async function processToolCall(args){
+    assertCoreAuthority(args);
+    const {forge,projectId}=await project();
+    assertCoreAuthority(args);
+    const {command,path:file}=args;
+    if(command==='ListWorkspaces'){
+        const view=await forge.processToolCall({command});
+        assertCoreAuthority(args);
+        return result(view.details);
+    }
+    const state=snapshot(root);
+    const version=state.version;
+    if(command==='ListFiles')return result({projectId,version,files:state.files});
+    if(command==='RunTests'){
+        const tests=await require('./tests.cjs')(root,state,runtime.currentSignal(),()=>assertCoreAuthority(args));
+        if(snapshot(root).version!==version)return result({stale:true,version});
+        return result({projectId,version,tests});
+    }
+    const src=state.files.find(x=>x.name===file);
+    const key=runtime.currentWork()+'|'+file;
+    if(command==='Develop'){
+        if(src && reads.get(key)!==src.sha256)return result({requiresRead:true,file,version});
+        return result(await require('./develop.cjs')({root,state,src,args,projectId,forge,
+            hasRead:item=>reads.get(runtime.currentWork()+'|'+item.name)===item.sha256,
+            signal:runtime.currentSignal(),grant:runtime.currentDelegation(),check:()=>assertCoreAuthority(args)}));
+    }
+    if(!src)return result({missing:true,file});
+    if(command==='Outline'){
+        const view=await forge.processToolCall({command,projectId,path:file});
+        assertCoreAuthority(args);
+        if(snapshot(root).version!==version)return result({stale:true,version});
+        const entry=view.details?.files?.find(item=>item.path===file);
+        if(!entry || entry.isBinary)return result({unavailable:true,file});
+        return result({projectId,version,file,sha256:src.sha256,outline:entry.symbols?.slice(0,100),
+            lines:entry.lineCount,truncated:entry.symbols?.length>100});
+    }
+    if(command==='ReadCode'){
+        const view=await forge.processToolCall({command,projectId,paths:file,showLine:false});
+        assertCoreAuthority(args);
+        if(snapshot(root).version!==version)return result({stale:true,version});
+        const text=view.content.filter(c=>c.type==='text').slice(1).map(c=>c.text).join('\n');
+        if(!text||text.length>24000)return result({unavailable:true,file});
+        if(reads.size>512)reads.clear();
+        reads.set(key,src.sha256);
+        return result({projectId,version,file,sha256:src.sha256,text});
+    }
+    if(reads.get(key)!==src.sha256)return result({requiresRead:true,file});
+    if(command==='RunExperiment'){
+        const grant=runtime.currentDelegation();
+        const check=()=>{
+            assertCoreAuthority(args);
+            if(snapshot(root).version!==version)throw Object.assign(Error('SOURCE_CHANGED'),{code:'SOURCE_CHANGED'});
+        };
+        if(!grant.beginExperiment(version,file,args))return result({duplicate:true,version,file});
+        const outcome=await runExperiment(root,state,file,args,runtime.currentSignal(),check);
+        check();
+        const receipt={version,file,sha256:src.sha256,...outcome};
+        if(receipt.experiment)grant.recordExperiment(receipt);
+        return result(receipt);
+    }
+    if(!args.target?.trim() || typeof args.content!=='string' || args.target===args.content)
+        return result({invalidEdit:true});
+    reads.delete(key);
+    assertCoreAuthority(args);
+    const edit=await forge.processToolCall({command,projectId,path:file,expectedHash:src.sha256,target:args.target,content:args.content,
+        reason:'Signed isolated work',maid:'Nobao'},{
+        beforeFileDispatch(params,dir){
+            assertCoreAuthority(args);
+            return dir===root && params.projectId===projectId && params.filePath===file &&
+                params.expectedHash===src.sha256 && snapshot(root).version===version;
+        }
+    });
+    const after=snapshot(root);
+    return result({projectId,batch:edit.details.batchId,file,previous:src.sha256,
+        sha256:after.files.find(x=>x.name===file)?.sha256,version:after.version});
+}
+module.exports={personalResource:'workspace',assertCoreAuthority,processToolCall,lab,build,
+    describeScope:policy=>policy.personal && (!root || policy.space!==root ||
+        runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER) ? null :
+        commands.filter(c=>c.command==='RunTests'?!policy.personal:c.command==='Develop'?policy.build===build:
+        c.command==='RunExperiment'?policy.lab===lab:c.command!=='EditCode'||policy.access==='edit'&&!policy.build)
+        .map(c=>c.command==='Develop' && policy.group?{...c,description:'多文件委托。operation 为 group 或 check。path 为已读取的公共入口。group 还要 changes（JSON 数组，2–8 项，每项含 path、operation(create/repair)、content，repair 另给唯一 target）。另给 hypothesis、design、probe。'}:c),
+    async shutdown(){if(active)await (await active).forge.cleanup();active=null;reads.clear();}};

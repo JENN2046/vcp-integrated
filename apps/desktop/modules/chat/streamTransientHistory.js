@@ -89,7 +89,7 @@ export function createStreamTransientHistory({ repository, currentHistory } = {}
                 currentHistory.replace([...history, { ...placeholder, content }]);
             }
         },
-        async finalize({ messageId, context, content, assistantSegments, finishReason, usage, visible = false } = {}) {
+        async finalize({ messageId, context, content, assistantSegments, finishReason, usage, visible = false, stillVisible } = {}) {
             if (disposed) return null;
             const epoch = prepareEpochs.get(messageId) || 0;
             const history = await readFor(context, visible, messageId);
@@ -123,7 +123,7 @@ export function createStreamTransientHistory({ repository, currentHistory } = {}
                 message.agentId = context?.agentId || message.agentId;
             }
             history[index] = message;
-            if (visible) currentHistory.replace(cloneHistory(history));
+            if (visible && (!stillVisible || stillVisible())) currentHistory.replace(cloneHistory(history));
             pending.delete(messageId);
             prepareEpochs.delete(messageId);
             return Object.freeze({ message: Object.freeze({ ...message }), history });

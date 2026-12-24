@@ -282,6 +282,30 @@ function searchWithRace(query, maxResults = DEFAULT_MAX_RESULTS) {
     });
 }
 
+// A packaged Mac may have neither Everything HTTP nor fd-rdd. Reuse the
+// enabled FileOperator's configured roots and its own containment checks.
+async function searchMacProfile(profile, query, limit) {
+    const plugins = require('../../pluginState.cjs');
+    const record = await plugins.createPluginState({profileRoot:profile}).read('FileOperator');
+    if (!record?.enabled || record.parseError) throw new Error('FILE_OPERATOR_DISABLED');
+    plugins.bindPackagedProfile(profile);
+    const files = require('../FileOperator/FileOperator');
+    const roots = await files.listAllowedDirectories();
+    if (!roots.success) throw new Error(roots.error);
+    const pattern = query.includes('*') || query.includes('?') ? query : '*' + query + '*';
+    const paths = [];
+    for (const root of Object.keys(roots.data.allowedRoots)) {
+        const found = await files.searchFiles(root, pattern);
+        if (!found.success) throw new Error(found.error);
+        for (const item of found.data.results) {
+            if (paths.length >= limit) break;
+            paths.push(item.path);
+        }
+        if (paths.length >= limit) break;
+    }
+    return createSuccessResponse('FileOperator', query, paths, paths.length);
+}
+
 async function processRequest(request) {
     const query = typeof request.query === 'string' ? request.query : '';
     const maxResults = normalizeMaxResults(request.maxResults);
@@ -294,6 +318,10 @@ async function processRequest(request) {
     }
 
     try {
+        if (process.platform === 'darwin' && process.env.VCP_DESKTOP_PLUGIN_PROFILE &&
+            !process.env.FD_RDD_HOST && !process.env.FD_RDD_PORT && !process.env.EVERYTHING_HOST && !process.env.EVERYTHING_PORT) {
+            return await searchMacProfile(process.env.VCP_DESKTOP_PLUGIN_PROFILE, query, maxResults);
+        }
         return await searchWithRace(query, maxResults);
     } catch (error) {
         return {

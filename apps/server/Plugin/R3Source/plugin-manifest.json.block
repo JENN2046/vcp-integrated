@@ -1,0 +1,15 @@
+{
+  "manifestVersion":"1.0.0",
+  "name":"R3Source",
+  "displayName":"R3 公开版本取证",
+  "version":"1.0.0",
+  "description":"Search and inspect text in a signed public Git tree. Requires an authorized Core Work.",
+  "pluginType":"hybridservice",
+  "entryPoint":{"script":"index.cjs"},
+  "communication":{"protocol":"direct","timeout":100000},
+  "capabilities":{"invocationCommands":[
+    {"command":"Find","description":"按名称查找当前版本可读文件"},
+    {"command":"Read","description":"读取固定提交中的源码与行号"},
+    {"command":"Opportunity","description":"提出证据支持、可过期的候选"}
+  ]}
+}

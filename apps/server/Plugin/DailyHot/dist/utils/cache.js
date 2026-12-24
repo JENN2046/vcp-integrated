@@ -33,7 +33,9 @@ const redis = new ioredis_1.default({
 });
 // Redis 是否可用
 let isRedisAvailable = false;
-let isRedisTried = false;
+// The bundled plugin has no Redis settings. Use its native in-process cache
+// without retrying an unconfigured localhost endpoint for every news source.
+let isRedisTried = !config_js_1.config.REDIS_HOST;
 // Redis 连接状态
 const ensureRedisConnection = async () => {
     if (isRedisTried)
@@ -117,6 +119,8 @@ exports.setCache = setCache;
  * @returns 是否删除成功
  */
 const delCache = async (key) => {
+    await ensureRedisConnection();
+    if (!isRedisAvailable) return cache.del(key) > 0;
     let redisSuccess = true;
     try {
         await redis.del(key);

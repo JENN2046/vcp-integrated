@@ -30,6 +30,12 @@ async function run() {
         assert.equal(Number.isInteger(first.workerPid), true);
 
         await expectCompatibilityError();
+        // No selector: this just exercises the read-only worker error path.
+        const missing = await service.processToolCall({ command: 'InspectUI' });
+        assert.equal(missing.success, false);
+        assert.equal(missing.code, 'COMMAND_FAILED');
+        assert.match(missing.error, /windowTitle/);
+        assert.equal(missing.content[0].text, missing.error);
         const second = service._test.getRuntimeStatus();
         assert.equal(second.workerRunning, true);
         assert.equal(second.workerPid, first.workerPid);

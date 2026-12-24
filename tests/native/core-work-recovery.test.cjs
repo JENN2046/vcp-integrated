@@ -26,7 +26,10 @@ test('real desktop status, owner-only release and follow-up keep the unknown inv
     assert.deepEqual(status.executions[0].toolInvocations.map(t => [t.pluginName,t.state]).sort(),
         [['FixtureBrowser','unknown'],['FixturePlanner','returned']]);
     assert.equal((await other.runtime.getExecutionStatus(descriptor)).executions[0].canAbandon, false);
-    await assert.rejects(send(other,'blocked'), { code:'WORK_REVIEW_REQUIRED' });
+    const discussion = (await send(other,'what happened?')).serverSession.executionId;
+    await wait(()=>f.core.store.work(discussion).status==='completed','discussion');
+    assert.equal(JSON.parse(f.core.store.work(discussion).frozen_config_json).reviewDiscussion,1);
+    assert.equal(f.core.store.work(workId).status,'review_required');
     const payload = { descriptor, requestId: workId, confirmed: true, evidenceVersion:recovery.evidenceVersion };
     assert.throws(() => owner.runtime.abandonSharedSend({ ...payload, confirmed: false }), { code:'WORK_REVIEW_CONFIRMATION_REQUIRED' });
     await assert.rejects(other.runtime.abandonSharedSend(payload), { code:'WORK_CONTROL_FORBIDDEN' });
@@ -108,7 +111,12 @@ test('a linked host record corroborates only its exact invocation, never settles
     assert.ok(process.env.VCP_TEST_SERVER);
     const records = require(BOX + '/modules/toolCallRecordStore');
     records.initialize();
-    t.after(() => records.shutdown());
+    const previous = records.getConfig();
+    if (!previous.enabled) records.saveConfig({enabled:true});
+    t.after(() => {
+        if (!previous.enabled) records.saveConfig(previous);
+        records.shutdown();
+    });
     const handle = records.beginRecord({ toolName: 'FixtureBrowser', args: { secret:'fixture-only' } });
     const { owner, other, descriptor, attempts, f, workId } = await setup(t, false, { recordId:handle.id });
     const status = async client => (await client.runtime.getExecutionStatus(descriptor)).executions[0].recovery;

@@ -1,7 +1,5 @@
 'use strict';
 
-const CURRENT_DIR = '.';
-const STATE_URL = `${CURRENT_DIR}/game_state.json`;
 const SETTINGS_URL = '../../../AppData/settings.json';
 const THEME_URL = '../../../styles/themes.css';
 const AVATAR_DIR = '../../../AppData/avatarimage';
@@ -1057,7 +1055,7 @@ class BladePixiController {
     }
 }
 async function pollState() {
-    const state = await readJson(STATE_URL, null);
+    const state = await window.bladeGame?.readState();
     if (!state) return;
     const signature = JSON.stringify(state);
     if (signature !== lastStateSignature) {

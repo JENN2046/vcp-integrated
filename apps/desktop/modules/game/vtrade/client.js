@@ -40,19 +40,27 @@ class VTradeClient {
     }
     // The page address. The Agents the page offers come from syncRoster on the orchestrator, not from the address.
     async pageUrl() {
+        if (this.pairedApps?.configured()) {
+            const { origin } = await this.pairedApps.session();
+            return { origin, url: new URL(PAGE, origin).href, pairedApps: this.pairedApps };
+        }
         const { origin, authorization } = await this.account();
         return { url: new URL(PAGE, origin).toString(), origin, authorization };
     }
     async duel(action, input = {}) {
-        const { origin, authorization } = await this.account();
+        const paired = this.pairedApps?.configured();
+        const account = paired ? null : await this.account();
+        const options = { method: 'POST', body: JSON.stringify({ action, ...input }), signal: AbortSignal.timeout(this.timeoutMs) };
         let response;
         try {
-            response = await this.fetchImpl(new URL(API, origin), { method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-VTrade-Request': '1', Authorization: authorization },
-                body: JSON.stringify({ action, ...input }), signal: AbortSignal.timeout(this.timeoutMs) });
+            const headers = { 'Content-Type': 'application/json', 'X-VTrade-Request': '1' };
+            response = paired ? await this.pairedApps.request('/vtrade/api/duel', {...options,headers})
+                : await this.fetchImpl(new URL(API, account.origin), { ...options,
+                    headers: { ...headers, Authorization: account.authorization } });
         } catch (error) {
             throw new VTradeError('NETWORK', `无法连接 VCP 服务器：${error.message}`);
         }
+        if (paired && [401,403].includes(response.status)) throw new VTradeError('UNAUTHORIZED', '请检查 Core 连接和 Owner 权限。');
         if (response.status === 401) throw new VTradeError('UNAUTHORIZED', 'VCP 管理员账号无效，请在论坛模块重新登录。');
         if (response.status === 404) throw new VTradeError('PLUGIN_MISSING', 'VCP 服务器上没有启用 VTrade 插件。');
         let body;

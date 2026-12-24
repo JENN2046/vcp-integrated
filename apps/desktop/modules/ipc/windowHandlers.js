@@ -123,6 +123,7 @@ function initialize(mainWindow, openChildWindows) {
                 return;
             }
             if (win === mainWindow) {
+                if (process.platform === 'linux' && process.env.VCPCHAT_R3_ISOLATED === '1') return win.close();
                 const desktopHandlers = require('./desktopHandlers');
                 const desktopWindow = desktopHandlers.getDesktopWindow();
                 if (process.platform !== 'linux' && desktopWindow && !desktopWindow.isDestroyed()) {

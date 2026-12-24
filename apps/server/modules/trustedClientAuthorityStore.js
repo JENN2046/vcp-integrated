@@ -8,6 +8,7 @@ const C = require('./humanClientAdmissionCrypto');
 
 const LOCKDOWN = 'TRUSTED_CLIENT_RECOVERY_LOCKDOWN';
 const MAX_CLIENTS = 256;
+const validHead = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const MAX_BYTES = 4 * 1024 * 1024;
 const fail = () => { throw Object.assign(new Error(LOCKDOWN), { code: LOCKDOWN }); };
 const inside = (candidate, parent) => candidate === parent || candidate.startsWith(parent + path.sep);
@@ -23,9 +24,7 @@ function directory(directoryPath, testOnly) {
   const stat = fs.statSync(directoryPath);
   if (!stat.isDirectory()) fail();
   if (!testOnly) {
-    // Production authority storage requires POSIX owner/mode evidence. Unsupported
-    // platforms fail closed rather than silently weakening the trust boundary.
-    if (!ownerOk(stat) || (stat.mode & 0o077)) fail();
+    if (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(directoryPath) : !ownerOk(stat) || (stat.mode & 0o077)) fail();
   }
   if (testOnly && process.platform !== 'win32' && !inside(directoryPath, '/tmp')) fail();
   if (!testOnly && ['/tmp', '/var/tmp', path.resolve(__dirname, '..'), path.resolve(__dirname, '../..'), process.cwd()].some(root => inside(directoryPath, root))) fail();
@@ -37,7 +36,7 @@ function read(filePath, testOnly) {
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_BYTES) fail();
-    if (!testOnly && (!ownerOk(stat) || (stat.mode & 0o077))) fail();
+    if (!testOnly && (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(filePath) : !ownerOk(stat) || (stat.mode & 0o077))) fail();
     return JSON.parse(fs.readFileSync(fd, 'utf8'));
   } finally {
     fs.closeSync(fd);
@@ -53,13 +52,15 @@ function writeAtomic(filePath, value, testOnly, { exclusive = false } = {}) {
   } finally {
     fs.closeSync(fd);
   }
+  if (!testOnly && process.platform==='win32')
+    return require('@vcp/core-rules/windows-private').publish(tempPath,filePath,exclusive);
   try {
     if (exclusive) fs.linkSync(tempPath, filePath);
     else fs.renameSync(tempPath, filePath);
   } finally {
     if (exclusive) fs.unlinkSync(tempPath);
   }
-  // Node cannot open a directory for fsync on Windows; production still fails closed.
+  // Node cannot open a directory for fsync on Windows; production uses write-through rename above.
   if (testOnly === true && process.platform === 'win32') return;
   const directoryFd = fs.openSync(path.dirname(filePath), 'r');
   try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }
@@ -70,12 +71,15 @@ function commitment(registry) {
     hostAuthorityId: registry.hostAuthorityId,
     epoch: registry.epoch,
     clients: registry.clients,
-    version: 1
+    version: registry.version,
+    ...(registry.version === 2 && { responsibilityHead: registry.responsibilityHead })
   });
 }
 
 function validatePair(registry, anchor, testOnly, validateRecords = true) {
-  if (registry.version !== 1 || anchor.version !== 1
+  if (![1, 2].includes(registry.version) || registry.version !== anchor.version
+    || (registry.version === 2 ? !validHead(registry.responsibilityHead)
+      : Object.hasOwn(registry, 'responsibilityHead'))
     || !/^[-_A-Za-z0-9]{43}$/u.test(registry.hostAuthorityId)
     || !Number.isSafeInteger(registry.epoch) || registry.epoch < 0
     || !Array.isArray(registry.clients) || registry.clients.length > MAX_CLIENTS) fail();
@@ -110,8 +114,9 @@ class TrustedClientAuthorityStore {
   #root;
   #anchorRoot;
   #testOnly;
+  #version;
 
-  static initialize({ registryRoot, anchorRoot }) {
+  static initialize({ registryRoot, anchorRoot, responsibilityHead }) {
     const registryStat = directory(registryRoot, false);
     const anchorStat = directory(anchorRoot, false);
     if (inside(registryRoot, anchorRoot) || inside(anchorRoot, registryRoot) || registryStat.dev === anchorStat.dev) fail();
@@ -123,8 +128,13 @@ class TrustedClientAuthorityStore {
       if (fs.lstatSync(registryPath, { throwIfNoEntry: false }) ||
           fs.lstatSync(anchorPath, { throwIfNoEntry: false })) fail();
       const registry = { version: 1, hostAuthorityId: crypto.randomBytes(32).toString('base64url'), epoch: 0, clients: [] };
+      if (responsibilityHead !== undefined) {
+        if (!validHead(responsibilityHead)) fail();
+        registry.version = 2;
+        registry.responsibilityHead = responsibilityHead;
+      }
       const anchor = {
-        version: 1, hostAuthorityId: registry.hostAuthorityId,
+        version: registry.version, hostAuthorityId: registry.hostAuthorityId,
         highestCommittedAuthorityEpoch: 0, authorityHeadCommitment: commitment(registry)
       };
       writeAtomic(registryPath, registry, false, { exclusive: true });
@@ -133,10 +143,11 @@ class TrustedClientAuthorityStore {
       fs.closeSync(lock);
       fs.unlinkSync(lockPath);
     }
-    return new this({ registryRoot, anchorRoot });
+    return new this({ registryRoot, anchorRoot, bindResponsibilities: responsibilityHead !== undefined });
   }
 
-  constructor({ registryRoot, anchorRoot, testOnly = false }) {
+  constructor({ registryRoot, anchorRoot, testOnly = false, bindResponsibilities = false }) {
+    this.#version = bindResponsibilities === true ? 2 : 1;
     this.#root = registryRoot;
     this.#anchorRoot = anchorRoot;
     this.#testOnly = testOnly === true;
@@ -154,15 +165,29 @@ class TrustedClientAuthorityStore {
 
   get testOnly() { return this.#testOnly; }
 
-  snapshot() {
+  #verifiedPair() {
     if (this.#locked) fail();
+    if (fs.existsSync(path.join(this.#root, 'authority.lock'))) fail();
+    const registry = read(path.join(this.#root, 'authority.json'), this.#testOnly);
+    const anchor = read(path.join(this.#anchorRoot, 'anchor.json'), this.#testOnly);
+    validatePair(registry, anchor, this.#testOnly, this.#lastHead !== anchor.authorityHeadCommitment);
+    if (registry.version !== this.#version || registry.epoch < this.#lastEpoch
+      || (registry.epoch === this.#lastEpoch && this.#lastHead !== null && this.#lastHead !== anchor.authorityHeadCommitment)) fail();
+    return { registry, anchor };
+  }
+
+  // A status probe must not advance the authority cursor, retire an identity,
+  // or clear a recovery lock held by this particular live instance.
+  enrollmentStatus(fingerprint, profile) {
+    const { registry } = this.#verifiedPair();
+    return registry.clients.some(client => client.publicKeyFingerprint === fingerprint &&
+      client.implementationProfileId === profile && client.enrollmentState === 'ENROLLED')
+      ? 'enrolled' : 'not-enrolled';
+  }
+
+  snapshot() {
     try {
-      if (fs.existsSync(path.join(this.#root, 'authority.lock'))) fail();
-      const registry = read(path.join(this.#root, 'authority.json'), this.#testOnly);
-      const anchor = read(path.join(this.#anchorRoot, 'anchor.json'), this.#testOnly);
-      validatePair(registry, anchor, this.#testOnly, this.#lastHead !== anchor.authorityHeadCommitment);
-      if (registry.epoch < this.#lastEpoch
-        || (registry.epoch === this.#lastEpoch && this.#lastHead !== null && this.#lastHead !== anchor.authorityHeadCommitment)) fail();
+      const { registry, anchor } = this.#verifiedPair();
       this.#lastEpoch = registry.epoch;
       this.#lastHead = anchor.authorityHeadCommitment;
       return registry;
@@ -176,7 +201,7 @@ class TrustedClientAuthorityStore {
     return this.snapshot().clients.find(client => client.clientEnrollmentId === id) || null;
   }
 
-  #commit(change) {
+  #commit(change, finalize) {
     this.snapshot();
     const lockPath = path.join(this.#root, 'authority.lock');
     let lockFd;
@@ -190,7 +215,7 @@ class TrustedClientAuthorityStore {
       if (!Number.isSafeInteger(registry.epoch + 1)) fail();
       registry.epoch += 1;
       const nextAnchor = {
-        version: 1,
+        version: registry.version,
         hostAuthorityId: registry.hostAuthorityId,
         highestCommittedAuthorityEpoch: registry.epoch,
         authorityHeadCommitment: commitment(registry)
@@ -198,6 +223,9 @@ class TrustedClientAuthorityStore {
       validatePair(registry, nextAnchor, this.#testOnly);
       writeAtomic(path.join(this.#root, 'authority.json'), registry, this.#testOnly);
       writeAtomic(path.join(this.#anchorRoot, 'anchor.json'), nextAnchor, this.#testOnly);
+      // Keep the native lock until SQLite has durably committed. A crash
+      // or unknown COMMIT outcome leaves the original evidence in lockdown.
+      finalize?.();
       this.#lastEpoch = registry.epoch;
       this.#lastHead = nextAnchor.authorityHeadCommitment;
       return result;
@@ -208,6 +236,14 @@ class TrustedClientAuthorityStore {
       if (lockFd !== undefined) fs.closeSync(lockFd);
       if (!this.#locked && fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
     }
+  }
+
+  commitResponsibilities(previous, next, finalize) {
+    if (typeof finalize !== 'function') fail();
+    this.#commit(registry => {
+      if (registry.version !== 2 || registry.responsibilityHead !== previous) fail();
+      registry.responsibilityHead = next;
+    }, finalize);
   }
 
   add(record) {

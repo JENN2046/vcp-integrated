@@ -1,5 +1,6 @@
 'use strict';
 
+const path = require('node:path');
 const diaryAuthority = require('../../modules/nativeDiaryAuthority');
 const { buildQueryTokens } = require('./queryTokens');
 
@@ -70,17 +71,41 @@ async function execute(plugin, request, args, { ab = false, topK = request.k } =
     const candidateK = ab
         ? Math.min(100, Math.max(topK, Math.floor(plugin._parseNumber(args.candidate_k ?? args.candidateK, 30))))
         : Math.min(2000, Math.max(topK, 256));
-    return manager.executeLightMemoQuery(
+    const run=mode=>manager.executeLightMemoQuery(
         { text: request.text, vector },
         {
-            scope: request.scope, engineMode: request.mode, k: topK, candidateK,
+            scope: request.scope, engineMode: mode, k: topK, candidateK,
             abMode: ab, ...(ab ? { warpedAb: true } : {}),
-            useBm25, queryTokens, tokenDiagnostics,
+            useBm25: mode===request.mode && useBm25, queryTokens, tokenDiagnostics,
             coreTags: request.coreTags, sourceObservationConfig: {
                 baseTagBoost: request.tagBoost, coreBoostFactor: request.coreBoostFactor
             }
         }
     );
+    try { return await run(request.mode); }
+    catch(error){
+        // Same sparse-tag case as KnowledgeBaseManager's native RiverMemo fallback.
+        if(ab || request.mode!=='rivermemo' || error.code!=='GenericFailure' ||
+            error.message!=='warped insufficient joint coverage')throw error;
+        diaryAuthority.assertCurrent();
+        return run('knn');
+    }
+}
+
+// Keep scores and order, but never reuse a hit whose source changed while
+// another batch, external ranker, or summary was pending.
+async function currentHits(manager, hits) {
+    if (!hits.length) return hits;
+    const idOf = item => Number(item.id ?? item.chunkId);
+    const current = await manager.hydrateChunksByIds(hits.map(idOf));
+    const byId = new Map(current.map(row => [row.id, row]));
+    diaryAuthority.assertCurrent();
+    return hits.filter(item => {
+        const row = byId.get(idOf(item));
+        return row && row.diaryName === item.dbName && row.fileId === item.fileId &&
+            (!row.sourceFile || path.resolve(manager.config.rootPath, row.sourceFile) === item.sourceFile) &&
+            row.text.trim() === item.text.trim();
+    });
 }
 
 async function search(args) {
@@ -98,6 +123,10 @@ async function search(args) {
         rerank: args.rerank, jev: args.jev
     });
     const request = parseRequest(this, args);
+    if(require('../../modules/requestExecutionContext').currentResearch()?.ownerAuthority){
+        if(!diaryAuthority.ownsDiary(args.folder))throw require('../../core/nativeCapabilityGrants').denied();
+        request.scope.exactDiaryNames=[args.folder];
+    }
     const rerank = this._parseRerankOptions(args.rerank);
     const jev = this._parseRerankOptions(args.jev);
     const topK = Math.min(1000, (rerank.enabled || jev.enabled) ? request.k * 2 : request.k);
@@ -105,11 +134,21 @@ async function search(args) {
     let results = response.results;
     results.forEach((item, index) => { item.retrieval_rank = index + 1; });
     const publicScope = results.some(item => diaryAuthority.usesPublicDiary(item.dbName));
-    if (!publicScope && jev.enabled) results = await this._jevRerankDocuments(request.text, results, request.k, jev.rrfOptions);
-    else if (!publicScope && rerank.enabled) results = await this._rerankDocuments(request.text, results, request.k, rerank.rrfOptions);
-    else results = results.slice(0, request.k);
+    const recheck = diaryAuthority.isCoreTurn() ? rows => currentHits(this.vectorDBManager, rows) : null;
+    if (!publicScope && (jev.enabled || rerank.enabled)) {
+        if (jev.enabled) {
+            if (recheck) results = await recheck(results);
+            results = await this._jevRerankDocuments(request.text, results, request.k, jev.rrfOptions);
+        } else {
+            results = await this._rerankDocuments(request.text, results, request.k, rerank.rrfOptions, recheck);
+        }
+        if (recheck) results = await recheck(results);
+    } else results = results.slice(0, request.k);
     const ai = this._parseAIMemoOptions(args.aimemo, args.aimemo_preset);
     if (!publicScope && ai.enabled && results.length) {
+        if (recheck && !jev.enabled && !rerank.enabled) results = await recheck(results);
+        if (!results.length) return this.formatResults([], request.originalQuery);
+        const before = results.length;
         const summary = await this._summarizeWithAIMemo({
             results, query: request.text, presetName: ai.presetName,
             cacheSalt: JSON.stringify({
@@ -121,7 +160,8 @@ async function search(args) {
                 artifactSig: response.river?.artifactSig
             })
         });
-        if (summary) return summary;
+        if (recheck) results = await recheck(results);
+        if (summary && results.length === before) return summary;
     }
     return this.formatResults(results, request.originalQuery);
 }
@@ -139,15 +179,19 @@ async function laboratory(args = {}) {
             response.diagnostics?.scope || { requested: request.scope, reason: 'native_scope_diagnostics_unavailable' }
         ));
     }
+    const recheck = diaryAuthority.isCoreTurn() ? rows => currentHits(this.vectorDBManager, rows) : null;
+    // All tracks require the same live pool, including the next external request.
+    const changed = async () => (await recheck(pool)).length !== pool.length;
     const compare = this._parseBoolean(args.compare_rerank ?? args.compareRerank, true);
     let external = [];
     if (compare && pool.length) {
         // Explicit laboratory override: rank the complete shared pool, not the regular 2*K window.
         const ranked = await this._rerankDocuments(request.text, pool.map(item => ({ ...item })),
-            pool.length);
+            pool.length, null, recheck);
         external = ranked.filter(item => item.rerank_failed !== true
             && Number.isFinite(item.rerank_score)).slice(0, request.k);
     }
+    if (recheck && await changed()) return '对照期间来源已变化，未生成比较报告。';
     const compareJev = this._parseBoolean(args.compare_jev ?? args.compareJev, true);
     let jev = [];
     if (compareJev && pool.length) {
@@ -159,6 +203,7 @@ async function laboratory(args = {}) {
         jev = ranked.filter(item => item.rerank_failed !== true
             && Number.isFinite(item.jev_score)).slice(0, request.k);
     }
+    if (recheck && compareJev && await changed()) return '对照期间来源已变化，未生成比较报告。';
     const tracks = [
         ['TDB 向量基线', response.tdbTopK, 'vectorScore'],
         ['Rerank', external, 'rerank_score'],

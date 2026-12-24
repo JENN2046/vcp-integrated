@@ -8,7 +8,7 @@
   >
     <a class="skip-link" href="#config-details-container">跳到主要内容</a>
 
-    <SolarSystemBg />
+    <SolarSystemBg v-if="!isQuietPreview || isImmersiveMode" />
     <ImmersiveCelestialPanel />
 
     <!-- 顶栏组件（包裹在过渡容器中） -->
@@ -20,7 +20,7 @@
         :is-user-menu-open="isUserMenuOpen"
         :has-notifications="hasNotifications"
         @toggleMobileMenu="toggleMobileMenu"
-        @toggleSidebarCollapse="toggleSidebarCollapse"
+        @toggleSidebarCollapse="togglePad"
         @toggleSystemMenu="toggleSystemMenu"
         @toggleUserMenu="toggleUserMenu"
         @closeAllMenus="closeAllMenus"
@@ -29,7 +29,7 @@
 
     <div class="container">
       <!-- 侧边栏组件（包裹在过渡容器中） -->
-      <div class="immersive-fade immersive-fade--sidebar">
+      <div ref="sidebarFrame" class="immersive-fade immersive-fade--sidebar" :class="{ 'peek-rail': isSidebarCollapsed, 'peek-open': isHoveringSidebar && isSidebarCollapsed }">
         <Sidebar
           :is-mobile-menu-open="isMobileMenuOpen"
           :is-sidebar-collapsed="isSidebarCollapsed"
@@ -37,9 +37,10 @@
           :is-hover-enabled="isHoverEnabled"
           :recent-visits="recentVisits"
           :sidebar-search-query="sidebarSearchQuery"
-          @navigate-to="navigateTo"
+          @navigate-to="openModule"
           @open-command-palette="openCommandPalette"
-          @update:is-hovering-sidebar="isHoveringSidebar = $event"
+          @expand="toggleSidebarCollapse"
+          @collapse="closePad"
           @update:sidebarSearchQuery="sidebarSearchQuery = $event"
         />
       </div>
@@ -53,7 +54,7 @@
 
       <!-- 主内容区 -->
       <main class="content">
-        <section class="unified-page-header">
+        <section class="unified-page-header" :class="{ 'workbench-compact-header': isDashboardPage }">
           <h1>{{ currentPageTitle }}</h1>
           <div
             id="page-header-actions"
@@ -80,7 +81,7 @@
             <component
               v-if="Component"
               :is="Component"
-              :key="viewRoute?.fullPath || 'pending-route'"
+              :key="viewRoute && (viewRoute.name === 'AgentFilesEditor' || viewRoute.name === 'PluginsHub') ? viewRoute.path : (viewRoute?.fullPath || 'pending-route')"
               :data-page="String(viewRoute?.name || '')"
             />
           </router-view>
@@ -177,20 +178,78 @@ const {
   scrollToTop,
 } = useMainLayoutState();
 
+const sidebarFrame = ref<HTMLElement | null>(null);
+let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingHover: boolean | undefined;
+function cancelHover() {
+  if (hoverTimer !== undefined) clearTimeout(hoverTimer);
+  hoverTimer = undefined;
+  pendingHover = undefined;
+}
+function scheduleHover(value: boolean) {
+  if (pendingHover === value) return;
+  cancelHover();
+  if (value === isHoveringSidebar.value) return;
+  pendingHover = value;
+  hoverTimer = setTimeout(() => {
+    cancelHover();
+    if (isSidebarCollapsed.value && !isImmersiveMode.value && window.innerWidth > 768) isHoveringSidebar.value = value;
+  }, value ? 95 : 120);
+}
+function trackLeftRail(event: PointerEvent) {
+  if (!isSidebarCollapsed.value || isImmersiveMode.value || window.innerWidth <= 768 || event.pointerType !== "mouse" || event.buttons || !sidebarFrame.value) return;
+  const rail = sidebarFrame.value.getBoundingClientRect();
+  const panel = sidebarFrame.value.querySelector(".sidebar");
+  const insideHeight = event.clientY >= rail.top && event.clientY <= rail.bottom;
+  let shouldOpen = insideHeight && event.clientX >= rail.left && event.clientX <= rail.right + 18;
+  if (isHoveringSidebar.value && panel) {
+    const rect = panel.getBoundingClientRect();
+    shouldOpen ||= insideHeight && event.clientX >= rail.left && event.clientX <= rect.right + 4;
+  }
+  scheduleHover(shouldOpen);
+}
+function closePeek() { cancelHover(); isHoveringSidebar.value = false; }
+function closePad() {
+  sidebarSearchQuery.value = "";
+  closePeek();
+  closeMobileMenu();
+  if(!isSidebarCollapsed.value)toggleSidebarCollapse();
+}
+function togglePad(){
+  if(isHoveringSidebar.value || !isSidebarCollapsed.value)closePad();
+  else toggleSidebarCollapse();
+}
+function openModule(target:string,pluginName?:string){
+  closePad();
+  navigateTo(target,pluginName);
+}
+function clearOnEscape(event: KeyboardEvent) {
+  if (event.key === "Escape" && !isCommandPaletteOpen.value) closePad();
+}
 const navItems = computed(() => appStore.navItems);
 const plugins = computed(() => appStore.plugins);
 const pinnedPluginNames = computed(() => appStore.pinnedPluginNames);
+const isQuietPreview = computed(() => document.documentElement.dataset.workbenchFixture === "true" && appStore.theme === "light");
 const isDashboardPage = computed(() => route.name === "Dashboard");
 const pageHeaderActionsRef = ref<HTMLElement | null>(null);
 const isPageHeaderActionsReady = ref(false);
 
 onMounted(async () => {
+  document.addEventListener("pointermove", trackLeftRail, { passive: true });
+  document.addEventListener("keydown", clearOnEscape);
+  window.addEventListener("blur", closePeek);
+  window.addEventListener("resize", closePeek);
   await nextTick();
   isPageHeaderActionsReady.value = pageHeaderActionsRef.value !== null;
-  void notificationsStore.connect();
+  if (document.documentElement.dataset.workbenchFixture !== "true") void notificationsStore.connect();
 });
 
 onBeforeUnmount(() => {
+  document.removeEventListener("pointermove", trackLeftRail);
+  document.removeEventListener("keydown", clearOnEscape);
+  window.removeEventListener("blur", closePeek);
+  window.removeEventListener("resize", closePeek);
+  closePeek();
   notificationsStore.disconnect();
 });
 
@@ -430,6 +489,25 @@ void contentRef;
   height: 100%;
 }
 
+@media (min-width: 769px) {
+  .immersive-fade--sidebar {
+    position: relative;
+    width: var(--app-sidebar-width-icon, 72px);
+    z-index: 30;
+  }
+  .immersive-fade--sidebar :deep(.sidebar) {
+    position: absolute;
+    inset: 0 auto 0 0;
+    box-sizing: border-box;
+  }
+  .peek-rail.peek-open :deep(.sidebar.collapsed) {
+    width:min(484px,calc(100vw - 20px));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .peek-rail :deep(.sidebar.collapsed) { transition: none; }
+}
+
 /* 沉浸状态：UI 元素"浮起 → 模糊 → 消散" */
 .ui-hidden-immersive .immersive-fade--topbar {
   opacity: 0;
@@ -666,6 +744,8 @@ void contentRef;
     padding: 10px 12px;
     border-radius: 12px;
   }
+
+  .workbench-compact-header { flex-direction: row; align-items: center; }
 
   .unified-page-header h1 {
     font-size: var(--font-size-body);

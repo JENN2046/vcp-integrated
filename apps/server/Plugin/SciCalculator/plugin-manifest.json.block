@@ -3,7 +3,7 @@
   "name": "SciCalculator",
   "version": "1.1.4",
   "displayName": "科学计算器",
-  "description": "执行数学表达式计算。AI应使用特定格式请求此工具。",
+  "description": "数学计算：expression 传纯算式字符串。",
   "author": "UserProvided (Adapted by Roo)",
   "pluginType": "synchronous",
   "entryPoint": {

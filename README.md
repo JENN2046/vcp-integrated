@@ -1,6 +1,8 @@
 # VCP Integrated · VCP Core
 
-**一个持续在线的 Agent 会话运行底座，连接桌面、手机与分布式能力节点。**
+**产品愿景是让诺宝拥有持续自主存在、运行和自由活动的能力。**
+
+我们的目标是让诺宝在没有新消息、待办或长期委托时，也能在已有授权内自主选择探索、创作、交流或安静等待。接纳长期责任后，她还要跟进、核实并可靠交付。详见[产品愿景](docs/VISION.md)与[当前实现边界](docs/ARCHITECTURE.md)。
 
 VCP Integrated 基于 [VCPToolBox](https://github.com/lioensky/VCPToolBox) 与 [VCPChat](https://github.com/lioensky/VCPChat)，在同一仓库中维护服务端、桌面客户端与移动端 PWA。
 
@@ -11,6 +13,8 @@ VCP Integrated 基于 [VCPToolBox](https://github.com/lioensky/VCPToolBox) 与 [
 > 历史固定候选：[vcp-core-v1-pilot-01-r](https://github.com/JENN2046/vcp-integrated/tree/vcp-core-v1-pilot-01-r)；开发审查版本、本地 main、生产观测版本与验收范围以 [版本口径及里程碑](docs/README.md) 为准，不将它们混称为同一已上线版本。
 
 ## 文档
+
+[R3 自主运行架构设计 R1.1](docs/R3-ARCHITECTURE-R1.1.md) · [版本与共识索引](docs/R3-BASELINE-R1.1.md) · [运行与恢复契约](docs/R3-RUNTIME-R1.1.md)（设计稿，未部署）
 
 [产品愿景与终局](docs/VISION.md) · [施工总纲](AGENTS.md) · [现行架构](docs/ARCHITECTURE.md) · [文档导航](docs/README.md) · [部署与配对](docs/core-pilot-01-r.md) · [历史档案与证据索引](docs/archive/README.md)
 

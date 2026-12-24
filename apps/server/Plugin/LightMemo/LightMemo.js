@@ -63,8 +63,7 @@ class LightMemoPlugin {
         }
 
         this.loadConfig(); // Load config after dependencies are set
-        this.loadSemanticGroups();
-        console.log('[LightMemo] Plugin initialized successfully as a hybrid service.');
+        return this.loadSemanticGroups();
     }
 
     loadConfig() {
@@ -98,6 +97,23 @@ class LightMemoPlugin {
                 ? Math.max(200, Math.min(50000, configuredJevMaxDocumentChars))
                 : 6000
         };
+    }
+
+    get personalResource(){return 'diary';}
+    describeScope(scope){
+        if(scope.personal && scope.hasDiary)return '用 query 检索本人日记，支持日期范围，可选 k。省略 folder 和 maid。';
+    }
+    assertCoreAuthority(args){
+        if (!execution.currentResearch()?.ownerAuthority) return;
+        const diary=require('../../modules/nativeDiaryAuthority');
+        const folder=diary.resolveFolder(args);
+        if(!diary.ownsDiary(folder) || this._isMemoryABRequest(args) ||
+            String(args.query||'').includes('[音乐检索]') || this._detectColdKnowledgeRoute(args.query,args.knowledge_base))
+            throw require('../../core/nativeCapabilityGrants').denied();
+        args.folder=folder;
+        delete args.maid;
+        delete args.search_all_knowledge_bases;
+        return {folder,access:'read'};
     }
 
     async processToolCall(args) {
@@ -630,7 +646,7 @@ class LightMemoPlugin {
         }
     }
 
-    async _rerankDocuments(query, documents, originalK, rrfOptions = null) {
+    async _rerankDocuments(query, documents, originalK, rrfOptions = null, recheck = null) {
         if (!this.rerankConfig.url || !this.rerankConfig.apiKey || !this.rerankConfig.model) {
             console.warn('[LightMemo] Rerank not configured. Skipping.');
             return documents.slice(0, originalK);
@@ -709,6 +725,8 @@ class LightMemoPlugin {
         let nextBatchIndex = 0;
 
         const rerankBatch = async (batch, batchIndex) => {
+            if (recheck) batch = await recheck(batch);
+            if (!batch.length) return [];
             const docTexts = batch.map(d => d.text);
 
             try {

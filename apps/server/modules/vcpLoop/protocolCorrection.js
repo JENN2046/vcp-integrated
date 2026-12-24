@@ -735,6 +735,19 @@ function createTextProtocolErrorResult(protocolError) {
   };
 }
 
+// FC values are already JSON. Only diagnose fields whose contract excludes
+// literal text wrappers. Never trim or rewrite file contents, queries or code.
+function nativeFormatIssue(name, args) {
+  const wrapped = value => typeof value === 'string' && /^\s*「始(ESCAPE)?」[\s\S]*「末\1」\s*$/.test(value);
+  const fields = [['tool_name',name], ['command',args?.command]];
+  if (name === 'ToolQuery') fields.push(['targetTool',args?.targetTool ?? args?.toolName ?? args?.toolname],
+    ['targetCommand',args?.targetCommand]);
+  if (name === 'SciCalculator') fields.push(['expression',args?.expression]);
+  const field = fields.find(([,value]) => wrapped(value));
+  if (!field) return;
+  return '本项未执行。原生函数参数 ' + field[0] + ' 使用了文本协议标记。请直接传 JSON 原值，去掉「始」「末」，只纠正本项，不重复其他已完成调用。';
+}
+
 /**
  * 为原生 FC 被拒批次生成人类/AI 均可读的精准原因诊断。
  */
@@ -796,7 +809,35 @@ function buildNativeCorrectionPrompt(diagnostics) {
   ].join('\n');
 }
 
+// A terminal-only request must tell the model that the host cannot dispatch
+// another batch. Do not change the stored transcript or user-supplied tools.
+function terminalRequest(body, terminalOnly, ownsNativeTools) {
+  if (!terminalOnly || !require('../requestExecutionContext').isCoreTurn()) return body;
+  const close = { role: 'user', content: '本轮工具调用已结束。请直接按原任务格式给出最终答复，不再调用工具。仅依据已收到的结果，明确说明未完成或无法核实的部分。' };
+  return { ...body, messages: [...body.messages, close],
+    ...(ownsNativeTools && body.tools?.length && { tool_choice: 'none' }) };
+}
+
+// A final response at the batch ceiling can only supply prose. Keep the
+// injected parser for inspection, including legacy adapters with parse() only.
+function terminalProse(content, ToolCallParser, pluginManager) {
+  const parser = typeof ToolCallParser?.stripReasoningBlocks === 'function' ? ToolCallParser : require('./toolCallParser');
+  const text = parser.stripReasoningBlocks(content);
+  const trimmed = text.trimEnd();
+  if (!trimmed || /(?:^|\n)[ \t]*<\s*\/?\s*(?:tool_call|function|parameter)$/i.test(trimmed)) return null;
+  // A literal example in quoted Markdown is not a tool request.
+  const marker = /<<<\s*\[|\[(?:END_)?TOOL_REQUEST\]|seed:\s*tool_call|<\s*\/?\s*(?:tool_call|function|parameter)(?:\s|=|>)/gi;
+  const protectedRanges = collectProtectedRanges(text);
+  for (const match of text.matchAll(marker)) {
+    if (!protectedRanges.some(range => range.start <= match.index && match.index + match[0].length <= range.end)) return null;
+  }
+  const { validCalls, protocolErrors, hasUnclosedBlock } =
+    inspectTextToolCalls(text, { ToolCallParser, pluginManager });
+  return validCalls.length || protocolErrors.length || hasUnclosedBlock ? null : text;
+}
+
 module.exports = {
+  terminalRequest, terminalProse,
   DEFAULT_MAX_CORRECTION_RETRIES,
   getMaxCorrectionRetries,
   isKnownAgentOrReservedRole,
@@ -806,6 +847,6 @@ module.exports = {
   inspectTextToolCalls,
   buildTextCorrectionPrompt,
   createTextProtocolErrorResult,
-  diagnoseNativeBatch,
+  nativeFormatIssue, diagnoseNativeBatch,
   buildNativeCorrectionPrompt
 };

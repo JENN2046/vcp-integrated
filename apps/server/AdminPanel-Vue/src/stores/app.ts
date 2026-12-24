@@ -21,6 +21,7 @@ import type { PluginInfo } from "@/types/api.plugin";
 export type NavItem = AppNavItem;
 
 const PINNED_PLUGINS_STORAGE_KEY = "pinnedPlugins";
+const defaultTheme: ThemeMode = typeof document !== "undefined" && document.documentElement.dataset.workbenchFixture === "true" ? "light" : "dark";
 
 function getPluginName(plugin: PluginInfo): string {
   return plugin.manifest.name || plugin.name;
@@ -50,7 +51,7 @@ function parseThemeStorageValue(value: string): ThemeMode {
     return value;
   }
 
-  return "dark";
+  return defaultTheme;
 }
 
 export interface ImmersiveCelestialAngle {
@@ -59,7 +60,7 @@ export interface ImmersiveCelestialAngle {
 }
 
 export const useAppStore = defineStore("app", () => {
-  const theme = useLocalStorage<ThemeMode>("theme", "dark", {
+  const theme = useLocalStorage<ThemeMode>("theme", defaultTheme, {
     parser: parseThemeStorageValue,
     serializer: (value) => value,
   });
@@ -144,13 +145,13 @@ export const useAppStore = defineStore("app", () => {
     );
   }
 
-  async function refreshPlugins(): Promise<PluginInfo[]> {
+  async function refreshPlugins(force = false): Promise<PluginInfo[]> {
     if (pluginsLoadPromise) {
       return pluginsLoadPromise;
     }
 
     pluginsLoadPromise = pluginApi
-      .getPlugins()
+      .getPlugins({ showLoader: false, suppressErrorMessage: true }, { bypassCache: force })
       .then((pluginList) => {
         loadPlugins(pluginList);
         return plugins.value;

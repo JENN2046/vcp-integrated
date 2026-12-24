@@ -3,7 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const APP_DATA = path.resolve(__dirname, '../../../AppData');
+const APP_DATA = process.env.VCP_DESKTOP_PLUGIN_PROFILE || path.resolve(__dirname, '../../../AppData');
 const STORES = [
     ['official', 'VCPChatTarven.official.json'],
     ['user', 'VCPChatTarven.json']

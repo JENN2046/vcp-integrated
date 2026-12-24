@@ -181,3 +181,37 @@ test('real Core observer keeps one stream, ignores retired frames and aborts wit
     assert.equal(status.snapshot().observation, 'idle');
     assert(!events.some(value => value.state === 'offline'));
 });
+
+test('Core coalesces text only, preserves work boundaries and retires previews on switch', async t => {
+    const events = [], streams = [];
+    const client = new CoreSingleClient({
+        notifyExecutionStatus: e => events.push(e.serverSession?.text ?? 'state'),
+        observeRequest: async (_, signal) => new Response(new ReadableStream({start(body) {
+            streams.push(body);
+            signal.addEventListener('abort', () => body.error(Error('aborted')), {once:true});
+        }}), {headers:{'Content-Type':'text/event-stream'}})
+    });
+    t.after(() => client.close());
+    client.route = m => m.sharedId;
+    const mapping = key => ({sharedId:key,local:{itemType:'agent',itemId:'synthetic',topicId:key}});
+    client.observe(mapping('a'));
+    for (let i=0; !streams.length && i<100; i++) await tick();
+    const frame=(type,data)=>'event: '+type+'\ndata: '+JSON.stringify(data)+'\n\n';
+    const text=(workId,text)=>frame('delta',{workId,text});
+    const write = s=>streams.at(-1).enqueue(new TextEncoder().encode(s));
+    write(text('1','首')+text('1','次').repeat(64)+text('2','新')+frame('work_state',{workId:'1',status:'completed'}));
+    await new Promise(resolve=>setTimeout(resolve,40));
+    assert.equal(events[0],'首');
+    assert.deepEqual(events.slice(-3),['首'+'次'.repeat(64),'新','state']);
+    assert(events.length < 10);
+    assert(!client.previews.has('1'));
+    write(text('2','旧')+text('2','丢弃'));
+    await tick();
+    client.observe(mapping('b'));
+    await new Promise(resolve=>setTimeout(resolve,35));
+    assert(!events.some(x=>x.includes('丢弃')));
+    assert.equal(client.previews.size,0);
+    write(frame('work_preview',{workId:'3',text:'恢复'})+text('3','中')+text('3','。'));
+    await new Promise(resolve=>setTimeout(resolve,40));
+    assert.equal(events.at(-1),'恢复中。');
+});

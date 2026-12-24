@@ -9,9 +9,10 @@ const { nativeGamePrompts } = require('../modules/nativeGamePrompts');
 const { CoreJev, configuredJev } = require('./jev');
 const { CoreCdsIndex } = require('./cdsIndex');
 const { CoreRunner } = require('./runner');
-const { describeRecovery } = require('./workRecovery');
+const { describeRecovery, canDiscuss } = require('./workRecovery');
 const { createGrantReader, denied } = require('./nativeCapabilityGrants');
 const native = require('../modules/requestExecutionContext');
+const memoryQuery = require('./memoryQuery');
 const { isCoreGroupMode } = require('./group');
 const { DesktopContext } = require('./desktopContext');
 const { CoreCompaction } = require('./compaction');
@@ -68,6 +69,9 @@ class CoreService {
         this.defaultAgentModel = defaultAgentModel?.trim() || null;
         this.observers = new Set();
         this.store = new CoreStore(filename, workspace);
+        this.store.captureToolBindings = principal => chat?.config?.pluginManager?.captureToolBindings?.(
+            remoteConfig && principal?.startsWith('desktop:')
+                ? { deviceId: principal.slice(8), workspace, storageId: this.store.storageId } : undefined);
         try {
             this.local = new (require('./localWorkspace').LocalWorkspace)(this.store, workspace, agentManager);
             if (remoteConfig) {
@@ -110,7 +114,8 @@ class CoreService {
         this.runner = new CoreRunner({
             recoveryAdvice, continuity, delegateHighlights,
             recoverAuthority: work => this.recoverAuthority(work),
-            isExternalWork: work => work.principal.startsWith('dws:'),
+            isExternalWork: work => work.principal.startsWith('dws:') || work.principal.startsWith('r3:'),
+            followup: () => this.commitments?.progress,
             grantsForTopic: topic => this.grantsForTopic(topic),
             trajectory: this.trajectory,
             store: this.store, chat, readNativeGrants: this.readNativeGrants, resolveAgentAlias: alias => this.local.configValidator.resolveAgentAlias(alias), memoryTool: (...args) => this.memoryTool(...args), attachments: this.attachments, desktopContext: this.desktopContext,
@@ -135,6 +140,14 @@ class CoreService {
             sourceHash: (...args) => this.compactionSource(...args),
             publish: (key, type, event) => this.runner.publish(key, type, event),
             onBusy: () => this.runner.flowlock.schedule() });
+        if (this.runner.advice) {
+            this.runner.advice.visibleTopic = work => {
+                const topic = this.resolveAcceptedTopic(work);
+                if (topic) this.topic(topic.actor, topic.workspace, topic.key, 'read');
+                return topic;
+            };
+            this.store.reviewNotice = (id, version) => this.runner.advice?.notice(id, version);
+        }
         this.runner.recover();
     }
 
@@ -175,7 +188,11 @@ class CoreService {
     topic(actor, workspace, key, permission) {
         if (workspace !== this.workspace) throw failure('CORE_WORKSPACE_NOT_ENABLED', 404);
         if (actor?.kind === 'dws') this.dws.assertActor(actor);
-        const row = this.local.topic(actor, workspace, key, permission);
+        const delegated=actor?.kind==='commitment';
+        if(delegated && (permission!=='read' || this.liveActor(actor.principal,'read').ownerId!==actor.ownerId))throw denied();
+        const row=delegated?this.local.row(workspace,key):this.local.topic(actor,workspace,key,permission);
+        if(delegated && (row.owner_type!=='agent'||row.owner_id!==actor.ownerId||
+            /^(?:dws|order|jso-dingtalk):/.test(row.origin_source)))throw denied();
         if (row.id !== key) throw failure('CORE_CONVERSATION_MOVED');
         const topicGame = this.groupMode(row) === 'game';
         if (topicGame && (actor.kind !== 'desktop' || actor.sourceId !== row.origin_source)) {
@@ -188,6 +205,7 @@ class CoreService {
     }
 
     recoverAuthority(work) {
+        if (work.principal.startsWith('r3:')) return this.commitments?.progress?.authority(work);
         if (!work.principal.startsWith('dws:')) return Boolean(this.resolveAcceptedTopic(work));
         if (!this.dws) return undefined;
         const state = this.dws.authority(work);
@@ -201,6 +219,19 @@ class CoreService {
     }
 
     liveActor(principal, permission = 'execute') {
+        if(principal.startsWith('r3:')){
+            const w=this.store.work(native.currentWork());
+            if(principal.startsWith('r3:activity:') && permission==='read' && w?.principal===principal &&
+                native.currentResearch()?.ownerAuthority && native.currentResearch().ownerAuthority===native.currentCoreNativeAuthority()){
+                native.assertWorkCurrent();
+                const {item}=this.commitments.progress.activity.load(w);
+                if(!item.policy.nativeOwner || item.owner!==native.currentCoreNativeAuthority().agentId)throw denied();
+                return {kind:'commitment',principal,ownerId:item.owner};
+            }
+            if(!w || w.principal!==principal || !native.currentDelegation())throw denied();
+            native.assertWorkCurrent();
+            return this.commitments.progress.load(w).topic.actor;
+        }
         if (principal === this.local.actor.principal) return this.local.actor;
         if (principal.startsWith('jso-dingtalk:')) {
             const actor = this.jsoDingTalk?.actor(principal);
@@ -215,6 +246,7 @@ class CoreService {
     }
 
     resolveAcceptedTopic(work, speaker) {
+        if (work.principal.startsWith('r3:')) return this.commitments?.progress?.topic(work) ?? null;
         try {
             if (speaker && this.local.ownerRecord('agent', speaker)?.deleted) return null;
             const actor = work.principal.startsWith('dws:') ? this.dws?.acceptedActor(work) : this.liveActor(work.principal);
@@ -237,7 +269,11 @@ class CoreService {
 
     async buildPacket(topic, work, config, previousTurn) {
         if (topic.actor.kind === 'studioCoordination') return this.studioCoordination.packet(work, config);
-        const rows = this.store.history(work);
+        const delegated=topic.actor.kind==='commitment' && config.nativeWorkspace===true;
+        const rows = delegated ? [{id:work.user_message_id,role:'user',content:
+            require('../modules/commitments/nativeWork').context(this.commitments.progress,work)}] : this.store.modelHistory(work.conversation_id, work, {
+                resumeResults: !config.regenerateReply && !config.game && !config.sponsoredByWorkId
+            });
         if (['order', 'jsoDingTalk'].includes(topic.actor.kind)) {
             return {
                 requestId: work.id, model: config.model, stream: false,
@@ -254,7 +290,7 @@ class CoreService {
             if (targetIndex < 0 || this.store.head(work.conversation_id) !== work.admitted_seq) {
                 throw failure('CORE_REGENERATION_HISTORY_CHANGED');
             }
-            history = rows.slice(0, targetIndex);
+            history = rows.slice(0, targetIndex + (config.answerOriginal ? 1 : 0));
         } else if (regeneration) {
             history = rows.filter(message => message.id !== regeneration.id);
         }
@@ -282,13 +318,50 @@ class CoreService {
             }
             return this.desktopContext.appendReferences(message, parts);
         });
+        if (this.clientEnvironment && topic.actor.kind==='desktop' && topic.ownerType==='agent' &&
+            !config.proposalOnly && !config.sponsoredByWorkId && !config.game) {
+            const data=this.clientEnvironment({agentId:topic.ownerId,deviceId:topic.actor.deviceId,history,work,config});
+            require('./clientEnvironment').addToChat(messages,data,topic.ownerId);
+        }
         if (config.sponsoredByWorkId) messages.push({ role: 'user', content: '[系统提示:] 本话题收到伙伴留言。请结合上下文回应。' });
-        await this.desktopContext.prompt(topic, messages);
-        this.runner.agentAssistant.expandResults(topic.key, messages);
+        if(!delegated){
+            await this.desktopContext.prompt(topic, messages);
+            this.runner.agentAssistant.expandResults(topic.key, messages);
+        }
+        if (!delegated && this.commitments && !config.sponsoredByWorkId && !config.game && !config.regenerateReply) {
+            try {
+                const note=this.commitments.context(topic,work);
+                const current=messages.at(-1);
+                const progress=this.commitments.progress;
+                if(!note && topic.actor.kind==='desktop' && progress?.space && progress.spaceOwner===topic.ownerId &&
+                    current?.role==='user' && Array.isArray(current.content)) {
+                    const tools=this.runner.chat.config.pluginManager.describeCoreTools({
+                        space:progress.space,access:'read',model:config.model
+                    });
+                    const {protocol,clean}=require('../modules/commitments/nativeWork');
+                    if(tools.length)current.content.push({type:'text',text:'\n当前工作区专项工具及参数（补充普通工具清单，各项仍须按实际权限核验）。\n'+
+                        clean(JSON.stringify(tools))+'\n'+protocol});
+                }
+                if (note && current?.role==='user' && Array.isArray(current.content)) {
+                    messages.unshift({role:'system',content:note.instruction});
+                    if (note.excerpt) current.content.push({type:'text',text:note.excerpt});
+                }
+            } catch { /* A domain outage must not prevent normal conversation. */ }
+        }
+        if(delegated){
+            const phase=require('../modules/commitments/nativeWork').phase(this.commitments.progress,work);
+            if(phase)messages.splice(Math.max(0,messages.length-1),0,{role:'system',content:phase});
+        }
+        if(config.proposalOnly && !this.commitments)messages.unshift({role:'system',
+            content:'[[VCPToolUse=Forbidden]] 本轮仅确认意图。请用户在长期责任区核对签署身份，不访问文件，不执行工作，不声称已接纳。'});
         const prepared = sanitize(messages, config.executionPolicy, true);
         assertPortableContext(prepared);
+        // A queued turn keeps its real model even if the preset is disabled or edited.
+        const usePreset = config.effortPreset && config.effortPreset ===
+            this.runner.chat?.config?.semanticModelRouter?.effortPresetForAgent?.(topic.ownerId, config.model);
         return nativePacket(prepared, { agentId: topic.ownerId, agentName: config.name, topicId: topic.key }, work.id, {
-            model: config.model, stream: config.streamOutput,
+            model: usePreset ? config.effortPreset : config.model, stream: config.streamOutput,
+            ...(config.reasoningEffort && {reasoning_effort: config.reasoningEffort}),
             contextTokenLimit: config.contextTokenLimit ?? 32000,
             ...(config.temperature !== undefined && { temperature: config.temperature }),
             ...(config.maxOutputTokens !== undefined && { max_tokens: config.maxOutputTokens })
@@ -318,17 +391,24 @@ class CoreService {
         const prior = this.store.replay(principal, requestId, { key: topic.key, op: 'send', input });
         if (prior) return prior;
         if (hasModel) {
+            if (this.store.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status='review_required'").get(topic.key))
+                throw failure('WORK_REVIEW_REQUIRED');
             const ids = await this.availableChatModelIds();
             reauthorize();
             if (!ids.includes(model)) throw failure('CORE_MODEL_NOT_ALLOWED', 409);
         }
         const prepared = await this.prepareAdmissionConfiguration(topic);
         const config = hasModel ? { ...prepared.config, model } : prepared.config;
+        Object.assign(config, require('../modules/chatReasoningEffort').chatReasoningEffort({
+            topic, actor, config, options, text
+        }, this.runner.chat?.config));
         if (topic.ownerType === 'group') {
             if (!this.supportsGroup(config.group) || topic.game) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
             Object.assign(config, { groupId: topic.ownerId, topicId: topic.topicId });
         }
         reauthorize();
+        if (this.store.pendingRecovery.size && ['desktop','mobile'].includes(actor.kind))
+            this.runner.recheckPersistence(topic.key);
         let admitted = false;
         const result = this.store.admit(topic, principal, requestId, input, () => {
             prepared.assertCurrent();
@@ -341,13 +421,22 @@ class CoreService {
                     throw failure('ATTACHMENT_TEXT_UNAVAILABLE', 422);
                 }
             }
+            let frozen = config;
+            if (actor.kind === 'dws') frozen = { ...config, externalActor: actor.identity };
+            else if (topic.ownerType === 'agent' && ['desktop', 'mobile'].includes(actor.kind) &&
+                !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId) {
+                frozen = { ...config };
+                // An interrupted ordinary stream keeps its unverified preview out of the reply slot.
+                if (this.commitments) frozen.replyRecovery = 'receipt-notice-v1';
+                else if (!config.streamOutput) frozen.replyRecovery = 'daily-receipt-notice-v1';
+                if (this.commitments || this.remote?.isolatedEnrollment || this.commitmentUnavailable) {
+                    const { isProposal, readOnlyNow } = require('../modules/commitments');
+                    if (isProposal(text)) frozen.proposalOnly = true;
+                    if (readOnlyNow(text)) frozen.readOnlyNow = true;
+                }
+            }
             return {
-                config: actor.kind === 'dws' ? { ...config, externalActor: actor.identity } :
-                    // A failed stream may contain only an unverified preview.
-                    // Keep its reply slot empty for the stream terminal contract.
-                    !config.streamOutput && topic.ownerType === 'agent' && ['desktop', 'mobile'].includes(actor.kind) &&
-                    !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId
-                        ? { ...config, replyRecovery: 'daily-receipt-notice-v1' } : config,
+                config: frozen,
                 ...(options.externalSource && { externalSource: options.externalSource }),
                 ...(actor.kind === 'dws' && options.externalSpeaker && {
                     senderName: options.externalSpeaker.name, historyMetadata: { externalSpeaker: options.externalSpeaker }
@@ -366,7 +455,7 @@ class CoreService {
                     }
                 }
             };
-        });
+        }, canDiscuss(topic, actor) && !hasModel && !attachments.length && !refs.length && !Object.keys(options).length);
         this.runner.publish(topic.key, 'change_seq', { seq: result.seq });
         if (admitted && config.group?.mode === 'jev') this.jev.input(topic, actor, config, { id: result.messageId, content: text });
         this.runner.wake();
@@ -646,7 +735,7 @@ class CoreService {
     }
 
     memoryAgent(query, authority, capability, actor) {
-        if (typeof query !== 'string' || !query.trim() || query.length > 200) throw failure('INVALID_MEMORY_QUERY', 400);
+        memoryQuery.selector(query, capability);
         if (actor.kind === 'dws') {
             const topic = this.topic(actor, authority.workspace, actor.topicKey, 'read');
             const name = this.configuration(topic).name;
@@ -658,7 +747,8 @@ class CoreService {
         const matches = agents.filter(agent => authority.allows(capability, agent.uuid, { track: false }));
         const exact = matches.find(agent => agent.uuid === query);
         if (!exact && matches.length !== 1) {
-            throw matches.length ? failure('CORE_MEMORY_TARGET_AMBIGUOUS', 403) : denied();
+            if (matches.length) memoryQuery.reject(capability,'名称对应多个主体，请使用准确 ID。','CORE_MEMORY_TARGET_AMBIGUOUS');
+            throw denied();
         }
         const agent = exact || matches[0];
         authority.assert(capability, agent.uuid);
@@ -672,14 +762,14 @@ class CoreService {
         const authority = native.currentCoreNativeAuthority();
         if (!authority) throw denied();
         authority.beginResourceRead();
-        const caller = () => this.liveActor(topic.actor.principal);
+        const caller = () => this.liveActor(topic.actor.principal, 'read');
         const actor = caller();
         const authorized = this.topic(actor, topic.workspace, topic.key, 'read');
         const desktop = path.resolve(path.dirname(require.resolve('@vcp/native-history-window')), '../../..');
         const plugins = path.join(desktop, 'VCPDistributedServer', 'Plugin');
         if (name === 'DeepMemo') {
             const { processToolCall } = require(path.join(plugins, 'DeepMemo/DeepMemoService'));
-            const query = args?.owner?.id ?? args?.owner?.ownerId ?? args?.agentId ?? args?.maid;
+            const query = memoryQuery.deepRequest(args,config);
             const selected = query === undefined ? authorized : {
                 ...authorized, ownerType: 'agent', ownerId: this.memoryAgent(query, authority, name, actor).uuid
             };
@@ -697,9 +787,15 @@ class CoreService {
             return result;
         }
         const { processToolCall } = require(path.join(plugins, 'TopicMemo/TopicMemo'));
+        args = memoryQuery.topicRequest(args, authorized, authority);
         const result = await processToolCall(args, null, {
             userName: '用户',
-            findAgent: query => this.memoryAgent(query, authority, name, caller()),
+            findAgent: query => {
+                const selected=this.memoryAgent(query,authority,name,caller());
+                if (args.command!=='ListTopics' && !selected.topics.some(t=>t.id===args.topic_id))
+                    memoryQuery.reject(name,'话题不可用，请先用 ListTopics 核对可读 ID。','CORE_MEMORY_TOPIC_UNAVAILABLE');
+                return selected;
+            },
             history: ({ agentId, topicId }) => {
                 authority.assert(name, agentId);
                 const owner = this.topic(caller(), topic.workspace, topicId, 'read');
@@ -716,7 +812,8 @@ class CoreService {
         if (typeof query !== 'string' || !query.trim() || query.length > 4096) throw failure('INVALID_MEMORY_QUERY', 400);
         const readTopics = () => {
             actor = this.liveActor(actor.principal, 'read');
-            const rows = actor.kind === 'dws'
+            if(actor.kind==='commitment' && (topic.ownerId!==actor.ownerId || topic.ownerType!=='agent'))throw denied();
+            const rows = actor.kind==='commitment' ? this.local.topicRows(topic.ownerType,topic.ownerId) : actor.kind === 'dws'
                 ? [this.local.topic(actor, topic.workspace, actor.topicKey, 'read')]
                 : (this.local.authorize(actor, topic.workspace, 'read'), this.local.topicRows(topic.ownerType, topic.ownerId));
             return rows.flatMap(row => {
@@ -922,6 +1019,9 @@ class CoreService {
                 if (error.status !== 403) throw error;
                 canConfigure = false;
             }
+            res.set('Cache-Control', 'no-store');
+            if (req.query.since && req.query.since === this.local.desktopTopicRevision(this.historyDeleted))
+                return res.json({ unchanged: true, topicRevision: req.query.since });
             res.json(this.local.desktopDirectory(this.historyDeleted, canConfigure));
         }));
         router.get('/:workspace/directory', route((req, res) => {
@@ -998,15 +1098,20 @@ class CoreService {
             if (replyId !== undefined && (typeof replyId !== 'string' || !replyId || replyId.length > 300)) {
                 throw failure('INVALID_CORE_TRAJECTORY_REPLY', 400);
             }
-            const { earliestAt, ...page } = await this.trajectory.list(topic, actor, limit, replyId);
+            const owners = () => this.remote?.trajectoryOwners(actor) || [];
+            const grants = owners();
+            const peers = grants.map(x => x.principal).filter(id => id !== actor.principal);
+            const { earliestAt, ...page } = await this.trajectory.list(topic, actor, limit, replyId, peers, grants.length > 0);
             scope(req, 'read');
+            if (grants.length && JSON.stringify(grants) !== JSON.stringify(owners()))
+                throw failure('CORE_TRAJECTORY_GRANT_CHANGED', 403);
             const missingHistoricalTraces = Boolean(this.store.db.prepare(`
                 SELECT 1 FROM messages m LEFT JOIN works w ON w.id=m.source_work_id
                 WHERE m.conversation_id=? AND m.role='assistant' AND m.deleted=0
-                  AND (m.source_work_id IS NULL OR w.principal=?)
+                  AND (m.source_work_id IS NULL OR w.principal IN (SELECT value FROM json_each(?)))
                   AND (? IS NULL OR m.id=?)
                   AND m.created_at < ? LIMIT 1`)
-                .get(topic.key, actor.principal, replyId ?? null, replyId ?? null, earliestAt ?? Number.MAX_SAFE_INTEGER));
+                .get(topic.key, JSON.stringify([actor.principal, ...peers]), replyId ?? null, replyId ?? null, earliestAt ?? Number.MAX_SAFE_INTEGER));
             res.set('Cache-Control', 'no-store').json({ ...page, missingHistoricalTraces });
         }));
         router.get('/:workspace/:key/messages', route((req, res) => {
@@ -1015,6 +1120,7 @@ class CoreService {
             const before = req.query.before === undefined ? Number.MAX_SAFE_INTEGER : Number(req.query.before);
             if (!Number.isFinite(before) || before < 1 || before > Number.MAX_SAFE_INTEGER ||
                 !Number.isInteger((before % 1) * 16)) throw failure('INVALID_CORE_CURSOR', 400);
+            if (req.query.before === undefined) this.runner.advice?.resume(actor.principal, topic.key);
             const rows = this.store.snapshot(topic.key, before, limit);
             const messages = actor.kind === 'mobile' ? rows.map(message => projectMessage(message, this.nativeStickers))
                 : actor.kind === 'desktop' && this.nativeStickers?.root ? rows.map(desktopStickerReferences) : rows;
@@ -1052,11 +1158,29 @@ class CoreService {
             if (work.principal !== actor.principal) throw failure('WORK_CONTROL_FORBIDDEN', 403);
             res.json(await this.runner.agentAssistant.stop(work, req.params.taskId));
         }));
+        router.post('/:workspace/:key/responsibility-request', route((req,res)=>{
+            const {actor,topic}=scope(req,'execute');
+            if(actor.kind!=='mobile'||!this.commitments||this.runner.draining)
+                throw failure('RESPONSIBILITY_UNAVAILABLE',403);
+            this.remote.requireSubmissionContext(req);
+            res.json(this.commitments.controlRequest(actor,topic,req.body));
+        }));
+        router.post('/:workspace/:key/responsibilities', route(async (req,res)=>{
+            const {actor,topic}=scope(req,'execute');
+            if (actor.kind!=='desktop'||!this.commitments||this.runner.draining ||
+                req.get('x-vcp-core-storage-id')!==this.store.storageId)
+                throw failure('RESPONSIBILITY_UNAVAILABLE',403);
+            const path='/core/api/'+this.workspace+'/'+topic.key+'/responsibilities';
+            if(req.originalUrl!==path) throw failure('TRUSTED_CLIENT_PATH_MISMATCH',403);
+            res.json(await this.commitments.handle(actor,topic,req.body,path));
+        }));
         router.get('/:workspace/:key/works', route(async (req, res) => {
             const { actor, topic } = scope(req, 'read');
             const list = () => this.store.db.prepare(`SELECT id, principal, status, user_message_id AS messageId,
                 reply_message_id AS replyId, error_code AS errorCode, created_at AS createdAt,
-                json_extract(frozen_config_json,'$.model') AS model
+                json_extract(frozen_config_json,'$.model') AS model,
+                CASE WHEN principal GLOB 'r3:*' AND json_extract(frozen_config_json,'$.privateResult')=1
+                    THEN json_extract(frozen_config_json,'$.phase') END AS internalPhase
                 FROM works WHERE conversation_id=? AND (status IN ('review_required','running','waiting_approval','cancelling') OR id IN (
                     SELECT id FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100
                 )) ORDER BY admitted_seq DESC,rowid DESC`).all(topic.key,topic.key);
@@ -1064,11 +1188,27 @@ class CoreService {
                 [work.id, await this.runner.agentAssistant.list(this.store.work(work.id),{verify:!!this.runner.continuity})])));
             scope(req, 'read');
             // An async task lookup can race with release or a new tool receipt.
-            res.json({ works: list().map(({ principal, ...work }) => ({
-                ...work, owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
+            let otherReviews=0;
+            if (canDiscuss(topic,actor)) {
+                // Project only counts for readable sibling topics of this agent.
+                const held=this.store.db.prepare(`SELECT DISTINCT t.id FROM core_topics t JOIN works w ON w.conversation_id=t.id
+                    WHERE t.owner_type='agent' AND t.owner_id=? AND t.deleted=0 AND t.id<>?
+                    AND w.principal=? AND w.status='review_required'`).all(topic.ownerId,topic.key,actor.principal);
+                for (const row of held) {
+                    try { this.topic(actor,topic.workspace,row.id,'read'); otherReviews++; }
+                    catch (error) { if (![403,404].includes(error.status)) throw error; }
+                }
+            }
+            const responsibilities=this.commitments?.visible(actor,topic);
+            res.json({ ...(otherReviews && {otherReviews}), ...(responsibilities && { responsibilities }),
+                ...(this.commitmentUnavailable && { responsibilityUnavailable:true }),
+                works: list().map(({ principal,internalPhase, ...work }) => ({
+                ...work, ...(principal.startsWith('r3:') && { responsibilityWork:true }),
+                ...(internalPhase && { responsibilityPhase:internalPhase }),
+                owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
                 persistence:this.runner.persistenceStatus(topic.key,work),
                 continuity:this.runner.continuity?.describe(work,tasks.get(work.id)||[]),
-                recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[]),
+                recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[],topic),
                 tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id)
             })),
                 flowlock: this.runner.flowlock.state(topic.key, actor.principal) });
@@ -1094,6 +1234,7 @@ class CoreService {
         router.get('/:workspace/:key/observe', route((req, res) => {
             const { actor, topic } = scope(req, 'read');
             if (this.runner.draining) throw failure('HOST_DRAINING', 503);
+            this.runner.advice?.resume(actor.principal, topic.key);
             this.observers.add(res);
             res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
             res.flushHeaders();
@@ -1134,11 +1275,14 @@ class CoreService {
                     }
                 } catch { res.end(); }
             });
+            // Reconnect and heartbeat carry only a hint. Clients reread the authenticated directory.
+            const checkpoint = () => write('change_seq', { seq: this.store.head(topic.key),
+                ...(actor.kind === 'desktop' && { topicRevision: this.local.desktopTopicRevision(this.historyDeleted) }) });
             const timer = setInterval(() => {
-                try { write('change_seq', { seq: this.store.head(topic.key) }); } catch { res.end(); }
+                try { checkpoint(); } catch { res.end(); }
             }, 10000);
             res.once('close', () => { this.observers.delete(res); stop(); clearInterval(timer); });
-            write('change_seq', { seq: this.store.head(topic.key) });
+            checkpoint();
         }));
         router.get('/:workspace/:key/models', route(async (req, res) => {
             const { topic } = scope(req, 'execute');
@@ -1350,6 +1494,7 @@ class CoreService {
     beginDrain() {
         this.jsoDingTalk?.close();
         this.dws?.beginDrain();
+        this.commitments?.progress?.drain();
         this.compaction.beginDrain();
         this.runner.beginDrain();
         this.investigationsClosed ??= this.studioCoordination?.checks?.close();
@@ -1359,6 +1504,7 @@ class CoreService {
         this.observers.clear();
     }
     async close() {
+        this.closeIsolatedStatus?.();
         this.beginDrain();
         this.unregisterTrustedHuman?.();
         await this.dws?.close();
@@ -1370,6 +1516,7 @@ class CoreService {
         await jev;
         await this.cds.close();
         await this.attachments.close();
+        this.commitments?.close();
         this.store.db.close();
     }
 }

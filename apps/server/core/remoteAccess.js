@@ -2,7 +2,8 @@
 
 const express = require('express');
 const path = require('node:path');
-const { PairedSessions, protectedHttps } = require('../Plugin/NativeSync/mobile/pairedSessions');
+const { randomBytes } = require('node:crypto');
+const { PairedSessions, protectedHttps, digest } = require('../Plugin/NativeSync/mobile/pairedSessions');
 const { entryId, sessionMarker } = require('../Plugin/NativeSync/mobile/submissionRecovery');
 const { failure } = require('./store');
 const { WsTickets, CHANNEL_SCOPES, WS_PATHS } = require('./wsTickets');
@@ -62,6 +63,30 @@ class RemoteAccess {
         if (workspace !== this.core.workspace || scopes.includes('desktop') !== (kind === 'desktop') ||
             !scopes.includes('shared:' + workspace + ':' + permission)) throw failure('CORE_WORKSPACE_FORBIDDEN', 403);
         return { kind, principal: kind + ':' + row.id, sourceId: row.id, deviceId: row.id };
+    }
+
+    // Same paired Owner grant for admin handoff and desktop trajectory reads.
+    ownerRole(row) {
+        const prefix = 'core-owner:' + this.core.workspace + ':';
+        const grants = JSON.parse(row.scopes).filter(s => s.startsWith(prefix));
+        if (grants.length !== 1) return null;
+        const version = Number(grants[0].slice(prefix.length));
+        if (!Number.isSafeInteger(version) || version < 1) return null;
+        this.actor(row, 'desktop', this.core.workspace, 'read');
+        this.actor(row, 'desktop', this.core.workspace, 'config');
+        return version;
+    }
+
+    trajectoryOwners(actor) {
+        if (actor.kind !== 'desktop') return [];
+        const owners = [];
+        for (const row of this.db.prepare("SELECT id,expires,scopes FROM mobile_sessions WHERE expires>? ORDER BY id").all(Date.now())) {
+            try {
+                const version = this.ownerRole(row);
+                if (version) owners.push({ principal: 'desktop:' + row.id, version });
+            } catch { /* an invalid or revoked pairing cannot participate */ }
+        }
+        return owners.some(x => x.principal === actor.principal) ? owners : [];
     }
 
     live(principal, permission) {
@@ -152,14 +177,52 @@ class RemoteAccess {
             next();
         }, express.json({ limit: mobile ? '128kb' : '16mb', strict: true }), this.core.router(authorize));
         if (!mobile) {
-            if (this.trustedHuman) router.use(this.trustedHuman.mountPath, (req, res, next) => {
+            if (this.pairedAdmin) {
+                const r3Admin = this.pairedAdmin;
+                router.post('/r3-admin/handoff', exchange, r3Admin.issue);
+                router.post('/r3-admin/session/exchange', exchange, r3Admin.exchange);
+                router.get('/r3-admin/session', r3Admin.status);
+                router.post('/r3-admin/logout', r3Admin.logout);
+            }
+            if (this.trustedHuman || this.isolatedEnrollment) router.use(this.trustedHuman?.mountPath || '/human-client', (req, res, next) => {
+                if (!this.trustedHuman) return next(failure('TRUSTED_CLIENT_NOT_PROVISIONED',403));
                 if (origin(req) !== this.url.origin) return next(failure('TRUSTED_CLIENT_ORIGIN_MISMATCH', 403));
+                if (this.trustedHuman.deviceId) {
+                    const actor = authorize(req, workspace, 'read');
+                    authorize(req, workspace, 'execute');
+                    if (actor.deviceId !== this.trustedHuman.deviceId ||
+                        req.get('x-vcp-core-storage-id') !== this.core.store.storageId)
+                        return next(failure('TRUSTED_CLIENT_NOT_PROVISIONED', 403));
+                }
                 this.trustedHuman.router(req, res, next);
             });
             router.post('/pair', exchange, (req, res) => {
                 if (this.core.runner.draining) throw failure('HOST_DRAINING', 503);
                 const { token, id } = this.sessions.redeem(req.body, null, kind);
                 res.json({ token, deviceId: id, workspace });
+            });
+            // Only operator-bound desktop keys can renew. No online enrollment by bearer.
+            const renewalBinding = req => {
+                if (this.core.runner.draining) throw failure('HOST_DRAINING', 503);
+                const storageId = this.core.store.storageId;
+                const deviceId = req.body?.deviceId;
+                if (req.get('x-vcp-core-storage-id') !== storageId || typeof deviceId !== 'string' || !/^[a-f0-9-]{36}$/.test(deviceId))
+                    throw failure('PAIR_REQUIRED', 401);
+                const row = this.db.prepare('SELECT scopes FROM mobile_sessions WHERE id=?').get(deviceId);
+                const scopes = row && JSON.parse(row.scopes);
+                if (!scopes?.includes('desktop') || !scopes.includes('shared:' + workspace + ':read'))
+                    throw failure('PAIR_REQUIRED', 401);
+                return {origin:origin(req),storageId,deviceId};
+            };
+            router.post('/pair/challenge', exchange, (req,res) => {
+                const binding = renewalBinding(req);
+                res.json({challenge:sessions(req).pairRecovery.challenge(req.body, binding)});
+            });
+            router.post('/pair/recover', exchange, (req,res) => {
+                const binding = renewalBinding(req);
+                const token = randomBytes(32).toString('base64url');
+                const expires = sessions(req).pairRecovery.recover(req.body, digest(token), binding);
+                res.json({...binding, token, expires, serverTime:Date.now()});
             });
             router.get('/session', (req, res) => {
                 const actor = authorize(req, workspace, 'read');

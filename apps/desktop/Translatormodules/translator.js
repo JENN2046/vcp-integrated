@@ -32,8 +32,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const DEFAULT_TRANSLATOR_SETTINGS = { models: contract.models, stream: false };
 
     // 配置和状态变量
-    let vcpServerUrl = '';
-    let vcpApiKey = '';
+    let pairedCore = false;
+    let connection;
     let currentTheme = 'dark'; // 默认是暗色主题
     let abortController = null; // 用于中止 fetch 请求
     let translatorSettings = structuredClone(DEFAULT_TRANSLATOR_SETTINGS);
@@ -46,7 +46,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const normalizeTranslatorSettings = (settings = {}) => ({
         models: {
             ...DEFAULT_TRANSLATOR_SETTINGS.models,
-            ...(settings.models || {})
+            ...Object.fromEntries(Object.entries(settings.models || {}).filter(([key,value]) =>
+                !pairedCore || value !== contract.models[key]))
         },
         stream: Boolean(settings.stream)
     });
@@ -112,10 +113,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 从主进程加载 VCP 配置
     async function loadConfig() {
         try {
+            const current = await api.nativeAppRequest?.({});
+            if (current?.paired) {
+                pairedCore = true;
+                connection = {api};
+                if (current.defaultModel) DEFAULT_TRANSLATOR_SETTINGS.models = Object.fromEntries(
+                    Object.keys(contract.models).map(tier => [tier,current.defaultModel]));
+                return;
+            }
             const settings = await api.loadSettings();
             if (settings.vcpServerUrl && settings.vcpApiKey) {
-                vcpServerUrl = window.vcpServerRoutes.vcpChatUrl(settings.vcpServerUrl);
-                vcpApiKey = settings.vcpApiKey;
+                connection = {url: settings.vcpServerUrl, key: settings.vcpApiKey};
                 console.log('Translator config loaded successfully');
             } else {
                 console.error('Failed to load VCP config from settings.');
@@ -268,21 +276,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         translatedTextarea.classList.add('streaming');
 
         try {
-            const response = await fetch(vcpServerUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${vcpApiKey}`
-                },
-                body: JSON.stringify({
-                    messages: messages,
-                    model: modelConfig.model,
-                    temperature: modelConfig.temperature,
-                    max_tokens: 60000,
-                    stream: modelConfig.stream
-                }),
-                signal: signal
-            });
+            const response = await window.vcpServerRoutes.auxiliaryChat(connection, {
+                messages, model: modelConfig.model, temperature: modelConfig.temperature,
+                max_tokens: 60000, stream: modelConfig.stream
+            },signal);
 
             if (!response.ok) {
                 const errorText = await response.text();
@@ -323,7 +320,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             alert('请输入要翻译的文本。');
             return;
         }
-        if (!vcpServerUrl || !vcpApiKey) {
+        if (!connection) {
             alert('VCP 服务器 URL 或 API Key 未配置，请检查主程序设置。');
             return;
         }

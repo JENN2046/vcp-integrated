@@ -28,7 +28,14 @@
       </div>
     </Teleport>
 
-    <VcpAnimation />
+    <OverviewBrief :resources-available="!!dashboardState.systemData.value" :resources-error="dashboardState.systemReadError.value" :processes="dashboardState.pm2Data.value" :process-error="dashboardState.processReadError.value" />
+
+    <details class="native-brand-toggle" @toggle="showBrand = ($event.currentTarget as HTMLDetailsElement).open">
+      <summary>查看原版开场</summary>
+      <VcpAnimation v-if="showBrand" />
+    </details>
+
+    <h2 id="original-runtime-cards" tabindex="-1" class="native-dashboard-heading">运行卡片</h2>
 
     <!-- 加载状态 -->
     <div v-if="!catalogReady" class="dashboard-loading">
@@ -128,6 +135,7 @@ import {
   watch,
   type CSSProperties,
 } from "vue";
+import OverviewBrief from "@/features/operations-workbench/OverviewBrief.vue";
 import CardManager from "@/components/dashboard/CardManager.vue";
 import VcpAnimation from "@/components/dashboard/VcpAnimation.vue";
 import { getBuiltinDashboardCards } from "@/dashboard/core/builtinCards";
@@ -228,6 +236,7 @@ const dragOverId = ref<string | null>(null);
 const dropPlacement = ref<DashboardDropPlacement>("after");
 const dragGhost = shallowRef<{ label: string } | null>(null);
 const showManager = ref(false);
+const showBrand = ref(false);
 
 const activeCardOrder = computed(() => previewOrder.value ?? instances.value.map((item) => item.instanceId));
 const activeCardSizes = computed(() => {
@@ -763,6 +772,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.native-brand-toggle, .native-dashboard-heading, .dashboard-grid { max-width: 1100px; margin-inline: auto; }
+.native-brand-toggle { margin-block: -7px 14px; color: var(--secondary-text); }
+.native-brand-toggle summary { display: list-item; cursor: pointer; padding-block: 4px; font-size: .83rem; }
+.native-dashboard-heading { margin-block: 0 12px; font-size: 1rem; font-weight: 650; }
 .config-section {
   animation: fadeIn 0.5s ease-out;
 }
@@ -1175,14 +1188,9 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 767px) {
-  .dashboard-layout-actions {
-    align-items: stretch;
-  }
-
+  .dashboard-layout-actions { align-items: center; gap: 6px; }
   .dashboard-layout-manage,
-  .dashboard-layout-reset {
-    width: 100%;
-  }
+  .dashboard-layout-reset { width: auto; padding: 6px 8px; min-height: 34px; }
 
   .dashboard-grid {
     --dashboard-grid-column-gap: 14px;

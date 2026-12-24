@@ -29,7 +29,7 @@ async function read(folder) {
     try {
         handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
         const stat = await handle.stat();
-        if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid()) || stat.size > maxBytes || (stat.mode & 0o077) !== 0) {
+        if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid()) || stat.size > maxBytes || (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(file) : (stat.mode & 0o077) !== 0)) {
             throw new Error('Invalid native plugin state file.');
         }
         const state = JSON.parse(await handle.readFile('utf8'));
@@ -53,7 +53,7 @@ async function read(folder) {
 
 async function assertPrivateDirectory(root) {
     const stat = await fs.lstat(root);
-    if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 ||
+    if (!stat.isDirectory() || (process.platform==='win32' ? !require('@vcp/core-rules/windows-private').ownerOnly(root) : (stat.mode & 0o077) !== 0) ||
         (process.getuid && stat.uid !== process.getuid()) || await fs.realpath(root) !== path.resolve(root)) {
         throw new Error('Native plugin state directory must be private.');
     }
@@ -102,10 +102,25 @@ function contract(manifest) {
 
 function stateMatchesContract(manifest, previous) {
     if (contract(manifest) === previous) return true;
+    // Only the scope help text changed. Re-evaluate old settings with the
+    // stricter directory guard, without granting any additional roots.
+    if (manifest.name === 'ServerFileOperator' && manifest.configSchema?.ALLOWED_DIRECTORIES) {
+        const schema = manifest.configSchema;
+        const old = { ...schema.ALLOWED_DIRECTORIES, description: '逗号分隔的允许进行文件操作的目录绝对路径列表。留空表示允许所有。' };
+        if (contract({ ...manifest, configSchema: { ...schema, ALLOWED_DIRECTORIES: old } }) === previous) return true;
+    }
     // DailyNoteManager's archive command only extends the native action
     // catalog. Core still denies it, and HumanTool separately requires an
     // exact action grant. Existing enablement and config remain compatible.
     const commands = manifest.capabilities?.invocationCommands;
+    // Only the isolated resolver's read-only catalog entry changed. The
+    // workspace binding and per-call native authority remain mandatory.
+    if (manifest.name==='ProjectForge' && manifest.entryPoint?.script==='index.cjs' && Array.isArray(commands)) {
+        const prior=commands.filter(c=>c.command!=='ListWorkspaces');
+        return prior.length===commands.length-1 && previous===contract({
+            ...manifest, capabilities:{...manifest.capabilities,invocationCommands:prior}
+        });
+    }
     if (manifest.name !== 'DailyNoteManager' || !Array.isArray(commands)) return false;
     const beforeArchive = commands.filter(entry => entry.commandIdentifier !== 'archive');
     return beforeArchive.length === commands.length - 1 && contract({

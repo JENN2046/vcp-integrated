@@ -561,6 +561,7 @@ class ContextFoldingV2 {
                 max_tokens: 8000,
                 temperature: 0.3
             }, {
+                ...require('../../modules/modelTransport').axiosOptions(apiUrl),
                 headers: {
                     'Authorization': `Bearer ${apiKey}`,
                     'Content-Type': 'application/json'

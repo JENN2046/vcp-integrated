@@ -7,7 +7,7 @@ class RustAssistantAdapter {
     constructor(options = {}) {
         this.logger = options.logger || console;
         this.projectRoot = options.projectRoot || process.cwd();
-        this.port = options.port || 63791;
+        this.port = options.port || (process.env.VCPCHAT_REPAIR11 === '1' ? 63781 : 63791);
         this.debugMode = !!options.debugMode;
         this.process = null;
         this.pending = false;

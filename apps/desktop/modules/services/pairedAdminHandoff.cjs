@@ -1,0 +1,141 @@
+"use strict";
+
+const {randomBytes}=require("node:crypto");
+const {connect}=require("node:tls");
+const AUDIENCE="r3-admin-panel";
+const ISSUE="/core/api/r3-admin/handoff";
+const EXCHANGE="/core/api/r3-admin/session/exchange";
+const LANDING="/AdminPanel/base-config";
+const COOKIE="__Host-r3-admin";
+const TOKEN=/^[A-Za-z0-9_-]{43}$/;
+const ID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const LEAF=/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
+const fail=code=>Object.assign(Error(code),{code});
+
+function checkedIdentity(identity) {
+    let url;
+    try{url=new URL(identity?.origin);}catch{}
+    const remoteOwner=process.env.VCPCHAT_R3_ADMIN_ORIGIN;
+    const bound=remoteOwner && remoteOwner===identity?.origin &&
+        remoteOwner===process.env.VCPCHAT_CORE_REMOTE_ORIGIN &&
+        identity.storageId===process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID &&
+        identity.workspace===process.env.VCPCHAT_LOCAL_CORE_WORKSPACE;
+    if(!url||url.origin!==identity.origin||url.protocol!=="https:"||(remoteOwner?!bound:url.hostname!=="127.0.0.1")||
+        !/^[a-zA-Z0-9_-]{1,96}$/.test(identity.workspace||"")||
+        !ID.test(identity.storageId||"")||!ID.test(identity.deviceId||""))throw fail("R3_ADMIN_PAIR_REQUIRED");
+    return url;
+}
+
+// Observe a leaf through normal Node TLS verification and the already
+// authorized isolated CA if one was explicitly embedded in the app.
+function verifyLeaf(origin,ca) {
+    const endpoint=new URL(origin);
+    return new Promise((resolve,reject)=>{
+        const socket=connect({host:endpoint.hostname,...(require("node:net").isIP(endpoint.hostname)?{}:{servername:endpoint.hostname}),port:Number(endpoint.port||443),rejectUnauthorized:true,...(ca&&{ca})});
+        const stop=()=>{socket.destroy();reject(fail("R3_ADMIN_TLS_UNVERIFIED"));};
+        socket.once("error",stop);
+        socket.setTimeout(5000,stop);
+        socket.once("secureConnect",()=>{
+            const leaf=socket.getPeerCertificate()?.fingerprint256;
+            if(!socket.authorized||!LEAF.test(leaf||""))return stop();
+            socket.destroy();
+            resolve(leaf);
+        });
+    });
+}
+function parseCookie(response,at){
+    const values=response.headers.getSetCookie?.()??[];
+    const matching=values.length===1&&/^__Host-r3-admin=([A-Za-z0-9_-]{43}); Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=(\d+)$/.exec(values[0]);
+    if(!matching||Number(matching[2])<=0||Number(matching[2])>600)throw fail("R3_ADMIN_INVALID_SESSION");
+    return {value:matching[1],expiresAt:at+Number(matching[2])*1000};
+}
+async function json(response) {
+    if(!response?.ok||!response.headers.get("content-type")?.startsWith("application/json")||
+        Number(response.headers.get("content-length")||0)>4096||!response.body)
+        throw fail("R3_ADMIN_INVALID_SESSION");
+    const reader=response.body.getReader();
+    const chunks=[];
+    let size=0;
+    try {
+        for(;;){
+            const {value,done}=await reader.read();
+            if(done)break;
+            size+=value.byteLength;
+            if(size>4096){await reader.cancel();throw fail("R3_ADMIN_INVALID_SESSION");}
+            chunks.push(Buffer.from(value));
+        }
+        const v=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if(!v||typeof v!=="object"||Array.isArray(v))throw fail("R3_ADMIN_INVALID_SESSION");
+        return v;
+    } catch { throw fail("R3_ADMIN_INVALID_SESSION"); }
+    finally { reader.releaseLock(); }
+}
+function deadline(value,time,limit) {
+    if(!Number.isSafeInteger(value)||value<=time||value>time+limit)throw fail("R3_ADMIN_INVALID_SESSION");
+    return value;
+}
+
+// All session secrets stay within the native main process. The menu supplies
+// no URL, device id, bearer, ticket, cookie or flags from renderer input.
+async function beginPairedAdmin({identity,assertCurrent,request,certificate,clock=Date.now}) {
+    const origin=checkedIdentity(identity).origin;
+    assertCurrent();
+    try {
+        const leaf=await certificate(origin);
+        if(!LEAF.test(leaf||""))throw fail("R3_ADMIN_TLS_UNVERIFIED");
+        assertCurrent();
+        const clientProof=randomBytes(32).toString("base64url"), body={audience:AUDIENCE,clientProof};
+        const issue=await json(await request(ISSUE,body,true));
+        assertCurrent();
+        if(issue?.exchangePath!==EXCHANGE||!TOKEN.test(issue.ticket||""))throw fail("R3_ADMIN_INVALID_SESSION");
+        deadline(issue.expiresAt,clock(),30000);
+        const response=await request(EXCHANGE,{...body,ticket:issue.ticket},false);
+        assertCurrent();
+        const exchange=await json(response),time=clock();
+        const cookie=parseCookie(response,time);
+        if(exchange?.landingPath!==LANDING||!TOKEN.test(exchange.csrf||""))throw fail("R3_ADMIN_INVALID_SESSION");
+        const expiresAt=Math.min(deadline(exchange.expiresAt,time,600000),cookie.expiresAt);
+        assertCurrent();
+        return Object.freeze({identity:Object.freeze({...identity}),assertCurrent,leaf,origin,landingUrl:origin+LANDING,
+            cookie:cookie.value,csrf:exchange.csrf,expiresAt});
+    } catch(error) {
+        // Never propagate callbacks' messages/request bodies to IPC or stdout.
+        if(error?.code==="R3_ADMIN_TLS_UNVERIFIED"||error?.code==="R3_ADMIN_INVALID_SESSION"||
+            error?.code==="R3_ADMIN_PAIR_REQUIRED"||error?.code==="R3_ADMIN_CONNECTION_CHANGED")throw fail(error.code);
+        throw fail(error?.status===401||error?.status===403 ? "R3_ADMIN_OWNER_REQUIRED" : "R3_ADMIN_UNAVAILABLE");
+    }
+}
+// Both remote windows use the same TLS pin, but have separate partitions
+// and navigation boundaries. VTrade renews through the desktop session.
+function pinPartition(partition,access){
+    const {X509Certificate}=require("node:crypto");
+    const host=new URL(access.origin).hostname;
+    partition.setCertificateVerifyProc((request,done)=>{
+        let leaf;
+        try{leaf=new X509Certificate(request.certificate.data).fingerprint256;}catch{}
+        done(request.hostname===host&&leaf&&leaf===access.leaf?0:-2);
+    });
+    partition.setPermissionCheckHandler(()=>false);
+    partition.setPermissionRequestHandler((_contents,_permission,done)=>done(false));
+}
+function sessionHeaders(access,method,source={},attachCookie=true){
+    access.assertCurrent();
+    if(access.expiresAt<=Date.now())throw fail("R3_ADMIN_SESSION_EXPIRED");
+    const headers={...source};
+    const write=!["GET","HEAD"].includes(method);
+    for(const key of Object.keys(headers)){
+        const name=key.toLowerCase();
+        if(name==="authorization"||name==="x-r3-admin-csrf"||(attachCookie&&name==="cookie"))delete headers[key];
+        if(write&&name==="origin"){
+            if(headers[key]!==access.origin)throw fail("R3_ADMIN_ORIGIN_DENIED");
+            delete headers[key];
+        }
+    }
+    if(attachCookie)headers.Cookie=COOKIE+"="+access.cookie;
+    if(write){
+        headers.Origin=access.origin;
+        headers["X-R3-Admin-CSRF"]=access.csrf;
+    }
+    return headers;
+}
+module.exports={beginPairedAdmin,verifyLeaf,COOKIE,pinPartition,sessionHeaders};

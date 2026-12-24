@@ -2,7 +2,7 @@
     "name": "ChromeBridge",
     "displayName": "Chrome 浏览器桥接器",
     "version": "2.4.0",
-    "description": "混合插件：让 AI 观察并操作 Chrome。2.4 在统一页面图与 Grounded Markdown 中增加正文图片和视频画面语义标注；AI 可按 IMG* 或严格图片 ID 获取局部视觉内容，并以标准 OpenAI image_url Data URL 返回，同时过滤广告、Logo、头像、图标和非正文侧栏图片。",
+    "description": "Chrome 网页操作（不读取用户电脑文件）。2.4 在统一页面图与 Grounded Markdown 中增加正文图片和视频画面语义标注；AI 可按 IMG* 或严格图片 ID 获取局部视觉内容，并以标准 OpenAI image_url Data URL 返回，同时过滤广告、Logo、头像、图标和非正文侧栏图片。",
     "pluginType": "hybridservice",
     "entryPoint": {
         "script": "ChromeBridge.js"

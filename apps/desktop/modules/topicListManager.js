@@ -38,6 +38,46 @@ window.topicListManager = (() => {
     let draggingTopic = false;
     let activityDuringDrag = false;
     let stopTopicActivity = null;
+    let stopDirectory = null, directoryEpoch = 0, queuedDirectory;
+    function observeDirectory() {
+        stopDirectory?.();
+        const epoch = ++directoryEpoch;
+        queuedDirectory = null;
+        stopDirectory = electronAPI.onSharedDirectoryChanged?.(change => {
+            const selected = currentSelectedItemRef?.get?.();
+            if (epoch !== directoryEpoch || !selected || !['agent','group'].includes(change?.ownerType) ||
+                change.ownerType !== selected.type || change.ownerId !== selected.id) return;
+            if (!change.core) {
+                const owner = (selected.config || selected).__nativeSyncSharedBase?.sharedId;
+                if (change.kind !== 'topic' || !/^[A-Za-z0-9_-]{1,200}$/.test(change.topicId || '') ||
+                    change.id !== change.topicId || !change.sharedId || !change.ownerSharedId ||
+                    (owner && owner !== change.ownerSharedId)) return;
+            }
+            // Notifications are invalidations only. Read native config after
+            // the writer commits, coalescing bursts for the same selection.
+            const target = selected.type + ':' + selected.id;
+            if (queuedDirectory === target) return;
+            queuedDirectory = target;
+            return Promise.resolve().then(() => {
+                if (epoch !== directoryEpoch || queuedDirectory !== target) return;
+                queuedDirectory = null;
+                const now = currentSelectedItemRef.get();
+                if (now?.id !== change.ownerId || now.type !== change.ownerType) return;
+                snapshotDirty = true;
+                if (!isTopicSurfaceVisible() || !topicListContainer.closest('.sidebar') &&
+                    topicListContainer.id === 'tabContentTopics' && !topicListContainer.classList.contains('active')) return;
+                if (draggingTopic) { activityDuringDrag = true; return; }
+                const editing = topicListContainer.querySelector('.topic-title-edit-input');
+                if (editing) {
+                    editing.addEventListener('blur', () => {
+                        if (epoch === directoryEpoch && snapshotDirty) void loadTopicList();
+                    }, { once: true });
+                    return;
+                }
+                return loadTopicList({ sortChanged: true });
+            }).catch(() => console.warn('[TopicListManager] Directory refresh pending'));
+        });
+    }
     let activityTimes = new Map();
 
     const TOPIC_OVERSCAN = 8;
@@ -157,6 +197,7 @@ window.topicListManager = (() => {
         }
         stopTopicActivity?.();
         stopTopicActivity = electronAPI.onTopicActivityChanged?.(onTopicActivityChanged);
+        observeDirectory();
 
         chatRepositorySubscription?.();
         chatRepositorySubscription = null;
@@ -448,7 +489,21 @@ window.topicListManager = (() => {
         li.dataset.countLoaded = 'true';
     }
 
-    function loadTopicMessageCount(li) {
+    function refreshTopicMessageCount(event) {
+        const itemId = event?.ownerId || event?.itemId || event?.agentId || event?.groupId;
+        const selected = currentSelectedItemRef?.get();
+        const itemType = event?.ownerType || event?.itemType || (selected?.id === itemId ? selected.type : null);
+        if (!itemId || !itemType || !event?.topicId) return;
+        topicSummaryCache.delete(JSON.stringify([itemType, itemId, event.topicId]));
+        for (const li of topicListContainer?.querySelectorAll('.topic-item') || []) {
+            if (li.dataset.itemId !== itemId || li.dataset.itemType !== itemType || li.dataset.topicId !== event.topicId) continue;
+            li.__countRevision = (li.__countRevision || 0) + 1;
+            li.dataset.countLoaded = 'false';
+            loadTopicMessageCount(li);
+        }
+    }
+
+    function loadTopicMessageCount(li, retry = true) {
         if (!isTopicSurfaceVisible() || !li?.isConnected || li.dataset.countLoaded === 'true' || li.dataset.countLoading === 'true') return;
         const key = JSON.stringify([li.dataset.itemType, li.dataset.itemId, li.dataset.topicId]);
         const cached = topicSummaryCache.get(key);
@@ -457,7 +512,7 @@ window.topicListManager = (() => {
             return;
         }
         li.dataset.countLoading = 'true';
-        countQueue.push({ li, key, generation: topicListRenderGeneration });
+        countQueue.push({ li, key, generation: topicListRenderGeneration, retry });
         drainTopicCountQueue();
     }
 
@@ -467,9 +522,15 @@ window.topicListManager = (() => {
             const { li, key, generation } = job;
             if (generation !== topicListRenderGeneration || !li.isConnected || !isTopicSurfaceVisible()) continue;
             activeCountReads++;
-            const isCurrent = () => generation === topicListRenderGeneration && li.isConnected && isTopicSurfaceVisible();
+            const revision = li.__countRevision || 0;
+            const ownsRow = () => generation === topicListRenderGeneration && li.isConnected && isTopicSurfaceVisible();
+            const isCurrent = () => ownsRow() && revision === (li.__countRevision || 0);
             Promise.resolve().then(() => getHistory(li.dataset.itemId, li.dataset.itemType, li.dataset.topicId)).then(async history => {
                 if (!isCurrent()) return;
+                if (job.retry && history?.error === 'HISTORY_SCOPE_TRANSITION_PENDING') {
+                    setTimeout(() => { if (isCurrent()) loadTopicMessageCount(li, false); }, 80);
+                    return;
+                }
                 if (!Array.isArray(history)) throw new Error('Invalid topic history');
                 await clearStalePersistentUnreadMarker(li.__topicData, li.dataset.itemId, history);
                 if (!isCurrent()) return;
@@ -483,6 +544,8 @@ window.topicListManager = (() => {
             }).finally(() => {
                 li.dataset.countLoading = 'false';
                 activeCountReads--;
+                // Coalesce changes during this read. Never display an older count.
+                if (ownsRow() && !isCurrent()) loadTopicMessageCount(li);
                 drainTopicCountQueue();
             });
         }
@@ -524,11 +587,20 @@ window.topicListManager = (() => {
         return result;
     }
 
+    // A native desktop clock may be slightly ahead of Core. For ordering
+    // only, use the original topic ID when Core left creation time unknown.
+    function topicOrderTime(topic, now) {
+        if (topic.createdAt != null) return Number(topic.createdAt) || 0;
+        const match = /^topic_(\d{13})_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.exec(topic.id);
+        return match && Number(match[1]) <= now + 60000 ? Number(match[1]) : 0;
+    }
+
     function sortTopics(topics) {
+        const now = Date.now();
         if (topicSortMode === 'manual') return keepPinnedPositions(topics);
         return keepPinnedPositions([...topics].sort((a, b) =>
             (topicSortMode === 'activity' && ((activityTimes.get(b.id) || 0) - (activityTimes.get(a.id) || 0)))
-            || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)));
+            || topicOrderTime(b, now) - topicOrderTime(a, now)));
     }
 
     function onTopicActivityChanged({ itemId, itemType, topicId, time }) {
@@ -1427,6 +1499,7 @@ window.topicListManager = (() => {
                 writeSortPreference(manualKey, '1');
                 topicSortMode = 'manual';
                 syncSortBell();
+                const reloadAfterSave = activityDuringDrag;
                 activityDuringDrag = false;
                 availableTopics = reordered;
                 displayedTopics.splice(0, displayedTopics.length, ...reordered);
@@ -1442,6 +1515,7 @@ window.topicListManager = (() => {
                     }
 
                     if (!result?.success) throw new Error(result?.error || '未知错误');
+                    if (reloadAfterSave) void loadTopicList();
                 } catch (error) {
                     if (sortGeneration === topicListRenderGeneration && topicSortMode === 'manual') {
                         writeSortPreference(manualKey, previousPreference);
@@ -2051,6 +2125,10 @@ window.topicListManager = (() => {
     }
 
     function dispose() {
+        directoryEpoch++;
+        stopDirectory?.();
+        stopDirectory = null;
+        queuedDirectory = null;
         management?.dispose?.();
         stopTopicActivity?.();
         stopTopicActivity = null;
@@ -2085,6 +2163,7 @@ window.topicListManager = (() => {
         handleExportTopic,
         setupMouseShortcuts,
         updateTopicMessageCount,
+        refreshTopicMessageCount,
         dispose
     };
 })();

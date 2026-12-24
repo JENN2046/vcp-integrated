@@ -1,6 +1,6 @@
 'use strict';
 
-function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeStickers, pluginManager, timedQueue,
+function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, modelCatalog, nativeStickers, pluginManager, timedQueue,
     env = process.env }, jsoDingTalk) {
     const directory = env.VCP_CORE_DATA_DIR, configuredWorkspace = env.VCP_CORE_WORKSPACE;
     if (!directory && !configuredWorkspace && !env.VCP_CORE_MODE) return null;
@@ -36,6 +36,10 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
         recoveryAdvice: env.VCP_CORE_RECOVERY_ADVICE === '1',
         defaultAgentModel: env.VCP_CORE_DEFAULT_AGENT_MODEL,
         ...(remote && { remoteConfig: { origin: remoteOrigin, publicOrigin: env.VCP_CORE_PUBLIC_ORIGIN, hours, speech }, nativeStickers }) });
+    if (remote && env.VCP_CORE_R3_NATIVE_OWNER && !env.VCP_CORE_PUBLIC_ORIGIN) {
+        if (pluginManager) pluginManager.scopedChatRoomViewer = true;
+        core.clientEnvironment = require('./clientEnvironment').forOwner(core, env.VCP_CORE_R3_NATIVE_OWNER);
+    }
     if (timedQueue && pluginManager) {
         const fs = require('node:fs');
         const path = require('node:path');
@@ -43,11 +47,20 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
         let queue;
         try { queue = fs.realpathSync(timedQueue); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
+        // A versioned cloud install has a read-only release tree. Keep Core
+        // jobs with the persistent database, not inside a replaceable version.
+        if (env.VCP_CORE_R3_PERSISTENT==='1' && queue && path.relative(path.dirname(state),queue).startsWith('..')) {
+            const dir=path.join(state,'timed-contacts');
+            fs.mkdirSync(dir,{recursive:true,mode:0o700});
+            queue=fs.realpathSync(dir);
+            if(queue!==dir)throw Error('INVALID_CORE_TIMED_QUEUE');
+        }
         const relative = queue && path.relative(path.dirname(state), queue);
         const scoped = relative && !relative.startsWith('..') && !path.isAbsolute(relative);
         if (scoped) {
             core.timedTasks = require('./timedTasks').createTimedTasks({
                 queue, results: path.join(state, 'timed-results'), pluginManager,
+                getActivity:()=>core.commitments?.progress?.activity,
                 resolveTopic: (work, speaker) => core.resolveAcceptedTopic(work, speaker), findWork: id => core.store.work(id),
                 findInvocation: (id, workId) => core.store.db.prepare(
                     'SELECT plugin_name, status FROM work_invocations WHERE id=? AND work_id=?'
@@ -60,14 +73,12 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
                     coreMemory: (name, args, config) => core.memoryTool(topic, name, args, config),
                     coreAA: core.runner.assistantContext(work, topic, signal, fence)
                 }),
-                recordDispatch: (work, event) => core.store.db.prepare(
-                    "INSERT INTO work_invocations (id,work_id,plugin_name,record_id,status) VALUES(?,?,?,?,'dispatched')"
-                ).run(event.invocationId, work.id, event.pluginName, event.recordId),
+                recordDispatch: (work, event) => require('./fileEffectFence').record(core.store, work, event, core.commitments?.progress),
                 settleDispatch: (work, event) => {
                     const saved = core.store.db.prepare(
-                        "UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'"
+                        "UPDATE work_invocations SET status=?,result_json=?,error_code=?,effect_scope_json=coalesce(?,effect_scope_json) WHERE id=? AND work_id=? AND status='dispatched'"
                     ).run(event.outcome, event.value === undefined ? null : JSON.stringify(event.value),
-                        event.errorCode, event.invocationId, work.id);
+                        event.errorCode, event.fileEffect ? JSON.stringify(event.fileEffect) : null, event.invocationId, work.id);
                     if (saved.changes !== 1) throw require('./store').failure('TOOL_SETTLEMENT_FENCED');
                 },
                 observe: (key, type, value) => core.runner.publish(key, type, value),
@@ -89,6 +100,90 @@ function startCoreHost({ app, chat, listenHost, serverKey, modelCatalog, nativeS
             // Authority recovery failure must close only the trusted surface.
             console.error('[Core] Trusted client admission unavailable:', error.code || error.message);
         }
+        if (env.VCP_R3_ANCHOR_LOST==='1') core.commitmentUnavailable=true;
+        const localEnrollment = env.VCP_R3_ISOLATED_ENROLLMENT==='1' && env.VCP_CORE_R3_DEVICE_ID===undefined &&
+            env.VCP_CORE_R3_HOME && process.send &&
+            !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
+        function bindAdmin(){
+            // The listener verifies either private launcher IPC or the bound PM2 ingress.
+            if (env.VCP_R3_LOCAL_PAIRED_ADMIN!=='1' || env.VCP_CORE_PUBLIC_ORIGIN ||
+                typeof r3AdminTlsIngress!=='function') return;
+            const protocol=require('../modules/modelConnections/pairedAdmin.cjs').attachCoreOwnerAdmin(
+                core.remote,{listener:r3AdminTlsIngress});
+            if(!protocol)return;
+            core.remote.pairedAdmin=protocol;
+            core.pairedAdminNative=protocol.nativeAuthority;
+            core.pairedAdminAssets=require('../modules/modelConnections/adminAssets.cjs').createAdminAssets({
+                authority:protocol.authority,logout:protocol.logout,assetRoot:require('node:path').join(__dirname,'../AdminPanel-Vue/dist')
+            });
+        }
+        let enrollmentFailure;
+        if (env.VCP_CORE_R3_HOME && (!localEnrollment || env.VCP_CORE_R3_FINGERPRINT)) {
+            try { require('../modules/commitments/host').attach(core,remoteOrigin,env); }
+            catch (error) {
+                core.commitmentUnavailable = true;
+                // Preserve independent revocation if only the responsibility database
+                // is absent. A rejected authority pair or source cannot report ready.
+                if (error.code!=='COMMITMENT_STORE_MISSING') enrollmentFailure='identity-mismatch';
+                console.warn('[Core] R3 chat unavailable', error.code || error.name);
+            }
+        }
+        if (localEnrollment) {
+            // Only the private launcher pipe can propose the public fingerprint.
+            // The native keyring holder must still prove possession over HTTPS.
+            core.remote.isolatedEnrollment = true;
+            let fingerprint=env.VCP_CORE_R3_FINGERPRINT;
+            const listen=msg=>{
+                if (!process.connected || core.runner.draining) return;
+                if (msg?.kind==='enrollment' && /^[a-f0-9]{64}$/.test(msg.fingerprint)) {
+                    try {
+                        if (!fingerprint && !core.commitmentUnavailable && !core.commitments && !core.remote.trustedHuman) {
+                            const native=require('../modules/commitments/host');
+                            let device;
+                            if(env.VCP_R3_LOCAL_SIGNER_BINDING==='1'){
+                                if(msg.storageId!==core.store.storageId || msg.workspace!==core.workspace ||
+                                    msg.ownerId!==env.VCP_CORE_R3_NATIVE_OWNER || msg.origin!==remoteOrigin)throw Error('R3_OWNER_SCOPE');
+                                device={deviceId:msg.deviceId,ownerId:msg.ownerId};
+                                for(const scope of ['read','execute','config'])core.remote.live('desktop:'+device.deviceId,scope);
+                            }
+                            native.provision(core,remoteOrigin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,
+                                msg.fingerprint,undefined,env.VCP_CORE_R3_PERSISTENT==='1',device);
+                            fingerprint=msg.fingerprint;
+                            native.attach(core,remoteOrigin,{...env,VCP_CORE_R3_FINGERPRINT:fingerprint,
+                                ...(device && {VCP_CORE_R3_LOCAL_OWNER_ID:device.deviceId})});
+                            core.remoteDesktopRouter=core.remote.router('desktop');
+                        }
+                        // A verified signer can revoke itself even when the separate
+                        // responsibility store is unavailable. Never open a new enrollment then.
+                        if(fingerprint===msg.fingerprint && (core.commitments ||
+                            core.remote.trustedHuman?.admission.store.enrollmentStatus(fingerprint,'vcp_chat.c2.r3')==='enrolled'))
+                            process.send({kind:'registration-ready',fingerprint});
+                    } catch(error) {
+                        core.commitmentUnavailable=true;
+                        enrollmentFailure='identity-mismatch';
+                        console.error('[Core] Isolated enrollment unavailable', error.code||error.name);
+                    }
+                } else if (msg?.kind==='r3:status' && /^[0-9a-f-]{36}$/.test(msg.id)) {
+                    const health=require('../modules/commitments/health').readHealth(core,fingerprint);
+                    if(enrollmentFailure)health.authority=enrollmentFailure;
+                    else if(!fingerprint)health.authority='not-enrolled';
+                    else if(env.VCP_CORE_R3_PERSISTENT==='1' && health.authority==='not-enrolled'){
+                        try{
+                            if(core.remote.trustedHuman?.admission.store.snapshot().clients.some(client=>
+                                client.publicKeyFingerprint===fingerprint && client.enrollmentState==='REVOKED'))
+                                health.authority='revoked';
+                        }catch{health.authority='unverified';}
+                    }
+                    process.send({kind:'r3:status-result',id:msg.id,health});
+                }
+            };
+            process.on('message',listen);
+            core.closeIsolatedStatus=()=>process.off('message',listen);
+        } else if (env.VCP_CORE_R3_STATUS_IPC === '1' && env.VCP_CORE_R3_HOME && process.send &&
+            !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY) {
+            core.closeIsolatedStatus = require('../modules/commitments/health').listen(core, env.VCP_CORE_R3_FINGERPRINT);
+        }
+        bindAdmin();
         core.remoteDesktopRouter = core.remote.router('desktop');
         core.remoteMobileRouter = core.remote.router('mobile');
     }
@@ -112,9 +207,10 @@ async function startServerCoreHost(options, streamDependencies) {
     const jsoDingTalk = env.VCP_JSO_DINGTALK_ENABLED === '1'
         ? require('../modules/jsoDingTalkStartup').jsoDingTalkStartupConfig(env, streamDependencies) : undefined;
     const core = startCoreHost(options, jsoDingTalk);
-    if (!jsoDingTalk) return core;
+    if (!core) return core;
     try {
-        await core.jsoDingTalk.startStream();
+        core.local.ruleAuthoring.ensureDeployed(core.historyDeleted);
+        if (jsoDingTalk) await core.jsoDingTalk.startStream();
         return core;
     } catch (error) {
         await core.close();

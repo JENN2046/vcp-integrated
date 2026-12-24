@@ -143,7 +143,7 @@ impl WarpedFieldIndex {
         config.validate()?;
         let ids=r.ints()?;
         let n=ids.len();
-        if n<2 || n>u32::MAX as usize || ids.contains(&0)
+        if n==0 || n>u32::MAX as usize || ids.contains(&0)
             || ids.iter().collect::<std::collections::HashSet<_>>().len()!=n {
             return Err(invalid("snapshot node identities"));
         }
@@ -181,7 +181,8 @@ impl WarpedFieldIndex {
         }
         let index=Self {dim,ids,slots,meta,store,mean_axis,table,graph,offsets,entries,
             config,direction_landmarks,shell_landmarks,retired:Vec::new()};
-        if index.connectivity()!=(n,0) { return Err(invalid("snapshot graph connectivity")); }
+        // A single training node is reachable from itself and has no incoming edge.
+        if index.connectivity()!=(n,usize::from(n==1)) { return Err(invalid("snapshot graph connectivity")); }
         Ok(index)
     }
 

@@ -8,8 +8,7 @@ const STORAGE_KEYS = {
 const PRESET_FILTERS = ['IP', 'TOOL', 'RAG', 'POST', 'PLUGIN', 'ERROR'];
 const POLL_INTERVAL_MS = 1800;
 
-let serverBaseUrl = '';
-let apiAuthHeader = '';
+let admin = null;
 let allLines = [];
 let currentOffset = 0;
 let currentLogPath = '';
@@ -49,7 +48,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     setupEvents();
 
     await initAuthAndServer();
-    if (serverBaseUrl && apiAuthHeader) {
+    if (admin) {
         await fetchLog({ incremental: false, silent: false });
         startPolling();
     }
@@ -173,25 +172,7 @@ function setupEvents() {
 async function initAuthAndServer() {
     setStatus('正在读取 VCP 设置...');
     try {
-        const settings = await api?.loadSettings?.();
-        if (!settings?.vcpServerUrl) {
-            setStatus('未配置 VCP 服务器 URL');
-            showToast('请先在主设置中配置 VCP 服务器 URL');
-            return;
-        }
-
-        serverBaseUrl = globalThis.vcpServerRoutes.normalizeVcpServerUrl(settings.vcpServerUrl);
-        if (!serverBaseUrl) throw new Error('Invalid VCP server address');
-        if (!serverBaseUrl.endsWith('/')) serverBaseUrl += '/';
-
-        const forumConfig = await api?.loadForumConfig?.();
-        if (!forumConfig?.username || !forumConfig?.password) {
-            setStatus('缺少论坛管理员凭据');
-            showToast('未找到论坛模块登录配置，请先在论坛模块登录并保存凭据');
-            return;
-        }
-
-        apiAuthHeader = `Basic ${btoa(`${forumConfig.username}:${forumConfig.password}`)}`;
+        admin = await globalThis.vcpServerRoutes.adminConnection(api);
         setStatus('已连接配置，准备读取日志');
     } catch (error) {
         console.error('[LogCenter] Init failed:', error);
@@ -210,27 +191,15 @@ function startPolling() {
 }
 
 async function fetchLog({ incremental, silent }) {
-    if (!serverBaseUrl || !apiAuthHeader || isLoading) return;
+    if (isLoading || !admin) return;
     isLoading = true;
     elements.refreshBtn?.classList.add('spinning');
 
     try {
         if (!silent) setStatus(incremental ? '正在增量刷新...' : '正在读取日志...');
 
-        const endpoint = new URL(`${serverBaseUrl}admin_api/server-log`);
-        if (incremental) {
-            endpoint.searchParams.set('incremental', 'true');
-            endpoint.searchParams.set('offset', String(currentOffset || 0));
-        }
-
-        const response = await fetch(endpoint.toString(), {
-            method: 'GET',
-            headers: {
-                Authorization: apiAuthHeader,
-                'Content-Type': 'application/json'
-            }
-        });
-
+        const query = incremental ? '?incremental=true&offset=' + encodeURIComponent(currentOffset || 0) : '';
+        const response = await admin.request('/server-log' + query);
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
             throw new Error(data.error || data.details || `HTTP ${response.status}`);
@@ -285,19 +254,11 @@ function closeClearConfirmModal() {
 }
 
 async function clearServerLog() {
-    if (!serverBaseUrl || !apiAuthHeader) return;
+    if (!admin) return;
 
     try {
         setStatus('正在清空日志...');
-        const response = await fetch(`${serverBaseUrl}admin_api/server-log/clear`, {
-            method: 'POST',
-            headers: {
-                Authorization: apiAuthHeader,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({})
-        });
-
+        const response = await admin.request('/server-log/clear', {method:'POST',body:'{}'});
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
             throw new Error(data.error || data.details || `HTTP ${response.status}`);

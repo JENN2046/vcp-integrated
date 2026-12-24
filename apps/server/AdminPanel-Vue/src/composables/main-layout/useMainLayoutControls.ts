@@ -6,7 +6,7 @@ export function useMainLayoutControls() {
   const appStore = useAppStore();
   const isMobileMenuOpen = ref(false);
   const isImmersiveMode = computed(() => appStore.isImmersiveMode);
-  const isSidebarCollapsed = useLocalStorage<boolean>("sidebarCollapsed", false);
+  const isSidebarCollapsed = useLocalStorage<boolean>("sidebarCollapsed", true);
   const isHoveringSidebar = ref(false);
   const isHoverEnabled = ref(false);
   const isCommandPaletteOpen = ref(false);

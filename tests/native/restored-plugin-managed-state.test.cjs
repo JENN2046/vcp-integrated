@@ -115,3 +115,38 @@ test('DailyHot passes default query parameters to its bundled source', async t =
     assert.equal(fold.vcp_dynamic_fold, true);
     assert.match(fold.fold_blocks[0].content, /VCP DailyHot verified headline/);
 });
+
+test('Memo admin actions use native diary contracts and never dispatch a renderer-selected command', async t => {
+    const server = process.env.VCP_TEST_SERVER;
+    assert.ok(server, 'Run inside the isolated native host suite');
+    const express = require('node:module').createRequire(path.join(server,'server.js'))('express');
+    const root = await mkdtemp(path.join(os.tmpdir(), 'memo-admin-'));
+    t.after(() => rm(root, { recursive:true, force:true }));
+    const calls = [];
+    let external = false;
+    const pluginManager = {
+        getPlugin: name => ({name, pluginSource: external ? 'external' : 'local'}),
+        processToolCall: async (name,args) => {
+            calls.push({name,args});
+            return {status:'success', result:'fixture'};
+        }
+    };
+    const app = express();
+    app.use(express.json());
+    app.use(require(path.join(server,'routes/admin/dailyNotes'))({dailyNoteRootPath:root,pluginManager}));
+    const http = app.listen(0,'127.0.0.1');
+    await require('node:events').once(http,'listening');
+    t.after(()=>new Promise(resolve=>http.close(resolve)));
+    const post = (route,body) => fetch('http://127.0.0.1:'+http.address().port+'/dailynotes/'+route,
+        {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    assert.equal((await post('create',{})).status,400);
+    const input={maid:'fixture',Content:'synthetic',Date:'2026-12-23'};
+    assert.equal((await post('create',{...input,command:'archive',tool:'other'})).status,200);
+    assert.equal((await post('semantic-search',{query:'fixture',k:999})).status,200);
+    assert.deepEqual(calls[0],{name:'DailyNote',args:{command:'create',...input}});
+    assert.equal(calls[1].name,'LightMemo');
+    assert.equal(calls[1].args.k,10);
+    external=true;
+    assert.equal((await post('create',input)).status,503);
+    assert.equal(calls.length,2);
+});

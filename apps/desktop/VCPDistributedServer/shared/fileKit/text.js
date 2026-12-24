@@ -65,11 +65,28 @@ function detectEncoding(buffer) {
         return { encoding: 'utf-16be', bom: true, confidence: 'bom' };
     }
     try {
-        const chardet = require('chardet');
+        const chardet = require(require.resolve('chardet', {
+            paths: [require('node:path').join(__dirname, '../../Plugin/FileOperator'), __dirname]
+        }));
         return { encoding: chardet.detect(buffer.subarray(0, 4096)) || 'utf-8', bom: false, confidence: 'chardet' };
     } catch (_e) {
         return { encoding: 'utf-8', bom: false, confidence: 'fallback' };
     }
+}
+
+// Detection is advisory. Never silently select a legacy code page for an arbitrary byte stream.
+function decodeText(buffer, encoding = 'utf8') {
+    const label = String(encoding).trim().toLowerCase();
+    if (['utf-8', 'utf8', 'gbk', 'gb2312', 'gb18030', 'big5', 'utf-16be'].includes(label)) {
+        try {
+            return new TextDecoder(label, { fatal: true, ignoreBOM: true }).decode(buffer);
+        } catch (error) {
+            const info = detectEncoding(buffer);
+            const hint = info.confidence === 'fallback' ? '无可靠编码探测结果' : '探测提示 ' + info.encoding;
+            throw Error('无法按 ' + label + ' 解码，' + hint + '。请按来源指定 encoding，如 gb18030 或 big5。');
+        }
+    }
+    return buffer.toString(encoding);
 }
 
 /**
@@ -208,6 +225,7 @@ module.exports = {
     lineEndingName,
     createLineEndingHelper,
     detectEncoding,
+    decodeText,
     parseLineRange,
     splitLines,
     joinLines,

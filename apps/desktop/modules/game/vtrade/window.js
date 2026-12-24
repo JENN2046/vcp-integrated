@@ -16,21 +16,36 @@ function within(url, origin) {
 }
 
 async function open(client) {
-    const { url, origin, authorization } = await client.pageUrl();
+    const { url, origin, authorization, pairedApps } = await client.pageUrl();
     if (current && !current.isDestroyed()) {
         if (current.isMinimized()) current.restore();
         current.show();
         current.focus();
         return current;
     }
-    const scoped = session.fromPartition(PARTITION);
-    scoped.webRequest.onBeforeSendHeaders({ urls: [`${origin}/admin_api/vtrade/*`] }, (details, callback) => {
+    const partition = pairedApps ? 'vcp-vtrade-' + require('node:crypto').randomUUID() : PARTITION;
+    const scoped = session.fromPartition(partition);
+    if (pairedApps) {
+        const { pinPartition, sessionHeaders } = require('../../services/pairedAdminHandoff.cjs');
+        const initial = await pairedApps.session();
+        pinPartition(scoped, initial);
+        scoped.webRequest.onBeforeRequest((details, done) => done({cancel: !within(details.url, origin)}));
+        scoped.webRequest.onBeforeSendHeaders(async (details, done) => {
+            try {
+                initial.assertCurrent();
+                const access = await pairedApps.session();
+                if (!within(details.url, origin) || origin !== access.origin || initial.leaf !== access.leaf)
+                    return done({cancel: true});
+                done({requestHeaders: sessionHeaders(access, details.method, details.requestHeaders)});
+            } catch { done({cancel: true}); }
+        });
+    } else scoped.webRequest.onBeforeSendHeaders({ urls: [`${origin}/admin_api/vtrade/*`] }, (details, callback) => {
         callback({ requestHeaders: { ...details.requestHeaders, Authorization: authorization } });
     });
     const win = new BrowserWindow({
         width: 1440, height: 900, minWidth: 720, minHeight: 520,
         title: 'VTrade 对决', backgroundColor: '#0b0d10', show: false,
-        webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
+        webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
     current = win;
     win.setMenu(null);

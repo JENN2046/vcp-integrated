@@ -18,6 +18,9 @@ const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的�
 const ToolApprovalManager = require('./modules/toolApprovalManager');
 const nativePluginState = require('./modules/nativePluginState');
 const nativeExecution = require('./modules/requestExecutionContext');
+const { localScope, digest, receiptFor, fileEffect, delegatedEffect, supplementLocalEffect } = require('./modules/fileOperationReceipt');
+const runtimeIssues = new WeakMap();
+const configSources = new WeakMap();
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult, containsProtectedCredentials } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
@@ -43,7 +46,7 @@ const {
 const { ToolLifecycleVcpInfo } = require('./modules/toolLifecycleVcpInfo');
 const {
     createDefaultDependencyBridgeRegistry,
-    createDefaultExecutionBridgeRegistry
+    createDefaultExecutionBridgeRegistry, coreHistoryTools
 } = require('./modules/pluginBridgeRegistry');
 const jevThirdPartyRegistry = require('./modules/jevThirdPartyRegistry');
 
@@ -299,6 +302,7 @@ class PluginManager extends EventEmitter {
     async _getDecryptedAuthCode() {
         try {
             const authCodePath = path.join(__dirname, 'Plugin', 'UserAuth', 'code.bin');
+            if (nativeExecution.isCoreTurn() && !this._adminConfigured()) return null;
             // 物理文件缺失自愈：通知 UserAuth 插件更新以同步内存占位符与磁盘文件
             if (!fsSync.existsSync(authCodePath)) {
                 console.warn('[PluginManager] Plugin/UserAuth/code.bin 缺失，正在触发自愈生成...');
@@ -374,7 +378,10 @@ class PluginManager extends EventEmitter {
                 const expectedType = (typeof schemaEntry === 'object' && schemaEntry !== null)
                     ? schemaEntry.type
                     : schemaEntry;
-                const resolved = this._resolvePluginEnvRawValue(key, pluginSpecificEnv, allowGlobalEnvFallback && !trust.isReservedEnv(key) ? globalEnv : {});
+                // An explicitly empty resource grant must not inherit a broader host default.
+                const inherit = allowGlobalEnvFallback && !trust.isReservedEnv(key) &&
+                    !(key === 'ALLOWED_DIRECTORIES' && Object.hasOwn(pluginSpecificEnv, key));
+                const resolved = this._resolvePluginEnvRawValue(key, pluginSpecificEnv, inherit ? globalEnv : {});
                 if (!resolved.found) {
                     continue;
                 }
@@ -852,6 +859,8 @@ class PluginManager extends EventEmitter {
                 : record.managedState?.configText !== undefined
                     ? nativePluginState.parseConfig(record.managedState.configText, nativeManifest)
                     : await this._loadPluginEnvConfig(record.pluginPath, manifest.name);
+            configSources.set(manifest, record.source === 'external' ? 'host' :
+                record.managedState?.configText !== undefined ? 'managed' : 'plugin');
             manifests.push(manifest);
         }
 
@@ -908,6 +917,7 @@ class PluginManager extends EventEmitter {
                     this.serviceModules.set(manifest.name, { manifest, module });
                 }
             } catch (error) {
+                runtimeIssues.set(manifest, 'MODULE_LOAD_FAILED');
                 failures.push({ plugin: manifest.name, phase: 'module-load' });
                 console.error(`[PluginManager] Error loading module for ${manifest.name}:`, scrubPluginDiagnosticText(error.message));
             }
@@ -1055,6 +1065,9 @@ class PluginManager extends EventEmitter {
             console.error(`[PluginManager] Error executing static plugin ${plugin.name} script:`, error.message);
             executionError = error;
         }
+
+        if (executionError) runtimeIssues.set(plugin, 'STATIC_REFRESH_FAILED');
+        else runtimeIssues.delete(plugin);
 
         if (plugin.capabilities && plugin.capabilities.systemPromptPlaceholders) {
             plugin.capabilities.systemPromptPlaceholders.forEach(ph => {
@@ -1410,6 +1423,8 @@ class PluginManager extends EventEmitter {
             job.cancel();
         }
         this.scheduledJobs.clear();
+        // The approval policy watcher belongs to this manager, not to an individual Core.
+        await this.toolApprovalManager?.shutdown();
         console.log('[PluginManager] All plugin shutdown processes initiated and scheduled jobs cancelled.'); // Keep
     }
 
@@ -1616,6 +1631,7 @@ class PluginManager extends EventEmitter {
                     }
                     await module.initialize(initialConfig, dependencies);
                 } catch (e) {
+                    runtimeIssues.set(manifest, 'INITIALIZE_FAILED');
                     failures.push({ plugin: manifest.name, phase: 'initialize' });
                     console.error(`[PluginManager] Error initializing module for ${manifest.name}:`,
                         scrubPluginDiagnosticText(e?.message || String(e)));
@@ -1653,6 +1669,50 @@ class PluginManager extends EventEmitter {
             else console.error('[PluginManager] Plugin discovery failed; JEV entries cleared.');
         }
         return failures;
+    }
+
+    _adminConfigured() {
+        const source = this.plugins.get('UserAuth');
+        return source?.basePath === path.join(__dirname, 'Plugin/UserAuth') &&
+            !source.isDistributed && !this._isExternalPluginManifest(source) &&
+            !runtimeIssues.has(source) && fsSync.existsSync(path.join(source.basePath, 'code.bin'));
+    }
+
+    _toolBinding(plugin) {
+        if (plugin.isDistributed && plugin.serverId) return plugin.registrationId;
+        if (plugin.requiresAdmin) return this._adminConfigured() ? 'admin-configured' : 'admin-unavailable';
+        return localScope(plugin, () => this._getPluginConfig(plugin))?.revision;
+    }
+
+    captureToolBindings(target) {
+        const plugins = require('./modules/nodeToolScope').pluginsForDevice(this, target);
+        return Object.fromEntries([...plugins].map(([name, plugin]) => [name, this._toolBinding(plugin)])
+            .filter(([, binding]) => binding));
+    }
+
+    requestToolScope() {
+        return require('./modules/nodeToolScope').createNodeToolScope(this);
+    }
+
+    toolAvailability(plugin) {
+        const remote = plugin.isDistributed && plugin.serverId;
+        const scope = remote ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin));
+        const issue = runtimeIssues.get(plugin) ||
+            (plugin.requiresAdmin && !this._adminConfigured() ? 'USER_AUTH_UNAVAILABLE' :
+                scope && scope.state !== 'ready' ? 'FILE_SCOPE_' + scope.state.toUpperCase() : undefined);
+        const target = remote
+            ? `桌面连接 ${digest(plugin.serverId).slice(0, 8)}，${plugin.platform}，工作区 ${scope?.revision?.slice(0, 8) || '未声明'}`
+            : this._isExternalPluginManifest(plugin) ? '服务端外部插件' : '服务端';
+        const reason = issue === 'USER_AUTH_UNAVAILABLE' ? '缺少 UserAuth 管理认证，普通审批无法替代' :
+            issue?.startsWith('FILE_SCOPE_') ? '缺少有效文件目录授权' : issue;
+        return {
+            source: remote ? 'desktop' : configSources.get(plugin) || 'plugin',
+            location: target, issue, requiresAdmin: !!plugin.requiresAdmin,
+            ...(scope && { scope: scope.state, revision: scope.revision }),
+            summary: `${target}（已登记，执行时复核权限）` +
+                (scope ? ' 仅可操作已授权目录。' : '') +
+                (reason ? ` ${reason}，请先核对配置，勿重复请求。` : plugin.requiresAdmin ? ' 另需管理认证。' : '')
+        };
     }
 
     buildVCPDescription() {
@@ -1694,7 +1754,7 @@ class PluginManager extends EventEmitter {
 
                 if (pluginSpecificDescriptions.length > 0) {
                     const placeholderKey = `VCP${plugin.name}`;
-                    const fullDescriptionForPlugin = pluginSpecificDescriptions.join('\n\n');
+                    const fullDescriptionForPlugin = this.toolAvailability(plugin).summary + '\n' + pluginSpecificDescriptions.join('\n\n');
                     this.individualPluginDescriptions.set(placeholderKey, fullDescriptionForPlugin);
                     overallLog.push(`  - Generated description for {{${placeholderKey}}} (Length: ${fullDescriptionForPlugin.length})`);
                 }
@@ -1829,9 +1889,83 @@ class PluginManager extends EventEmitter {
     //     return this.vcpDescription;
     // }
 
+    // The UI and signed turns use the same live native registrations. The
+    // catalog is descriptive. Only the actual resource check authorizes use.
+    scopedRoute(name) {
+        if (coreHistoryTools.includes(name) && nativeExecution.currentCoreMemory()) return {history:true};
+        const plugin=this.getPlugin(name);
+        const service=this.getServiceModule(name);
+        if (plugin?.communication?.protocol==='direct' && !plugin.isDistributed &&
+            typeof service?.assertCoreAuthority==='function') return {plugin,service};
+        return null;
+    }
+
+    // Discovery can only narrow the signed scope. Direct tools still need
+    // a live resource grant at the actual dispatch, after ordinary approval.
+    describeResearchTools(scope) {
+        const tools=[];
+        const request=Object.freeze({...scope,access:'read'});
+        for(const [name,plugin] of this.plugins) {
+            if(!/^[a-zA-Z0-9_.-]{1,128}$/.test(name) || coreHistoryTools.includes(name) || plugin.name!==name || plugin.isDistributed ||
+                plugin.communication?.protocol!=='direct')continue;
+            const service=this.scopedRoute(name)?.service;
+            if(typeof service?.describeResearchScope!=='function' || typeof service.processToolCall!=='function' ||
+                this.toolAvailability(plugin).issue)continue;
+            // These two transports own native evidence and peer identity.
+            // A matching manifest name cannot substitute a different module.
+            if(name==='R3Source' && service!==require.cache[require.resolve('./Plugin/R3Source/index.cjs')]?.exports ||
+                name==='AgentAssistant' && service!==require.cache[require.resolve('./Plugin/AgentAssistant/AgentAssistant')]?.exports)
+                continue;
+            try {
+                const info=service.describeResearchScope(request);
+                if(info)tools.push({name,info});
+            } catch { /* An unavailable extension cannot supply a grant. */ }
+        }
+        // This virtual transport resolves the previous report of the same
+        // grant, never the desktop's unrestricted history search.
+        if(coreHistoryTools.includes('TopicMemo'))tools.push({name:'TopicMemo',info:{previousReport:true}});
+        return tools;
+    }
+
+    describeCoreTools(scope, bindings) {
+        const tools=[];
+        for (const name of new Set([...coreHistoryTools,...this.plugins.keys()])) {
+            const route=this.scopedRoute(name);
+            if (!route) continue;
+            if (route.history) {
+                const authority=nativeExecution.currentCoreNativeAuthority();
+                if (authority?.allows(name,authority.agentId,{track:false}))
+                    tools.push({name,info:require('./core/memoryQuery').help[name],owner:authority.agentId});
+                continue;
+            }
+            const {plugin,service}=route;
+            try {
+                if (typeof service.processToolCall!=='function' || this.toolAvailability(plugin).issue) continue;
+                const declared=plugin.capabilities?.invocationCommands || plugin.description;
+                const info=service.describeScope ? service.describeScope(Object.freeze({...scope}),declared) :
+                    scope.personal ? null : declared;
+                if (info && (!Array.isArray(info)||info.length)) {
+                    bindings?.set(name,service);
+                    tools.push({name,info});
+                }
+            } catch { /* Missing optional descriptions cannot stall the other native tools. */ }
+        }
+        return tools;
+    }
+
+    assertScopedTool(name,args,scope) {
+        const route=this.scopedRoute(name);
+        if (!route) throw Object.assign(Error('R3_RESOURCE_UNBOUND'),{code:'R3_RESOURCE_UNBOUND'});
+        route.service?.assertDelegation?.(args,scope);
+    }
+
     getPlugin(name) {
-        const coreMemory = ['DeepMemo', 'TopicMemo'].includes(name) && nativeExecution.currentCoreMemory();
-        return this.plugins.get(name) || ((name === 'TopicSponsor' && nativeExecution.currentCoreSponsor() || coreMemory)
+        const coreMemory = coreHistoryTools.includes(name) && nativeExecution.currentCoreMemory();
+        const target = nativeExecution.currentNotificationTarget();
+        const registered = target && !coreMemory && !(name === 'TopicSponsor' && nativeExecution.currentCoreSponsor())
+            ? require('./modules/nodeToolScope').pluginsForDevice(this, target).get(name)
+            : this.plugins.get(name);
+        return registered || ((name === 'TopicSponsor' && nativeExecution.currentCoreSponsor() || coreMemory)
             ? { name, pluginType: 'hybridservice', isDistributed: true, communication: { protocol: 'direct' } }
             : undefined);
     }
@@ -1962,6 +2096,7 @@ class PluginManager extends EventEmitter {
             throw require('./core/nativeCapabilityGrants').denied();
         }
         nativeExecution.assertToolsAllowed(toolName, toolArgs, { indirect: !!executionOptions?.archeryNoReply });
+        nativeExecution.currentResearch()?.claim(toolName,toolArgs);
         const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
         const managedToolCallRecord = shouldManageToolCallRecord
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
@@ -2011,6 +2146,29 @@ class PluginManager extends EventEmitter {
 
         const maidNameFromArgs = toolArgs && toolArgs.maid ? toolArgs.maid : null;
         const pluginSpecificArgs = { ...toolArgs };
+        const binding = this._toolBinding(plugin);
+        const bindings = nativeExecution.toolBindings();
+        // These Core routes never send to a registered desktop. A registration
+        // change cannot replace their server-authorized memory or topic owner.
+        const localRoute = nativeExecution.isCoreTurn() && (
+            (['DeepMemo', 'TopicMemo'].includes(toolName) && nativeExecution.currentCoreMemory()) ||
+            (toolName === 'TopicSponsor' && nativeExecution.currentCoreSponsor()));
+        const sameTarget = () => !!localRoute || (!binding || (this.getPlugin(toolName) === plugin && this._toolBinding(plugin) === binding)) &&
+            (bindings ? (Object.hasOwn(bindings, toolName) ? bindings[toolName] : undefined) === binding
+                : !binding || !nativeExecution.isCoreTurn());
+        const refuse = message => {
+            const error = new Error(message);
+            toolCallRecordStore.finishRecord(managedToolCallRecord, { success: false, result: { plugin_execution_error: message }, error });
+            throw error;
+        };
+        if (!sameTarget()) refuse('TOOL_TARGET_CHANGED: 原设备或授权目录已变化，未派发。');
+        const attempts = nativeExecution.rejectedToolAttempts();
+        const attemptKey = binding && digest([toolName, binding, pluginSpecificArgs]);
+        if (attemptKey && attempts?.has(attemptKey)) refuse('TOOL_ALREADY_FAILED: 请核对目标或改用其他已授权路径。');
+        if (nativeExecution.isCoreTurn()) {
+            const available = this.toolAvailability(plugin);
+            if (available.issue && available.issue !== 'STATIC_REFRESH_FAILED') refuse(available.issue + ': ' + available.summary);
+        }
 
         if (maidNameFromArgs && sourceNode) {
             console.log(`[VCPToolUse]来自${sourceNode}节点(${requestIp || '未知IP'})的${maidNameFromArgs}调用了${toolName}`);
@@ -2041,6 +2199,17 @@ class PluginManager extends EventEmitter {
         const directService = plugin.isDistributed ? null : this.serviceModules?.get(toolName)?.module;
         const resourceAuthority = nativeExecution.isCoreTurn() && typeof directService?.assertCoreAuthority === 'function'
             ? await directService.assertCoreAuthority(pluginSpecificArgs) : null;
+        const research = nativeExecution.currentResearch();
+        research?.checkRoute(toolName,pluginSpecificArgs,directService,resourceAuthority);
+        if (nativeExecution.readOnlyNow() && !this.scopedRoute(toolName)?.history &&
+            (!this.scopedRoute(toolName)?.service || resourceAuthority?.access!=='read'))
+            throw require('./core/nativeCapabilityGrants').denied();
+        const delegated = nativeExecution.currentDelegation();
+        if (delegated && !this.scopedRoute(toolName)?.history && (!resourceAuthority || resourceAuthority.space!==delegated.space ||
+            !(resourceAuthority.access==='read'||resourceAuthority.access==='edit'&&delegated.access==='edit'&&
+                (!delegated.mayEdit||delegated.mayEdit(directService))))) {
+            throw require('./core/nativeCapabilityGrants').denied();
+        }
         const personalFolder = plugin.communication?.protocol === 'direct' && this.toolApprovalManager.config?.enabled &&
             resourceAuthority?.folder && nativeExecution.currentCoreNativeAuthority()?.ownsDiary(resourceAuthority.folder)
             ? resourceAuthority.folder : undefined;
@@ -2208,6 +2377,9 @@ class PluginManager extends EventEmitter {
         this.toolLifecycleVcpInfo.emit(lifecycleContext, 'start');
 
         try {
+            const fileScope = nativeExecution.isCoreTurn() && (plugin.isDistributed
+                ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin)));
+            const transportEffect = fileEffect(fileScope, pluginSpecificArgs);
             const executionContext = {
                 toolName,
                 requestIp,
@@ -2215,12 +2387,33 @@ class PluginManager extends EventEmitter {
                 pluginName: toolName,
                 executionOptions,
                 signal: nativeExecution.currentSignal(),
-                ...(nativeExecution.isCoreTurn() && { dispatchTransport: dispatch => invokeDirect(invocation => {
-                    if (authorizedRecordIds) nativeExecution.authorizeToolRecords(authorizedRecordIds);
-                    return dispatch(invocation);
-                }) }),
+                ...(nativeExecution.isCoreTurn() && { dispatchTransport: dispatch => invokeDirect((invocation, acknowledge) => {
+                    if (!sameTarget()) {
+                        acknowledge({ errorCode: 'TOOL_NOT_SENT', value: { stage: 'target_changed' } });
+                        throw new Error('TOOL_TARGET_CHANGED');
+                    }
+                    if (authorizedRecordIds) {
+                        const record = nativeExecution.authorizeToolRecords(authorizedRecordIds);
+                        if (record !== true) {
+                            const { formatReturnPage } = require('./Plugin/ToolCallRecordQuery/toolCallRecordReportFormatter');
+                            const result = formatReturnPage(record, pluginSpecificArgs);
+                            acknowledge({ errorCode: 'TOOL_READ_RETURNED' });
+                            return { status: 'success', result };
+                        }
+                    }
+                    return dispatch(invocation, (stage, items, status) => {
+                        const receipt = stage === 'not_sent' ? { errorCode: 'TOOL_NOT_SENT', value: { stage } }
+                            : receiptFor(pluginSpecificArgs, items, status, stage);
+                        if (receipt.errorCode === 'TOOL_PARTIAL' && stage === 'stdio' && !plugin.isDistributed && fileScope?.directories) {
+                            receipt.fileEffect = supplementLocalEffect(transportEffect, items);
+                        }
+                        if (receipt.errorCode === 'TOOL_READ_FAILED' || receipt.errorCode === 'TOOL_NOT_SENT') attempts?.add(attemptKey);
+                        acknowledge(receipt);
+                    });
+                }, transportEffect), fileScope,
+                }),
                 webSocketServer: this.webSocketServer,
-                ...(['DeepMemo', 'TopicMemo'].includes(toolName) && nativeExecution.currentCoreMemory() && {
+                ...(coreHistoryTools.includes(toolName) && nativeExecution.currentCoreMemory() && {
                     executeCoreMemory: args => invokeDirect(() => nativeExecution.currentCoreMemory()(
                         toolName, args, this._getPluginConfig(plugin)))
                 }),
@@ -2240,6 +2433,15 @@ class PluginManager extends EventEmitter {
                 getServiceModule: name => this.getServiceModule(name),
                 getDecryptedAuthCode: () => this._getDecryptedAuthCode(),
                 executeDirectWithTimeout: (...args) => invokeDirect(() => {
+                    research?.checkRoute(args[1],args[3],args[2],resourceAuthority,true);
+                    if (delegated) {
+                        const route=this.scopedRoute(toolName);
+                        if (!route || route.service!==directService || args[1]!==toolName ||
+                            args[2]!==directService || args[3]!==pluginSpecificArgs) {
+                            throw require('./core/nativeCapabilityGrants').denied();
+                        }
+                        resourceAuthority.recheck?.();
+                    }
                     const execute = () => this._executeDirectToolCallWithTimeout(...args);
                     if (personalFolder && !assertSignedApproval) {
                         if (args[1] !== toolName || args[2] !== directService || args[3] !== pluginSpecificArgs ||
@@ -2258,7 +2460,7 @@ class PluginManager extends EventEmitter {
                     nativeExecution.assertDispatch();
                     resourceAuthority?.recheck?.();
                     return nativeExecution.withTrustedToolApproval(assertDispatchApproval, execute);
-                }),
+                }, delegatedEffect(delegated, resourceAuthority, directService, pluginSpecificArgs)),
                 executeStdio: (...args) => this.executePlugin(...args),
                 triggerSleepDream: (...args) => this._tryTriggerDreamForVCPSleep(...args),
                 filterFuzzyDiff,
@@ -2474,6 +2676,11 @@ class PluginManager extends EventEmitter {
 
         const pluginConfig = this._getPluginConfig(plugin);
         const additionalEnv = {};
+        const fileScope = localScope(plugin, () => pluginConfig);
+        if (fileScope) {
+            additionalEnv.VCP_FILE_SCOPE = fileScope.revision;
+            additionalEnv.VCP_CAPTURE_FILE_IDENTITY = nativeExecution.isCoreTurn() ? '1' : '0';
+        }
         if (this.projectBasePath) {
             additionalEnv.PROJECT_BASE_PATH = this.projectBasePath;
         } else {
@@ -3087,7 +3294,8 @@ class PluginManager extends EventEmitter {
         console.log('[PluginManager] Service plugins initialized.'); // Keep
     }
     // --- 新增分布式插件管理方法 ---
-    registerDistributedTools(serverId, tools) {
+    registerDistributedTools(serverId, tools, transport = {}) {
+        const registrations = new Map();
         if (this.debugMode) console.log(`[PluginManager] Registering ${tools.length} tools from distributed server: ${serverId}`);
         for (const toolManifest of tools) {
             if (!toolManifest.name || !toolManifest.pluginType || !toolManifest.entryPoint) {
@@ -3107,6 +3315,9 @@ class PluginManager extends EventEmitter {
             const normalizedManifest = { ...toolManifest };
             normalizedManifest.isDistributed = true;
             normalizedManifest.serverId = serverId;
+            normalizedManifest.registrationId = require('node:crypto').randomUUID();
+            normalizedManifest.platform = ['linux', 'win32', 'darwin'].includes(transport.platform) ? transport.platform : '未知平台';
+            normalizedManifest.fileScope = normalizedManifest.name === 'FileOperator' ? transport.fileScope : undefined;
 
             // 在显示名称前加上[云端]前缀（避免重连或重复注册时叠加前缀）
             const rawDisplayName = String(normalizedManifest.displayName || normalizedManifest.name);
@@ -3114,6 +3325,7 @@ class PluginManager extends EventEmitter {
                 ? rawDisplayName
                 : `[云端] ${rawDisplayName}`;
 
+            registrations.set(normalizedManifest.name, normalizedManifest);
             this.plugins.set(normalizedManifest.name, normalizedManifest);
             console.log(`[PluginManager] Registered distributed tool: ${normalizedManifest.displayName} (${normalizedManifest.name}) from ${serverId}`);
         }
@@ -3121,6 +3333,7 @@ class PluginManager extends EventEmitter {
         this.buildVCPDescription();
         this._scheduleJevRegistryRebuild('distributed_register');
         this.emit('tools_changed', { reason: 'distributed_register', serverId });
+        return registrations;
     }
 
     unregisterAllDistributedTools(serverId) {
@@ -3266,6 +3479,7 @@ class PluginManager extends EventEmitter {
             pluginType: manifest.pluginType || 'unknown',
             enabled,
             status: enabled ? 'enabled' : 'disabled',
+            ...(enabled && { availability: this.toolAvailability(manifest) }),
             origin: isDistributed ? 'cloud' : 'local',
             isDistributed,
             serverId: manifest.serverId || null,

@@ -1,8 +1,6 @@
 // Plugin/ImageProcessor/image-processor.js
-const fs = require('fs').promises;
-const path = require('path');
 const crypto = require('crypto');
-const Database = require('better-sqlite3');
+const { openCache } = require('./mediaCache');
 
 // 多模态配置真相源（JSON 优先 > config.env），支持热更新
 let multiModalConfigStore = null;
@@ -13,6 +11,7 @@ try {
 }
 
 let db = null;
+const translating = new Map();
 let pluginConfig = {};
 let fetchInstance = null; // Cache fetch instance
 
@@ -27,7 +26,7 @@ function mergeWithJsonStore(baseConfig) {
         const merged = { ...baseConfig };
         // 字符串/数字字段：JSON 中存在且非空才覆盖，避免空字符串污染
         const overrideKeys = [
-            'MultiModalModel',
+            'MultiModalModel', 'MultiModalAudioModel', 'MultiModalVideoModel',
             'MultiModalPrompt',
             'MediaInsertPrompt',
             'MultiModalModelOutputMaxTokens',
@@ -53,33 +52,16 @@ function mergeWithJsonStore(baseConfig) {
 
 async function getFetch() {
     if (!fetchInstance) {
-        const { default: fetch } = await import('node-fetch');
+        const fetch = require('../../modules/modelTransport').fetchImpl;
         fetchInstance = fetch;
     }
     return fetchInstance;
 }
 
-// --- Database Initialization ---
-function initDatabase() {
-    try {
-        const dbPath = path.join(__dirname, 'multimodal_cache.sqlite');
-        db = new Database(dbPath);
-        db.pragma('journal_mode = WAL');
-        db.pragma('synchronous = NORMAL');
-        db.exec(`
-            CREATE TABLE IF NOT EXISTS multimodal_cache (
-                hash TEXT PRIMARY KEY,
-                base64 TEXT NOT NULL,
-                description TEXT,
-                mime_type TEXT,
-                timestamp TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_cache_description ON multimodal_cache(description);
-        `);
-        console.log(`[MultiModalProcessor] SQLite database initialized at ${dbPath}`);
-    } catch (error) {
-        console.error('[MultiModalProcessor] Failed to initialize SQLite database:', error);
-    }
+function disableCache(error) {
+    db?.close();
+    db = null;
+    console.warn('[MultiModalProcessor] SQLite cache disabled:', error.code || error.message);
 }
 
 // --- Debug logging ---
@@ -103,32 +85,60 @@ function normalizeUrl(url) {
     return url.replace(/^(https?:\/\/)localhost([:/].*|$)/i, '$1127.0.0.1$2');
 }
 
+// A lookup never starts a translation or opens a second database. Confirm
+// the exact original media as well as its native index key.
+function cachedDescription(uri, hash = calculateHash(uri)) {
+    try {
+        const text = db?.prepare('SELECT description FROM multimodal_cache WHERE hash = ? AND base64 = ?')
+            .get(hash, uri)?.description;
+        return typeof text === 'string' && text.trim() ? text : undefined;
+    } catch (error) {
+        disableCache(error);
+    }
+}
+
 async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexForLabel, currentConfig) {
-    const fetch = await getFetch();
     const base64PrefixPattern = /^data:(image|audio|video)\/[^;]+;base64,/;
-    const pureBase64Data = base64DataWithPrefix.replace(base64PrefixPattern, '');
+    const {model, part} = require('./mediaInput').mediaInput(base64DataWithPrefix, currentConfig);
     const mediaMimeType = (base64DataWithPrefix.match(base64PrefixPattern) || ['data:application/octet-stream;base64,'])[0].replace('base64,', '');
 
     const hash = calculateHash(base64DataWithPrefix);
     
-    // Check SQLite cache
-    try {
-        const cachedRow = db.prepare('SELECT description FROM multimodal_cache WHERE hash = ?').get(hash);
-        if (cachedRow) {
-            console.log(`[MultiModalProcessor] Cache hit (hash: ${hash}) for media ${mediaIndexForLabel + 1}.`);
-            return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${cachedRow.description}]`;
-        }
-    } catch (dbError) {
-        console.error('[MultiModalProcessor] DB Query error:', dbError);
+    const cached = cachedDescription(base64DataWithPrefix, hash);
+    if (cached) {
+        console.log(`[MultiModalProcessor] Cache hit (hash: ${hash}) for media ${mediaIndexForLabel + 1}.`);
+        return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${cached}]`;
     }
 
-    console.log(`[MultiModalProcessor] Translating media ${mediaIndexForLabel + 1} (hash: ${hash})...`);
-    if (!currentConfig.MultiModalModel || !currentConfig.MultiModalPrompt || !currentConfig.API_Key || !currentConfig.API_URL) {
+    if (!model || !currentConfig.MultiModalPrompt || !currentConfig.API_Key || !currentConfig.API_URL) {
         console.error('[MultiModalProcessor] Multimodal translation config incomplete.');
         return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: 多模态数据转译服务配置不完整]`;
     }
 
     const apiUrl = normalizeUrl(currentConfig.API_URL);
+    // Recovery may arrive after dispatch but before SQLite has a description.
+    // Share the pending inference, never the per-message label or a failed cache entry.
+    const key = JSON.stringify([hash, apiUrl, model, currentConfig.MultiModalPrompt,
+        currentConfig.MultiModalModelOutputMaxTokens, currentConfig.MultiModalModelThinkingBudget]);
+    let pending = translating.get(key);
+    if (!pending) {
+        console.log(`[MultiModalProcessor] Translating media ${mediaIndexForLabel + 1} (hash: ${hash})...`);
+        pending = translate({apiUrl, model, part, currentConfig, hash, base64DataWithPrefix,
+            mediaMimeType, mediaIndexForLabel, cache: db});
+        translating.set(key, pending);
+    } else {
+        console.log(`[MultiModalProcessor] Joining pending translation (hash: ${hash}).`);
+    }
+    try {
+        return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${await pending}]`;
+    } finally {
+        if (translating.get(key) === pending) translating.delete(key);
+    }
+}
+
+async function translate({apiUrl, model, part, currentConfig, hash, base64DataWithPrefix,
+    mediaMimeType, mediaIndexForLabel, cache}) {
+    const fetch = await getFetch();
     const maxRetries = 3;
     let attempt = 0;
     let lastError = null;
@@ -137,12 +147,12 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
         attempt++;
         try {
             const payload = {
-                model: currentConfig.MultiModalModel,
+                model,
                 messages: [{
                     role: "user",
                     content: [
                         { type: "text", text: currentConfig.MultiModalPrompt },
-                        { type: "image_url", image_url: { url: `${mediaMimeType}base64,${pureBase64Data}` } }
+                        part
                     ]
                 }],
                 max_tokens: currentConfig.MultiModalModelOutputMaxTokens || 50000,
@@ -160,32 +170,41 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
                     'Connection': attempt > 1 ? 'keep-alive' : 'close' 
                 },
                 body: JSON.stringify(payload),
-                timeout: 60000 // 60s timeout for large images/busy servers
+                signal: AbortSignal.timeout(90000)
             });
 
             if (!fetchResponse.ok) {
-                const errorText = await fetchResponse.text();
-                throw new Error(`API call failed (attempt ${attempt}): ${fetchResponse.status} - ${errorText}`);
+                fetchResponse.body?.destroy();
+                lastError = new Error(`Media API HTTP ${fetchResponse.status}`);
+                if ([400, 401, 403, 404, 413, 415, 422].includes(fetchResponse.status)) break;
+                throw lastError;
             }
 
             const result = await fetchResponse.json();
+            if (result.usage) {
+                const {prompt_tokens, completion_tokens, total_tokens, prompt_tokens_details} = result.usage;
+                console.log('[MultiModalProcessor] Usage', JSON.stringify({
+                    hash, model, prompt_tokens, completion_tokens, total_tokens,
+                    cached_tokens: prompt_tokens_details?.cached_tokens
+                }));
+            }
             const description = result.choices?.[0]?.message?.content?.trim();
 
             if (description && description.length >= 20) {
                 const cleanedDescription = description.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
                 
                 // Save to SQLite
-                try {
+                if (db && db === cache) try {
                     db.prepare(`
                         INSERT OR REPLACE INTO multimodal_cache (hash, base64, description, mime_type, timestamp)
                         VALUES (?, ?, ?, ?, ?)
                     `).run(hash, base64DataWithPrefix, cleanedDescription, mediaMimeType, new Date().toISOString());
                     debugLog(`Saved to cache: ${hash}`);
                 } catch (dbSaveError) {
-                    console.error('[MultiModalProcessor] DB Save error:', dbSaveError);
+                    disableCache(dbSaveError);
                 }
 
-                return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${cleanedDescription}]`;
+                return cleanedDescription;
             } else if (description) {
                 lastError = new Error(`Description too short (length: ${description.length}, attempt ${attempt}).`);
             } else {
@@ -206,16 +225,25 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
         }
         if (attempt < maxRetries) await new Promise(resolve => setTimeout(resolve, 500));
     }
-    console.error(`[MultiModalProcessor] Failed to translate media ${mediaIndexForLabel + 1} after ${maxRetries} attempts.`);
-    return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: 多模态数据转译失败: ${lastError ? lastError.message.substring(0, 100) : '未知错误'}]`;
+    console.error(`[MultiModalProcessor] Failed to translate media ${mediaIndexForLabel + 1} after ${attempt} attempts.`);
+    return `多模态数据转译失败: ${lastError ? lastError.message.substring(0, 100) : '未知错误'}`;
 }
 
 module.exports = {
+    cachedDescription,
     async initialize(initialConfig = {}) {
+        translating.clear();
         pluginConfig = initialConfig; 
-        initDatabase();
+        db?.close();
+        db = null;
+        try {
+            db = openCache();
+            console.log('[MultiModalProcessor] SQLite connected.');
+        } catch (error) {
+            disableCache(error);
+        }
         await getFetch(); // Pre-warm fetch instance
-        console.log('[MultiModalProcessor] Initialized and SQLite connected.');
+
     },
 
     async processMessages(messages, requestConfig = {}) {
@@ -273,8 +301,10 @@ module.exports = {
     },
 
     async shutdown() {
+        translating.clear();
         if (db) {
             db.close();
+            db = null;
             console.log('[MultiModalProcessor] SQLite connection closed.');
         }
     }

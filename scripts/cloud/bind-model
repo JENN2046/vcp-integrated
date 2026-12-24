@@ -1,0 +1,12 @@
+#!/bin/bash
+# One-time provisioning on the dedicated VM, only from an operator's TTY.
+set -euo pipefail
+umask 077
+ulimit -c 0
+base=/mnt/datadisk0/r3-cloud-1216/next-1217
+[[ $(hostname) == VM-0-12-ubuntu && $(id -un) == ubuntu ]] || exit 2
+cd "$base"
+current/product.sh volumes >/dev/null
+# The shared test binding is provisioned by its owner, never by this build.
+echo 'CloudNext 使用已获授权的宿主测试接口。本入口仅核对目录，不写入认证材料。'
+exec current/product.sh models

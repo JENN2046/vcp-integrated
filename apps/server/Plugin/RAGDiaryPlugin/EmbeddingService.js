@@ -158,6 +158,19 @@ async function getBatchEmbeddingsCached(host, texts, options = {}) {
     return results;
 }
 
+// Only the final assistant text can be known ahead of the next turn. Keep
+// projection, cache keys, in-flight sharing and expiry identical to a live read.
+async function prefetchReply(host, content) {
+    if (typeof content !== 'string' || !content.trim()) return;
+    const sanitizer = require('../NativeSync/nativeRules/modules/contextSanitizer');
+    const { stripHiddenToolResults } = require('@vcp/core-rules/renderer/toolResultRegions');
+    const visible = sanitizer.stripThoughtChains(stripHiddenToolResults(content));
+    if (!visible.trim() || /data:[^,\s]+;base64,|<<<\s*\[TOOL_REQUEST\]|<think(?:ing)?>|\[\[VCP调用结果信息汇总:/i.test(visible)) return;
+    const text = host.sanitizeForEmbedding(visible, 'assistant');
+    if (!text) return;
+    return host.getSingleEmbeddingCached(text, { contextRole: 'assistant' });
+}
+
 async function getSingleEmbeddingCached(host, text, options = {}) {
     const signal = options?.signal || null;
     if (signal?.aborted) {
@@ -202,11 +215,13 @@ async function getSingleEmbeddingCached(host, text, options = {}) {
     const cacheKey = host.cacheManager.generateKey({ text: normalizedText });
     const cached = host.cacheManager.get('embedding', cacheKey);
     if (cached) {
+        if (options.stats) options.stats.source = 'hit';
         host._rememberEmbeddingText(cacheKey, normalizedText);
         return cached;
     }
 
     if (host.pendingEmbeddingRequests.has(cacheKey)) {
+        if (options.stats) options.stats.source = 'pending';
         return await awaitWithSignal(host.pendingEmbeddingRequests.get(cacheKey));
     }
 
@@ -215,6 +230,7 @@ async function getSingleEmbeddingCached(host, text, options = {}) {
     // 避免 RAG 主链路与 DynamicFold 对同一段 AI 发言重复向量化。
     const fuzzyMatch = host._findFuzzyEmbeddingFromCache(normalizedText);
     if (fuzzyMatch && fuzzyMatch.vector) {
+        if (options.stats) options.stats.source = 'fuzzy';
         host.cacheManager.set('embedding', cacheKey, fuzzyMatch.vector);
         host._rememberEmbeddingText(cacheKey, normalizedText);
         console.log(
@@ -226,6 +242,7 @@ async function getSingleEmbeddingCached(host, text, options = {}) {
 
     // 共享单飞请求不绑定单个调用方的取消信号：调用侧通过 awaitWithSignal 0ms 脱钩，
     // 在途向量请求继续静默收割入库供重发/模糊匹配复用，同时避免误杀搭便车的并发请求。
+    if (options.stats) options.stats.source = 'request';
     const requestPromise = (async () => {
         try {
             const vector = await host.getSingleEmbedding(normalizedText);
@@ -343,4 +360,4 @@ function _getEmbeddingFromCacheOnly(host, text, contextRole) {
     return vector;
 }
 
-module.exports = { getSingleEmbedding, getBatchEmbeddings, getBatchEmbeddingsCached, getSingleEmbeddingCached, _rememberEmbeddingText, _textDiceSimilarity, _getFuzzyEmbeddingOptions, _findFuzzyEmbeddingFromCache, _getEmbeddingFromCacheOnly };
+module.exports = { getSingleEmbedding, getBatchEmbeddings, getBatchEmbeddingsCached, getSingleEmbeddingCached, prefetchReply, _rememberEmbeddingText, _textDiceSimilarity, _getFuzzyEmbeddingOptions, _findFuzzyEmbeddingFromCache, _getEmbeddingFromCacheOnly };

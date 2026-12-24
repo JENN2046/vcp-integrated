@@ -3,7 +3,7 @@
   "displayName": "文件操作器",
   "pluginType": "hybridservice",
   "version": "1.1.0",
-  "description": "一个强大的文件系统操作插件，允许AI对受限目录进行读、写、列出、移动、复制、删除等多种文件和目录操作。特别增强了文件读取能力，可自动提取PDF、Word(.docx)和表格(.xlsx, .csv)文件的纯文本内容。",
+  "description": "本机文件读写：ReadFile 传 filePath 绝对路径可直接看图、听音频、看视频、读文档。仅在已授权目录内进行读、写、列出、移动、复制、删除等多种文件和目录操作。特别增强了文件读取能力，可自动提取PDF、Word(.docx)和表格(.xlsx, .csv)文件的纯文本内容。",
   "author": "VCPToolBox",
   "license": "CC BY-NC-SA 4.0",
   "entryPoint": {
@@ -17,7 +17,7 @@
   "configSchema": {
     "ALLOWED_DIRECTORIES": {
       "type": "string",
-      "description": "逗号分隔的允许进行文件操作的目录绝对路径列表。留空表示允许所有。",
+      "description": "逗号分隔的允许进行文件操作的目录绝对路径列表。只允许已配置且存在的绝对目录，未配置或留空不授权。",
       "default": ""
     },
     "DEFAULT_DOWNLOAD_DIR": {

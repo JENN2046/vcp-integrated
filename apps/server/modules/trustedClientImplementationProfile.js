@@ -5,6 +5,11 @@ const PROFILES = Object.freeze({
     id: 'vcp_chat.c1.fixture',
     activation: 'TEST_ONLY'
   }),
+  // Separate audience. Never admitted to production tools or WebSocket claims.
+  'vcp_chat.c2.r3': Object.freeze({
+    id: 'vcp_chat.c2.r3',
+    activation: 'ISOLATED_RESEARCH_ONLY'
+  }),
   'vcp_chat.c2': Object.freeze({
     id: 'vcp_chat.c2',
     activation: 'PRODUCTION_DISABLED'

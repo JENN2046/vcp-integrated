@@ -252,7 +252,7 @@ if (isolatedAppDataRoot || app.isPackaged) {
 const useUserDataDirectory = isolatedAppDataRoot || app.isPackaged;
 const APP_DATA_ROOT_IN_PROJECT = useUserDataDirectory ? app.getPath('userData') : path.join(PROJECT_ROOT, 'AppData');
 const nativePlugins = require('./VCPDistributedServer/pluginState.cjs');
-const pluginProfile = app.isPackaged ? app.getPath('userData') : undefined;
+const pluginProfile = app.isPackaged || isolatedAppDataRoot ? app.getPath('userData') : undefined;
 nativePlugins.bindPackagedProfile(pluginProfile);
 const distributedPluginState = nativePlugins.createPluginState({ profileRoot: pluginProfile });
 // Keep the native draft scope; attest its profile binding before the bundled preload exposes APIs.
@@ -309,6 +309,36 @@ const NOTES_AGENT_ID = 'notes_attachments_agent';
 let audioEngineReady = false;
 let audioEngineProcess = null; // To hold the python audio engine process
 let mainWindow;
+const isolatedRepair = (process.platform === 'linux' || (process.platform==='win32' && process.env.VCPCHAT_R3_ISOLATED==='1')) && process.env.VCPCHAT_REPAIR11 === '1';
+const cloud = require('./modules/bootstrap/mac-cloud.cjs').active;
+const isolatedR3 = Boolean(cloud) || (isolatedRepair && Boolean(isolatedAppDataRoot) && process.env.VCPCHAT_R3_ISOLATED === '1');
+const audioEnginePort = isolatedR3 ? '63779' : isolatedRepair ? '63989' : '63789';
+let closeChoiceOpen = false;
+let keepCore = false;
+if (isolatedRepair) {
+    // The private launcher never signals a PID or talks to another profile.
+    const command = path.join(APP_DATA_ROOT_IN_PROJECT, '.launcher-request');
+    const consume = () => {
+        try {
+            const action = fs.readFileSync(command,'utf8');
+            fs.unlinkSync(command);
+            if (action === 'quit') { keepCore = false; app.isQuitting = true; app.quit(); }
+            if (action === 'focus' && mainWindow && !mainWindow.isDestroyed()) {
+                if (mainWindow.isMinimized()) mainWindow.restore();
+                mainWindow.show(); mainWindow.focus();
+            }
+        } catch (error) {
+            if (error.code !== 'ENOENT') console.warn('[R1.1] Launcher request unavailable', error.code);
+        }
+    };
+    app.whenReady().then(() => {
+        const watch = fs.watch(APP_DATA_ROOT_IN_PROJECT, {persistent:false}, (_,name) => {
+            if (name === '.launcher-request') consume();
+        });
+        app.once('will-quit', () => watch.close());
+        consume();
+    });
+}
 let tray = null;
 let vcpLogWebSocket;
 let nativeConnections = null;
@@ -321,6 +351,9 @@ let chatDataService = null; // Optional VCP-CDS shadow service.
 let chatDataServiceStartPromise = null;
 let historyMutationQueue = null;
 let nativeSyncLifecycle = null;
+const pairedApps = require('./modules/services/pairedDesktopApps.cjs').createPairedApps({
+    runtime: () => isolatedR3 ? nativeSyncLifecycle?.getRuntime() : null
+});
 let startupTeardownStarted = false;
 let topicAdmissionHost = null;
 let topicConversationResolver = null;
@@ -554,10 +587,15 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
         // Optional native configuration must not block ordinary distributed tools.
         console.warn('[Main] Native conversation configuration unavailable; native WS disabled.');
     }
+    const profileRoot = app.isPackaged ? app.getPath('userData') : distributedPluginState.profileRoot;
     return new DistributedServer({
-        configPath: app.isPackaged ? path.join(app.getPath('userData'), 'VCPDistributedServer', 'config.env') : undefined,
-        appDataRoot: app.isPackaged ? APP_DATA_ROOT_IN_PROJECT : undefined,
+        configPath: profileRoot ? path.join(profileRoot, 'VCPDistributedServer', 'config.env') : undefined,
+        appDataRoot: profileRoot,
         pluginState: distributedPluginState,
+        ...(coreWsAccess && isolatedR3 && {
+            currentTheme: () => ({ mode: nativeTheme.themeSource,
+                effectiveMode: nativeTheme.shouldUseDarkColors ? 'dark' : 'light' })
+        }),
         mainServerUrl: settings.vcpLogUrl,
         onConnectionStatus: status => {
             onConnectionStatus(status);
@@ -646,8 +684,8 @@ function startAudioEngine() {
         audioEngineStopPromise = null;
         isAudioEngineStopping = false;
 
-        const args = ['--port', '63789'];
-        const options = app.isPackaged
+        const args = ['--port', audioEnginePort];
+        const options = useUserDataDirectory
             ? { env: {
                 ...process.env,
                 VCP_APP_DATA: APP_DATA_ROOT_IN_PROJECT,
@@ -715,7 +753,7 @@ async function stopAudioEngine({ startupFailure = false } = {}) {
         const graceful = !startupFailure && audioEngineReady && child.exitCode === null;
         if (graceful) {
             try {
-                await fetch('http://127.0.0.1:63789/shutdown', {
+                await fetch('http://127.0.0.1:' + audioEnginePort + '/shutdown', {
                     method: 'POST',
                     signal: AbortSignal.timeout(2000)
                 });
@@ -875,7 +913,7 @@ function createWindow({ deferLoad = false } = {}) {
             spellcheck: true, // Enable spellcheck for input fields
         },
         icon: path.join(__dirname, 'assets', 'icon.png'), // Add an icon
-        title: 'VCP AI 聊天客户端',
+        title: cloud?.title || 'VCP AI 聊天客户端',
         show: false, // Don't show until ready
     });
     browserHandlers.attachToWindow(mainWindow);
@@ -896,12 +934,26 @@ function createWindow({ deferLoad = false } = {}) {
     // 1. macOS 上始终隐藏而非关闭
     // 2. 当桌面窗口存在时，隐藏到托盘而非退出（偷天换日！）
     // 3. 其他情况正常退出
-    mainWindow.on('close', (event) => {
+    mainWindow.on('close', async (event) => {
         if (quitCleanupSettled) return;
         // Keep the Linux main window until the guarded application quit succeeds.
         // Auxiliary windows must not turn a close request into an invisible app.
         if (process.platform === 'linux') {
             event.preventDefault();
+            if (isolatedR3 && !app.isQuitting) {
+                if (closeChoiceOpen || isFinalizingQuit || humanIdentityPromptOpen) return;
+                closeChoiceOpen = true;
+                try {
+                    const { response } = await dialog.showMessageBox(mainWindow, {
+                        type: 'question', title: '诺宝 · 隔离实例', message: '关闭聊天后，是否让隔离服务继续工作？',
+                        detail: '保持后台时，Core 按已签授权工作。没有可核实的有效后台授权时将停机。桌面工具随窗口退出，电脑休眠时无法推进。可重新打开查看，或用「停止持久隔离版」停机。记录保留，重启会复核授权。',
+                        buttons: ['取消', '关闭窗口并保持后台', '停止整个隔离实例'], defaultId: 0, cancelId: 0, noLink: true
+                    });
+                    if (app.isQuitting || isFinalizingQuit || ![1,2].includes(response)) return;
+                    keepCore = response === 1;
+                } catch { return; }
+                finally { closeChoiceOpen = false; }
+            }
             app.isQuitting = true;
             app.quit();
             return;
@@ -985,6 +1037,14 @@ function createWindow({ deferLoad = false } = {}) {
         }
     });
 
+    if (cloud) {
+        mainWindow.webContents.on('did-finish-load', () => {
+            void mainWindow.webContents.executeJavaScript(
+                'document.querySelector("#nextUiHomeTab").style.maxWidth = "none";' +
+                'document.title = document.querySelector("#nextUiHomeTab span").textContent = ' + JSON.stringify(cloud.title)
+            ).catch(() => console.error('[CloudNext] 无法显示隔离标识'));
+        });
+    }
     mainWindow.on('focus', () => { void trustedApprovalDelivery.foreground(); });
 
     // Listen for theme changes and notify all relevant windows
@@ -1009,9 +1069,22 @@ function getHumanClientIdentity() {
     return humanClientIdentity;
 }
 
+const localSignerBinding = isolatedR3 && process.platform==='win32' && process.env.VCPCHAT_R3_SIGNER_BINDING==='1';
+// Remote Windows uses the same public enrollment handoff as the Mac client.
+const signatureCloud = cloud || (localSignerBinding && process.env.VCPCHAT_R3_CLOUD_OWNER ? {
+    origin:process.env.VCPCHAT_CORE_REMOTE_ORIGIN, workspace:process.env.VCPCHAT_LOCAL_CORE_WORKSPACE,
+    ownerId:process.env.VCPCHAT_R3_CLOUD_OWNER, storageId:process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID,
+    title:'VCPChat · 云端 Core'
+} : null);
+function cloudSigner(origin) {
+    const runtime = nativeSyncLifecycle?.getRuntime();
+    if (!runtime || origin !== (cloud?.origin || process.env.VCPCHAT_CORE_REMOTE_ORIGIN)) throw Object.assign(Error(), {code:'CORE_CONNECTION_CHANGED'});
+    return runtime.cloudSigner();
+}
+
 function humanClientTransport(origin, identity) {
     return require('./modules/services/trustedConversation/humanClientTransport.cjs')
-        .createHumanClientTransport(origin, identity);
+        .createHumanClientTransport(origin, identity, (cloud || localSignerBinding) ? cloudSigner(origin).post : undefined);
 }
 
 async function matchesTrustedApprovalConnection({ origin, workspace }) {
@@ -1049,6 +1122,21 @@ async function reviewTrustedApproval(window, connection, transport, sessionId, t
         detail: confirmed.requestId + '\n' + confirmed.targetDigest, noLink: true
     });
 }
+
+const {showCommitmentReview, ownsReview} = require('./modules/services/trustedConversation/commitmentReviewWindow.cjs');
+const reviewCommitment = require('./modules/services/trustedConversation/commitments.cjs').createCommitmentReview({
+    transportFor: humanClientTransport, cloud:signatureCloud,
+    identityFor: origin => getHumanClientIdentity().existing(origin),
+    async confirm(review) {
+        if (humanIdentityPromptOpen || !isApprovalWindowForeground()) return false;
+        humanIdentityPromptOpen=true;
+        try {
+            const window=mainWindow;
+            return await showCommitmentReview(window,review) && mainWindow===window &&
+                !window.isDestroyed() && !app.isQuitting && !isFinalizingQuit;
+        } finally {humanIdentityPromptOpen=false;}
+    }
+});
 
 const trustedApprovalDelivery = createTrustedApprovalDelivery({
     isForeground: isApprovalWindowForeground,
@@ -1112,23 +1200,46 @@ async function prepareHumanClientIdentity() {
             await dialog.showMessageBox(window, { type: 'info', message: '请先连接正式 Core，再准备可信审批身份。' });
             return;
         }
+        if (isolatedR3 && (connection.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
+            connection.workspace !== process.env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
+            !(signatureCloud ? signatureCloud.origin === connection.origin && new URL(connection.origin).protocol==='https:'
+                : /^https:\/\/127\.0\.0\.1:\d+$/.test(connection.origin)))) return;
+        if (isolatedR3 && process.env.R3_SIGNING_BLOCKED) {
+            const reason = require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+                .recoveryMessage(process.env.R3_SIGNING_BLOCKED);
+            await dialog.showMessageBox(window, {
+                type: 'warning', title: 'R3 持久隔离版', message: '签署与责任派工已暂停',
+                detail: reason + '普通聊天仍可用。修复后请完全停止并重开本实例。', noLink: true
+            });
+            return;
+        }
         const confirmation = await dialog.showMessageBox(window, {
-            type: 'question', title: '准备可信审批身份',
+            type: 'question', title: signatureCloud ? '云端版 · 可信签署身份' : isolatedR3 ? '隔离版 · 可信签署身份' : '准备可信审批身份',
             message: '使用系统密钥库为当前 Core 准备独立的签名身份？',
-            detail: connection.origin, buttons: ['取消', '准备或查看指纹'], defaultId: 0, cancelId: 0, noLink: true
+            detail: isolatedR3 ? connection.origin + ' · ' + connection.workspace +
+                '\n用于自主活动与长期责任签署。密钥留在本机，此步不会登记或授权。' : connection.origin, buttons: ['取消', '准备或查看指纹'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (confirmation.response !== 1 || window.isDestroyed()) return;
         const current = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
         if (current?.origin !== connection.origin || !current.configured) return;
-        const identity = await getHumanClientIdentity().prepare(connection.origin);
+        const identity = isolatedR3
+            ? await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+                .desktopIdentity(APP_DATA_ROOT_IN_PROJECT, getHumanClientIdentity(), connection.origin)
+            : await getHumanClientIdentity().prepare(connection.origin);
+        const binding = signatureCloud && await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+            .exportCloudBinding(APP_DATA_ROOT_IN_PROJECT, signatureCloud, cloudSigner(connection.origin).target, identity.fingerprint);
         const action = await dialog.showMessageBox(window, {
-            type: 'info', title: '可信审批身份指纹', message: '本机签名身份',
-            detail: connection.origin + '\n' + identity.fingerprint,
+            type: 'info', title: signatureCloud ? '云端版 · 可信签署身份' : isolatedR3 ? '隔离版 · 可信签署身份' : '可信审批身份指纹', message: '本机签名身份',
+            detail: connection.origin + '\n' + identity.fingerprint + (binding ?
+                '\n' + signatureCloud.title + ' · ' + binding.workspace + ' · ' + binding.ownerId +
+                '\n设备 ' + binding.deviceId + '\n存储 ' + binding.storageId +
+                '\n已在专属目录生成 enrollment.public.json。首次请先在云端核对并预置公开绑定，再登记。登记不会自动开启自主活动或接纳委托。' : isolatedR3 ?
+                '\n首次登记将此指纹绑定到隔离实例。每份责任仍需单独签署。撤销身份后不能自动重新登记。\n重启后请挂载原数据盘和信任锚盘，解锁原密钥环，再启动持久隔离版。身份或卷无法核实时，责任暂停派工。' : ''),
             buttons: ['关闭', '登记或核实准入', '撤销登记'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (!action.response || window.isDestroyed()) return;
         const latest = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
-        if (!latest?.configured || latest.origin !== connection.origin) return;
+        if (!latest?.configured || latest.origin !== connection.origin || latest.workspace !== connection.workspace) return;
         const transport = humanClientTransport(connection.origin, identity);
         if (action.response === 2) {
             const decision = await dialog.showMessageBox(window, {
@@ -1137,8 +1248,18 @@ async function prepareHumanClientIdentity() {
             });
             if (decision.response !== 1 || window.isDestroyed()) return;
             await transport.revoke((await transport.authenticate()).session.sessionId);
-            await dialog.showMessageBox(window, { type: 'info', message: '正式 Core 已确认撤销本机登记。' });
+            await dialog.showMessageBox(window, { type: 'info', message: isolatedR3 ? '隔离服务已撤销本机签署登记。' : '正式 Core 已确认撤销本机登记。' });
             return;
+        }
+        if (isolatedR3 && !signatureCloud) {
+            if(localSignerBinding){
+                const {target}=cloudSigner(connection.origin);
+                await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+                    .exportCloudBinding(APP_DATA_ROOT_IN_PROJECT,{...target,ownerId:'nobao'},target,identity.fingerprint);
+            }
+            await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+                .prepareEnrollment(APP_DATA_ROOT_IN_PROJECT, identity.fingerprint);
+            if (window.isDestroyed() || app.isQuitting || !await matchesTrustedApprovalConnection(connection)) return;
         }
         let receipt;
         try {
@@ -1146,6 +1267,13 @@ async function prepareHumanClientIdentity() {
         } catch (error) {
             if (error.code !== 'TRUSTED_CLIENT_NOT_ENROLLED') throw error;
             receipt = await transport.enroll();
+        }
+        if (isolatedR3) {
+            if (receipt.client?.implementationProfileId !== 'vcp_chat.c2.r3' || receipt.client.productionAdmission !== 'DENIED')
+                throw Object.assign(Error(), {code:'R3_IDENTITY_REQUIRED'});
+            await dialog.showMessageBox(window, {type:'info', title:'可信签署登记回执',
+                message:'签署身份已登记。请回到聊天，在「长期责任」中单独确认自主许可或委托。', detail:identity.fingerprint, noLink:true});
+            return;
         }
         await dialog.showMessageBox(window, {
             type: 'info', title: '可信审批登记回执',
@@ -1161,7 +1289,9 @@ async function prepareHumanClientIdentity() {
             event ? () => event.expiresAt > Date.now() : undefined);
     } catch (error) {
         await dialog.showMessageBox({
-            type: 'error', title: '可信审批身份', message: '可信审批身份暂不可用。', detail: trustedApprovalErrorCode(error)
+            type: 'error', title: signatureCloud ? '云端版 · 签署身份' : isolatedR3 ? '隔离版 · 签署身份' : '可信审批身份',
+            message: isolatedR3 ? '暂时无法确认签署身份。请核对本机原密钥库、签署登记及隔离服务。' : '可信审批身份暂不可用。',
+            detail: trustedApprovalErrorCode(error)
         });
     } finally {
         humanIdentityPromptOpen = false;
@@ -1200,6 +1330,7 @@ function createTray() {
     }
 
     tray = new Tray(icon);
+    if (cloud) tray.setTitle('R3 Next');
 
     const toggleMainWindowVisibility = () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1275,7 +1406,7 @@ function createTray() {
         }
     ]);
 
-    tray.setToolTip('VCP AI 聊天客户端');
+    tray.setToolTip(cloud?.title || 'VCP AI 聊天客户端');
     // 平台特定行为调整：macOS 左键点击只显示/隐藏，右键点击才显示菜单
     if (process.platform === 'darwin') {
         // macOS: 左键点击 (tray.on('click')) 负责显示/隐藏窗口
@@ -1308,7 +1439,7 @@ function createTray() {
 
 
 // --- App Lifecycle ---
-const ownsProfileLock = macDailyProfile || !process.argv.includes('--allow-multiple-instances');
+const ownsProfileLock = Boolean(cloud) || macDailyProfile || !process.argv.includes('--allow-multiple-instances');
 const gotTheLock = !ownsProfileLock || app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
@@ -1387,7 +1518,7 @@ if (!gotTheLock) {
             setImmediate(() => {
                 // WebContentsView 不由 BrowserWindow.fromWebContents() 解析，
                 // 因此可与普通 VChat 壳窗口可靠区分。
-                if (contents.isDestroyed() || !BrowserWindow.fromWebContents(contents)) return;
+                if (contents.isDestroyed() || ownsReview(contents) || !BrowserWindow.fromWebContents(contents)) return;
                 // <webview> guests (side-pane browser) route their popups through modules/ipc/browserHandlers.js
                 if (contents.getType() === 'webview' || desktopHandlers.ownsNativeAdminWindow(contents)) return;
                 protectApplicationNavigation(contents);
@@ -1579,6 +1710,11 @@ if (!gotTheLock) {
             },
             onNotificationMessage: data => {
                 groupChat.noteToolApprovalMessage?.(data);
+                const observer=ragHandlers.getRagObserverWindow?.();
+                if (vcpLogWebSocket?.coreWs && observer && !observer.isDestroyed() &&
+                    !observer.webContents.isDestroyed() && data.type!=='tool_approval_request') {
+                    observer.webContents.send('native-app:info',{notification:data});
+                }
                 if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
                     mainWindow.webContents.send('vcp-log-message', data);
                 }
@@ -1679,7 +1815,7 @@ if (!gotTheLock) {
                 submenu: [
                     { role: 'about' },
                     ...browserShareMenu(),
-                    ...(app.isPackaged && ownsProfileLock ? [require('./modules/bootstrap/mac-update.cjs').localUpdateMenu({
+                    ...(!cloud && app.isPackaged && ownsProfileLock ? [require('./modules/bootstrap/mac-update.cjs').localUpdateMenu({
                         app, dialog, profile: APP_DATA_ROOT_IN_PROJECT,
                         canStart: () => startupFinished && !isFinalizingQuit && !quitAdmission.isBusy() &&
                             !distributedServer?.nativeConversationClient?.hasPending() &&
@@ -1948,7 +2084,7 @@ if (!gotTheLock) {
         // open-rag-observer-window handler is registered once above and reuses openRagObserverWindow()
 
         windowHandlers.initialize(mainWindow, openChildWindows);
-        forumHandlers.initialize({ USER_DATA_DIR }); // Initialize forum handlers
+        forumHandlers.initialize({ USER_DATA_DIR, pairedApps }); // Initialize forum handlers
         memoHandlers.initialize({ USER_DATA_DIR }); // Initialize memo handlers
 
         // ⚠️ agentHandlers 必须在 assistantHandlers 之前初始化
@@ -2015,6 +2151,7 @@ if (!gotTheLock) {
             await gameService.initialize();
         }
         groupChatHandlers.initialize(mainWindow, {
+            pairedApps,
             beforeOwnerDelete,
             saveOwnerConfig,
             saveOwnerAvatar,
@@ -2051,6 +2188,7 @@ if (!gotTheLock) {
             getMainWindow: () => mainWindow, historyQueue: historyMutationQueue, topicAuthority, openChildWindows
         });
         scholarAgent ??= require('./modules/ipc/scholarHandlers').initializeScholar({
+            pairedApps,
             listAgents: () => agentHandlers.getAgentsInternal({ AGENT_DIR }),
             readAgent: id => agentConfigManager.readAgentConfig(id),
             appDataRoot: app.isPackaged ? app.getPath('userData') : APP_DATA_ROOT_IN_PROJECT,
@@ -2128,7 +2266,7 @@ if (!gotTheLock) {
         musicHandlers.initialize({ mainWindow, openChildWindows, APP_DATA_ROOT_IN_PROJECT, startAudioEngine, stopAudioEngine, settingsManager: appSettingsManager });
         diceHandlers.initialize({ projectRoot: PROJECT_ROOT });
         themeHandlers.initialize({ mainWindow, openChildWindows, projectRoot: PROJECT_ROOT, APP_DATA_ROOT_IN_PROJECT, settingsManager: appSettingsManager });
-        emoticonHandlers.initialize({ SETTINGS_FILE, APP_DATA_ROOT_IN_PROJECT });
+        emoticonHandlers.initialize({ SETTINGS_FILE, APP_DATA_ROOT_IN_PROJECT, pairedApps: isolatedR3 ? pairedApps : null, protocol });
         emoticonHandlers.setupEmoticonHandlers();
         canvasHandlers.initialize({ mainWindow, openChildWindows, CANVAS_CACHE_DIR });
         await installChartEmbedProtocol({ protocol, net: require('electron').net, projectRoot: PROJECT_ROOT });
@@ -2156,12 +2294,13 @@ if (!gotTheLock) {
             logger: console,
         });
         desktopHandlers.initialize({
-            mainWindow,
+            mainWindow, pairedApps,
             openChildWindows,
             settingsManager: appSettingsManager,
             APP_DATA_ROOT_IN_PROJECT,
             appFeatures,
             distributedPluginState,
+            getPairedAdminRuntime: isolatedR3 ? () => nativeSyncLifecycle?.getRuntime() : () => null,
             getEmbeddedAppSessions: () => embeddedAppSessions,
         });
         await embeddedAppSessions?.closeAll();
@@ -2301,7 +2440,7 @@ if (!gotTheLock) {
             mainWindow,
             openChildWindows
         });
-        desktopRemoteHandlers.initialize({ mainWindow });
+        desktopRemoteHandlers.initialize({ mainWindow, appDataRoot: APP_DATA_ROOT_IN_PROJECT });
         reportLauncherProgress('workspace-ready', 0.76, '工作空间与功能模块已连接');
         promptHandlers.initialize({ AGENT_DIR, APP_DATA_ROOT_IN_PROJECT });
         require('./modules/services/conversationContext').initialize({
@@ -2347,6 +2486,19 @@ if (!gotTheLock) {
             recordStartupFailure: failure => stabilityLog.note('core-startup-failed', failure),
             isolated: Boolean(isolatedAppDataRoot),
             notifyTrustedApproval: trustedApprovalDelivery.onEvent,
+            reviewCommitment: isolatedR3 ? async (context, intent) => {
+                if (signatureCloud && (context.owner !== signatureCloud.ownerId ||
+                    context.storageId !== signatureCloud.storageId || context.origin !== signatureCloud.origin ||
+                    context.workspace !== signatureCloud.workspace || new URL(context.origin).protocol !== 'https:') ||
+                    context.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
+                    context.workspace !== process.env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
+                    (!signatureCloud && !/^https:\/\/127\.0\.0\.1:\d+$/.test(context.origin)) || !context.current()) {
+                    throw Object.assign(Error(), {code:'CORE_CONNECTION_CHANGED'});
+                }
+                if (intent?.kind !== 'identity') return reviewCommitment(context, intent);
+                if (isApprovalWindowForeground()) await prepareHumanClientIdentity();
+                return {};
+            } : undefined,
             withCorePairing: configure => nativeConnections.withCorePairing(configure),
             invalidateAgentCaches: () => require('./modules/ipc/agentHandlers').invalidateCaches(),
         };
@@ -2356,6 +2508,8 @@ if (!gotTheLock) {
             finally { await appFeatures.disposeAll(); }
         });
         appFeatures.registerAll({
+            readWarpedField: route => pairedApps.configured()
+                ? pairedApps.request('/warped-field-atlas'+route,{signal:AbortSignal.timeout(60000)}) : null,
             hooks: hostHooks,
             tts: sovitsHandlers,
             stt: localSttHandlers,
@@ -2465,7 +2619,8 @@ if (!gotTheLock) {
                     browserShare = require('./modules/services/browserShare/registration.cjs').controller({
                         app, profile: APP_DATA_ROOT_IN_PROJECT,
                         // Windows and Linux daily launchers explicitly select their original Profile.
-                        daily: process.platform === 'darwin' ? macDailyProfile : true, getAccess, stopping
+                        daily: process.platform === 'darwin' ? macDailyProfile : true,
+                        macCloud: Boolean(cloud), getAccess, stopping
                     });
                     await browserShare.start();
                 } else if (process.env.VCPCHAT_BROWSER_BRIDGE_DIR) {
@@ -2560,6 +2715,7 @@ if (!gotTheLock) {
         try {
             wasAlreadyClosing = quitAdmission.begin();
             if (!await prepareProjectForgeQuit()) {
+                keepCore = false;
                 app.emit('vcp:update-cancelled');
                 if (!wasAlreadyClosing) quitAdmission.resume();
                 app.isQuitting = false;
@@ -2571,6 +2727,7 @@ if (!gotTheLock) {
             app.quit();
         } catch (error) {
             app.emit('vcp:update-cancelled');
+            keepCore = false;
             // Keep every window and the original instance. A proven pre-teardown
             // busy refusal reopens admission; partial cleanup failures remain closed.
             isFinalizingQuit = false;
@@ -2589,6 +2746,14 @@ if (!gotTheLock) {
     });
 
     app.on('will-quit', () => {
+        if (isolatedR3 && quitCleanupSettled && keepCore) {
+            try {
+                fs.writeFileSync(path.join(APP_DATA_ROOT_IN_PROJECT, '.keep-core'), 'yes', {flag:'wx', mode:0o600});
+            } catch (error) {
+                console.warn('[R3] Could not request background operation', error.code);
+                dialog.showErrorBox('无法保持后台', '未能保存后台选择。请从隔离启动器核对运行状态。');
+            }
+        }
         trustedApprovalDelivery.clear();
         // 0. Clean up the ready signal file for the native splash screen
         removeNativeSplashReady();

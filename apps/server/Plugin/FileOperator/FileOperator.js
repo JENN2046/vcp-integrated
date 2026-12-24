@@ -1,7 +1,8 @@
 const fs = require('fs').promises;
 const fsSync = require('fs');
 const path = require('path');
-const { fileURLToPath } = require('node:url');
+const { getParameterValue, getPathParameter, getSourcePathParameter, getDestinationPathParameter,
+  batchParameters, unwrapLocalFileUrl } = require('./parameters');
 const glob = require('glob');
 const { PDFParse } = require('pdf-parse');
 const mammoth = require('mammoth');
@@ -10,17 +11,17 @@ const axios = require('axios');
 const { validateCode } = require('./CodeValidator.js');
 
 // Load environment variables
-require('dotenv').config({ path: path.join(__dirname, 'config.env') });
+if (!process.env.VCP_FILE_SCOPE) require('dotenv').config({ path: path.join(__dirname, 'config.env') });
 
 // Configuration
 const CANVAS_DIRECTORY = process.env.CANVAS_DIRECTORY || path.join(__dirname, '..', '..', 'AppData', 'Canvas');
-const ALLOWED_DIRECTORIES = (process.env.ALLOWED_DIRECTORIES || '')
-  .split(',')
-  .map(dir => dir.trim())
-  .filter(dir => dir);
-
-// The canvas directory is no longer automatically added to the allowed list.
-// It can be added manually to config.env if needed for a specific setup.
+const { fileScope, fileRequest, itemResult } = require('@vcp/core-rules/file-operations');
+const scope = fileScope(process.env.ALLOWED_DIRECTORIES);
+const ALLOWED_DIRECTORIES = scope.directories;
+const captureIdentity = !!process.env.VCP_FILE_SCOPE && process.env.VCP_CAPTURE_FILE_IDENTITY === '1';
+if (process.env.VCP_FILE_SCOPE && process.env.VCP_FILE_SCOPE !== scope.revision) {
+  throw new Error('FILE_SCOPE_CHANGED');
+}
 const MAX_FILE_SIZE = parseInt(process.env.MAX_FILE_SIZE) || 20971520; // 20MB default
 const MAX_DIRECTORY_ITEMS = parseInt(process.env.MAX_DIRECTORY_ITEMS) || 1000;
 const MAX_SEARCH_RESULTS = parseInt(process.env.MAX_SEARCH_RESULTS) || 100;
@@ -45,73 +46,9 @@ function debugLog(message, data = null) {
   }
 }
 
-/**
- * Get a parameter value with AI-friendly fallbacks.
- * Searches candidate names in order, then falls back to case-insensitive matching.
- */
-function getParameterValue(parameters, ...candidateNames) {
-  if (!parameters || typeof parameters !== 'object') {
-    return undefined;
-  }
-
-  for (const name of candidateNames) {
-    if (Object.prototype.hasOwnProperty.call(parameters, name) && parameters[name] !== undefined) {
-      return parameters[name];
-    }
-  }
-
-  const normalizedCandidateNames = candidateNames.map(name => String(name).toLowerCase());
-  for (const [key, value] of Object.entries(parameters)) {
-    if (value !== undefined && normalizedCandidateNames.includes(key.toLowerCase())) {
-      return value;
-    }
-  }
-
-  return undefined;
-}
-
-function getPathParameter(parameters, ...legacyNames) {
-  return getParameterValue(parameters, 'path', 'filePath', 'directoryPath', 'searchPath', ...legacyNames);
-}
-
-function getSourcePathParameter(parameters) {
-  return getParameterValue(parameters, 'source', 'sourcePath');
-}
-
-function getDestinationPathParameter(parameters) {
-  return getParameterValue(parameters, 'destination', 'destinationPath');
-}
-
-function isPathAllowed(targetPath, operationType = 'generic') {
-  const resolvedPath = path.resolve(targetPath);
-
-  // 1. 如果在允许的目录内，则授予所有权限。
-  if (ALLOWED_DIRECTORIES.length > 0) {
-    const isInAllowedDir = ALLOWED_DIRECTORIES.some(allowedDir => {
-      const resolvedAllowedDir = path.resolve(allowedDir);
-      // Normalize to lower case for case-insensitive comparison, crucial for Windows
-      return resolvedPath.toLowerCase().startsWith(resolvedAllowedDir.toLowerCase());
-    });
-    if (isInAllowedDir) {
-      debugLog(`Path is within allowed directories. Access granted.`, { targetPath, operationType });
-      return true;
-    }
-  } else {
-    // 如果没有配置允许的目录，则允许所有操作（保持原有灵活性）。
-    debugLog('No ALLOWED_DIRECTORIES configured, allowing access to all paths.');
-    return true;
-  }
-
-  // 2. 如果路径在允许的目录之外，则只对只读操作开绿灯。
-  const readOnlyBypassOperations = ['ReadFile', 'FileInfo'];
-  if (readOnlyBypassOperations.includes(operationType) && path.isAbsolute(targetPath)) {
-    debugLog(`Path is outside allowed directories, but operation is a read-only bypass. Access granted.`, { targetPath, operationType });
-    return true;
-  }
-
-  // 3. 对于所有其他情况（例如，在沙箱外的写/删除操作），一律拒绝。
-  debugLog(`Access denied. Path is outside allowed directories and operation is not a read-only bypass.`, { targetPath, operationType });
-  return false;
+function isPathAllowed(targetPath) {
+  if (scope.state !== 'ready') throw new Error('FILE_SCOPE_' + scope.state.toUpperCase());
+  return scope.allows(targetPath);
 }
 
 function formatFileSize(bytes) {
@@ -221,41 +158,14 @@ function getUniqueFilePath(filePath) {
   while (true) {
     newPath = path.join(dir, `${baseName}(${counter})${ext}`);
     if (!fsSync.existsSync(newPath)) {
+      if (!isPathAllowed(newPath)) throw new Error("FILE_DESTINATION_DENIED");
       return { newPath: newPath, renamed: true };
     }
     counter++;
   }
 }
 
-/**
- * Detect file encoding from raw buffer.
- * Progressive: BOM detection (zero-dep) → chardet (if installed) → fallback utf-8.
- */
-function detectEncoding(buffer) {
-  // 1. BOM detection (zero dependency)
-  if (buffer.length >= 3 && buffer[0] === 0xEF && buffer[1] === 0xBB && buffer[2] === 0xBF) {
-    return { encoding: 'utf-8', bom: true, confidence: 'bom' };
-  }
-  if (buffer.length >= 2 && buffer[0] === 0xFF && buffer[1] === 0xFE) {
-    return { encoding: 'utf-16le', bom: true, confidence: 'bom' };
-  }
-  if (buffer.length >= 2 && buffer[0] === 0xFE && buffer[1] === 0xFF) {
-    return { encoding: 'utf-16be', bom: true, confidence: 'bom' };
-  }
-
-  // 2. Try chardet if available (progressive upgrade)
-  try {
-    const chardet = require('chardet');
-    const sample = buffer.slice(0, 4096);
-    const detected = chardet.detect(sample);
-    return { encoding: detected || 'utf-8', bom: false, confidence: 'chardet' };
-  } catch (_e) {
-    // chardet not installed — fallback
-  }
-
-  // 3. Fallback: assume utf-8
-  return { encoding: 'utf-8', bom: false, confidence: 'fallback' };
-}
+const { detectEncoding, decodeText } = require('../../shared/fileKit/text');
 
 function applyDiffLogic(originalContent, diffContent) {
   const diffBlocks = diffContent.split('<<<<<<< SEARCH').slice(1);
@@ -289,22 +199,9 @@ function applyDiffLogic(originalContent, diffContent) {
   return modifiedContent;
 }
 
-function unwrapLocalFileUrl(inputPath) {
-  if (!inputPath || typeof inputPath !== 'string') {
-    return inputPath;
-  }
-  const trimmed = inputPath.trim();
-  if (!/^file:\/\//i.test(trimmed)) {
-    return inputPath;
-  }
-  const url = new URL(trimmed);
-  if (url.hostname || url.search || url.hash) {
-    throw new Error('FileOperator expects a local file URL without host, query, or fragment');
-  }
-  return fileURLToPath(url);
-}
-
 function resolveAndNormalizePath(inputPath) {
+  if (process.platform !== 'win32' && typeof inputPath === 'string' &&
+      /^(?:[a-z]:[\\/]|\\\\|file:\/\/\/[a-z]:)/i.test(inputPath.trim())) throw new Error('FILE_PATH_PLATFORM_MISMATCH');
   if (!inputPath || typeof inputPath !== 'string') {
     return inputPath; // Return as-is if invalid input
   }
@@ -470,12 +367,14 @@ async function runValidationAndAttachResults(result, filePath, fileContent) {
 async function webReadFile(fileUrl, options = {}) {
   try {
     const fileDir = WEB_FILE_DIR;
-    await fs.mkdir(fileDir, { recursive: true }); // Ensure directory exists
+
 
     // Extract filename from URL, handling potential query strings
     const url = new URL(fileUrl);
     const fileName = path.basename(url.pathname);
     const localFilePath = path.join(fileDir, fileName);
+    if (!isPathAllowed(localFilePath)) throw new Error('FILE_DOWNLOAD_DENIED');
+    await fs.mkdir(fileDir, { recursive: true });
 
     debugLog('Downloading file from web', { fileUrl, localFilePath });
 
@@ -511,6 +410,7 @@ async function webReadFile(fileUrl, options = {}) {
     debugLog('Error reading web file', { fileUrl, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: `Failed to read or download file from URL: ${error.message}`,
     };
   }
@@ -589,7 +489,7 @@ async function readFile(filePath, encoding = 'utf8', lines) {
       isExtracted = true;
     } else {
       // Fallback for plain text files
-      content = fileBuffer.toString(encoding);
+      content = decodeText(fileBuffer, encoding);
     }
 
     let lineSelectionMetadata = null;
@@ -653,9 +553,32 @@ async function readFile(filePath, encoding = 'utf8', lines) {
     debugLog('Error reading file', { filePath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: `Failed to read or process file: ${error.message}`,
     };
   }
+}
+
+// The pathname can already be different when a later batch member fails.
+// Collect the identity from the actual descriptor and keep it out of data.
+async function writeWithIdentity(file, content, encoding, append) {
+  if (!captureIdentity) {
+    if (append) await fs.appendFile(file, content, encoding);
+    else await fs.writeFile(file, content, encoding);
+    return;
+  }
+  const descriptor = await fs.open(file, append ? 'a' : 'w');
+  try {
+    await descriptor.writeFile(content, encoding);
+    return objectIdentity(await descriptor.stat({ bigint: true }));
+  } finally {
+    await descriptor.close();
+  }
+}
+
+function objectIdentity(stat) {
+  return require('../../modules/approvalReceiptAuthority').digest(
+    [String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]);
 }
 
 async function writeFile(filePath, content, encoding = 'utf8') {
@@ -673,7 +596,7 @@ async function writeFile(filePath, content, encoding = 'utf8') {
 
     const { newPath, renamed } = getUniqueFilePath(filePath);
 
-    await fs.writeFile(newPath, content, encoding);
+    const identity = await writeWithIdentity(newPath, content, encoding, false);
     const stats = await fs.stat(newPath);
 
     const message = renamed
@@ -681,6 +604,7 @@ async function writeFile(filePath, content, encoding = 'utf8') {
       : '文件写入成功';
 
     let result = {
+      identity,
       success: true,
       data: {
         message: message,
@@ -698,6 +622,7 @@ async function writeFile(filePath, content, encoding = 'utf8') {
     debugLog('Error writing file', { filePath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -759,10 +684,11 @@ async function appendFile(filePath, content, encoding = 'utf8') {
       // File doesn't exist yet, keep content as-is (LF from AI)
     }
 
-    await fs.appendFile(filePath, finalContent, encoding);
+    const identity = await writeWithIdentity(filePath, finalContent, encoding, true);
     const stats = await fs.stat(filePath);
 
     let result = {
+      identity,
       success: true,
       data: {
         message: 'Content appended successfully',
@@ -779,6 +705,7 @@ async function appendFile(filePath, content, encoding = 'utf8') {
     debugLog('Error appending to file', { filePath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -839,6 +766,7 @@ async function editFile(filePath, content, encoding = 'utf8') {
     debugLog('Error editing file', { filePath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -863,6 +791,7 @@ async function listDirectory(dirPath, showHidden = ENABLE_HIDDEN_FILES) {
 
       const itemPath = path.join(dirPath, item);
       try {
+        if (!isPathAllowed(itemPath)) continue;
         const stats = await fs.stat(itemPath);
         result.push({
           name: item,
@@ -909,6 +838,7 @@ async function listDirectory(dirPath, showHidden = ENABLE_HIDDEN_FILES) {
     debugLog('Error listing directory', { dirPath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -967,6 +897,7 @@ async function getFileInfo(filePath) {
     debugLog('Error getting file info', { filePath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -1014,6 +945,7 @@ async function copyFile(sourcePath, destinationPath) {
     debugLog('Error copying file', { sourcePath, destinationPath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -1072,6 +1004,7 @@ async function moveFile(sourcePath, destinationPath) {
     debugLog('Error moving file', { sourcePath, destinationPath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -1119,6 +1052,7 @@ async function renameFile(sourcePath, destinationPath) {
     debugLog('Error renaming file', { sourcePath, destinationPath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -1156,6 +1090,7 @@ async function deleteFile(filePath) {
     debugLog('Error deleting file', { filePath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -1185,6 +1120,7 @@ async function createDirectory(dirPath) {
     debugLog('Error creating directory', { dirPath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -1207,6 +1143,9 @@ async function searchFiles(searchPath, pattern, options = {}) {
 
     // Keep the literal search root out of the glob pattern (Windows separators
     // and directory names containing [] must not be interpreted as syntax).
+    if (typeof pattern !== 'string' || pattern.includes('..') || path.isAbsolute(pattern)) {
+      throw new Error('FILE_SEARCH_PATTERN_DENIED');
+    }
     const globPattern = path.posix.join('**', pattern.replace(/\\/g, '/'));
     const globOptions = {
       cwd: searchPath,
@@ -1221,6 +1160,7 @@ async function searchFiles(searchPath, pattern, options = {}) {
 
     for (const file of files) {
       try {
+        if (!isPathAllowed(file)) continue;
         const stats = await fs.stat(file);
         const isDirectory = stats.isDirectory();
 
@@ -1276,6 +1216,7 @@ async function searchFiles(searchPath, pattern, options = {}) {
     debugLog('Error searching files', { searchPath, pattern, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -1355,6 +1296,7 @@ async function downloadFile(url, downloadDir, customFileName) {
     debugLog('Error initiating file download', { url, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: `Failed to initiate download: ${error.message}`,
     };
   }
@@ -1365,12 +1307,13 @@ async function listAllowedDirectories() {
   if (ALLOWED_DIRECTORIES.length === 0) {
     return {
       success: false,
-      error: 'No allowed directories configured. Cannot list projects.',
+      error: 'FILE_SCOPE_' + scope.state.toUpperCase(),
     };
   }
 
   const allProjects = {};
   for (const dir of ALLOWED_DIRECTORIES) {
+      if (!isPathAllowed(dir)) return { success: false, error: 'FILE_SCOPE_CHANGED' };
     try {
       // Resolve relative paths like '.' against the project root
       const resolvedDir = path.resolve(dir);
@@ -1390,6 +1333,7 @@ async function listAllowedDirectories() {
       for (const item of items.slice(0, MAX_DIRECTORY_ITEMS)) {
         try {
           const itemPath = path.join(resolvedDir, item);
+          if (!isPathAllowed(itemPath)) continue;
           const stats = await fs.stat(itemPath);
           subItems.push({
             name: item,
@@ -1445,6 +1389,7 @@ async function createCanvas(fileName, content, encoding = 'utf8') {
     debugLog('Creating canvas file', { fileName });
 
     // Ensure the canvas directory exists before writing to it.
+    if (!isPathAllowed(CANVAS_DIRECTORY)) throw new Error('FILE_CANVAS_DENIED');
     await fs.mkdir(CANVAS_DIRECTORY, { recursive: true });
 
     const filePath = path.join(CANVAS_DIRECTORY, fileName);
@@ -1475,6 +1420,7 @@ async function createCanvas(fileName, content, encoding = 'utf8') {
     debugLog('Error creating canvas file', { fileName, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: error.message,
     };
   }
@@ -1548,6 +1494,7 @@ async function updateHistory(filePath, target, replace, encoding = 'utf8') {
     debugLog('Error updating history file', { filePath, error: error.message });
     return {
       success: false,
+      code: error.code,
       error: `Failed to update history: ${error.message}`,
     };
   }
@@ -1645,6 +1592,7 @@ async function applyDiff(parameters) {
     debugLog('Error in applyDiff', { error: error.message });
     return {
       success: false,
+      code: error.code,
       error: `Failed to apply diff: ${error.message}`
     };
   }
@@ -1657,19 +1605,14 @@ async function processBatchRequest(request) {
 
   const aggregatedContent = [];
   const summaryMessages = [];
+  const items = [];
   let i = 1;
   let successCount = 0;
   let failureCount = 0;
 
   while (request[`command${i}`]) {
     const command = request[`command${i}`];
-    const parameters = {};
-    Object.keys(request).forEach(key => {
-      if (key.endsWith(i.toString()) && key !== `command${i}`) {
-        const paramName = key.slice(0, -i.toString().length);
-        parameters[paramName] = request[key];
-      }
-    });
+    const parameters = batchParameters(request, i);
 
     let result;
     try {
@@ -1763,6 +1706,17 @@ async function processBatchRequest(request) {
       result = { success: false, error: error.message };
     }
 
+    const item = itemResult(i, command, result);
+    if (captureIdentity && result.success) {
+      if (result.identity) item.objectIdentity = result.identity;
+      else if (['CopyFile', 'MoveFile', 'RenameFile', 'CreateDirectory'].includes(command)) {
+        const target = result.data.destination || result.data.path;
+        try {
+          if (isPathAllowed(target)) item.objectIdentity = objectIdentity(await fs.lstat(target, { bigint: true }));
+        } catch { /* no identity proof: retain the pre-dispatch directory hold */ }
+      }
+    }
+    items.push(item);
     if (result.success) {
       successCount++;
       // For non-read operations, generate a summary message instead of pushing to content
@@ -1778,29 +1732,21 @@ async function processBatchRequest(request) {
     i++;
   }
 
+  // Only an incomplete batch needs a private settlement supplement.
+  if (failureCount === 0) for (const item of items) delete item.objectIdentity;
+
   // Prepend summary of all non-read operations to the aggregated content
   if (summaryMessages.length > 0) {
     const summaryText = `Batch Operations Summary:\n- ${summaryMessages.join('\n- ')}`;
     aggregatedContent.unshift({ type: 'text', text: summaryText });
   }
 
-  // If there's any content (from reads or summaries), return the aggregated multimodal response.
-  if (aggregatedContent.length > 0) {
-    return {
-      success: true,
-      data: {
-        message: `Batch processing complete. Succeeded: ${successCount}, Failed: ${failureCount}.`,
-        content: aggregatedContent,
-      },
-    };
-  }
-
-  // Fallback for batches with no read operations and no successful write operations
   return {
-    success: true,
+    success: failureCount === 0,
+    items,
     data: {
       message: `Batch processing complete. Succeeded: ${successCount}, Failed: ${failureCount}.`,
-      details: summaryMessages.join('\n'),
+      content: aggregatedContent,
     },
   };
 }
@@ -1868,29 +1814,19 @@ async function processRequest(request) {
 }
 
 // Setup stdio communication
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', async data => {
-  try {
-    const lines = data.toString().trim().split('\n');
-
-    for (const line of lines) {
-      if (!line.trim()) continue;
-
-      const request = JSON.parse(line); // This is now the flat object from VCP
-      const response = await processRequest(request);
-
-      // Convert internal format to VCP protocol format
-      const vcpResponse = convertToVCPFormat(response);
-      console.log(JSON.stringify(vcpResponse));
+async function serve() {
+  const lines = require('node:readline').createInterface({ input: process.stdin });
+  for await (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      const response = await fileRequest(JSON.parse(line), processRequest);
+      console.log(JSON.stringify({ ...convertToVCPFormat(response), fileItems: response.items }));
+    } catch (error) {
+      console.log(JSON.stringify({ status: 'error', error: error.message }));
     }
-  } catch (error) {
-    const errorResponse = {
-      status: 'error',
-      error: `Invalid request format: ${error.message}`,
-    };
-    console.log(JSON.stringify(errorResponse));
   }
-});
+}
+serve();
 
 // Convert internal response format to VCP protocol format
 function convertToVCPFormat(response) {

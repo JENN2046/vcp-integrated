@@ -676,3 +676,24 @@ test('picking a topic whose history renders slowly moves the trajectory tab at o
     await handle.dispose();
     assert.equal(intent.size + committed.size, 0, 'both notices are released with the tab');
 });
+
+test('only remote owner records show the other desktop tag', async () => {
+    const recs = records();
+    recs[0].otherDesktop = true;
+    const { provider, view } = makeEnv({ recs });
+    const handle = await provider.mountTab({ id: 'model-trajectory:main' }, view);
+    assert.equal(view.textContent.split('其他桌面').length, 2);
+    handle.dispose();
+});
+
+test('background statistics explain why there is no transcript',async()=>{
+    const recs=['自主活动','长期责任'].map((displayLabel,i)=>({
+        ...records()[0],id:'meta'+i,source:{metadataOnly:true,displayLabel},
+        request:{messages:[]},response:{usage:{inputTokens:39,outputTokens:4}}
+    }));
+    const {provider,view}=makeEnv({recs});
+    const handle=await provider.mountTab({id:'model-trajectory:main'},view);
+    for(const field of ['自主活动','长期责任','私人思考','IN 39','OUT 4'])assert.ok(view.textContent.includes(field),field);
+    assert.doesNotMatch(view.textContent,/没有记录到内容|其他桌面/);
+    handle.dispose();
+});

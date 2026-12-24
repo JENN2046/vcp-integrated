@@ -4092,7 +4092,7 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
     }
 
     const { messageItem, contentDiv, avatarImg, senderNameDiv } = createMessageSkeleton(
-        message,
+        message.missingReplyNotice ? { ...message, role: 'system' } : message,
         globalSettings,
         currentSelectedItem,
         { document: mainRendererReferences.document, window: mainRendererReferences.window }

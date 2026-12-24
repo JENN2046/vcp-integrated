@@ -89,7 +89,7 @@ test('ToolBox starts local Core without loading the sync runtime and a native to
     assert.doesNotMatch(await memo({ maid: agent.name }), /Deleted memo marker/);
     await assert.rejects(memo({
         maid: agent.name, command: 'GetTopicContent', topicId: targetKey
-    }), /未找到 ID/);
+    }), {code:'CORE_MEMORY_TOPIC_UNAVAILABLE'});
 
     const marker = path.join(profile, '.vcp-core', 'profile.json');
     const bound = JSON.parse(await fs.readFile(marker, 'utf8'));
@@ -111,4 +111,27 @@ test('ToolBox starts local Core without loading the sync runtime and a native to
     assert.equal(core.store.db.prepare('SELECT count(*) n FROM core_topics').get().n, 0);
     assert.deepEqual(JSON.parse(await fs.readFile(marker, 'utf8')), bound);
     assert.ok(!Object.keys(require.cache).some(file => /NativeSync[\\/]native-sync\.js$/.test(file)));
+});
+
+test('formal server startup seeds the shared catalog once and retains an intentionally emptied catalog',async t=>{
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'fc-server-'));
+    t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    const {chat}=host(await localProvider(t));
+    const {startServerCoreHost}=require(BOX+'/core/host');
+    const express=require(BOX+'/node_modules/express');
+    const open=()=>startServerCoreHost({app:express(),chat,listenHost:'127.0.0.1',serverKey:'fixture',
+        env:{VCP_CORE_DATA_DIR:path.join(root,'data')}});
+    let core=await open();
+    try {
+        const a=core.local.ruleAuthoring;
+        assert.equal(a.state().store.rules.length,14);
+        assert.equal(a.state().revision,1);
+        assert.equal(a.snapshot(true).hostedNativeFc.enabled,false);
+        a.apply({action:'replace',base:{revision:1},store:{version:3,rules:[]}},()=>{});
+    } finally { await core.close(); }
+    core=await open();
+    try {
+        assert.deepEqual(core.local.ruleAuthoring.state().store.rules,[]);
+        assert.equal(core.local.ruleAuthoring.state().revision,2);
+    } finally { await core.close(); }
 });

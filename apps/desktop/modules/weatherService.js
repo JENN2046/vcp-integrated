@@ -3,12 +3,7 @@
  * 
  * 天气预报服务模块：从VCP后端拉取天气数据，渲染天气卡片到通知栏。
  * 
- * 工作原理：
- * 1. 从 settings.json 读取 VCP 根地址
- * 2. 从 forum.config.json 读取 VCP 后端面板凭据
- * 3. 使用统一的天气 API 路由
- * 4. 使用 Basic Auth 认证拉取天气 JSON 数据
- * 5. 渲染为通知栏顶部的天气小卡片
+ * 和顶栏、论坛共享当前 VCP 连接。
  */
 
 const weatherService = (() => {
@@ -19,54 +14,13 @@ const weatherService = (() => {
     let refreshTimer = null;
     let getGlobalSettings = () => ({});
 
-    function deriveWeatherApiUrl(vcpServerUrl) {
-        try {
-            return globalThis.vcpServerRoutes.vcpServerEndpoint(vcpServerUrl, 'weather');
-        } catch {
-            return null;
-        }
-    }
-
     /**
      * 从后端拉取天气数据
      */
     async function fetchWeatherData() {
         try {
-            // 读取全局设置中的 vcpServerUrl
-            const settings = await chatAPI.loadSettings();
-            if (!settings || settings.error || !settings.vcpServerUrl) {
-                console.warn('[WeatherService] vcpServerUrl not configured');
-                return null;
-            }
-
-            // 读取 forum.config.json 中的账号密码
-            let forumConfig = null;
-            try {
-                forumConfig = await chatAPI.loadForumConfig();
-            } catch (e) {
-                console.warn('[WeatherService] Failed to read forum config:', e);
-            }
-
-            if (!forumConfig || !forumConfig.username || !forumConfig.password) {
-                console.warn('[WeatherService] Forum credentials not available');
-                return null;
-            }
-
-            const weatherApiUrl = deriveWeatherApiUrl(settings.vcpServerUrl);
-            if (!weatherApiUrl) {
-                console.warn('[WeatherService] Could not derive weather API URL');
-                return null;
-            }
-
-            console.log('[WeatherService] Fetching weather from:', weatherApiUrl);
-
-            const base64Credentials = btoa(forumConfig.username + ':' + forumConfig.password);
-            const response = await fetch(weatherApiUrl, {
-                headers: {
-                    'Authorization': `Basic ${base64Credentials}`
-                }
-            });
-
+            const connection = await globalThis.vcpServerRoutes.adminConnection(chatAPI);
+            const response = await connection.request('/weather');
             if (!response.ok) {
                 console.warn('[WeatherService] Weather API returned status:', response.status);
                 return null;

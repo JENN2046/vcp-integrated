@@ -399,7 +399,7 @@ async function generateTagsWithAI(content, maxRetries = 3) {
         try {
             debugLog(`Calling AI API (attempt ${attempt}/${maxRetries}) with model: ${TAG_MODEL}`);
 
-            const fetch = (await import('node-fetch')).default;
+            const fetch = require('../../modules/modelTransport').fetchImpl;
             const response = await fetch(`${API_URL}/v1/chat/completions`, {
                 method: 'POST',
                 headers: {
@@ -639,10 +639,42 @@ function parseLeadingDiaryTimePrefix(content) {
     };
 }
 
+function normalizeCommand({ command, ...parameters }) {
+    // 鲁棒性兼容：AI 有时会遗漏 command，或把 command 拼错。
+    const rawCommand = typeof command === 'string' ? command.trim().toLowerCase() : command;
+    const hasCreateContent =
+        typeof parameters.contentText === 'string' ||
+        typeof parameters.Content === 'string' ||
+        typeof parameters.content === 'string';
+    const hasUpdateTargetReplace =
+        typeof getArgumentValue(parameters, 'target') === 'string' &&
+        typeof getArgumentValue(parameters, 'replace') === 'string';
+
+    let normalizedCommand = rawCommand;
+    if (rawCommand !== 'create' && rawCommand !== 'update') {
+        if (hasUpdateTargetReplace) {
+            normalizedCommand = 'update';
+            debugLog(`Command '${command || ''}' is missing or invalid; inferred 'update' from target/replace arguments.`);
+        } else if (hasCreateContent) {
+            normalizedCommand = 'create';
+            debugLog(`Command '${command || ''}' is missing or invalid; inferred 'create' from content arguments.`);
+        }
+    }
+    return normalizedCommand;
+}
+
 function assertCoreAuthority(args) {
     if (!diaryAuthority.isCoreTurn()) return;
+    // The approval matcher and the resident queue must see the same operation.
+    const command = normalizeCommand(args);
+    if (command !== 'create' && command !== 'update') {
+        throw Object.assign(new Error('DailyNote: use create with content or update with target and replace.'), {
+            code: 'DAILY_NOTE_INVALID_COMMAND', status: 400
+        });
+    }
+    args.command = command;
     const folder = diaryAuthority.resolveFolder(args);
-    if (!['create', 'update'].includes(args?.command) || typeof folder !== 'string' || !folder ||
+    if (typeof folder !== 'string' || !folder ||
         sanitizePathComponent(folder) !== folder || IGNORED_FOLDERS.includes(folder)) throw denied();
     diaryAuthority.assertWritePath(dailyNoteRootPath, path.join(dailyNoteRootPath, folder), folder);
     args.folder = folder;
@@ -1188,7 +1220,10 @@ async function atomicReplaceIfUnchanged(filePath, content, expectedStats, check)
         }
 
         check?.(filePath);
+        const committed = check && require('../../modules/requestExecutionContext')
+            .currentResearch()?.prepareDiaryRevision?.(filePath,content);
         await fs.rename(tempPath, filePath);
+        committed?.();
     } catch (error) {
         try {
             await fs.unlink(tempPath);
@@ -1610,29 +1645,10 @@ async function dispatchCommand(args) {
         return { status: 'error', error: 'DailyNote request must be a JSON object.' };
     }
 
-    const { command, ...parameters } = args;
-    assertCoreAuthority({ ...args });
-
-    // 鲁棒性兼容：AI 有时会遗漏 command，或把 command 拼错。
-    const rawCommand = typeof command === 'string' ? command.trim().toLowerCase() : command;
-    const hasCreateContent =
-        typeof parameters.contentText === 'string' ||
-        typeof parameters.Content === 'string' ||
-        typeof parameters.content === 'string';
-    const hasUpdateTargetReplace =
-        typeof getArgumentValue(parameters, 'target') === 'string' &&
-        typeof getArgumentValue(parameters, 'replace') === 'string';
-
-    let normalizedCommand = rawCommand;
-    if (rawCommand !== 'create' && rawCommand !== 'update') {
-        if (hasUpdateTargetReplace) {
-            normalizedCommand = 'update';
-            debugLog(`Command '${command || ''}' is missing or invalid; inferred 'update' from target/replace arguments.`);
-        } else if (hasCreateContent) {
-            normalizedCommand = 'create';
-            debugLog(`Command '${command || ''}' is missing or invalid; inferred 'create' from content arguments.`);
-        }
-    }
+    const request = { ...args };
+    assertCoreAuthority(request);
+    const { command, ...parameters } = request;
+    const normalizedCommand = diaryAuthority.isCoreTurn() ? command : normalizeCommand(request);
 
     switch (normalizedCommand) {
         case 'create':
@@ -1770,6 +1786,8 @@ module.exports = {
     initialize,
     setDependencies,
     processToolCall,
+    personalResource: 'diary',
+    describeScope(scope,declared) { return scope?.personal && scope.hasDiary ? declared : null; },
     assertCoreAuthority,
     shutdown,
     dispatchCommand,

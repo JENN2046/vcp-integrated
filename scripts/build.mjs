@@ -56,6 +56,9 @@ try {
         '// Generated during release assembly; source SHA256 '+workflowHash+'\n'+output[0].code);
 } finally { await workflowBundle.close(); }
 
+// The PWA imports the desktop template compiler and its generated rule modules.
+run(path.join(desktop,'scripts/build-shared-renderer-rules.cjs'), [], desktop);
+
 // Stage a complete PWA before replacing the server's build output.
 const parent = path.join(server, 'Plugin/NativeSync');
 const output = path.join(parent, 'mobile-dist');
@@ -68,7 +71,6 @@ try {
     await rename(staging, output);
 } finally { await rm(staging, {recursive:true,force:true}); }
 if (!process.argv.includes('--mobile')) {
-    run(path.join(desktop,'scripts/build-shared-renderer-rules.cjs'), [], desktop);
     run(path.join(desktop,'scripts/build-portable-agent-owner.cjs'), [desktop], desktop);
     run(path.join(desktop,'scripts/build-sandbox-preloads.cjs'), [desktop], desktop);
     run(path.join(desktop,'rust_chat_data_service/build-runtime.js'), [], desktop);

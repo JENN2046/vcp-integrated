@@ -614,11 +614,9 @@ def core_facts(cfg, idle=False):
         db.execute("BEGIN")
         if db.execute("pragma integrity_check").fetchone()[0] != "ok":
             raise RuntimeError("Core integrity failure")
-        if idle and db.execute("select count(*) from works where status in ('queued','running','waiting_approval','cancelling','review_required')").fetchone()[0]:
-            raise RuntimeError("Core has unsettled Work")
-        if idle and (db.execute("select count(*) from core_aa_tasks where state in ('accepted','waiting','running','cancelling')").fetchone()[0]
-                     or db.execute("select count(*) from core_aa_attempts where state in ('prepared','dispatched')").fetchone()[0]):
-            raise RuntimeError("Core has unsettled native delegation")
+        if idle:
+            from core_update_idle import require_idle
+            require_idle(db)
 
         schema = db.execute("select type,name,tbl_name,sql from sqlite_master order by type,name,tbl_name").fetchall()
         table_names = [row[1] for row in schema if row[0] == "table"

@@ -158,7 +158,11 @@ class LocalWorkspace {
         if (/^(?:order|jso-dingtalk):/.test(row.origin_source)) return { ...value, tavernRules: [],
             executionPolicy: { enableVcpToolInjection: false, enableContextCompaction: false } };
         const rules = this.ruleAuthoring.effective(row.owner_type, row.owner_id, ruleState);
-        return rules === null ? value : { ...value, tavernRules: rules };
+        if (rules === null) return value;
+        const fc = !privateOrigin(row.origin_source) ? this.ruleAuthoring.fcFor(row.owner_type, row.owner_id, ruleState, row.id) : undefined;
+        return { ...value, tavernRules: rules, ...(fc !== undefined && {
+            executionPolicy: { ...value.executionPolicy, hostedNativeFc:fc }
+        }) };
     }
 
     ownerRecord(kind, id) {
@@ -222,6 +226,10 @@ class LocalWorkspace {
         if ((body.version ?? 0) !== (prior?.version ?? 0)) throw failure('CORE_DEFINITION_CHANGED');
         this.db.prepare(`INSERT INTO core_owners (owner_type,id,configuration,version) VALUES('agent',?,?,1)
             ON CONFLICT(owner_type,id) DO UPDATE SET configuration=excluded.configuration,version=version+1`).run(id, JSON.stringify(agent));
+        // Only a committed model change can make an existing signed opening eligible again.
+        if (prior && JSON.parse(prior.configuration).model !== agent.model) {
+            this.onAgentModelChange?.(id, agent.model);
+        }
         return { id, version: this.ownerRecord('agent', id).version };
     }
 
@@ -248,6 +256,12 @@ class LocalWorkspace {
         return this.db.prepare(`SELECT id FROM core_topics WHERE deleted=0 AND ${publicTopics} ORDER BY id`).all().map(({ id }) => this.row(this.workspace, id));
     }
 
+    // Same visibility and order as desktopDirectory, without loading prompts or History.
+    desktopTopicRevision(historyDeleted) {
+        const rows = this.db.prepare(`SELECT id,version FROM core_topics WHERE deleted=0 AND ${publicTopics} ORDER BY id`).all();
+        return signature(rows.filter(row => !historyDeleted?.get(row.id)).map(row => [row.id, row.version]));
+    }
+
     desktopDirectory(historyDeleted, canConfigure) {
         const displayConfig = config => canConfigure ? config : {
             name: config.name, model: config.model, ...(config.group && {
@@ -266,7 +280,7 @@ class LocalWorkspace {
         });
         const agents = this.db.prepare("SELECT id,configuration,version FROM core_owners WHERE owner_type='agent' AND deleted=0 ORDER BY id")
             .all().map(row => ({ id: row.id, config: displayConfig(JSON.parse(row.configuration)), version: row.version }));
-        return { topics, agents };
+        return { topics, agents, topicRevision: signature(topics.map(row => [row.key, row.version])) };
     }
 
     mobileDirectory(_subject, execute, historyDeleted) {
@@ -327,7 +341,7 @@ class LocalWorkspace {
             const topics = this.topicRows('agent', id).filter(row => !historyDeleted?.get(row.id));
             const name = owner ? JSON.parse(owner.configuration).name : topics[0] && this.definition(topics[0]).config.name;
             if (!name || id !== query && !name.includes(query)) continue;
-            matches.push({ name, uuid: id, topics: topics.map(row => ({ id: row.id, name: this.definition(row).name })) });
+            matches.push({ name, uuid: id, topics: topics.map(row => ({ id: row.id, name: this.definition(row).name, createdAt: row.created_at })) });
         }
         return matches;
     }

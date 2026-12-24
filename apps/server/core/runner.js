@@ -3,14 +3,19 @@
 const { createWorkAuthority } = require('./nativeCapabilityGrants');
 
 const native = require('../modules/requestExecutionContext');
-const { retryContention, isContention } = require('./workRecovery');
+const { retryContention, isContention, initialRateLimit, pendingRefusal, rateWait, canDiscuss } = require('./workRecovery');
+const providerFailure = require('../modules/providerFailure');
 const { CoreTurnSink } = require('./turnSink');
 const { failure, isolatedStudioResponseReview } = require('./store');
 const { planGroup, buildGroupPacket } = require('./group');
 
+// Only for local SQLite contention. No retry wraps a provider or a tool.
+const localDelays = [150, 500, 1500, 4000, 10000];
+
 class CoreRunner {
-    constructor({ store, chat, recoveryAdvice, continuity, delegateHighlights, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic }) {
+    constructor({ store, chat, recoveryAdvice, continuity, delegateHighlights, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic, followup }) {
         this.store = store;
+        this.followup = followup;
         if (continuity === true) this.continuity = new (require('./invocationContinuity').InvocationContinuity)(this);
         if (recoveryAdvice === true) this.advice = new (require('./recoveryAdvice').RecoveryAdvice)(this);
         this.trajectory = trajectory;
@@ -29,6 +34,9 @@ class CoreRunner {
         this.sponsor = sponsor;
         this.automaticCompaction = automaticCompaction;
         this.running = new Map();
+        // Isolated delegation shares the real Core queue. A congested provider
+        // must not monopolize it or cause a new attempt for the failed Work.
+        this.backgroundDelay = new Map();
         this.observers = new Map();
         const { CoreAgentAssistant } = require('./agentAssistant');
         const publish = (key, type, value) => this.publish(key, type, value);
@@ -50,7 +58,8 @@ class CoreRunner {
     }
 
     persistenceStatus(key,work) {
-        const pending=this.store.pendingRecovery.get(key) || this.store.pendingRecovery.get(null);
+        const pending=this.store.pendingRecovery.get(key) || this.store.pendingRecovery.get(null) ||
+            (work.status==='queued' && this.claimRetry);
         if (!pending || (pending.id && pending.id!==work.id) ||
             !['running','queued','waiting_approval','cancelling'].includes(work.status)) return undefined;
         return {phase:pending.phase,state:pending.timer?'retrying':'stalled'};
@@ -60,10 +69,11 @@ class CoreRunner {
         const key=work?.conversation_id??null;
         const prior=this.store.pendingRecovery.get(key);
         if (this.draining || prior?.timer) return;
-        const delay=[150,500,1500,4000][attempt];
+        const delay=localDelays[attempt];
         const entry={id:work?.id,phase:!work?'startup':work.pending_final_json?'archive':'settlement'};
         this.store.pendingRecovery.set(key,entry);
-        if (isContention(error) && delay!==undefined) {
+        entry.contended=isContention(error);
+        if (entry.contended && delay!==undefined) {
             entry.timer=setTimeout(()=>{
                 entry.timer=null;
                 if (!this.draining) this.recover(work,attempt+1);
@@ -75,12 +85,23 @@ class CoreRunner {
         else for (const topic of this.observers.keys()) this.publish(topic,'persistence_error',{});
     }
 
+    // A later authenticated send can recheck a stalled local settlement.
+    // Never invoke this from status reads or a replayed request.
+    recheckPersistence(key) {
+        if(this.draining || this.store.db.isTransaction)return;
+        const pending=this.store.pendingRecovery;
+        const entry=pending.get(null) || pending.get(key);
+        if(!entry?.contended || entry.timer || this.running.has(key))return;
+        const target=entry.id ? this.store.work(entry.id) : null;
+        if(entry.id && target?.conversation_id!==key)return;
+        this.recover(target, localDelays.length);
+    }
+
     recover(target=null,attempt=0) {
         const {db,pendingRecovery}=this.store;
         const key=target?.conversation_id??null;
         const notify=pendingRecovery.has(key);
         const affected=[];
-        const notices=new Set();
         let reviews;
         // Do not hold the event loop for SQLite's normal 5s busy timeout on
         // each retry. No async operations run while the connection is scoped.
@@ -88,15 +109,14 @@ class CoreRunner {
         try {
             db.exec('PRAGMA busy_timeout=25');
             reviews=this.store.recover(this.recoverAuthority,
-                (work,content)=>this.flowlock.afterFinal(work,content),work=>{
+                (work,content)=>!work.principal.startsWith('r3:') && !JSON.parse(work.frozen_config_json).reviewDiscussion && this.flowlock.afterFinal(work,content),work=>{
                     if (target && target.id!==work.id) return false;
                     if (this.running.has(work.conversation_id)) return false;
                     if (notify) affected.push(work);
                     return true;
-                }, id => {
-                    if (this.store.publishMissingReply(id, work => this.resolveAcceptedTopic(work)?.ownerType === 'agent'))
-                        notices.add(id);
-                });
+                }, work=>{
+                    if (!work.principal.startsWith('r3:') && !JSON.parse(work.frozen_config_json).reviewDiscussion) this.flowlock.endWork(work);
+                }, id=>this.store.publishMissingReply(id, work=>this.resolveAcceptedTopic(work)?.ownerType==='agent'));
         } catch(error) {
             if (!isContention(error) && !notify) throw error;
             this.deferRecovery(target,error,attempt);
@@ -106,15 +126,17 @@ class CoreRunner {
         for (const old of affected) {
             const work=this.store.work(old.id);
             this.publish(old.conversation_id,'work_state',{workId:work.id,status:work.status,replyId:work.reply_message_id});
-            if (old.pending_final_json || notices.has(work.id)) {
+            if (old.pending_final_json || work.reply_message_id !== old.reply_message_id) {
                 this.publish(old.conversation_id,'change_seq',{seq:this.store.head(old.conversation_id)});
                 this.publish(old.conversation_id,'flowlock_state',{});
             }
         }
         for (const id of reviews) {
-            if (notices.has(id)) continue;
-            this.advice?.start(id);
-            this.agentAssistant.highlights?.start(id);
+            const work=this.store.work(id);
+            if (work && !work.reply_message_id && !work.principal.startsWith('r3:')) {
+                this.advice?.start(id);
+                this.agentAssistant.highlights?.start(id);
+            }
         }
         if (target) {
             const work=this.store.work(target.id);
@@ -134,7 +156,7 @@ class CoreRunner {
         if (this.store.pendingRecovery.has(null)) return;
         const finalized = [];
         this.store.recover(this.recoverAuthority, (work, content) => {
-            this.flowlock.afterFinal(work, content);
+            if (!work.principal.startsWith('r3:')) this.flowlock.afterFinal(work, content);
             finalized.push(work);
         }, work => this.isExternalWork(work) && !this.running.has(work.conversation_id));
         for (const work of finalized) {
@@ -172,6 +194,21 @@ class CoreRunner {
         };
     }
 
+    backgroundUntil(model) {
+        const state=this.backgroundDelay.get(model);
+        return state?.until>Date.now()?state.until:null;
+    }
+
+    deferModel(model) {
+        const prior=this.backgroundDelay.get(model);
+        const failures=prior && Date.now()-prior.until<300000 ? prior.failures+1 : 1;
+        const delay=Math.min(300000,15000*2**Math.min(5,failures-1));
+        if(prior)clearTimeout(prior.timer);
+        const timer=setTimeout(()=>this.wake(),delay);
+        timer.unref();
+        this.backgroundDelay.set(model,{until:Date.now()+delay,failures,timer});
+    }
+
     wake() {
         if (this.draining || this.store.pendingRecovery.has(null)) return;
         this.flowlock.schedule();
@@ -180,19 +217,30 @@ class CoreRunner {
         setImmediate(() => {
             this.scheduled = false;
             if (this.draining || this.store.pendingRecovery.has(null)) return;
+            let claiming;
             try {
                 const queue = this.store.db.prepare(`SELECT q.* FROM works q WHERE q.status='queued'
                     AND NOT EXISTS(SELECT 1 FROM works b WHERE b.conversation_id=q.conversation_id
                         AND (b.status IN ('running','waiting_approval','cancelling') OR
                             (b.status='review_required'
+                            AND NOT (json_extract(q.frozen_config_json,'$.reviewDiscussion') IS 1
+                                AND (q.principal GLOB 'desktop:*' OR q.principal GLOB 'mobile:*'))
                             AND NOT (q.principal='jsostudio:coordination' AND (${isolatedStudioResponseReview})))))
-                    ORDER BY admitted_seq,q.rowid`).all();
+                    ORDER BY (q.principal GLOB 'r3:*'),
+                        CASE WHEN q.principal GLOB 'r3:*' THEN q.rowid ELSE q.admitted_seq END,q.rowid`).all();
+                let background=[...this.running.values()].filter(runtime=>runtime.background).length;
                 for (const work of queue) {
                     if (this.store.pendingRecovery.has(work.conversation_id) || this.running.has(work.conversation_id) || this.isExternalWork(work) && this.recoverAuthority(work) === undefined) continue;
-                    const claimed = this.store.db.prepare("UPDATE works SET status='running' WHERE id=? AND status='queued' AND dispatched=0").run(work.id);
+                    const delegated=work.principal.startsWith('r3:');
+                    if(delegated && (background>=2 || this.backgroundUntil(JSON.parse(work.frozen_config_json).model)) &&
+                        this.recoverAuthority(work)===true)continue;
+                    claiming = work;
+                    const claimed = this.store.db.prepare("UPDATE works SET status='running' WHERE id=? AND status='queued' AND (dispatched=0 OR error_code='UPSTREAM_RATE_WAIT')").run(work.id);
+                    claiming = undefined;
                     if (!claimed.changes) continue;
                     const controller = new AbortController();
-                    const runtime = { id: work.id, controller, text: '', approvals: new Map(), presentations: new Map() };
+                    if(delegated)background++;
+                    const runtime = { id: work.id, background:delegated, controller, text: '', approvals: new Map(), presentations: new Map() };
                     this.running.set(work.conversation_id, runtime);
                     runtime.done = this.run(work, runtime).catch(error => {
                         console.error('[Core] Work state could not be saved', work.id, error.code || error.name);
@@ -202,9 +250,27 @@ class CoreRunner {
                     }).finally(() => {
                         this.running.delete(work.conversation_id);
                         this.wake();
+                        this.followup?.()?.hintReadyEvidence?.(work.conversation_id,work.id);
                     });
                 }
+                clearTimeout(this.claimRetry?.timer);
+                this.claimRetry=undefined;
             } catch (error) {
+                // Admission has already committed. On a locked claim, re-read the
+                // real queue and its permissions, never call run() on a stale row.
+                if (claiming && isContention(error)) {
+                    const prior=this.claimRetry;
+                    if (prior?.timer) return;
+                    const attempt=prior?.id===claiming.id ? prior.attempt+1 : 0;
+                    const delay=localDelays[attempt];
+                    const entry=this.claimRetry={id:claiming.id,phase:'claim',attempt};
+                    if(delay!==undefined) {
+                        entry.timer=setTimeout(()=>{entry.timer=null;this.wake();},delay);
+                        entry.timer.unref();
+                    }
+                    this.publish(claiming.conversation_id,'persistence_error',{workId:claiming.id});
+                    return;
+                }
                 console.error('[Core] Work queue unavailable', error.code || error.name);
             }
         });
@@ -219,11 +285,16 @@ class CoreRunner {
         const { id, conversation_id: key } = work;
         const { signal } = runtime.controller;
         const config = JSON.parse(work.frozen_config_json);
+        const followup = work.principal.startsWith('r3:');
+        const temporary=followup && work.principal.startsWith('r3:activity:');
+        const discussion = config.reviewDiscussion === 1;
+        const delegated = followup && config.nativeWorkspace === true;
         const coordination = work.principal === 'jsostudio:coordination';
         const jsoDingTalk = work.principal.startsWith('jso-dingtalk:');
         const external = coordination || jsoDingTalk || work.principal.startsWith('order:');
         const observe = (type, data) => {
-            if (config.game && ['delta','tool_display'].includes(type)) return;
+            if(temporary)return;
+            if ((config.game || followup && config.privateResult) && ['delta','tool_display','work_preview'].includes(type)) return;
             const payload = { ...data, workId: id };
             if (type === 'delta') runtime.text = (runtime.text + data.text).slice(-256 * 1024);
             if (type === 'approval_requested') {
@@ -241,6 +312,36 @@ class CoreRunner {
             if (this.isExternalWork(work) && this.recoverAuthority(work) === undefined) throw failure('WORK_AUTHORITY_PENDING', 503);
             if (!this.resolveAcceptedTopic(work, runtime.speaker?.speaker) || !['running', 'waiting_approval'].includes(this.store.work(id)?.status)) throw failure('WORK_FENCED');
         };
+        const bridge = {
+            ...(this.continuity && { reserveObservation: (invocation,requestId,kind) =>
+                this.continuity.reserve(work,invocation,requestId,kind) }),
+            onToolDispatch: event => {
+                fence();
+                const { invocationId, pluginName } = event;
+                require('./fileEffectFence').record(this.store, work, event, this.followup?.());
+                observe('tool', { invocationId, pluginName, status: 'dispatched' });
+            },
+            onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode, evidenceVersion, fileEffect }) => {
+                const noEffect = evidenceVersion===1 && (outcome==='returned' ? errorCode==='TOOL_READ_RETURNED' :
+                    outcome==='error' && errorCode!=='TOOL_PARTIAL');
+                if(temporary){
+                    value=undefined;
+                    if(!research?.ownerAuthority){
+                        fileEffect=undefined;
+                        errorCode=outcome==='returned'?'TOOL_READ_RETURNED':'ACTIVITY_READ_FAILED';
+                    }
+                }
+                const serialized = value === undefined ? null : JSON.stringify(value);
+                const saved = retryContention(() => this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=?,effect_evidence=?,effect_scope_json=coalesce(?,effect_scope_json) WHERE id=? AND work_id=? AND status='dispatched'")
+                    .run(outcome, serialized, errorCode, noEffect ? 1 : null, fileEffect ? JSON.stringify(fileEffect) : null, invocationId, id), () => {
+                        fence();
+                        return !this.draining && !this.store.db.isTransaction;
+                    });
+                if (saved.changes !== 1) throw failure('TOOL_SETTLEMENT_FENCED');
+                observe('tool', { invocationId, pluginName, status: outcome });
+            }
+        };
+        let research;
         let stagingFailed = false;
         let archiveError;
         let continuation;
@@ -250,8 +351,14 @@ class CoreRunner {
         const group = work.group_ordinal !== null;
         const createSink = () => new CoreTurnSink({
             signal, observe, replyDiagnostics: config.replyRecovery === 'daily-receipt-notice-v1',
+            ...(followup && config.r3ProviderReceipt===1 && {providerFailure: issue => {
+                fence();
+                const candidates = issue.fallback ? null : native.currentDelegation()?.modelFailover?.candidates();
+                this.store.recordProviderIssue(work, providerFailure.safeTracking({ ...issue, fallback: issue.fallback ||
+                    (candidates ? candidates.length === 1 ? 'exhausted' : 'withheld' : 'not_authorized') },this.chat.config.apiKey));
+            }}),
             present: (type, presentation) => {
-                if (config.game) return;
+                if (config.game || followup && config.privateResult) return;
                 const payload = { ...presentation, workId: id };
                 runtime.presentations.set(type, payload);
                 this.publish(key, type, payload);
@@ -259,6 +366,7 @@ class CoreRunner {
             commit: content => {
                 fence();
                 if ((!config.game && (typeof content !== 'string' || !content.trim())) || this.store.unresolved(id)) throw failure('WORK_FINAL_UNSETTLED');
+                if (discussion && /<<<\s*\[TOOL_REQUEST\]/i.test(content)) throw failure('DISCUSSION_TOOL_REQUEST_DENIED');
                 if (this.store.work(id).steering_count > includedCount) {
                     continuation = { content, includedCount };
                     return false;
@@ -271,6 +379,9 @@ class CoreRunner {
                         !!current.pending_final_json === staged && !this.store.unresolved(id);
                 };
                 try {
+                    if(delegated)this.followup().recordWorkspace(work,content);
+                    if(temporary)content=research.record(content);
+                    else research?.record(content);
                     retryContention(() => this.store.saveFinal(step, config.game ? null : content), () => checkWrite(false));
                 } catch (error) {
                     stagingFailed = true;
@@ -282,7 +393,7 @@ class CoreRunner {
                     result = retryContention(() => this.store.transaction(() => {
                         flowlockChanged = false;
                         const receipt = this.store.finish(id);
-                        if (!config.game) {
+                        if (!config.game && !followup && !discussion) {
                             if (receipt.status === 'completed') flowlockChanged = this.flowlock.afterFinal(work, content);
                             else if (receipt.status === 'failed' || receipt.status === 'review_required') {
                                 this.flowlock.endWork(work);
@@ -304,12 +415,29 @@ class CoreRunner {
         let sink;
         let errorCode;
         const runTurn = (body, policy = config.executionPolicy) => {
-            if (policy?.enableVcpToolInjection && !config.game) {
+            if (!config.game && policy?.hostedNativeFc !== undefined) {
+                body = {...body};
+                if (policy.hostedNativeFc) require('../modules/hostedNativeFc').applyHostedNativeFc(body, policy.hostedNativeFc);
+                else body.vcpchatExtensions = {...body.vcpchatExtensions, hostedNativeFc:false};
+            } else if (policy?.enableVcpToolInjection && !config.game) {
+                // Already admitted work retains the old tool injection contract.
                 const { hostedNativeToolFields } = require('../modules/nativeToolDebug');
                 const fields = hostedNativeToolFields();
                 body = { ...body, ...fields, vcpchatExtensions: { ...body.vcpchatExtensions, ...fields.vcpchatExtensions } };
             }
             sink = createSink();
+            if (!group && !external && /^(desktop|mobile):/.test(work.principal) && !previousTurn &&
+                (work.error_code===rateWait || !this.store.work(id).dispatched))
+                sink.initialRateLimit = initialRateLimit(this,work,fence);
+            if (followup && config.r3ProviderReceipt===1)
+                sink.initialRateLimit = this.followup().initialRateLimit(work);
+            if (followup && !delegated) return this.chat.executeTurn({body,signal,clientIp:null,
+                authorizeTextAttempt:(url,payload)=>{
+                    fence();
+                    if(research) return research.seal(url,payload);
+                    else this.followup().seal(work,url,payload);
+                }
+            },sink);
             return this.chat.executeTurn({ body, signal, clientIp: null, ...(external && {
                 ...(coordination && { studioCoordination: true }),
                 ...(jsoDingTalk && { jsoDingTalk: true }),
@@ -326,8 +454,56 @@ class CoreRunner {
         try {
             const topic = this.resolveAcceptedTopic(work);
             if (!topic) throw failure(this.isExternalWork(work) && this.recoverAuthority(work) === undefined ? 'WORK_AUTHORITY_PENDING' : 'WORK_AUTHORITY_REVOKED');
+            if (work.error_code===rateWait) {
+                const saved=pendingRefusal(this.store,this.store.work(id));
+                if (!saved || !canDiscuss(topic,topic.actor)) throw failure('REFUSAL_SOURCE_CHANGED');
+                await require('node:timers/promises').setTimeout(Math.max(0,saved.notBefore-Date.now()),null,{signal});
+                fence();
+                if (!pendingRefusal(this.store,this.store.work(id))) throw failure('REFUSAL_SOURCE_CHANGED');
+            }
+            if (discussion) {
+                sink = createSink();
+                const { discuss } = require('./recoveryAdvice');
+                await discuss({ runner:this, topic, work, config, signal, fence, sink });
+                if (this.store.work(id).status==='completed') return;
+                throw failure(sink.errorCode || 'UPSTREAM_INCOMPLETE');
+            }
+            if (followup && !delegated) {
+                if(temporary){
+                    const {PersonalTurn}=require('../modules/commitments/personalTurn');
+                    research=new PersonalTurn(this.followup(),work,signal,fence);
+                    research.bindOwner();
+                }else if (config.research) {
+                    const {Investigation}=require('../modules/commitments/investigation');
+                    research=new Investigation(this.followup(),work,signal,fence);
+                }
+                const packet=()=>research?research.packet():this.followup().packet(work);
+                const body=research?.ownerAuthority?undefined:await packet();
+                fence();
+                await native.runCoreTurn({workId:id,workspace:topic.workspace,signal,fence,observe,
+                    trajectory:this.trajectory?.scope(topic,work,{},temporary?undefined:'reply_'+id),
+                    ...(temporary?{research,bridge,...(research.ownerAuthority && {
+                        coreNativeAuthority:research.ownerAuthority,
+                        ...(research.current().policy.contact==='owner-topic' && {
+                            coreSponsor:(invocation,args)=>research.engine.activity.deliverNote(work,invocation,args),
+                            ...(this.scheduleTimed && {scheduleTimed:(task,requestId)=>{
+                                research.claim(task.tool_call.tool_name,task.tool_call.arguments);
+                                return this.scheduleTimed(work,task,requestId);
+                            }})
+                        }),
+                        coreMemory:(name,args,cfg)=>this.memoryTool(research.historyTopic(),name,{...args,rerank:false},{...cfg,DeepMemoExcludeCurrentTopic:false})
+                    })}:research?{research,bridge,coreAA:this.assistantContext(work,topic,signal,fence),
+                        coreMemory:(name,args)=>research.recall(name,args)}:{textOnly:true})},
+                    async()=>{
+                        const request=body??await packet();
+                        fence();
+                        return runTurn(request,{});
+                    });
+                if (this.store.work(id).status==='completed') return;
+                throw failure(sink?.errorCode || 'UPSTREAM_INCOMPLETE');
+            }
             if (config.game) this.desktopContext.gameNode(topic);
-            if (!external && !config.game && !config.regenerateReply) await this.automaticCompaction(topic, work, config, signal, fence);
+            if (work.error_code!==rateWait && !followup && !external && !config.game && !config.regenerateReply) await this.automaticCompaction(topic, work, config, signal, fence);
             const execute = async (agent, turn) => {
                 // Admission fixed this Work's identity and prompt together. Native
                 // persona edits affect later Work, not this Work's stable authority.
@@ -336,19 +512,22 @@ class CoreRunner {
                 fence();
                 return native.runCoreTurn({
                     workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
-                    privateOwnerTurn: !external && !group,
+                    toolBindings:config.toolBindings,
+                    privateOwnerTurn: !followup && !external && !group,
                     ...(topic.actor?.kind === 'desktop' && {
                         notificationTarget: {
                             storageId: this.store.storageId, workspace: topic.workspace, deviceId: topic.actor.deviceId
                         }
                     }),
-                    ...(external && { textOnly: true }),
+                    ...((external || config.proposalOnly) && { textOnly: true }),
+                    ...(config.readOnlyNow && {readOnlyNow:true}),
+                    ...(delegated && {delegation:this.followup().delegation(work)}),
                     trajectory: !external && this.trajectory?.scope(topic, work, {
                         kind: group ? 'group' : 'main', agentId: group ? agent.id : topic.ownerId, agentName: agent.name
                     }, config.game ? undefined : 'reply_' + id + (group ? '_' + step.group_step : '')),
                     coreNativeAuthority: createWorkAuthority(this.grantsForTopic(topic), topic.workspace, group ? agent.id : topic.ownerId, fence, persona),
-                    ...(this.sponsor && !config.game && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args, agent) }),
-                    ...(this.scheduleTimed && { scheduleTimed: (task, requestId) => this.scheduleTimed(work, task, requestId) }),
+                    ...(!followup && this.sponsor && !config.game && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args, agent) }),
+                    ...(!followup && this.scheduleTimed && { scheduleTimed: (task, requestId) => this.scheduleTimed(work, task, requestId) }),
                     coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
                     ...(!external && !group && ['desktop','mobile'].includes(topic.actor?.kind) && {
                         listWorkImageAttachments: () => {
@@ -399,6 +578,9 @@ class CoreRunner {
                     }),
                     authorizeToolRecords: ids => {
                         fence();
+                        if (ids.some(id => id.startsWith('tcr-core-'))) {
+                            return ids.length === 1 && require('./workRecovery').interruptedReceipt(this.store, work, ids[0]);
+                        }
                         return ids.every(recordId => this.store.db.prepare(
                             `SELECT 1 FROM work_invocations i JOIN works w ON w.id=i.work_id
                             WHERE w.principal=? AND w.conversation_id=? AND i.record_id=?`
@@ -408,26 +590,7 @@ class CoreRunner {
                     coreAA: this.assistantContext(work, topic, signal, fence),
                     agentAlias: agent.agentAlias, agentPrompt: agent.systemPrompt,
                     phase: () => this.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=? AND dispatched=0').run(id),
-                    bridge: {
-                        ...(this.continuity && { reserveObservation: (invocation,requestId,kind) =>
-                            this.continuity.reserve(work,invocation,requestId,kind) }),
-                        onToolDispatch: ({ invocationId, pluginName, recordId }) => {
-                            fence();
-                            this.store.db.prepare("INSERT INTO work_invocations (id,work_id,plugin_name,record_id,status) VALUES(?,?,?,?,'dispatched')")
-                                .run(invocationId, id, pluginName, recordId);
-                            observe('tool', { invocationId, pluginName, status: 'dispatched' });
-                        },
-                        onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode }) => {
-                            const serialized = value === undefined ? null : JSON.stringify(value);
-                            const saved = retryContention(() => this.store.db.prepare("UPDATE work_invocations SET status=?,result_json=?,error_code=? WHERE id=? AND work_id=? AND status='dispatched'")
-                                .run(outcome, serialized, errorCode, invocationId, id), () => {
-                                    fence();
-                                    return !this.draining && !this.store.db.isTransaction;
-                                });
-                            if (saved.changes !== 1) throw failure('TOOL_SETTLEMENT_FENCED');
-                            observe('tool', { invocationId, pluginName, status: outcome });
-                        }
-                    }
+                    bridge
                 }, turn);
             };
             if (group) {
@@ -495,8 +658,18 @@ class CoreRunner {
             return;
         }
         const settle = () => {
+            if (state.error_code===rateWait && state.status==='running' && (!signal.aborted || this.draining) &&
+                (this.draining || work.error_code!==rateWait) && pendingRefusal(this.store,state))
+                return this.store.setState(id,'queued',rateWait);
             if (errorCode === 'WORK_AUTHORITY_PENDING' && !state.dispatched && !signal.aborted) return this.store.setState(id, 'queued');
-            if (!config.game) this.flowlock.endWork(work);
+            if (followup && state.dispatched) {
+                if (this.draining && state.status==='running' && config.r3ProviderReceipt===1)
+                    this.store.recordProviderIssue(state,providerFailure.interrupted());
+                return this.store.review(id,errorCode||'EXECUTION_UNCONFIRMED');
+            }
+            if (!config.game && !followup && !discussion) this.flowlock.endWork(work);
+            if (state.error_code===rateWait && state.status==='running' && !this.store.hasEffects(id))
+                return this.store.setState(id,'failed',signal.aborted ? 'REFUSAL_SOURCE_CHANGED' : errorCode || 'REFUSAL_SOURCE_CHANGED');
             if (errorCode === 'WORK_AUTHORITY_PENDING' && state.dispatched) return this.store.review(id, 'EXECUTION_UNCONFIRMED');
             if (this.store.unresolved(id)) return this.store.review(id, 'TOOL_EXECUTION_UNCONFIRMED');
             if (['CORE_PROVIDER_OUTCOME_UNKNOWN', 'CORE_COMPACTION_OUTCOME_UNKNOWN'].includes(errorCode)) return this.store.review(id, errorCode);
@@ -506,21 +679,27 @@ class CoreRunner {
             if (coordination && state.dispatched && (errorCode === 'CORE_FINAL_ARCHIVE_FAILED' || errorCode?.startsWith('UPSTREAM_NONSTREAM_'))) {
                 return this.store.review(id, errorCode);
             }
-            if (state.dispatched && !errorCode) return this.store.review(id, 'UPSTREAM_INCOMPLETE');
+            if (state.dispatched && !errorCode) {
+                if (group || external || !/^(desktop|mobile):/.test(work.principal)) return this.store.review(id,'UPSTREAM_INCOMPLETE');
+                errorCode = 'UPSTREAM_INCOMPLETE';
+            }
             return this.store.finishIncomplete(id, errorCode || 'TURN_FAILED', {stagingFailed});
         };
         const result = this.store.transaction(() => {
             const outcome = settle();
-            if (state.status === 'running' && (!signal.aborted || this.draining) && !external) {
-                const notice = this.store.publishMissingReply(id, w => this.resolveAcceptedTopic(w)?.ownerType === 'agent', sink?.replyDiagnostic);
-                if (notice) return notice;
+            if (state.status==='running' && (!signal.aborted || this.draining) && !followup && !external) {
+                const reply=this.store.publishMissingReply(id, work=>this.resolveAcceptedTopic(work)?.ownerType==='agent', undefined, sink?.replyDiagnostic);
+                if (reply) return reply;
             }
             return outcome;
         });
+        if(followup && state.dispatched && !signal.aborted &&
+            ['UPSTREAM_ERROR','CORE_PROVIDER_OUTCOME_UNKNOWN','UPSTREAM_INCOMPLETE'].includes(errorCode))
+            this.deferModel(config.model);
         if (Number.isSafeInteger(result.seq)) this.publish(key, 'change_seq', { seq: result.seq });
         this.publish(key, 'flowlock_state', {});
         observe('work_state', result);
-        if (!result.replyId && result.status === 'review_required' && !signal.aborted && state.status !== 'cancelling') {
+        if (!followup && !result.replyId && result.status === 'review_required' && !signal.aborted && state.status !== 'cancelling') {
             this.advice?.start(id);
             this.agentAssistant.highlights?.start(id);
         }
@@ -528,6 +707,9 @@ class CoreRunner {
 
     beginDrain() {
         this.draining = true;
+        for(const delay of this.backgroundDelay.values())clearTimeout(delay.timer);
+        this.backgroundDelay.clear();
+        clearTimeout(this.claimRetry?.timer);
         for (const entry of this.store.pendingRecovery.values()) clearTimeout(entry.timer);
         this.continuity?.unsubscribe();
         this.flowlock.beginDrain();
