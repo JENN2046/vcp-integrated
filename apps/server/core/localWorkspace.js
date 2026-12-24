@@ -159,7 +159,7 @@ class LocalWorkspace {
             executionPolicy: { enableVcpToolInjection: false, enableContextCompaction: false } };
         const rules = this.ruleAuthoring.effective(row.owner_type, row.owner_id, ruleState);
         if (rules === null) return value;
-        const fc = !privateOrigin(row.origin_source) ? this.ruleAuthoring.fcFor(row.owner_type, row.owner_id, ruleState) : undefined;
+        const fc = !privateOrigin(row.origin_source) ? this.ruleAuthoring.fcFor(row.owner_type, row.owner_id, ruleState, row.id) : undefined;
         return { ...value, tavernRules: rules, ...(fc !== undefined && {
             executionPolicy: { ...value.executionPolicy, hostedNativeFc:fc }
         }) };

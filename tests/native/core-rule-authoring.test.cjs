@@ -461,3 +461,27 @@ test('deployment upgrades an existing catalog once and keeps legacy FC on for it
     assert.deepEqual(facts(f),before);
     assert.equal(topicRules(f,a).length,1);
 });
+
+test('mixed legacy FC stays on its original topic until an explicit owner choice',async t=>{
+    const f=await coreFixture(t,{config:{},executeTurn:empty},{jevService:null});
+    const define=(topicId,enableVcpToolInjection)=>f.define({ownerId:owner.id,topicId,
+        config:{...config,executionPolicy:{enableVcpToolInjection}}});
+    const enabled=await define('a',true),disabled=await define('b',false);
+    const writer=await f.desktop('mixed-fc');
+    await writer.runtime.editRuleAuthoring({action:'initialize',base:{revision:0},store:seed(rule('custom'))});
+    const auth=f.core.local.ruleAuthoring;
+    const before=facts(f);
+    auth.ensureDeployed();
+    auth.ensureDeployed();
+    assert.deepEqual(facts(f),before);
+    const policy=t=>f.core.local.configuration({workspace:'personal',key:t.key}).executionPolicy.hostedNativeFc;
+    assert.equal(typeof policy(enabled),'string');
+    assert.equal(policy(disabled),false);
+    assert.equal(policy(await define('new',true)),false);
+    const key=require(BOX+'/modules/hostedNativeFc').HOSTED_NATIVE_FC_KEY;
+    for(const value of [true,false,null]){
+        await writer.runtime.editRuleAuthoring({action:'override',owner,key,value,base:auth.snapshot(true).base});
+        assert.equal(Boolean(policy(enabled)),!!value);
+        assert.equal(Boolean(policy(disabled)),!!value);
+    }
+});

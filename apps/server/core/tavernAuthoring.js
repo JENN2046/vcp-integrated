@@ -35,7 +35,10 @@ class TavernAuthoring {
         if (!row) return null;
         try {
             const state = JSON.parse(row.value);
-            if (!exact(state, ['version','revision','store','overrides', ...(state.hostedNativeFc ? ['hostedNativeFc'] : [])]) ||
+            if (!exact(state, ['version','revision','store','overrides', ...(state.hostedNativeFc ? ['hostedNativeFc'] : []),
+                    ...(state.legacyFcTopics ? ['legacyFcTopics'] : [])]) ||
+                (state.legacyFcTopics && (!state.hostedNativeFc || !Array.isArray(state.legacyFcTopics) ||
+                    !state.legacyFcTopics.every(key => typeof key === 'string' && /^local_[a-f0-9]{64}$/.test(key)))) ||
                 (state.hostedNativeFc && !validFc(state.hostedNativeFc)) ||
                 state.version !== 1 || !Number.isSafeInteger(state.revision) || state.revision < 1 ||
                 !exact(state.store, ['version','rules']) || state.store.version !== 3 ||
@@ -86,15 +89,20 @@ class TavernAuthoring {
             if (config.group?.mode === 'game') continue;
             const key = row.owner_type + ':' + row.owner_id;
             const enabled = config.executionPolicy?.enableVcpToolInjection === true;
-            if (owners.has(key) && owners.get(key).enabled !== enabled) {
-                throw failure('CORE_RULE_AUTHORING_MIGRATION_REQUIRED');
-            }
-            owners.set(key,{type:row.owner_type,id:row.owner_id,enabled});
+            const entry = owners.get(key) || {type:row.owner_type,id:row.owner_id,on:[],off:false};
+            if (enabled) entry.on.push(row.id);
+            else entry.off = true;
+            owners.set(key,entry);
         }
-        const active = [...owners.values()].filter(r=>r.enabled);
+        const active = [...owners.values()].filter(r=>r.on.length);
+        // A mixed owner cannot be upgraded to an owner-wide grant. Remember
+        // only previously enabled topic keys. New topics use the native default.
+        const legacy = active.filter(r=>r.off).flatMap(r=>r.on);
+        if (legacy.length) next.legacyFcTopics = legacy;
         const scope = active.some(r=>r.type==='group') ? 'global' : FC.scope;
         next.hostedNativeFc = {enabled:FC.enabled, scope, description:''};
-        for (const {type,id} of active) {
+        for (const {type,id,off} of active) {
+            if (off) continue;
             let entry = next.overrides.find(r=>r.type===type && r.id===id);
             if (!entry) next.overrides.push(entry={type,id,rules:{}});
             entry.rules[FC_KEY] = true;
@@ -103,11 +111,14 @@ class TavernAuthoring {
 
     // Resolve separately from text injection. Only this snapshot goes into
     // executionPolicy, so changing the editor never alters an admitted Work.
-    fcFor(type, id, state) {
+    fcFor(type, id, state, topicKey) {
         const fc = state?.hostedNativeFc;
         if (!fc) return undefined;
         if (!visible(fc,type)) return false;
-        const [rule] = engine.resolveRuleOverrides([runtimeRule(fc)],overrideFor(state,type,id));
+        const overrides = overrideFor(state,type,id);
+        if (!Object.hasOwn(overrides, FC_KEY) && state.legacyFcTopics?.includes(topicKey))
+            return runtimeRule(fc).functionDescription;
+        const [rule] = engine.resolveRuleOverrides([runtimeRule(fc)],overrides);
         return rule.enabled ? rule.functionDescription : false;
     }
 
@@ -217,6 +228,11 @@ class TavernAuthoring {
                             : next.store.rules.some(rule => keyOf(rule) === body.key))) throw invalid();
                     const { type, id } = body.owner;
                     this.requireOwner(type, id, historyDeleted);
+                    if (body.key === FC_KEY && next.legacyFcTopics) {
+                        const topics = new Set(this.workspace.topicRows(type,id).map(row=>row.id));
+                        next.legacyFcTopics = next.legacyFcTopics.filter(key=>!topics.has(key));
+                        if (!next.legacyFcTopics.length) delete next.legacyFcTopics;
+                    }
                     let entry = next.overrides.find(row => row.type === type && row.id === id);
                     if (!entry) { entry = { type, id, rules: {} }; next.overrides.push(entry); }
                     if (body.value === null) delete entry.rules[body.key];
