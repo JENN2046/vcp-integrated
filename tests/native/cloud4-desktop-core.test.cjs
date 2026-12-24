@@ -21,7 +21,7 @@ const {createHumanClientIdentity} = require(trusted + 'humanClientIdentity.cjs')
 const {desktopIdentity, exportCloudBinding} = require(trusted + 'isolatedEnrollment.cjs');
 
 test('CloudNext native desktop pairs once, enrolls, signs and reopens against the same Core', async t => {
-    const provider = await localProvider(t);
+    const provider = await localProvider(t,{assent:true});
     const {chat} = host(provider);
     const {workspace, ownerId} = cloud;
     const f = await coreFixture(t, chat, {workspace});

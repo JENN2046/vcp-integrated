@@ -42,7 +42,7 @@ export function agentCommitments(container,api,refresh) {
     }
     function update(value,scope) {
         clearTimeout(timer);
-        const identity=value?.commitmentIdentity && !value.readOnly;
+        const identity=value?.commitmentIdentity && !value.readOnly && !value.responsibilities?.observerOnly;
         const data=value?.responsibilities || (identity && {owner:scope.ownerId,items:[],authority:'unavailable'});
         const current=JSON.stringify(scope);
         const opened=current===selected ? new Set(Array.from(panel.querySelectorAll?.('details[data-experiment][open]')||[],
@@ -170,6 +170,7 @@ export function agentCommitments(container,api,refresh) {
             control(parent,'renew',item,null,false,null,period);
         }
         function control(parent,kind,item,count,research=false,native,period,candidate,duration,source){
+            if(data.observerOnly)return;
             const trial=research==='trial',compare=trial||research==='compare',scout=compare||research==='explore';
             const button=element('button',source?'接纳并等待这份独立资料':native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
             button.type='button';button.disabled=pending;button.dataset.action=source?'accept-independent-source':period?.type==='datetime-local'?'renew-precise':native?.group?'group-'+kind:native?.build?'build-'+kind:native?.lab?'lab-'+kind:trial?'trial-'+kind:compare?'compare-'+kind:scout?'public-explore-'+kind:native?.explore?'explore-'+kind:native?'native-'+kind:research?'research-'+kind:count&&!item?'accept-wait':kind;
@@ -226,16 +227,17 @@ export function agentCommitments(container,api,refresh) {
                     note=reply?.choice?({decline:'本人已拒绝。',negotiate:'本人希望先协商，请在聊天中商定新条件。',defer:'本人暂不决定。',unanswered:'尚未收到本人答复。'}[reply.choice]||'尚无可核实的决定。')+' 本次没有改变责任。':kind==='identity' && reply?.success?'':reply?.receipt?.released?'已解除阻塞，原工作仍未确认。':reply?.cancelled?'已取消，本次没有改变责任。':reply?.receipt?
                         '已确认 · '+states[reply.receipt.state]+' · 版本 '+reply.receipt.version:
                         ['R3_IDENTITY_REQUIRED','TRUSTED_CLIENT_NOT_ENROLLED','TRUSTED_CLIENT_KEYRING_REQUIRED'].includes(reply?.error)?
-                            '请先在此隔离 Core 的桌面端登记可信签名身份。':'未取得确认，请先核对最新责任记录。';
+                            '请在绑定的桌面端登记签署身份。':reply?.error==='CORE_CONNECTION_CHANGED'?'签署目标与当前设备连接不一致，请核对工作区和云端入口。':'未取得确认，请先核对最新责任记录。';
                 } catch {if(current===selected)note='未取得确认，请先刷新核对。';}
                 finally {pending=false;await refresh();}
             };
             parent.append(button);
         }
         if(note){const notice=element('p',note);notice.setAttribute('role','status');panel.append(notice);}
+        if(data.observerOnly)panel.append(element('p','本机可查看进度。请在已绑定的签署设备上管理自主活动与长期责任。'));
         if(identity)control(panel,'identity');
-        if(data.authority && data.authority!=='enrolled') {
-            panel.append(element('p','聊天照常进行。首次使用请在本机登记签署身份。若已登记，请核对原身份与隔离服务，切勿重新建库。'));
+        if(!data.observerOnly && data.authority && data.authority!=='enrolled') {
+            panel.append(element('p','聊天照常进行。首次使用请在本机登记签署身份。若已登记，请核对原身份与 Core 服务，切勿重新建库。'));
             if(!value.responsibilities)return;
         }
         panel.append(element('p','同一 Agent 的有权话题共享。只有签署授权后，才会在后台工作。'));

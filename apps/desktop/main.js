@@ -1070,6 +1070,12 @@ function getHumanClientIdentity() {
 }
 
 const localSignerBinding = isolatedR3 && process.platform==='win32' && process.env.VCPCHAT_R3_SIGNER_BINDING==='1';
+// Remote Windows uses the same public enrollment handoff as the Mac client.
+const signatureCloud = cloud || (localSignerBinding && process.env.VCPCHAT_R3_CLOUD_OWNER ? {
+    origin:process.env.VCPCHAT_CORE_REMOTE_ORIGIN, workspace:process.env.VCPCHAT_LOCAL_CORE_WORKSPACE,
+    ownerId:process.env.VCPCHAT_R3_CLOUD_OWNER, storageId:process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID,
+    title:'VCPChat · 云端 Core'
+} : null);
 function cloudSigner(origin) {
     const runtime = nativeSyncLifecycle?.getRuntime();
     if (!runtime || origin !== (cloud?.origin || process.env.VCPCHAT_CORE_REMOTE_ORIGIN)) throw Object.assign(Error(), {code:'CORE_CONNECTION_CHANGED'});
@@ -1119,7 +1125,7 @@ async function reviewTrustedApproval(window, connection, transport, sessionId, t
 
 const {showCommitmentReview, ownsReview} = require('./modules/services/trustedConversation/commitmentReviewWindow.cjs');
 const reviewCommitment = require('./modules/services/trustedConversation/commitments.cjs').createCommitmentReview({
-    transportFor: humanClientTransport, cloud,
+    transportFor: humanClientTransport, cloud:signatureCloud,
     identityFor: origin => getHumanClientIdentity().existing(origin),
     async confirm(review) {
         if (humanIdentityPromptOpen || !isApprovalWindowForeground()) return false;
@@ -1196,7 +1202,8 @@ async function prepareHumanClientIdentity() {
         }
         if (isolatedR3 && (connection.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
             connection.workspace !== process.env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
-            !/^https:\/\/127\.0\.0\.1:\d+$/.test(connection.origin))) return;
+            !(signatureCloud ? signatureCloud.origin === connection.origin && new URL(connection.origin).protocol==='https:'
+                : /^https:\/\/127\.0\.0\.1:\d+$/.test(connection.origin)))) return;
         if (isolatedR3 && process.env.R3_SIGNING_BLOCKED) {
             const reason = require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
                 .recoveryMessage(process.env.R3_SIGNING_BLOCKED);
@@ -1207,10 +1214,10 @@ async function prepareHumanClientIdentity() {
             return;
         }
         const confirmation = await dialog.showMessageBox(window, {
-            type: 'question', title: isolatedR3 ? '隔离版 · 可信签署身份' : '准备可信审批身份',
+            type: 'question', title: signatureCloud ? '云端版 · 可信签署身份' : isolatedR3 ? '隔离版 · 可信签署身份' : '准备可信审批身份',
             message: '使用系统密钥库为当前 Core 准备独立的签名身份？',
             detail: isolatedR3 ? connection.origin + ' · ' + connection.workspace +
-                '\n用于本机长期责任签署。密钥留在本机，此步不会登记或授权。' : connection.origin, buttons: ['取消', '准备或查看指纹'], defaultId: 0, cancelId: 0, noLink: true
+                '\n用于自主活动与长期责任签署。密钥留在本机，此步不会登记或授权。' : connection.origin, buttons: ['取消', '准备或查看指纹'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (confirmation.response !== 1 || window.isDestroyed()) return;
         const current = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
@@ -1219,14 +1226,14 @@ async function prepareHumanClientIdentity() {
             ? await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
                 .desktopIdentity(APP_DATA_ROOT_IN_PROJECT, getHumanClientIdentity(), connection.origin)
             : await getHumanClientIdentity().prepare(connection.origin);
-        const binding = cloud && await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
-            .exportCloudBinding(APP_DATA_ROOT_IN_PROJECT, cloud, cloudSigner(connection.origin).target, identity.fingerprint);
+        const binding = signatureCloud && await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+            .exportCloudBinding(APP_DATA_ROOT_IN_PROJECT, signatureCloud, cloudSigner(connection.origin).target, identity.fingerprint);
         const action = await dialog.showMessageBox(window, {
-            type: 'info', title: isolatedR3 ? '隔离版 · 可信签署身份' : '可信审批身份指纹', message: '本机签名身份',
+            type: 'info', title: signatureCloud ? '云端版 · 可信签署身份' : isolatedR3 ? '隔离版 · 可信签署身份' : '可信审批身份指纹', message: '本机签名身份',
             detail: connection.origin + '\n' + identity.fingerprint + (binding ?
-                '\n' + cloud.title + ' · ' + binding.workspace + ' · ' + binding.ownerId +
+                '\n' + signatureCloud.title + ' · ' + binding.workspace + ' · ' + binding.ownerId +
                 '\n设备 ' + binding.deviceId + '\n存储 ' + binding.storageId +
-                '\n已在专属目录生成 enrollment.public.json。首次请先在云端核对并预置公开绑定，再登记。每份委托仍需单独签署。' : isolatedR3 ?
+                '\n已在专属目录生成 enrollment.public.json。首次请先在云端核对并预置公开绑定，再登记。登记不会自动开启自主活动或接纳委托。' : isolatedR3 ?
                 '\n首次登记将此指纹绑定到隔离实例。每份责任仍需单独签署。撤销身份后不能自动重新登记。\n重启后请挂载原数据盘和信任锚盘，解锁原密钥环，再启动持久隔离版。身份或卷无法核实时，责任暂停派工。' : ''),
             buttons: ['关闭', '登记或核实准入', '撤销登记'], defaultId: 0, cancelId: 0, noLink: true
         });
@@ -1244,7 +1251,7 @@ async function prepareHumanClientIdentity() {
             await dialog.showMessageBox(window, { type: 'info', message: isolatedR3 ? '隔离服务已撤销本机签署登记。' : '正式 Core 已确认撤销本机登记。' });
             return;
         }
-        if (isolatedR3 && !cloud) {
+        if (isolatedR3 && !signatureCloud) {
             if(localSignerBinding){
                 const {target}=cloudSigner(connection.origin);
                 await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
@@ -1265,7 +1272,7 @@ async function prepareHumanClientIdentity() {
             if (receipt.client?.implementationProfileId !== 'vcp_chat.c2.r3' || receipt.client.productionAdmission !== 'DENIED')
                 throw Object.assign(Error(), {code:'R3_IDENTITY_REQUIRED'});
             await dialog.showMessageBox(window, {type:'info', title:'可信签署登记回执',
-                message:'已登记本机签署身份。请回到聊天核对并签署委托。', detail:identity.fingerprint, noLink:true});
+                message:'签署身份已登记。请回到聊天，在「长期责任」中单独确认自主许可或委托。', detail:identity.fingerprint, noLink:true});
             return;
         }
         await dialog.showMessageBox(window, {
@@ -1282,7 +1289,7 @@ async function prepareHumanClientIdentity() {
             event ? () => event.expiresAt > Date.now() : undefined);
     } catch (error) {
         await dialog.showMessageBox({
-            type: 'error', title: isolatedR3 ? '隔离版 · 签署身份' : '可信审批身份',
+            type: 'error', title: signatureCloud ? '云端版 · 签署身份' : isolatedR3 ? '隔离版 · 签署身份' : '可信审批身份',
             message: isolatedR3 ? '暂时无法确认签署身份。请核对本机原密钥库、签署登记及隔离服务。' : '可信审批身份暂不可用。',
             detail: trustedApprovalErrorCode(error)
         });
@@ -2480,10 +2487,12 @@ if (!gotTheLock) {
             isolated: Boolean(isolatedAppDataRoot),
             notifyTrustedApproval: trustedApprovalDelivery.onEvent,
             reviewCommitment: isolatedR3 ? async (context, intent) => {
-                if (cloud && (context.owner !== cloud.ownerId || context.storageId !== cloud.storageId) ||
+                if (signatureCloud && (context.owner !== signatureCloud.ownerId ||
+                    context.storageId !== signatureCloud.storageId || context.origin !== signatureCloud.origin ||
+                    context.workspace !== signatureCloud.workspace || new URL(context.origin).protocol !== 'https:') ||
                     context.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
                     context.workspace !== process.env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
-                    !/^https:\/\/127\.0\.0\.1:\d+$/.test(context.origin) || !context.current()) {
+                    (!signatureCloud && !/^https:\/\/127\.0\.0\.1:\d+$/.test(context.origin)) || !context.current()) {
                     throw Object.assign(Error(), {code:'CORE_CONNECTION_CHANGED'});
                 }
                 if (intent?.kind !== 'identity') return reviewCommitment(context, intent);

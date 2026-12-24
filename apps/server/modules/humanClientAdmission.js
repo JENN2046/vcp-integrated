@@ -38,7 +38,7 @@ class HumanClientAdmission {
   #starts = new Map();
   #terminal = [];
 
-  constructor({ authority, store, now = Date.now, trustedHostOrigin, humanIntentVerifier, httpRoot = ROOT, isolatedResearch = false }) {
+  constructor({ authority, store, now = Date.now, trustedHostOrigin, humanIntentVerifier, httpRoot = ROOT, isolatedResearch = false, researchDeviceId }) {
     if (!authority || !store || typeof humanIntentVerifier !== 'function') C.fail('ADMISSION_DISABLED');
     if (typeof httpRoot !== 'string' || !/^\/(?:[a-z0-9-]+\/)*[a-z0-9-]+$/u.test(httpRoot)) C.fail('ADMISSION_DISABLED');
     this.authority = authority;
@@ -50,7 +50,9 @@ class HumanClientAdmission {
     if (isolatedResearch) {
       const { TrustedClientAuthorityStore } = require('./trustedClientAuthorityStore');
       if (!(store instanceof TrustedClientAuthorityStore) || store.testOnly || authority.testOnly ||
-          !/^https:\/\/127\.0\.0\.1:\d+$/.test(this.hostOrigin) || httpRoot !== '/core/api/human-client')
+          (!/^https:\/\/127\.0\.0\.1:\d+$/.test(this.hostOrigin) &&
+           !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(researchDeviceId || '')) ||
+          httpRoot !== '/core/api/human-client')
         C.fail('ADMISSION_DISABLED');
       this.#research = true;
     }

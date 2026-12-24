@@ -20,14 +20,16 @@ function decision(target,r,d){
         (nativeOwner!==undefined && (nativeOwner!==true || memory!==undefined || renew || until!==8640000000000000)))
         throw Error('ACTIVITY_INVALID');
     const url=new URL(endpoint);
+    // A cloud path belongs to the issuing Core, even on a Windows desktop.
+    const path=directory?.startsWith?.('/') ? require('node:path').posix : require('node:path');
     if(!Object.hasOwn(labels,kind)||!uuid.test(id)||!uuid.test(operationId)||!uuid.test(d.domain)||
         !Number.isSafeInteger(expected)||expected<0||!Number.isSafeInteger(until)||
         ((grant||renew)&&(until!==r.until||until<=Date.now()||!nativeOwner&&until>Date.now()+30*86400000))||
         ((window||grant)&&!(grant&&r.at===null)&&(!Number.isSafeInteger(r.at)||r.at<=Date.now()||r.at>=until))||
         !validSignedModel(model)||url.href!==endpoint||url.username||url.password||url.search||url.hash||
         !(url.protocol==='https:'||url.protocol==='http:'&&url.hostname==='127.0.0.1')||
-        !url.pathname.endsWith('/v1/chat/completions')||(nativeOwner?directory!==undefined:typeof directory!=='string'||!require('node:path').isAbsolute(directory)||
-        /[\p{Cc}\p{Cf}]/u.test(directory)||!directory.endsWith(require('node:path').sep+require('node:path').join('inbox',id))))throw Error('ACTIVITY_INVALID');
+        !url.pathname.endsWith('/v1/chat/completions')||(nativeOwner?directory!==undefined:typeof directory!=='string'||!path.isAbsolute(directory)||
+        /[\p{Cc}\p{Cf}]/u.test(directory)||!directory.endsWith(path.sep+path.join('inbox',id))))throw Error('ACTIVITY_INVALID');
     return {workspace,storageId,controller,owner,topic,principal:'desktop:'+deviceId,domain:d.domain,
         scope:'personal-activity-v1',kind,operationId,id,expected,...((grant||window)&&{at:r.at}),
         ...(grant&&nativeOwner&&{nativeOwner}),...(grant&&memory&&{memory}),...((grant||renew)&&{until}),policy:{purpose:'personal',access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner?{nativeOwner:true}:{directory}),

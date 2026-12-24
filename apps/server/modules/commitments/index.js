@@ -167,7 +167,9 @@ class Commitments {
             !this.store.db.prepare('SELECT 1 FROM sources WHERE message=?').get(last.id);
         const mode=candidate && !noFollow.test(direct(last.text)) && (isProposal(last.text)||suggest.test(direct(last.text))) ? 'offer' : last && inquiry.test(last.text) ? 'query' : '';
         const pm=this.core.runner.chat.config.pluginManager;
-        return {owner:topic.ownerId, authority,items, mode,activity:this.progress?.activity?.view(actor,topic), messageId:last?.id, canWait:!!this.progress,
+        return {owner:topic.ownerId, authority,items, mode,
+            ...(this.device && actor.kind==='desktop' && actor.deviceId!==this.device.deviceId && {observerOnly:true}),
+            activity:this.progress?.activity?.view(actor,topic), messageId:last?.id, canWait:!!this.progress,
             ...(actor.kind==='desktop' && this.progress?.space && this.progress.spaceOwner===topic.ownerId && {nativeSpace:this.progress.space,lab:pm?.getServiceModule?.('ProjectForge')?.lab,build:pm?.getServiceModule?.('ProjectForge')?.build}),
             ...(actor.kind==='desktop' && this.progress?.reference && this.progress.spaceOwner===topic.ownerId &&
                 {integrated:require('./integrated').available(this.progress.reference),trial:this.progress.trial}),

@@ -22,7 +22,9 @@ class CommitmentStore {
     // No duplicate ledger. Bind receipts and business changes (including
     // pending operations, unknown outcomes and deliveries) to the same
     // authority epoch. Polling timestamps do not advance the trust cursor.
-    get anchored(){return !!this.#authorityStore && !this.#boundSource;}
+    // Device binding and a durable activity head are independent. With no
+    // signed activity the digest is byte-for-byte the existing cloud head.
+    get anchored(){return !!this.#authorityStore;}
     #head() {
         const activity=this.anchored?this.db.prepare('SELECT owner,body FROM activity ORDER BY owner').all():[];
         return digest({

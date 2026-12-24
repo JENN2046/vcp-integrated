@@ -75,7 +75,7 @@ test('cloud review binds the isolated owner and shows UTC, device and destinatio
     }),confirm:async({paragraphs})=>{
         const text=paragraphs.map(p=>p.text).join('\n');
         for(const expected of [cloud.title,storageId,scope.deviceId,controller,policy.endpoint,
-            new Date(policy.until).toISOString(),'退出 Mac 后']) assert.ok(text.includes(expected),expected);
+            new Date(policy.until).toISOString(),'退出客户端后']) assert.ok(text.includes(expected),expected);
         assert.ok(!text.includes('保持后台'));
         return false;
     }});

@@ -8,7 +8,12 @@ const { CommitmentStore, fail } = require('./store');
 const { Commitments } = require('./index');
 
 function options(core, origin, root, anchorRoot, fingerprint, registryRoot=path.join(root,'signers'), device) {
-    if (!path.isAbsolute(registryRoot) || !/^https:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^[a-f0-9]{64}$/.test(fingerprint) ||
+    // Only an explicitly paired desktop can use an off-loopback R3 endpoint.
+    const local = /^https:\/\/127\.0\.0\.1:\d+$/.test(origin);
+    if (!local && (!device || !URL.canParse(origin) || new URL(origin).protocol !== 'https:' ||
+        new URL(origin).origin !== origin || core.remote?.url?.origin !== origin))
+        throw fail('R3_ISOLATED_CONFIG_INVALID');
+    if (!path.isAbsolute(registryRoot) || !/^[a-f0-9]{64}$/.test(fingerprint) ||
         !path.isAbsolute(root) || !path.isAbsolute(anchorRoot)) throw fail('R3_ISOLATED_CONFIG_INVALID');
     if (device && (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(device.deviceId) ||
         typeof device.ownerId!=='string' || !device.ownerId.trim() || !core.workspace || !core.store.storageId))
@@ -44,9 +49,8 @@ function attach(core,origin,env) {
     if(device && (!persistent || (!localId && env.VCP_R3_ISOLATED_ENROLLMENT==='1')))throw fail('R3_ISOLATED_CONFIG_INVALID');
     const opts=options(core,origin,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_ANCHOR,fingerprint,env.VCP_CORE_R3_REGISTRY,device);
     const registry=new TrustedClientAuthorityStore({...opts,bindResponsibilities:persistent});
-    const signer=createTrustedHumanRouter({ origin,store:registry,fingerprint,isolatedResearch:true });
+    const signer=createTrustedHumanRouter({ origin,store:registry,fingerprint,isolatedResearch:true,researchDeviceId:device?.deviceId });
     const snapshot=registry.snapshot();
-    if(device)signer.deviceId=device.deviceId;
     if(persistent)opts.authorityStore=registry;
     // A signer may need to revoke itself while the work database is offline.
     // Only expose the isolated session router early for an existing, matching

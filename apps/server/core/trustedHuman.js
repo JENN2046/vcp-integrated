@@ -55,12 +55,12 @@ function createTrustedHuman({ origin, env, pluginManager, workspace }) {
     return createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets });
 }
 
-function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets = null, isolatedResearch = false }) {
+function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets = null, isolatedResearch = false, researchDeviceId }) {
     const authority = new ApprovalReceiptAuthority();
     const enrollmentIntents = new WeakSet();
     const admission = new HumanClientAdmission({
         authority, store, trustedHostOrigin: origin,
-        httpRoot: publicRoot, isolatedResearch,
+        httpRoot: publicRoot, isolatedResearch, researchDeviceId,
         humanIntentVerifier: event => enrollmentIntents.delete(event.context)
             && event.context.id === event.exactTarget && event.decision === 'approve'
     });
@@ -120,7 +120,7 @@ function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, w
     // It never gets a general approval or plugin authority.
     if (isolatedResearch) {
         router.use(rejectRequest);
-        return { router, mountPath, admission };
+        return { router, mountPath, admission, ...(researchDeviceId && {deviceId:researchDeviceId}) };
     }
     const challengeFor = (operation, payload) => {
         const valid = payload && Object.getPrototypeOf(payload) === Object.prototype && (operation === 'pending'

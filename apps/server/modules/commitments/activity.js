@@ -183,6 +183,9 @@ class Activity {
         requireValid(!this.engine.closed && item?.state==='enabled' && item.policy.until>Date.now());
         const d=this.store.prior(item.grant);
         const signer=this.domain.admission.client(item.controller);
+        const device=this.domain.device;
+        if(device)requireValid(d?.principal==='desktop:'+device.deviceId && item.owner===device.ownerId &&
+            signer?.keyVersion===device.keyVersion && this.domain.deviceActive());
         requireValid(signer?.enrollmentState==='ENROLLED'&&signer.publicKeyFingerprint===this.domain.fingerprint&&
             signer.implementationProfileId==='vcp_chat.c2.r3' && d?.scope==='personal-activity-v1' &&
             d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&

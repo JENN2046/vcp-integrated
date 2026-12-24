@@ -15,7 +15,8 @@ const fail = code => Object.assign(Error(code), {code});
 function createCommitmentReview({ identityFor, confirm, cloud, transportFor=createHumanClientTransport }) {
     let busy=false;
     return async ({origin,workspace,owner,topic,storageId,deviceId,send,current},request) => {
-        if (busy || !current() || !/^https:\/\/127\.0\.0\.1:\d+$/.test(origin) ||
+        if (busy || !current() || !(cloud ? /^https:\/\//.test(origin) && new URL(origin).origin===origin :
+            /^https:\/\/127\.0\.0\.1:\d+$/.test(origin)) ||
             !(request?.kind==='depositEvidence'||Object.hasOwn(labels,request?.kind))) throw fail('RESPONSIBILITY_UNAVAILABLE');
         if (cloud && (cloud.origin !== origin || cloud.workspace !== workspace || cloud.ownerId !== owner ||
             cloud.storageId !== storageId)) throw fail('CORE_CONNECTION_CHANGED');
@@ -68,7 +69,7 @@ function createCommitmentReview({ identityFor, confirm, cloud, transportFor=crea
                 ...(decision.assent ? ['本人已明确同意本版。提议 '+decision.assent.proposal.slice(0,12)+
                     ' · 本人决定 '+decision.assent.work+'。签署后才按下列条件生效。'] : []),
                 '同一工作空间有权查看和执行的设备可跨话题查看。询问责任时会把摘要交给该 Agent 的模型。',
-                ...(grant?[cloud?'可在“长期责任”中暂停、停止跟进或撤销。退出 Mac 后，腾讯开发机仍按签署范围执行，无法调用本机工具。':'在“长期责任”中可暂停、停止跟进或撤销。关窗时需选择保持后台，桌面专属工具在关窗后不可用。']:[]),
+                ...(grant?[cloud?'可在“长期责任”中暂停、停止跟进或撤销。退出客户端后，云端 Core 仍按签署范围执行，离线设备的本机工具不可用。':'在“长期责任”中可暂停、停止跟进或撤销。关窗时需选择保持后台，桌面专属工具在关窗后不可用。']:[]),
                 ...(grant?.review?[
                     '独立复核模型 '+grant.review.model+' 可接收本轮目标、同一批原件、稿件和本授权上次交付。按需修订并复核，使用现有模型额度。未通过的稿件不进入对话，无实质变化时不重复交付。',
                     grant.review.independence==='distinct-model'?
