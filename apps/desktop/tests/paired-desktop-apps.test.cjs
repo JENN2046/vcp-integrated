@@ -169,3 +169,15 @@ test('auxiliary model requests use only the selected transport and never submit 
         assert.equal(opts.signal,signal);
     }},payload,signal);
 });
+
+test('Memo reuses only the bound Core transport for paired diary reads',async t=>{
+    const mac=require('../modules/bootstrap/mac-cloud.cjs');
+    const dispatcher={};
+    t.after(()=>{delete mac.active;});
+    for(const origin of ['https://fixture.invalid','https://elsewhere.invalid']){
+        mac.active={origin,dispatcher};
+        const h=harness();
+        await h.apps.request('/dailynotes/folders');
+        assert.equal(h.calls[0].options.dispatcher,origin==='https://fixture.invalid'?dispatcher:undefined);
+    }
+});

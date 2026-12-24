@@ -294,7 +294,16 @@ class Activity {
         this.check(item);
         requireValid(this.matches(item,work)&&!item.pending.stopped && item.pending.key===item.event?.key &&
             this.workPersona(item)===item.pending.persona);
-        return {topic:this.topic(item),item};
+        const topic=this.topic(item);
+        // A renewal can happen on another tab. Only the original signed
+        // personal topic is a destination for call statistics.
+        try {
+            const grant=this.store.prior(item.id);
+            if(grant?.kind==='activityGrant' && grant.owner===item.owner && grant.id===item.id &&
+                grant.controller===item.controller && grant.storageId===this.core.store.storageId &&
+                grant.workspace===this.core.workspace && grant.domain===this.store.id) topic.grantTopic=grant.topic;
+        } catch { /* Diagnostics never gate an authorized turn. */ }
+        return {topic,item};
     }
     lookup(item){
         const {store}=this.core;

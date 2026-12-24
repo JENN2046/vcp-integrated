@@ -513,6 +513,12 @@ async function loadFolders() {
         }
     } catch (error) {
         console.error('加载文件夹失败:', error);
+        folderListEl.textContent = '文件夹加载失败';
+        memoGridEl.textContent = error.message || '无法连接日记服务';
+        const retry = document.createElement('button');
+        retry.textContent = '重试';
+        retry.onclick = () => { retry.disabled = true; void loadFolders(); };
+        folderListEl.appendChild(retry);
     }
 }
 
@@ -677,7 +683,6 @@ async function loadMemos(folderName) {
         memoGridEl.innerHTML = '<div style="padding: 20px;">加载中...</div>';
         const data = await apiFetch(`/folder/${encodeURIComponent(folderName)}`);
         const memos = data.memos || data.notes || [];
-        console.log('[MemoCenter] Raw data from folder API:', memos);
         allMemos = memos; // 更新全局变量，修复批量管理模式显示为空的问题
         renderMemos(memos);
     } catch (error) {

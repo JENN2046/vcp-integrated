@@ -285,6 +285,20 @@ test('one signed inbox survives restart, merges wakeups, appends one reply and n
     const record=await info();
     assert.equal(record.last.work,works()[0].id);
     assert.equal(record.last.refs.length,2);
+    const stats=async owner=>(await f.core.trajectory.list(a,{principal:'desktop:test'},200,undefined,[],owner)).records;
+    assert.deepEqual(await stats(false),[]);
+    const traces=await stats(true);
+    assert.equal(provider.assentCalls.length,1);
+    assert.equal(traces.length,provider.assentCalls.length+1);
+    assert.equal(traces.at(-1).source.workId,record.last.work);
+    for(const trace of traces){
+        assert.equal(trace.source.kind,'commitment');
+        assert.equal(trace.source.metadataOnly,true);
+        assert.equal(trace.status,'completed');
+        assert.deepEqual(trace.request.messages,[]);
+        assert.ok(!trace.response?.text && !trace.response?.reasoningText && !trace.response?.toolCalls.length);
+        assert.ok(!JSON.stringify(trace).includes(input));
+    }
     const {messages}=await call(a,'messages');
     assert.deepEqual(messages.map(m=>m.role),['user','assistant','assistant']);
     assert.equal(messages.at(-1).id,record.last.reply);

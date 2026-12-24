@@ -26,6 +26,7 @@ function nativePath(role, method, path) {
     return !!scope.domains?.some(domain=>pathname.startsWith('/'+domain+'/'));
 }
 function createPairedApps({runtime,fetchImpl=fetch}) {
+    const cloud = require('../bootstrap/mac-cloud.cjs').active;
     let pending, owner;
     function configured() {
         return !!runtime()?.getNativeWsAccess?.()?.origin;
@@ -58,6 +59,7 @@ function createPairedApps({runtime,fetchImpl=fetch}) {
         const url=new URL('/admin_api'+path,access.origin);
         if(url.origin!==access.origin || !url.pathname.startsWith('/admin_api/'))throw Error('NATIVE_APP_PATH');
         const response=await fetchImpl(url.href,{
+            ...(cloud && url.origin === cloud.origin && {dispatcher:cloud.dispatcher}),
             method,signal:AbortSignal.any([AbortSignal.timeout(180000),...(signal?[signal]:[])]),redirect:'error',cache:'no-store',
             headers:sessionHeaders(access,method,{
                 ...headers,

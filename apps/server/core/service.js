@@ -1093,9 +1093,9 @@ class CoreService {
             const owners = () => this.remote?.trajectoryOwners(actor) || [];
             const grants = owners();
             const peers = grants.map(x => x.principal).filter(id => id !== actor.principal);
-            const { earliestAt, ...page } = await this.trajectory.list(topic, actor, limit, replyId, peers);
+            const { earliestAt, ...page } = await this.trajectory.list(topic, actor, limit, replyId, peers, grants.length > 0);
             scope(req, 'read');
-            if (peers.length && JSON.stringify(grants) !== JSON.stringify(owners()))
+            if (grants.length && JSON.stringify(grants) !== JSON.stringify(owners()))
                 throw failure('CORE_TRAJECTORY_GRANT_CHANGED', 403);
             const missingHistoricalTraces = Boolean(this.store.db.prepare(`
                 SELECT 1 FROM messages m LEFT JOIN works w ON w.id=m.source_work_id

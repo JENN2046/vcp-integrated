@@ -484,6 +484,9 @@ export function createModelTrajectorySideProvider({
             }
 
             function buildBody(item, record, status, body, rows) {
+                if (record.source?.metadataOnly) {
+                    body.appendChild(h('div', 'side-traj-call-note', '仅记录模型、时间、状态和用量。私人思考、输入、回复及工具内容不进入轨迹。'));
+                }
                 const omitted = record.request?.omittedMessages;
                 if (omitted) body.appendChild(h('div', 'side-traj-call-note', `这次调用有 ${omitted} 条上下文未能显示`));
                 if (item.inputMessages.length) {

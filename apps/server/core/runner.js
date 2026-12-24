@@ -481,6 +481,7 @@ class CoreRunner {
                 const body=research?.ownerAuthority?undefined:await packet();
                 fence();
                 await native.runCoreTurn({workId:id,workspace:topic.workspace,signal,fence,observe,
+                    trajectory:this.trajectory?.scope(topic,work,{},temporary?undefined:'reply_'+id),
                     ...(temporary?{research,bridge,...(research.ownerAuthority && {
                         coreNativeAuthority:research.ownerAuthority,
                         ...(research.current().policy.contact==='owner-topic' && {
@@ -521,7 +522,7 @@ class CoreRunner {
                     ...((external || config.proposalOnly) && { textOnly: true }),
                     ...(config.readOnlyNow && {readOnlyNow:true}),
                     ...(delegated && {delegation:this.followup().delegation(work)}),
-                    trajectory: !followup && !external && this.trajectory?.scope(topic, work, {
+                    trajectory: !external && this.trajectory?.scope(topic, work, {
                         kind: group ? 'group' : 'main', agentId: group ? agent.id : topic.ownerId, agentName: agent.name
                     }, config.game ? undefined : 'reply_' + id + (group ? '_' + step.group_step : '')),
                     coreNativeAuthority: createWorkAuthority(this.grantsForTopic(topic), topic.workspace, group ? agent.id : topic.ownerId, fence, persona),

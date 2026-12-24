@@ -1035,6 +1035,18 @@ test('signed owner note is durable in one chat without a self-reply, prior grant
     assert.equal(f.core.store.db.prepare('select count(*) n from works').get().n,1);
     assert.equal(provider.calls.length,2);
     assert.match(provider.calls[0].messages[0].content,/TopicSponsor/);
+    const stats=async owner=>(await f.core.trajectory.list(a,{principal:'desktop:test'},200,undefined,[],owner)).records;
+    assert.deepEqual(await stats(false),[]);
+    const traces=await stats(true);
+    assert.equal(traces.length,2);
+    for(const trace of traces){
+        assert.equal(trace.source.kind,'activity');
+        assert.equal(trace.source.metadataOnly,true);
+        assert.equal(trace.status,'completed');
+        assert.deepEqual(trace.request.messages,[]);
+        assert.ok(!trace.response?.text && !trace.response?.reasoningText && !trace.response?.toolCalls.length);
+        assert.ok(!JSON.stringify(trace).includes(body));
+    }
     assert.throws(()=>f.core.commitments.progress.activity.noteText({command:'ReplyToTopic',message:body,topic_id:b.key},a));
     await restart();
     assert.equal(rows().length,1);

@@ -134,3 +134,45 @@ test('formal desktop reads real Provider attempts, tool rounds and usage from th
     assert.deepEqual(afterRestart.records, records);
     assert.deepEqual((await page()).records,shared.records);
 });
+
+test('background metadata is Owner-only, scoped, and private even in pending, streaming and failed calls',async t=>{
+    const provider=await localProvider(t);
+    const fixture=await coreFixture(t,host(provider).chat);
+    const {key}=await fixture.define({});
+    const peer=await fixture.pair('desktop',['read','config','execute']);
+    const other=await fixture.define({ownerId:'elsewhere'});
+    const db=fixture.core.store.db;
+    const {id}=fixture.core.remote.sessions.sessionForToken(peer.token);
+    const read=async(topic=key)=>{
+        const res=await fixture.request('/core/api/personal/'+topic+'/model-trajectory',{headers:{Authorization:'Bearer '+peer.token}});
+        assert.equal(res.status,200);
+        return (await res.json()).records;
+    };
+    const trace=require('../../apps/server/modules/nativeModelTrajectory');
+    const principal='r3:activity:synthetic';
+    const scope=fixture.core.trajectory.scope({actor:{kind:'activity',principal},key:'private',grantTopic:key},{principal,id:'w'});
+    const marker='private-canary';
+    const begin=()=>trace.beginAttempt({...scope,pending:new Set(),requestId:marker},
+        JSON.stringify({model:'safe',requestId:marker,messages:[{role:'system',content:marker}],tools:[marker]}));
+    const attempt=begin();
+    assert.deepEqual(await read(),[]);
+    const scopes=db.prepare('SELECT scopes FROM mobile_sessions WHERE id=?').get(id).scopes;
+    const set=db.prepare('UPDATE mobile_sessions SET scopes=? WHERE id=?');
+    set.run(JSON.stringify([...JSON.parse(scopes),'core-owner:personal:42']),id);
+    const response={ok:true};
+    trace.acceptResponse(attempt,response);
+    trace.streamChunk(response,{model:marker,choices:[{delta:{content:marker,reasoning_content:marker,
+        tool_calls:[{function:{name:marker,arguments:marker}}]},finish_reason:marker}],usage:{prompt_tokens:9,completion_tokens:1,detail:marker}});
+    const pending=await read();
+    assert.equal(pending[0].status,'running');
+    assert.ok(!JSON.stringify(pending).includes(marker));
+    trace.endStream(response);
+    trace.finish(begin(),marker);
+    const rows=await read();
+    assert.deepEqual(rows.map(r=>r.status),['completed','error']);
+    assert.equal(rows[0].response.usage.totalTokens,10);
+    assert.ok(!JSON.stringify(rows).includes(marker));
+    assert.deepEqual(await read(other.key),[]);
+    set.run(scopes,id);
+    assert.deepEqual(await read(),[]);
+});
