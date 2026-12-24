@@ -1,35 +1,25 @@
-const fs = require('fs').promises;
-const { getFreshWeather, weatherCachePath } = require('../WeatherReporter/weather-data');
+const fs = require('node:fs');
+const { getFreshWeather, weatherCachePath, parseWeatherTime } = require('../WeatherReporter/weather-data');
 
-const WEATHER_REPORTER_JSON_CACHE = weatherCachePath('weather_cache.json');
+// WeatherReporter atomically replaces this cache. No network on a chat turn.
+function readWeather({city, provider, now}={}) {
+    const data = JSON.parse(fs.readFileSync(weatherCachePath('weather_cache.json'), 'utf-8'));
+    if ((city && city !== data.requestedCity) || (provider && provider !== 'auto' && provider !== data.provider))
+        throw new Error('天气配置已变更，请等待刷新。');
+    return getFreshWeather(data, now);
+}
 
 async function main() {
     try {
-        const data = await fs.readFile(WEATHER_REPORTER_JSON_CACHE, 'utf-8');
-        const weatherData = getFreshWeather(JSON.parse(data));
-
-        if (!weatherData || !weatherData.hourly || weatherData.hourly.length === 0) {
-            process.stdout.write('[实时天气信息暂不可用]');
+        const weatherData = readWeather();
+        const now = weatherData.now;
+        if (!now) {
+            process.stdout.write('[暂无有效实况，请查天气预报]');
             return;
         }
-
-        // 寻找与当前时间最接近的小时预报
-        const currentTime = new Date();
-        let now = weatherData.now || weatherData.hourly[0];
-        let minDiff = weatherData.now ? Math.abs(currentTime - new Date(weatherData.now.obsTime)) : Infinity;
-
-        for (const hour of weatherData.hourly) {
-            const fxTime = new Date(hour.fxTime);
-            const diff = Math.abs(currentTime - fxTime);
-            if (diff < minDiff) {
-                minDiff = diff;
-                now = hour;
-            }
-        }
-
         const air = weatherData.airQuality;
         
-        let output = `【当前天气】${now.text}，温度 ${now.temp}℃`;
+        let output = `【当前天气】${weatherData.city}（${weatherData.provider}）${now.text}，温度 ${now.temp}℃`;
         
         if (now.windDir && now.windScale) {
             output += `，${now.windDir}${now.windScale}级`;
@@ -47,7 +37,7 @@ async function main() {
             output += warningDetail;
         }
 
-        output += `\n数据更新时间: ${new Date(weatherData.sourceUpdatedAt || weatherData.lastUpdate).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}`;
+        output += `\n观测时间: ${new Date(parseWeatherTime(now.obsTime)).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}`;
         process.stdout.write(output);
     } catch (error) {
         if (error.code === 'ENOENT') {
@@ -58,4 +48,5 @@ async function main() {
     }
 }
 
-main();
+if (require.main === module) main();
+module.exports = {readWeather};

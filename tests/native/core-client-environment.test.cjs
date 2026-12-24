@@ -54,16 +54,19 @@ test('isolated ChatRoomViewer reaches only the active owner on the paired deskto
     ws.send(JSON.stringify({type:'update_static_placeholders',data:{placeholders}}));
     await wait(()=>pm.staticPlaceholderValues.has('{{VCPChatStatus}}'),'viewer registration');
     const snapshot=deviceId=>f.core.clientEnvironment({agentId:'nobao',deviceId,personal:true}).desktop;
-    const statusRecord=pm.staticPlaceholderValues.get('{{VCPChatStatus}}');
-    const original=statusRecord.value;
+    const sampleRecord=hub.getCoreDesktopManifests({storageId:f.core.store.storageId,
+        workspace:f.core.workspace,deviceId:pair.deviceId}).get('ChatRoomViewer').desktopSample;
+    const original=sampleRecord.status;
+    // A newer global sample from another desktop cannot replace this one.
+    pm.staticPlaceholderValues.set('{{VCPChatStatus}}',{serverId:'other',value:'{}'});
     for(const [platform,label] of [['win32','Windows'],['darwin','macOS'],['linux','Linux']]){
-        statusRecord.value=JSON.stringify({...JSON.parse(original),platform});
+        sampleRecord.status=JSON.stringify({...JSON.parse(original),platform});
         assert.equal(snapshot(pair.deviceId).status.platform,label);
         assert.equal(snapshot('other'),null);
     }
-    statusRecord.value=JSON.stringify({...JSON.parse(original),platform:'constructor'});
+    sampleRecord.status=JSON.stringify({...JSON.parse(original),platform:'constructor'});
     assert.equal(snapshot(pair.deviceId),null);
-    statusRecord.value=JSON.stringify({...JSON.parse(original),platform:'darwin'});
+    sampleRecord.status=JSON.stringify({...JSON.parse(original),platform:'darwin'});
     assert.equal(snapshot(pair.deviceId).theme.mode,'system');
     assert.equal(snapshot(pair.deviceId).theme.effectiveMode,'dark');
     assert.equal(snapshot('other'),null);
@@ -82,7 +85,7 @@ test('isolated ChatRoomViewer reaches only the active owner on the paired deskto
     assert.doesNotMatch(first,/private-test|\{\{Time\}\}|\{\{Date\}\}/);
     assert.doesNotMatch(await send(other),/Sample|当前环境/);
     assert.match(await send(current),/sinceLastSeconds/);
-    pm.staticPlaceholderValues.get('{{VCPChatStatus}}').value=JSON.stringify({platform:'win32',timestamp:new Date(0).toISOString()});
+    sampleRecord.status=JSON.stringify({platform:'win32',timestamp:new Date(0).toISOString()});
     assert.equal(snapshot(pair.deviceId),null);
     ws.close();
     await once(ws,'close');
@@ -101,10 +104,42 @@ test('current topic elapsed times ignore status notices and never borrow another
     assert.equal(one.session.previousMessages,1);
     assert.equal(one.elapsed.sinceLastSeconds,3013);
     assert.equal(one.elapsed.lastRole,'user');
-    assert.equal(one.elapsed.lastUserAt,'2026-12-19T09:55:24.000Z');
+    assert.equal(Date.parse(one.elapsed.lastUserAt),user.timestamp);
     assert.equal(one.elapsed.lastAssistantAt,null);
     const invalid=run([user,{role:'assistant',id:'reply',timestamp:now+1000},notice,current]);
     assert.equal(invalid.elapsed.lastAt,null);
     assert.equal(invalid.elapsed.sinceLastSeconds,null);
     assert.equal(run([notice,current]).elapsed,null);
+});
+
+test('clock and WeatherInfoNow separate actual observations from forecasts, stale data and foreign caches',t=>{
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'viewer-weather-'));
+    const old={...process.env};
+    t.after(()=>{
+        for(const key of ['VCP_WEATHER_CACHE_DIR','REPORT_TIMEZONE']){
+            if(old[key]===undefined)delete process.env[key];else process.env[key]=old[key];
+        }
+        fs.rmSync(root,{recursive:true,force:true});
+    });
+    process.env.VCP_WEATHER_CACHE_DIR=root;
+    process.env.REPORT_TIMEZONE='Asia/Shanghai';
+    const pm={getPlugin:()=>({pluginType:'static'}),getResolvedPluginConfigValue:(_,k)=>k==='VarCity'?'广州':'uapi'};
+    const sample=forOwner({store:{},runner:{chat:{config:{pluginManager:pm}}}},'nobao');
+    const now=Date.parse('2026-12-24T07:12:39Z');
+    const read=()=>sample({agentId:'nobao',deviceId:'test',personal:true,now});
+    assert.equal(read().now,'2026-12-24T15:12:39.000+08:00');
+    assert.equal(read().local,'星期四下午');
+    assert.equal(read().weather,null);
+    const iso=new Date(now).toISOString();
+    const obs={obsTime:iso,temp:'0',text:'阴'};
+    const write=extra=>fs.writeFileSync(path.join(root,'weather_cache.json'),JSON.stringify({
+        requestedCity:'广州',city:'广州市',provider:'uapi',lastUpdate:iso,sourceUpdatedAt:iso,now:obs,
+        hourly:[{fxTime:iso,text:'小雨'}],...extra}));
+    write({});
+    assert.deepEqual(read().weather,{city:'广州市',source:'uapi',celsius:0,conditions:'阴',observedAt:read().now});
+    for(const bad of [{now:null},{requestedCity:'异地'},{provider:'qweather'},{now:{...obs,text:'{{Time}}'}},
+        {now:{...obs,obsTime:new Date(now-4*3600000).toISOString()}}]){
+        write(bad);
+        assert.equal(read().weather,null);
+    }
 });

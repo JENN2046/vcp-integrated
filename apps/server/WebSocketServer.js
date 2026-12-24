@@ -1128,6 +1128,16 @@ async function handleDistributedServerMessage(serverId, message) {
                 }
                 
                 // 将分布式服务器的静态占位符更新推送到主服务器的插件管理器
+                // Keep the sample on its authenticated registration. Global placeholders
+                // are last-writer-wins across desktops and cannot identify this caller.
+                const viewer = distributedServers.get(serverId)?.toolManifests?.get('ChatRoomViewer');
+                if (viewer && pluginManager.scopedChatRoomViewer) {
+                    const field = name => {
+                        const value = placeholders['{{VCPChat' + name + '}}'];
+                        return typeof value === 'string' && value.length <= 2048 ? value : undefined;
+                    };
+                    viewer.desktopSample = {status:field('Status'), theme:field('Theme')};
+                }
                 pluginManager.updateDistributedStaticPlaceholders(serverId, serverName, placeholders);
             }
             break;

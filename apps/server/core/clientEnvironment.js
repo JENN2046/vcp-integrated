@@ -2,24 +2,55 @@
 
 const execution = require('../modules/requestExecutionContext');
 
-// Static values are shared across devices. Match their actual source socket,
-// never a display name. Missing or old samples are not evidence of live state.
+const {formatBatchTimestamp}=require('../modules/toolResultBatch');
+const {parseWeatherTime}=require('../Plugin/WeatherReporter/weather-data');
+const {readWeather}=require('../Plugin/WeatherInfoNow/weather-info-now');
+
+const zone=()=>process.env.REPORT_TIMEZONE || process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai';
+const localTime=value=>formatBatchTimestamp(new Date(value),zone());
+function clock(now) {
+    const timeZone=zone();
+    const parts=new Intl.DateTimeFormat('zh-CN',{timeZone,weekday:'long',hour:'numeric',
+        hour12:true,dayPeriod:'long'}).formatToParts(now);
+    return {now:localTime(now),timezone:timeZone,
+        local:parts.filter(p=>['weekday','dayPeriod'].includes(p.type)).map(p=>p.value).join('')};
+}
+
+const guidance='以当地时间和带来源的观测为准。天气是城市观测，桌面是客户端状态，不能据此声称看见窗外或屏幕。空值表示未取得。区分眼前事实、过去记录和想象。写实日记让 DailyNote 自动落日期和时间，不在正文开头自填时间。';
+
+// Read the same atomic cache as WeatherInfoNow. A nearby forecast is not an observation.
+function weather(pm, now) {
+    try {
+        if (pm.getPlugin('WeatherReporter')?.pluginType!=='static' ||
+            pm.getPlugin('WeatherInfoNow')?.pluginType!=='static' ||
+            pm.getPlugin('WeatherReporter').isDistributed || pm.getPlugin('WeatherInfoNow').isDistributed) return null;
+        const city=pm.getResolvedPluginConfigValue('WeatherReporter','VarCity');
+        const provider=String(pm.getResolvedPluginConfigValue('WeatherReporter','WeatherProvider')||'auto').trim().toLowerCase();
+        if (!city) return null;
+        const data=readWeather({city,provider,now});
+        if (!['qweather','uapi'].includes(data.provider) || !data.now ||
+            typeof data.city!=='string' || typeof data.now.text!=='string' ||
+            !/^[\p{L} .-]{1,48}$/u.test(data.city) || !/^[\p{L}转到、 -]{1,36}$/u.test(data.now.text) ||
+            !/^-?\d{1,3}(?:\.\d+)?$/.test(data.now.temp)) return null;
+        return {source:data.provider,city:data.city,observedAt:localTime(parseWeatherTime(data.now.obsTime)),
+            conditions:data.now.text,celsius:Number(data.now.temp)};
+    } catch { return null; }
+}
+
 function desktopSample(pm, target, now) {
-    const plugin = pm.getPlugin('ChatRoomViewer');
-    if (!plugin?.isDistributed || !pm.webSocketServer?.matchesCoreDesktop?.(plugin.serverId, target)) return null;
+    const plugin = pm.webSocketServer?.getCoreDesktopManifests?.(target)?.get('ChatRoomViewer');
+    if (!plugin?.isDistributed || !pm.webSocketServer.matchesCoreDesktop(plugin.serverId, target)) return null;
     function read(name) {
-        const record = pm.staticPlaceholderValues.get('{{'+name+'}}');
-        if (record?.serverId !== plugin.serverId || typeof record.value !== 'string' || record.value.length > 2048) return {};
-        try { return JSON.parse(record.value) || {}; } catch { return {}; }
+        try { return JSON.parse(plugin.desktopSample?.[name]) || {}; } catch { return {}; }
     }
-    const status = read('VCPChatStatus');
+    const status = read('status');
     const at = Date.parse(status.timestamp);
     // Plugin refresh is throttled to 10s and distributed snapshots are sent every 30s.
     const platform = {win32:'Windows',darwin:'macOS',linux:'Linux'};
-    if (!Number.isFinite(at) || at > now || now-at > 90000 ||
+    if (!Number.isFinite(at) || at > now+5000 || now-at > 90000 ||
         typeof status.platform!=='string' || !Object.hasOwn(platform,status.platform)) return null;
-    const theme = read('VCPChatTheme');
-    const view = { platform: platform[status.platform], observedAt: new Date(at).toISOString() };
+    const theme = read('theme');
+    const view = { platform: platform[status.platform], observedAt: localTime(at) };
     if (['x64','arm64','ia32'].includes(status.architecture)) view.architecture = status.architecture;
     for (const key of ['enableDistributedServer','enableVcpToolInjection','assistantEnabled','settingsUnavailable'])
         if (typeof status[key] === 'boolean') view[key] = status[key];
@@ -78,12 +109,11 @@ function inventory(pm, target, bindings, owner) {
 }
 
 function forOwner(core, owner) {
-    return ({agentId,deviceId,history,work,config,personal=false})=>{
+    return ({agentId,deviceId,history,work,config,personal=false,now=Date.now()})=>{
         if (agentId!==owner || !deviceId) return null;
         const pm=core.runner.chat.config.pluginManager;
         const target={storageId:core.store.storageId,workspace:core.workspace,deviceId};
-        const now=Date.now();
-        const data={};
+        const data={...clock(now),weather:weather(pm,now)};
         try { data.desktop=desktopSample(pm,target,now); } catch { data.desktop=null; }
         if (personal) return data;
         // Use only the admitted conversation, excluding the incoming turn and its drafts.
@@ -92,16 +122,19 @@ function forOwner(core, owner) {
             !m.isPendingStream && ['user','assistant'].includes(m.role));
         const known=m=>Number.isSafeInteger(m?.timestamp) && m.timestamp>=1e12 && m.timestamp<=now;
         const last=previous.at(-1), first=previous[0];
-        const iso=m=>known(m)?new Date(m.timestamp).toISOString():null;
+        const iso=m=>known(m)?localTime(m.timestamp):null;
         data.session={kind:'当前个人话题',previousMessages:previous.length};
         data.elapsed=last ? {
-            observedAt:new Date(now).toISOString(),
+            observedAt:data.now,
             lastRole:last.role,lastAt:iso(last),lastUserAt:iso(previous.findLast(m=>m.role==='user')),
             lastAssistantAt:iso(previous.findLast(m=>m.role==='assistant')),
             sinceLastSeconds:known(last)?Math.floor((now-last.timestamp)/1000):null,
             sinceFirstSeconds:known(first)?Math.floor((now-first.timestamp)/1000):null
         } : null;
-        try { data.resources=inventory(pm,target,config.toolBindings,owner); } catch { data.resources=null; }
+        // FC supplies its own ToolQuery catalog and on-demand command help.
+        if (!config.executionPolicy?.hostedNativeFc) {
+            try { data.resources=inventory(pm,target,config.toolBindings,owner); } catch { data.resources=null; }
+        }
         return data;
     };
 }
@@ -115,7 +148,8 @@ function addToChat(messages, data, agentId) {
     if (!system) return;
     system.content=system.content.replace(/\{\{(VCPChat\w+)\}\}/g,(raw,key)=>
         Object.hasOwn(values,key)?JSON.stringify(values[key]??null):raw);
-    system.content+='\n当前环境 {{Date}} {{Today}} {{Time}}。elapsed 限当前话题，排除本轮、任务提醒和压缩快照。lastAt 为上一条交流时间，lastUserAt 和 lastAssistantAt 分别为上次用户发言和助手回复时间，Z 表示 UTC。空值表示未取得。registered 是已登记工具，processors 是预处理器，均不证明本轮调用成功。VCPTaskAssistant 属于后台任务派发服务，联系伙伴用已授权的 AgentAssistant。工具说明中 * 表示必填，示例字段仅供参考。参数有误按回执纠正，权限拒绝后勿重复尝试，结果不明时不要重发。\n'+JSON.stringify(data);
+    const help=data.resources?'registered 是登记的工具。参数错误按回执纠正，权限拒绝或结果不明不要重发。':'';
+    system.content+='\n当前环境（Core）'+guidance+'elapsed 只统计本话题之前的交流。'+help+'\n'+JSON.stringify(data);
 }
 
-module.exports={forOwner,addToChat};
+module.exports={forOwner,addToChat,clock,localTime,guidance};

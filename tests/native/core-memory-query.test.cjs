@@ -100,7 +100,10 @@ test('TopicMemo carries Core creation and message times through list, outline, s
     const provider=await localProvider(t);
     const {chat}=host(provider);
     const {core,workspace,define}=await coreFixture(t,chat);
-    const createdAt=Date.parse('2026-01-02T03:04:05Z');
+    const old=process.env.REPORT_TIMEZONE;
+    process.env.REPORT_TIMEZONE='Asia/Shanghai';
+    t.after(()=>{if(old===undefined)delete process.env.REPORT_TIMEZONE;else process.env.REPORT_TIMEZONE=old;});
+    const createdAt=Date.parse('2026-01-02T07:04:05Z');
     const topicId='topic_'+createdAt+'_'+randomUUID();
     const {key}=await define({ownerId:'nobao',topicId});
     const actor=core.local.actor;
@@ -115,8 +118,10 @@ test('TopicMemo carries Core creation and message times through list, outline, s
         command==='ListTopics'?{command}:{command,topic_id:key,query:'marker'}));
     for (const cmd of ['ListTopics','GetTopicContent','OutlineTopic','SearchTopic']){
         const result=await read(cmd);
-        if(cmd!=='SearchTopic')assert.ok(result.includes(new Date(createdAt).toISOString()),cmd);
-        if(cmd!=='ListTopics')assert.ok(result.includes(new Date(when).toISOString()),cmd);
+        if(cmd!=='SearchTopic')assert.match(result,/2026年01月02日星期五.*GMT\+08:00.*下午0?3:04:05\.000/,cmd);
+        if(cmd!=='ListTopics')assert.ok(result.includes(new Date(when).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',
+            year:'numeric',month:'2-digit',day:'2-digit',weekday:'long',hour:'numeric',minute:'2-digit',
+            second:'2-digit',fractionalSecondDigits:3,hour12:true,dayPeriod:'long',timeZoneName:'longOffset'})),cmd);
         if(cmd==='GetTopicContent')assert.match(result,/系统任务提醒/);
     }
 });

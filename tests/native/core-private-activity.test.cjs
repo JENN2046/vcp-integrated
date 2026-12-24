@@ -285,8 +285,8 @@ test('a personal rest survives Core restart and returns once on the original clo
     const packet=JSON.parse(provider.calls[1].messages[0].content.split('\n').at(-1));
     assert.equal(packet.trigger,'rest');
     assert.equal(packet.previous,'rest');
-    assert.equal(packet.previousAt,new Date(last.at).toISOString());
-    assert.equal(packet.scheduledFor,new Date(event.at).toISOString());
+    assert.equal(Date.parse(packet.previousAt),last.at);
+    assert.equal(Date.parse(packet.scheduledFor),event.at);
     assert.ok(Date.parse(packet.now)>=event.at);
     assert.ok(JSON.stringify(provider.calls[2]).includes(marker));
     assert.equal(health().backgroundUntil,undefined);
@@ -964,7 +964,7 @@ test('timed owner shares original clock, live native diary and last authorized t
     assert.deepEqual(body.messages.map(m=>m.role),['system']);
     const prompt=body.messages[0].content;
     const context=JSON.parse(prompt.split('\n').at(-1));
-    assert.equal(context.until,new Date(req.until).toISOString());
+    assert.equal(Date.parse(context.until),req.until);
     assert.equal(context.recentDiary,marker+' {{Date}}');
     assert.equal(context.recentTopic.topic_id,a.key);
     assert.ok(context.tools.some(x=>x.name==='DailyNote'));

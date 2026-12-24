@@ -268,8 +268,14 @@ function resolveSpeakerName(entry, agentInfo, userName) {
 }
 
 function turnTime(timestamp) {
-    return Number.isSafeInteger(timestamp) && timestamp >= 1e12 && timestamp <= Date.now()
-        ? new Date(timestamp).toISOString() : '未知时间';
+    if (!Number.isSafeInteger(timestamp) || timestamp < 1e12 || timestamp > Date.now()) return '未知时间';
+    // Preserve the stored epoch. The same plugin runs in Core and on desktop.
+    return new Date(timestamp).toLocaleString('zh-CN', {
+        timeZone: process.env.REPORT_TIMEZONE || process.env.DEFAULT_TIMEZONE || Intl.DateTimeFormat().resolvedOptions().timeZone,
+        year:'numeric', month:'2-digit', day:'2-digit', weekday:'long',
+        hour:'numeric', minute:'2-digit', second:'2-digit', fractionalSecondDigits:3,
+        hour12:true, dayPeriod:'long', timeZoneName:'longOffset'
+    });
 }
 
 // 轻量骨架筛选：不跑 Cheerio，只过滤瞬态占位/私有载荷以确定稳定楼层 seq，供惰性切片按需清洗

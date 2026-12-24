@@ -11,8 +11,7 @@ let cachedTimezone;
 let cachedFormatter;
 
 /** Use the project's configured timezone, including DST and fractional offsets. */
-function formatBatchTimestamp(date) {
-    const timezone = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai';
+function formatBatchTimestamp(date, timezone = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai') {
     if (!cachedFormatter || cachedTimezone !== timezone) {
         const options = {
             year: 'numeric', month: '2-digit', day: '2-digit',
@@ -170,5 +169,5 @@ async function buildToolPayloadMessage(groups, translateMedia) {
 }
 
 module.exports = {
-    formatToolResultBatch, createBatchStartScanner, findBatchEnd, projectToolBatchForUpstream, buildToolPayloadMessage
+    formatBatchTimestamp, formatToolResultBatch, createBatchStartScanner, findBatchEnd, projectToolBatchForUpstream, buildToolPayloadMessage
 };
