@@ -30,12 +30,20 @@ const server = require('./apps/server/package-lock.json').packages;
 const deps = 'apps/desktop/node_modules';
 mkdirSync(deps + '/@vcp', { recursive: true });
 symlinkSync('../../../../packages/core-rules', deps + '/@vcp/core-rules');
-for (const name of ['axios', 'cheerio', 'turndown', 'ignore']) {
+for (const name of ['axios', 'cheerio', 'turndown', 'ignore', 'diff-match-patch']) {
     const key = 'node_modules/' + name;
     const locked = desktop[key];
     assert.ok(locked?.integrity && server[key]?.version === locked.version &&
         server[key].integrity === locked.integrity, 'Desktop and server lock entries differ for ' + name);
     symlinkSync('../../server/' + key, deps + '/' + name);
+}
+// Same worker dependencies as scripts/unified/assemble.sh. The Core worker
+// uses the server lock, not a desktop Electron installation.
+mkdirSync(deps + '/@eslint', {recursive:true});
+for (const name of ['eslint', '@eslint/js', 'globals']) {
+    const key = 'node_modules/' + name;
+    assert.ok(server[key]?.integrity && !server[key].dev, 'Missing runtime dependency ' + name);
+    symlinkSync((name.includes('/') ? '../' : '') + '../../server/' + key, deps + '/' + name);
 }
 JS
     node apps/desktop/scripts/build-shared-renderer-rules.cjs
