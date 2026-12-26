@@ -889,7 +889,7 @@ async function injectStaticPluginPlaceholders(text, context = {}) {
         return processedText;
     }
 
-    const staticPlaceholderValues = pluginManager.getAllPlaceholderValues();
+    const staticPlaceholderValues = pluginManager.getAllPlaceholderValues({ systemMessage: context.staticMessageRole === 'system' });
     if (!staticPlaceholderValues || staticPlaceholderValues.size === 0) {
         return processedText;
     }
@@ -964,14 +964,14 @@ async function injectStaticPluginPlaceholdersInMessages(messages, context = {}) 
 
         if (typeof message.content === 'string') {
             message.content = await injectStaticPluginPlaceholders(message.content, {
-                ...context,
+                ...context, staticMessageRole: message.role,
                 messages
             });
         } else if (Array.isArray(message.content)) {
             for (const part of message.content) {
                 if (part && part.type === 'text' && typeof part.text === 'string') {
                     part.text = await injectStaticPluginPlaceholders(part.text, {
-                        ...context,
+                        ...context, staticMessageRole: message.role,
                         messages
                     });
                 }
@@ -1165,7 +1165,7 @@ async function replaceOtherVariables(text, model, role, context) {
         // 默认保持历史行为；主请求管线可通过 deferStaticPluginPlaceholders
         // 将静态/混合/分布式插件占位符延迟到可排序的虚拟阶段。
         if (!context.deferStaticPluginPlaceholders) {
-            processedText = await injectStaticPluginPlaceholders(processedText, context);
+            processedText = await injectStaticPluginPlaceholders(processedText, { ...context, staticMessageRole: role });
         }
 
         const toolScope = pluginManager.requestToolScope?.() || pluginManager;
@@ -1173,8 +1173,8 @@ async function replaceOtherVariables(text, model, role, context) {
         // Send exactly one syntax guide, selected from the actual request.
         if (processedText.includes('{{VCPToolCallFormat}}')) {
             const format = context.hostedNativeFc
-                ? '使用 vcptools 函数，每次传一个 JSON 对象，tool_name、command 和业务参数同级。查用法示例：{"tool_name":"ToolQuery","targetTool":"FileOperator","targetCommand":"ReadFile"}。说明中的文本协议示例仅供参考，参数值直接用 JSON 原值，不复制任何包裹标记。'
-                : '文本调用示例：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ToolQuery「末」,\ntargetTool:「始」FileOperator「末」,\ntargetCommand:「始」ReadFile「末」\n<<<[END_TOOL_REQUEST]>>>\n每个工具单独一块，参数逐行用「始」「末」包裹，复杂正文可用「始ESCAPE」「末ESCAPE」。';
+                ? '使用 vcptools 函数，每次传一个 JSON 对象，tool_name、command 和业务参数同级。查询指令目录时实际调用 {"tool_name":"ToolQuery","targetTool":"DailyNote","detail":"index"}，查全文将 detail 改为 full，查单项则用 targetCommand 替换 detail。查询不执行目标工具，按回执回答。说明中的文本协议示例仅供参考，参数值直接用 JSON 原值，不复制任何包裹标记。'
+                : '查询目录用 detail=index，查全文用 detail=full，查单项用 targetCommand。文本调用示例：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ToolQuery「末」,\ntargetTool:「始」FileOperator「末」,\ntargetCommand:「始」ReadFile「末」\n<<<[END_TOOL_REQUEST]>>>\n每个工具单独一块，参数逐行用「始」「末」包裹，复杂正文可用「始ESCAPE」「末ESCAPE」。';
             processedText = processedText.replaceAll('{{VCPToolCallFormat}}', format);
         }
         if (processedText.includes('{{VCPDynamicTools}}')) {

@@ -54,7 +54,7 @@ async function run(t, {stream=false, batches=1, tail=prose(answer), fault}={}) {
     const {id}=await phone.call(topic.route+'/send',request,202);
     await wait(()=>!f.core.runner.running.size && (injected || store.work(id).status!=='queued'),'settled');
     if(fault) assert(injected);
-    const snapshot=()=>f.core.store.db.prepare('SELECT id,ordinal,content FROM messages WHERE source_work_id=? AND role=?').all(id,'assistant');
+    const snapshot=()=>f.core.store.db.prepare("SELECT id,ordinal,content,json_extract(history_metadata_json,'$.missingReplyNotice') AS notice FROM messages WHERE source_work_id=? AND role=?").all(id,'assistant');
     const first=snapshot();
     const invocationRows=store.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').all(id);
     assert.equal(invocationRows.length,batches*2);
@@ -91,6 +91,12 @@ for (const [label,tail] of Object.entries({
     reasoningOnly:{finish_reason:'stop',message:{content:'',reasoning_content:'draft'}}
 })) test('JSON terminal rejects '+label+' without additional requests',async t=>{
     const {saved,work}=await run(t,{tail});
-    assert.equal(saved.length,0);
+    // No model answer is accepted. The current daily host emits one receipt-only notice.
+    assert.equal(saved.filter(row => !row.notice).length, 0);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].notice, 1);
+    assert.equal(saved[0].id, work.reply_message_id);
+    assert.match(saved[0].content, /没有收到可确认的最终答复.*收到 1 条原工具回执.*不会自动重做/);
+    assert.doesNotMatch(saved[0].content, /not final|STALE|<think>|synthetic receipt|sample-|fixture rejected/);
     assert.notEqual(work.status,'completed');
 });

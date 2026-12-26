@@ -12,7 +12,7 @@ function create(file, data) {
         { mode: 0o600, flag: 'wx', flush: true });
 }
 
-async function seed() {
+async function seed(brief) {
     const { CoreStore } = require('../../../apps/server/core/store');
     const { LocalWorkspace, localTopicKey } = require('../../../apps/server/core/localWorkspace');
     const store = new CoreStore(path.join(core.VCP_CORE_DATA_DIR, 'core.sqlite'), core.VCP_CORE_WORKSPACE);
@@ -28,6 +28,8 @@ async function seed() {
                 '\n联系小竹使用 AgentAssistant。日程与记忆工具以当前清单为准。按当前原生授权使用合成日记。个人日记省略 folder，由宿主绑定本人。自主活动以当次提供的资源为准。',
             executionPolicy: { userName: 'Jenn', enableVcpToolInjection: true }
         };
+        // Only newly defined owners/topics inherit the bundled system guide.
+        if (brief) config.systemPrompt += '\n' + fs.readFileSync(path.join(server, 'TVStxt/CoreAvailableTools.txt'), 'utf8');
         if (!cloud) {
             config.systemPrompt += '\n今天是 {{Date}}。\n{{VCPDailyNote}}\n{{VCPLightMemo}}' +
                 '\n工具示例中的名字、日期与目录仅供参考。写本人日记用 DailyNote，省略 maid 和 folder。用 LightMemo 检索本人日记时指定 folder 为 ' + ownerId + '。';
@@ -40,6 +42,7 @@ async function seed() {
 
 async function prepare() {
     const freshLocal = !cloud && !fs.existsSync(host);
+    const freshProfile = !fs.existsSync(core.VCP_CORE_DATA_DIR + '/core.sqlite');
     const { R11_API_URL: url, R11_API_KEY: key } = process.env;
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url) || new URL(url).origin !== url || !key) throw Error('Local provider required');
     for (const dir of [host, files, ...['core','apps/server','home','emoji','tmp','plugin-state','plugins','diary','vector','aa','rag','onering']
@@ -70,7 +73,7 @@ async function prepare() {
     // Choose native keyword classification without disabling diary retrieval.
     const tools = '/apps/server/ToolConfigs/dynamic_tool_bridge.config.json';
     fs.mkdirSync(path.dirname(host + tools), { recursive: true });
-    create(host + tools, { ...JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../..') + tools)), useRagEmbeddings: false });
+    create(host + tools, { ...JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../..') + tools)), useRagEmbeddings: false, maxExpandedPlugins: 0 });
     process.env.VCP_NATIVE_PLUGIN_STATE_DIR = host + '/plugin-state';
     const state = require('../../../apps/server/modules/nativePluginState');
     const { discoverLegacyManifestRecordsFromRoot } = require('../../../apps/server/modules/pluginRootResolver');
@@ -78,6 +81,7 @@ async function prepare() {
     const defaults = ['ProjectForge','R3Source','FileOperator','VCPLog','AgentAssistant','VCPTaskAssistant','ScheduleManager','ScheduleBriefing',
         'TimedTaskQuery','ImageProcessor','DailyNote','DailyNoteManager','LightMemo','RAGDiaryPlugin','OneRing',
         'ToolCallRecordQuery','DynamicToolBridge','VCPTavern','VCPSleep'];
+    if (freshProfile) defaults.push('ToolQuery');
     for (const folder of defaults) {
         const record = records.find(r => r.folderName === folder);
         if (!record) throw Error('Missing native manifest: ' + folder);
@@ -85,7 +89,10 @@ async function prepare() {
         const configText = folder === 'FileOperator' ? 'ALLOWED_DIRECTORIES="' + files + '"\nDEFAULT_DOWNLOAD_DIR="' + files + '"\n' : '';
         await state.write(folder, { enabled: true, name: record.name, contract: state.contract(record.manifest), configText });
     }
-    if(!cloud || !fs.existsSync(core.VCP_CORE_DATA_DIR+'/core.sqlite'))await seed();
+    if (!cloud || freshProfile) {
+        const query = await state.read('ToolQuery');
+        await seed(freshProfile && query?.enabled === true);
+    }
     // Native trust holds the upstream port. Issue an isolated vault for each relay lifetime.
     const vaultDir = fs.mkdtempSync(host + '/tmp/relay-');
     require('../../../apps/server/modules/localTrustVault').initializeLocalTrust({ vaultDir, password: admin.password,

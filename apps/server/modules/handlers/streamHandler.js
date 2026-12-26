@@ -1065,6 +1065,7 @@ class StreamHandler {
       );
 
       if (canRetryRejectedNative) {
+        require('../toolQueryDiagnostics').count('correction');
         correctionRetries += 1;
         const assistantBody = (currentAIContentForLoop && currentAIContentForLoop.trim())
           ? currentAIContentForLoop
@@ -1174,6 +1175,8 @@ class StreamHandler {
         });
         toolCalls = textInspection.validCalls;
         textProtocolErrors = textInspection.protocolErrors;
+        if (toolCalls.length) require('../toolQueryDiagnostics').count('text_seen');
+        if (textProtocolErrors.length) require('../toolQueryDiagnostics').count('text_invalid');
       }
 
       if (toolCalls.length === 0 && textProtocolErrors.length > 0) {
@@ -1185,6 +1188,7 @@ class StreamHandler {
           !abortController?.signal.aborted &&
           !sink.isClosed();
         if (canRetryText) {
+          require('../toolQueryDiagnostics').count('correction');
           correctionRetries += 1;
           currentMessagesForLoop.push({
             role: 'user',

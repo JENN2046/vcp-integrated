@@ -180,6 +180,7 @@ async function _sendBatch(batchTexts, config, batchNumber) {
                 : undefined;
 
             // 已发上网卡的单批请求不绑调用方取消信号，允许后台自然收割结果写回缓存；仅由独立超时防止TCP死连接
+            require('./modules/requestExecutionContext').noteAssistantTransport('auxiliary_started');
             const response = await fetchImpl(requestUrl, {
                 method: 'POST',
                 headers: requestHeaders,

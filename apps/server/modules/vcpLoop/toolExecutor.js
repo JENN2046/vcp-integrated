@@ -289,13 +289,17 @@ class ToolExecutor {
    */
   async execute(toolCall, clientIp, contextMessages = [], requestExecutionContext = {}) {
     const { name, args, river, vref, archeryNoReply } = toolCall;
-    nativeExecution.assertToolsAllowed(name, args);
+    const diag = require('../toolQueryDiagnostics');
+    diag.query(name, 'query_requested');
+    try { nativeExecution.assertToolsAllowed(name, args); }
+    catch (error) { diag.query(name, 'scope_denied'); throw error; }
     const residentProposalCall = isResidentProposalCall(toolCall);
 
     // Keep the native call ID and return a normal per-call correction even
     // after an earlier tool succeeded. Never replay a whole batch here.
     if (toolCall[NATIVE_CALL_ID] && !residentProposalCall) {
       const issue = protocolCorrection.nativeFormatIssue(name, args);
+      if (issue) diag.query(name, 'format_invalid');
       if (issue) return this._createErrorResult('vcptools', issue);
     }
     if (toolCall[JEV_PLANNING_ERROR]) {
@@ -457,6 +461,7 @@ class ToolExecutor {
     const prepare = preparations.get(this.pluginManager.executionBridgeRegistry)?.get(name);
     if (prepare) await prepare({ args, river, executionOptions });
     if (referencesVault(args) || trust.containsVaultMarker(args) || trust.shellInputReferencesVaultDirectory(name, args)) {
+      diag.query(name, 'arguments_protected');
       return this._createErrorResult(name, 'Protected tool arguments');
     }
     const recordHandle = toolCallRecordStore.beginRecord({
@@ -478,6 +483,7 @@ class ToolExecutor {
         throw error;
       }
       if (!authResult.valid) {
+        diag.query(name, 'auth_denied');
         if (residentProposalCall) {
           return this._failResidentProposal('PROPOSAL_DISPATCH_FAILED', recordHandle);
         }
@@ -522,6 +528,7 @@ class ToolExecutor {
       if (residentProposalCall) {
         return this._failResidentProposal('PROPOSAL_DISPATCH_FAILED', recordHandle);
       }
+      diag.query(name, 'plugin_missing');
       const mismatch = protocolCorrection.buildRoleToolMismatchHint(name, args, { pluginManager: this.pluginManager });
       const message = `未找到名为 "${name}" 的插件${mismatch.isMismatch ? `。${mismatch.hint}` : ''}`;
       const errorResult = this._createErrorResult(name, message);

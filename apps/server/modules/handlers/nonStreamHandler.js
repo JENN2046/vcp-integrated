@@ -598,6 +598,7 @@ class NonStreamHandler {
           nativeCalls = batch.calls;
           ownedCalls = batch.normalized;
         } else if (canRetryRejectedNative) {
+          require('../toolQueryDiagnostics').count('correction');
           correctionRetries += 1;
           const diagnostics = protocolCorrection.diagnoseNativeBatch(rawEntries, batch, pluginManager);
           const assistantBody = (currentAIContentForLoop && currentAIContentForLoop.trim())
@@ -677,6 +678,8 @@ class NonStreamHandler {
         });
         toolCalls = textInspection.validCalls;
         textProtocolErrors = textInspection.protocolErrors;
+        if (toolCalls.length) require('../toolQueryDiagnostics').count('text_seen');
+        if (textProtocolErrors.length) require('../toolQueryDiagnostics').count('text_invalid');
         if (!toolCalls.length && !textProtocolErrors.length && (research?.unfinished(currentAIContentForLoop) ||
             delegated && /<<<\s*\[|\[END_TOOL_REQUEST\]/i.test(currentAIContentForLoop)))
           textProtocolErrors = [{errorCode:'R3_UNFINISHED_REQUEST',message:'Incomplete request'}];
@@ -707,6 +710,7 @@ class NonStreamHandler {
           !abortController?.signal.aborted &&
           !sink.isClosed();
         if (canRetryText) {
+          require('../toolQueryDiagnostics').count('correction');
           correctionRetries += 1;
           let assistantMessages = [makeAssistantMessage()];
           if (enableRoleDivider && enableRoleDividerInLoop) {

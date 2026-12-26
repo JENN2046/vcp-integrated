@@ -255,9 +255,8 @@ module.exports = function(options) {
  
     // 获取 UserAuth 认证码
     router.get('/user-auth-code', async (req, res) => {
-        const authCodePath = path.join(__dirname, '..', '..', 'Plugin', 'UserAuth', 'code.bin');
         try {
-            const decryptedCode = await getAuthCode(authCodePath);
+            const decryptedCode = await getAuthCode();
             if (decryptedCode) {
                 res.json({ success: true, code: decryptedCode });
             } else {
@@ -267,7 +266,7 @@ module.exports = function(options) {
             if (error.code === 'ENOENT') {
                 res.status(404).json({ success: false, error: '认证码文件未找到。插件可能尚未运行。' });
             } else {
-                res.status(500).json({ success: false, error: '读取或解密认证码文件失败。', details: error.message });
+                res.status(500).json({ success: false, error: '读取或解密认证码文件失败。', details: error.code || 'USER_AUTH_UNAVAILABLE' });
             }
         }
     });

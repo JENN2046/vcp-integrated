@@ -8,7 +8,7 @@ const {digest}=require('../approvalReceiptAuthority');
 const {fail}=require('./store');
 const isolatedNode=require('../../Plugin/ProjectForge/isolatedNode.cjs');
 const root=path.resolve(__dirname,'../..');
-const files=['core/agentAssistant.js','core/store.js','core/nativeCapabilityGrants.js','core/turnSink.js',
+const files=['core/agentAssistant.js','core/aaAttemptState.js','core/store.js','core/nativeCapabilityGrants.js','core/turnSink.js',
     'modules/requestExecutionContext.js','modules/commitments/aaProbe.cjs','Plugin/AgentAssistant/delegationContinuity.js',
     'Plugin/NativeSync/sync/protocol.js','Plugin/NativeSync/sync/contracts.generated.cjs',
     'Plugin/NativeSync/sync/canonical/canonical.js','Plugin/NativeSync/sync/canonical/hash.js',

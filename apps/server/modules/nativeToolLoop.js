@@ -72,6 +72,13 @@ function admitNativeCalls(input, knownTool = () => false) {
         if (!item) { reject('invalid_target'); continue; }
         used.add(id); calls.push(call); normalized.push(item[0]);
     }
+    const diag = require('./toolQueryDiagnostics');
+    for (const item of input) diag.count('fc_seen');
+    for (const item of calls) diag.count('fc_accepted');
+    for (const reason of rejected) {
+        diag.count('fc_rejected');
+        diag.count('fc_' + reason.split(':')[1]);
+    }
     return { calls, normalized, rejected };
 }
 function rejectionNotice(batch, body) {

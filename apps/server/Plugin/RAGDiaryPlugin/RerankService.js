@@ -266,6 +266,7 @@ async function _rerankDocuments(host, query, documents, originalK, rrfOptions = 
             };
 
             diaryAuthority.assertCurrent();
+            require('../../modules/requestExecutionContext').noteAssistantTransport('auxiliary_started');
             const response = await axios.post(rerankUrl, body, {
                 headers,
                 timeout: 30000, // 30秒超时

@@ -31,6 +31,27 @@ function syncDirectory(directory) {
     catch (error) { if (!['EINVAL', 'ENOTSUP', 'EISDIR', 'EPERM'].includes(error.code)) throw error; }
     finally { if (fd !== undefined) fs.closeSync(fd); }
 }
+function publishOnce(directory, destination, serialized) {
+    const temporary = path.join(directory, `.${randomUUID()}.tmp`);
+    let fd;
+    try {
+        fd = fs.openSync(temporary, 'wx', 0o600);
+        fs.writeFileSync(fd, serialized, 'utf8');
+        fs.fsyncSync(fd);
+        fs.closeSync(fd); fd = undefined;
+        // Link gives an atomic, non-overwriting publication of a terminal fact.
+        try { fs.linkSync(temporary, destination); }
+        catch (error) {
+            if (error.code !== 'EEXIST') throw error;
+            if (fs.readFileSync(destination, 'utf8') !== serialized) throw failure('NATIVE_RESULT_CONFLICT');
+        }
+        syncDirectory(directory);
+    } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+        try { fs.unlinkSync(temporary); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+}
+
 function publicReceipt(receipt, resultContent) {
     const result = Object.fromEntries([...FIELDS, 'schemaVersion', 'nativeStatus', 'state', 'revision', 'endTime',
         'resultRef', 'resultHash', 'archiveHash', 'summary', 'controlRevision'].map(key => [key, receipt[key]]));
@@ -93,27 +114,10 @@ function createDelegationContinuity(projectRoot, directory = path.join(projectRo
             summary: report.replace(/\s+/g, ' ').trim().slice(0, 800)
         };
         const serialized = JSON.stringify(receipt) + '\n';
-        const temporary = path.join(directory, `.${identity.nativeTaskId}.${randomUUID()}.tmp`);
-        let fd;
-        try {
-            fd = fs.openSync(temporary, 'wx', 0o600);
-            fs.writeFileSync(fd, serialized, 'utf8');
-            fs.fsyncSync(fd);
-            fs.closeSync(fd); fd = undefined;
-            // Link gives an atomic, non-overwriting publication of a terminal fact.
-            try { fs.linkSync(temporary, location.receipt); }
-            catch (error) {
-                if (error.code !== 'EEXIST') throw error;
-                if (fs.readFileSync(location.receipt, 'utf8') !== serialized) throw failure('NATIVE_RESULT_CONFLICT');
-            }
-            syncDirectory(directory);
-        } finally {
-            if (fd !== undefined) fs.closeSync(fd);
-            try { fs.unlinkSync(temporary); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-        }
+        publishOnce(directory, location.receipt, serialized);
         return read(identity);
     }
     return { persist, read };
 }
 
-module.exports = { createDelegationContinuity, identityOf, sameIdentity, STATES };
+module.exports = { publishOnce, createDelegationContinuity, identityOf, sameIdentity, STATES };

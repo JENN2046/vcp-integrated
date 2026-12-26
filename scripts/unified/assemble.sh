@@ -9,7 +9,7 @@ else
 fi
 out=${2:?destination}
 test ! -e "$out" && [[ "$out" = /* ]] || exit 2
-git diff --quiet HEAD -- apps packages scripts
+git diff --quiet HEAD -- apps packages scripts deploy/duannao2/CoreAvailableTools.txt
 mkdir -p "$out/bin" "$out/vcp-integrated"
 install -m700 "$(node -p process.execPath)" "$out/bin/node"
 install -m600 "$(dirname "$(node -p process.execPath)")/../LICENSE" "$out/bin/LICENSE.node"
@@ -19,8 +19,12 @@ else
     cp -a "$stage" "$out/linux-unpacked"
     install -m700 scripts/unified/product.sh "$out/product.sh"
 fi
-git archive HEAD apps/server apps/desktop/scripts/build-shared-renderer-rules.cjs apps/desktop/modules apps/desktop/VCPDistributedServer apps/desktop/package.json apps/desktop/package-lock.json packages scripts/unified scripts/cloud |tar xf - -C "$out/vcp-integrated"
+git archive HEAD apps/server apps/desktop/scripts/build-shared-renderer-rules.cjs apps/desktop/modules apps/desktop/VCPDistributedServer apps/desktop/package.json apps/desktop/package-lock.json packages scripts/unified scripts/cloud deploy/duannao2/CoreAvailableTools.txt |tar xf - -C "$out/vcp-integrated"
 dest=$out/vcp-integrated
+# Fresh unified releases ship the same brief as duannao2. Existing operator
+# templates and ToolConfigs are carried forward by the host switcher.
+install -m600 "$dest/deploy/duannao2/CoreAvailableTools.txt" "$dest/apps/server/TVStxt/CoreAvailableTools.txt"
+node "$dest/scripts/unified/brief-defaults.cjs" "$dest/apps/server"
 for rel in apps/server/Plugin/NativeSync/mobile-dist apps/server/AdminPanel-Vue/dist apps/desktop/modules/services/chatDataService/bin/linux-x64; do
     mkdir -p "$dest/$rel"
     cp -a "$rel/." "$dest/$rel/"

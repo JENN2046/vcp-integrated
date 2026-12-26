@@ -215,6 +215,7 @@ async function getSingleEmbeddingCached(host, text, options = {}) {
     const cacheKey = host.cacheManager.generateKey({ text: normalizedText });
     const cached = host.cacheManager.get('embedding', cacheKey);
     if (cached) {
+        require('../../modules/requestExecutionContext').noteAssistantTransport('auxiliary_cache');
         if (options.stats) options.stats.source = 'hit';
         host._rememberEmbeddingText(cacheKey, normalizedText);
         return cached;

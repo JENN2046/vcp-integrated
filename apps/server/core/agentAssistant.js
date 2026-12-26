@@ -2,12 +2,84 @@
 
 const native = require('../modules/requestExecutionContext');
 const { CoreTurnSink } = require('./turnSink');
+const { hasUnresolvedAttempt } = require('./aaAttemptState');
 const { failure } = require('./store');
 const { createWorkAuthority } = require('./nativeCapabilityGrants');
 
 const plugin = 'AgentAssistant';
 const active = new Set(['accepted', 'waiting', 'running', 'cancelling']);
 const terminal = new Set(['completed', 'failed', 'cancelled', 'stopped']);
+
+// Only the async AA path consumes these events. Never forward bodies, prompts,
+// arbitrary error messages, or tool values into a report or diagnostic.
+const diagnosticCodes = new Set(['CORE_AA_SHUTDOWN', 'CORE_AA_REQUEST_FENCED', 'CORE_AA_REQUEST_UNCONFIRMED',
+    'NATIVE_TASK_RESULT_REQUIRES_REVIEW', 'NATIVE_TOOL_RESULT_UNCONFIRMED',
+    'NATIVE_TOOL_SETTLEMENT_UNCONFIRMED', 'NATIVE_EXECUTION_CANCELLED',
+    'TURN_CANCELLED', 'CORE_PROVIDER_OUTCOME_UNKNOWN', 'UPSTREAM_ERROR', 'CONTEXT_BUDGET_EXCEEDED', 'TURN_FAILED']);
+
+const diagnosticAliases = new Map([
+    ['UPSTREAM_NONSTREAM_BODY_READ_FAILED','UPSTREAM_BODY_READ_FAILED'],
+    ['UPSTREAM_NONSTREAM_INVALID_JSON','UPSTREAM_RESPONSE_INVALID'],
+    ['UPSTREAM_NONSTREAM_INVALID_MESSAGE','UPSTREAM_RESPONSE_INVALID'],
+    ['UPSTREAM_NONSTREAM_TRUNCATED','MODEL_OUTPUT_INCOMPLETE'],
+    ['UPSTREAM_NONSTREAM_NOT_STOPPED','MODEL_OUTPUT_INCOMPLETE'],
+    ['R3_INCOMPLETE_TOOL_TURN','TOOL_PROTOCOL_INCOMPLETE'],
+    ['CORE_NATIVE_CAPABILITY_DENIED','AUTHORITY_REVOKED']
+]);
+
+function roundDiagnostics() {
+    const data = { phase: 'request_prepare', dispatchBoundary: false, fetchStarted: false,
+        responseReceived: false, toolDispatched: false, auxiliary: 'unknown' };
+    let upstream = false, budget;
+    function observe(type, details) {
+        if (type === 'auxiliary_started') data.auxiliary = 'request_observed';
+        if (type === 'auxiliary_cache' && data.auxiliary !== 'request_observed') data.auxiliary = 'cache_hit';
+        if (type === 'preprocessing') {
+            data.phase = type;
+            if (data.auxiliary === 'unknown') data.auxiliary = 'none_observed';
+        }
+        if (type === 'provider_timeout') data.timeout = true;
+        if (type === 'provider_attempt') {
+            data.phase = 'dispatch_boundary';
+            data.dispatchBoundary = true;
+            data.fetchStarted = false;
+            data.responseReceived = false;
+            delete data.statusClass;
+            upstream = false;
+        } else if (type === 'fetch_started') {
+            data.phase = 'provider_attempt';
+            data.fetchStarted = true;
+        } else if (type === 'provider_response' || type === 'upstream_error') {
+            data.phase = 'provider_response';
+            data.responseReceived = true;
+            if (type === 'upstream_error') upstream = true;
+            const status = details?.status;
+            if (Number.isInteger(status) && status >= 100 && status < 600) data.statusClass = Math.floor(status / 100) + 'xx';
+        } else if (type === 'tool_execution') {
+            data.phase = type;
+            data.toolDispatched = true;
+        } else if (type === 'result_commit') data.phase = type;
+    }
+    function capture(error) {
+        if (error?.name !== 'ContextBudgetExceededError') return;
+        data.phase = 'context_budget';
+        const { estimated, limit, stage } = error.budget || {};
+        if (stage === 'outbound' && Number.isFinite(estimated) && Number.isFinite(limit)) {
+            budget = { stage, estimated, limit };
+        }
+    }
+    function describe(code, unconfirmed) {
+        let errorCode = diagnosticCodes.has(code) ? code : diagnosticAliases.get(code) || 'TURN_FAILED';
+        if (data.timeout && errorCode === 'CORE_PROVIDER_OUTCOME_UNKNOWN') errorCode = 'UPSTREAM_CONNECTION_TIMEOUT';
+        if (errorCode === 'TURN_FAILED') {
+            if (budget) errorCode = 'CONTEXT_BUDGET_EXCEEDED';
+            else if (upstream) errorCode = 'UPSTREAM_ERROR';
+            else if (data.phase === 'request_prepare') errorCode = 'REQUEST_PREPARATION_FAILED';
+        }
+        return { errorCode, aaBudget: budget, aaDiagnostic: { ...data, errorCode, unconfirmed } };
+    }
+    return { observe, capture, describe };
+}
 
 class CoreAgentAssistant {
     constructor({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic, resolveAgentAlias, trajectory }) {
@@ -137,17 +209,35 @@ class CoreAgentAssistant {
             .run(identity.nativeTaskId, work.id, identity.invocationId, JSON.stringify(identity));
         this.update(work, identity, { state: 'accepted' });
         const delegation=native.currentDelegation();
+        const reports = new WeakMap();
+        const control = { cancelled: false };
         return {
-            identity, core: true, observe: value => {
+            identity, core: true,
+            cancel: () => {
+                control.cancelled = true;
+                this.attempts.get(identity.nativeTaskId)?.abort();
+            },
+            observe: value => {
                 this.update(work,identity,value);
                 if (value.state==='completed') this.highlights?.start(work.id);
             },
             requests: {
-                execute: body => this.runRound(work, identity, body, persona, grantReader, delegation),
-                confirmFinal: requestId => {
-                    const unresolved = this.store.db.prepare("SELECT 1 FROM core_aa_attempts WHERE task_id=? AND state='dispatched'").get(identity.nativeTaskId);
-                    if (unresolved || requestId && !this.store.db.prepare('SELECT 1 FROM core_aa_attempts WHERE task_id=? AND id=?')
-                        .get(identity.nativeTaskId, requestId)) throw failure('NATIVE_TASK_RESULT_REQUIRES_REVIEW');
+                execute: body => this.runRound(work, identity, body, persona, grantReader, delegation, reports, control),
+                explain: error => reports.get(error),
+                confirmFinal: (requestId, status) => {
+                    const task = identity.nativeTaskId;
+                    const missingRound = !requestId && (status === 'Succeed' || this.store.db.prepare(
+                        'SELECT 1 FROM core_aa_attempts WHERE task_id=?'
+                    ).get(task));
+                    if (this.attempts.has(task) || missingRound) throw failure('NATIVE_TASK_RESULT_REQUIRES_REVIEW');
+                    const unresolved = hasUnresolvedAttempt(this.store.db, task);
+                    const last = requestId && this.store.db.prepare(
+                        'SELECT state FROM core_aa_attempts WHERE task_id=? AND id=?'
+                    ).get(task, requestId);
+                    const safeFailure = ['Failed', 'Cancelled', 'Stopped'].includes(status) && last?.state === 'not_dispatched';
+                    if (unresolved || (requestId && last?.state !== 'settled' && !safeFailure)) {
+                        throw failure('NATIVE_TASK_RESULT_REQUIRES_REVIEW');
+                    }
                     return 0;
                 }
             }
@@ -158,52 +248,83 @@ class CoreAgentAssistant {
         const row = this.row(identity.nativeTaskId);
         if (!row || row.work_id !== work.id || terminal.has(row.state)) return;
         let { state } = observation;
+        if (row.state === 'cancelling' && active.has(state)) return;
         if (!active.has(state) && state !== 'unknown') state = native.verifyNativeTaskArchive(plugin, identity)?.state || 'unknown';
         const revision = terminal.has(state) ? 1 : 0;
         this.store.db.prepare('UPDATE core_aa_tasks SET state=?, revision=? WHERE id=?').run(state, revision, row.id);
         if (row.state !== state) this.publish(work.conversation_id, 'native_task', { workId: work.id, taskId: row.id, state });
     }
 
-    async runRound(work, identity, packet, persona, grantReader, delegation) {
+    async runRound(work, identity, packet, persona, grantReader, delegation, reports, control) {
         const taskId = identity.nativeTaskId, id = packet.requestId;
         if (typeof id !== 'string' || !id.startsWith(taskId + '-round-')) throw failure('CORE_AA_REQUEST_IDENTITY_INVALID');
         const controller = new AbortController();
         const { signal } = controller;
-        let topic;
+        let topic, entered = false;
         const fence = () => {
             signal.throwIfAborted();
+            // A retained async context must not dispatch after its own round exits.
+            if (entered ? this.attempts.get(taskId) !== controller : this.attempts.has(taskId)) {
+                throw failure('CORE_AA_REQUEST_FENCED');
+            }
             // Once accepted, the native task has its own lifecycle and stop command.
             topic = this.resolveAcceptedTopic(work);
-            if (this.closed || !topic || !active.has(this.row(taskId)?.state)) {
+            if (this.closed || control?.cancelled || !topic || this.row(taskId)?.state !== 'running') {
                 throw failure('CORE_AA_REQUEST_FENCED');
             }
         };
         try {
             fence();
-            this.store.db.prepare("INSERT INTO core_aa_attempts VALUES(?,?,'prepared')").run(id, taskId);
+            const saved = this.store.db.prepare("INSERT INTO core_aa_attempts VALUES(?,?,'prepared')").run(id, taskId);
+            if (saved.changes !== 1) throw failure('CORE_AA_REQUEST_UNCONFIRMED');
         } catch (error) {
             if (error.code === 'CORE_AA_REQUEST_FENCED') throw error;
             throw failure('CORE_AA_REQUEST_UNCONFIRMED');
         }
         this.attempts.set(taskId, controller);
-        let committed;
-        const sink = new CoreTurnSink({ signal, observe: () => {}, present: () => {}, commit: value => {
-            fence();
-            if (this.store.db.prepare("SELECT 1 FROM core_aa_attempts WHERE task_id=? AND id<>? AND state='dispatched'")
-                .get(taskId, id)) throw failure('NATIVE_TASK_RESULT_REQUIRES_REVIEW');
-            this.store.db.prepare("UPDATE core_aa_attempts SET state='settled' WHERE id=? AND state='dispatched'").run(id);
-            committed = value;
-        } });
-        // Tool and model attempts share the task receipt boundary, separate from the parent Work.
-        const body = structuredClone(packet);
+        entered = true;
+        const diagnostics = roundDiagnostics();
+        const { observe } = diagnostics;
+        let dispatched = false, committed, confirmedModel;
+        const transition = (from, to) => {
+            const saved = this.store.db.prepare(
+                'UPDATE core_aa_attempts SET state=? WHERE id=? AND task_id=? AND state=?'
+            ).run(to, id, taskId, from);
+            if (saved.changes !== 1) throw failure('CORE_AA_REQUEST_UNCONFIRMED');
+        };
         try {
-            await native.runCoreTurn({
+            const sink = new CoreTurnSink({ signal, observe, captureExecutionError: diagnostics.capture, present() {}, commit: value => {
+                fence();
+                observe('result_commit');
+                if (typeof value !== 'string') throw failure('CORE_AA_REQUEST_UNCONFIRMED');
+                if (this.store.db.prepare("SELECT 1 FROM core_aa_attempts WHERE task_id=? AND id<>? AND state='dispatched'")
+                    .get(taskId, id)) throw failure('NATIVE_TASK_RESULT_REQUIRES_REVIEW');
+                // onModelFinal is the positive proof for a local, transport-free result.
+                transition(dispatched ? 'dispatched' : 'prepared', 'settled');
+                committed = value;
+            } });
+            // Preference is private to this accepted task. Only the host's fresh
+            // route, never response JSON or a client field, supplies candidates.
+            if (!delegation && control) {
+                sink.orderAssistantModels = candidates => {
+                    const index = candidates.indexOf(control.model);
+                    if (index < 0) control.model = undefined;
+                    if (index <= 0) return candidates;
+                    return [control.model, ...candidates.filter(name => name !== control.model)];
+                };
+                sink.acceptAssistantResponse = (response, candidates) => {
+                    confirmedModel = response.ok && !response.redirected && candidates?.includes(response.vcpAttemptModel)
+                        ? response.vcpAttemptModel : undefined;
+                };
+            }
+            const body = structuredClone(packet);
+            const outcome = await native.runCoreTurn({
                 toolBindings: JSON.parse(work.frozen_config_json || '{}').toolBindings,
                 ...(delegation&&{delegation,textOnly:true}),
                 coreNativeAuthority: createWorkAuthority(grantReader, topic.workspace,
                     'aa:' + identity.agentBaseName, fence, persona),
                 ...(persona?.prompt !== undefined && { agentAlias: persona.alias, agentPrompt: persona.prompt }),
-                workId: work.id, workspace: topic.workspace, clientKind: topic.actor?.kind, requestId: id, signal, fence, observe: () => {},
+                workId: work.id, workspace: topic.workspace, clientKind: topic.actor?.kind, requestId: id, signal, fence, observe, assistantTransport: observe,
                 trajectory: this.trajectory?.scope(topic, work, {
                     kind: 'agentAssistant', agentId: 'aa:' + identity.agentBaseName, agentName: identity.agentName,
                     invocationId: identity.invocationId, nativeTaskId: taskId
@@ -212,8 +333,10 @@ class CoreAgentAssistant {
                     onToolDispatch: ({ invocationId, effectScope }) => {
                         fence();
                         if (effectScope) require('./fileEffectFence').check(this.store, effectScope);
-                        this.store.db.prepare("INSERT INTO core_aa_attempts VALUES(?,?,'dispatched')")
+                        const saved = this.store.db.prepare("INSERT INTO core_aa_attempts VALUES(?,?,'dispatched')")
                             .run(invocationId, taskId);
+                        if (saved.changes !== 1) throw failure('CORE_AA_REQUEST_UNCONFIRMED');
+                        observe('tool_execution');
                     },
                     onToolSettled: ({ invocationId, outcome }) => {
                         if (outcome === 'unknown') return; // retain the task's original dispatched attempt
@@ -223,11 +346,46 @@ class CoreAgentAssistant {
                         if (saved.changes !== 1) throw failure('CORE_AA_REQUEST_UNCONFIRMED');
                     }
                 },
-                phase: () => this.store.db.prepare("UPDATE core_aa_attempts SET state='dispatched' WHERE id=? AND state='prepared'").run(id)
+                phase: phase => {
+                    if (phase !== 'provider_attempt') return;
+                    fence();
+                    // Retries and tool follow-ups share a single round receipt.
+                    if (committed !== undefined) throw failure('CORE_AA_REQUEST_FENCED');
+                    if (!dispatched) {
+                        transition('prepared', 'dispatched');
+                        dispatched = true;
+                    }
+                    observe(phase);
+                }
             }, () => this.chat.executeTurn({ body, clientIp: null, signal }, sink));
-            if (typeof committed !== 'string') throw failure(sink.errorCode || 'CORE_AA_REQUEST_UNCONFIRMED');
-            return { data: { model: packet.model, choices: [{ message: { content: committed } }] } };
-        } finally { this.attempts.delete(taskId); }
+            if (typeof committed !== 'string') throw failure(sink.errorCode || outcome?.errorCode || 'CORE_AA_REQUEST_UNCONFIRMED');
+            if (control && !delegation) control.model = confirmedModel;
+            return { data: { model: confirmedModel || packet.model, choices: [{ message: { content: committed } }] } };
+        } catch (error) {
+            try { diagnostics.capture(error); } catch { /* diagnostic only */ }
+            let code = error?.name === 'AbortError' ? 'TURN_CANCELLED' : error?.code;
+            if (signal.aborted && this.closed) code = 'CORE_AA_SHUTDOWN';
+            let unconfirmed = true;
+            try {
+                // Only this live invocation can attest that it never crossed the fence.
+                // Never reconcile historical rows or downgrade dispatched evidence here.
+                if (!dispatched && committed === undefined) transition('prepared', 'not_dispatched');
+                unconfirmed = hasUnresolvedAttempt(this.store.db, taskId);
+            } catch { code = 'CORE_AA_REQUEST_UNCONFIRMED'; }
+            const result = diagnostics.describe(code, unconfirmed);
+            const safe = Object.assign(failure(result.errorCode), result);
+            const round = id.slice(taskId.length + '-round-'.length);
+            result.aaDiagnostic.round = /^\d{1,9}$/.test(round) ? Number(round) : 0;
+            reports?.set(safe, { diagnostic: result.aaDiagnostic, budget: result.aaBudget });
+            // An unconfirmed attempt blocks archiving. Correlate without any request payload.
+            if (/^aa-delegation-\d+-[a-f0-9]{8}$/.test(taskId)) {
+                try { console.warn('[AgentAssistant] round failed', taskId, result.aaDiagnostic); }
+                catch { /* diagnostic only */ }
+            }
+            throw safe;
+        } finally {
+            if (this.attempts.get(taskId) === controller) this.attempts.delete(taskId);
+        }
     }
 
     async list(work,{verify=false}={}) {

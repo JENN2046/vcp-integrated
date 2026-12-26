@@ -140,9 +140,10 @@ function reviewVersion(store,work,evidence=readEvidence(store,work.id),tasks=[])
             JOIN work_invocations i ON i.id=o.invocation_id WHERE i.work_id=? ORDER BY o.rowid`).all(work.id) : [];
     const delegates=db.prepare(`SELECT id,invocation_id,state,revision FROM core_aa_tasks
         WHERE work_id=? ORDER BY rowid`).all(work.id);
+    const attempts=delegates.length ? require('./aaAttemptState').reviewAttempts(db,work.id) : [];
     return createHash('sha256').update(JSON.stringify([store.storageId,work.conversation_id,
         work.id,work.principal,work.request_id,work.status,work.error_code,work.user_message_id,
-        work.reply_message_id,work.group_step,work.pending_final_json,calls,evidence,observed,delegates,tasks])).digest('hex');
+        work.reply_message_id,work.group_step,work.pending_final_json,calls,evidence,observed,delegates,tasks,...(attempts.length?[attempts]:[])])).digest('hex');
 }
 
 // Read the same exception used at admission and dispatch. It only applies to

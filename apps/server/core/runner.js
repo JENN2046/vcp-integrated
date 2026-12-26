@@ -514,6 +514,10 @@ class CoreRunner {
                     workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
                     toolBindings:config.toolBindings,
                     privateOwnerTurn: !followup && !external && !group,
+                    // Use the same owner overrides frozen at admission as the native prompt.
+                    ...(!followup && !external && !config.game && !config.sponsoredByWorkId && {
+                        serverAuthRules: config.tavernRules, serverAuthScope: group ? 'group' : 'agent'
+                    }),
                     ...(topic.actor?.kind === 'desktop' && {
                         notificationTarget: {
                             storageId: this.store.storageId, workspace: topic.workspace, deviceId: topic.actor.deviceId
@@ -638,7 +642,7 @@ class CoreRunner {
                     includedCount = this.store.work(id).steering_count;
                     const packet = await this.buildPacket(topic, work, config, previousTurn);
                     fence();
-                    await runTurn(packet);
+                    await require('../modules/toolQueryDiagnostics').run(packet, () => runTurn(packet));
                     if (continuation) {
                         previousTurn = continuation;
                         runtime.text = '';
