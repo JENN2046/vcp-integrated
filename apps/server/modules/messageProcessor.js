@@ -935,6 +935,7 @@ async function injectStaticPluginPlaceholders(text, context = {}) {
         }
 
         const replacement = valueToInject || `[${placeholder} 信息不可用]`;
+        if (placeholder === 'USER_AUTH_CODE') nativeExecution.markAuthExpansion();
         processedText = replaceFirstPlaceholder(processedText, fullPlaceholder, replacement);
 
         if (context.expandedStaticPlaceholders) {

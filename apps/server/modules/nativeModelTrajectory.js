@@ -125,7 +125,7 @@ function beginAttempt(scope, bodyText) {
         const body = JSON.parse(bodyText);
         // Project BEFORE begin/chunk/finish. Even pending and compacted rows
         // must never receive the packet, choice, tool arguments or provider text.
-        if (scope.metadataOnly) {
+        if (scope.metadataOnly || require('./requestExecutionContext').authExpanded()) {
             const model = typeof body.model === 'string' ? redact(body.model, scope.credential) : '';
             const call = scope.recorder.begin({ sessionKey: scope.sessionKey, source: scope.source,
                 model, showPendingResponse: false });

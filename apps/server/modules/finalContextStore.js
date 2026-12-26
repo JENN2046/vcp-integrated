@@ -288,11 +288,14 @@ function buildSummary(body) {
 }
 
 function setLastFinalContext(body, metadata = {}) {
-  const clonedBody = safeClone(body);
+  // Keep the snapshot slot and usage correlation, without the sensitive packet.
+  const omitted = require('./requestExecutionContext').authExpanded();
+  const clonedBody = omitted ? { model: body?.model, messages: [] } : safeClone(body);
   const snapshot = {
     id: ++snapshotIdSeq,
     capturedAt: new Date().toISOString(),
-    metadata: safeClone(metadata) || {},
+    metadata: omitted ? { requestId: metadata?.requestId, messageId: metadata?.messageId,
+      capturedStage: 'auth_content_omitted' } : safeClone(metadata) || {},
     body: clonedBody,
     summary: buildSummary(clonedBody)
   };

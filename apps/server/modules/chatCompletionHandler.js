@@ -985,8 +985,12 @@ class ChatCompletionHandler {
       return body;
     };
 
-    const writeDebugLog = scopedText ? async () => {} : hostDebugLog;
-    const writeChatLog = scopedText ? undefined : hostChatLog;
+    const writeDebugLog = async (...args) => {
+      if (!scopedText && !nativeContext.authExpanded()) return hostDebugLog?.(...args);
+    };
+    const writeChatLog = scopedText || !hostChatLog ? undefined : (...args) => {
+      if (!nativeContext.authExpanded()) return hostChatLog(...args);
+    };
     const id = body.requestId || body.messageId;
     const scope = nativeContext.currentTrajectory();
     const trajectory = scope && { ...scope, requestId: id, credential: apiKey, pending: new Set() };

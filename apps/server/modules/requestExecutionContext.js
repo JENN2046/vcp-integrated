@@ -2,6 +2,8 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { randomUUID } = require('node:crypto');
 const local = new AsyncLocalStorage();
+// Record only that the current turn expanded UserAuth, never the value.
+const authTurns = new WeakSet();
 const nativeTaskProviders = new Map();
 const transportObservers = new Set();
 
@@ -322,6 +324,11 @@ module.exports = {
             current.statusOnly=true;
     },
     currentNotificationTarget: () => local.getStore()?.notificationTarget,
+    markAuthExpansion() {
+        const run = local.getStore()?.toolRun;
+        if (run) authTurns.add(run);
+    },
+    authExpanded: () => authTurns.has(local.getStore()?.toolRun),
     currentTrajectory: () => local.getStore()?.trajectory,
     waitForApproval, throwIfCancelled, agentPrompt, controlNativeTask,
     inlineAssistantSession(sessionId) {

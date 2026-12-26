@@ -1,0 +1,76 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const native = require('../modules/requestExecutionContext');
+const processor = require('../modules/messageProcessor');
+const trace = require('../modules/nativeModelTrajectory');
+const snapshots = require('../modules/finalContextStore');
+const marker = 'SYNTHETIC_AUTH_CANARY';
+const manager = { getAllPlaceholderValues: () => new Map([['USER_AUTH_CODE', marker]]) };
+const expand = () => processor.injectStaticPluginPlaceholders('{{USER_AUTH_CODE}}', { pluginManager: manager });
+
+test('only the turn expanding UserAuth omits diagnostic bodies, including pending and streamed data', async () => {
+    const gate = Promise.withResolvers(), resume = Promise.withResolvers();
+    const sensitive = native.runCoreTurn({workId:'test'}, async () => {
+        const content = await expand();
+        assert.ok(content === marker);
+        gate.resolve();
+        await resume.promise;
+        const body = {model:'test',messages:[{role:'system',content}]};
+        snapshots.setLastFinalContext(body,{requestId:'auth'});
+        const snapshot = snapshots.getLastFinalContext();
+        assert.equal(snapshot.metadata.capturedStage,'auth_content_omitted');
+        assert.ok(!JSON.stringify(snapshot).includes(marker));
+        assert.ok(body.messages[0].content === marker);
+        const records=[];
+        const recorder={begin(o){records.push(o);return {chunk:c=>records.push(c),finish:f=>records.push(f)};}};
+        for(const stream of [true,false]){
+            const response={ok:true};
+            const attempt=trace.beginAttempt({recorder,pending:new Set(),source:{kind:'main'}},JSON.stringify(body));
+            assert.equal(attempt.metadataOnly,true);
+            trace.acceptResponse(attempt,response);
+            const packet={choices:[{[stream?'delta':'message']:{content:marker},finish_reason:'stop'}],usage:{total_tokens:9}};
+            if(stream){trace.streamChunk(response,packet);trace.endStream(response);}
+            else trace.endNonStream(response,JSON.stringify(packet));
+        }
+        assert.equal(records.length,5);
+        assert.ok(!JSON.stringify(records).includes(marker));
+        assert.equal(records.at(-1).response.usage.total_tokens,9);
+    });
+    await gate.promise;
+    await native.runCoreTurn({workId:'ordinary'}, async () => {
+        assert.equal(native.authExpanded(),false);
+        snapshots.setLastFinalContext({messages:[{role:'user',content:'order 123456'}]});
+        assert.equal(snapshots.getLastFinalContext().body.messages[0].content,'order 123456');
+    });
+    resume.resolve();
+    await sensitive;
+    assert.equal(native.authExpanded(),false);
+});
+
+test('tool records omit nested authentication fields and late sensitive results, retaining status', async t => {
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'diag-fixture-'));
+    process.env.VCP_TOOL_CALL_RECORDS_CONFIG_PATH=path.join(root,'config.json');
+    process.env.VCP_TOOL_CALL_RECORDS_DB_PATH=path.join(root,'test.sqlite');
+    fs.writeFileSync(process.env.VCP_TOOL_CALL_RECORDS_CONFIG_PATH,JSON.stringify({enabled:true,autoCleanupEnabled:false}));
+    const store=require('../modules/toolCallRecordStore');
+    assert.equal(store.DB_PATH,process.env.VCP_TOOL_CALL_RECORDS_DB_PATH);
+    t.after(()=>{store.shutdown();fs.rmSync(root,{recursive:true,force:true});});
+    const args={tool_password:marker,nested:[{requireAdmin:marker,adminCode:marker,authCode:marker}],command:'sample'};
+    const first=store.beginRecord({toolName:'Fixture',args});
+    store.finishRecord(first,{success:true,result:{USER_AUTH_CODE:marker}});
+    const saved=JSON.stringify(store.getRecordById(first.id));
+    assert.ok(!saved.includes(marker) && saved.includes('sample'));
+    assert.ok(args.tool_password===marker);
+    const next=await native.runCoreTurn({},async()=>{
+        await expand();
+        return store.beginRecord({toolName:'Fixture',args:{maid:marker,query:marker}});
+    });
+    store.finishRecord(next,{success:false,result:marker,error:Error(marker)});
+    const row=store.getRecordById(next.id);
+    assert.ok(!JSON.stringify(row).includes(marker));
+    assert.equal(row.status,'failure');
+});

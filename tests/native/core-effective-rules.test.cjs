@@ -134,6 +134,11 @@ test('official server auth follows the admitted single-chat switch across on and
     const provider=await localProvider(t);
     const {chat,pluginManager:pm}=host(provider);
     pm.preprocessorOrder.push("$StaticPlaceholderInjection");
+    const snapshots=require(BOX+'/modules/finalContextStore');
+    let debugExposed=false, chatExposed=false;
+    const leaked=data=>JSON.stringify(data).includes('FIXTURE_AUTH_VISIBLE');
+    chat.config.writeDebugLog=async (...args)=>{debugExposed ||= leaked(args);};
+    chat.config.writeChatLog=(...args)=>{chatExposed ||= leaked(args);};
     const marker='{{USER_AUTH_CODE}}';
     t.after(async()=>{
         pm.plugins.delete('UserAuth'); pm.staticPlaceholderValues.delete(marker);
@@ -158,5 +163,10 @@ test('official server auth follows the admitted single-chat switch across on and
         const work=await phone.call(topic.route+'/send',{requestId:'auth-switch-case-00'+i,text:'Synthetic switch check'},202);
         await wait(()=>f.core.store.work(work.id)?.status==='completed','synthetic auth turn');
         assert.equal(JSON.stringify(provider.calls[i].messages).includes('FIXTURE_AUTH_VISIBLE'),enabled);
+        const snapshot=snapshots.getLastFinalContext();
+        assert.equal(snapshot.metadata.capturedStage==='auth_content_omitted',enabled);
+        assert.equal(leaked(snapshot),false);
+        assert.equal(debugExposed || chatExposed,false);
+        if(!enabled) assert.ok(snapshot.body.messages.length>0);
     }
 });
