@@ -315,3 +315,20 @@ test("certificate observation uses authenticated localhost TLS, including explic
     await assert.rejects(verifyLeaf(origin),{code:"R3_ADMIN_TLS_UNVERIFIED"});
     assert.equal(await verifyLeaf(origin,pem),new X509Certificate(pem).fingerprint256);
 });
+
+test("Owner handoff uses server time across desktop clock skew, retaining strict lifetime bounds",async()=>{
+    const local=1800000000000;
+    for (const offset of [7, 1800010, -1800010]) {
+        const server=local+offset;
+        const options=(ttl=30000)=>({identity,assertCurrent(){},certificate:async()=>leaf,clock:()=>local,
+            request:async(route,body,paired)=>{
+                const headers={date:new Date(server).toUTCString()};
+                if(paired)return Response.json({ticket,exchangePath:"/core/api/r3-admin/session/exchange",expiresAt:server+ttl},{headers});
+                return Response.json({csrf,landingPath:"/AdminPanel/base-config",expiresAt:server+600000},
+                    {headers:{...headers,"set-cookie":COOKIE+"="+cookie+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600"}});
+            }});
+        const accepted=await beginPairedAdmin(options());
+        assert.ok(accepted.expiresAt>local+598000 && accepted.expiresAt<=local+600000);
+        for (const ttl of [-1,32000]) await assert.rejects(beginPairedAdmin(options(ttl)),{code:"R3_ADMIN_INVALID_SESSION"});
+    }
+});

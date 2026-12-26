@@ -590,7 +590,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                         const info=await response.json();
                         assertCurrent();
                         return info.pairedOwner===true && info.workspace===workspace &&
-                            info.audience==='r3-admin-panel' && info.expiresAt>Date.now();
+                            info.audience==='r3-admin-panel' && Number.isSafeInteger(info.expiresAt) && access.expiresAt>Date.now();
                     } catch (error) {
                         if (error.status===401 || error.status===403) return false;
                         throw error;

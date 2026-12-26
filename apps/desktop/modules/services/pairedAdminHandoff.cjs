@@ -73,9 +73,15 @@ async function json(response) {
     } catch { throw fail("R3_ADMIN_INVALID_SESSION"); }
     finally { reader.releaseLock(); }
 }
-function deadline(value,time,limit) {
-    if(!Number.isSafeInteger(value)||value<=time||value>time+limit)throw fail("R3_ADMIN_INVALID_SESSION");
-    return value;
+function deadline(value,time,limit,response,started) {
+    // Compare the server's timestamp to its HTTPS Date, not the workstation
+    // clock. Round to the end of that second and charge the entire round trip.
+    const date=response.headers.get("date");
+    const remaining=date===null ? value-time : value-(Date.parse(date)+999);
+    const local=date===null ? value : started+remaining;
+    if(!Number.isSafeInteger(value)||!Number.isSafeInteger(local)||remaining<=0||
+        remaining>limit||local<=time||local>time+limit)throw fail("R3_ADMIN_INVALID_SESSION");
+    return local;
 }
 
 // All session secrets stay within the native main process. The menu supplies
@@ -88,16 +94,18 @@ async function beginPairedAdmin({identity,profile,assertCurrent,request,certific
         if(!LEAF.test(leaf||""))throw fail("R3_ADMIN_TLS_UNVERIFIED");
         assertCurrent();
         const clientProof=randomBytes(32).toString("base64url"), body={audience:AUDIENCE,clientProof};
-        const issue=await json(await request(ISSUE,body,true));
+        const started=clock(), offer=await request(ISSUE,body,true);
+        const issue=await json(offer);
         assertCurrent();
         if(issue?.exchangePath!==EXCHANGE||!TOKEN.test(issue.ticket||""))throw fail("R3_ADMIN_INVALID_SESSION");
-        deadline(issue.expiresAt,clock(),30000);
+        deadline(issue.expiresAt,clock(),30000,offer,started);
+        const exchanging=clock();
         const response=await request(EXCHANGE,{...body,ticket:issue.ticket},false);
         assertCurrent();
         const exchange=await json(response),time=clock();
         const cookie=parseCookie(response,time);
         if(exchange?.landingPath!==LANDING||!TOKEN.test(exchange.csrf||""))throw fail("R3_ADMIN_INVALID_SESSION");
-        const expiresAt=Math.min(deadline(exchange.expiresAt,time,600000),cookie.expiresAt);
+        const expiresAt=Math.min(deadline(exchange.expiresAt,time,600000,response,exchanging),cookie.expiresAt);
         assertCurrent();
         return Object.freeze({identity:Object.freeze({...identity}),assertCurrent,leaf,origin,landingUrl:origin+LANDING,
             cookie:cookie.value,csrf:exchange.csrf,expiresAt});
