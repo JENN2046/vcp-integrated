@@ -67,6 +67,8 @@ test('a later scope is bound to the signed version, with no new chat submission'
     assert.equal(calls[1].intent.native.access,'read');
     assert.ok(calls[2].intent.research.until>Date.now());
     render({...data,candidate});
+    assert.equal(button('revise'),null);
+    panel.querySelector('.r3-manual').click();
     await button('revise').onclick();
     assert.equal(calls[3].intent.messageId,candidate.id);
     assert.equal(calls[3].intent.expected,4);

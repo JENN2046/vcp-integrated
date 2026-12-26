@@ -90,13 +90,13 @@
   "resources": [
     {
       "path": "Agenttaskmodules/task.css",
-      "size": 27761,
-      "sha256": "b83a950e272bd801176b754ec673710d1566fc0823db77ffc7f947df42abd086"
+      "size": 28069,
+      "sha256": "19305217e7e2e39edaa2d76540f36de63a163b8c4a6ad2c09e82aecd4a07c3db"
     },
     {
       "path": "Agenttaskmodules/task.html",
-      "size": 11887,
-      "sha256": "91217090882c314b941b137cb3af3737901d3dbce73c6688d433de1bb333c205"
+      "size": 11994,
+      "sha256": "023bd55ab9f63794545f47f78cd8128d9b9553fe0c0cdcaeaf5752397d874932"
     },
     {
       "path": "Agenttaskmodules/task.js",

@@ -4,7 +4,7 @@ import { hasPortraitVariants } from '../emotion/portraitVariants.js';
 import { createAgentEmotionFeed } from './agentEmotionFeed.js';
 import { PORTRAIT_EXPRESSIONS_ENABLED, visiblePortraits } from '../ui-system/side-pane/portrait-features.js';
 
-export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller }) {
+export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller, workbench }) {
     const owners = [];
     let disposed = false;
     const subscriptions = { add: owner => owners.push(owner) };
@@ -255,6 +255,22 @@ export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, u
             mountIcon: appIcons.mount(app.id === 'ui-component-library' ? 'widgets' : app.launchpadIcon, app.iconSvg || ''),
             open: () => shell?.openInternalApp?.(app.id),
         }));
+        // Keep the native task app and its embed/window policy intact. This
+        // neighbouring entry opens a renderer-owned pane, never a utility IPC.
+        if (workbench) {
+            const taskIndex = external.findIndex(app => app.id === 'vchat-app-task');
+            external.splice(taskIndex < 0 ? external.length : taskIndex + 1, 0, {
+                id: 'r3-responsibilities', label: workbench.title, title: workbench.title + '（在右侧栏打开）',
+                mountIcon: (_button, host) => {
+                    const icon = doc.createElement('span');
+                    icon.className = 'vcp-ui-icon';
+                    icon.setAttribute('aria-hidden','true');
+                    icon.textContent = 'fact_check';
+                    host.append(icon);
+                },
+                open: workbench.open
+            });
+        }
         return [...external, ...internal];
     };
     // 工具页下方的「推荐」：托盘的常用应用（最多 4 个，一排放得下），齿轮里改

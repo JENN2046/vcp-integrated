@@ -137,7 +137,16 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
     refreshBar.append(observed, button);
     panel.append(summary, local, refreshBar, jobs, resultPanel);
     container.before(panel);
-    const responsibilities=api.manageCommitment && agentCommitments(container,api,refresh);
+    const responsibilities = (api.manageCommitment || api.abandonSharedSend) && agentCommitments(container,api,refresh);
+    const workbench = responsibilities?.dock;
+    const reviewList = workbench?.ui.requests;
+    const signedWork = job => job.responsibilityWork === true || workbench?.ui.isSigned(job);
+    const routeReview = job => job.state === 'review_required' && workbench?.enabled() && workbench.ui.includes(job);
+    const currentRows = () => [...jobs.children, ...Array.from(reviewList?.children || [])];
+    function showFeedback(text) {
+        observed.textContent = text;
+        if (workbench?.enabled()) workbench.ui.feedback.textContent = text;
+    }
     const recovery = document.createElement('section'); recovery.hidden = true;
     recovery.className = 'native-sync-local-recovery'; recovery.setAttribute('aria-live', 'polite');
     recovery.classList.add('vcp-ui-scope');
@@ -164,7 +173,8 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         confirm.append(check, document.createTextNode('我已核对可能的工具副作用，放弃此请求剩余工作'));
         abandon.type = 'button'; abandon.textContent = '确认放弃并解除暂停';
         const active = () => !disposed && row.isConnected && key(scope) === key(currentTopic()) &&
-            jobs.contains(row) && view?.executions?.some(item => item.id === job.id &&
+            (jobs.contains(row) || (reviewList?.contains(row) && workbench.canAct('release'))) &&
+            view?.executions?.some(item => item.id === job.id && !signedWork(item) &&
                 item.requestId === job.requestId && item.recovery?.evidenceVersion === job.recovery?.evidenceVersion && canRelease(view, item));
         const update = () => {
             check.disabled = pendingAbandons.has(requestKey);
@@ -173,6 +183,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         check.addEventListener('change', update);
         abandon.addEventListener('click', async () => {
             if (!active() || !check.checked || pendingAbandons.has(requestKey)) return;
+            if (workbench) workbench.ui.feedback.textContent = '';
             pendingAbandons.add(requestKey); update();
             const selectedAtSubmit = selection;
             try {
@@ -199,13 +210,13 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             } catch (error) {
                 if (selection === selectedAtSubmit && ['WORK_REVIEW_STALE','WORK_REVIEW_VERSION_REQUIRED'].includes(error.message)) {
                     await query(true,scope);
-                    if (selection===selectedAtSubmit) observed.textContent='核对依据已变化，请查看最新回执后重新确认。';
-                } else if (selection === selectedAtSubmit && active()) observed.textContent = error.message === 'WORK_CONTROL_FORBIDDEN'
+                    if (selection===selectedAtSubmit) showFeedback('核对依据已变化，请查看最新回执后重新确认。');
+                } else if (selection === selectedAtSubmit && active()) showFeedback(error.message === 'WORK_CONTROL_FORBIDDEN'
                     ? '本机无权解除，请由原发起方核对。'
-                    : '解除结果尚未确认，请先核对云端状态。' + (error.message || '');
+                    : '解除结果尚未确认，请先核对云端状态。' + (error.message || ''));
             } finally {
                 pendingAbandons.delete(requestKey);
-                const current = [...jobs.children].find(item => item.dataset.abandonRequest === requestKey);
+                const current = currentRows().find(item => item.dataset.abandonRequest === requestKey);
                 if (current) {
                     const checkbox = current.querySelector('input[type="checkbox"]');
                     checkbox.checked = false; checkbox.disabled = false;
@@ -216,7 +227,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         update(); row.append(confirm, abandon);
     }
     function render(value) {
-        responsibilities?.update(value,selection);
+        responsibilities?.update(value?.enabled ? value : null,selection);
         settleSharedFlowlock(value);
         sharedSessionView.update(value);
         controls?.update(value, selection);
@@ -279,7 +290,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             recovery.append(row);
         }
         if (!value?.enabled) {
-            jobs.replaceChildren(); clearResult();
+            jobs.replaceChildren(); reviewList?.replaceChildren(); clearResult();
             panel.hidden = !value?.degraded;
             if (value?.degraded) {
                 summary.textContent = 'NativeSync 接入未完成';
@@ -293,11 +304,12 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         const reviews = executions.filter(job => job.state === 'review_required');
         const attention = reviews.filter(job => job.recovery?.requiresHuman !== false);
         const displayed = visibleJobs(value, reviews);
-        const hasTasks = displayed.some(job => job.nativeTasks?.length);
+        const hasTasks = displayed.some(job => !routeReview(job) && job.nativeTasks?.length);
         const current = value.connection === 'online' && value.freshness === 'current';
-        const actionable = attention.find(job => canRelease(value, job) && typeof api.abandonSharedSend === 'function');
-        const needsAttention = executions.some(job => !['completed','cancelled','review_released'].includes(job.state));
-        panel.hidden = !value.otherReviews && !hasTasks && !displayed.some(job => job.continuity?.observations?.length) && !needsAttention && !value.local?.pendingOperations &&
+        if (workbench && !attention.length) workbench.ui.feedback.textContent = '';
+        const actionable = attention.find(job => !signedWork(job) && canRelease(value, job) && typeof api.abandonSharedSend === 'function');
+        const needsAttention = executions.some(job => !routeReview(job) && !['completed','cancelled','review_released'].includes(job.state));
+        panel.hidden = resultPanel.hidden && !value.otherReviews && !hasTasks && !displayed.some(job => !routeReview(job) && job.continuity?.observations?.length) && !needsAttention && !value.local?.pendingOperations &&
             !value.local?.blockedOperations && !value.local?.pendingLocalCommit;
         if (panel.hidden) panel.open = false;
         const network = value.connection === 'offline' ? ' · 离线' : !current ? ' · 暂未更新' : '';
@@ -311,18 +323,25 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         if (current && value.otherReviews) summary.textContent += ' · 同一助手另有 '+value.otherReviews+' 个话题待核对';
         local.textContent = localDeliveryText(value.local);
         local.hidden = !local.textContent;
-        if (actionable) {
+        const reviewTarget = actionable || attention.find(routeReview);
+        if (reviewTarget) {
             recovery.hidden = false;
             const notice = document.createElement('div');
             notice.className = 'native-sync-review-notice';
+            if (routeReview(reviewTarget)) notice.dataset.workbench = 'true';
             const text = document.createElement('span');
-            text.textContent = reviewReason(actionable) + (actionable.recovery?.canDiscuss
+            text.textContent = reviewReason(reviewTarget) + (reviewTarget.recovery?.canDiscuss
                 ? '。可以继续文字对话，请勿重复提交原操作。' : '。此话题已暂停，请勿重复发送。');
             const open = document.createElement('button');
             open.type = 'button'; open.textContent = '查看并核对原请求';
             open.addEventListener('click', () => {
+                if (!open.isConnected) return;
+                if (routeReview(reviewTarget)) {
+                    void workbench.openReview(reviewTarget.id);
+                    return;
+                }
                 panel.open = true;
-                const target = [...jobs.children].find(row => row.dataset.workId === actionable.id);
+                const target = [...jobs.children].find(row => row.dataset.workId === reviewTarget.id);
                 if (target === jobs.firstElementChild) panel.scrollTop = 0;
                 else target?.scrollIntoView?.({ block: 'nearest' });
                 target?.querySelector('input')?.focus({ preventScroll: true });
@@ -335,19 +354,25 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         observed.textContent = `${last}${current ? '云端状态已更新。' : '以下为最近已知记录，需要联网核对最新状态。'}${value.error?.code ? `（${value.error.code}）` : ''}`;
         // Preserve only the currently rendered view; disappearing items and Topic
         // changes naturally discard this temporary UI state.
-        const detailStates = new Map([...jobs.querySelectorAll('details[data-native-sync-key]')].map(item => [item.dataset.nativeSyncKey, item.open]));
-        const focused = jobs.contains(document.activeElement) ? document.activeElement.dataset.nativeSyncFocusKey : null;
+        const positions = new Map([[jobs,0]]);
+        if (reviewList) {
+            positions.set(reviewList,0);
+            for (const list of workbench.ui.evidence.values()) positions.set(list,0);
+        }
+        const findAll = selector => [...positions.keys()].flatMap(list => [...list.querySelectorAll(selector)]);
+        const detailStates = new Map(findAll('details[data-native-sync-key]').map(item => [item.dataset.nativeSyncKey, item.open]));
+        const focused = [...positions.keys()].some(list => list.contains(document.activeElement)) ? document.activeElement.dataset.nativeSyncFocusKey : null;
         function retainDetail(item, heading, identity) {
             const identityKey = JSON.stringify([key(value.topic), ...identity]);
             item.dataset.nativeSyncKey = identityKey; item.open = detailStates.get(identityKey) === true;
             heading.dataset.nativeSyncFocusKey = `${identityKey}:summary`;
         }
         // Keep a live confirmation connected while the same actionable Work is refreshed.
-        const confirmations = new Map([...jobs.children].filter(item => item.dataset.confirmIdentity)
+        const confirmations = new Map(currentRows().filter(item => item.dataset.confirmIdentity)
             .map(item => [item.dataset.confirmIdentity, item]));
-        let position = 0;
         for (const job of displayed) {
-            const identity = canRelease(value, job)
+            const target = routeReview(job) ? workbench.ui.evidence.get(job.id) || reviewList : jobs;
+            const identity = !signedWork(job) && job.recovery?.requiresHuman !== false && canRelease(value, job)
                 && typeof api.abandonSharedSend === 'function' && JSON.stringify([key(value.topic), job.id, job.requestId,
                     job.state, job.controlMode, job.errorCode, job.toolInvocations, job.continuity, job.recovery?.evidenceVersion, job.recovery?.evidence, job.nativeTasks]);
             const previous = confirmations.get(identity);
@@ -365,7 +390,9 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
                 job.persistence ? (job.persistence.state==='retrying'?'正在恢复':'恢复暂停') : job.state === 'completed' ? completed : labels[job.state] || `状态：${job.state}`;
             const created = observedTime(job.createdAt);
             const title = document.createElement('strong');
-            title.textContent = (job.recovery?.kind === 'history' ? '工作室历史记录' : state) + (created ? ' · ' + created.toLocaleString('zh-CN', { hour12: false }) : '');
+            const statusLabel = job.recovery?.kind === 'history' ? '工作室历史记录' :
+                target === reviewList ? (signedWork(job) ? '长期责任' : '当前话题') + ' · ' + state : state;
+            title.textContent = statusLabel + (created ? ' · ' + created.toLocaleString('zh-CN', { hour12: false }) : '');
             content.append(title);
             const lines = continuityLines(job,current);
             if (lines.length) {
@@ -381,7 +408,8 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
             }
             if (job.state === 'review_required') {
                 const reason = document.createElement('p');
-                reason.textContent = reviewReason(job) + '。' + reviewAdvice(value, job);
+                reason.textContent = reviewReason(job) + '。' + (signedWork(job)
+                    ? '由责任签署人核对，不能作为普通请求放弃。' : reviewAdvice(value, job));
                 content.append(reason);
                 const tip = agentAdvice(job);
                 if (tip) {
@@ -447,7 +475,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
                             if (!disposed && key(scope) === key(selection)) observed.textContent = `停止请求尚未确认（${error.message}）`;
                         } finally {
                             stopRequests.delete(stopKey);
-                            const shown = [...jobs.querySelectorAll('button[data-native-sync-focus-key]')].find(control => control.dataset.nativeSyncFocusKey === stopKey);
+                            const shown = findAll('button[data-native-sync-focus-key]').find(control => control.dataset.nativeSyncFocusKey === stopKey);
                             if (shown) shown.disabled = false;
                         }
                     });
@@ -456,7 +484,10 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
                 if (task.resultRef && typeof api.getNativeTaskResult === 'function') {
                     const read = document.createElement('button'); read.type = 'button'; read.textContent = '查看已核对报告';
                     read.dataset.nativeSyncFocusKey = `${item.dataset.nativeSyncKey}:report`;
-                    read.addEventListener('click', () => { void showResult(job, task); }); item.append(read);
+                    read.addEventListener('click', () => {
+                        if (target !== jobs) { panel.hidden = false; panel.open = true; }
+                        void showResult(job, task);
+                    }); item.append(read);
                 }
                 content.append(item);
             }
@@ -468,17 +499,21 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
                 description.append(content); row.append(description);
                 addAbandonControls(row, value.topic, job);
             } else row.append(content);
-            const at = jobs.children[position++];
-            if (row !== at) jobs.insertBefore(row, at || null);
+            const position = positions.get(target);
+            const at = target.children[position];
+            if (row !== at) target.insertBefore(row, at || null);
+            positions.set(target,position + 1);
         }
-        while (jobs.children.length > position) jobs.lastElementChild.remove();
+        for (const [list,used] of positions) {
+            while (list.children.length > used) list.lastElementChild.remove();
+        }
         if (!displayed.length) {
             const row = document.createElement('li'); row.textContent = value.freshness === 'unavailable' ? '尚无可核对的云端执行记录。' : '这次记录中没有云端执行任务。'; jobs.append(row);
         } else if (value.total > 5) {
             const row = document.createElement('li'); row.textContent = `显示 ${displayed.length} 项执行；执行记录共 ${value.total} 项${value.truncated ? '，本地仅保留最近 128 项状态' : ''}。`; jobs.append(row);
         }
         if (displayed.some(job => job.shared && job.nativeTasks?.some(task => ['accepted','running','waiting','cancelling'].includes(task.state)))) scheduleTaskRefresh();
-        if (focused && panel.open) [...jobs.querySelectorAll('[data-native-sync-focus-key]')].find(item => item.dataset.nativeSyncFocusKey === focused)?.focus({ preventScroll: true });
+        if (focused) findAll('[data-native-sync-focus-key]').find(item => item.dataset.nativeSyncFocusKey === focused)?.focus({ preventScroll: true });
     }
     function scheduleTaskRefresh() {
         if (taskTimer || disposed || !selection) return;

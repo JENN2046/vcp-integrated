@@ -1,3 +1,5 @@
+import { connectCommitments, needsAttention, shouldSuggest } from './commitmentDock.mjs';
+
 function intervals(lines){
     const result=[];
     for(const n of lines){
@@ -18,7 +20,8 @@ export function agentCommitments(container,api,refresh) {
     const panel=element('details','');
     panel.className='native-sync-execution-status agent-commitments';
     panel.hidden=true;
-    container.before(panel);
+    const dock=connectCommitments(container,panel,refresh);
+    let manual=null,latest,releaseNote=false;
     let selected,seen,note='',pending=false,shown;
     let timer, countdown;
     const preciseDates=new Map();
@@ -42,37 +45,46 @@ export function agentCommitments(container,api,refresh) {
     }
     function update(value,scope) {
         clearTimeout(timer);
-        const identity=value?.commitmentIdentity && !value.readOnly && !value.responsibilities?.observerOnly;
-        const data=value?.responsibilities || (identity && {owner:scope.ownerId,items:[],authority:'unavailable'});
+        latest=value;
+        dock.context(value,scope);
+        const identity=Boolean(scope && api.manageCommitment && value?.commitmentIdentity && !value.readOnly && !value.responsibilities?.observerOnly);
+        const data=(value?.readOnly || !api.manageCommitment) && value?.responsibilities ? {...value.responsibilities,observerOnly:true} : value?.responsibilities || (identity && {owner:scope.ownerId,items:[],authority:'unavailable'});
         const current=JSON.stringify(scope);
         const opened=current===selected ? new Set(Array.from(panel.querySelectorAll?.('details[data-experiment][open]')||[],
             el=>el.dataset.experiment)) : new Set();
         const priorScroll=current===selected && opened.size?panel.scrollTop:0;
         if(current!==selected){
-            selected=current;panel.open=false;seen=null;note='';shown=null;preciseDates.clear();
+            selected=current;manual=null;panel.open=false;seen=null;note='';shown=null;releaseNote=false;preciseDates.clear();
         }
-        if(!data||data.owner!==scope?.ownerId||scope?.ownerType!=='agent'||value.freshness!=='current'){
+        if(!data||data.owner!==scope?.ownerId||scope?.ownerType!=='agent'||value.freshness!=='current'||(value.connection && value.connection!=='online')||value.responsibilityUnavailable){
             clearInterval(countdown);countdown=null;
             panel.hidden=!value?.responsibilityUnavailable;
             panel.replaceChildren(element('summary',panel.hidden?'':'长期责任暂时无法核实，记录已保留'));
             shown=null;
+            manual=null;
+            note='';releaseNote=false;
+            dock.update(value?.responsibilityUnavailable ? {count:0,unavailable:true} : null);
             return;
         }
         if(data.activity?.waiting || data.items.some(item=>item.progress?.due || item.proposal || item.state==='paused' || item.state==='accepted'))
             timer=setTimeout(()=>{if(!pending)void refresh();},data.items.some(i=>i.progress?.due)?4500:15000);
-        const signature=JSON.stringify([data,note,pending,identity]);
+        const offer=shouldSuggest(data);
+        if(manual!==data.candidate?.id)manual=null;
+        const showCandidate=!!data.candidate && !data.observerOnly && (offer || (manual && manual===data.candidate.id));
+        const signature=JSON.stringify([data,note,pending,identity,manual,dock.enabled()]);
         if(shown===signature)return;
         shown=signature;
         if(data.preciseRenew && data.signingOnly && !countdown)countdown=setInterval(refreshCountdown,1000);
         if(!data.signingOnly && countdown){clearInterval(countdown);countdown=null;}
         const count=data.items.filter(row=>!row.progress?.fulfilled && ['accepted','paused'].includes(row.state)).length;
-        const requestCount=data.items.filter(item=>item.proposal).length;
-        const blocked=data.items.filter(i=>i.review||i.progress?.deliveryPending||['blocked','expired','stalled','invalidReview'].includes(i.progress?.state)).length;
-        const title=element('summary','长期责任'+(value.responsibilities?' · '+count:'')+(identity && data.authority!=='enrolled'?'　登记签署身份':'')+(requestCount?'　有 '+requestCount+' 项操作待确认':'')+(blocked?'　'+blocked+' 项需核对':'')+(data.observerOnly?'　查看进度':data.mode==='offer'?'　可以接纳刚才的交代':''));
-        panel.hidden=false;panel.replaceChildren(title);
+        const attention=data.items.filter(needsAttention).length;
+        const title=element('summary',(dock.enabled()?'跨话题责任':'长期责任')+(value.responsibilities?' · '+count:'')+(identity && data.authority!=='enrolled'?'　登记签署身份':'')+(attention?'　待处理 '+attention:'')+(data.observerOnly?'　查看进度':offer?'　有新的责任建议':''));
+        panel.hidden=false;
+        panel.replaceChildren(title);
+        const reviews=new Map();
         if(data.messageId!==seen){
             seen=data.messageId;
-            if(data.mode)panel.open=true;
+            if(offer || data.mode==='query')panel.open=true;
         }
         function waiting(parent,item) {
             if(!data.canWait)return;
@@ -102,7 +114,9 @@ export function agentCommitments(container,api,refresh) {
         function autonomous(parent,kind,item){
             if(!data.nativeSpace)return;
             const row=element('div','');
-            row.append(element('p','隔离工作区 · '+data.nativeSpace));
+            const space=element('details','');
+            space.append(element('summary','隔离工作区 · 查看位置'),element('p',data.nativeSpace));
+            row.append(space);
             const access=element('select','');
             access.setAttribute('aria-label','工作区范围');
             for(const [value,label] of [['read','只读与验证'],['edit','可编辑与验证']]){
@@ -175,7 +189,7 @@ export function agentCommitments(container,api,refresh) {
             const button=element('button',source?'接纳并等待这份独立资料':native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
             button.type='button';button.disabled=pending;button.dataset.action=source?'accept-independent-source':period?.type==='datetime-local'?'renew-precise':native?.group?'group-'+kind:native?.build?'build-'+kind:native?.lab?'lab-'+kind:trial?'trial-'+kind:compare?'compare-'+kind:scout?'public-explore-'+kind:native?.explore?'explore-'+kind:native?'native-'+kind:research?'research-'+kind:count&&!item?'accept-wait':kind;
             button.onclick=async()=>{
-                if(selected!==current||!button.isConnected||pending)return;
+                if(selected!==current||!button.isConnected||pending||!dock.canAct(kind))return;
                 const intent={kind,operationId:crypto.randomUUID(),expected:item?.version||0,
                     ...(kind==='release'&&{review:item.review}),
                     ...(candidate&&{candidate:{key:candidate.key,value:candidate.value}}),
@@ -201,7 +215,7 @@ export function agentCommitments(container,api,refresh) {
                     }
                     if(intent.at && intent.at>=(intent.until||item.until)){
                         note='开放时间须早于许可截止时间。请调整时间或延长期限。';
-                        update(value,scope);return;
+                        update(latest,scope);return;
                     }
                 }
                 if(period){
@@ -210,14 +224,15 @@ export function agentCommitments(container,api,refresh) {
                     if(precise&&(!data.signingOnly || p.until<=now || !p.renewableGrant ||
                         !Number.isSafeInteger(until) || until<=p.until || until>now+hours48)){
                         note='请选比原截止更晚、且距今不超过 48 小时的时间。原授权已到期时不能操作。';
-                        update(value,scope);return;
+                        update(latest,scope);return;
                     }
                     intent.grant=p.renewableGrant;intent.from=p.until;
                     if(p.native)intent.native={access:p.access,watch:p.watch,until,...(p.independence==='distinct-model'&&{distinctModel:true}),...(p.build&&{build:p.build}),...(p.group&&{group:true}),...(p.lab&&{lab:p.lab}),...(p.explore&&{explore:true})};
                     else if(p.repository)intent.research={until,...(p.explore&&{explore:true}),...(p.integrated&&{integrated:p.integrated}),...(p.trial&&{trial:p.trial})};
                     else intent.wait={count:p.needed,until};
                 }
-                pending=true;note=['accept','revise','enable'].includes(kind)?'正在询问本人是否愿意按这版条件接纳。她同意后再由你确认。':'请在桌面确认本次操作。';update(value,scope);
+                releaseNote=kind==='release';
+                pending=true;note=['accept','revise','enable'].includes(kind)?'正在询问本人是否愿意按这版条件接纳。她同意后再由你确认。':'请在桌面确认本次操作。';update(latest,scope);
                 try {
                     const reply=await api.manageCommitment({descriptor:{itemType:'agent',itemId:scope.ownerId,topicId:scope.topicId},intent});
                     if(current!==selected)return;
@@ -230,14 +245,20 @@ export function agentCommitments(container,api,refresh) {
             };
             parent.append(button);
         }
-        if(note){const notice=element('p',note);notice.setAttribute('role','status');panel.append(notice);}
+        if(releaseNote && dock.enabled())dock.ui.signedFeedback.textContent=note;
+        else if(note){const notice=element('p',note);notice.setAttribute('role','status');panel.append(notice);}
         if(data.observerOnly)panel.append(element('p','本机可查看进度。请在已绑定的签署设备上管理自主活动与长期责任。'));
-        if(identity)control(panel,'identity');
+        const settings=element('details','');
+        settings.dataset.experiment='authority';
+        settings.open=opened.has('authority') || data.authority!=='enrolled';
+        settings.append(element('summary','签署身份与自主时段'));
+        if(identity)control(settings,'identity');
+        panel.append(settings);
         if(!data.observerOnly && data.authority && data.authority!=='enrolled') {
             panel.append(element('p','聊天照常进行。首次使用请在本机登记签署身份。若已登记，请核对原身份与 Core 服务，切勿重新建库。'));
-            if(!value.responsibilities)return;
+            if(!value.responsibilities){ dock.update({count,attention,offer}); return; }
         }
-        panel.append(element('p','同一 Agent 的有权话题共享。只有签署授权后，才会在后台工作。'));
+        settings.append(element('p','同一助手的有权话题共享。只有签署授权后，才会在后台工作。'));
         const activity=data.activity;
         const delay=element('select',''),validity=element('select',''),access=element('select',''),memory=element('input',''),share=element('input','');
         if(activity && data.authority==='enrolled'){
@@ -317,15 +338,24 @@ export function agentCommitments(container,api,refresh) {
                 if(!standing)control(box,'activityRenew',activity);
                 control(box,'activityRevoke',activity);
             }
-            panel.append(box);
+            settings.firstChild.textContent='签署身份 · 自主时段'+status;
+            settings.append(box);
         }
-        if(!data.observerOnly && data.candidate){
+        if(showCandidate){
             const next=element('div','');
             next.className='r3-offer';
-            next.append(element('p','待核对的原话　'+data.candidate.text));
+            next.append(element('strong',offer?'新建议 · 尚未接纳':'手动选择 · 尚未接纳'));
+            const original=element('details','');
+            original.append(element('summary','查看本话题原话'),element('p',data.candidate.text));
+            next.append(element('p',data.candidate.text.slice(0,96)+(data.candidate.text.length>96?'…':'')));
+            if(data.candidate.text.length>96) next.append(original);
             next.append(element('p','普通对话和即时工作无需签署。点击后会先询问本人是否愿意，再由你签署。只接纳会记录目标，之后可以再授权。'));
             control(next,'accept');
-            waiting(next);
+            const options=element('details','');
+            options.dataset.experiment='options-'+data.candidate.id;
+            options.open=opened.has(options.dataset.experiment);
+            options.append(element('summary','资料等待、研究与工作区选项'));
+            waiting(options);
             if(data.independentSource){
                 const source=data.independentSource;
                 const box=element('div','');
@@ -337,15 +367,30 @@ export function agentCommitments(container,api,refresh) {
                 }
                 label.append(duration);box.append(label);
                 control(box,'accept',null,null,false,null,null,null,duration,source);
-                next.append(box);
+                options.append(box);
             }
-            study(next,'accept');
-            autonomous(next,'accept');
+            study(options,'accept');
+            autonomous(options,'accept');
+            next.append(options);
+            if(!offer){
+                const cancel=element('button','取消选择');
+                cancel.type='button';
+                cancel.onclick=()=>{if(selected===current && cancel.isConnected && !pending){manual=null;update(latest,scope);}};
+                next.append(cancel);
+            }
             panel.append(next);
         }
         if(!data.items.length)panel.append(element('p','还没有接纳的责任。可直接在聊天中交代，再确认接纳。'));
-        for(const item of data.items) {
+        for(const item of [...data.items].sort((a,b)=>Number(needsAttention(b))-Number(needsAttention(a)))) {
             const row=element('section','');
+            if(needsAttention(item)){
+                row.className='r3-attention';
+                const reason=item.progress?.state==='unknown' && !item.review?'执行结果待核实':
+                    item.proposal?'操作待确认':item.progress?.deliveryPending?'交付待核对':
+                    ({blocked:'执行受阻',expired:'授权已到期',stalled:'进度停滞',invalidReview:'复核未通过',
+                        authorityUnavailable:'签署身份待核实'})[item.progress?.state];
+                row.append(element('div',reason));
+            }
             row.dataset.responsibility=item.id;
             row.append(element('strong',states[item.state]+'　·　版本 '+item.version));
             if(item.state==='revoked')row.append(element('p','委托已撤销，原文不再展示。'));
@@ -366,9 +411,27 @@ export function agentCommitments(container,api,refresh) {
             if(item.proposal){
                 row.append(element('p','PWA 提请「'+actions[item.proposal.action]+'」 · 尚未生效。请核对责任后签名，或等待请求到期。'));
             }
-            if(item.review){
-                row.append(element('p','工作 '+item.review.work.slice(0,8)+' 结果未知，已禁止重发。'));
-                control(row,'release',item);
+            if(item.review?.work && !reviews.has(item.review.work)){
+                // Only the signed review from Core identifies a releasable responsibility.
+                // A grant expiring or delivery being pending is a lifecycle event.
+                const card=element('section','');
+                card.className='r3-signed-review';
+                card.dataset.reviewWork=item.review.work;
+                const heading=element('strong','长期责任 · 原话题待核对');
+                const description=element('p',item.state==='revoked'?'已撤销的委托':item.goal||'原消息已更改或不可用');
+                const detail=element('details','');
+                detail.append(element('summary','工作记录'),element('p',item.review.work+
+                    (item.review.error?' · '+item.review.error:'')));
+                card.append(heading,description,element('p','执行结果未知，已禁止重发。'),detail);
+                if(data.observerOnly)card.append(element('p','请在已绑定的签署设备上核对。'));
+                else control(card,'release',item);
+                reviews.set(item.review.work,card);
+                if(dock.enabled() && !data.observerOnly){
+                    const locate=element('button','查看原工作核对记录');
+                    locate.type='button';
+                    locate.onclick=()=>dock.ui.locate(item.review.work);
+                    row.append(locate);
+                }
             }
             const info=item.progress;
             if(info) {
@@ -516,24 +579,46 @@ export function agentCommitments(container,api,refresh) {
             }
             const closed=info?.fulfilled||info?.deliveryPending;
             if(!data.observerOnly && !closed && info?.renewableGrant && item.goal && !(info.state==='delivered' && info.watch===false))renewal(row,item);
-            if(!data.observerOnly && item.state==='accepted'&&item.goal&&!info){
+            if(!data.observerOnly && !item.review && item.state==='accepted'&&item.goal&&!info){
                 row.append(element('p','已接纳，尚未授权后台工作。可直接选择范围，无需重发原文。'));
                 waiting(row,item);study(row,'enable',item);
                 autonomous(row,'enable',item);
             }
-            if(!data.observerOnly && ['accepted','paused'].includes(item.state)) {
-                if(!closed && item.goal)control(row,item.state==='paused'?'resume':'pause',item);
-                if(data.candidate) {
-                    if(item.state==='accepted'&&info?.native)autonomous(row,'revise',item);
-                    if(item.state==='accepted'&&info?.repository)study(row,'revise',item);
-                    control(row,'revise',item);
+            if(!data.observerOnly && item.state!=='revoked'){
+                const manage=element('details','');
+                manage.dataset.experiment='manage:'+item.id;
+                manage.open=opened.has(manage.dataset.experiment) || !!item.proposal;
+                manage.append(element('summary','管理责任'));
+                if(['accepted','paused'].includes(item.state)){
+                    if(!closed && item.goal)control(manage,item.state==='paused'?'resume':'pause',item);
+                    if(showCandidate){
+                        if(item.state==='accepted'&&info?.native)autonomous(manage,'revise',item);
+                        if(item.state==='accepted'&&info?.repository)study(manage,'revise',item);
+                        control(manage,'revise',item);
+                    }
+                    control(manage,'withdraw',item);
                 }
-                control(row,'withdraw',item);
+                control(manage,'revoke',item);
+                row.append(manage);
             }
-            if(item.state!=='revoked')control(row,'revoke',item);
             panel.append(row);
         }
+        if(!data.observerOnly && data.candidate && !showCandidate){
+            const choose=element('button','将本话题最近一条消息用于接纳或修订');
+            choose.type='button';
+            choose.className='r3-manual';
+            choose.disabled=pending;
+            choose.onclick=()=>{
+                if(selected!==current||!choose.isConnected||pending||!dock.canAct('accept'))return;
+                manual=data.candidate.id;
+                update(latest,scope);
+                panel.querySelector('.r3-offer')?.scrollIntoView?.({block:'nearest'});
+            };
+            panel.append(choose);
+        }
+        if(data.authority==='enrolled')panel.append(settings);
+        dock.update({count,attention,offer},reviews);
         if(priorScroll)panel.scrollTop=priorScroll;
     }
-    return {update,dispose(){clearTimeout(timer);clearInterval(countdown);selected=null;preciseDates.clear();panel.remove();}};
+    return {update,dock,dispose(){clearTimeout(timer);clearInterval(countdown);selected=null;preciseDates.clear();dock.dispose();panel.remove();}};
 }

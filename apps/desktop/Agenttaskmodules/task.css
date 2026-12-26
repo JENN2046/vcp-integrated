@@ -1149,3 +1149,11 @@ input:checked + .switch-slider:before {
         gap: 16px;
     }
 }
+
+.tab-nav { box-sizing:border-box; overflow-x:auto; }
+.tab-nav .tab-btn { flex-shrink:0; white-space:nowrap; }
+@media(max-width:640px) {
+    .tab-nav { padding-inline:8px; gap:4px; }
+    .tab-nav .tab-btn { padding-inline:8px; }
+    .delegation-tracker-header,.delegation-tracker-actions {flex-wrap:wrap;}
+}

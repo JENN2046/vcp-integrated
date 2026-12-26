@@ -23,7 +23,24 @@ Module._load = originalLoad;
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-portraits-'));
 const agentDir = path.join(root, 'Agents');
 fs.mkdirSync(agentDir);
-agentHandlers.initialize({ AGENT_DIR: agentDir, USER_DATA_DIR: path.join(root, 'UserData'), settingsManager: {}, agentConfigManager: { runAgentOperation: (_id, fn) => fn(), clearCache() {} }, historyMutationQueue: { runOwner: (_id, fn) => fn() } });
+agentHandlers.initialize({
+    AGENT_DIR: agentDir, USER_DATA_DIR: path.join(root, 'UserData'), settingsManager: {},
+    agentConfigManager: {
+        runAgentOperation: (_id, fn) => fn(),
+        clearCache() {},
+        updateAgentConfig(id, update) {
+            const file = path.join(agentDir, id, 'config.json');
+            fs.writeFileSync(file, JSON.stringify(update(JSON.parse(fs.readFileSync(file, 'utf8')))));
+        },
+    },
+    historyMutationQueue: {
+        runOwner: (_id, fn) => fn(),
+        deleteHistory: (owner, fn) => {
+            assert.deepEqual(owner, { itemType: 'agent', itemId: 'Cached' });
+            return fn({});
+        },
+    },
+});
 const getPortraits = (id) => handlers.get('get-agent-portraits')({}, id);
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -214,6 +231,8 @@ test('removing a portrait, changing its format or deleting the agent drops its c
     const cachedOf = (url) => fileURLToPath(url.replace(/\?v=\d+$/, ''));
     const dir = path.join(agentDir, 'Cached');
     fs.mkdirSync(dir);
+    const config = path.join(dir, 'config.json');
+    fs.writeFileSync(config, JSON.stringify({ id: 'Cached', topics: [] }));
     await big(path.join(dir, 'portrait.png'));
     await big(path.join(dir, 'portrait.light.png'));
     const first = await getPortraits('Cached');
@@ -233,5 +252,6 @@ test('removing a portrait, changing its format or deleting the agent drops its c
     assert.ok(fs.existsSync(current));
 
     assert.equal((await handlers.get('delete-agent')({}, 'Cached')).success, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')), { id: 'Cached', topics: [], _historyDeleting: true });
     assert.equal(fs.existsSync(current), false, '删掉助手不留缩小图');
 });

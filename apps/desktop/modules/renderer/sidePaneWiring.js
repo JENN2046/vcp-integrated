@@ -1,3 +1,4 @@
+import { registerCommitmentDock } from './commitmentDock.mjs';
 import { createSidePaneController } from '../ui-system/side-pane/side-pane-controller.js';
 import { createSideChatWiring } from './sideChatWiring.js';
 import { createFloatingSelectionButton } from './floatingSelectionButton.js';
@@ -78,6 +79,8 @@ export function initWorkspaceSidePane({
     for (const definition of [defineNotificationsTabType(), defineChatTabType({ provider: sideChat.provider, openSideChat: sideChat.openSideChat, onClosed: sideChat.onTabClosed, requestClose: sideChat.requestTabClose, canOpen: () => controller.getSnapshot().parent?.itemType === 'agent' }), codeViewer, browser, terminal, toolOutput, planDetail, modelTrajectory, appearance]) {
         controller.registerTabType(definition);
     }
+    const workbench = (chatAPI?.manageCommitment || chatAPI?.abandonSharedSend) && registerCommitmentDock(doc, controller);
+    if (workbench) subscriptions.add(workbench);
     const offTerminalView = chatAPI?.onTerminalViewRequest?.(async request => {
         try {
             // 已挂载的标签直接复用，不因每条 AI 命令抢走用户当前标签与焦点。
@@ -110,7 +113,7 @@ export function initWorkspaceSidePane({
     });
     if (typeof unsubscribeBrowserShortcut === 'function') subscriptions.add({ dispose: unsubscribeBrowserShortcut });
     subscriptions.add(createSidePaneWorkspaceServices({ doc, win, chatAPI, chatManager, uiHelper, historyRef, controller, codeViewerProvider: codeViewer.provider, toolOutputProvider: toolOutput.provider, planDetailProvider: planDetail.provider }));
-    subscriptions.add(createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller }));
+    subscriptions.add(createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller, workbench }));
     subscriptions.add(createSidePaneHostBindings({ win, chatAPI, uiHelper, chatManager, selectedItemRef, topicIdRef, toggleChatBtn, controller, restoreSessions: sideChat.restoreSessions }));
     // 标签类型都登记完才能认出存档里的标签；放在宿主同步 setParent 之后，存档直接按当前对话投影，
     // 不会先展开、挂上上次话题的激活标签，再被 setParent 收起
