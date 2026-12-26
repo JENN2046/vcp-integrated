@@ -1,6 +1,6 @@
 'use strict';
 
-function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, modelCatalog, nativeStickers, pluginManager, timedQueue,
+function startCoreHost({ app, r3AdminTlsIngress, dailyAdminSocket, chat, listenHost, serverKey, modelCatalog, nativeStickers, pluginManager, timedQueue,
     env = process.env }, jsoDingTalk) {
     const directory = env.VCP_CORE_DATA_DIR, configuredWorkspace = env.VCP_CORE_WORKSPACE;
     if (!directory && !configuredWorkspace && !env.VCP_CORE_MODE) return null;
@@ -106,11 +106,13 @@ function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, mo
             !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY;
         function bindAdmin(){
             // The listener verifies either private launcher IPC or the bound PM2 ingress.
-            if (env.VCP_R3_LOCAL_PAIRED_ADMIN!=='1' || env.VCP_CORE_PUBLIC_ORIGIN ||
-                typeof r3AdminTlsIngress!=='function') return;
+            const publicOrigin = dailyAdminSocket && env.VCP_CORE_PUBLIC_ORIGIN;
+            if (!publicOrigin && (env.VCP_R3_LOCAL_PAIRED_ADMIN!=='1' || env.VCP_CORE_PUBLIC_ORIGIN ||
+                typeof r3AdminTlsIngress!=='function')) return;
             const protocol=require('../modules/modelConnections/pairedAdmin.cjs').attachCoreOwnerAdmin(
-                core.remote,{listener:r3AdminTlsIngress});
+                core.remote,{listener:publicOrigin ? dailyAdminSocket.verify : r3AdminTlsIngress,publicOrigin});
             if(!protocol)return;
+            if (publicOrigin) core.remote.dailyAdmin={origin:publicOrigin,verify:dailyAdminSocket.verify};
             core.remote.pairedAdmin=protocol;
             core.pairedAdminNative=protocol.nativeAuthority;
             core.pairedAdminAssets=require('../modules/modelConnections/adminAssets.cjs').createAdminAssets({

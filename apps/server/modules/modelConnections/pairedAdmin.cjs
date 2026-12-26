@@ -5,10 +5,13 @@ const {createAdminProtocol}=require("./adminHttp.cjs");
 const DEVICE=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 // Windows local Core uses the operator's device grant, independent of signing.
-function attachCoreOwnerAdmin(remote,{listener}){
-    if(remote.origins.size!==1 || typeof listener!=="function")return null;
+function attachCoreOwnerAdmin(remote,{listener,publicOrigin}){
+    if(typeof listener!=="function")return null;
     const {core}=remote;
-    const origin=remote.url.origin,workspace=core.workspace,storageId=core.store.storageId;
+    const origin=publicOrigin || remote.url.origin,workspace=core.workspace,storageId=core.store.storageId;
+    if(publicOrigin ? (publicOrigin===remote.url.origin || !remote.sessionOrigins.has(publicOrigin)) :
+        remote.origins.size!==1)return null;
+    const sessions=publicOrigin ? remote.sessionOrigins.get(publicOrigin) : remote.sessions;
     // Preserve only grant metadata in the session. A pairing recovery that
     // rotates the bearer changes this generation; old Admin sessions end too.
     const read=remote.db.prepare("SELECT id,expires,scopes,hash FROM mobile_sessions WHERE id=?");
@@ -25,7 +28,7 @@ function attachCoreOwnerAdmin(remote,{listener}){
     }
     const handoff=createAdminHandoff({origin,workspace,storageId,
         resolvePair:bearer=>{
-            const owner=liveOwner(remote.sessions.sessionForToken(bearer)?.id);
+            const owner=liveOwner(sessions.sessionForToken(bearer)?.id);
             return owner?.grantGeneration===createHash("sha256").update(bearer).digest("hex")?owner:null;
         },
         liveOwner,isDraining:()=>core.runner.draining});

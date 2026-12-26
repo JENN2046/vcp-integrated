@@ -153,7 +153,8 @@ class RemoteAccess {
         const advertised = req => ({ ...server, serverUrl: origin(req) });
         router.use((req, res, next) => {
             // The only proxy trusted for this surface is the colocated TLS terminator.
-            if (!protectedHttps(req) || (!req.socket.encrypted && req.get('x-forwarded-proto') !== 'https') ||
+            const ownerIngress = !mobile && this.dailyAdmin?.verify(req);
+            if ((!ownerIngress && !protectedHttps(req)) || (!req.socket.encrypted && req.get('x-forwarded-proto') !== 'https') ||
                 !origin(req)) return next(failure('HTTPS_REQUIRED', 403));
             if (req.get('origin') && req.get('origin') !== origin(req) ||
                 mobile && !['GET', 'HEAD'].includes(req.method) && req.get('origin') !== origin(req)) {
@@ -242,7 +243,9 @@ class RemoteAccess {
                 const responsibilitySigner = slot && origin(req) === daily.origin && scopes.includes('shared:'+workspace+':execute')
                     ? {profile:daily.profile, ownerId:daily.ownerId, fingerprint:slot.fingerprint,
                         ...(daily.revokeOnly && {revokeOnly:true})} : null;
-                res.json({ ...(responsibilitySigner && {responsibilitySigner}), deviceId: actor.deviceId, workspace, wsTicketVersion: 1, permissions: scopes.filter(scope => scope.startsWith('shared:' + workspace + ':')).map(scope => scope.split(':').at(-1)) });
+                const pairedAdmin = this.pairedAdmin && this.dailyAdmin?.origin === origin(req)
+                    ? { enabled:true, owner:Boolean(this.ownerRole(find(req))) } : null;
+                res.json({ ...(pairedAdmin && {pairedAdmin}), ...(responsibilitySigner && {responsibilitySigner}), deviceId: actor.deviceId, workspace, wsTicketVersion: 1, permissions: scopes.filter(scope => scope.startsWith('shared:' + workspace + ':')).map(scope => scope.split(':').at(-1)) });
             });
             router.post('/:workspace/ws-ticket', exchange, (req, res) => {
                 // Unlike existing Core APIs, the derived-credential endpoint
