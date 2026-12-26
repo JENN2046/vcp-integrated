@@ -22,11 +22,11 @@ function fixture(t) {
     return { dir, root };
 }
 
-function turn(manager, name, run, bindings = manager.captureToolBindings()) {
+function turn(manager, name, run, bindings = manager.captureToolBindings(), scope = {}) {
     const native = require(BOX + '/modules/requestExecutionContext');
     const events = [], dispatches = [];
     return native.runCoreTurn({
-        workId: 'test', workspace: 'personal', toolBindings: bindings, signal: new AbortController().signal,
+        ...scope, workId: 'test', workspace: 'personal', toolBindings: bindings, signal: new AbortController().signal,
         fence() {}, observe(type, event) {
             if (type === 'approval_requested') assert.equal(manager.handleCoreDeviceApprovalResponse('personal', event.hostApprovalRequestId, true), true);
         }, bridge: {
@@ -305,4 +305,161 @@ test('administrative prerequisites and managed file settings are checked before 
             assert.equal(manager.pendingApprovals.size, 0);
         });
     }
+});
+
+test('managed UserAuth accepts a local Linux terminal call with one native receipt', { skip: process.platform !== 'linux' }, async t => {
+    assert.ok(process.env.VCP_TEST_SERVER && path.dirname(BOX) === process.env.FIX03_FIXTURE_ROOT);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-receipt-'));
+    const previous = { ...process.env };
+    process.env.VCP_PLUGIN_DATA_DIR = dir;
+    process.env.VCP_NATIVE_PLUGIN_STATE_DIR = path.join(dir, 'state');
+    fs.mkdirSync(process.env.VCP_NATIVE_PLUGIN_STATE_DIR, { mode: 0o700 });
+    const state = require(BOX + '/modules/nativePluginState');
+    const manager = require(BOX + '/Plugin');
+    const shell = require(BOX + '/Plugin/LinuxShellExecutor/LinuxShellExecutor');
+    const names = ['UserAuth', 'LinuxShellExecutor', 'MediaRenderer', 'PluginManager'];
+    t.after(async () => {
+        await shell.shutdown();
+        manager.serviceModules.delete('LinuxShellExecutor');
+        for (const name of names) manager.plugins.delete(name);
+        manager.toolApprovalManager.shutdown();
+        for (const k of ['VCP_PLUGIN_DATA_DIR','VCP_NATIVE_PLUGIN_STATE_DIR']) {
+            if (previous[k] === undefined) delete process.env[k];
+            else process.env[k] = previous[k];
+        }
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+    for (const name of names) {
+        const manifest = JSON.parse(fs.readFileSync(path.join(BOX, 'Plugin', name, 'plugin-manifest.json.block')));
+        await state.write(name, { name, enabled: true, configText: '', contract: state.contract(manifest) });
+    }
+    const discover = async () => {
+        for (const m of await manager._discoverLegacyPluginManifestsFromDir(path.join(BOX, 'Plugin'))) {
+            if (names.includes(m.name)) manager.plugins.set(m.name, m);
+        }
+    };
+    await discover();
+    assert.equal(manager._adminConfigured(), false);
+    const auth = manager.plugins.get('UserAuth');
+    await manager._updateStaticPluginValue(auth);
+    assert.equal(manager._adminConfigured(), true);
+    const engine = require(BOX + '/node_modules/@vcp/core-rules/tavernRulesEngine.cjs');
+    const native = require(BOX + '/modules/requestExecutionContext');
+    const processor = require(BOX + '/modules/messageProcessor');
+    const rule = { ...require(CHAT + '/modules/defaults/VCPChatTarven.official.json').rules.find(r => r.id === 'builtin_server_auth_code'), source: 'official', enabled: true };
+    const key = engine.ruleKey(rule);
+    const active = { serverAuthRules: [rule], serverAuthScope: 'agent' };
+    const marker = '{{USER_AUTH_CODE}}';
+    const manifest = manager.plugins.get('LinuxShellExecutor');
+    manager.serviceModules.set(manifest.name, { manifest, module: shell });
+    assert.ok(fs.existsSync(path.join(dir, 'UserAuth/code.bin')));
+    assert.equal(manager.getAllPlaceholderValues().has('USER_AUTH_CODE'), false);
+    for (const [scope, allowed] of [[active, true], [{}, false], [{ ...active, serverAuthScope:'group' }, false],
+        [{ ...active, inlineAssistant:true }, false], [{ ...active, delegation:{} }, false],
+        [{ ...active, serverAuthRules:[{ ...rule, source:'user' }] }, false],
+        [{ ...active, serverAuthRules:engine.resolveRuleOverrides([rule],{[key]:false}) }, false],
+        [{ ...active, serverAuthRules:engine.resolveRuleOverrides([{...rule,enabled:false}],{[key]:true}) }, true]]) {
+        await native.runCoreTurn(scope, async () => {
+            const messages = [{role:'system', content: marker}, {role:'user',content:'[系统提示:]'+marker}];
+            await processor.injectStaticPluginPlaceholdersInMessages(messages,{pluginManager:manager});
+            assert.equal(/^[1-9][0-9]{5}$/.test(messages[0].content), allowed);
+            assert.ok(messages[1].content.endsWith(marker));
+            assert.equal(manager.toolAvailability(manifest).issue === undefined, allowed);
+        });
+    }
+    for (const name of names.slice(1)) {
+        await turn(manager, name, async (invoke, events, sent) => {
+            await assert.rejects(invoke({}), /USER_AUTH_UNAVAILABLE/);
+            assert.equal(sent.length, 0);
+        });
+    }
+    await shell.initialize();
+    await turn(manager, 'LinuxShellExecutor', async (invoke, events, sent) => {
+        const result = await invoke({ hostId: 'local', command: 'hostname' });
+        assert.ok(JSON.stringify(result).includes(os.hostname()));
+        assert.equal(sent.length, 1);
+        assert.equal(events.length, 1);
+        assert.equal(events[0].outcome, 'returned');
+    }, undefined, active);
+});
+
+test('read-only user requests can query tool documentation without authorizing target execution', async t => {
+    const manager = require(BOX + '/Plugin');
+    const query = require(BOX + '/Plugin/ToolQuery');
+    const { readOnlyNow } = require(BOX + '/modules/commitments');
+    const scope = { readOnlyNow: readOnlyNow('只查说明，不执行目标工具') };
+    assert.equal(scope.readOnlyNow, true);
+    const names = ['ToolQuery','AgentAssistant','DailyNote'];
+    for (const name of names) {
+        const basePath = path.join(BOX,'Plugin',name);
+        const manifest = JSON.parse(fs.readFileSync(basePath+'/plugin-manifest.json.block'));
+        manager.plugins.set(name, { ...manifest,basePath });
+    }
+    t.after(() => {
+        manager.serviceModules.delete('ToolQuery');
+        for (const name of names) manager.plugins.delete(name);
+        manager.toolApprovalManager.shutdown();
+    });
+    manager.serviceModules.set('ToolQuery',{module:query,manifest:manager.plugins.get('ToolQuery')});
+    query.initialize({}, {pluginManager:manager});
+    for (const [targetTool,detail,field] of [['AgentAssistant','full','query_delegation'],['AgentAssistant','index','AskMaidAgent'],['DailyNote','index','create']]) {
+        await turn(manager, 'ToolQuery', async (invoke,events,sent) => {
+            const result = await invoke({targetTool,detail});
+            assert.ok(JSON.stringify(result).includes(field));
+            assert.deepEqual(sent.map(e=>e.pluginName),['ToolQuery']);
+            assert.deepEqual(events.map(e=>e.outcome),['returned']);
+        },undefined,scope);
+    }
+    for(const [name,args] of [['DailyNote',{command:'create'}],['ToolQuery',{targetTool:'DailyNote',command:'create'}],['ToolQuery',{targetTool:'DailyNote',timely_contact:'later'}]]) {
+        await turn(manager,name,async(invoke,events,sent)=>{
+            await assert.rejects(invoke(args),/CORE_NATIVE_CAPABILITY_DENIED|READ_ONLY_REQUEST/);
+            assert.equal(sent.length,0);
+        },undefined,scope);
+    }
+    assert.equal(manager.describeCoreTools({}).some(x=>x.name==='ToolQuery'),false);
+});
+test('ToolQuery returns scoped directory and delegation help through the real bridge without executing the target', async t => {
+    const manager = require(BOX + '/Plugin');
+    const query = require(BOX + '/Plugin/ToolQuery');
+    const trust = require(BOX + '/modules/trustRuntime');
+    const { containsProtectedCredentials } = require(BOX + '/modules/toolResultPrivacyGuard');
+    const names = ['ToolQuery', 'DailyNote', 'AgentAssistant'];
+    t.after(() => {
+        manager.serviceModules.delete('ToolQuery');
+        for (const n of names) manager.plugins.delete(n);
+        manager.toolApprovalManager.shutdown();
+    });
+    for (const name of names) {
+        const basePath = path.join(BOX, 'Plugin', name);
+        const manifest = JSON.parse(fs.readFileSync(basePath + '/plugin-manifest.json.block'));
+        manager.plugins.set(name, { ...manifest, basePath });
+    }
+    query.initialize({}, { pluginManager: manager });
+    manager.serviceModules.set('ToolQuery', { manifest: manager.plugins.get('ToolQuery'), module: query });
+    const check = (args, verify) => turn(manager, 'ToolQuery', async (invoke, events, sent) => {
+        const result = JSON.stringify(await invoke(args));
+        assert.equal(sent.length, 1);
+        assert.equal(events.length, 1);
+        assert.equal(events[0].outcome, 'returned');
+        verify(result);
+    });
+    await check({ targetTool: 'AgentAssistant', detail: 'index' }, s => {
+        assert.match(s, /AskMaidAgent/);
+        assert.doesNotMatch(s, /task_delegation/);
+    });
+    await check({ targetTool: 'DailyNote', detail: 'index' }, s => assert.match(s, /create.*update/));
+    await check({ targetTool: 'AgentAssistant', detail: 'full' }, s => {
+        for (const field of ['task_delegation','query_delegation','cancel_delegation','temporary_contact']) assert.ok(s.includes(field),field);
+        assert.doesNotMatch(s, /<<<\[TOOL_REQUEST\]>>>/);
+    });
+    const guard = trust.containsVaultMarker;
+    const marker = 'SYNTHETIC_PRIVATE_TEST_MARKER';
+    t.mock.method(trust, 'containsVaultMarker', value => guard(value) || containsProtectedCredentials(value, [marker]));
+    manager.plugins.get('AgentAssistant').description = marker;
+    await turn(manager, 'ToolQuery', async (invoke, events) => {
+        await assert.rejects(invoke({ targetTool:'AgentAssistant', detail:'full' }), e =>
+            e.message.includes('Protected tool result') && !e.message.includes(marker));
+        assert.equal(events[0].outcome, 'error');
+        assert.equal(events[0].value, undefined);
+    });
 });

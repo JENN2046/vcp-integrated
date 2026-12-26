@@ -1,6 +1,5 @@
 // Plugin.js
 const fs = require('fs').promises;
-const fsSync = require('fs');
 const EventEmitter = require('events');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -14,12 +13,16 @@ const { issueCallbackToken } = require('./modules/pluginCallbackCredential');
 const { referencesVault } = require('./modules/protectedToolArgs');
 const express = require('express'); // For plugin API routing
 const chokidar = require('chokidar');
+const { hasAuthCode } = require('./modules/userAuthCode');
 const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的解码函数
 const ToolApprovalManager = require('./modules/toolApprovalManager');
 const nativePluginState = require('./modules/nativePluginState');
 const nativeExecution = require('./modules/requestExecutionContext');
 const { localScope, digest, receiptFor, fileEffect, delegatedEffect, supplementLocalEffect } = require('./modules/fileOperationReceipt');
 const runtimeIssues = new WeakMap();
+function managedAuthDenied() {
+    return nativePluginState.configured() && !nativeExecution.serverAuthAllowed();
+}
 const configSources = new WeakMap();
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult, containsProtectedCredentials } = require('./modules/toolResultPrivacyGuard');
@@ -301,18 +304,16 @@ class PluginManager extends EventEmitter {
 
     async _getDecryptedAuthCode() {
         try {
-            const authCodePath = path.join(__dirname, 'Plugin', 'UserAuth', 'code.bin');
-            if (nativeExecution.isCoreTurn() && !this._adminConfigured()) return null;
+            if (managedAuthDenied() || (nativeExecution.isCoreTurn() && !this._adminConfigured())) return null;
             // 物理文件缺失自愈：通知 UserAuth 插件更新以同步内存占位符与磁盘文件
-            if (!fsSync.existsSync(authCodePath)) {
-                console.warn('[PluginManager] Plugin/UserAuth/code.bin 缺失，正在触发自愈生成...');
+            if (!hasAuthCode()) {
+                console.warn('[PluginManager] UserAuth 认证文件缺失或不可用，正在触发自愈生成...');
                 const userAuthPlugin = this.plugins.get('UserAuth');
                 if (userAuthPlugin) {
                     await this._updateStaticPluginValue(userAuthPlugin);
                 }
             }
-            // 使用正确的 getAuthCode 函数，并传递文件路径
-            return await getAuthCode(authCodePath);
+            return await getAuthCode();
         } catch (error) {
             if (this.debugMode) {
                 console.error('[PluginManager] Failed to read or decrypt auth code for plugin execution:', error.message);
@@ -1110,7 +1111,7 @@ class PluginManager extends EventEmitter {
 
                 if (parsedValue !== null && parsedValue !== "") {
                     this.staticPlaceholderValues.set(placeholderKey, { value: parsedValue, serverId: 'local' });
-                    if (this.debugMode) {
+                    if (this.debugMode && plugin.name !== 'UserAuth') {
                         const logVal = typeof parsedValue === 'object' ? JSON.stringify(parsedValue) : parsedValue;
                         console.log(`[PluginManager] Placeholder ${placeholderKey} for ${plugin.name} updated with value: "${logVal.substring(0, 70)}..."`);
                     }
@@ -1120,7 +1121,7 @@ class PluginManager extends EventEmitter {
                         this.staticPlaceholderValues.set(placeholderKey, { value: errorMessage, serverId: 'local' });
                         if (this.debugMode) console.warn(`[PluginManager] Placeholder ${placeholderKey} for ${plugin.name} set to error state: ${errorMessage}`);
                     } else {
-                        if (this.debugMode) console.warn(`[PluginManager] Placeholder ${placeholderKey} for ${plugin.name} failed to update. Keeping stale value: "${(typeof currentValue === 'string' ? currentValue : JSON.stringify(currentValue)).substring(0, 70)}..."`);
+                        if (this.debugMode && plugin.name !== 'UserAuth') console.warn(`[PluginManager] Placeholder ${placeholderKey} for ${plugin.name} failed to update. Keeping stale value: "${(typeof currentValue === 'string' ? currentValue : JSON.stringify(currentValue)).substring(0, 70)}..."`);
                     }
                 } else {
                     if (this.debugMode) console.warn(`[PluginManager] Static plugin ${plugin.name} produced no new output for ${placeholderKey}. Keeping stale value (if any).`);
@@ -1175,7 +1176,7 @@ class PluginManager extends EventEmitter {
                 key => !this.staticPlaceholderValues.has(key)
             );
             // 物理产物缺失检测（例如切分支导致动态生成的 code.bin 被清理）
-            const isMissingPhysicalArtifact = (plugin.name === 'UserAuth' && !fsSync.existsSync(path.join(__dirname, 'Plugin', 'UserAuth', 'code.bin')));
+            const isMissingPhysicalArtifact = (plugin.name === 'UserAuth' && !hasAuthCode());
             const needsRefresh = !wasInitialized || previousSignature !== signature || missingPlaceholder || isMissingPhysicalArtifact;
 
             if (needsRefresh) {
@@ -1304,6 +1305,7 @@ class PluginManager extends EventEmitter {
 
 
     getPlaceholderValue(placeholder) {
+        if (nativePluginState.configured() && ['USER_AUTH_CODE', '{{USER_AUTH_CODE}}'].includes(placeholder)) return undefined;
         // First, try the modern, clean key (e.g., "VCPChromePageInfo")
         let entry = this.staticPlaceholderValues.get(placeholder);
 
@@ -1675,7 +1677,7 @@ class PluginManager extends EventEmitter {
         const source = this.plugins.get('UserAuth');
         return source?.basePath === path.join(__dirname, 'Plugin/UserAuth') &&
             !source.isDistributed && !this._isExternalPluginManifest(source) &&
-            !runtimeIssues.has(source) && fsSync.existsSync(path.join(source.basePath, 'code.bin'));
+            !runtimeIssues.has(source) && hasAuthCode();
     }
 
     _toolBinding(plugin) {
@@ -1698,7 +1700,7 @@ class PluginManager extends EventEmitter {
         const remote = plugin.isDistributed && plugin.serverId;
         const scope = remote ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin));
         const issue = runtimeIssues.get(plugin) ||
-            (plugin.requiresAdmin && !this._adminConfigured() ? 'USER_AUTH_UNAVAILABLE' :
+            (plugin.requiresAdmin && (managedAuthDenied() || !this._adminConfigured()) ? 'USER_AUTH_UNAVAILABLE' :
                 scope && scope.state !== 'ready' ? 'FILE_SCOPE_' + scope.state.toUpperCase() : undefined);
         const target = remote
             ? `桌面连接 ${digest(plugin.serverId).slice(0, 8)}，${plugin.platform}，工作区 ${scope?.revision?.slice(0, 8) || '未声明'}`
@@ -1868,10 +1870,12 @@ class PluginManager extends EventEmitter {
         });
     }
 
-    getAllPlaceholderValues() {
+    getAllPlaceholderValues({ systemMessage = false } = {}) {
         const valuesMap = new Map();
         for (const [key, entry] of this.staticPlaceholderValues.entries()) {
             const sanitizedKey = key.replace(/^{{|}}$/g, '');
+            if (sanitizedKey === 'USER_AUTH_CODE' && nativePluginState.configured() &&
+                (!systemMessage || managedAuthDenied() || entry?.serverId !== 'local' || !this._adminConfigured())) continue;
             let value;
             if (typeof entry === 'object' && entry !== null && Object.prototype.hasOwnProperty.call(entry, 'value')) {
                 value = entry.value;
@@ -2156,11 +2160,15 @@ class PluginManager extends EventEmitter {
         const sameTarget = () => !!localRoute || (!binding || (this.getPlugin(toolName) === plugin && this._toolBinding(plugin) === binding)) &&
             (bindings ? (Object.hasOwn(bindings, toolName) ? bindings[toolName] : undefined) === binding
                 : !binding || !nativeExecution.isCoreTurn());
+        const diag = require('./modules/toolQueryDiagnostics');
+        diag.query(toolName, 'manager');
         const refuse = message => {
+            diag.query(toolName, 'preflight_denied');
             const error = new Error(message);
             toolCallRecordStore.finishRecord(managedToolCallRecord, { success: false, result: { plugin_execution_error: message }, error });
             throw error;
         };
+        if (plugin.requiresAdmin && managedAuthDenied()) refuse('USER_AUTH_UNAVAILABLE');
         if (!sameTarget()) refuse('TOOL_TARGET_CHANGED: 原设备或授权目录已变化，未派发。');
         const attempts = nativeExecution.rejectedToolAttempts();
         const attemptKey = binding && digest([toolName, binding, pluginSpecificArgs]);
@@ -2202,8 +2210,10 @@ class PluginManager extends EventEmitter {
         const research = nativeExecution.currentResearch();
         research?.checkRoute(toolName,pluginSpecificArgs,directService,resourceAuthority);
         if (nativeExecution.readOnlyNow() && !this.scopedRoute(toolName)?.history &&
-            (!this.scopedRoute(toolName)?.service || resourceAuthority?.access!=='read'))
+            (!this.scopedRoute(toolName)?.service || resourceAuthority?.access!=='read')) {
+            diag.query(toolName, 'scope_denied');
             throw require('./core/nativeCapabilityGrants').denied();
+        }
         const delegated = nativeExecution.currentDelegation();
         if (delegated && !this.scopedRoute(toolName)?.history && (!resourceAuthority || resourceAuthority.space!==delegated.space ||
             !(resourceAuthority.access==='read'||resourceAuthority.access==='edit'&&delegated.access==='edit'&&
@@ -2354,6 +2364,7 @@ class PluginManager extends EventEmitter {
                     : '';
                 if (this.debugMode) console.log(`[PluginManager] Tool call for "${toolName}" (ID: ${requestId}) approved.`);
             } catch (error) {
+                diag.query(toolName, 'approval_denied');
                 if (this.debugMode) console.warn(`[PluginManager] Tool call for "${toolName}" (ID: ${requestId}) rejected: ${error.message}`);
                 throw error;
             } finally {
@@ -2526,7 +2537,10 @@ class PluginManager extends EventEmitter {
             }
 
             if (trust.containsVaultMarker(executionResult) ||
-                containsProtectedCredentials(executionResult, [issueCallbackToken(toolName)])) throw Error('Protected tool result');
+                containsProtectedCredentials(executionResult, [issueCallbackToken(toolName)])) {
+                diag.query(toolName, 'result_protected');
+                throw Error('Protected tool result');
+            }
             let resultFromPlugin = executionResult.result;
 
             // --- 通用结果处理 ---
@@ -2613,6 +2627,7 @@ class PluginManager extends EventEmitter {
 
         } catch (e) {
             if (trust.containsVaultMarker(e) || containsProtectedCredentials(e, [issueCallbackToken(toolName)])) {
+                diag.query(toolName, 'error_protected');
                 e = Error('Protected tool result');
             }
             this.toolLifecycleVcpInfo.emit(lifecycleContext, 'error', { error: e });

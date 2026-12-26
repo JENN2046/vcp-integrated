@@ -1,5 +1,6 @@
 'use strict';
 
+const {hasUnresolvedDelegation}=require('../../core/aaAttemptState');
 const {digest}=require('../approvalReceiptAuthority');
 const {native}=require('./nativeWork');
 const {fail}=require('./store');
@@ -133,9 +134,7 @@ function fulfillment(engine,item) {
         requireMatch(rows.filter(w=>w.reply_message_id).length===1 && rows.every(w=>
             !['queued','running','waiting_approval','cancelling','review_required'].includes(w.status) &&
             !core.unresolved(w.id)));
-        requireMatch(!core.db.prepare(`SELECT 1 FROM works w JOIN core_aa_tasks a ON a.work_id=w.id
-            WHERE w.principal=? AND (a.state NOT IN ('completed','failed') OR EXISTS
-            (SELECT 1 FROM core_aa_attempts x WHERE x.task_id=a.id AND x.state='dispatched')) LIMIT 1`).get(principal));
+        requireMatch(!hasUnresolvedDelegation(core.db,principal));
         return 'fulfilled';
     }catch{return 'pending';}
 }

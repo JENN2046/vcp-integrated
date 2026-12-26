@@ -1,10 +1,11 @@
 'use strict';
 
 class CoreTurnSink {
-    constructor({ signal, observe, present, commit, providerFailure, replyDiagnostics = false }) {
+    constructor({ signal, observe, present, commit, captureExecutionError, providerFailure, replyDiagnostics = false }) {
         this.signal = signal;
         this.observe = observe;
         this.commit = commit;
+        this.captureExecutionError = captureExecutionError;
         this.present = present;
         if (providerFailure) this.onProviderFailure = providerFailure;
         if (replyDiagnostics) this.onProviderBody = (status, text) => {
@@ -58,7 +59,10 @@ class CoreTurnSink {
         this.observe('upstream_error', { status, phase });
     }
 
-    onExecutionError(error) { this.errorCode = error.code || 'TURN_FAILED'; }
+    onExecutionError(error) {
+        this.errorCode = error.code || 'TURN_FAILED';
+        try { this.captureExecutionError?.(error); } catch { /* diagnostic only */ }
+    }
     onModelIncomplete(errorCode) { this.errorCode = errorCode; }
     onModelFinal(outcome) {
         this.signal.throwIfAborted();

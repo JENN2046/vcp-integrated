@@ -6,7 +6,7 @@ const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
 const nativeExecution = require('../../modules/requestExecutionContext');
 const agentManager = require('../../modules/agentManager');
-const { createDelegationContinuity, identityOf, sameIdentity } = require('./delegationContinuity');
+const { publishOnce, createDelegationContinuity, identityOf, sameIdentity } = require('./delegationContinuity');
 const AA_STATE_DIR = process.env.AA_NATIVE_STATE_DIR || __dirname;
 const AA_ARCHIVE_DIR = process.env.AA_NATIVE_STATE_DIR
     ? path.join(AA_STATE_DIR, 'AgentTask')
@@ -600,6 +600,10 @@ function createDelegationSnapshot(state) {
         updatedAt: state.updatedAt,
         endTime: state.endTime || null,
         elapsedMs: (state.endTime || now) - state.startTime,
+        queuedAt: state.queuedAt ?? state.startTime,
+        executionStartedAt: state.executionStartedAt ?? null,
+        queueMs: (state.executionStartedAt ?? state.endTime ?? now) - (state.queuedAt ?? state.startTime),
+        executionMs: state.executionStartedAt == null ? 0 : (state.endTime || now) - state.executionStartedAt,
         taskPromptPreview: state.taskPromptPreview,
         lastResponsePreview: state.lastResponsePreview || '',
         lastHeartbeatDelaySeconds: state.lastHeartbeatDelaySeconds || 0,
@@ -652,7 +656,7 @@ function observeDelegation(state, observation) {
     try { state.link.observe(observation); }
     catch (error) {
         // Reconciliation can read live state or the original durable receipt.
-        console.error('[AgentAssistant] Native task observation pending:', error.code || 'NATIVE_TASK_PROJECTION_FAILED');
+        console.error('[AgentAssistant] Native task observation pending:', 'status_notification', state.id);
     }
 }
 
@@ -666,6 +670,8 @@ function cancelDelegation(delegationId, reason = '用户从管理面板请求取
     }
     if (state.finalizing) return { success: false, message: '委托任务正在提交结果。' };
     state.cancelRequested = true;
+    // Revoke this task's send permission before notifying projections or awaiting stop().
+    state.link?.cancel?.();
     state.cancelReason = String(reason || '用户请求取消。');
     state.status = 'cancelling';
     state.updatedAt = Date.now();
@@ -899,7 +905,7 @@ async function processToolCall(args) {
         executeDelegation(delegationId, agentConfig, promptWithRiverAttachment, promptTextForStorage, delegationSenderName, temporaryToolsSystemPrompt).catch(async err => {
             // Never launch or publish a second result after an uncertain final write.
             activeDelegations.delete(delegationId);
-            console.error('[AgentAssistant] Background delegation finalization failed:', err.code || 'NATIVE_RESULT_UNCONFIRMED');
+            console.error('[AgentAssistant] Background delegation finalization failed:', delegationId, err?.aaFinalPhase || 'NATIVE_RESULT_UNCONFIRMED');
         });
 
 
@@ -1069,13 +1075,20 @@ async function processToolCall(args) {
 /**
  * Executes a delegated task asynchronously by running a bounded conversation loop
  */
+function buildFinalReport(report, previousReport, fallback) {
+    if (report) return report;
+    return previousReport ? `${fallback}\n\n最后一轮只有结束标记，此前一轮的输出：\n${previousReport}` : fallback;
+}
+
 async function executeDelegation(delegationId, agentConfig, taskPromptContent, taskPromptText, senderName, temporaryToolsSystemPrompt = '') {
     const userSessionId = `agent_${agentConfig.baseName}_delegation_session${DELEGATION_MAX_CONCURRENT_PER_AGENT > 1 ? '_' + delegationId : ''}`;
     const lockKey = `${agentConfig.baseName}::${userSessionId}`;
 
     const state = activeDelegations.get(delegationId);
+    state.queuedAt = state.startTime;
     let lockHeld = false;
     let lastChildId;
+    let previousReport = '';
     let finalReport = null;
     let completionStatus = 'Failed';
     let taskPromptForSystem = String(taskPromptText ?? '');
@@ -1085,10 +1098,15 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             [...delegationSessionOwners.values()].filter(base => base === agentConfig.baseName).length >= DELEGATION_MAX_CONCURRENT_PER_AGENT) {
             state.status = 'waiting';
             observeDelegation(state, { state: 'waiting', revision: 0 });
-            await sleepWithDelegationCancel(delegationId, 2000);
-            if (Date.now() - state.startTime > DELEGATION_TIMEOUT) throw Error('Acquiring session lock timed out');
+            const remaining = DELEGATION_TIMEOUT - (Date.now() - state.queuedAt);
+            if (remaining <= 0) throw Object.assign(Error('DELEGATION_QUEUE_TIMEOUT'), { code: 'DELEGATION_QUEUE_TIMEOUT' });
+            await sleepWithDelegationCancel(delegationId, Math.min(2000, remaining));
         }
         assertDelegationNotCancelled(delegationId);
+        state.executionStartedAt = Date.now();
+        if (state.executionStartedAt - state.queuedAt >= DELEGATION_TIMEOUT) {
+            throw Object.assign(Error('DELEGATION_QUEUE_TIMEOUT'), { code: 'DELEGATION_QUEUE_TIMEOUT' });
+        }
         activeSessionLocks.add(lockKey);
         delegationSessionOwners.set(delegationId, agentConfig.baseName);
         lockHeld = true;
@@ -1126,9 +1144,9 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
 
         while (state.currentRound < DELEGATION_MAX_ROUNDS) {
             assertDelegationNotCancelled(delegationId);
-            if (Date.now() - state.startTime > DELEGATION_TIMEOUT) {
+            if (Date.now() - state.executionStartedAt >= DELEGATION_TIMEOUT) {
                 completionStatus = 'Failed';
-                finalReport = '委托任务执行超时。';
+                finalReport = 'DELEGATION_EXECUTION_TIMEOUT';
                 break;
             }
 
@@ -1199,7 +1217,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             // 终止控制优先级由解析器统一保证：Complete > Fail > Stop。
             if (flowlock.action === 'complete') {
                 completionStatus = 'Succeed';
-                finalReport = flowlock.report || cleanedAssistantResponse;
+                finalReport = buildFinalReport(flowlock.report, previousReport, 'Agent 宣告任务完成，未附说明。');
                 state.flowlockActive = false;
                 state.status = 'completed';
                 state.completionStatus = completionStatus;
@@ -1209,7 +1227,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             } else if (flowlock.action === 'fail') {
                 completionStatus = 'Failed';
-                finalReport = `【Agent主动放弃任务】\n${flowlock.report || cleanedAssistantResponse}`;
+                finalReport = `【Agent主动放弃任务】\n${buildFinalReport(flowlock.report, previousReport, 'Agent 宣告放弃任务，未附原因。')}`;
                 state.flowlockActive = false;
                 state.status = 'failed';
                 state.completionStatus = completionStatus;
@@ -1219,7 +1237,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             } else if (flowlock.action === 'stop') {
                 completionStatus = 'Stopped';
-                finalReport = `【Agent主动停止心流锁】\n${flowlock.report || 'Agent 已主动退出自主心跳模式，任务未宣告完成或失败。'}`;
+                finalReport = `【Agent主动停止心流锁】\n${buildFinalReport(flowlock.report, previousReport, 'Agent 已主动退出自主心跳模式，任务未宣告完成或失败。')}`;
                 state.flowlockActive = false;
                 state.status = 'stopped';
                 state.completionStatus = completionStatus;
@@ -1245,10 +1263,11 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             }
 
+            if (flowlock.report) previousReport = flowlock.report;
             messagesForVCP.push({ role: 'assistant', content: cleanedAssistantResponse });
 
             const requestedDelaySeconds = flowlock.nextHeartbeatSeconds || DEFAULT_HEARTBEAT_DELAY_SECONDS;
-            const elapsed = Date.now() - state.startTime;
+            const elapsed = Date.now() - state.executionStartedAt;
             const remainingTimeout = DELEGATION_TIMEOUT - elapsed;
             const actualDelayMs = Math.min(
                 requestedDelaySeconds * 1000,
@@ -1283,12 +1302,25 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         }
 
     } catch (err) {
-        if (err && err.code === 'DELEGATION_CANCELLED') {
+        if (state.cancelRequested || err?.code === 'DELEGATION_CANCELLED') {
             completionStatus = 'Cancelled';
-            finalReport = `委托任务已取消。原因: ${err.message}`;
+            finalReport = '委托任务已取消。';
         } else {
             completionStatus = 'Failed';
-            finalReport = delegationBudgetReport(err?.response?.data?.vcp_context_budget) || `任务执行过程中发生异常: ${err.message}`;
+            if (err?.code === 'DELEGATION_QUEUE_TIMEOUT') {
+                finalReport = 'DELEGATION_QUEUE_TIMEOUT · Acquiring session lock timed out';
+            } else if (state.link?.core) {
+                const failure = state.link.requests?.explain?.(err);
+                const d = failure?.diagnostic;
+                const budget = delegationBudgetReport(failure?.budget);
+                finalReport = d ? [budget || '委托执行失败', '轮次 ' + d.round, '阶段 ' + d.phase,
+                    '错误 ' + d.errorCode, d.statusClass, '进入派发边界 ' + d.dispatchBoundary,
+                    '本次发起模型请求 ' + d.fetchStarted, '收到响应 ' + d.responseReceived,
+                    '辅助请求 ' + d.auxiliary, '工具派发 ' + d.toolDispatched, '存在未确认执行 ' + d.unconfirmed].filter(Boolean).join(' · ')
+                    : '委托执行失败 · TURN_FAILED';
+            } else {
+                finalReport = delegationBudgetReport(err?.response?.data?.vcp_context_budget) || `任务执行过程中发生异常: ${err.message}`;
+            }
         }
     } finally {
         if (lockHeld) {
@@ -1302,10 +1334,16 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
     state.endTime = Date.now();
     state.updatedAt = state.endTime;
     let controlRevision;
+    let finalPhase = 'final_confirm';
     try {
-        controlRevision = state.link?.requests?.confirmFinal(lastChildId);
+        controlRevision = state.link?.requests?.confirmFinal(lastChildId, completionStatus);
+        finalPhase = 'report_archive';
         state.archivePath = await archiveDelegationReport(delegationId, agentConfig.baseName, completionStatus, report, taskPromptForSystem);
+        if (state.link && state.archivePath !== 'file/document/AgentTask/' + agentConfig.baseName + '_' + delegationId + '.md') {
+            throw Error('NATIVE_RESULT_ARCHIVE_UNCONFIRMED');
+        }
         if (state.link) {
+            finalPhase = 'continuity_persist';
             const proof = continuity.persist(state.link.identity, {
                 nativeStatus: completionStatus, endTime: state.endTime, archivePath: state.archivePath, report, controlRevision,
             });
@@ -1318,7 +1356,9 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         rememberCompletedDelegation(state);
         activeDelegations.delete(delegationId);
         observeDelegation(state, { state: 'unknown', revision: 0, code: 'NATIVE_TASK_RESULT_UNCONFIRMED' });
-        throw error;
+        throw Object.assign(new Error('NATIVE_TASK_RESULT_UNCONFIRMED'), {
+            code: 'NATIVE_TASK_RESULT_UNCONFIRMED', aaFinalPhase: finalPhase
+        });
     }
     state.status = { Succeed: 'completed', Failed: 'failed', Cancelled: 'cancelled', Stopped: 'stopped' }[completionStatus];
     state.completionStatus = completionStatus;
@@ -1354,7 +1394,7 @@ async function archiveDelegationReport(delegationId, agentName, status, report, 
             `---\n\n` +
             `## 最终执行结果\n\n${report}\n`;
 
-        fs.writeFileSync(filePath, fileContent, 'utf-8');
+        publishOnce(docDir, filePath, fileContent);
         if (DEBUG_MODE) console.error(`[AgentAssistant Delegation] Archived report to ${filePath}`);
         return `file/document/AgentTask/${fileName}`;
     } catch (e) {

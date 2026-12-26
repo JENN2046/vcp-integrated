@@ -11,8 +11,8 @@ def require_idle(db):
         ("tool", "SELECT status FROM work_invocations WHERE status='dispatched' LIMIT 1"),
         ("AgentAssistant", "SELECT state FROM core_aa_tasks WHERE state IN "
          "('accepted','waiting','running','cancelling') LIMIT 1"),
-        ("AgentAssistant attempt", "SELECT state FROM core_aa_attempts WHERE state IN "
-         "('prepared','dispatched') LIMIT 1"),
+        ("AgentAssistant attempt", "SELECT COALESCE(state,'unknown') FROM core_aa_attempts WHERE state IS NULL OR state NOT IN "
+         "('settled','not_dispatched') LIMIT 1"),
     )
     for label, query in blockers:
         row = db.execute(query).fetchone()

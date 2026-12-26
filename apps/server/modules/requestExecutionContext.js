@@ -2,6 +2,8 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { randomUUID } = require('node:crypto');
 const local = new AsyncLocalStorage();
+// Record only that the current turn expanded UserAuth, never the value.
+const authTurns = new WeakSet();
 const nativeTaskProviders = new Map();
 const transportObservers = new Set();
 
@@ -108,6 +110,14 @@ function assertToolsAllowed(pluginName, args) {
 }
 
 function assertToolBatch(calls) {
+    try { return checkToolBatch(calls); }
+    catch (error) {
+        require('./toolQueryDiagnostics').count('batch_denied');
+        throw error;
+    }
+}
+
+function checkToolBatch(calls) {
     const delegation=local.getStore()?.delegation;
     if(delegation)for(const call of calls)delegation.allowed(call.name,call.args);
     const research=local.getStore()?.research;
@@ -162,6 +172,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
             throwIfCancelled();
             context.fence?.();
             began = true;
+            require('./toolQueryDiagnostics').query(pluginName,'dispatch');
             try {
                 return await fn(invocation, evidence => { receipt = evidence; });
             }
@@ -216,7 +227,9 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
                 await confirmToolSettlement(context.bridge, { ...invocation, outcome, errorCode,
                     ...(outcome === 'unknown' && receipt?.fileEffect && { fileEffect: receipt.fileEffect }),
                     ...((receipt || deniedCode || !began) && { evidenceVersion: 1 }), ...(context.core && { value }) });
+                require('./toolQueryDiagnostics').query(pluginName,outcome);
             } catch (error) {
+                require('./toolQueryDiagnostics').query(pluginName,'settlement_failed');
                 context.toolRun.unconfirmed = error;
                 throw error;
             }
@@ -288,6 +301,16 @@ module.exports = {
         if (run) return run.rejectedAttempts ??= new Set();
     },
     isCoreTurn: () => local.getStore()?.core === true,
+    serverAuthAllowed: () => {
+        const turn = local.getStore();
+        if (!turn?.core || turn.inlineAssistant || turn.delegation || turn.textOnly) return false;
+        const rules = turn.serverAuthRules;
+        if (!Array.isArray(rules)) return false;
+        const { isRuleActive } = require('@vcp/core-rules/tavern');
+        return rules.some(rule => rule?.source === 'official' && rule.id === 'builtin_server_auth_code' &&
+            rule.enabled === true && rule.type === 'system_suffix' &&
+            isRuleActive(rule, turn.serverAuthScope) && rule.content?.includes('{{USER_AUTH_CODE}}'));
+    },
     // Per invocation, never shared between parallel tools. A nested private
     // read also restricts the outer result, but does not change the Work result.
     withResultDelivery(delivery, run) {
@@ -301,6 +324,11 @@ module.exports = {
             current.statusOnly=true;
     },
     currentNotificationTarget: () => local.getStore()?.notificationTarget,
+    markAuthExpansion() {
+        const run = local.getStore()?.toolRun;
+        if (run) authTurns.add(run);
+    },
+    authExpanded: () => authTurns.has(local.getStore()?.toolRun),
     currentTrajectory: () => local.getStore()?.trajectory,
     waitForApproval, throwIfCancelled, agentPrompt, controlNativeTask,
     inlineAssistantSession(sessionId) {
@@ -344,6 +372,11 @@ module.exports = {
         return control(taskId, action);
     },
     assertDispatch, assertWorkCurrent,
+    isAssistantRound: () => !!local.getStore()?.assistantTransport,
+    noteAssistantTransport(type, status) {
+        const scope = local.getStore();
+        try { scope?.assistantTransport?.(type, { status }); } catch { /* diagnostic only */ }
+    },
     scheduleTimedTool(task, recordId) {
         const schedule = local.getStore()?.scheduleTimed;
         if (!schedule) throw toolError('CORE_TIMED_RUNTIME_REQUIRED');

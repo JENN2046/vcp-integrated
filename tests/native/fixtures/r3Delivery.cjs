@@ -322,7 +322,10 @@ module.exports=({setup,forgeSpace,scripted,until,decision})=>{
             sourceHash=draft.hash;
             assert.equal(draft.state,'draft');
             assert.equal((await view()).progress.evidenceReady,undefined);
-            await assert.rejects(ipc.request(dir+'/receiver/receive.sock',{token:writer.token,envelope:{}}),
+            const {withFixtureReceiver,restrictNodeNetwork}=require('../../integration/restrict-network.cjs');
+            restrictNodeNetwork(); // Standalone host checks run without the native preload.
+            await assert.rejects(ipc.request(dir+'/receiver/receive.sock',{}), /loopback TCP/);
+            await assert.rejects(withFixtureReceiver(dir,file=>ipc.request(file,{token:writer.token,envelope:{}})),
                 {code:'R3_SOURCE_TRANSPORT_FORBIDDEN'});
             assert.deepEqual(await sourceCommand('finalize',dir+'/writer',sourceHash),{state:'final',hash:sourceHash});
             assert.equal(current().evidence.finalized.record.hash,sourceHash);

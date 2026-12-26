@@ -14,7 +14,6 @@ const { resolveNativeVcpTools } = require('./nativeToolDebug.js');
 const { createHandoffGate } = require('./vcpLoop/handoffGate.js');
 const { createLoopCompaction, consumeLoopCompactionPrompt, gateBusyAt } = require('./vcpLoop/breakpointCompaction.js');
 const fs = require('fs').promises;
-const path = require('path');
 const http = require('http');
 const https = require('https');
 const finalContextStore = require('./finalContextStore.js');
@@ -396,9 +395,7 @@ function formatToolResult(result) {
 
 async function getRealAuthCode(debugMode = false) {
   try {
-    const authCodePath = path.join(__dirname, '..', 'Plugin', 'UserAuth', 'code.bin');
-    // 使用正确的 getAuthCode 函数，它会自行处理文件读取和解码
-    return await getAuthCode(authCodePath);
+    return await getAuthCode();
   } catch (error) {
     if (debugMode) {
       console.error('[VCPToolCode] Failed to read or decrypt auth code:', error);
@@ -562,12 +559,16 @@ async function fetchWithRetry(
       timelineTrace?.emit('upstream_fetch_started', { attempt });
       noteLoopDispatch?.(modelFallbackCandidates?.[Math.min(i, modelFallbackCandidates.length - 1)],
         attemptOptions.body, bodyBeforeImageNormalization);
-      const response = await fetch(url, {
+      nativeContext.assertWorkCurrent();
+      const pendingResponse = fetch(url, {
         ...attemptOptions,
         ...(providerCheckpoint && { redirect: 'error' }),
         agent: getFetchAgent, // 注入防御性长连接池
         signal: externalSignal ? AbortSignal.any([attemptController.signal, externalSignal]) : attemptController.signal,
       });
+      nativeContext.noteAssistantTransport('fetch_started');
+      const response = await pendingResponse;
+      nativeContext.noteAssistantTransport('provider_response', response.status);
       cleanup();
       modelTrajectory.acceptResponse(trace, response);
       // 容灾链在重试时会换模型：把这次实际请求的模型记在响应上，用量校准和渠道记忆按它归属。
@@ -595,6 +596,12 @@ async function fetchWithRetry(
       }
       // Only the trusted initial provider response can reserve a continuation.
       // An opaque 429 is not proof that another attempt is safe.
+      // Never replay an uncertain AA request. Only an explicit rate refusal
+      // may advance an already configured ordinary fallback chain.
+      if (nativeContext.isAssistantRound() && !response.ok) {
+        if (response.redirected || response.status !== 429 || !modelFallbackCandidates?.[i+1] ||
+            (await providerFailure.upstream(response)).category !== 'upstream_rate_limit') return response;
+      }
       if (nativeContext.isPrivateOwnerTurn() && response.status===429) {
         if (initialRateLimit && !(modelFallbackCandidates?.length>1) && i===0 && !response.redirected && (await providerFailure.upstream(response)).category==='upstream_rate_limit')
           initialRateLimit.refused(url,attemptOptions.body);
@@ -656,6 +663,7 @@ async function fetchWithRetry(
           : externalSignal?.aborted ? 'upstream_fetch_cancelled' : 'upstream_fetch_failed', { attempt, errorCode });
       }
       if (nativeContext.isCoreTurn() && !externalSignal?.aborted) {
+        if (didTimeout) nativeContext.noteAssistantTransport('provider_timeout');
         const issue = providerFailure.transport(error, { timeout: didTimeout, elapsedMs: performance.now() - started, limitMs: connectionTimeout });
         onProviderFailure?.({ ...issue, ...(providerCheckpoint && { fallback:checkpointFailover
           ? (i > 0 || modelFallbackCandidates.length === 1) ? 'exhausted' : 'withheld' : 'not_authorized' }) });
@@ -977,8 +985,12 @@ class ChatCompletionHandler {
       return body;
     };
 
-    const writeDebugLog = scopedText ? async () => {} : hostDebugLog;
-    const writeChatLog = scopedText ? undefined : hostChatLog;
+    const writeDebugLog = async (...args) => {
+      if (!scopedText && !nativeContext.authExpanded()) return hostDebugLog?.(...args);
+    };
+    const writeChatLog = scopedText || !hostChatLog ? undefined : (...args) => {
+      if (!nativeContext.authExpanded()) return hostChatLog(...args);
+    };
     const id = body.requestId || body.messageId;
     const scope = nativeContext.currentTrajectory();
     const trajectory = scope && { ...scope, requestId: id, credential: apiKey, pending: new Set() };
@@ -1133,6 +1145,7 @@ class ChatCompletionHandler {
       // 1) 路由依据已经包含 Tavern 注入的最新 user/assistant 上下文，更贴近真实意图。
       // 2) 在变量替换前完成，使后续的 SarPrompt、ChinaModel 等模型相关注入能针对真实路由模型生效。
       let semanticRoutePlan = null;
+      nativeContext.noteAssistantTransport('preprocessing');
       const signedProvider = nativeContext.currentDelegation();
       if (signedProvider?.modelFailover) {
         semanticModelFallbackCandidates = signedProvider.modelFailover.candidates();
@@ -1155,9 +1168,15 @@ class ChatCompletionHandler {
             .filter(Boolean)
             .filter((model, index, arr) => arr.indexOf(model) === index);
 
+          if (!signedProvider && sink.orderAssistantModels) {
+            semanticModelFallbackCandidates = sink.orderAssistantModels(semanticModelFallbackCandidates);
+          }
           const selectedBackendModel = semanticModelFallbackCandidates[0] || modelRedirectHandler.redirectModelForBackend(semanticRoutePlan.selectedModel);
           const previousModel = originalBody.model;
           originalBody = { ...originalBody, model: selectedBackendModel };
+          if (sink.orderAssistantModels && selectedBackendModel !== modelRedirectHandler.redirectModelForBackend(semanticRoutePlan.selectedModel)) {
+            delete originalBody.reasoning_effort;
+          }
           if (semanticRoutePlan.reasoning_effort && selectedBackendModel === semanticRoutePlan.selectedModel &&
               originalBody.reasoning_effort == null) {
             originalBody.reasoning_effort = semanticRoutePlan.reasoning_effort;
@@ -1526,10 +1545,14 @@ class ChatCompletionHandler {
 
       await writeDebugLog('LogOutputAfterProcessing', inspectBody);
 
-      const fetchForTurn = trajectory || sink.onProviderFailure
-        ? (url, options, retryOptions) => fetchUpstreamWithUsage(url, options, {
-          ...retryOptions, trajectory, onProviderFailure: sink.onProviderFailure
-        })
+      const fetchForTurn = trajectory || sink.onProviderFailure || sink.acceptAssistantResponse
+        ? async (url, options, retryOptions) => {
+          const result = await fetchUpstreamWithUsage(url, options, {
+            ...retryOptions, trajectory, onProviderFailure: sink.onProviderFailure
+          });
+          sink.acceptAssistantResponse?.(result, semanticModelFallbackCandidates);
+          return result;
+        }
         : fetchUpstreamWithUsage;
       const requestFetchWithRetry = scopedText
         ? (url, options, retryOptions) => fetchForTurn(url, options, { ...retryOptions, retries: 1, debugMode: false,

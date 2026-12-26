@@ -7,6 +7,23 @@ let manager;
 
 exports.initialize = (_, { pluginManager }) => { manager = pluginManager; };
 
+// A document lookup only reads the request's existing device-scoped catalog.
+// Do not register this as a delegated resource or authorize target commands.
+exports.describeScope = () => null;
+exports.assertCoreAuthority = args => {
+    const execution = require('../../modules/requestExecutionContext');
+    if (!execution.readOnlyNow()) return;
+    const allowed = ['targetTool', 'toolName', 'toolname', 'targetCommand', 'detail', 'maid', 'valet'];
+    const target = args?.targetTool ?? args?.toolName ?? args?.toolname;
+    if (execution.currentDelegation() || execution.currentResearch() ||
+        typeof target !== 'string' || !target.trim() ||
+        Object.keys(args).some(k => !allowed.includes(k) || typeof args[k] !== 'string')) {
+        require('../../modules/toolQueryDiagnostics').count('scope_denied');
+        throw require('../../core/nativeCapabilityGrants').denied();
+    }
+    return { access: 'read' };
+};
+
 function block(value) {
     const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
     const fence = '`'.repeat(Math.max(2, ...(text.match(/`+/g) || []).map(s => s.length)) + 1);
@@ -14,6 +31,7 @@ function block(value) {
 }
 
 exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, detail }) => {
+    require('../../modules/toolQueryDiagnostics').count('plugin_enter');
     const input = targetTool ?? toolName ?? toolname;
     if (typeof input !== 'string' || !input.trim()) throw new Error('请指定 targetTool（插件名或 JEV 别名）');
     const { plugins } = manager.requestToolScope?.() || manager;

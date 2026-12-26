@@ -34,6 +34,17 @@ async function setup(t,{isolated=true}={}){
         provision(f.core,f.endpoint,root,anchor,fingerprint);
         mounting();
     }
+    if (!isolated) {
+        // Reproduce the previous binary's frozen Work, as in core-daily-reply-notice.
+        const admit = f.core.store.admit.bind(f.core.store);
+        t.mock.method(f.core.store, 'admit', (topic,principal,id,input,prepare) =>
+            admit(topic,principal,id,input,() => {
+                const defined = prepare();
+                const { replyRecovery, ...config } = defined.config;
+                assert.equal(replyRecovery, 'daily-receipt-notice-v1');
+                return { ...defined, config };
+            }));
+    }
     const body={text:'请用这个合成夹具写一次。',requestId:randomUUID()};
     const send=async()=> (await desk('/send',body)).value;
     const read=async id=>{

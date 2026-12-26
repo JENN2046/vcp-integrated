@@ -1,6 +1,7 @@
 'use strict';
 const {validSignedModel}=require('@vcp/core-rules/signed-model');
 
+const {hasUnresolvedAttempt}=require('../../core/aaAttemptState');
 const {digest}=require('../approvalReceiptAuthority');
 const {fail}=require('./store');
 const delivery=require('./delivery');
@@ -391,7 +392,7 @@ class Acceptance {
             return true;
         }
         if(rows.some(r=>!['completed','failed'].includes(r.state) ||
-            this.core.db.prepare("SELECT 1 FROM core_aa_attempts WHERE task_id=? AND state='dispatched'").get(r.id))){
+            hasUnresolvedAttempt(this.core.db,r.id))){
             this.engine.save(item,'unknown');
             return true;
         }

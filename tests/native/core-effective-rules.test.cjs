@@ -123,3 +123,50 @@ test('the complete pinned official catalog initializes once without activating d
     assert.doesNotMatch(content,/VCPChatWorkSpace|USER_AUTH_CODE|VCPProcessList/);
     assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations').get().n,0);
 });
+
+test('official server auth follows the admitted single-chat switch across on and off', async t => {
+    const {BOX}=require('./fixtures/coreSingleHarness.cjs');
+    assert.ok(process.env.VCP_TEST_SERVER && path.dirname(BOX) === process.env.FIX03_FIXTURE_ROOT);
+    const root=await fs.mkdtemp(path.join(require('node:os').tmpdir(),'rule-auth-'));
+    const previous=[process.env.VCP_NATIVE_PLUGIN_STATE_DIR,process.env.VCP_PLUGIN_DATA_DIR];
+    process.env.VCP_NATIVE_PLUGIN_STATE_DIR=root;
+    process.env.VCP_PLUGIN_DATA_DIR=root;
+    const provider=await localProvider(t);
+    const {chat,pluginManager:pm}=host(provider);
+    pm.preprocessorOrder.push("$StaticPlaceholderInjection");
+    const snapshots=require(BOX+'/modules/finalContextStore');
+    let debugExposed=false, chatExposed=false;
+    const leaked=data=>JSON.stringify(data).includes('FIXTURE_AUTH_VISIBLE');
+    chat.config.writeDebugLog=async (...args)=>{debugExposed ||= leaked(args);};
+    chat.config.writeChatLog=(...args)=>{chatExposed ||= leaked(args);};
+    const marker='{{USER_AUTH_CODE}}';
+    t.after(async()=>{
+        pm.plugins.delete('UserAuth'); pm.staticPlaceholderValues.delete(marker);
+        ['VCP_NATIVE_PLUGIN_STATE_DIR','VCP_PLUGIN_DATA_DIR'].forEach((key,i)=>{
+            if(previous[i]===undefined) delete process.env[key]; else process.env[key]=previous[i];
+        });
+        await fs.rm(root,{recursive:true,force:true});
+    });
+    pm.plugins.set('UserAuth',{name:'UserAuth',basePath:path.join(BOX,'Plugin/UserAuth')});
+    await require(BOX+'/modules/captchaDecoder').getAuthCode();
+    pm.staticPlaceholderValues.set(marker,{serverId:'local',value:'FIXTURE_AUTH_VISIBLE'});
+    const f=await coreFixture(t,chat,{jevService:null});
+    const topic=await f.define({ownerId:'SwitchOwner',topicId:'authcase',config});
+    const writer=await f.desktop('auth-author');
+    const engine=require(CHAT+'/modules/tavernRulesEngine');
+    const catalog=require(CHAT+'/modules/defaults/VCPChatTarven.official.json');
+    const store=engine.combineRuleStores({version:3,rules:catalog.rules.map(r=>({...r,enabled:false}))},{version:3,rules:[]});
+    let state=await writer.runtime.editRuleAuthoring({action:'initialize',base:{revision:0},store});
+    const phone=await f.mobile();
+    for(const [i,enabled] of [false,true,false].entries()) {
+        if(i)state=await writer.runtime.editRuleAuthoring({action:'set',base:state.base,ruleId:'builtin_server_auth_code',enabled});
+        const work=await phone.call(topic.route+'/send',{requestId:'auth-switch-case-00'+i,text:'Synthetic switch check'},202);
+        await wait(()=>f.core.store.work(work.id)?.status==='completed','synthetic auth turn');
+        assert.equal(JSON.stringify(provider.calls[i].messages).includes('FIXTURE_AUTH_VISIBLE'),enabled);
+        const snapshot=snapshots.getLastFinalContext();
+        assert.equal(snapshot.metadata.capturedStage==='auth_content_omitted',enabled);
+        assert.equal(leaked(snapshot),false);
+        assert.equal(debugExposed || chatExposed,false);
+        if(!enabled) assert.ok(snapshot.body.messages.length>0);
+    }
+});
