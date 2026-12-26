@@ -33,18 +33,33 @@ function assertCoreAuthority(args) {
 }
 async function project() {
     if(!active)active=(async()=>{
-        const desktop=path.resolve(path.dirname(require.resolve('@vcp/native-history-window')),'../../..');
-        const forge=require(path.join(desktop,'VCPDistributedServer/Plugin/ProjectForge/ProjectForgeService'));
         const ws={id:'isolated',alias:'isolated',path:root,enabled:true};
-        forge.initialize({dbPath:path.join(process.env.VCP_CORE_DATA_DIR,'projectforge.sqlite'),
-            workspaceService:{list:()=>[ws],getActiveWorkspaceId:()=>ws.id}});
-        const projects=await forge.gui.listProjects();
+        let forge,projects;
+        try {
+            const desktop=path.resolve(path.dirname(require.resolve('@vcp/native-history-window')),'../../..');
+            forge=require(path.join(desktop,'VCPDistributedServer/Plugin/ProjectForge/ProjectForgeService'));
+            forge.initialize({dbPath:path.join(process.env.VCP_CORE_DATA_DIR,'projectforge.sqlite'),
+                workspaceService:{list:()=>[ws],getActiveWorkspaceId:()=>ws.id}});
+            projects=await forge.gui.listProjects();
+        } catch {
+            // Only boot and read-only discovery have run. CreateProject and all
+            // user operations stay outside this boundary, even on transport loss.
+            if (forge) await forge.cleanup().catch(()=>{});
+            return null;
+        }
         if(projects.length>1)throw Error('AMBIGUOUS_ISOLATED_PROJECT');
         const item=projects[0]||(await forge.processToolCall({command:'CreateProject',workspace:ws.alias,name:'Isolated'})).details.project;
         if(!item.id||item.workspace_id!==ws.id||item.subpath)throw Error('UNBOUND_PROJECT');
         return {forge,projectId:item.id};
     })().catch(error=>{active=null;throw error;});
-    return active;
+    const attempt=active;
+    const ready=await attempt;
+    if (!ready) {
+        if (active===attempt) active=null;
+        // Mark each waiter in its own invocation scope, not the shared promise.
+        throw runtime.notSent('ProjectForge','工程服务未就绪，本次操作尚未发送。可继续其他活动。');
+    }
+    return ready;
 }
 function result(value){
     if(value.version)runtime.currentDelegation()?.observed(value.version);
@@ -132,4 +147,4 @@ module.exports={personalResource:'workspace',assertCoreAuthority,processToolCall
         commands.filter(c=>c.command==='RunTests'?!policy.personal:c.command==='Develop'?policy.build===build:
         c.command==='RunExperiment'?policy.lab===lab:c.command!=='EditCode'||policy.access==='edit'&&!policy.build)
         .map(c=>c.command==='Develop' && policy.group?{...c,description:'多文件委托。operation 为 group 或 check。path 为已读取的公共入口。group 还要 changes（JSON 数组，2–8 项，每项含 path、operation(create/repair)、content，repair 另给唯一 target）。另给 hypothesis、design、probe。'}:c),
-    async shutdown(){if(active)await (await active).forge.cleanup();active=null;reads.clear();}};
+    async shutdown(){if(active)await (await active)?.forge.cleanup();active=null;reads.clear();}};

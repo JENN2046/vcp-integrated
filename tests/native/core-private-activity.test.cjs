@@ -1210,3 +1210,121 @@ for(const external of [false,true])test('wake continuity: own update of the inje
     }
     assert.ok(!JSON.stringify([works(),item()]).includes(replace));
 });
+
+async function wakeSources(t,env){
+    const {pm,f,grantMemory}=env;
+    const {alias,replace}=await aliasOwner(t,env);
+    const base=f.root+'/wake-sources';
+    fs.mkdirSync(base);
+    const old={};
+    for(const k of ['ONERING_NATIVE_STATE_DIR','VCP_TIMELINE_NATIVE_STATE_DIR']){
+        old[k]=process.env[k];process.env[k]=base;
+    }
+    grantMemory({nobao:alias,someoneElse:'other'});
+    fs.mkdirSync(env.notes+'/'+alias);
+    const db=require(BOX+'/Plugin/OneRing/OneRingDB');
+    const ring=require(BOX+'/Plugin/OneRing/OneRing');
+    const timeline=require(BOX+'/Plugin/VCPTimeLine/VCPTimeLine');
+    fs.writeFileSync(base+'/OneRingConfig.json',JSON.stringify({enabled:true,maxContextBlocks:2,memo:{enabled:true}}));
+    ring.initialize({ONERING_RECORD_ONLY:false,ONERING_ALLOW_CONTEXT_PATCH:''});
+    for(const [name,mod] of [['OneRing',ring],['VCPTimeLine',timeline]]){
+        pm.plugins.set(name,{name});pm.messagePreprocessors.set(name,mod);
+    }
+    t.after(()=>{
+        ring.shutdown();
+        for(const name of ['OneRing','VCPTimeLine']){pm.plugins.delete(name);pm.messagePreprocessors.delete(name);}
+        for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+    });
+    const row=(who,role,content)=>db.insertMessage(who,{role,senderName:who,frontendSource:'VCPChat',timestamp:'2026-12-17 10:00:00',content});
+    row(alias,'user','TOO_OLD');row(alias,'user','OWNER_CHAT {{Date}}');row(alias,'assistant','OWNER_REPLY');
+    row('other','user','FOREIGN_CHAT');
+    fs.mkdirSync(base+'/memo');
+    for(const name of [alias,'other'])fs.writeFileSync(base+'/memo/'+name+'.json',JSON.stringify({agentName:name,summary:name===alias?'OWNER_MEMO':'FOREIGN_MEMO'}));
+    fs.writeFileSync(base+'/timeline_summaries.json',JSON.stringify({[alias]:{'2026-11':'OWNER_MONTH'},other:{'2026-11':'FOREIGN_MONTH'}}));
+    const template=who=>'[[OneRing::'+who+'::VCPChat::Live]]\n[[OneRingMemo::'+who+']]\n[[VCPTimeLineSummary::'+who+']]';
+    replace('Synthetic\n'+template('other')+'\n'+template(alias));
+    return {db,alias,template,replace};
+}
+
+test('signed personal wake reads native chat, memo and monthly summaries without a chat turn or foreign text',async t=>{
+    const env=await ownerScenario(t,[quiet]);
+    const {db,alias}=await wakeSources(t,env);
+    await env.start();
+    await wait(()=>env.item().outcome,'wake recall');
+    assert.equal(env.item().outcome,'quiet');
+    const body=env.provider.calls[0];
+    assert.deepEqual(body.messages.map(m=>m.role),['system']);
+    const text=body.messages[0].content;
+    const ctx=JSON.parse(text.split('\n').at(-1));
+    assert.equal(ctx.recentSummary,'OWNER_MEMO');
+    assert.deepEqual(ctx.recentConversation.map(x=>x.text),['OWNER_CHAT {{Date}}','OWNER_REPLY']);
+    assert.match(ctx.monthlyTimeline,/OWNER_MONTH/);
+    assert.doesNotMatch(text,/FOREIGN_|TOO_OLD|\[\[OneRing|\[\[VCPTimeLine/);
+    assert.equal(db.getRecentMessages(alias,20).length,3);
+    assert.equal(db.getDb(alias).prepare('SELECT count(*) n FROM postTurns').get().n,0);
+    assert.doesNotMatch(JSON.stringify([env.works(),env.item()]),/OWNER_(CHAT|MEMO|MONTH)/);
+});
+test('a temporary read-only wake cannot expand even an exact alias memory declaration',async t=>{
+    const env=await ownerScenario(t,[quiet]);
+    await wakeSources(t,env); await env.open();
+    await wait(()=>env.item().outcome,'limited recall');
+    assert.equal(env.item().outcome,'quiet');
+    assert.doesNotMatch(JSON.stringify(env.provider.calls),/OWNER_(CHAT|MEMO|MONTH)|FOREIGN_|\[\[OneRing/);
+});
+test('personal wake never substitutes a foreign alias or creates missing conversation databases',async t=>{
+    const env=await ownerScenario(t,[quiet]);
+    const {db,replace,template}=await wakeSources(t,env);
+    assert.deepEqual(db.getRecentMessages('missing',1,undefined,{readOnly:true}),[]);
+    assert.ok(!fs.existsSync(process.env.ONERING_NATIVE_STATE_DIR+'/data/missing.db'));
+    replace('Synthetic\n'+template('other'));
+    await env.start();await wait(()=>env.item().outcome,'unbound source');
+    assert.equal(env.item().outcome,'quiet');
+    assert.doesNotMatch(JSON.stringify(env.provider.calls),/FOREIGN_|OWNER_(CHAT|MEMO|MONTH)|\[\[OneRing/);
+});
+
+for (const failedBoot of [true,false]) test(failedBoot ?
+    'project startup refusal before send allows the owner to continue' :
+    'loss after project creation begins remains unconfirmed', async t=>{
+    const env=await ownerScenario(t,[nativeCall('ProjectForge',{command:'ListFiles'}),quiet]);
+    const {f,pm,provider}=env;
+    const dir=BOX+'/Plugin/ProjectForge';
+    const root=f.core.commitments.progress.space=fs.mkdtempSync(f.root+'/sample-project-');
+    const values={VCP_CORE_R3_NATIVE_OWNER:'nobao',VCP_CORE_R3_NATIVE_SPACE:root,VCP_CORE_DATA_DIR:f.directory,
+        ...(failedBoot && {PF_SERVICE_BINARY:root+'/does-not-exist'})};
+    for(const [key,value] of Object.entries(values)){
+        const original=process.env[key];
+        process.env[key]=value;
+        t.after(()=>{if(original===undefined)delete process.env[key];else process.env[key]=original;});
+    }
+    const mod=require.resolve(dir+'/index.cjs');
+    delete require.cache[mod];
+    const service=require(mod);
+    pm.plugins.set('ProjectForge',JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')));
+    pm.serviceModules.set('ProjectForge',{module:service});
+    const forge=require('../../apps/desktop/VCPDistributedServer/Plugin/ProjectForge/ProjectForgeService');
+    const original=forge.processToolCall;
+    let sent=0;
+    if(!failedBoot)forge.processToolCall=async args=>{
+        assert.equal(args.command,'CreateProject');
+        sent++;
+        throw Object.assign(new Error('response lost'),{code:'TOOL_NOT_SENT'});
+    };
+    t.after(async()=>{
+        forge.processToolCall=original;
+        pm.plugins.delete('ProjectForge');pm.serviceModules.delete('ProjectForge');
+        await service.shutdown();await forge.cleanup();delete require.cache[mod];
+    });
+    await env.start();
+    await wait(()=>env.item().outcome,'verify project startup');
+    const row=f.core.store.db.prepare("SELECT status,error_code FROM work_invocations WHERE plugin_name='ProjectForge'").get();
+    if(failedBoot){
+        assert.equal(row.error_code,'TOOL_NOT_SENT');
+        assert.equal(env.item().outcome,'quiet');
+        assert.equal(provider.calls.length,2);
+    }else{
+        assert.equal(sent,1);
+        assert.equal(env.item().outcome,'unknown');
+        assert.equal(row.status,'unknown');
+        assert.equal(provider.calls.length,1);
+    }
+});

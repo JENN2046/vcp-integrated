@@ -960,6 +960,31 @@ async function dedupeAdjacentSimilarConversation(messages, threshold = 0.98) {
 }
 
 class OneRingPreprocessor {
+    // Read the signed owner's existing sources without running the chat preprocessor.
+    readForWake(alias, prompt) {
+        const authority = execution.currentCoreNativeAuthority();
+        if (!authority || execution.currentResearch()?.ownerAuthority !== authority || !authority.ownsDiary(alias)) return {};
+        const result = {};
+        const declaration = getLastTriggerMatch(prompt);
+        const mode = declaration?.[3]?.trim().toLowerCase();
+        const recordOnly = String(config.ONERING_RECORD_ONLY ?? 'true').toLowerCase() !== 'false';
+        const patch = config.ONERING_ALLOW_CONTEXT_PATCH;
+        const allowPatch = patch === '' ? mode === 'live' : String(patch ?? 'true').toLowerCase() !== 'false';
+        if (hotConfig.enabled && allowPatch && !recordOnly && declaration?.[1].trim() === alias &&
+            mode !== 'only' && !getLastOnlyTriggerMatch(prompt)) {
+            try {
+                const rows = db.getRecentMessages(alias, getOneRingMaxContextBlocks(), projectBasePath, {readOnly:true});
+                result.recentConversation = rows.filter(row => ['user','assistant'].includes(row.role))
+                    .map(row => ({role:row.role, at:row.timestamp, sender:row.senderName, text:stripOneRingTailTagText(row.content)}));
+            } catch { console.warn('[OneRing] Recent conversation unavailable for personal wake'); }
+        }
+        if (hotConfig.memo.enabled && stripVcpRagBlocks(prompt).includes('[[OneRingMemo::' + alias + ']]')) {
+            const memo = oneRingMemo.readMemo(alias);
+            if (memo?.agentName === alias && memo.summary.trim()) result.recentSummary = memo.summary;
+        }
+        return result;
+    }
+
     async processMessages(messages, requestConfig) {
         let result = messages;
         try {

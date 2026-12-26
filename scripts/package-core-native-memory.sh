@@ -30,7 +30,7 @@ const server = require('./apps/server/package-lock.json').packages;
 const deps = 'apps/desktop/node_modules';
 mkdirSync(deps + '/@vcp', { recursive: true });
 symlinkSync('../../../../packages/core-rules', deps + '/@vcp/core-rules');
-for (const name of ['axios', 'cheerio', 'turndown']) {
+for (const name of ['axios', 'cheerio', 'turndown', 'ignore']) {
     const key = 'node_modules/' + name;
     const locked = desktop[key];
     assert.ok(locked?.integrity && server[key]?.version === locked.version &&
@@ -41,7 +41,10 @@ JS
     node apps/desktop/scripts/build-shared-renderer-rules.cjs
 )
 # Dependencies install from the committed locks. The archive carries the relative links.
+node -e "require('node:assert/strict').equal(require('./apps/desktop/node_modules/@babel/parser/package.json').version, require('./apps/desktop/package-lock.json').packages['node_modules/@babel/parser'].version)"
 assets=(
+  apps/desktop/VCPDistributedServer/Plugin/ProjectForge/bin/linux-x64/projectforge_indexer
+  apps/desktop/node_modules/@babel/parser/{package.json,lib/index.js,bin/babel-parser.js,LICENSE}
   apps/server/rust-vexus-lite/vexus-lite.linux-x64-gnu.node
   apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-x86_64-unknown-linux-gnu
   apps/server/Plugin/NativeSync/mobile-dist
@@ -51,6 +54,7 @@ assets=(
 )
 for asset in "${assets[@]}"; do
     [[ -e "$asset" && ! -L "$asset" ]]
+    mkdir -p "$stage/$(dirname "$asset")"
     cp -a -- "$asset" "$stage/$(dirname "$asset")/"
 done
 

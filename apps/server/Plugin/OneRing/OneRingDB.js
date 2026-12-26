@@ -10,11 +10,15 @@ try { Database = require('better-sqlite3'); } catch (e) {console.error('[OneRing
 
 const dbCache = new Map(); // database path -> db instance
 
-function getDb(agentName, projectBasePath) {
+function agentPath(agentName, projectBasePath) {
     if (typeof agentName !== 'string' || !agentName.trim() || agentName === '.' || agentName === '..' ||
         /[<>:"/\\|?*\x00-\x1f]/.test(agentName)) throw Error('Invalid OneRing agent name');
-    const dir = nativeStatePath(projectBasePath, 'data');
-    const file = path.join(dir, `${agentName}.db`);
+    return path.join(nativeStatePath(projectBasePath, 'data'), `${agentName}.db`);
+}
+
+function getDb(agentName, projectBasePath) {
+    const file = agentPath(agentName, projectBasePath);
+    const dir = path.dirname(file);
     if (dbCache.has(file)) return dbCache.get(file);
     if (!Database) throw new Error('better-sqlite3 unavailable');
 
@@ -185,12 +189,19 @@ function markPostTurnAborted(agentName, turnId, abortedAt, projectBasePath) {
 /**
  * 查询指定 agent 的最近 N 条消息（按时间戳升序）
  */
-function getRecentMessages(agentName, limit, projectBasePath) {
-    const db = getDb(agentName, projectBasePath);
-    return db.prepare(
-        `SELECT * FROM (SELECT * FROM messages WHERE agentName=? ORDER BY timestamp DESC LIMIT ?)
-         ORDER BY timestamp ASC`
-    ).all(agentName, limit);
+function getRecentMessages(agentName, limit, projectBasePath, { readOnly = false } = {}) {
+    // A wake must not create a new agent database, migrate it or start a post turn.
+    const file = agentPath(agentName, projectBasePath);
+    if (readOnly && !require('node:fs').lstatSync(file, { throwIfNoEntry: false })?.isFile()) return [];
+    const db = readOnly ? new Database(file, { readonly: true, fileMustExist: true }) : getDb(agentName, projectBasePath);
+    try {
+        return db.prepare(
+            `SELECT * FROM (SELECT * FROM messages WHERE agentName=? ORDER BY timestamp DESC, id DESC LIMIT ?)
+             ORDER BY timestamp ASC, id ASC`
+        ).all(agentName, limit);
+    } finally {
+        if (readOnly) db.close();
+    }
 }
 
 /**
