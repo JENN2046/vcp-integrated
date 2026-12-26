@@ -1,0 +1,162 @@
+/* Long-running responsibilities stay out of the conversation scroller. */
+.chat-actions .r3-task-trigger,
+.r3-task-view button,
+.r3-task-view select {
+    box-sizing:border-box;
+    color:inherit;
+    background:color-mix(in srgb,currentColor 5%,transparent);
+    border:1px solid color-mix(in srgb,currentColor 16%,transparent);
+    border-radius:8px;
+    padding:6px 10px;
+    font:inherit;
+    cursor:pointer;
+    max-width:100%;
+}
+.chat-actions .r3-task-trigger {
+    flex:0 1 auto;
+    min-width:0;
+    border-radius:20px;
+    font-size:13px;
+    line-height:1.4;
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    margin-inline:4px;
+}
+.chat-actions .r3-task-trigger[hidden], .r3-task-view [hidden] { display:none !important; }
+.r3-task-trigger[data-attention="true"], .r3-task-view .r3-attention > div:first-child {
+    color:var(--r3-attention-ink,#ffca69);
+    background:color-mix(in srgb,#ecab23 12%,transparent);
+    border-color:color-mix(in srgb,#ecab23 40%,transparent);
+}
+.r3-task-view {
+    box-sizing:border-box;
+    width:100%;height:100%;min-height:0;
+    display:flex;
+    flex-direction:column;
+    padding:0 clamp(8px,1.3vw,16px);
+    line-height:1.65;
+    font-size:14px;
+    color:var(--vcp-ui-text-primary,var(--primary-text,inherit));
+    overflow-wrap:anywhere;
+}
+.r3-workbench-page {
+    flex:1;
+    min-height:0;
+    overflow:auto;
+    overscroll-behavior:contain;
+    scrollbar-width:thin;
+    padding:0 4px 20px;
+}
+.r3-task-view:focus-visible,.r3-task-view :focus-visible,.r3-task-trigger:focus-visible {
+    outline:2px solid var(--vcp-ui-accent,#edb244);
+    outline-offset:-2px;
+}
+.r3-task-toolbar {
+    display:flex;
+    align-items:center;
+    flex-wrap:wrap;
+    gap:6px;
+    padding:15px 0 12px;
+}
+.r3-task-toolbar strong {margin-right:auto;font-size:18px;}
+.r3-task-toolbar button {font-size:12px;}
+.r3-task-view .agent-commitments:not([hidden]) {
+    display:block;
+    max-height:none;
+    overflow:visible;
+    padding:0;
+    margin:0;
+    background:transparent;
+    font-size:inherit;
+}
+.r3-task-view .agent-commitments > summary {font-size:14px;padding:13px 0;}
+.r3-task-view .agent-commitments > section,
+.r3-task-view .agent-commitments > details,
+.r3-task-view .r3-offer {
+    margin:8px 0 12px;
+    padding:13px;
+    border:1px solid color-mix(in srgb,currentColor 12%,transparent);
+    background:color-mix(in srgb,currentColor 4%,transparent);
+    border-radius:12px;
+}
+.r3-task-view .agent-commitments > .r3-attention {border-color:color-mix(in srgb,#d89012 46%,transparent);}
+.r3-task-view .r3-attention > div:first-child {display:inline-block;margin:0 7px 6px 0;padding:2px 7px;border-radius:6px;}
+.r3-task-view .agent-commitments .r3-offer {border-color:color-mix(in srgb,#4dbaa4 50%,transparent);}
+.r3-task-view summary {cursor:pointer;font-weight:600;}
+.r3-task-view details details {margin:9px 0;}
+.r3-task-view .agent-commitments p {margin:7px 0 11px;line-height:1.65;}
+.r3-task-view .agent-commitments button {font:inherit;margin:4px 5px 4px 0;white-space:normal;}
+.r3-task-view .agent-commitments button:not(:disabled):hover,.chat-actions .r3-task-trigger:hover {border-color:currentColor;}
+.r3-task-view .agent-commitments button[data-action="accept"] {background:#25665d;color:#fff;}
+.r3-task-view label {display:block;margin-block:8px;}
+.r3-task-view select,.r3-task-view input,.r3-task-view pre {max-width:100%;box-sizing:border-box;}
+.r3-task-view select {color:var(--primary-text);background:var(--panel-bg-dark);}
+.r3-task-view pre {white-space:pre-wrap;overflow-wrap:anywhere;}
+.r3-task-view button:disabled {opacity:.58;cursor:default;}
+.r3-task-view .agent-commitments .r3-manual {width:100%;margin-inline:0;font-size:13px;}
+body:is(.light-theme,[data-vcp-theme="light"]) {--r3-attention-ink:#835206;}
+
+.r3-commitment-tabs {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:4px;
+    border-bottom:1px solid color-mix(in srgb,currentColor 16%,transparent);
+    margin-bottom:6px;
+}
+.r3-commitment-tabs button {
+    padding:8px 3px;
+    background:transparent;
+    border:0;
+    border-bottom:2px solid transparent;
+    border-radius:0;
+    opacity:.8;
+}
+.r3-commitment-tabs button[aria-selected="true"] {
+    opacity:1;
+    font-weight:600;
+    border-bottom-color:var(--vcp-ui-accent,#edb244);
+}
+.r3-commitment-tabs button:hover {background:color-mix(in srgb,currentColor 6%,transparent);}
+.r3-task-view .r3-review-feedback:empty {display:none;}
+.r3-task-view .r3-review-hint,.r3-task-view .r3-review-other {
+    font-size:13px;
+    margin:10px 0 14px;
+}
+.r3-task-view .r3-review-requests,.r3-task-view .r3-review-evidence {
+    list-style:none;
+    margin:0;
+    padding:0;
+}
+.r3-task-view .r3-review-requests > li,.r3-task-view .r3-signed-review {
+    padding:14px 12px;
+    margin-bottom:14px;
+    background:color-mix(in srgb,currentColor 4%,transparent);
+    border:1px solid color-mix(in srgb,currentColor 15%,transparent);
+    border-inline-start:3px solid #dc9b30;
+    border-radius:10px;
+}
+.r3-task-view [data-view="blocked"] :is(p,details,label) {margin-block:9px;}
+.r3-task-view [data-view="blocked"] input {accent-color:var(--vcp-ui-accent,#edb244);margin-inline:0 8px;}
+.r3-task-view [data-view="blocked"] button:not(:disabled):hover {border-color:currentColor;}
+.r3-task-view [data-abandon-request] > button,.r3-task-view button[data-action="release"] {
+    width:100%;
+    margin-block-start:6px;
+    padding-block:9px;
+}
+.r3-task-view [data-abandon-request] > button:not(:disabled),.r3-task-view button[data-action="release"]:not(:disabled) {
+    background:#f5bf52;
+    color:#211b0d;
+    font-weight:600;
+}
+.side-pane-launcher-app[data-launcher-app="r3-responsibilities"] .vcp-ui-icon {
+    --vcp-ui-icon-size:28px;
+    color:var(--primary-color,currentColor);
+}
+html .side-pane-launcher-app[data-launcher-app="r3-responsibilities"] .side-pane-launcher-app-label {
+    white-space:normal;
+    overflow-wrap:anywhere;
+}
+
+/* The inline status disclosure no longer owns the review form when docked. */
+.native-sync-review-notice[data-workbench="true"] {display:flex;}
