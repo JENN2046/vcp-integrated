@@ -950,16 +950,17 @@ async function openNativeAdminPanel() {
             }
             existing.destroy();
         }
-        const access = await runtime.beginPairedAdmin(process.env.VCPCHAT_R3_OWNER_BINDING==='1' ?
+        const { prepareAdminWindow, acquireAdminAccess } = require('../services/pairedAdminWindow.cjs');
+        const access = await acquireAdminAccess(runtime, () => runtime.beginPairedAdmin(process.env.VCPCHAT_R3_OWNER_BINDING==='1' ?
             (identity,current)=>confirmLocalOwner(identity,()=>{
                 current();
                 if(getPairedAdminRuntime()!==runtime)throw Object.assign(Error(),{code:'R3_ADMIN_CONNECTION_CHANGED'});
-            }) : undefined);
+            }) : undefined));
         if(!access)return false;
         if (getPairedAdminRuntime() !== runtime) throw Object.assign(Error('R3_ADMIN_CONNECTION_CHANGED'), { code: 'R3_ADMIN_CONNECTION_CHANGED' });
-        const { prepareAdminWindow } = require('../services/pairedAdminWindow.cjs');
         const { window, ready } = prepareAdminWindow(require('electron'), access, {
             openPluginManager: () => launchVchatApp('open-plugin-manager-window'),
+            cacheKey: runtime,
             isCurrent: () => getPairedAdminRuntime() === runtime,
             renew: () => runtime.beginPairedAdmin(),
             onAllocated(win, ensure) {

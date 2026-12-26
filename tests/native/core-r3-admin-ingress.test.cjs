@@ -119,6 +119,11 @@ test("R3 packaged proxy mechanism serves the actual Core-routed Admin assets onl
     assert.equal(opened.status,200);
     assert.equal(opened.body.landingPath,"/AdminPanel/base-config");
     const cookie=opened.headers["set-cookie"][0].split(";")[0];
+    writeFileSync(path.join(root,"assets/js/index-AbC1-d_3.js"),"versioned");
+    assert.equal((await call("/AdminPanel/assets/js/index-AbC1-d_3.js",{cookie})).headers["cache-control"],
+        "private, max-age=86400, immutable");
+    for(const url of ["/AdminPanel/dashboard","/AdminPanel/assets/js/index-abc.js","/admin_api/check-auth"])
+        assert.equal((await call(url,{cookie})).headers["cache-control"],"no-store");
     assert.match((await call("/AdminPanel/",{cookie})).raw,/R3 Admin fixture/);
     assert.match((await call("/AdminPanel/assets/js/index-abc.js",{cookie})).raw,/active Admin route/);
     assert.match((await call("/AdminPanel/assets/css/index-abc.css",{cookie})).raw,/active Admin CSS/);

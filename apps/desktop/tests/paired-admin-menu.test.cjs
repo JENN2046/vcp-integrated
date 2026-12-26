@@ -332,3 +332,46 @@ test("Owner handoff uses server time across desktop clock skew, retaining strict
         for (const ttl of [-1,32000]) await assert.rejects(beginPairedAdmin(options(ttl)),{code:"R3_ADMIN_INVALID_SESSION"});
     }
 });
+
+test("close and reopen validates live Owner, shares only the runtime's memory cache, and discards on logout",async()=>{
+    const {acquireAdminAccess}=require("../modules/services/pairedAdminWindow.cjs");
+    const runtime={},other={},partitions=[];
+    let issued=0,probes=0,cleared=0,valid=true;
+    const open=()=>({identity,origin:identity.origin,leaf,expiresAt:Date.now()+600000,
+        cookie:'c'+(++issued),assertCurrent(){},async sessionValid(){probes++;return valid;}});
+    class Window extends EventEmitter{
+        constructor(options){super();this.webContents=Object.assign(new EventEmitter(),{id:1,
+            session:options.webPreferences.session,setWindowOpenHandler(){}});}
+        setMenu(){}
+        async loadURL(){}
+        close(){this.closed=true;this.emit('closed');}
+        isDestroyed(){return !!this.closed;}
+    }
+    const electron={BrowserWindow:Window,session:{fromPartition(name,options){
+        assert.match(name,/^r3-admin-/);
+        assert.equal(options.cache,true);
+        const part=Object.assign(new EventEmitter(),{setCertificateVerifyProc(){},setPermissionCheckHandler(){},
+            setPermissionRequestHandler(){},cookies:{async set(){}},async clearStorageData(){cleared++;},
+            webRequest:{onBeforeRequest(){},onBeforeSendHeaders(){},onCompleted(_filter,fn){part.complete=fn;}}});
+        partitions.push(part);return part;
+    }}};
+    const use=async key=>{
+        const access=await acquireAdminAccess(key,open);
+        const {ready,window}=prepareAdminWindow(electron,access,{cacheKey:key});
+        await ready;return window;
+    };
+    const first=await use(runtime);first.close();
+    assert.equal(partitions[0].listenerCount("will-download"),0);
+    const second=await use(runtime);
+    assert.equal(issued,1);assert.equal(probes,1);assert.equal(cleared,1);
+    assert.equal(second.webContents.session,first.webContents.session);
+    second.close();valid=false;
+    const third=await use(runtime);assert.equal(issued,2);assert.equal(probes,2);
+    third.webContents.session.complete({webContentsId:1,url:identity.origin+'/admin_api/logout',statusCode:200});
+    valid=true;
+    const afterLogout=await use(runtime);
+    assert.equal(issued,3);assert.equal(probes,2);
+    const independent=await use(other);
+    assert.notEqual(afterLogout.webContents.session,independent.webContents.session);
+    for(const w of [afterLogout,independent])w.webContents.session.complete({webContentsId:1,url:identity.origin+'/admin_api/logout',statusCode:200});
+});
