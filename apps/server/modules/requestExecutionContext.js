@@ -413,6 +413,13 @@ module.exports = {
     },
     withResource: (folder, execute) => local.run({ ...local.getStore(), resourceFolder: folder }, execute),
     isCurrentResource: folder => typeof folder === 'string' && local.getStore()?.resourceFolder === folder,
+    // Keep original input out of provider metadata and separate from the expanded model view.
+    bindCurrentOwnerInput(workId, text) {
+        const scope = local.getStore();
+        if (scope?.core && scope.privateOwnerTurn && scope.workId === workId)
+            scope.currentOwnerInput = typeof text === 'string' ? text : null;
+    },
+    currentOwnerInput: () => local.getStore()?.currentOwnerInput ?? null,
     isPrivateOwnerTurn: () => local.getStore()?.core === true && local.getStore()?.privateOwnerTurn === true,
     listWorkImageAttachments() {
         const scope = local.getStore();

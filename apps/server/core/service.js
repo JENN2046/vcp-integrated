@@ -303,6 +303,9 @@ class CoreService {
             }
         }
         const latest = history.filter(message => message.sourceWorkId === work.id && !message.contextCompaction).at(-1)?.id || work.user_message_id;
+        const input = history.find(m => m.id === latest && m.role === 'user' && !m.contextCompaction);
+        native.bindCurrentOwnerInput(work.id, !regeneration && !config.sponsoredByWorkId && !config.game &&
+            /^(desktop|mobile):/.test(work.principal) ? input?.content : null);
         const budget = { bytes: 0 };
         const messages = await effectiveRequest(history, config, latest, async message => {
             const parts = message.attachments?.length

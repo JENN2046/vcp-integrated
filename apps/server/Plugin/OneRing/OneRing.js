@@ -1,6 +1,7 @@
 'use strict';
 // OneRing.js — 统一上下文预处理器主模块
 // 触发语法：系统提示词中包含 [[OneRing::AgentName::Frontend]]
+// Core 的 [[OneRing::AgentName::Frontend::Live]] 仅从当前输入开始积累，不回填旧话题。
 // Only 模式：[[OneRing::AgentName::Frontend::Only]] 或独立 [[OneRing::Only]] 只入库/标记，不做跨端上下文追加。
 // 本机临时契约：[[OneRing临时契约::Frontend]] 仅覆盖本次请求客户端，不单独激活。
 
@@ -974,7 +975,11 @@ class OneRingPreprocessor {
         // - 只替换顶层连续 system 前缀中的倒数第一个占位符；
         // - 替换结果不再次进入变量或 Memo 解析流程，因此禁止递归展开。
         try {
-            return oneRingMemo.injectMemo(result);
+            const injected = oneRingMemo.injectMemo(result);
+            // Memo expansion copies the array. Preserve the turn ID for final settlement.
+            const meta = result?.__oneRingMeta;
+            if (meta && injected !== result) this._attachMeta(injected, meta.agentName, meta.frontendSource, meta);
+            return injected;
         } catch (error) {
             console.warn('[OneRingMemo] Injection failed; forwarding OneRing result unchanged:', error.message);
             return result;
@@ -1009,6 +1014,9 @@ class OneRingPreprocessor {
         const frontendSource = getTemporaryFrontendSource(originalMessages || messages) || triggerMatch[2].trim();
         const triggerMode = (triggerMatch[3] || '').trim();
         const onlyMode = triggerMode.toLowerCase() === 'only' || !!onlyTriggerMatch;
+        // Core Live uses the admitted input and native final hook only. An old topic
+        // remains available for inference but is never a source of imports or edits.
+        const live = execution.isCoreTurn() && triggerMode.toLowerCase() === 'live';
         const effectiveTriggerMode = onlyMode && !triggerMode ? 'Only' : triggerMode;
         systemMsg.content = replaceTriggerWithNotice(systemMsg.content, triggerMatch[0], agentName, frontendSource, effectiveTriggerMode);
         if (onlyTriggerMatch) {
@@ -1051,7 +1059,7 @@ class OneRingPreprocessor {
 
         if (historyBlocks.length === 0) return messages;
 
-        if (onlyMode || recordOnly) {
+        if (!live && (onlyMode || recordOnly)) {
             if (debugMode) {
                 const reason = onlyMode ? 'trigger Only mode' : 'ONERING_RECORD_ONLY';
                 console.log(`[OneRing] Record-only mode enabled by ${reason} for agent="${agentName}" frontend="${frontendSource}"`);
@@ -1129,7 +1137,7 @@ class OneRingPreprocessor {
 
         let snapshotEditTimestampBindings = { boundTimestampsByIndex: {} };
         let snapshotApplyResult = null;
-        try {
+        if (!live) try {
             const snapshotResult = snapshot.applySnapshotEdits(
                 agentName,
                 frontendSource,
@@ -1194,7 +1202,11 @@ class OneRingPreprocessor {
         // 入库必须以“实际 post 传入的上下文”为真相；
         // DB 补齐必须在 post 本体写库/补标之后进行，否则前端不回传 OneRing 时间戳时，
         // prepend / middle insert 没有可信 post 时间锚点，时间线合并会失效。
-        const tailPostBatch = this._findTailPostBatch(messages, defaultUserName, agentName);
+        const tail = this._findTailPostBatch(messages, defaultUserName, agentName);
+        const current = live && classifyUserContent(execution.currentOwnerInput() || '', defaultUserName, agentName);
+        const tailPostBatch = live
+            ? (current && tail?.user ? { user: { ...tail.user, classified: current }, assistants: [] } : null)
+            : tail;
 
         const currentPostTimestampBindings = { boundTimestampsByIndex: {} };
 
@@ -1257,7 +1269,7 @@ class OneRingPreprocessor {
         );
 
         // ── 5. 跨端历史补全：先基于统一时间线元数据判定注入点，最后再统一写 OneRing 尾标 ──
-        if (allowPatch) {
+        if (allowPatch && !onlyMode && !recordOnly) {
             try {
                 patchMessages = this._doHashOnlyTimestampPatch(patchMessages, agentName, frontendSource, maxBlocks);
                 summaryStats.injected += patchMessages.__oneRingInjectedCount || 0;
@@ -1279,7 +1291,7 @@ class OneRingPreprocessor {
         const afterDedupeCount = patchMessages.filter(m => m && (m.role === 'user' || m.role === 'assistant')).length;
         summaryStats.outputDeduped += Math.max(0, beforeDedupeCount - afterDedupeCount);
 
-        try {
+        if (!live) try {
             const snapshotSaveResult = snapshot.saveSnapshotFromDb(
                 agentName,
                 frontendSource,
