@@ -12,7 +12,7 @@ const ID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const LEAF=/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/;
 const fail=code=>Object.assign(Error(code),{code});
 
-function checkedIdentity(identity) {
+function checkedIdentity(identity,profile) {
     let url;
     try{url=new URL(identity?.origin);}catch{}
     const remoteOwner=process.env.VCPCHAT_R3_ADMIN_ORIGIN;
@@ -20,7 +20,10 @@ function checkedIdentity(identity) {
         remoteOwner===process.env.VCPCHAT_CORE_REMOTE_ORIGIN &&
         identity.storageId===process.env.VCPCHAT_CORE_EXPECTED_STORAGE_ID &&
         identity.workspace===process.env.VCPCHAT_LOCAL_CORE_WORKSPACE;
-    if(!url||url.origin!==identity.origin||url.protocol!=="https:"||(remoteOwner?!bound:url.hostname!=="127.0.0.1")||
+    const daily=profile?.remote===true && profile.origin===identity?.origin &&
+        profile.storageId===identity?.storageId && profile.workspace===identity?.workspace;
+    const trusted=profile ? daily : remoteOwner ? bound : url?.hostname==="127.0.0.1";
+    if(!url||url.origin!==identity.origin||url.protocol!=="https:"||!trusted||
         !/^[a-zA-Z0-9_-]{1,96}$/.test(identity.workspace||"")||
         !ID.test(identity.storageId||"")||!ID.test(identity.deviceId||""))throw fail("R3_ADMIN_PAIR_REQUIRED");
     return url;
@@ -77,8 +80,8 @@ function deadline(value,time,limit) {
 
 // All session secrets stay within the native main process. The menu supplies
 // no URL, device id, bearer, ticket, cookie or flags from renderer input.
-async function beginPairedAdmin({identity,assertCurrent,request,certificate,clock=Date.now}) {
-    const origin=checkedIdentity(identity).origin;
+async function beginPairedAdmin({identity,profile,assertCurrent,request,certificate,clock=Date.now}) {
+    const origin=checkedIdentity(identity,profile).origin;
     assertCurrent();
     try {
         const leaf=await certificate(origin);

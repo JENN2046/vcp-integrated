@@ -127,7 +127,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     let renewal;
     const request = async (route, options = {}) => {
         // Explicit candidate credentials are inspected without changing the active binding's status.
-        if (options.pairedAdmin && !['/core/api/r3-admin/handoff','/core/api/r3-admin/session/exchange'].includes(route))
+        if (options.pairedAdmin && !['/core/api/r3-admin/handoff','/core/api/r3-admin/session/exchange','/core/api/r3-admin/session'].includes(route))
             throw fail('R3_ADMIN_PAIR_REQUIRED');
         const ticket = options.connectionTicket || (!Object.hasOwn(options, 'credential') ? status?.startRequest() : null);
         try {
@@ -138,6 +138,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 method: options.method || (options.body ? 'POST' : 'GET'),
                 headers: { ...(storageId && { 'X-VCP-Core-Storage-Id': storageId }), ...(requestCredential && { Authorization: 'Bearer ' + requestCredential }),
                     ...(options.pairedAdmin && { Origin: endpoint.origin }),
+                    ...(options.adminCookie && { Cookie: options.adminCookie }),
                     ...(options.body && { 'Content-Type': 'application/json' }) },
                 ...(options.body && { body: JSON.stringify(options.body) }),
                 redirect: 'error', cache: 'no-store', signal: options.signal || AbortSignal.timeout(15000)
@@ -172,7 +173,10 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             typeof signer.ownerId === 'string' && signer.ownerId.trim() &&
             (signer.fingerprint === null || /^[a-f0-9]{64}$/.test(signer.fingerprint)) ?
             {ownerId:signer.ownerId, fingerprint:signer.fingerprint, ...(signer.revokeOnly===true && {revokeOnly:true})} : null;
-        return { ...(dailySigner && {dailySigner}), permissions: new Set(session.permissions), wsTicketVersion: session.wsTicketVersion === 1 ? 1 : 0,
+        const admin = session.pairedAdmin;
+        return { ...(dailySigner && {dailySigner}),
+            ...(admin?.enabled === true && {pairedAdmin:{owner:admin.owner===true}}),
+            permissions: new Set(session.permissions), wsTicketVersion: session.wsTicketVersion === 1 ? 1 : 0,
             deviceId: typeof session.deviceId === 'string' ? session.deviceId : null };
     };
     let permissions, remoteSession, storage, stored, pendingDevice;
@@ -544,31 +548,59 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 redoPairing = false;
             }
         },
+        hasPairedAdmin() { return pairedAdminEnabled || !!remoteSession?.pairedAdmin; },
         async beginPairedAdmin(confirmLocalOwner) {
-            if (!pairedAdminEnabled || !remote || !currentMarker?.remote || !remoteSession?.deviceId || !permissions.has('config'))
+            if (!runtime.hasPairedAdmin() || !remote || !currentMarker?.remote || !remoteSession?.deviceId)
                 throw fail('R3_ADMIN_PAIR_REQUIRED');
-            const identity=redoIdentity(), anchor=currentMarker, generation=redoAuthorityGeneration, bearer=credential;
+            const identity=redoIdentity(), generation=redoAuthorityGeneration;
+            if (!pairedAdminEnabled && !remoteSession.pairedAdmin.owner) throw fail('R3_ADMIN_OWNER_REQUIRED');
+            if (!permissions.has('config')) throw fail('R3_ADMIN_PAIR_REQUIRED');
+            if (renewal) await renewal.ensure();
+            const bearer=credential;
             const assertCurrent=()=>{
-                if(runtime.closed||redoPairing||currentMarker!==anchor||redoAuthorityGeneration!==generation||
-                    stable(redoIdentity())!==stable(identity)||bearer!==credential||!permissions.has('config')||
-                    anchor.origin!==identity.origin||anchor.workspace!==identity.workspace||anchor.storageId!==identity.storageId)
+                if(runtime.closed||redoPairing||redoAuthorityGeneration!==generation||!currentMarker?.remote||
+                    stable(redoIdentity())!==stable(identity)||!permissions.has('config')||
+                    currentMarker.origin!==identity.origin||currentMarker.workspace!==identity.workspace||currentMarker.storageId!==identity.storageId)
                     throw fail('R3_ADMIN_CONNECTION_CHANGED');
+                if (!pairedAdminEnabled && !remoteSession.pairedAdmin?.owner) throw fail('R3_ADMIN_OWNER_REQUIRED');
                 runtime.assertSharedAccess();
             };
-            const {beginPairedAdmin,verifyLeaf}=require('./pairedAdminHandoff.cjs');
+            const {beginPairedAdmin,verifyLeaf,COOKIE}=require('./pairedAdminHandoff.cjs');
             let missingOwner=false;
-            const open=()=>beginPairedAdmin({identity,assertCurrent,
-                certificate:origin=>verifyLeaf(origin,cloud?.ca),
-                request:async(route,body,sendPair)=>{
-                    try { return await request(route,{body,credential:sendPair?bearer:null,pairedAdmin:true}); }
-                    catch(error){
-                        missingOwner=sendPair && error.status===403 && error.code==='R3_ADMIN_PAIRED_OWNER_REQUIRED';
+            const open=async()=>{
+                const access=await beginPairedAdmin({
+                    identity,profile:pairedAdminEnabled?undefined:currentMarker,assertCurrent,
+                    certificate:origin=>verifyLeaf(origin,cloud?.ca),
+                    request:async(route,body,sendPair)=>{
+                        try { return await request(route,{body,credential:sendPair?bearer:null,pairedAdmin:true}); }
+                        catch(error){
+                            missingOwner=sendPair && error.status===403 && error.code==='R3_ADMIN_PAIRED_OWNER_REQUIRED';
+                            throw error;
+                        }
+                    }
+                });
+                // A Core restart or bearer rotation invalidates only the short-lived
+                // admin session. Check it without ever sending a pairing token.
+                async function sessionValid() {
+                    assertCurrent();
+                    if (bearer!==credential || access.expiresAt<=Date.now()) return false;
+                    try {
+                        const response=await request('/core/api/r3-admin/session',{pairedAdmin:true,
+                            credential:null, adminCookie:COOKIE+'='+access.cookie});
+                        const info=await response.json();
+                        assertCurrent();
+                        return info.pairedOwner===true && info.workspace===workspace &&
+                            info.audience==='r3-admin-panel' && info.expiresAt>Date.now();
+                    } catch (error) {
+                        if (error.status===401 || error.status===403) return false;
                         throw error;
                     }
-                }});
+                }
+                return Object.freeze({...access, sessionValid});
+            };
             try { return await open(); }
             catch(error){
-                if(!missingOwner||error.code!=='R3_ADMIN_OWNER_REQUIRED'||typeof confirmLocalOwner!=='function')throw error;
+                if(!pairedAdminEnabled||!missingOwner||error.code!=='R3_ADMIN_OWNER_REQUIRED'||typeof confirmLocalOwner!=='function')throw error;
                 assertCurrent();
                 if(!await confirmLocalOwner(Object.freeze({...identity}),assertCurrent))return null;
                 assertCurrent();

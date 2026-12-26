@@ -2372,7 +2372,10 @@ if (!gotTheLock) {
             APP_DATA_ROOT_IN_PROJECT,
             appFeatures,
             distributedPluginState,
-            getPairedAdminRuntime: isolatedR3 ? () => nativeSyncLifecycle?.getRuntime() : () => null,
+            getPairedAdminRuntime: () => {
+                const runtime = nativeSyncLifecycle?.getRuntime();
+                return isolatedR3 || runtime?.getNativeWsAccess?.()?.origin ? runtime : null;
+            },
             getEmbeddedAppSessions: () => embeddedAppSessions,
         });
         await embeddedAppSessions?.closeAll();

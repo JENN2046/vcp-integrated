@@ -939,18 +939,16 @@ async function openNativeAdminPanel() {
     if (nativeAdminOpening) return nativeAdminOpening;
     const task = (async () => {
         if (nativeAdminWindow && !nativeAdminWindow.isDestroyed()) {
-            let reusable = false;
-            try {
-                nativeAdminAccess?.assertCurrent();
-                reusable = nativeAdminAccess?.runtime === runtime && nativeAdminAccess.expiresAt > Date.now();
-            } catch { /* Current pairing changed. Do not navigate the old window. */ }
-            if (reusable) {
-                if (nativeAdminWindow.isMinimized()) nativeAdminWindow.restore();
-                nativeAdminWindow.show();
-                nativeAdminWindow.focus();
+            const existing = nativeAdminWindow;
+            if (nativeAdminAccess?.runtime === runtime) {
+                await nativeAdminAccess.ensure(true);
+                if (existing.isDestroyed()) return false;
+                if (existing.isMinimized()) existing.restore();
+                existing.show();
+                existing.focus();
                 return;
             }
-            nativeAdminWindow.destroy();
+            existing.destroy();
         }
         const access = await runtime.beginPairedAdmin(process.env.VCPCHAT_R3_OWNER_BINDING==='1' ?
             (identity,current)=>confirmLocalOwner(identity,()=>{
@@ -962,9 +960,11 @@ async function openNativeAdminPanel() {
         const { prepareAdminWindow } = require('../services/pairedAdminWindow.cjs');
         const { window, ready } = prepareAdminWindow(require('electron'), access, {
             openPluginManager: () => launchVchatApp('open-plugin-manager-window'),
-            onAllocated(win) {
+            isCurrent: () => getPairedAdminRuntime() === runtime,
+            renew: () => runtime.beginPairedAdmin(),
+            onAllocated(win, ensure) {
                 nativeAdminWindow = win;
-                nativeAdminAccess = { runtime, expiresAt: access.expiresAt, assertCurrent: access.assertCurrent };
+                nativeAdminAccess = { runtime, ensure };
                 win.once('closed', () => {
                     if (nativeAdminWindow === win) {
                         nativeAdminWindow = null;
@@ -987,7 +987,7 @@ async function openNativeAdminPanel() {
 function adminLaunchFailure(error) {
     const code = error?.code;
     if (code === 'R3_ADMIN_PAIR_REQUIRED' || code === 'R3_ADMIN_CONNECTION_CHANGED')
-        return { success: false, code, error: '当前隔离版没有可用的配对 Core，请确认当前连接后重试。' };
+        return { success: false, code, error: '当前没有可用的配对 Core，请确认当前连接后重试。' };
     if (code === 'R3_ADMIN_OWNER_REQUIRED')
         return { success: false, code, error: '当前设备没有这个 Core 的后台管理权限。' };
     return { success: false, code: 'R3_ADMIN_UNAVAILABLE', error: '当前 Core 的后台管理入口不可用。' };
@@ -1005,10 +1005,16 @@ async function launchVchatApp(appAction) {
 
         if (appAction === 'open-native-admin-panel') {
             try {
-                if (process.env.VCPCHAT_R3_ISOLATED === '1' || getPairedAdminRuntime()) {
+                const runtime = getPairedAdminRuntime();
+                if (process.env.VCPCHAT_R3_ISOLATED === '1' || runtime?.hasPairedAdmin?.()) {
                     if(await openNativeAdminPanel()===false)return {success:false,cancelled:true};
+                } else {
+                    // Only the legacy Tencent deployment owns this separate account portal.
+                    const origin = runtime?.getNativeWsAccess?.()?.origin || process.env.VCPCHAT_CORE_REMOTE_ORIGIN;
+                    if (origin && origin !== 'https://vcp.skmt617.top' && origin !== 'https://core.skmt617.top:18443')
+                        throw Object.assign(Error(),{code:'R3_ADMIN_UNAVAILABLE'});
+                    await openPublicAdminPanel();
                 }
-                else await openPublicAdminPanel();
                 return { success: true };
             } catch (error) {
                 const failure = adminLaunchFailure(error);
