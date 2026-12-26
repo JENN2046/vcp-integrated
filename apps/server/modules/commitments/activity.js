@@ -149,7 +149,7 @@ class Activity {
         }
         const old=this.get(owner),now=Date.now();
         requireValid((old?.version??0)===expected && operations[kind].includes(old?.state||'off') &&
-            (!old || old.controller===controller && (grant||old.id===id)),'ACTIVITY_CHANGED');
+            (!old || this.domain.canManage(old,base) && (grant||old.id===id)),'ACTIVITY_CHANGED');
         if(grant)requireValid(!old?.pending,'ACTIVITY_PENDING');
         if(request.nativeOwner)requireValid(!Object.hasOwn(request,'memory'),'ACTIVITY_INVALID');
         const standing=grant && request.nativeOwner && until===8640000000000000;
@@ -173,7 +173,7 @@ class Activity {
             // A newly signed window can bind updated text for the same alias.
             // Never mutate the original decision or revive its consumed event.
             if(kind==='activityRenew'||(kind==='activityWindow' && policy.persona?.snapshot!==item.policy.persona?.snapshot)){
-                item.policy=policy;item.grant=operationId;
+                item.policy=policy;item.grant=operationId;item.controller=controller;
             }
             if(d.at!=null){
                 item.event={key:digest([owner,id,operationId]),at:d.at,cause:kind==='activityGrant'?'first':'window'};
@@ -200,12 +200,7 @@ class Activity {
     check(item){
         requireValid(!this.engine.closed && item?.state==='enabled' && item.policy.until>Date.now());
         const d=this.store.prior(item.grant);
-        const signer=this.domain.admission.client(item.controller);
-        const device=this.domain.device;
-        if(device)requireValid(d?.principal==='desktop:'+device.deviceId && item.owner===device.ownerId &&
-            signer?.keyVersion===device.keyVersion && this.domain.deviceActive());
-        requireValid(signer?.enrollmentState==='ENROLLED'&&signer.publicKeyFingerprint===this.domain.fingerprint&&
-            signer.implementationProfileId==='vcp_chat.c2.r3' && d?.scope==='personal-activity-v1' &&
+        requireValid(d?.scope==='personal-activity-v1' && this.domain.validSigner(d.controller,d.principal,item.owner) &&
             d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&
             d.storageId===this.core.store.storageId && d.workspace===this.core.workspace &&
             digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona,item.policy.contact==='owner-topic'?item.policy.recipient:undefined))===digest(item.policy));
@@ -219,14 +214,15 @@ class Activity {
         const grant=this.store.prior(item.id);
         const origin=this.topic(item);
         requireValid(item.policy.nativeOwner && item.policy.contact==='owner-topic' && grant?.share===true &&
-            grant.kind==='activityGrant' && grant.owner===item.owner && grant.controller===item.controller &&
+            grant.kind==='activityGrant' && grant.owner===item.owner && (grant.controller===item.controller || this.domain.recordedDecision(grant,item)) &&
             grant.topic===item.policy.recipient && grant.policy.recipient===grant.topic &&
             grant.policy.contact===item.policy.contact && grant.workspace===this.core.workspace &&
             grant.storageId===this.core.store.storageId && grant.domain===this.store.id &&
             cfg.activity===item.id && cfg.privateResult===true && cfg.persona===this.workPersona(item) &&
             work.conversation_id===origin.key && work.principal===origin.actor.principal);
         this.store.receipt(grant);
-        const actor=this.core.liveActor(grant.principal,'execute');
+        const authority=this.domain.daily ? this.store.prior(item.grant) : grant;
+        const actor=this.core.liveActor(authority.principal,'execute');
         const target=this.core.topic(actor,grant.workspace,grant.topic,'execute');
         requireValid(actor.kind==='desktop' && target.ownerType==='agent' && target.ownerId===item.owner &&
             !target.game && this.domain.permitted(actor,target));
@@ -300,7 +296,7 @@ class Activity {
         try {
             const grant=this.store.prior(item.id);
             if(grant?.kind==='activityGrant' && grant.owner===item.owner && grant.id===item.id &&
-                grant.controller===item.controller && grant.storageId===this.core.store.storageId &&
+                (grant.controller===item.controller || this.domain.recordedDecision(grant,item)) && grant.storageId===this.core.store.storageId &&
                 grant.workspace===this.core.workspace && grant.domain===this.store.id) topic.grantTopic=grant.topic;
         } catch { /* Diagnostics never gate an authorized turn. */ }
         return {topic,item};

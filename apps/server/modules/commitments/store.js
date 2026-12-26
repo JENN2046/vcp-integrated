@@ -16,7 +16,7 @@ class CommitmentStore {
 
     #boundSource;
     static emptyHead(binding) {
-        return digest({...(binding?.device && {source:digest(binding)}),commands:[],sources:[],responsibilities:[]});
+        return digest({...((binding?.device || binding?.profile) && {source:digest(binding)}),commands:[],sources:[],responsibilities:[]});
     }
 
     // No duplicate ledger. Bind receipts and business changes (including
@@ -48,11 +48,11 @@ class CommitmentStore {
         // Bind the cloud enrollment to the same independent anchor as its
         // receipts, including before the first signed command. The registry
         // itself supplies the authority ID. Existing KVM heads stay unchanged.
-        if(binding.device){
+        if(binding.device || binding.profile){
             const {authority,...source}=binding;
             this.#boundSource=digest(source);
         }
-        const version=authorityStore?3:2;
+        const version=binding.profile ? 4 : authorityStore?3:2;
         const db=this.db=new DatabaseSync(file);
         try {
             if (create) this.write(()=>{

@@ -26,7 +26,9 @@ function createCommitmentReview({ identityFor, confirm, cloud, transportFor=crea
             if (!identity) throw fail('R3_IDENTITY_REQUIRED');
             const transport=transportFor(origin,identity);
             const {session,client}=await transport.authenticate();
-            if (client.implementationProfileId!=='vcp_chat.c2.r3' || client.productionAdmission!=='DENIED')
+            if (client.implementationProfileId!==(cloud?.daily ? 'vcp_chat.r3.daily' : 'vcp_chat.c2.r3') ||
+                client.productionAdmission!=='DENIED' || (cloud?.daily && (client.r3DeviceId!==deviceId ||
+                    client.publicKeyFingerprint!==cloud.fingerprint || identity.fingerprint!==cloud.fingerprint)))
                 throw fail('R3_IDENTITY_REQUIRED');
             const post=proof=>{
                 if (!current()) throw fail('CORE_CONNECTION_CHANGED');

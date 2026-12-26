@@ -167,7 +167,12 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             throw Object.assign(fail('CORE_WORKSPACE_FORBIDDEN'), { status: 403 });
         }
         if (session.wsTicketVersion === 1 && !/^[0-9a-f-]{36}$/.test(session.deviceId || '')) throw fail('CORE_REMOTE_DEVICE_INVALID');
-        return { permissions: new Set(session.permissions), wsTicketVersion: session.wsTicketVersion === 1 ? 1 : 0,
+        const signer = session.responsibilitySigner;
+        const dailySigner = signer?.profile === 'vcp_chat.r3.daily' && session.permissions.includes('execute') &&
+            typeof signer.ownerId === 'string' && signer.ownerId.trim() &&
+            (signer.fingerprint === null || /^[a-f0-9]{64}$/.test(signer.fingerprint)) ?
+            {ownerId:signer.ownerId, fingerprint:signer.fingerprint, ...(signer.revokeOnly===true && {revokeOnly:true})} : null;
+        return { ...(dailySigner && {dailySigner}), permissions: new Set(session.permissions), wsTicketVersion: session.wsTicketVersion === 1 ? 1 : 0,
             deviceId: typeof session.deviceId === 'string' ? session.deviceId : null };
     };
     let permissions, remoteSession, storage, stored, pendingDevice;
@@ -570,9 +575,16 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 return open();
             }
         },
+        dailySigner() {
+            if (!remote || !remoteSession?.dailySigner || !remoteSession.deviceId || !runtime.canExecute() ||
+                runtime.closed || redoPairing || !currentMarker?.remote ||
+                currentMarker.storageId !== storageId || currentMarker.origin !== endpoint.origin ||
+                currentMarker.workspace !== workspace) return null;
+            return {...redoIdentity(), ...remoteSession.dailySigner, daily:true, title:'日用版 · 责任签署'};
+        },
         cloudSigner() {
             runtime.assertSharedAccess();
-            if ((!cloud && !pairedAdminEnabled) || !runtime.canExecute() || !remoteSession?.deviceId) throw fail('R3_IDENTITY_REQUIRED');
+            if ((!cloud && !pairedAdminEnabled && !runtime.dailySigner()) || !runtime.canExecute() || !remoteSession?.deviceId) throw fail('R3_IDENTITY_REQUIRED');
             const target = redoIdentity();
             return {target, post(url, options) {
                 runtime.assertSharedAccess();
@@ -819,9 +831,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             if (!descriptor.itemId || !descriptor.topicId) return { enabled: true, core: true };
             await runtime.define(descriptor);
             const status = await runtime.coreSingle.status(descriptor);
-            if (remote && reviewCommitment && runtime.canExecute() && descriptor.itemType === 'agent')
+            const daily=runtime.dailySigner();
+            if (remote && reviewCommitment && (!reviewCommitment.dailyOnly || daily?.ownerId===descriptor.itemId) &&
+                runtime.canExecute() && descriptor.itemType === 'agent')
                 status.commitmentIdentity = true;
-            if (cloud && status.commitmentIdentity && status.responsibilities && descriptor.itemId === cloud.ownerId)
+            if ((daily || cloud) && status.commitmentIdentity && status.responsibilities && descriptor.itemId === (daily || cloud).ownerId)
                 status.responsibilities = {...status.responsibilities, preciseRenew:true, signingOnly:true};
             return status;
         },

@@ -427,9 +427,10 @@ class CoreService {
                 !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId) {
                 frozen = { ...config };
                 // An interrupted ordinary stream keeps its unverified preview out of the reply slot.
-                if (this.commitments) frozen.replyRecovery = 'receipt-notice-v1';
+                const applies=!this.dailyResponsibilityOwner || topic.ownerId===this.dailyResponsibilityOwner;
+                if (this.commitments && applies) frozen.replyRecovery = 'receipt-notice-v1';
                 else if (!config.streamOutput) frozen.replyRecovery = 'daily-receipt-notice-v1';
-                if (this.commitments || this.remote?.isolatedEnrollment || this.commitmentUnavailable) {
+                if (applies && (this.commitments || this.remote?.isolatedEnrollment || this.commitmentUnavailable)) {
                     const { isProposal, readOnlyNow } = require('../modules/commitments');
                     if (isProposal(text)) frozen.proposalOnly = true;
                     if (readOnlyNow(text)) frozen.readOnlyNow = true;
@@ -1168,6 +1169,7 @@ class CoreService {
         router.post('/:workspace/:key/responsibilities', route(async (req,res)=>{
             const {actor,topic}=scope(req,'execute');
             if (actor.kind!=='desktop'||!this.commitments||this.runner.draining ||
+                (this.commitments.daily && req.get('host')!==new URL(this.commitments.daily.origin).host) ||
                 req.get('x-vcp-core-storage-id')!==this.store.storageId)
                 throw failure('RESPONSIBILITY_UNAVAILABLE',403);
             const path='/core/api/'+this.workspace+'/'+topic.key+'/responsibilities';
@@ -1201,7 +1203,7 @@ class CoreService {
             }
             const responsibilities=this.commitments?.visible(actor,topic);
             res.json({ ...(otherReviews && {otherReviews}), ...(responsibilities && { responsibilities }),
-                ...(this.commitmentUnavailable && { responsibilityUnavailable:true }),
+                ...(this.commitmentUnavailable && (!this.dailyResponsibilityOwner || topic.ownerId===this.dailyResponsibilityOwner) && { responsibilityUnavailable:true }),
                 works: list().map(({ principal,internalPhase, ...work }) => ({
                 ...work, ...(principal.startsWith('r3:') && { responsibilityWork:true }),
                 ...(internalPhase && { responsibilityPhase:internalPhase }),

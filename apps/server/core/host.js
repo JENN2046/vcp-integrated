@@ -117,6 +117,7 @@ function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, mo
                 authority:protocol.authority,logout:protocol.logout,assetRoot:require('node:path').join(__dirname,'../AdminPanel-Vue/dist')
             });
         }
+        if (env.VCP_CORE_R3_DAILY_SIGNERS) core.dailyResponsibilityOwner=env.VCP_CORE_R3_NATIVE_OWNER;
         let enrollmentFailure;
         if (env.VCP_CORE_R3_HOME && (!localEnrollment || env.VCP_CORE_R3_FINGERPRINT)) {
             try { require('../modules/commitments/host').attach(core,remoteOrigin,env); }
@@ -182,6 +183,10 @@ function startCoreHost({ app, r3AdminTlsIngress, chat, listenHost, serverKey, mo
         } else if (env.VCP_CORE_R3_STATUS_IPC === '1' && env.VCP_CORE_R3_HOME && process.send &&
             !env.VCP_CORE_PUBLIC_ORIGIN && !env.VCP_CORE_TRUSTED_CLIENT_REGISTRY) {
             core.closeIsolatedStatus = require('../modules/commitments/health').listen(core, env.VCP_CORE_R3_FINGERPRINT);
+        }
+        if (core.remote.dailySigners) {
+            if (pluginManager) pluginManager.scopedChatRoomViewer = true;
+            core.clientEnvironment = require('./clientEnvironment').forOwner(core, core.remote.dailySigners.ownerId);
         }
         bindAdmin();
         core.remoteDesktopRouter = core.remote.router('desktop');

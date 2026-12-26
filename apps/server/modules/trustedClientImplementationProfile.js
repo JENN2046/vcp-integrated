@@ -6,6 +6,7 @@ const PROFILES = Object.freeze({
     activation: 'TEST_ONLY'
   }),
   // Separate audience. Never admitted to production tools or WebSocket claims.
+  'vcp_chat.r3.daily': Object.freeze({id:'vcp_chat.r3.daily', activation:'RESPONSIBILITY_ONLY'}),
   'vcp_chat.c2.r3': Object.freeze({
     id: 'vcp_chat.c2.r3',
     activation: 'ISOLATED_RESEARCH_ONLY'

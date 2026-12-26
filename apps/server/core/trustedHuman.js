@@ -55,12 +55,12 @@ function createTrustedHuman({ origin, env, pluginManager, workspace }) {
     return createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets });
 }
 
-function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets = null, isolatedResearch = false, researchDeviceId }) {
+function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, workspace, approvalTargets = null, isolatedResearch = false, researchDeviceId, daily = false }) {
     const authority = new ApprovalReceiptAuthority();
     const enrollmentIntents = new WeakSet();
     const admission = new HumanClientAdmission({
         authority, store, trustedHostOrigin: origin,
-        httpRoot: publicRoot, isolatedResearch, researchDeviceId,
+        httpRoot: publicRoot, isolatedResearch, researchDeviceId, daily,
         humanIntentVerifier: event => enrollmentIntents.delete(event.context)
             && event.context.id === event.exactTarget && event.decision === 'approve'
     });
@@ -71,9 +71,11 @@ function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, w
             throw Object.assign(Error(), { code: 'TRUSTED_CLIENT_PATH_MISMATCH' });
         }
     };
+    const occupied = () => store.snapshot().clients.some(c => !daily ||
+        c.publicKeyFingerprint === fingerprint || (c.r3DeviceId === researchDeviceId && c.enrollmentState === 'ENROLLED'));
     router.post('/enrollments', (req, res) => {
         const key = importPublicKey(req.body?.publicKeySpki);
-        if (key.fingerprint !== fingerprint || store.snapshot().clients.length !== 0) {
+        if (key.fingerprint !== fingerprint || occupied()) {
             return res.status(403).json({ error: { code: 'TRUSTED_CLIENT_NOT_PROVISIONED' } });
         }
         const enrollment = admission.begin(req.body, fingerprint);
@@ -87,7 +89,7 @@ function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, w
         requireSignedPath(req, '/enrollments/' + req.params.id + '/claim');
         // First claim wins even if competing challenges for the same key
         // were issued. Never silently re-enroll a revoked identity.
-        if (store.snapshot().clients.length !== 0) {
+        if (occupied()) {
             return res.status(403).json({ error: { code: 'TRUSTED_CLIENT_NOT_PROVISIONED' } });
         }
         const session = admission.claim(req.params.id, req.body);
@@ -96,7 +98,7 @@ function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, w
     router.post('/sessions/challenge', (req, res) => {
         const key = importPublicKey(req.body?.publicKeySpki);
         const client = store.snapshot().clients.find(row => row.publicKeyFingerprint === key.fingerprint);
-        if (!client) return res.status(404).json({ error: { code: 'TRUSTED_CLIENT_NOT_ENROLLED' } });
+        if (!client || (daily && (key.fingerprint !== fingerprint || client.r3DeviceId !== researchDeviceId))) return res.status(404).json({ error: { code: 'TRUSTED_CLIENT_NOT_ENROLLED' } });
         return res.json(admission.sessionChallenge(client.clientEnrollmentId));
     });
     router.post('/sessions/authenticate', (req, res) => {
@@ -118,7 +120,7 @@ function createTrustedHumanRouter({ origin, store, fingerprint, pluginManager, w
     }
     // The isolated signer can only enroll, authenticate and revoke here.
     // It never gets a general approval or plugin authority.
-    if (isolatedResearch) {
+    if (isolatedResearch || daily) {
         router.use(rejectRequest);
         return { router, mountPath, admission, ...(researchDeviceId && {deviceId:researchDeviceId}) };
     }

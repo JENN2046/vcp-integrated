@@ -13,6 +13,8 @@ export function needsAttention(item) {
 
 export function shouldSuggest(data) {
     if (data.observerOnly || !data.candidate || data.mode !== 'offer') return false;
+    if (typeof data.suggested === 'boolean') return data.suggested;
+    // Compatibility for older Core builds without a display decision.
     const text = data.candidate.text.replace(/“[^”]*”|「[^」]*」|"[^"]*"|\x60[^\x60]*\x60/gu,' ');
     if (/(?:不要|取消|不再|不用|无需|别)(?:再|继续)?(?:长期|持续|跟踪|跟进|等待|启动后台)/u.test(text)) return false;
     // An execution restriction alone is not an offer of ongoing work.

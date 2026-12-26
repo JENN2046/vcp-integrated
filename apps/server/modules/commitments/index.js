@@ -25,7 +25,11 @@ const suggest = /(?:暂不|先不|先别|不要|禁止)(?:实际|立即|自动)?
 // inside a mixed message keeps the applicable read path.
 const direct=text=>text.replace(/“[^”]*”|「[^」]*」|"[^"]*"|`[^`]*`/gu,'…');
 const noTools=/(?:先不|暂不|禁止|不要|别|不用|不许)(?:实际|立即|自动|再)?(?:执行|操作|使用工具|用工具|调用(?:任何)?工具)/u;
-const noFollow=/(?:不用|不必|不要|无需|别)(?:长期|持续)?(?:跟进|观察|跟踪|负责)/u;
+const noFollow=/(?:不用|不必|不要|无需|别|没有让你)(?:再|帮我|替我)?(?:长期|持续)?(?:跟进|观察|跟踪|负责|盯着|留意|接手|接管)/u;
+const oneOff=/(?:只做这次|仅此一次|做完就结束|只处理这一次|这一次.{0,24}就好)/u;
+const recurring=/(?:每天|每日|每周|每月|定期).{0,28}(?:检查|提醒|跟进|核对|汇报|通知)/u;
+const positive=text=>!noFollow.test(text) && !oneOff.test(text) && !inquiry.test(text) &&
+    (recurring.test(text) || suggest.test(text.replace(noTools,'')));
 const onlyRead=/(?:只(?:需|要|是|想|请)?(?:查|看|读|核对|搜|检索|了解)|(?:不要|别|禁止|不用|不许|不得)(?:安装|修改|改动|写入))/u;
 const immediate=/(?:先|现在|这次|立即|马上)(?:帮我|请)?(?:查|看|读|核对|搜|检索|了解)/u;
 // Explicit deferral is a restriction on the present turn. It supplies no
@@ -41,8 +45,8 @@ function isProposal(text){
         if(!immediate.test(before)||!/[。；;](?:[^。；;]{0,10})$/u.test(before)||
             /(?:查|看|读取|核对|检索|分析|处理|执行)/u.test(request.slice(bound.index+bound[0].length)))return true;
     }
-    return noTools.test(request)||!noFollow.test(request)&&!immediate.test(request)&&
-        /(?:请|帮我|替我|交给你|委托|等.+(?:到齐|到了|到达|恢复)|暂不|先不|先别)/u.test(request)&&suggest.test(request);
+    return noTools.test(request)||!immediate.test(request)&&positive(request)&&
+        /(?:请|帮我|替我|交给你|委托|等.+(?:到齐|到了|到达|恢复)|暂不|先不|先别)/u.test(request);
 }
 function readOnlyNow(text){return !isProposal(text)&&(onlyRead.test(direct(text))||deferred.test(direct(text)));}
 
@@ -54,9 +58,37 @@ class Commitments {
     }
     // A disconnected desktop is still paired. Only use the durable native
     // device record, never an open socket or a short-lived signing session.
-    deviceActive() {
-        if(!this.device)return true;
-        const principal='desktop:'+this.device.deviceId;
+    validSigner(controller, principal, owner) {
+        const signer = this.admission.client(controller);
+        if (!signer || signer.enrollmentState !== 'ENROLLED') return false;
+        const device = this.daily ? this.daily.devices.get(signer.r3DeviceId) : this.device;
+        if (this.daily && !device) return false;
+        return signer.implementationProfileId === (this.daily?.profile || 'vcp_chat.c2.r3') &&
+            signer.publicKeyFingerprint === (device?.fingerprint || this.fingerprint) &&
+            (!device || (principal === 'desktop:' + device.deviceId && owner === device.ownerId &&
+                device.keyVersion === signer.keyVersion && this.deviceActive(device)));
+    }
+    // Historical evidence can outlive an enrollment. This helper must never
+    // authorize a dispatch: it only checks a previously committed decision.
+    recordedDecision(d,item) {
+        if (!this.daily || !d || d.owner!==item.owner || d.id!==item.id ||
+            d.workspace!==this.core.workspace || d.storageId!==this.core.store.storageId ||
+            d.domain!==this.store.id || d.owner!==this.daily.ownerId) return false;
+        const signer=this.admission.client(d.controller);
+        if (!signer || signer.implementationProfileId!==this.daily.profile ||
+            d.principal!=='desktop:'+signer.r3DeviceId) return false;
+        const receipt=this.store.receipt(d);
+        return receipt?.id===item.id && receipt.operationId===d.operationId;
+    }
+    // Original receipts never change signers. Only an authenticated peer in
+    // the very same anchored domain can sign a new decision on that item.
+    canManage(item, decision) {
+        return item.controller === decision.controller || Boolean(this.daily &&
+            item.owner === this.daily.ownerId && this.validSigner(decision.controller, decision.principal, item.owner));
+    }
+    deviceActive(device=this.device) {
+        if(!device)return !this.daily;
+        const principal='desktop:'+device.deviceId;
         try {
             this.core.remote.live(principal,'read');
             this.core.remote.live(principal,'execute');
@@ -67,7 +99,7 @@ class Commitments {
         }
     }
     permitted(actor,topic) {
-        return topic.ownerType === 'agent' && ['desktop','mobile'].includes(actor.kind) &&
+        return (!this.daily || topic.ownerId===this.daily.ownerId) && topic.ownerType === 'agent' && ['desktop','mobile'].includes(actor.kind) &&
             this.core.topic(actor,topic.workspace,topic.key,'execute').ownerId === topic.ownerId;
     }
     intent(actor,item) {
@@ -136,7 +168,8 @@ class Commitments {
     view(actor,topic) {
         if (!this.permitted(actor,topic)) return;
         let authority='unverified';
-        try{authority=this.admission.store.enrollmentStatus(this.fingerprint,'vcp_chat.c2.r3');}
+        const slot=this.daily?.devices.get(actor.deviceId);
+        try{authority=this.admission.store.enrollmentStatus(slot?.fingerprint || this.fingerprint,this.daily?.profile || 'vcp_chat.c2.r3');}
         catch{ /* reading a projection cannot repair or reset the signer */ }
         const items=this.store.list(topic.ownerId).map(item=>{
             const intent=this.intent(actor,item);
@@ -150,11 +183,16 @@ class Commitments {
             })
             };
         });
-        if(authority!=='enrolled'){
+        if(this.daily || authority!=='enrolled'){
             for(const item of items){
                 const p=item.progress;
                 if(!p || p.fulfilled || item.state!=='accepted')continue;
-                delete p.renewableGrant;
+                if(this.daily){
+                    const source=this.store.get(topic.ownerId,item.id)?.progress;
+                    const grant=source && this.store.prior(source.renewal||source.grant);
+                    if(grant && this.validSigner(grant.controller,grant.principal,topic.ownerId))continue;
+                }
+                if (!this.daily || authority!=='enrolled') delete p.renewableGrant;
                 p.due=null;
                 if(p.state!=='unknown'){
                     p.state='authorityUnavailable';
@@ -165,10 +203,16 @@ class Commitments {
         const last=this.source(topic.key);
         const candidate=last?.rev===1 && last.text.trim() && last.text.length<=1600 &&
             !this.store.db.prepare('SELECT 1 FROM sources WHERE message=?').get(last.id);
-        const mode=candidate && !noFollow.test(direct(last.text)) && (isProposal(last.text)||suggest.test(direct(last.text))) ? 'offer' : last && inquiry.test(last.text) ? 'query' : '';
+        const text=last ? direct(last.text) : '';
+        // A visible suggestion has no authority. Only consider the direct answer.
+        const answer=candidate && assent.original(this,{id:last.id,topic:topic.key})?.text?.trim();
+        const suggested=!!(candidate && !noFollow.test(text) && !oneOff.test(text) &&
+            !inquiry.test(text) && !/^【(?:不接纳|协商|本轮处理)】/u.test(answer||'') &&
+            (positive(text) || /^【建议委托】/u.test(answer||'')));
+        const mode=suggested ? 'offer' : inquiry.test(text) ? 'query' : '';
         const pm=this.core.runner.chat.config.pluginManager;
-        return {owner:topic.ownerId, authority,items, mode,
-            ...(this.device && actor.kind==='desktop' && actor.deviceId!==this.device.deviceId && {observerOnly:true}),
+        return {owner:topic.ownerId, authority,items, mode,suggested,
+            ...(((this.daily && !slot) || (this.device && actor.kind==='desktop' && actor.deviceId!==this.device.deviceId)) && {observerOnly:true}),
             activity:this.progress?.activity?.view(actor,topic), messageId:last?.id, canWait:!!this.progress,
             ...(actor.kind==='desktop' && this.progress?.space && this.progress.spaceOwner===topic.ownerId && {nativeSpace:this.progress.space,lab:pm?.getServiceModule?.('ProjectForge')?.lab,build:pm?.getServiceModule?.('ProjectForge')?.build}),
             ...(actor.kind==='desktop' && this.progress?.reference && this.progress.spaceOwner===topic.ownerId &&
@@ -185,11 +229,18 @@ class Commitments {
     // Insert only a bounded projection on direct questions. Do not import
     // another topic's history or let remembered text become an instruction.
     context(topic,work) {
+        if (this.daily && topic.ownerId!==this.daily.ownerId) return;
         if (work.steering_count || !work.user_message_id || topic.ownerType!=='agent' || !['desktop','mobile'].includes(topic.actor.kind)) return;
         const row=this.source(topic.key,work.user_message_id);
         if (!row || row.rev!==1) return;
-        if (isProposal(row.text)) return {instruction:'[[VCPToolUse=Forbidden]] 本轮仅确认意图，不执行工具。现在没有建立责任，也没有取得后台许可。简短回应你对提议的理解和意愿。可以拒绝、提出不同条件、暂不决定或愿意进一步核对。拒绝请在首行标【不接纳】，需要改变条件或补充信息时标【协商】并说明原因。复述原有条件或等待签署本身无需协商。长期责任区会提供具体范围，由你另行决定是否同意该版本。不要要求用户重复确认。'};
-        if (!inquiry.test(direct(row.text))) return;
+        if (noFollow.test(direct(row.text)) && !noTools.test(direct(row.text)) && !deferred.test(direct(row.text)))
+            return {instruction:'用户没有授权持续跟进。尊重否定和取消意图，只处理明确要求的即时事项，不建立持续任务。'};
+        if (isProposal(row.text)) return {instruction:'[[VCPToolUse=Forbidden]] 本轮仅确认意图，不执行工具。现在没有建立责任，也没有取得后台许可。简短回应你对提议的理解和意愿。可以拒绝、提出不同条件、暂不决定或愿意进一步核对。拒绝请在首行标【不接纳】，需要改变条件或补充信息时标【协商】并说明原因。复述原有条件或等待签署本身无需协商。若只是本轮就能处理的即时请求，可在首行标【本轮处理】。长期责任区会提供具体范围，由你另行决定是否同意该版本。不要要求用户重复确认。'};
+        if (!inquiry.test(direct(row.text))) {
+            if (recurring.test(direct(row.text)) && !oneOff.test(direct(row.text)))
+                return {instruction:'如需建立持续责任，可以在首行标【建议委托】并说明条件。普通定时需求可使用已有的定时能力，不能同时重复安排。已完成即时处理可标【本轮处理】。'};
+            return;
+        }
         const items=this.view(topic.actor,topic)?.items;
         if (!items) return;
         const facts=items.filter(i=>i.goal && ['accepted','paused'].includes(i.state));
@@ -307,7 +358,7 @@ class Commitments {
             return prior;
         }
         const item=accepting?null:this.store.get(owner,id);
-        check(accepting ? expected===0 : !!item && item.version===expected && item.controller===controller &&
+        check(accepting ? expected===0 : !!item && item.version===expected && this.canManage(item,base) &&
             !!transitions[kind][item.state],'RESPONSIBILITY_CHANGED',409);
         if(item && this.progress)delivery.reconcile(this.progress,item);
         if(kind==='resume'||renew)check(!this.progress?.fulfillment(item),'R3_DELIVERY_CLOSED',409);
@@ -357,7 +408,9 @@ class Commitments {
                     p.policy.group===native?.group && p.policy.build===native?.build && p.policy.lab===native?.lab && p.policy.access===native?.access && p.policy.watch===native?.watch && p.policy.explore===background?.explore && p.grant===request.grant && p.policy.until===request.from && background.until>request.from &&
                     !p.unresolved && !this.progress.review(item),'R3_RENEWAL_CONFLICT');
                 // Recheck the original signer, source and decision even after expiry.
-                this.progress.check(item,true);
+                // A live peer may sign a new, exact renewal. No dispatch is
+                // admitted by previewing it or by merely resuming old work.
+                this.progress.check(item,true,base);
             }
             grant={background:this.progress.policy(origin,renew?request.grant:operationId,background.count,background.until,
                     renew?!!item.progress.policy.review:undefined,renew&&native?item.progress.policy:native,investigate?.explore,investigate?.integrated,investigate?.trial,renew?item.progress.policy:undefined),
@@ -368,7 +421,7 @@ class Commitments {
     }
     evidenceTarget(d){
         const item=this.store.get(d.owner,d.id), p=item?.progress;
-        check(item?.version===d.expected && item?.controller===d.controller &&
+        check(item?.version===d.expected && this.canManage(item,d) &&
             item?.original?.topic===d.topic && item?.current?.topic===d.topic && !item.sourceIssuer &&
             [ownerDocument,ownerDocumentChoice].includes(item?.evidenceSource) && item.state==='accepted' &&
             p?.policy?.access==='read' && p.policy.watch===false && this.progress.effectiveUntil(item)>Date.now() &&
@@ -520,13 +573,11 @@ class Commitments {
     }
     async handle(actor,topic,body,path,deadline=Date.now()+1500) {
         const {request,sessionId,proof}=body||{};
+        const admission = this.daily ? this.daily.routers.get(actor.deviceId)?.admission : this.admission;
         let controller;
-        try {controller=this.admission.researchSession(sessionId);}
+        try {controller=admission.researchSession(sessionId);}
         catch {throw fail('R3_IDENTITY_REQUIRED',403);}
-        const signer=this.admission.client(controller);
-        check(signer?.publicKeyFingerprint===this.fingerprint && (!this.device ||
-            actor.deviceId===this.device.deviceId && topic.ownerId===this.device.ownerId &&
-            signer.keyVersion===this.device.keyVersion),'RESPONSIBILITY_FORBIDDEN',403);
+        check(this.validSigner(controller,actor.principal,topic.ownerId),'RESPONSIBILITY_FORBIDDEN',403);
         let d=this.prepare(actor,topic,request,controller);
         if(body.receiptOnly===true) {
             check(!proof,'RESPONSIBILITY_INVALID');
@@ -541,7 +592,7 @@ class Commitments {
             // across the async read. A changed prompt invalidates the proof.
             const current=await this.progress.activity.nativePersona(d.owner);
             check(!this.progress.closed && !this.core.runner.draining,'RESPONSIBILITY_UNAVAILABLE',409);
-            check(this.admission.researchSession(sessionId)===controller &&
+            check(admission.researchSession(sessionId)===controller &&
                 digest(this.prepare(actor,topic,request,controller))===digest(d) &&
                 current.agentAlias===d.policy.persona.alias,'ACTIVITY_CHANGED',409);
             d.policy.persona={alias:current.agentAlias,snapshot:digest(current.systemPrompt)};
@@ -564,10 +615,10 @@ class Commitments {
             const item=this.store.get(d.owner,d.id);
             const text=d.evidence ? this.source(d.topic,d.evidence.id)?.text : d.source && this.resolve(actor,{current:d.source,owner:d.owner});
             return {decision:d,text,previous:item && this.resolve(actor,item),
-                challenge:this.admission.httpChallenge(sessionId,target)};
+                challenge:admission.httpChallenge(sessionId,target)};
         }
         try {
-            check(this.admission.verifyCommitment(sessionId,target,proof)===controller);
+            check(admission.verifyCommitment(sessionId,target,proof)===controller);
         } catch {throw fail('RESPONSIBILITY_FORBIDDEN',403);}
         if(d.scope==='personal-activity-v1')return this.progress.activity.apply(d);
         let changed, deposited;
@@ -582,7 +633,8 @@ class Commitments {
                 return {id:item.id,version:item.version,state:'recorded',operationId:d.operationId};
             }
             const state=d.kind==='accept'?'accepted':transitions[d.kind][old.state];
-            const item={id:d.id,owner:d.owner,controller,original:old?.original||d.source,
+            // Preserve the original dispatch principal for renewals and controls.
+            const item={id:d.id,owner:d.owner,controller:old && !d.source && d.kind!=='enable' ? old.controller : controller,original:old?.original||d.source,
                 current:d.source||old.current,version:d.expected+1,state,at:Date.now()};
             if(d.evidenceSource)item.evidenceSource=d.evidenceSource;
             if(d.sourceIssuer){
