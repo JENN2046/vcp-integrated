@@ -158,6 +158,7 @@ module.exports = function() {
                 ...rawBody,
                 memo: {
                     ...(Object.hasOwn(rawMemo, 'summaryPrompt') ? {} : { summaryPrompt: existingConfig.memo.summaryPrompt }),
+                    reasoningEffortByAgent: existingConfig.memo.reasoningEffortByAgent,
                     ...rawMemo
                 }
             });
@@ -179,6 +180,7 @@ module.exports = function() {
                 message: 'OneRing 配置已保存，运行中插件会通过 chokidar 自动热加载。'
             });
         } catch (error) {
+            if (error instanceof TypeError) return res.status(400).json({ success: false, error: '摘要推理强度无效' });
             console.error('[FinalContext] Failed to save OneRing config:', error);
             res.status(500).json({ success: false, error: '保存 OneRingConfig.json 失败', details: error.message });
         }

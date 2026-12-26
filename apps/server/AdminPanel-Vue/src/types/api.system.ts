@@ -346,6 +346,7 @@ export interface MultiModalConfigResponse {
 }
 
 export interface OneRingMemoConfig {
+  reasoningEffortByAgent?: Record<string, string>;
   enabled: boolean;
   autoGenerate: boolean;
   updateIntervalMinutes: number;
@@ -369,6 +370,15 @@ export interface OneRingConfig {
 }
 
 export interface OneRingMemo {
+  usage?: {
+    requestedEffort: string | null;
+    calls: number;
+    durationMs: number;
+    inputTokens: number | null;
+    cachedInputTokens: number | null;
+    outputTokens: number | null;
+    reasoningTokens: number | null;
+  };
   agentName: string;
   summary: string;
   generatedAt?: string | null;

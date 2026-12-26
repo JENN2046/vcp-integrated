@@ -369,9 +369,7 @@ import {
 import { askConfirm } from "@/platform/feedback/feedbackBus";
 import { showMessage } from "@/utils";
 
-const effortLabels: Record<string, string> = {
-  "": "跟随模型", minimal: "极简 · minimal", low: "轻量 · low", medium: "适中 · medium", high: "深入 · high",
-};
+import { effortLabels } from "@/utils/effortLabels";
 const isLoading = ref(true);
 const isSaving = ref(false);
 const isPreviewing = ref(false);

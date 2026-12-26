@@ -25,6 +25,9 @@ function fixture() {
             if (name === './OneRingDB.js') return {};
             if (name === './nativeState') return () => '/fixture-memos';
             if (name === '../../modules/requestExecutionContext') return execution;
+            if (name === '../../modules/chatReasoningEffort' || name === '../../modules/contextBudget') {
+                return require(path.resolve(path.dirname(filename), name));
+            }
             return require(name);
         }
     };
