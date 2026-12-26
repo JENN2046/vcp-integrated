@@ -1396,10 +1396,18 @@ test('personal project: signed owner creates, experiments, revises and reads bac
         readCode,tool('RunExperiment',probe),
         tool('Develop',{...probe,hypothesis:'triple',design:'check("a",1,3); check("b",2,6);',operation:'repair',target:'x*2',content:'x*3'}),
         readCode,tool('RunTests'),quiet]);
+    const db=f.core.store.db,past=Math.floor(fs.statSync(root).birthtimeMs)-10000;
+    db.exec("INSERT INTO conversations VALUES('historical','personal','another')");
+    db.prepare("INSERT INTO works(id,conversation_id,principal,request_id,status,admitted_seq,frozen_config_json,created_at) VALUES ('earlier-work','historical','desktop:elsewhere','old','review_required',1,?,?)")
+        .run(JSON.stringify({toolBindings:{ProjectForge:randomUUID()}}),past-500);
+    db.exec("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES ('hold','earlier-work','ProjectForge','unknown')");
+    db.prepare("INSERT INTO idempotency_receipts VALUES ('internal:work-advice-v1','notice_earlier-work','sample',?)")
+        .run(JSON.stringify({at:past,status:'review_required',workId:'earlier-work'}));
     await act(creative());
     for(let i=0;i<500&&!item().outcome;i++)await sleep(100);
     const rows=f.core.store.db.prepare('SELECT status,error_code,result_json FROM work_invocations WHERE work_id=?').all(works()[0].id);
     assert.equal(item().outcome,'quiet',JSON.stringify([rows,provider.calls.map(c=>JSON.stringify(c.messages.at(-1)).slice(-200))]));
+    assert.equal(db.prepare("SELECT status FROM work_invocations WHERE id='hold'").get().status,'unknown');
     assert.equal(rows.length,6);
     assert.ok(rows.every(r=>r.status==='returned'&&r.result_json===null));
     const claims=f.core.store.db.prepare('SELECT effect_scope_json FROM work_invocations WHERE work_id=? ORDER BY rowid').all(works()[0].id);
