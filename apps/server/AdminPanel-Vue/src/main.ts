@@ -38,7 +38,11 @@ setAuthExpiredListener(() => {
 				redirect: redirectTarget,
 			},
 		})
-		.catch(() => undefined);
+		.catch(() => {
+			// The protected SPA login chunk may itself require a valid session.
+			// Use the existing public login page if the router cannot load it.
+			window.location.replace("/AdminPanel/login.html");
+		});
 });
 
 // 注册全局指令
