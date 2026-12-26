@@ -1257,7 +1257,9 @@ class OneRingPreprocessor {
             ...(snapshotEditTimestampBindings.boundTimestampsByIndex || {}),
             ...(clientTimestampBindings.boundTimestampsByIndex || {})
         };
-        timelineStrategy.scheduleTimestampCorrections?.(agentName, frontendSource, clientTimestampBindings.verifiedBindings, 'normal-client-hash');
+        // The native correction job also INSERTs missing history, including rendered
+        // workspace hints. Live still uses the verified timestamps for ordering above.
+        if (!live) timelineStrategy.scheduleTimestampCorrections?.(agentName, frontendSource, clientTimestampBindings.verifiedBindings, 'normal-client-hash');
         patchMessages = this._markTimelineBindings(
             patchMessages,
             messages,
@@ -1271,7 +1273,7 @@ class OneRingPreprocessor {
         // ── 5. 跨端历史补全：先基于统一时间线元数据判定注入点，最后再统一写 OneRing 尾标 ──
         if (allowPatch && !onlyMode && !recordOnly) {
             try {
-                patchMessages = this._doHashOnlyTimestampPatch(patchMessages, agentName, frontendSource, maxBlocks);
+                patchMessages = this._doHashOnlyTimestampPatch(patchMessages, agentName, frontendSource, maxBlocks, current?.cleanText);
                 summaryStats.injected += patchMessages.__oneRingInjectedCount || 0;
             } catch (e) {
                 console.error('[OneRing] Patch error, using timestamped post messages:', e.message);
@@ -1388,7 +1390,7 @@ class OneRingPreprocessor {
      * 将 hash 缺失的块按时间戳合并补入上下文。
      * 不再使用 Levenshtein fuzzy，避免普通补齐路径阻塞主线程或误判轻微编辑。
      */
-    _doHashOnlyTimestampPatch(messages, agentName, frontendSource, maxBlocks) {
+    _doHashOnlyTimestampPatch(messages, agentName, frontendSource, maxBlocks, currentText) {
         const histMsgs = messages.filter(m => m.role === 'user' || m.role === 'assistant');
         const remaining = Math.max(0, maxBlocks - histMsgs.length);
         if (remaining <= 0) return isOneRingTimeInsertEnabled()
@@ -1417,6 +1419,8 @@ class OneRingPreprocessor {
             }
             return acc;
         }, { user: [], assistant: [], hashes: { user: new Set(), assistant: new Set() } });
+        // The current rendered block can include extra workspace instructions.
+        if (currentText) postKeysByRole.hashes.user.add(fuzzy.normalizedHashFromKey(fuzzy.normalize(currentText)));
         const dbCandidates = dbHistory
             .map(item => {
                 const key = fuzzy.normalize(item.content);

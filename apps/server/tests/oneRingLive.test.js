@@ -26,9 +26,15 @@ test('Core Live records only admitted text and final replies across topics, incl
         execution.bindCurrentOwnerInput('unrelated', 'other input');
         assert.equal(execution.currentOwnerInput(), null);
         execution.bindCurrentOwnerInput(id, text);
-        const result = await ring.processMessages([{ role: 'system', content: prompt }, ...history], {
+        const messages = [{ role: 'system', content: prompt }, ...history];
+        const packet = require('../Plugin/NativeSync/mobile/nativePacket').nativePacket(messages.map((m, i) =>
+            i ? { ...m, __vcpchatTimestampMeta: { messageId: id+i, timestamp: Date.now() + (id === 'A' ? -5000 : 1000) + i } } : m
+        ), null, id, {});
+        const result = await ring.processMessages(packet.messages, {
+            vcpchatExtensions: packet.vcpchatExtensions,
             ONERING_RECORD_ONLY: 'false', ONERING_USER_NAME: 'Tester'
         });
+        await new Promise(resolve => setImmediate(resolve));
         const meta = ring.extractMetaFromMessages(result);
         assert.ok(meta.turnId);
         await ring.recordAIResponseWithMeta(meta, reply, { completed: true });
@@ -37,6 +43,8 @@ test('Core Live records only admitted text and final replies across topics, incl
     const oldPair = [{role:'user', content:'PREVIOUS question'}, {role:'assistant', content:'PREVIOUS answer'}];
     const first = await turn('A', 'fresh apple', [...oldPair, {role:'user',content:'fresh apple + INJECTED'}], 'bright orchard');
     assert.match(first, /PREVIOUS/);
+    assert.equal(first.split("fresh apple").length, 2);
+    assert.equal(db.getRecentMessages(agent, 10).length, 2);
     const second = await turn('B', 'next turn', [{role:'user',content:'next turn'}], 'done');
     assert.match(second, /fresh apple/);
     assert.match(second, /bright orchard/);
