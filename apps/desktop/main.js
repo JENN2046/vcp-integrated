@@ -1239,7 +1239,6 @@ const trustedApprovalDelivery = createTrustedApprovalDelivery({
 async function prepareHumanClientIdentity(daily=null) {
     const signing=daily || signatureCloud;
     const responsibility=!!daily || isolatedR3;
-    const profile=daily ? dailyRoot : APP_DATA_ROOT_IN_PROJECT;
     if (humanIdentityPromptOpen) return;
     humanIdentityPromptOpen = true;
     try {
@@ -1274,6 +1273,9 @@ async function prepareHumanClientIdentity(daily=null) {
         if (confirmation.response !== 1 || window.isDestroyed()) return;
         const current = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
         if (current?.origin !== connection.origin || !current.configured) return;
+        const profile = daily && !daily.revokeOnly && process.platform==='win32'
+            ? await require('./modules/services/trustedConversation/isolatedEnrollment.cjs').windowsDailyProfile(dailyRoot)
+            : daily ? dailyRoot : APP_DATA_ROOT_IN_PROJECT;
         const identity = daily?.revokeOnly ? await dailyIdentity().existing(connection.origin) : responsibility
             ? await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
                 .desktopIdentity(profile, daily ? dailyIdentity() : getHumanClientIdentity(), connection.origin)

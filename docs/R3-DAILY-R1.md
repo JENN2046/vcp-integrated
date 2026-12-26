@@ -18,6 +18,6 @@
 3. 仅限服务账户，配置既有 VCP_CORE_DATA_DIR、VCP_CORE_WORKSPACE、VCP_CORE_R3_HOME、VCP_CORE_R3_ANCHOR、VCP_CORE_R3_PERSISTENT=1、VCP_CORE_R3_NATIVE_OWNER、VCP_CORE_R3_NATIVE_SPACE 和 VCP_CORE_R3_REVIEW_MODEL。R3 与原工具审批不共用目录。工作区目录必须私有，责任库与防回滚锚的父目录须已存在且在不同的持久文件系统上。核对磁盘挂载与开机依赖，未挂载不能在根盘自动建锚。
 4. 服务专属环境变量 VCP_CORE_R3_DAILY_SIGNERS 为一至两个登记对象组成的 JSON 数组。每项为 origin、workspace、storageId、ownerId、deviceId、fingerprint，须核对已配对设备及明确授权的主体。不得以显示名推断身份。首次可用 null 指纹仅开放本机准备。禁止混用隔离实例登记参数。
 5. 先以 Node 24 执行 scripts/provision-daily-r3.cjs check，停派并离线复查后，仅首次新建时执行 create。已有记录、路径不符、数据库或锚丢失均停止并核查。不得以 create 恢复旧实例。部署前后都要运行 scripts/core_update_idle.py 的 require_idle，保留待核对和未知回执。
-6. 在日用责任工作台，由本人准备本机签署身份。仅核对原机 .vcp-core/enrollment.public.json 公开绑定，不提取私钥。更新对应指纹并在空闲时加载，刷新后由本人登记。两端分别完成。签署身份只用于责任及自主活动，不能签通用工具审批。
+6. 在日用责任工作台，由本人准备本机签署身份。仅核对原机 .vcp-core/enrollment.public.json 公开绑定（Windows 日用版新建时在 .vcp-core/.vcp-human-client/enrollment.public.json，已有指纹仍按旧位置核验），不提取私钥。更新对应指纹并在空闲时加载，刷新后由本人登记。两端分别完成。签署身份只用于责任及自主活动，不能签通用工具审批。
 7. 核对旧端共存、同源登录、跨话题修订、并发与丢包、重启、自主权限撤销和同一交付只出现一次。单独复核两端签署人来源与权限。过期、失配、撤销时停止依赖该授权的派工。明确的同范围续签可以由有效设备确认。未结清的工作先核对，不发第二次。
 8. 回退前同时阻止新的入口与派工，验证旧版本读取最新状态。按原托管方式切回兼容代码与入口，保留所有更新后的记录及凭据。若无法兼容，停止派工，保持新事实，不能恢复旧库覆盖当前数据。不得因启动失败自动重置登记或签名密钥。

@@ -53,7 +53,7 @@ async function desktop(t) {
     };
     const dialogs=[];
     const mainContext = {
-        APP_DATA_ROOT_IN_PROJECT:root, path, URL, process:{env:{}},
+        APP_DATA_ROOT_IN_PROJECT:root, path, URL, process:{env:{},platform:process.platform},
         require:name=>name==='electron'?{safeStorage}:load(name),
         humanClientIdentity:null, dailyClient:null, dailyBusy:false, humanIdentityPromptOpen:false,
         mainWindow:{isDestroyed:()=>false}, signatureCloud:null, isolatedR3:false,
@@ -111,7 +111,8 @@ test('normal paired desktop follows its Core signer role without inheriting admi
     assert.equal(calls.some(route=>route.includes('human-client')),false);
     const daily=await mainContext.dailyIdentity().existing(origin);
     assert.notEqual(daily.fingerprint,c2.fingerprint);
-    const binding=JSON.parse(await fs.readFile(path.join(mainContext.dailyRoot,'enrollment.public.json'),'utf8'));
+    const profileRoot=process.platform==='win32'?path.join(mainContext.dailyRoot,'.vcp-human-client'):mainContext.dailyRoot;
+    const binding=JSON.parse(await fs.readFile(path.join(profileRoot,'enrollment.public.json'),'utf8'));
     assert.deepEqual(binding,{origin,deviceId,storageId,workspace,ownerId,fingerprint:daily.fingerprint});
     await update({profile,ownerId,fingerprint:daily.fingerprint});
     const transportFor=mainContext.dailyTransport(runtime.dailySigner());

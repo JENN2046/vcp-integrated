@@ -8,6 +8,34 @@ const { setTimeout: wait } = require('node:timers/promises');
 
 const failure = code => Object.assign(Error(code), {code});
 
+// The pairing directory can inherit broader ACLs than the signing key.
+// Keep the existing DPAPI key location and protect only a new identity directory.
+async function windowsDailyProfile(root) {
+    const {ownerOnly} = require('@vcp/core-rules/windows-private');
+    if (await fs.realpath(root) !== root) throw failure('R3_FINGERPRINT_MISMATCH');
+    // Never skip a pin written by an earlier build.
+    for (const name of ['enrollment.fingerprint','enrollment.public.json']) {
+        try { await fs.lstat(path.join(root,name)); return root; }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    const directory = path.join(root,'.vcp-human-client');
+    const system = path.join(process.env.SystemRoot,'System32');
+    const run = require('node:util').promisify(require('node:child_process').execFile);
+    const options = {windowsHide:true,encoding:'utf8'};
+    const {stdout} = await run(path.join(system,'whoami.exe'),['/user','/fo','csv','/nh'],options);
+    const sid = stdout.match(/S-1-5-21-\d+-\d+-\d+-\d+/)?.[0];
+    if (!sid) throw failure('WIN_USER_UNAVAILABLE');
+    const created = await fs.mkdir(directory).then(()=>true,error=>{
+        if (error.code !== 'EEXIST') throw error;
+        return false;
+    });
+    if (created) await run(path.join(system,'icacls.exe'),[
+        directory,'/inheritance:r','/grant:r','*'+sid+':(OI)(CI)F','*S-1-5-18:(OI)(CI)F'
+    ],options);
+    if (!ownerOnly(directory)) throw failure('R3_FINGERPRINT_MISMATCH');
+    return directory;
+}
+
 // Only the public fingerprint crosses from the keyring-backed desktop into
 // the private launcher. A missing or different trust anchor is never replaced.
 async function publishFingerprint(profile, fingerprint) {
@@ -123,4 +151,4 @@ function recoveryMessage(code) {
     }
 }
 
-module.exports = { exportCloudBinding, prepareEnrollment, desktopIdentity, verifyStartupIdentity, recoveryMessage };
+module.exports = { windowsDailyProfile, exportCloudBinding, prepareEnrollment, desktopIdentity, verifyStartupIdentity, recoveryMessage };
