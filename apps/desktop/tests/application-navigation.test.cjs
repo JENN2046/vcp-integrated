@@ -20,3 +20,23 @@ test('Python viewer guard requires its exact current top-level application page'
  const root=path.resolve('/synthetic/application'),url=pathToFileURL(path.join(root,'modules/text-viewer.html')).href,frame={url,detached:false},sender={mainFrame:frame,isDestroyed:()=>false,getType:()=>'window',getURL:()=>url},event={sender,senderFrame:frame},allowed=createApplicationSenderGuard({projectRoot:root,pages:['modules/text-viewer.html']});
  assert.equal(allowed(event),true);assert.equal(allowed({sender,senderFrame:{...frame}}),false);frame.url='https://example.invalid/';assert.equal(allowed(event),false);frame.url=url;sender.getURL=()=>pathToFileURL(path.join(root,'main.html')).href;assert.equal(allowed(event),false);assert.equal(allowed({}),false);
 });
+test('only the two admin windows own their initial redirects, even before getURL is populated', async()=>{
+ const {actualNamedFunction}=require('./helpers/ipc-source-fixture.cjs');
+ const file=path.join(__dirname,'../modules/ipc/desktopHandlers.js');
+ const ctx={nativeAdminWindow:{webContents:{}},publicAdminWindow:null,ADMIN_PANEL_ORIGIN:'https://vcpadmin.skmt617.top',URL};
+ const wc=new EventEmitter();wc.getURL=()=>'';wc.setWindowOpenHandler=handler=>{wc.popup=handler};
+ ctx.BrowserWindow=class extends EventEmitter{
+  constructor(opts){super();assert.equal(opts.webPreferences.sandbox,true);assert.equal(opts.webPreferences.nodeIntegration,false);this.webContents=wc}
+  setMenu(){}
+  async loadURL(url){assert.equal(url,ctx.ADMIN_PANEL_ORIGIN)}
+ };
+ const owns=actualNamedFunction(file,'ownsNativeAdminWindow',ctx);
+ await actualNamedFunction(file,'openPublicAdminPanel',ctx)();
+ assert.ok(owns(wc)&&owns(ctx.nativeAdminWindow.webContents));
+ assert.ok(!owns(null)&&!owns({getURL:wc.getURL}));
+ assert.equal(wc.popup().action,'deny');
+ for(const [url,expected] of [[ctx.ADMIN_PANEL_ORIGIN+'/AdminPanel/',false],['https://example.invalid/',true]]){
+  let blocked=false;wc.emit('will-redirect',{url,preventDefault(){blocked=true}},url);assert.equal(blocked,expected);
+ }
+ ctx.publicAdminWindow.emit('closed');assert.equal(owns(wc),false);
+});
