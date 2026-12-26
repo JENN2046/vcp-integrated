@@ -1375,6 +1375,14 @@ async function initialize() {
     if (tdbKnowledgeManager.initialized || tdbKnowledgeManager.migrationTask) {
         pluginManager.setTdbKnowledgeManager(tdbKnowledgeManager);
     }
+    if (process.env.VCP_CORE_DATA_DIR) {
+        try {
+            const result = await require('./modules/upgradeToolGuide')(__dirname, TVS_DIR);
+            if (result === 'upgraded') console.log('[Core] Migrated default tool guide to ToolQuery');
+        } catch (error) {
+            console.warn('[Core] Tool guide migration incomplete, keeping existing guide:', error.code || 'CHECK_ASSETS');
+        }
+    }
     await dynamicToolRegistry.initialize({
         pluginManager,
         projectBasePath: __dirname,
