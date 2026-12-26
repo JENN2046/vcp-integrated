@@ -20,7 +20,7 @@ test('Core Live records only admitted text and final replies across topics, incl
     });
     const agent = 'Nova';
     const prompt = '[[OneRing::Nova::VCPChat::Live]]\n[[OneRingMemo::Nova]]';
-    const turn = (id, text, history, reply) => execution.runCoreTurn({
+    const turn = (id, text, history, reply, patch = '') => execution.runCoreTurn({
         privateOwnerTurn: true, workId: id, agentAlias: agent, agentPrompt: prompt
     }, async () => {
         execution.bindCurrentOwnerInput('unrelated', 'other input');
@@ -32,7 +32,7 @@ test('Core Live records only admitted text and final replies across topics, incl
         ), null, id, {});
         const result = await ring.processMessages(packet.messages, {
             vcpchatExtensions: packet.vcpchatExtensions,
-            ONERING_RECORD_ONLY: 'false', ONERING_USER_NAME: 'Tester'
+            ONERING_ALLOW_CONTEXT_PATCH: patch, ONERING_RECORD_ONLY: 'false', ONERING_USER_NAME: 'Tester'
         });
         await new Promise(resolve => setImmediate(resolve));
         const meta = ring.extractMetaFromMessages(result);
@@ -53,6 +53,8 @@ test('Core Live records only admitted text and final replies across topics, incl
     const conn = db.getDb(agent);
     assert.equal(conn.prepare("SELECT count(*) n FROM messages WHERE role='user'").get().n, 2);
     assert.equal(conn.prepare("SELECT count(*) n FROM postTurns WHERE status='pending'").get().n, 0);
+    const off = await turn('off', 'new only', [{role:'user',content:'new only'}], 'ok', false);
+    assert.doesNotMatch(off, /fresh apple|bright orchard/);
     for (const {name} of conn.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()) {
         assert.doesNotMatch(JSON.stringify(conn.prepare('SELECT * FROM "' + name + '"').all()), /PREVIOUS|INJECTED/);
     }

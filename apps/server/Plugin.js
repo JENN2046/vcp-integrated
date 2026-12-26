@@ -396,7 +396,10 @@ class PluginManager extends EventEmitter {
                         value = undefined;
                     }
                 } else if (expectedType === 'boolean') {
-                    value = String(value).trim().toLowerCase() === 'true';
+                    // OneRing needs to distinguish an unset panel field from an explicit opt-out.
+                    const blankPatch = pluginManifest.name === 'OneRing' && key === 'ONERING_ALLOW_CONTEXT_PATCH'
+                        && String(value).trim() === '';
+                    value = blankPatch ? '' : String(value).trim().toLowerCase() === 'true';
                 }
                 config[key] = value;
             }

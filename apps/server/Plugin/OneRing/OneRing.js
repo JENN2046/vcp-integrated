@@ -1025,7 +1025,10 @@ class OneRingPreprocessor {
         const defaultUserName = resolveDefaultUserName(cfg, process.env);
         const threshold = parseFloat(cfg.ONERING_DEDUP_SIMILARITY ?? '0.92');
         const maxUnknownRatio = parseFloat(cfg.ONERING_MAX_UNKNOWN_RATIO ?? '0.35');
-        const allowPatch = String(cfg.ONERING_ALLOW_CONTEXT_PATCH ?? 'true').toLowerCase() !== 'false';
+        // A blank legacy panel field used to be coerced to false. Use the native
+        // default only for Live, keeping both explicit false and other roles intact.
+        const allowPatch = cfg.ONERING_ALLOW_CONTEXT_PATCH === '' ? live
+            : String(cfg.ONERING_ALLOW_CONTEXT_PATCH ?? 'true').toLowerCase() !== 'false';
         const maxBlocks = getOneRingMaxContextBlocks();
         const recordOnly = String(cfg.ONERING_RECORD_ONLY ?? 'true').toLowerCase() !== 'false';
         const snapshotMaxBlocks = parseInt(cfg.ONERING_POST_SNAPSHOT_MAX_BLOCKS ?? '20', 10);

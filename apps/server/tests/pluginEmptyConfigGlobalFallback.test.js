@@ -425,3 +425,15 @@ test('no built-in Plugin/*/config.env.example ships active USE_PUBLIC_URL=false 
     );
     assert.match(storeSrc, /function shouldPersistUnsetSchemaEntry/);
 });
+
+test('OneRing blank context patch is distinguishable from explicit false', () => {
+    withEnvOverrides({ ONERING_ALLOW_CONTEXT_PATCH: undefined }, () => {
+        const resolve = value => pluginManager._getPluginConfig({
+            name: 'OneRing', configSchema: { ONERING_ALLOW_CONTEXT_PATCH: { type: 'boolean' } },
+            pluginSpecificEnvConfig: { ONERING_ALLOW_CONTEXT_PATCH: value }
+        }).ONERING_ALLOW_CONTEXT_PATCH;
+        assert.equal(resolve(''), '');
+        assert.equal(resolve('false'), false);
+        assert.equal(resolve('true'), true);
+    });
+});
