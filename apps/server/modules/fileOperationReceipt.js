@@ -141,6 +141,14 @@ function supplementLocalEffect(effect, items) {
 }
 
 function delegatedEffect(grant, authority, service, args) {
+    // A signed personal project uses the same dispatcher and durable file
+    // fence as a delegation. Keep its resource claim separate from a task.
+    if (!grant && authority?.space && service?.personalResource==='workspace' &&
+        service===require.cache[require.resolve('../Plugin/ProjectForge/index.cjs')]?.exports) {
+        if (authority.access==='read') return false;
+        if (authority.access==='edit') return args.command==='Develop' && args.operation==='check'
+            ? false : projectEffect(authority.space);
+    }
     if (!grant || !authority || authority.space !== grant.space) return;
     if (authority.access === 'read') return false;
     if (authority.access !== 'edit') return;

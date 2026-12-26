@@ -1069,15 +1069,23 @@ class Progress {
         if(core.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status IN ('queued','running','waiting_approval','cancelling','review_required')")
             .get(topic.key))return true;
         if(!autonomous.native(p) || p.policy.access!=='edit' || p.pending?.phase==='review')return false;
+        return this.projectBusy(p.policy);
+    }
+    projectBusy(policy,currentWork){
+        const core=this.core.store;
         // A different topic can target the same original. Use the existing
         // Work and signed grant, not a second lock or an unsourced file guess.
         // A review-required writer still owns the unknown outcome until release.
-        for(const row of core.db.prepare(`SELECT principal FROM works WHERE principal GLOB 'r3:*'
+        for(const row of core.db.prepare(`SELECT id,principal FROM works WHERE principal GLOB 'r3:*'
             AND status IN ('queued','running','waiting_approval','cancelling','review_required')
-            AND json_extract(frozen_config_json,'$.nativeWorkspace')=1`).iterate()){
-            const other=this.store.prior(row.principal.slice(prefix.length))?.background;
-            if(other?.access==='edit' && other.space===p.policy.space &&
-                (!other.spaceIdentity || !p.policy.spaceIdentity || other.spaceIdentity===p.policy.spaceIdentity))return true;
+            AND (json_extract(frozen_config_json,'$.nativeWorkspace')=1 OR principal GLOB 'r3:activity:*')`).iterate()){
+            if(row.id===currentWork)continue;
+            const activity=row.principal.startsWith('r3:activity:');
+            const d=this.store.prior(row.principal.slice(activity?'r3:activity:'.length:prefix.length));
+            const other=activity?d?.policy:d?.background;
+            const space=activity?other?.project:other?.access==='edit'&&other.space;
+            if(space===policy.space && (!other.spaceIdentity || !policy.spaceIdentity ||
+                other.spaceIdentity===policy.spaceIdentity))return true;
         }
         return false;
     }

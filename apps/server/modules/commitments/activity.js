@@ -73,11 +73,19 @@ class Activity {
     memoryOffer(owner){
         try{return this.memoryAccess(owner,()=>{})?.binding;}catch{return undefined;}
     }
+    projectOffer(owner){
+        if(!this.engine.space || this.engine.spaceOwner!==owner)return;
+        const service=this.core.runner.chat.config.pluginManager.scopedRoute?.('ProjectForge')?.service;
+        if(service?.personalWorkspace===this.engine.space && service.personalOwner===owner &&
+            service===require.cache[require.resolve('../../Plugin/ProjectForge/index.cjs')]?.exports)
+            return this.engine.space;
+    }
     view(actor,topic){
         if(actor.kind!=='desktop'||this.engine.spaceOwner!==topic.ownerId)return;
         const item=this.get(topic.ownerId);
         const memoryOffer=this.memoryOffer(topic.ownerId);
-        if(!item)return {state:'off',version:0,ownerModeAvailable:true,...(memoryOffer && {memoryOffer})};
+        const projectOffer=this.projectOffer(topic.ownerId);
+        if(!item)return {state:'off',version:0,ownerModeAvailable:true,...(projectOffer && {projectOffer}),...(memoryOffer && {memoryOffer})};
         const {state,id,version,policy}=item;
         // Explain only a pre-admission mismatch to the owner's desktop.
         // Never expose the endpoint, selected model, titles, or a private result.
@@ -85,7 +93,7 @@ class Activity {
         if(state==='enabled' && item.outcome==='blocked' && !item.pending && item.event && policy.until>Date.now()){
             try{modelMismatch=this.owner(item.owner).model!==policy.model;}catch{}
         }
-        return {state,id,version,...(state==='revoked'?{ownerModeAvailable:true}:policy.nativeOwner?{nativeOwner:true}:{}),until:policy.until,directory:policy.directory,
+        return {state,id,version,...(state==='revoked'?{ownerModeAvailable:true,...(projectOffer && {projectOffer})}:policy.nativeOwner?{nativeOwner:true,...(policy.project && {project:policy.project})}:{}),until:policy.until,directory:policy.directory,
             ...(modelMismatch && {modelMismatch}),
             ...(state!=='revoked' && policy.contact==='owner-topic' && {shareTopic:policy.recipient}),
             ...(state==='revoked' && memoryOffer && {memoryOffer}),
@@ -115,7 +123,7 @@ class Activity {
     workPersona(item){
         return item.policy.persona?.snapshot ?? digest(this.owner(item.owner).systemPrompt);
     }
-    policy(owner,id,until,memory,nativeOwner,persona,shareTopic){
+    policy(owner,id,until,memory,nativeOwner,persona,shareTopic,project,spaceIdentity){
         const {model,agentAlias}=this.owner(owner);
         const host=this.core.runner.chat.config;
         const api=new URL(host.apiUrl+'/v1/chat/completions');
@@ -125,7 +133,7 @@ class Activity {
             host.modelRedirectHandler.redirectModelForBackend(model)===model,'ACTIVITY_CHANNEL_CHANGED');
         // Preserve old decisions byte-for-byte. A desktop-persona grant cannot
         // silently pick up an alias, even when both prompts happen to match.
-        return {purpose:'personal',access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner&&{nativeOwner:true}),...(!nativeOwner&&{directory:inbox.directory(this.engine.root,id)}),
+        return {purpose:'personal',access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner&&{nativeOwner:true}),...(project&&{project,spaceIdentity:spaceIdentity??this.engine.spaceIdentity()}),...(!nativeOwner&&{directory:inbox.directory(this.engine.root,id)}),
             ...(memory && {memory}),
             ...(agentAlias && {persona:{alias:agentAlias,...(persona && {snapshot:persona.snapshot})}}),
             recipient:shareTopic||'self',contact:shareTopic?'owner-topic':false,retention:'choice-only',model,endpoint:api.href,until};
@@ -137,6 +145,7 @@ class Activity {
         requireValid(Object.hasOwn(operations,kind) && actor.kind==='desktop' && this.domain.permitted(actor,topic) &&
             uuid.test(operationId) && Number.isSafeInteger(expected) && (grant || uuid.test(request.id)) &&
             Object.keys(request).sort().join()===['kind','operationId','expected',...(!grant?['id']:[]),...(grant&&request.nativeOwner===true?['nativeOwner']:[]),
+                ...(grant&&request.nativeOwner===true&&typeof request.project==='string'?['project']:[]),
                 ...(grant&&request.nativeOwner===true&&request.share===true?['share']:[]),...(grant&&Object.hasOwn(request,'memory')?['memory']:[]),
                 ...(grant||window?['at']:[]),...(grant||renewal?['until']:[])].sort().join(),'ACTIVITY_INVALID');
         const id=grant?operationId:request.id;
@@ -144,7 +153,7 @@ class Activity {
             domain:this.store.id,principal:actor.principal,scope:'personal-activity-v1'};
         const prior=this.store.prior(operationId);
         if(prior){
-            requireValid(prior.share===request.share && prior.nativeOwner===request.nativeOwner && prior.memory===request.memory && Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
+            requireValid(prior.project===request.project && prior.share===request.share && prior.nativeOwner===request.nativeOwner && prior.memory===request.memory && Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
             return prior;
         }
         const old=this.get(owner),now=Date.now();
@@ -152,6 +161,8 @@ class Activity {
             (!old || this.domain.canManage(old,base) && (grant||old.id===id)),'ACTIVITY_CHANGED');
         if(grant)requireValid(!old?.pending,'ACTIVITY_PENDING');
         if(request.nativeOwner)requireValid(!Object.hasOwn(request,'memory'),'ACTIVITY_INVALID');
+        if(grant && request.project!==undefined)
+            requireValid(request.project && request.project===this.projectOffer(owner),'ACTIVITY_PROJECT_UNAVAILABLE');
         const standing=grant && request.nativeOwner && until===8640000000000000;
         if((grant||renewal) && !standing)requireValid(Number.isSafeInteger(until)&&until>now&&until<=now+30*day&&
             (grant||until>old.policy.until),'ACTIVITY_DEADLINE');
@@ -159,9 +170,9 @@ class Activity {
         if(window)requireValid(!old.event && !old.pending && !['unknown','blocked'].includes(old.outcome),'ACTIVITY_PENDING');
         if(grant && Object.hasOwn(request,'memory'))
             requireValid(typeof request.memory==='string' && request.memory===this.memoryOffer(owner),'ACTIVITY_MEMORY_UNAVAILABLE');
-        const policy=grant?this.policy(owner,id,until,request.memory,request.nativeOwner,undefined,request.share?topic.key:undefined):{...old.policy,...(renewal&&{until})};
+        const policy=grant?this.policy(owner,id,until,request.memory,request.nativeOwner,undefined,request.share?topic.key:undefined,request.project):{...old.policy,...(renewal&&{until})};
         if(renewal||window||kind==='activityResume')
-            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner,policy.persona,policy.contact==='owner-topic'?policy.recipient:undefined))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
+            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner,policy.persona,policy.contact==='owner-topic'?policy.recipient:undefined,policy.project,policy.spaceIdentity))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
         return {...base,policy};
     }
     apply(d){
@@ -203,7 +214,7 @@ class Activity {
         requireValid(d?.scope==='personal-activity-v1' && this.domain.validSigner(d.controller,d.principal,item.owner) &&
             d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&
             d.storageId===this.core.store.storageId && d.workspace===this.core.workspace &&
-            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona,item.policy.contact==='owner-topic'?item.policy.recipient:undefined))===digest(item.policy));
+            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona,item.policy.contact==='owner-topic'?item.policy.recipient:undefined,item.policy.project,item.policy.spaceIdentity))===digest(item.policy));
         this.store.receipt(d);
     }
     // Resolve only the originally signed personal chat, even after a renewal on another tab.

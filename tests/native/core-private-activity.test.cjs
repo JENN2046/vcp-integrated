@@ -1328,3 +1328,109 @@ for (const failedBoot of [true,false]) test(failedBoot ?
         assert.equal(provider.calls.length,1);
     }
 });
+
+async function personalProject(t,answers){
+    const env=await ownerScenario(t,answers);
+    const {pm,f}=env;
+    const root=f.core.commitments.progress.space=fs.mkdtempSync(f.root+'/creative-');
+    const values={VCP_CORE_R3_NATIVE_OWNER:'nobao',VCP_CORE_R3_NATIVE_SPACE:root,VCP_CORE_DATA_DIR:f.directory};
+    for(const [key,value] of Object.entries(values)){
+        const original=process.env[key];process.env[key]=value;
+        t.after(()=>{if(original===undefined)delete process.env[key];else process.env[key]=original;});
+    }
+    for(const name of ['ProjectForge','ToolQuery']){
+        const dir=BOX+'/Plugin/'+name;
+        const mod=require.resolve(dir+(name==='ProjectForge'?'/index.cjs':'/index.js'));
+        delete require.cache[mod];
+        const service=require(mod);
+        service.initialize?.({},{pluginManager:pm});
+        pm.plugins.set(name,JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')));
+        pm.serviceModules.set(name,{module:service});
+        t.after(async()=>{
+            pm.plugins.delete(name);pm.serviceModules.delete(name);
+            await service.shutdown?.();delete require.cache[mod];
+        });
+    }
+    return {...env,root,creative:()=>({...env.grant(850),nativeOwner:true,project:root})};
+}
+
+test('personal project permission binds the actual workspace and cannot widen an existing grant',async t=>{
+    const {root,creative,act,grant,command,control,a,call,item}=await personalProject(t,[]);
+    await assert.rejects(act({...grant(null),project:root}));
+    await assert.rejects(act({...creative(),project:root+'/other'}));
+    const req={...creative(),at:null};
+    await assert.rejects(control(a,req,async body=>{
+        const result=await call(a,'responsibilities',body);
+        assert.match(require('../../apps/desktop/modules/services/trustedConversation/activity.cjs')
+            .explain(result.decision).join('\n'),/隔离实验/);
+        result.decision.policy.project=root+'/other';
+        return result;
+    }));
+    await act(req);
+    assert.equal(item().policy.project,root);
+    await assert.rejects(act({...req,project:undefined}));
+    await assert.rejects(act(command('activityRenew',{project:root,until:Date.now()+86400000})));
+    await act(command('activityPause'));await act(command('activityResume'));
+    await act(command('activityRevoke'));
+});
+
+test('personal ToolQuery uses the signed command catalog and never lists desktop or ungranted writes',async t=>{
+    const query=targetTool=>nativeCall('ToolQuery',{targetTool,detail:'full'});
+    const {start,item,provider}=await personalProject(t,[query('ProjectForge'),query('R3Source'),quiet]);
+    await start();await wait(()=>item().outcome,'scoped lookup');
+    assert.equal(item().outcome,'quiet');
+    const responses=provider.calls.slice(1).map(c=>JSON.stringify(c.messages.at(-1)));
+    assert.match(responses[0],/ReadCode/);
+    assert.doesNotMatch(responses[0],/Develop|RunTests|RunExperiment|EditCode/);
+    assert.match(responses[1],/未找到/);
+});
+
+test('personal project: signed owner creates, experiments, revises and reads back in the native sandbox',
+    {skip:process.platform!=='linux'||!fs.existsSync('/usr/bin/bwrap'),timeout:65000},async t=>{
+    const file='sample.js',marker='PRIVATE_SOURCE_'+randomUUID().replaceAll('-','');
+    const tool=(command,args={})=>nativeCall('ProjectForge',{command,path:file,...args});
+    const probe={hypothesis:'double',design:'check("a",1,2); check("b",2,4);',probe:'return subject(input);'};
+    const readCode=tool('ReadCode');
+    const {creative,item,works,root,provider,act,f}=await personalProject(t,[
+        tool('Develop',{...probe,operation:'create',content:'module.exports=x=>x*2; // '+marker}),
+        readCode,tool('RunExperiment',probe),
+        tool('Develop',{...probe,hypothesis:'triple',design:'check("a",1,3); check("b",2,6);',operation:'repair',target:'x*2',content:'x*3'}),
+        readCode,tool('RunTests'),quiet]);
+    await act(creative());
+    for(let i=0;i<500&&!item().outcome;i++)await sleep(100);
+    const rows=f.core.store.db.prepare('SELECT status,error_code,result_json FROM work_invocations WHERE work_id=?').all(works()[0].id);
+    assert.equal(item().outcome,'quiet',JSON.stringify([rows,provider.calls.map(c=>JSON.stringify(c.messages.at(-1)).slice(-200))]));
+    assert.equal(rows.length,6);
+    assert.ok(rows.every(r=>r.status==='returned'&&r.result_json===null));
+    const claims=f.core.store.db.prepare('SELECT effect_scope_json FROM work_invocations WHERE work_id=? ORDER BY rowid').all(works()[0].id);
+    assert.deepEqual(claims.map(c=>!!JSON.parse(c.effect_scope_json)),[true,false,false,true,false,false]);
+    assert.ok(!JSON.stringify(claims).includes(root));
+    assert.doesNotMatch(JSON.stringify([works(),item(),rows]),new RegExp(marker));
+    assert.match(fs.readFileSync(root+'/'+file,'utf8'),/x\*3/);
+    assert.match(JSON.stringify(provider.calls[5].messages.at(-1)),/x\*3/);
+    assert.match(JSON.stringify(provider.calls[6].messages.at(-1)),/NO_NODE_TEST_FILES/);
+});
+
+test('personal project: no implicit expansion of old permissions, even after a fresh window',async t=>{
+    const {item,provider,act,command,grant,root}=await personalProject(t,[quiet]);
+    const req={...grant(null),nativeOwner:true};
+    await act(req);
+    await assert.rejects(act({...req,project:root}));
+    await assert.rejects(act(command('activityWindow',{at:Date.now()+900,project:root})));
+    await act(command('activityWindow',{at:Date.now()+700}));
+    await wait(()=>item().outcome,'read grant');
+    const project=JSON.parse(provider.calls[0].messages[0].content.split('\n').at(-1)).tools.find(t=>t.name==='ProjectForge');
+    assert.deepEqual(project.info.map(c=>c.command).sort(),['ListFiles','ListWorkspaces','Outline','ReadCode']);
+    assert.equal(fs.readdirSync(root).length,0);
+});
+
+test('personal project: a replacement directory loses project access without cancelling the wake',async t=>{
+    const {root,creative,act,provider,item}=await personalProject(t,[quiet]);
+    await act(creative());
+    fs.renameSync(root,root+'-original');fs.mkdirSync(root,{mode:0o700});
+    await wait(()=>item().outcome,'different directory');
+    const tools=JSON.parse(provider.calls[0].messages[0].content.split('\n').at(-1)).tools;
+    assert.ok(tools.some(t=>t.name==='DailyNote'));
+    assert.ok(!tools.some(t=>t.name==='ProjectForge'));
+    assert.equal(item().outcome,'quiet');
+});

@@ -19,6 +19,13 @@ function decision(target,r,d){
     if((grant?r.nativeOwner!==nativeOwner:Object.hasOwn(r,'nativeOwner')) ||
         (nativeOwner!==undefined && (nativeOwner!==true || memory!==undefined)))
         throw Error('ACTIVITY_INVALID');
+    const {project,spaceIdentity}=d.policy||{};
+    if(project===undefined ? spaceIdentity!==undefined :
+        typeof spaceIdentity!=='string'||!/^[a-f0-9]{64}$/.test(spaceIdentity))throw Error('ACTIVITY_INVALID');
+    if((grant?r.project!==project:Object.hasOwn(r,'project')) ||
+        project!==undefined && (!nativeOwner || typeof project!=='string' || /[\p{Cc}\p{Cf}]/u.test(project) ||
+            !require('node:path').posix.isAbsolute(project) || require('node:path').posix.resolve(project)!==project || project==='/'))
+        throw Error('ACTIVITY_INVALID');
     const share=d.policy?.contact==='owner-topic';
     if((share && (!nativeOwner || typeof d.policy.recipient!=='string' || !/^local_[0-9a-f]{64}$/.test(d.policy.recipient))) ||
         (grant ? (r.share!==undefined && r.share!==true) || !!r.share!==share || (share && d.policy.recipient!==topic)
@@ -36,7 +43,7 @@ function decision(target,r,d){
         /[\p{Cc}\p{Cf}]/u.test(directory)||!directory.endsWith(path.sep+path.join('inbox',id))))throw Error('ACTIVITY_INVALID');
     return {workspace,storageId,controller,owner,topic,principal:'desktop:'+deviceId,domain:d.domain,
         scope:'personal-activity-v1',kind,operationId,id,expected,...((grant||window)&&{at:r.at}),
-        ...(grant&&nativeOwner&&{nativeOwner}),...(grant&&share&&{share:true}),...(grant&&memory&&{memory}),...((grant||renew)&&{until}),policy:{purpose:'personal',access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner?{nativeOwner:true}:{directory}),
+        ...(grant&&nativeOwner&&{nativeOwner}),...(grant&&project&&{project}),...(grant&&share&&{share:true}),...(grant&&memory&&{memory}),...((grant||renew)&&{until}),policy:{purpose:'personal',access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner?{nativeOwner:true,...(project&&{project,spaceIdentity})}:{directory}),
             ...(memory && {memory}),
             ...(persona && {persona:{alias:persona.alias,snapshot:persona.snapshot}}),
             recipient:share?d.policy.recipient:'self',contact:share?'owner-topic':false,retention:'choice-only',model,endpoint,until}};
@@ -49,9 +56,10 @@ function explain(d){
         '主体 '+d.owner+' · '+d.workspace+' · 存储 '+d.storageId+' · 许可 '+d.id+' · 当前版本 '+d.expected,
         ...(p.persona?['原生人格 '+p.persona.alias+' · '+p.persona.snapshot.slice(0,12)]:[]),
         d.at?'最早 '+time(d.at)+' 开始，随后自行安排。':'不新增唤醒。可自主休息。',
-        '沿用本人原生权限，可读本人话题、读取及持久写入和整理个人日记、读取绑定工程。',
+        '可读本人话题，读写、整理个人日记。'+(p.project?
+            '可自主读取、创建和修改本人独立工程中的源码，运行隔离实验和测试，通过验证后写入。工程目录 '+p.project+'（目录身份 '+p.spaceIdentity.slice(0,10)+'）':'可读取绑定工程。'),
         p.contact==='owner-topic'?'允许主动给 Jenn 留言，仅限签署时的本人单聊 '+p.recipient+'。可即时或在许可期内定时送达，留言进入共享记录，不触发自动回复。':'仅自己使用，不主动留言。',
-        '唤醒时可带入本人最近话题的标题和时间，按角色的时间召回设置带入本人最新日记。',
+        '唤醒时可带入本人近期对话、摘要、时间线、最近日记、上次活动及留言后的交流。',
         '人格、上述内容和工具结果可发给 '+p.model+' · '+p.endpoint+'，使用已有额度。服务方留存无法核验。',
         '活动只保存安排与执行凭据，原生工具的实际写入会保留。'];
     return ['独立于聊天和委托。仅本人临时思考或阅读，也可以休息。不会自动联系任何人或交付成果。',

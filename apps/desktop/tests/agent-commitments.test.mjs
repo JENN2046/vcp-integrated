@@ -242,3 +242,18 @@ test('observer shows progress without offering signing or an editable grant', t=
     assert.match(panel.textContent,/已有安排/);
     assert.equal(panel.querySelector('select,button'),null);
 });
+
+test('personal project is disclosed and bound only on a new native owner permission', async t=>{
+    const {render,panel,button,calls}=fixture(t);
+    const projectOffer='/srv/example-owner-space';
+    render({activity:{state:'off',version:0,ownerModeAvailable:true,projectOffer}});
+    assert.match(panel.textContent,/隔离实验和测试/);
+    assert.ok(panel.textContent.includes(projectOffer));
+    await button('activityGrant').onclick();
+    assert.equal(calls[0].intent.project,projectOffer);
+    const access=panel.querySelector('[aria-label="自主活动权限"]');
+    access.value='read';
+    access.dispatchEvent(new panel.ownerDocument.defaultView.Event('change'));
+    await button('activityGrant').onclick();
+    assert.ok(!Object.hasOwn(calls[1].intent,'project'));
+});

@@ -209,7 +209,7 @@ export function agentCommitments(container,api,refresh) {
                     if(kind==='activityRenew')intent.until=Math.max(now,item.until)+86400000;
                     if(kind==='activityGrant'){
                         delete intent.id;
-                        if(access.value==='owner'){intent.nativeOwner=true;if(share.checked)intent.share=true;}
+                        if(access.value==='owner'){intent.nativeOwner=true;if(activity.projectOffer)intent.project=activity.projectOffer;if(share.checked)intent.share=true;}
                         intent.until=validity.value==='standing'?8640000000000000:now+Number(validity.value)*60000;
                         if(!intent.nativeOwner && activity.memoryOffer && memory.checked)intent.memory=activity.memoryOffer;
                     }
@@ -277,7 +277,9 @@ export function agentCommitments(container,api,refresh) {
                 box.append(access);
             }
             if(activity.nativeOwner || granting && activity.ownerModeAvailable){
-                const info=element('p','本人原生权限可读本人话题、读写整理个人日记、读取绑定工程。可带入最近话题线索及角色配置的本人日记。');
+                const project=granting?activity.projectOffer:activity.project;
+                const info=element('p','可读本人话题、读写整理个人日记，承接近期对话、摘要、时间线和留言。'+
+                    (project?'可在本人独立工程自主创作和修改源码，运行隔离实验和测试，通过验证后写入。目录 '+project:'绑定工程仅可读取。'));
                 box.append(info);
                 if(granting && !data.observerOnly){
                     const label=element('label','');

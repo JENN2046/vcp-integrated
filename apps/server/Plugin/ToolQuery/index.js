@@ -9,9 +9,13 @@ exports.initialize = (_, { pluginManager }) => { manager = pluginManager; };
 
 // A document lookup only reads the request's existing device-scoped catalog.
 // Do not register this as a delegated resource or authorize target commands.
-exports.describeScope = () => null;
+exports.personalResource = 'catalog';
+exports.describeScope = scope => scope?.personal ? '传 targetTool 查询本次可用工具，detail=index 看目录，targetCommand 查单项，detail=full 看完整说明。' : null;
 exports.assertCoreAuthority = args => {
     const execution = require('../../modules/requestExecutionContext');
+    const session=execution.currentResearch();
+    if(session?.ownerAuthority && session.ownerAuthority===execution.currentCoreNativeAuthority() && session.catalog)
+        return {access:'read',catalog:session.catalog};
     if (!execution.readOnlyNow()) return;
     const allowed = ['targetTool', 'toolName', 'toolname', 'targetCommand', 'detail', 'maid', 'valet'];
     const target = args?.targetTool ?? args?.toolName ?? args?.toolname;
@@ -34,7 +38,9 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
     require('../../modules/toolQueryDiagnostics').count('plugin_enter');
     const input = targetTool ?? toolName ?? toolname;
     if (typeof input !== 'string' || !input.trim()) throw new Error('请指定 targetTool（插件名或 JEV 别名）');
-    const { plugins } = manager.requestToolScope?.() || manager;
+    const session=require('../../modules/requestExecutionContext').currentResearch();
+    const plugins=session ? session.catalog : (manager.requestToolScope?.() || manager).plugins;
+    if(!plugins)return '本轮未提供工具目录。';
     const names = jev.queryToolNames(input.trim(), plugins);
     if (!names.length) return '未找到已注册的插件。';
     if (names.length > 1) return `别名有歧义，请指定正式插件名：${names.join('、')}`;
