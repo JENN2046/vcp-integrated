@@ -1903,3 +1903,27 @@ test('incremental contact signer rejects redirection, unrelated authorization an
     assert.throws(()=>decision({topic},{...r,publicWeb:'https://api.anysearch.com'},d));
     assert.equal(decision({topic},r,d).policy.shareGrant,r.operationId);
 });
+
+test('personal public access: explain invalid read arguments before dispatch without relaxing the resource boundary',async t=>{
+    const scope=require(BOX+'/Plugin/AnySearch/personalScope.cjs');
+    for(const [args,field] of [
+        [{command:'search',query:''},'query'],
+        [{query:'public',zone:'bad'},'zone'],
+        [{query:'public',max_results:11},'max_results'],
+        [{command:'extract',url:'not-a-url'},'url']
+    ])assert.throws(()=>scope.assertCoreAuthority(args),e=>e.code==='ANYSEARCH_INVALID_ARGUMENT' && e.message.includes(field));
+    for(const args of [{query:'password=test',max_results:11},{url:'http://localhost/secret'},
+        {url:'https://example.com/?token=private'},{query:'public',headers:'private'}])
+        assert.throws(()=>scope.assertCoreAuthority(args),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    const {act,grant,provider,item,works,received}=await publicScenario(t,[
+        nativeCall('AnySearch',{command:'search',query:'public',max_results:'11'}),
+        nativeCall('AnySearch',{command:'search',query:'public',max_results:'3'}),quiet]);
+    await act({...grant(450),nativeOwner:true,publicWeb:anyOrigin});
+    await wait(()=>item().outcome,'correct query');
+    const feedback=JSON.stringify(provider.calls[1].messages.at(-1));
+    assert.match(feedback,/未执行.*max_results.*1 到 10/);
+    assert.doesNotMatch(feedback,/CORE_NATIVE_CAPABILITY_DENIED|UNCONFIRMED/);
+    assert.equal(works()[0].status,'completed');
+    assert.equal(received.length,1);
+    assert.equal(JSON.parse(received[0]).max_results,'3');
+});
