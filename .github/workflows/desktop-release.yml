@@ -13,22 +13,18 @@ on:
         description: 'Rebuild only CDS and verify History changes across rollback'
         type: boolean
         default: false
-  pull_request:
-    paths:
-      - 'apps/desktop/**'
-      - 'packages/core-rules/**'
-      - 'scripts/verify-*plugin*.cjs'
-      - 'scripts/verify-packed-desktop-abi.cjs'
-      - 'apps/server/scripts/build_rust_plugin.js'
-      - 'provenance/native-plugin-deployment.json'
-      - '.github/workflows/desktop-release.yml'
+  workflow_call:
+    inputs:
+      rollback:
+        type: boolean
+        required: true
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: desktop-release-${{ github.ref }}
+  group: desktop-release-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 defaults:
@@ -74,7 +70,6 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -95,7 +90,9 @@ jobs:
           node node_modules/electron/install.js
       - name: Build native desktop assets
         run: |
-          npm run build
+          npm run build:preloads
+          node --test tests/window-package-contract.test.mjs
+          npm run build:native
           node rust_audio_engine/build-runtime.js
           cargo build --release --locked --manifest-path rust_assistant_engine/Cargo.toml
           suffix=
@@ -238,7 +235,7 @@ jobs:
           Copy-Item (Join-Path $resources 'vcp-runtime-closure.json') release-output/
           Remove-Item release-output/application.log
       - name: Verify CDS Profile upgrade and rollback with previous release
-        if: github.event.pull_request.number == 48 || (github.event_name == 'workflow_dispatch' && inputs.rollback_reference_run != '')
+        if: inputs.rollback || (github.event_name == 'workflow_dispatch' && inputs.rollback_reference_run != '')
         timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}

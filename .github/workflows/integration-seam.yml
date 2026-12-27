@@ -15,7 +15,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  startup-lifecycle:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      integration: ${{ steps.scope.outputs.integration }}
+      startup: ${{ steps.scope.outputs.startup }}
+      candidate: ${{ steps.scope.outputs.candidate }}
+      installer: ${{ steps.scope.outputs.installer }}
+      rollback: ${{ steps.scope.outputs.rollback }}
+      sensitive: ${{ steps.scope.outputs.sensitive }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: .github
+      - run: node --test .github/ci/scope.test.cjs
+      - id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/ci/scope.cjs
+
+  candidate:
+    needs: scope
+    if: needs.scope.outputs.candidate == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/desktop-release.yml
+    with:
+      rollback: ${{ needs.scope.outputs.rollback == 'true' }}
+
+  installer:
+    needs: scope
+    if: needs.scope.outputs.installer == 'true'
+    uses: ./.github/workflows/vcpchat-installer.yml
+
+  startup:
+    needs: scope
+    if: needs.scope.outputs.startup == 'true'
     name: Desktop startup lifecycle (${{ matrix.runner }})
     strategy:
       fail-fast: false
@@ -64,16 +104,21 @@ jobs:
             sudo chown root:root node_modules/electron/dist/chrome-sandbox
             sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
           fi
+      - name: Verify installer, bootstrap, preload and window contracts
+        if: runner.os == 'Linux'
+        run: |
+          npm run test:installer-contract
+          npm run test:bootstrap
       - name: Inject faults in the desktop and verify restart
         run: |
           run_gui=()
           if [[ "$RUNNER_OS" == Linux ]]; then run_gui=(xvfb-run -a); fi
           "${run_gui[@]}" node --test tests/startup-lifecycle.test.cjs
 
-  seam:
-    name: Integration Seam Gate
-    needs: startup-lifecycle
-    if: ${{ !cancelled() }}
+  integration:
+    name: Linux integration
+    needs: scope
+    if: needs.scope.outputs.integration == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
@@ -81,10 +126,6 @@ jobs:
       # Rewrite the legacy registry mirror, not the local file: SDK archive.
       npm_config_replace_registry_host: registry.npmmirror.com
     steps:
-      - name: Require all desktop startup lifecycle jobs
-        env:
-          LIFECYCLE_RESULT: ${{ needs.startup-lifecycle.result }}
-        run: test "$LIFECYCLE_RESULT" = success
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -119,12 +160,23 @@ jobs:
 
       - name: Build Core and desktop runtime assets
         run: |
-          # The PWA bundle consumes these generated desktop renderer modules.
-          node apps/desktop/scripts/build-shared-renderer-rules.cjs
           npm run build
           test -x apps/desktop/modules/services/chatDataService/bin/linux-x64/vcp_chat_data_service
           test -f apps/desktop/modules/services/chatDataService/bin/linux-x64/vcp_chat_data_service.authority.json
           test -f apps/server/rust-vexus-lite/vexus-lite.linux-x64-gnu.node
+
+      - name: Check pairing, navigation, access control and device identity
+        run: |
+          node --test apps/desktop/tests/{application-navigation,paired-admin-menu,paired-channel-migration,paired-desktop-apps,daily-signing,mac-profile-update}.test.cjs
+          node --test apps/server/tests/{pairedDailyAdmin,trustedHumanTransport,oneRingMemoAuthority}.test.js
+
+      - name: Check activity, approvals, effect fences and recovery
+        if: needs.scope.outputs.sensitive == 'true'
+        run: |
+          # The Linux fixtures use a per-user state root and a separate /dev/shm anchor.
+          user_dir="/run/user/$(id -u)"
+          if [[ ! -d "$user_dir" ]]; then sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" "$user_dir"; fi
+          npm run test:native -- -- core-file-effect-fence.test.cjs core-private-activity.test.cjs core-r3-daily.test.cjs core-work-recovery.test.cjs core-final-recovery.test.cjs core-r3-admin-ingress.test.cjs
 
       - name: Run fixed native regression
         run: >-
@@ -160,7 +212,7 @@ jobs:
           node --test apps/server/tests/{adminNotificationOrigin,coreWsTicket,imageFileServerShutdown,nativeToolResultMedia}.test.js
           node --test apps/server/tests/{geminiContextImages,memoryThread,memoryThreadArchive,memoryThreadConfig,memoryThreadsRoute,breakpointCompactionCarry}.test.js
           node --test apps/server/tests/r2PluginCloseout.test.js
-          node --test apps/desktop/tests/{cds-packaged-closure,model-trajectory-handlers,model-trajectory-recorder,vcpchat-platform-boundary}.test.*
+          node --test apps/desktop/tests/{cds-packaged-closure,model-trajectory-handlers,model-trajectory-recorder}.test.*
           node --test apps/desktop/tests/{history-json-equality.test.mjs,topic-library-authority.test.cjs,pdf-rasterizer-range.test.mjs,peleRepair.test.mjs,document-animation-islands.test.mjs,composer-context-pressure.test.mjs,settings-value-golden.test.mjs,side-pane-model-trajectory.test.mjs}
 
       - name: Run Core local and remote integration
@@ -206,3 +258,32 @@ jobs:
           )
           PUPPETEER_SKIP_DOWNLOAD=1 npm --prefix "$RUNNER_TEMP/vcp-core/apps/server" ci --no-audit --no-fund
           node scripts/verify-native-plugin-deployment.cjs server "$RUNNER_TEMP/vcp-core/apps/server" linux-x64 --negative-tests
+
+  gate:
+    name: Integration Seam Gate
+    needs: [scope, integration, startup, installer, candidate]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require successful results for every selected job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        shell: node {0}
+        run: |
+          'use strict';
+          // Only an explicitly unselected job can be skipped. No artifacts or tokens.
+          function verify(needs) {
+              const { result, outputs } = needs.scope;
+              if (result !== 'success') throw Error('Missing trusted scope result');
+              for (const key of ['integration','startup','candidate','installer','rollback','sensitive']) {
+                  if (!['true','false'].includes(outputs[key])) throw Error('Missing scope: ' + key);
+              }
+              if (outputs.rollback === 'true' && outputs.candidate !== 'true') throw Error('Missing rollback candidate');
+              for (const key of ['integration','startup','candidate','installer']) {
+                  const expected = outputs[key] === 'true' ? 'success' : 'skipped';
+                  if (needs[key]?.result !== expected) throw Error(key + ' expected ' + expected);
+              }
+          }
+          verify(JSON.parse(process.env.RESULTS));

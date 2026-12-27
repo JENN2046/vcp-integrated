@@ -5,7 +5,9 @@ archive's Electron application. Core continues to own formal data.
 
 ## Workflows
 
-- **Desktop Release Candidates** runs automatically on relevant pull requests.
+- **Desktop Release Candidates** is called by Integration Seam on the PR merge
+  tree for packaging, shared runtime, native and update risks. A renderer-only
+  change can use the startup and Linux packaged checks without creating archives.
   Use **Run workflow** and select `main` to reproduce candidates after a merge.
   The jobs build on Windows x64, macOS arm64 and Linux x64 using the committed npm
   and Cargo locks. Git checkout retains committed line endings. The workflow pins
@@ -13,8 +15,20 @@ archive's Electron application. Core continues to own formal data.
 - **VCPChat Installer** adapts the upstream Tauri workflow to the monorepo.
   Its artifacts exercise the existing source setup and recovery entry points.
   The desktop archives contain the application consumed by an end user.
-- **Integration Seam Gate** continues to validate integration with Core and the
-  other clients.
+- **Integration Seam Gate** aggregates the selected checks. Linux integration
+  and desktop fault/restart tests run independently. Bootstrap and window
+  contracts use the Linux startup install. A selected failure, cancellation or
+  unexpected skip blocks the gate. Known documentation-only changes can skip
+  runtime builds. Uncertain scope selects the full matrix.
+- [Scope rules](../.github/ci/scope.cjs) use both sides of a rename. CDS,
+  Profile and History changes run the existing archive rollback and continuity
+  checks against reference run `48750163151`. Replace the reference with a
+  verified compatible three-platform run before its artifacts expire. A missing
+  archive fails validation. Manual candidate builds still accept a specific
+  rollback reference and the archived Windows verification inputs.
+- PR candidates identify the tested merge commit. Generate formal archives from
+  the actual release ref. The main push still builds and tests the merged SHA.
+  A passing CI run does not establish signing, deployment or live acceptance.
 
 ## Candidate artifacts
 

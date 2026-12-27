@@ -7,7 +7,7 @@ const path=require("node:path");
 const {execFileSync}=require("node:child_process");
 const http=require("node:http"),https=require("node:https");
 const {randomBytes}=require("node:crypto");
-const express=require("express");
+const express=require("node:module").createRequire(require.resolve("../../apps/server/package.json"))("express");
 const {CoreStore}=require("../../apps/server/core/store");
 const {RemoteAccess}=require("../../apps/server/core/remoteAccess");
 const {attachCoreOwnerAdmin}=require("../../apps/server/modules/modelConnections/pairedAdmin.cjs");
