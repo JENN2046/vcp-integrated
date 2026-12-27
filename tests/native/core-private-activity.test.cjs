@@ -1382,6 +1382,101 @@ test('personal project permission binds the actual workspace and cannot widen an
     await act(command('activityRevoke'));
 });
 
+// A new native module. There is deliberately no R3 tag, describeScope,
+// command switch in PersonalTurn, or manifest copy for ToolQuery.
+async function nativeReader(t,answers){
+    const env=await personalProject(t,answers);
+    const {pm,f}=env;
+    const file=f.directory+'/native-capability-grants.json';
+    const register=targets=>{
+        const doc=JSON.parse(fs.readFileSync(file));
+        doc.agents.nobao.collections=targets;
+        fs.writeFileSync(file,JSON.stringify(doc));
+    };
+    register(['plants']);
+    const runtime=require(BOX+'/modules/requestExecutionContext');
+    const hits=[];
+    const service={
+        assertCoreAuthority(args){
+            const authority=runtime.currentCoreNativeAuthority();
+            authority.assert('collections',args.collection);
+            return {access:'read'};
+        },
+        processToolCall(args){
+            const scope=pm.requestToolScope();
+            if(runtime.currentResearch())assert.equal(scope,runtime.currentResearch().toolScope);
+            hits.push([runtime.currentCoreNativeAuthority().agentId,args.collection]);
+            return {status:'success', result:'BOTANY_42'};
+        }
+    };
+    function install(name,overrides={},mod=service){
+        pm.plugins.set(name,{name,displayName:name,description:'植物图鉴',pluginType:'hybridservice',
+            communication:{protocol:'direct'},capabilities:{invocationCommands:[{command:'Lookup',description:'植物图鉴，collection 指定资料集。'}]},...overrides});
+        pm.serviceModules.set(name,{module:mod});
+        t.after(()=>{pm.plugins.delete(name);pm.serviceModules.delete(name);});
+    }
+    install('FieldGuide');
+    install('DisabledGuide',{agentCallable:false});
+    install('RemoteGuide',{isDistributed:true});
+    install('ExternalGuide',{pluginSource:'external'});
+    install('UnboundGuide',{},{processToolCall:service.processToolCall});
+    install('HiddenGuide',{},{...service,describeScope:()=>null});
+    return {...env,register,hits,install};
+}
+
+test('native discovery: ordinary chat and autonomous activity share a new authorized direct tool',async t=>{
+    const call=nativeCall('FieldGuide',{command:'Lookup',collection:'plants'});
+    const answers=[call,'chat complete'];
+    const {hits,start,item,send,a,provider}=await nativeReader(t,answers);
+    await send(a,'look up a plant');
+    assert.deepEqual(hits,[['nobao','plants']]);
+    answers.push(nativeCall('ToolQuery',{mode:'list',keyword:'植物'}),
+        nativeCall('ToolQuery',{targetTool:'FieldGuide',detail:'full'}),call,quiet);
+    const offset=provider.calls.length;
+    await start();
+    await wait(()=>item().outcome,'new tool returned');
+    const turns=provider.calls.slice(offset);
+    assert.match(turns[0].messages[0].content,/FieldGuide/);
+    assert.match(JSON.stringify(turns[1].messages.at(-1)),/FieldGuide/);
+    assert.match(JSON.stringify(turns[2].messages.at(-1)),/collection/);
+    assert.match(JSON.stringify(turns[3].messages.at(-1)),/BOTANY_42/);
+    assert.doesNotMatch(JSON.stringify(turns),/(Disabled|Remote|External|Unbound|Hidden)Guide/);
+    assert.deepEqual(hits,[['nobao','plants'],['nobao','plants']]);
+    assert.equal(item().outcome,'quiet');
+});
+if(process.env.R3_GUIDE_TEST_ADAPTER)test('live native discovery: find a new resource by purpose', {timeout:125000},async t=>{
+    const model=require(process.env.R3_GUIDE_TEST_ADAPTER);
+    const {hits,start,item,provider,works}=await nativeReader(t,[]);
+    let seen=false;
+    provider.setReply((body,res)=>{
+        if(provider.calls.length>5)return res.writeHead(503).end();
+        if(JSON.stringify(body.messages.at(-1)).includes('BOTANY_42'))seen=true;
+        return model(body,res,'guide'+provider.calls.length);
+    });
+    await start();
+    for(let i=0;i<1100 && !item().outcome;i++)await sleep(100);
+    const calls=works()[0];
+    assert.equal(calls.status,'completed');
+    assert.deepEqual(hits,[['nobao','plants']]);
+    assert.ok(seen);
+});
+for(const change of ['replace','revoke','foreign'])test('native discovery: refuse '+change+' after listing',async t=>{
+    const answers=[nativeCall('FieldGuide',{command:'Lookup',collection:change==='foreign'?'other':'plants'}),quiet];
+    const {hits,start,item,provider,register,install}=await nativeReader(t,answers);
+    let listed=false;
+    provider.setReply((body,res)=>{
+        if(!listed){
+            listed=body.messages[0].content.includes('FieldGuide');
+            if(change==='replace')install('FieldGuide');
+            if(change==='revoke')register([]);
+        }
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:answers.shift()||quiet}}]}));
+    });
+    await start();
+    await wait(()=>item().outcome,'grant rechecked');
+    assert.ok(listed);
+    assert.deepEqual(hits,[]);
+});
 test('personal ToolQuery uses the signed command catalog and never lists desktop or ungranted writes',async t=>{
     const query=targetTool=>nativeCall('ToolQuery',{targetTool,detail:'full'});
     const {start,item,provider}=await personalProject(t,[query('ProjectForge'),query('R3Source'),quiet]);
@@ -1909,21 +2004,24 @@ test('personal public access: explain invalid read arguments before dispatch wit
     for(const [args,field] of [
         [{command:'search',query:''},'query'],
         [{query:'public',zone:'bad'},'zone'],
-        [{query:'public',max_results:11},'max_results'],
+        [{query:'public',max_results:'many'},'max_results'],
         [{command:'extract',url:'not-a-url'},'url']
     ])assert.throws(()=>scope.assertCoreAuthority(args),e=>e.code==='ANYSEARCH_INVALID_ARGUMENT' && e.message.includes(field));
     for(const args of [{query:'password=test',max_results:11},{url:'http://localhost/secret'},
         {url:'https://example.com/?token=private'},{query:'public',headers:'private'}])
         assert.throws(()=>scope.assertCoreAuthority(args),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
     const {act,grant,provider,item,works,received}=await publicScenario(t,[
-        nativeCall('AnySearch',{command:'search',query:'public',max_results:'11'}),
-        nativeCall('AnySearch',{command:'search',query:'public',max_results:'3'}),quiet]);
+        nativeCall('AnySearch',{command:'search',query:'public',max_results:'many'}),
+        nativeCall('AnySearch',{action:'SEARCH',q:'public',Zone:'CN',maxResults:'11'}),quiet]);
     await act({...grant(450),nativeOwner:true,publicWeb:anyOrigin});
     await wait(()=>item().outcome,'correct query');
     const feedback=JSON.stringify(provider.calls[1].messages.at(-1));
-    assert.match(feedback,/未执行.*max_results.*1 到 10/);
+    assert.match(feedback,/未执行.*max_results.*整数/);
     assert.doesNotMatch(feedback,/CORE_NATIVE_CAPABILITY_DENIED|UNCONFIRMED/);
     assert.equal(works()[0].status,'completed');
     assert.equal(received.length,1);
-    assert.equal(JSON.parse(received[0]).max_results,'3');
+    const native=require(BOX+'/Plugin/AnySearch/AnySearch.js');
+    assert.deepEqual(native.compileSearchTasks(JSON.parse(received[0])),[{routeIndex:0,query:'public',zone:'cn',max_results:10}]);
+    assert.throws(()=>scope.assertCoreAuthority({q:'token=private'}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    assert.throws(()=>scope.assertCoreAuthority({link:'http://localhost/'}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
 });

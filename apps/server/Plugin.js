@@ -1712,8 +1712,8 @@ class PluginManager extends EventEmitter {
             .filter(([, binding]) => binding));
     }
 
-    requestToolScope() {
-        return require('./modules/nodeToolScope').createNodeToolScope(this);
+    requestToolScope(policy) {
+        return require('./modules/nodeToolScope').createNodeToolScope(this,policy);
     }
 
     toolAvailability(plugin) {
@@ -1958,10 +1958,25 @@ class PluginManager extends EventEmitter {
         return tools;
     }
 
-    describeCoreTools(scope, bindings) {
+    ownerRoute(name) {
+        const route=this.scopedRoute(name);
+        if (!route || route.history) return route;
+        const {plugin,service}=route;
+        if (plugin.name!==name || plugin.enabled===false || plugin.agentCallable===false ||
+            this._isExternalPluginManifest(plugin) || this.toolAvailability(plugin).issue ||
+            (!route.stdio && typeof service.processToolCall!=='function') ||
+            this._toolBinding(plugin)!==nativeExecution.toolBindings()?.[name]) return null;
+        return route;
+    }
+
+    describeCoreTools(scope, bindings, manifests=this.plugins) {
         const tools=[];
-        for (const name of new Set([...coreHistoryTools,...this.plugins.keys()])) {
-            const route=this.scopedRoute(name);
+        for (const name of new Set([...coreHistoryTools,...manifests.keys()])) {
+            if(scope.personal && name==='TopicSponsor'){
+                if(scope.sponsor && nativeExecution.currentCoreSponsor()) tools.push({name,info:scope.sponsor});
+                continue;
+            }
+            const route=scope.personal ? this.ownerRoute(name) : this.scopedRoute(name);
             if (!route) continue;
             if (route.history) {
                 const authority=nativeExecution.currentCoreNativeAuthority();
@@ -1971,12 +1986,11 @@ class PluginManager extends EventEmitter {
             }
             const {plugin,service}=route;
             try {
-                if ((route.stdio ? !scope.personal : typeof service.processToolCall!=='function') || this.toolAvailability(plugin).issue) continue;
+                if (!scope.personal && (route.stdio || typeof service.processToolCall!=='function' || this.toolAvailability(plugin).issue)) continue;
                 const declared=plugin.capabilities?.invocationCommands || plugin.description;
-                const info=service.describeScope ? service.describeScope(Object.freeze({...scope}),declared) :
-                    scope.personal ? null : declared;
+                const info=service.describeScope ? service.describeScope(Object.freeze({...scope}),declared) : declared;
                 if (info && (!Array.isArray(info)||info.length)) {
-                    bindings?.set(name,service);
+                    bindings?.set(name,route);
                     tools.push({name,info});
                 }
             } catch { /* Missing optional descriptions cannot stall the other native tools. */ }

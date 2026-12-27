@@ -13,13 +13,12 @@ exports.initialize = (_, { pluginManager }) => { manager = pluginManager; };
 
 // A document lookup only reads the request's existing device-scoped catalog.
 // Do not register this as a delegated resource or authorize target commands.
-exports.personalResource = 'catalog';
-exports.describeScope = scope => scope?.personal ? 'mode=list 可按 keyword 找本次可用工具。targetTools 可用逗号分隔，mode=inf 看精简参数。传 targetTool 加 detail=index 看目录，targetCommand 查单项，detail=full 看完整说明。' : null;
+exports.describeScope = scope => scope?.personal ? '工具和参数已明确时可直接调用。仅缺说明时查询，不执行目标。mode=list 按 keyword 找工具，targetTool + targetCommand 查单项，targetTool + detail=full 查全，detail=index 看目录，targetTools 用逗号分隔配 mode=inf 查简表。' : null;
 exports.assertCoreAuthority = args => {
     const execution = require('../../modules/requestExecutionContext');
     const session=execution.currentResearch();
-    if(session?.ownerAuthority && session.ownerAuthority===execution.currentCoreNativeAuthority() && session.catalog)
-        return {access:'read',catalog:session.catalog};
+    if(session?.ownerAuthority && session.ownerAuthority===execution.currentCoreNativeAuthority() && session.toolScope?.plugins)
+        return {access:'read',catalog:session.toolScope.plugins};
     if (!execution.readOnlyNow()) return;
     const allowed = ['targetTool', 'toolName', 'toolname', 'targetCommand', 'detail', 'maid', 'valet'];
     const target = args?.targetTool ?? args?.toolName ?? args?.toolname;
@@ -80,16 +79,14 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
     require('../../modules/toolQueryDiagnostics').count('plugin_enter');
     const input = targetTool ?? toolName ?? toolname;
     const session=require('../../modules/requestExecutionContext').currentResearch();
-    const plugins=session ? session.catalog : (manager.requestToolScope?.() || manager).plugins;
+    const plugins=session ? (session.ownerAuthority ? session.toolScope?.plugins : session.catalog)
+        : (manager.requestToolScope?.() || manager).plugins;
     if(!plugins)return '本轮未提供工具目录。';
     // A personal discovery request with no target is a request for this
     // turn's directory. No host action is performed by a help lookup.
     const format=String(mode??command??'').trim().toLowerCase();
-    if(format==='list'||format==='catalog'||(session?.catalog && !input && !targetTools && !targetCommand)){
-        const manifests=session?[...plugins.values()].map(p=>({...p,
-            description:p.capabilities.invocationCommands.map(c=>c?.description||'').join(' ')
-        })):plugins.values();
-        return compileInfCatalog(manifests,{keyword:keyword??query??input,origin});
+    if(format==='list'||format==='catalog'||(session?.toolScope && !input && !targetTools && !targetCommand)){
+        return compileInfCatalog(plugins.values(),{keyword:keyword??query??input,origin});
     }
     const render=name=>renderSingle(plugins,name,targetCommand,detail??(format==='full'?'full':''),format==='inf');
     const names=normalizeTargetList(targetTools,input);
@@ -98,7 +95,7 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
         return names.slice(0,MAX_BATCH_TARGETS).map(render).join('\n\n---\n\n')+footer;
     }
     if (typeof input !== 'string' || !input.trim()) {
-        if(session?.catalog)return '请用 mode=list 查看本轮目录，或用 targetTool 指定一个工具。';
+        if(session?.toolScope)return '请用 mode=list 查看本轮目录，或用 targetTool 指定一个工具。';
         throw new Error('请指定 targetTool（插件名或 JEV 别名）');
     }
     return render(input);

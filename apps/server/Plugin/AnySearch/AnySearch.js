@@ -50,10 +50,6 @@ const COMMANDS = new Set([
   "extract",
 ]);
 
-process.stdin.setEncoding("utf8");
-if (process.stdout.setDefaultEncoding)
-  process.stdout.setDefaultEncoding("utf8");
-
 function emit(payload) {
   process.stdout.write(JSON.stringify(payload));
 }
@@ -61,6 +57,8 @@ function emit(payload) {
 // VCP convention: surface errors through the JSON payload on stdout and exit 0
 // (the host reads stdout; a non-zero exit would be treated as a crash).
 function fail(message) {
+  if (require.main !== module)
+    throw Object.assign(new Error("AnySearch 未执行。" + message), {code: "ANYSEARCH_INVALID_ARGUMENT", status: 400});
   emit({ status: "error", error: `AnySearch Error: ${message}` });
   process.exit(0);
 }
@@ -700,4 +698,11 @@ async function main() {
   }
 }
 
-main();
+if (require.main === module) {
+  process.stdin.setEncoding("utf8");
+  if (process.stdout.setDefaultEncoding)
+    process.stdout.setDefaultEncoding("utf8");
+  main();
+} else {
+  module.exports = { normalizeCommand, compileSearchTasks, buildExtractArguments };
+}

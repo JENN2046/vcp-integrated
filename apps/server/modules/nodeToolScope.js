@@ -18,8 +18,15 @@ function pluginsForDevice(manager, target) {
     return plugins;
 }
 
-function createNodeToolScope(manager) {
+function createNodeToolScope(manager, policy) {
     if (!execution.isCoreTurn()) return manager;
+    const session = execution.currentResearch();
+    if (session?.ownerAuthority) {
+        if (session.ownerAuthority !== execution.currentCoreNativeAuthority())
+            throw require('../core/nativeCapabilityGrants').denied();
+        if (session.toolScope) return session.toolScope;
+        if (!policy?.personal) throw require('../core/nativeCapabilityGrants').denied();
+    }
     const target = execution.currentNotificationTarget();
     const bindings = execution.toolBindings();
     const plugins = new Map(pluginsForDevice(manager, target));
@@ -41,6 +48,21 @@ function createNodeToolScope(manager) {
     const scope = Object.assign(Object.create(manager), {
         sourceServerId: target?.deviceId || 'local', plugins, individualPluginDescriptions: new Map()
     });
+    if (session?.ownerAuthority) {
+        // Narrow the native manifests once. Never expose commands omitted by
+        // describeScope via the full-text lookup or a desktop registration.
+        scope.routes = new Map();
+        scope.tools = manager.describeCoreTools(policy, scope.routes, plugins);
+        const descriptions = new Map(scope.tools.map(tool => [tool.name, tool.info]));
+        for (const [name, manifest] of plugins) {
+            const info = descriptions.get(name);
+            if (!info) { plugins.delete(name); continue; }
+            if (info === manifest.capabilities?.invocationCommands) continue;
+            const invocationCommands = Array.isArray(info) ? info : [{commandIdentifier:name, description:info}];
+            plugins.set(name, {name, displayName:manifest.displayName || name,
+                description: invocationCommands.map(c=>c.description).join(' '), capabilities:{invocationCommands}});
+        }
+    }
     scope.buildVCPDescription();
     return scope;
 }
