@@ -12,7 +12,7 @@ function ranges(lines){
     return intervals(lines).map(([start,end])=>start===end?String(start):start+'–'+end).join('、');
 }
 const states={enabled:'已开放',accepted:'已接纳',paused:'已暂停',withdrawn:'已停止',revoked:'已撤销'};
-const actions={activityWeb:'调整公开资料访问',activityGrant:'开放自主时段',activityRenew:'续期一天',activityWindow:'另开一次时段',
+const actions={activityShare:'调整主动留言',activityWeb:'调整公开资料访问',activityGrant:'开放自主时段',activityRenew:'续期一天',activityWindow:'另开一次时段',
     activityPause:'暂停自主活动',activityResume:'恢复自主许可',activityRevoke:'撤销自主许可',identity:'登记或查看签署身份',dismiss:'搁置建议',renew:'按原范围续权',release:'核对并解除原话题阻塞',enable:'开启资料等待',accept:'只接纳',revise:'用上面的消息更新',pause:'暂停',resume:'恢复',withdraw:'停止跟进',revoke:'撤销委托'};
 export function agentCommitments(container,api,refresh) {
     const doc=container.ownerDocument;
@@ -186,7 +186,7 @@ export function agentCommitments(container,api,refresh) {
         function control(parent,kind,item,count,research=false,native,period,candidate,duration,source){
             if(data.observerOnly)return;
             const trial=research==='trial',compare=trial||research==='compare',scout=compare||research==='explore';
-            const button=element('button',kind==='activityWeb'?(item.publicWeb?'关闭公开资料访问':'允许查公开资料（AnySearch）'):source?'接纳并等待这份独立资料':native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
+            const button=element('button',kind==='activityShare'?(item.shareTopic?'关闭主动留言':'允许给当前单聊留言'):kind==='activityWeb'?(item.publicWeb?'关闭公开资料访问':'允许查公开资料（AnySearch）'):source?'接纳并等待这份独立资料':native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
             button.type='button';button.disabled=pending;button.dataset.action=source?'accept-independent-source':period?.type==='datetime-local'?'renew-precise':native?.group?'group-'+kind:native?.build?'build-'+kind:native?.lab?'lab-'+kind:trial?'trial-'+kind:compare?'compare-'+kind:scout?'public-explore-'+kind:native?.explore?'explore-'+kind:native?'native-'+kind:research?'research-'+kind:count&&!item?'accept-wait':kind;
             button.onclick=async()=>{
                 if(selected!==current||!button.isConnected||pending||!dock.canAct(kind))return;
@@ -206,6 +206,7 @@ export function agentCommitments(container,api,refresh) {
                     const now=Date.now();
                     if(kind==='activityGrant'||kind==='activityWindow')
                         intent.at=delay.value==='off'?null:now+Number(delay.value)*60000;
+                    if(kind==='activityShare')intent.share=!activity.shareTopic;
                     if(kind==='activityWeb')intent.publicWeb=activity.publicWeb?false:activity.webOffer;
                     if(kind==='activityRenew')intent.until=Math.max(now,item.until)+86400000;
                     if(kind==='activityGrant'){
@@ -302,6 +303,8 @@ export function agentCommitments(container,api,refresh) {
                 }else if(activity.shareTopic){
                     box.append(element('p','允许向签署时的单聊留言 · '+activity.shareTopic));
                 }
+                if(!granting && !data.observerOnly && activity.shareOffer && activity.until>Date.now())
+                    control(box,'activityShare',activity);
                 access.addEventListener('change',()=>{info.hidden=access.value!=='owner';});
             }
             if(granting && activity.memoryOffer && !data.observerOnly){

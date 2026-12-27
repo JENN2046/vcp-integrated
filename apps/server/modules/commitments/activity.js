@@ -12,7 +12,7 @@ const principal=id=>'r3:activity:'+id;
 const keyFor=(storage,owner,id)=>'private_'+digest([storage,owner,id]);
 const publicSearchOrigin='https://api.anysearch.com';
 const operations={
-    activityWeb:['enabled','paused'],
+    activityWeb:['enabled','paused'],activityShare:['enabled','paused'],
     activityGrant:['off','revoked'],activityPause:['enabled'],activityResume:['paused'],
     activityRevoke:['enabled','paused'],activityRenew:['enabled','paused'],activityWindow:['enabled']
 };
@@ -101,6 +101,7 @@ class Activity {
             try{modelMismatch=this.owner(item.owner).model!==policy.model;}catch{}
         }
         return {state,id,version,...(!item.pending && {webOffer}),
+            ...(policy.nativeOwner && !item.pending && state!=='revoked' && policy.until>Date.now() && (!topic.game || policy.contact==='owner-topic') && {shareOffer:true}),
             ...(policy.publicWeb && state!=='revoked' && {publicWeb:policy.publicWeb}),...(state==='revoked'?{ownerModeAvailable:true,...(projectOffer && {projectOffer})}:policy.nativeOwner?{nativeOwner:true,...(policy.project && {project:policy.project})}:{}),until:policy.until,directory:policy.directory,
             ...(modelMismatch && {modelMismatch}),
             ...(state!=='revoked' && policy.contact==='owner-topic' && {shareTopic:policy.recipient}),
@@ -131,7 +132,8 @@ class Activity {
     workPersona(item){
         return item.policy.persona?.snapshot ?? digest(this.owner(item.owner).systemPrompt);
     }
-    policy(owner,id,until,memory,nativeOwner,persona,shareTopic,project,spaceIdentity,publicWeb){
+    policy(owner,id,until,memory,nativeOwner,persona,shareTopic,project,spaceIdentity,publicWeb,shareGrant){
+        requireValid(shareGrant===undefined || (nativeOwner && shareTopic && uuid.test(shareGrant)));
         requireValid(!publicWeb || (nativeOwner && publicWeb===publicSearchOrigin));
         const {model,agentAlias}=this.owner(owner);
         const host=this.core.runner.chat.config;
@@ -145,19 +147,19 @@ class Activity {
         return {purpose:'personal',...(publicWeb && {publicWeb}),access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner&&{nativeOwner:true}),...(project&&{project,spaceIdentity:spaceIdentity??this.engine.spaceIdentity()}),...(!nativeOwner&&{directory:inbox.directory(this.engine.root,id)}),
             ...(memory && {memory}),
             ...(agentAlias && {persona:{alias:agentAlias,...(persona && {snapshot:persona.snapshot})}}),
-            recipient:shareTopic||'self',contact:shareTopic?'owner-topic':false,retention:'choice-only',model,endpoint:api.href,until};
+            ...(shareGrant && {shareGrant}),recipient:shareTopic||'self',contact:shareTopic?'owner-topic':false,retention:'choice-only',model,endpoint:api.href,until};
     }
     prepare(actor,topic,request,controller){
         const {kind,operationId,expected,at,until}=request;
         const owner=topic.ownerId;
-        const web=kind==='activityWeb';
+        const web=kind==='activityWeb',sharing=kind==='activityShare';
         const grant=kind==='activityGrant', renewal=kind==='activityRenew', window=kind==='activityWindow';
         requireValid(Object.hasOwn(operations,kind) && actor.kind==='desktop' && this.domain.permitted(actor,topic) &&
             uuid.test(operationId) && Number.isSafeInteger(expected) && (grant || uuid.test(request.id)) &&
             Object.keys(request).sort().join()===['kind','operationId','expected',...(!grant?['id']:[]),...(grant&&request.nativeOwner===true?['nativeOwner']:[]),
                 ...(web||grant&&request.nativeOwner===true&&request.publicWeb===publicSearchOrigin?['publicWeb']:[]),
                 ...(grant&&request.nativeOwner===true&&typeof request.project==='string'?['project']:[]),
-                ...(grant&&request.nativeOwner===true&&request.share===true?['share']:[]),...(grant&&Object.hasOwn(request,'memory')?['memory']:[]),
+                ...(sharing||grant&&request.nativeOwner===true&&request.share===true?['share']:[]),...(grant&&Object.hasOwn(request,'memory')?['memory']:[]),
                 ...(grant||window?['at']:[]),...(grant||renewal?['until']:[])].sort().join(),'ACTIVITY_INVALID');
         const id=grant?operationId:request.id;
         const base={...request,id,owner,controller,topic:topic.key,workspace:this.core.workspace,storageId:this.core.store.storageId,
@@ -171,6 +173,8 @@ class Activity {
         requireValid((old?.version??0)===expected && operations[kind].includes(old?.state||'off') &&
             (!old || this.domain.canManage(old,base) && (grant||old.id===id)),'ACTIVITY_CHANGED');
         if(grant)requireValid(!old?.pending,'ACTIVITY_PENDING');
+        if(sharing)requireValid((!request.share || !topic.game) && !old.pending && old.policy.nativeOwner && old.policy.until>now &&
+            typeof request.share==='boolean' && request.share!==(old.policy.contact==='owner-topic'),'ACTIVITY_PENDING');
         if(web)requireValid(!old.pending && old.policy.nativeOwner && old.policy.until>now &&
             (request.publicWeb===false?!!old.policy.publicWeb:!old.policy.publicWeb),'ACTIVITY_PENDING');
         if((web && request.publicWeb!==false) || (grant && request.publicWeb))
@@ -190,8 +194,14 @@ class Activity {
             if(request.publicWeb)policy.publicWeb=request.publicWeb;
             else delete policy.publicWeb;
         }
-        if(web||renewal||window||kind==='activityResume')
-            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner,policy.persona,policy.contact==='owner-topic'?policy.recipient:undefined,policy.project,policy.spaceIdentity,policy.publicWeb))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
+        if(sharing){
+            policy.contact=request.share?'owner-topic':false;
+            policy.recipient=request.share?topic.key:'self';
+            if(request.share)policy.shareGrant=operationId;
+            else delete policy.shareGrant;
+        }
+        if(web||sharing||renewal||window||kind==='activityResume')
+            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner,policy.persona,policy.contact==='owner-topic'?policy.recipient:undefined,policy.project,policy.spaceIdentity,policy.publicWeb,policy.shareGrant))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
         return {...base,policy};
     }
     apply(d){
@@ -202,7 +212,7 @@ class Activity {
             if(kind==='activityGrant' && !policy.nativeOwner)inbox.ensure(this.engine.root,id);
             // A newly signed window can bind updated text for the same alias.
             // Never mutate the original decision or revive its consumed event.
-            if(kind==='activityWeb'||kind==='activityRenew'||(kind==='activityWindow' && policy.persona?.snapshot!==item.policy.persona?.snapshot)){
+            if(kind==='activityWeb'||kind==='activityShare'||kind==='activityRenew'||(kind==='activityWindow' && policy.persona?.snapshot!==item.policy.persona?.snapshot)){
                 item.policy=policy;item.grant=operationId;item.controller=controller;
             }
             if(d.at!=null){
@@ -233,18 +243,24 @@ class Activity {
         requireValid(d?.scope==='personal-activity-v1' && this.domain.validSigner(d.controller,d.principal,item.owner) &&
             d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&
             d.storageId===this.core.store.storageId && d.workspace===this.core.workspace &&
-            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona,item.policy.contact==='owner-topic'?item.policy.recipient:undefined,item.policy.project,item.policy.spaceIdentity,item.policy.publicWeb))===digest(item.policy));
+            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona,item.policy.contact==='owner-topic'?item.policy.recipient:undefined,item.policy.project,item.policy.spaceIdentity,item.policy.publicWeb,item.policy.shareGrant))===digest(item.policy));
         this.store.receipt(d);
     }
-    // Resolve only the originally signed personal chat, even after a renewal on another tab.
+    // Only the signature that enabled contact chooses a recipient. A later
+    // web/term change may be signed from another chat. A new opt-in must not
+    // resurrect timers from an earlier grant, even for the same recipient.
     shareTarget(work){
         const cfg=JSON.parse(work.frozen_config_json);
         const item=this.get(cfg.owner);
         this.check(item);
-        const grant=this.store.prior(item.id);
+        const shareGrant=item.policy.shareGrant;
+        const grant=this.store.prior(shareGrant??item.id);
         const origin=this.topic(item);
         requireValid(item.policy.nativeOwner && item.policy.contact==='owner-topic' && grant?.share===true &&
-            grant.kind==='activityGrant' && grant.owner===item.owner && (grant.controller===item.controller || this.domain.recordedDecision(grant,item)) &&
+            grant.id===item.id && grant.operationId===(shareGrant??item.id) &&
+            (shareGrant ? grant.kind==='activityShare' && grant.policy.shareGrant===shareGrant &&
+                Number.isSafeInteger(cfg.version) && cfg.version>grant.expected : grant.kind==='activityGrant') &&
+            grant.owner===item.owner && (grant.controller===item.controller || this.domain.recordedDecision(grant,item)) &&
             grant.topic===item.policy.recipient && grant.policy.recipient===grant.topic &&
             grant.policy.contact===item.policy.contact && grant.workspace===this.core.workspace &&
             grant.storageId===this.core.store.storageId && grant.domain===this.store.id &&

@@ -1067,12 +1067,16 @@ function mountNoteTimer(f,pm,now=Date.now){
     core.runner.scheduleTimed=(...args)=>tasks.scheduleNative(...args);
     return tasks;
 }
-for(const behavior of ['deliver','revoke','alter'])test('owner timer after restart: '+behavior,async t=>{
+for(const behavior of ['deliver','revoke','alter','disable','reopen','incremental'])test('owner timer after restart: '+behavior,async t=>{
     const due=Date.now()+30000;
     const args={command:'ReplyToTopic',message:'scheduled note',timely_contact:new Date(due).toISOString()};
     const {f,pm,act,grant,command,item,restart,a,works}=await ownerScenario(t,[nativeCall('TopicSponsor',args),quiet]);
     const {queue}=mountNoteTimer(f,pm);
-    await act({...grant(),nativeOwner:true,share:true});
+    if(behavior==='incremental'){
+        await act({...grant(null),nativeOwner:true});
+        await act(command('activityShare',{share:true}));
+        await act(command('activityWindow',{at:Date.now()+600}));
+    }else await act({...grant(),nativeOwner:true,share:true});
     await wait(()=>item().outcome,'scheduled note');
     assert.equal(item().outcome,'quiet',works()[0]?.error_code||'');
     const files=fs.readdirSync(queue);
@@ -1081,6 +1085,10 @@ for(const behavior of ['deliver','revoke','alter'])test('owner timer after resta
     assert.equal(f.core.store.head(a.key),0);
     await restart();
     const tasks=mountNoteTimer(f,pm,()=>due+5000);
+    const delivery=behavior==='deliver'||behavior==='incremental';
+    if(behavior==='disable'||behavior==='reopen')await act(command('activityShare',{share:false}));
+    if(behavior==='reopen')await act(command('activityShare',{share:true}));
+    if(behavior==='incremental')await act(command('activityRenew',{until:item().policy.until+30000}));
     if(behavior==='revoke')await act(command('activityRevoke'));
     if(behavior==='alter'){
         task.tool_call.arguments.message='changed';
@@ -1090,8 +1098,8 @@ for(const behavior of ['deliver','revoke','alter'])test('owner timer after resta
     await tasks.execute(task.taskId);
     const rows=f.core.store.db.prepare('select role,content from messages where conversation_id=?').all(a.key);
     const result=JSON.parse(fs.readFileSync(f.directory+'/timed-results/'+files[0]));
-    assert.equal(result.state,behavior==='deliver'?'returned':'rejected',JSON.stringify(result));
-    assert.equal(rows.length,behavior==='deliver'?1:0);
+    assert.equal(result.state,delivery?'returned':'rejected',JSON.stringify(result));
+    assert.equal(rows.length,delivery?1:0);
     if(rows.length)assert.equal(rows[0].content,'scheduled note');
     assert.equal(works().length,1);
 });
@@ -1833,4 +1841,65 @@ for(const linked of [false,true])test('first personal list: '+(linked?'dangling 
         assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/未找到任何日记/);
         assert.ok(!fs.existsSync(notes+'/own'));
     }
+});
+
+test('incremental contact preserves the signed rest and project, binds only the chosen chat and resists stale previews',async t=>{
+    const env=await publicScenario(t,[restChoice]);
+    const {creative,act,command,provider,state,item,control,a,b,restart,works}=env;
+    await act({...creative(),publicWeb:anyOrigin,until:8640000000000000});
+    await wait(()=>item().outcome,'owner resting');
+    const {id,event,last,policy}=item();
+    assert.equal((await state(a)).activity.shareOffer,true);
+    assert.equal(item().outcome,'rest');
+    for(const args of [{share:1},{share:true,publicWeb:false},{share:true,at:null},{share:true,recipient:b.key}])
+        await assert.rejects(act(command('activityShare',args)));
+    const enable=command('activityShare',{share:true});
+    const receipt=await control(b,enable);
+    assert.deepEqual(await control(b,enable),receipt);
+    assert.deepEqual(item().policy,{...policy,contact:'owner-topic',recipient:b.key,shareGrant:enable.operationId});
+    await assert.rejects(act(command('activityShare',{share:true})));
+    await act(command('activityWeb',{publicWeb:false}));
+    assert.equal(item().policy.recipient,b.key);
+    await act(command('activityPause'));
+    await act(command('activityShare',{share:false}));
+    assert.equal(item().state,'paused');
+    await act(command('activityWeb',{publicWeb:anyOrigin}));
+    await act(command('activityResume'));
+    await restart();
+    assert.deepEqual(item().policy,policy);
+    assert.deepEqual(item().event,event);
+    assert.deepEqual(item().last,last);
+    assert.equal(item().id,id);
+    assert.equal(works().length,1);
+    assert.equal(provider.calls.length,1);
+});
+
+test('incremental contact delivers only to the signed chat after another tab changes public scope',async t=>{
+    const {a,b,act,control,command,grant,provider,f,item,restart}=await publicScenario(t,[
+        nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'only here'}),quiet]);
+    await act({...grant(null),nativeOwner:true});
+    await control(b,command('activityShare',{share:true}));
+    await act(command('activityWeb',{publicWeb:anyOrigin}));
+    await restart();
+    await act(command('activityWindow',{at:Date.now()+600}));
+    await wait(()=>item().outcome,'newly authorized share');
+    assert.equal(item().outcome,'quiet');
+    assert.equal(provider.calls.length,2);
+    assert.equal(f.core.store.head(a.key),0);
+    const notes=f.core.store.db.prepare('SELECT conversation_id,content FROM messages').all();
+    assert.deepEqual(notes.map(n=>[n.conversation_id,n.content]),[[b.key,'only here']]);
+});
+
+test('incremental contact signer rejects redirection, unrelated authorization and mismatched enable proof',()=>{
+    const {decision}=require('../../apps/desktop/modules/services/trustedConversation/activity.cjs');
+    const r={kind:'activityShare',id:randomUUID(),operationId:randomUUID(),expected:3,share:true};
+    const topic='local_'+'1'.repeat(64);
+    const policy={model:'synthetic',endpoint:'https://example.org/v1/chat/completions',nativeOwner:true,
+        until:Date.now()+90000,recipient:topic,contact:'owner-topic',shareGrant:r.operationId};
+    const d={domain:randomUUID(),policy};
+    for(const change of [{recipient:'local_'+'2'.repeat(64)},{shareGrant:randomUUID()},{nativeOwner:undefined}])
+        assert.throws(()=>decision({topic},r,{...d,policy:{...policy,...change}}));
+    assert.throws(()=>decision({topic},{...r,share:false},d));
+    assert.throws(()=>decision({topic},{...r,publicWeb:'https://api.anysearch.com'},d));
+    assert.equal(decision({topic},r,d).policy.shareGrant,r.operationId);
 });

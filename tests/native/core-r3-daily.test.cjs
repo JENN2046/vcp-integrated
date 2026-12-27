@@ -110,7 +110,31 @@ test('daily R3: two independent device keys, one version, ordinary approvals sta
     await win({...action('activityWeb',4),publicWeb:originWeb});
     assert.equal(engine.get(ownerId).policy.publicWeb,originWeb);
     engine.check(engine.get(ownerId));
-    await mac({...action('activityWeb',5),publicWeb:false});
+    const share={...action('activityShare',5),share:true};
+    await mac(share);
+    assert.equal(engine.get(ownerId).policy.recipient,topic.key);
+    assert.equal(engine.get(ownerId).policy.shareGrant,share.operationId);
+    await assert.rejects(win({...action('activityShare',5),share:false}));
+    await win({...action('activityWeb',6),publicWeb:false});
+    engine.check(engine.get(ownerId));
+    assert.equal(engine.get(ownerId).policy.shareGrant,share.operationId);
+    // A Windows web change must not invalidate the Mac's independently signed
+    // contact. Exercise delivery through the real daily grant resolver.
+    let asked=false;
+    provider.setReply((_body,res)=>{
+        const content=asked?'{"choice":"quiet"}':'<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicSponsor「末」,\ncommand:「始」ReplyToTopic「末」,\nmessage:「始」daily contact fixture「末」\n<<<[END_TOOL_REQUEST]>>>';
+        asked=true;
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+    });
+    await win({...action('activityWindow',7),at:Date.now()+850});
+    await wait(()=>engine.get(ownerId).outcome,'daily note');
+    assert.equal(engine.get(ownerId).outcome,'quiet');
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM messages WHERE conversation_id=? AND content=?").get(topic.key,'daily contact fixture').n,1);
+    await win({...action('activityShare',8),share:false});
+    await win({...action('activityShare',9),share:true});
+    await mac({...action('activityShare',10),share:false});
+    assert.equal(engine.get(ownerId).policy.contact,false);
+    assert.equal(engine.get(ownerId).policy.shareGrant,undefined);
     assert.equal(engine.get(ownerId).policy.publicWeb,undefined);
     offer.mock.restore();
     const session=await transport(1).authenticate();
@@ -125,7 +149,7 @@ test('daily R3: two independent device keys, one version, ordinary approvals sta
     assert.equal((await mac(extend)).receipt.version,2);
     progress.check(waiting());
     assert.equal((await mac({...control('revoke',2),id:other})).receipt.state,'revoked');
-    await mac(action('activityRevoke',6));
+    await mac(action('activityRevoke',11));
     assert.equal(engine.get(ownerId).state,'revoked');
     await f.restart();
     await fs.rename(root+'/responsibilities.sqlite',root+'/held.sqlite');

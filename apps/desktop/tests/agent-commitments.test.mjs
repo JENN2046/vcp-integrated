@@ -272,3 +272,19 @@ test('public knowledge: an existing personal permission can change only its publ
     render({activity,observerOnly:true});
     assert.equal(button('activityWeb'),null);
 });
+
+test('incremental sharing signs only the requested switch without opening another window',async t=>{
+    const {render,button,calls}=fixture(t);
+    const activity={state:'enabled',id:'a',version:9,nativeOwner:true,waiting:true,until:8640000000000000,
+        publicWeb:'https://api.anysearch.com',shareOffer:true};
+    render({activity});
+    await button('activityShare').onclick();
+    render({activity:{...activity,state:'paused',shareTopic:'chat'}});
+    await button('activityShare').onclick();
+    assert.deepEqual(calls.map(x=>x.intent.share),[true,false]);
+    for(const {intent} of calls)for(const k of ['at','until','publicWeb','recipient','project'])assert.ok(!Object.hasOwn(intent,k));
+    for(const data of [{activity,observerOnly:true},{activity:{...activity,shareOffer:false}}]){
+        render(data);
+        assert.equal(button('activityShare'),null);
+    }
+});
