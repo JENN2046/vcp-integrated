@@ -71,7 +71,7 @@ class CoreCdsIndex {
                         await writeProjection(filename, messages);
                         if (!layoutChanged) {
                             const result = await client.ingestHistoryPath(filename, 'core', { timeoutMs: 300000 });
-                            if (!result.accepted) throw failure('CORE_CDS_INGEST_INCOMPLETE', 503);
+                            if (!result.accepted || result.historyRepairPending !== false) throw failure('CORE_CDS_INGEST_INCOMPLETE', 503);
                         }
                     }
                     if (layoutChanged) {
@@ -83,7 +83,13 @@ class CoreCdsIndex {
                         for (const item of entries) {
                             if (item.isDirectory() && !active.has(item.name)) await fs.rm(path.join(directory, item.name), { recursive: true });
                         }
-                        await client.reconcile({ timeoutMs: 300000 });
+                        const stats = (await client.reconcile({ timeoutMs: 300000 }))?.stats;
+                        // HTTP success only means reconcile returned; incomplete/unknown
+                        // coverage is not proof that the authoritative snapshot was indexed.
+                        if (!Number.isSafeInteger(stats?.filesInvalid) || stats.filesInvalid < 0 || typeof stats.repairsPending !== 'boolean')
+                            throw failure('CORE_CDS_RECONCILE_UNKNOWN', 503);
+                        if (stats.filesInvalid !== 0 || stats.repairsPending)
+                            throw failure('CORE_CDS_RECONCILE_INCOMPLETE', 503);
                     }
                     this.applied.set(owner, { ownerType: topic.ownerType, config, sequences: new Map(rows.map(row => [row.id, row.sequence])) });
                 } catch (error) {

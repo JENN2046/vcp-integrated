@@ -72,3 +72,14 @@ test('SearchTopic accepts limit as legacy alias, canonical maxResults takes prio
     assert.match(two,/needle second/);
     assert.doesNotMatch(two,/needle third/);
 });
+
+test('literal protocol examples do not bypass context HTML sanitization; actual native blocks still pass through',()=>{
+    const code='```text\n<<<[TOOL_REQUEST]>>>\n<<<[END_TOOL_REQUEST]>>>\n```';
+    const input=code+'\n<p>visible</p><script>shouldBeRemoved()</script>';
+    const result=sanitize.sanitizeContent(input);
+    assert.ok(result.includes(code));
+    assert.match(result,/visible/);
+    assert.doesNotMatch(result,/shouldBeRemoved/);
+    const raw='<<<[TOOL_REQUEST]>>>tool_name:「始」Tool「末」\ntext:「始」<div>payload</div>「末」\n<<<[END_TOOL_REQUEST]>>>';
+    assert.equal(sanitize.sanitizeContent(raw),raw);
+});

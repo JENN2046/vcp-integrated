@@ -131,7 +131,7 @@ function describeSearch(request, response, selected, formatted) {
         ? `；已同步可读话题 ${response.coverage.readableTopics} 个，实际搜索 ${response.coverage.searchedTopics} 个，投影版本 ${response.coverage.version}`
         : '；索引覆盖及版本未报告';
     const owner = request.ownerId ? `主体 ID ${JSON.stringify(request.ownerId)}；` : '';
-    return `[DeepMemo 检索范围] ${owner}${scope}${coverage}；返回 ${selected.length}/${response.windows.length} 个候选窗口（受候选数和字符预算限制，不是全部匹配）。正文为清洗后的召回片段，需核对详情时按来源 topic_id/messageId 用 TopicMemo 回读（其他主体须指定有权读取的主体）。\n${formatted}`;
+    return `[DeepMemo 检索范围] ${owner}${scope}${coverage}；返回 ${selected.length}/${response.windows.length} 个候选窗口（受候选数和字符预算限制，不是全部匹配）。正文为清洗后的召回片段，首窗口可能超过字符预算；来源 ID 指向当前可读版本而非历史修订快照，需核对详情时按 topic_id/messageId 用 TopicMemo 回读（其他主体须指定有权读取的主体）。\n${formatted}`;
 }
 
 function normalizeArgs(rawArgs) {
@@ -434,7 +434,7 @@ function selectWindowsWithinBudget(windows, resultLimit, maxChars) {
 
 function cleanMemoryOutput(content, preserveCode = true) {
     if (typeof content !== 'string' || !content.trim()) return '';
-    content = projectMemoryProtocols(content);
+    content = projectMemoryProtocols(content, { preserveCode });
     // Only the local model-facing result retains literal code; keep the existing
     // redaction behavior for the configured external rerank request.
     const code = preserveCode ? protectMarkdownCode(content) : { text: content, restore: value => value };

@@ -117,3 +117,46 @@ test('精排成功与失败回退都只消费净化后的窗口', async () => {
         deep._test.resetForTests();
     }
 });
+test('literal fenced and inline protocol markers survive while real requests and nested results fold', () => {
+    const fenced = '```html\n<<<[TOOL_REQUEST]>>>\nconst literal = "<script>onlyLiteral()</script>";\n&lt;&lt;&lt;[END_TOOL_REQUEST]&gt;&gt;&gt;\n```';
+    const inline = '`<<<[TOOL_REQUEST]>>>`';
+    const source = fenced+'\n'+inline+' after-inline\n'+request('Real', '```html\nPARAM_SECRET\n```')+
+        result('\n```js\nRESULT_SECRET\n<<<[TOOL_REQUEST]>>>\n```')+
+        '\n<p>after-real</p><script>OUTSIDE_SECRET</script>\n'+fenced;
+    for (const clean of [topic.cleanHtmlContent, deep._test.cleanMemoryOutput]) {
+        const text = clean(source);
+        assert.ok(text.includes(fenced),text);
+        assert.ok(text.includes(inline),text);
+        assert.match(text,/after-inline/);
+        assert.match(text,/调用了 Real 工具/);
+        assert.match(text,/after-real/);
+        assert.doesNotMatch(text,/PARAM_SECRET|RESULT_SECRET|OUTSIDE_SECRET/);
+    }
+});
+
+test('an unfinished code fence inside a genuine result cannot consume following literal code', () => {
+    const code = '```\n<<<[TOOL_REQUEST]>>>\n```';
+    const input = result('\n```js\nHIDDEN_SECRET') + '\n' + code + '\nafter';
+    for (const clean of [topic.cleanHtmlContent, deep._test.cleanMemoryOutput]) {
+        const text = clean(input);
+        assert.ok(text.includes(code),text);
+        assert.match(text,/after/);
+        assert.doesNotMatch(text,/HIDDEN_SECRET/);
+    }
+});
+
+test('only genuine result domains are provided for explicitly included tool receipts',async () => {
+    const fake = result('\n- 工具名称: Fake\n- 执行状态: success\n- 返回内容: fake literal');
+    const real = result('\n- 工具名称: Actual\n- 执行状态: success\n- 返回内容: genuine receipt');
+    const hidden = result('[HIDDEN]\n- 工具名称: Hidden\n- 执行状态: success\n- 返回内容: hidden secret');
+    const literal='```text\n'+fake+'\n```';
+    const core={userName:'用户',findAgent:async()=>({uuid:'owner',name:'owner',topics:[{id:'topic',name:'topic'}]}),
+        history:async()=>[{role:'assistant',id:'msg',content:literal+'\n'+real+hidden}]};
+    const args={command:'GetTopicContent',maid:'owner',topic_id:'topic'};
+    const ordinary=await topic.processToolCall(args,{},core);
+    assert.ok(ordinary.includes(literal));
+    assert.doesNotMatch(ordinary,/genuine receipt|hidden secret/);
+    const withTools=await topic.processToolCall({...args,includeTools:true},{},core);
+    assert.match(withTools,/工具回执 · Actual/);
+    assert.doesNotMatch(withTools,/工具回执 · Fake|工具回执 · Hidden|hidden secret/);
+});

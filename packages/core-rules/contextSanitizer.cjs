@@ -67,6 +67,7 @@ class LRUCache {
  * 上下文净化器类
  */
 const { protectMarkdownCode } = require('./memoryCode.cjs');
+const { collectMarkdownCodeDomains } = require('./renderer/markdownCodeDomainScanner.js');
 
 class ContextSanitizer {
     constructor(loadDependency) {
@@ -318,10 +319,20 @@ class ContextSanitizer {
     containsRawVcpBlocks(content) {
         if (typeof content !== 'string') return false;
 
+        if (!content.includes('<<<')) return false;
+        const code = collectMarkdownCodeDomains(content).filter(range => range.closed);
+        const outsideCode = marker => {
+            let at = content.indexOf(marker);
+            while (at !== -1) {
+                if (!code.some(range => at >= range.start && at < range.end)) return true;
+                at = content.indexOf(marker, at + marker.length);
+            }
+            return false;
+        };
         return (
-            content.includes('<<<[VCP_TOOL_BATCH_START:') ||
-            (content.includes('<<<[TOOL_REQUEST]>>>') && content.includes('<<<[END_TOOL_REQUEST]>>>')) ||
-            (content.includes('<<<DailyNoteStart>>>') && content.includes('<<<DailyNoteEnd>>>'))
+            outsideCode('<<<[VCP_TOOL_BATCH_START:') ||
+            (outsideCode('<<<[TOOL_REQUEST]>>>') && content.includes('<<<[END_TOOL_REQUEST]>>>')) ||
+            (outsideCode('<<<DailyNoteStart>>>') && content.includes('<<<DailyNoteEnd>>>'))
         );
     }
 

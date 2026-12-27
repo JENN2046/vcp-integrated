@@ -2,6 +2,7 @@ const fs = require('fs').promises;
 const path = require('path');
 const cheerio = require('cheerio');
 const { projectMemoryProtocols } = require('../../shared/memoryProtocolProjection');
+const { protectMarkdownCode } = require('@vcp/core-rules/memory-code');
 
 const DEFAULT_LIST_LIMIT = 30;
 const MAX_LIST_LIMIT = 200;
@@ -15,7 +16,6 @@ const DEFAULT_TAIL_COUNT = 20;
 const DEFAULT_MAX_CHARS_PER_TURN = 12000;
 const EXPLICIT_SLICE_MAX_CHARS_PER_TURN = 48000;
 const TOOL_RESULT_START_MARKER = '[[' + 'VCP调用结果信息汇总:';
-const TOOL_RESULT_END_MARKER = 'VCP调用结果结束]' + ']';
 const HTML_TAG_NAMES = new Set([
     'a', 'abbr', 'address', 'article', 'aside', 'audio', 'b', 'bdi', 'bdo', 'blockquote', 'body', 'br', 'button',
     'canvas', 'caption', 'cite', 'code', 'col', 'colgroup', 'data', 'datalist', 'dd', 'del', 'details', 'dfn',
@@ -99,21 +99,6 @@ function extractMediaMarkers(html) {
     });
 }
 
-function protectCodeRegions(text) {
-    const tokens = [];
-    const stash = match => {
-        const token = `\uE000VCP_CODE_${tokens.length}\uE001`;
-        tokens.push(match);
-        return token;
-    };
-    let protectedText = text.replace(/(^|\n)[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]{0,3}\2[ \t]*(?=\n|$)|$)/g, stash);
-    protectedText = protectedText.replace(/`[^`\r\n]+`/g, stash);
-    return {
-        protectedText,
-        restore: value => value.replace(/\uE000VCP_CODE_(\d+)\uE001/g, (_, idx) => tokens[Number(idx)] ?? ''),
-    };
-}
-
 function protectNonHtmlAngles(text) {
     let hasRealHtml = false;
     const htmlTokens = [];
@@ -142,35 +127,10 @@ function protectNonHtmlAngles(text) {
     return { escaped, hasRealHtml };
 }
 
-function findBalancedToolResultEnd(text, start) {
-    let depth = 1;
-    let cursor = start + TOOL_RESULT_START_MARKER.length;
-    while (cursor < text.length) {
-        const nextOpen = text.indexOf(TOOL_RESULT_START_MARKER, cursor);
-        const nextClose = text.indexOf(TOOL_RESULT_END_MARKER, cursor);
-        if (nextClose < 0) return -1;
-        if (nextOpen >= 0 && nextOpen < nextClose) {
-            depth += 1;
-            cursor = nextOpen + TOOL_RESULT_START_MARKER.length;
-        } else {
-            cursor = nextClose + TOOL_RESULT_END_MARKER.length;
-            depth -= 1;
-            if (depth === 0) return cursor;
-        }
-    }
-    return -1;
-}
-
 function extractVisibleToolSnippets(rawText, maxChars = 600) {
     if (typeof rawText !== 'string' || !rawText.includes(TOOL_RESULT_START_MARKER)) return [];
     const snippets = [];
-    let cursor = 0;
-    while (cursor < rawText.length) {
-        const start = rawText.indexOf(TOOL_RESULT_START_MARKER, cursor);
-        if (start < 0) break;
-        const end = findBalancedToolResultEnd(rawText, start);
-        if (end < 0) break;
-        const block = rawText.slice(start + TOOL_RESULT_START_MARKER.length, end - TOOL_RESULT_END_MARKER.length);
+    projectMemoryProtocols(rawText, { onResult(block) {
         const firstLine = block.split(/\r?\n/, 1)[0] || '';
         const hidden = /\[HIDDEN\]/i.test(firstLine) || /\n\s*-\s*注入上下文:\s*隐藏/.test(block);
         if (!hidden) {
@@ -183,8 +143,7 @@ function extractVisibleToolSnippets(rawText, maxChars = 600) {
                 if (name && body) snippets.push({ name, status, body });
             }
         }
-        cursor = end;
-    }
+    } });
     return snippets;
 }
 
@@ -766,7 +725,7 @@ function cleanHtmlContent(htmlContent) {
     let text = projectMemoryProtocols(htmlContent);
     if (!text) return '';
 
-    const { protectedText, restore } = protectCodeRegions(text);
+    const { text: protectedText, restore } = protectMarkdownCode(text);
     let working = extractMediaMarkers(protectedText);
     const { escaped, hasRealHtml } = protectNonHtmlAngles(working);
     working = escaped;

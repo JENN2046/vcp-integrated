@@ -1,5 +1,8 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
+const { collectMarkdownCodeDomains } = require('@vcp/core-rules/renderer/markdownCodeDomainScanner');
+
 // Memory-only projection: never write the projected text back to history/CDS.
 const REQUEST = '<<<[TOOL_REQUEST]>>>';
 const RESULT = '[[VCP调用结果信息汇总:';
@@ -69,35 +72,86 @@ function requestLabel(fields) {
     return name ? `调用了 ${safeName(name)} 工具。` : '调用了工具（名称未记录）。';
 }
 
-function projectMemoryProtocols(input) {
+function projectMemoryProtocols(input, { preserveCode = true, onResult } = {}) {
     if (typeof input !== 'string') return '';
+    // Decode escaped protocol delimiters for parsing, but retain the original
+    // spelling inside literal Markdown code.
+    const encoded = [];
+    let offsetDelta = 0;
     input = input.replace(
         /(?:\x26lt;|\x26#0*60;|\x26#x0*3c;){3}\[(?:(?:END_)?TOOL_REQUEST|(?:END_)?ROLE_DIVIDE_(?:SYSTEM|ASSISTANT|USER)|VCP_TOOL_BATCH_(?:START|END):[^\]\r\n]+)\](?:\x26gt;|\x26#0*62;|\x26#x0*3e;){3}/gi,
-        marker => marker.replace(/\x26lt;|\x26#0*60;|\x26#x0*3c;/gi, '<').replace(/\x26gt;|\x26#0*62;|\x26#x0*3e;/gi, '>')
+        (marker, offset) => {
+            const decoded = marker.replace(/\x26lt;|\x26#0*60;|\x26#x0*3c;/gi, '<').replace(/\x26gt;|\x26#0*62;|\x26#x0*3e;/gi, '>');
+            const start = offset + offsetDelta;
+            encoded.push({ start, end: start + decoded.length, original: marker });
+            offsetDelta += decoded.length - marker.length;
+            return decoded;
+        }
     );
     let output = '';
     let cursor = 0;
+    let domains = null;
+    let domainIndex = 0;
+    const literalPrefix = 'VCPMEMCODE' + randomUUID().replace(/-/g, '') + 'TOKEN';
+    const literals = [];
+    function nextDomain() {
+        if (!preserveCode) return null;
+        if (!domains) {
+            // A real protocol token owns its payload, including nested code.
+            // Re-scan only the suffix after that payload, so an unclosed fence
+            // inside a result cannot swallow the subsequent conversational text.
+            const prefix = cursor > 0 && input[cursor - 1] !== '\n' ? 'x' : '';
+            domains = collectMarkdownCodeDomains(prefix + input.slice(cursor), { includeUnclosedInline: false })
+                // Only a complete literal can outrank a real protocol marker in
+                // persisted history. An unfinished fence is ambiguous, not a bypass.
+                .filter(range => range.closed)
+                .map(range => ({ start: range.start + cursor - prefix.length, end: range.end + cursor - prefix.length }));
+            domainIndex = 0;
+        }
+        return domains[domainIndex];
+    }
+    function literal(start, end) {
+        let text = '', at = start;
+        for (const marker of encoded) {
+            if (marker.start < start || marker.end > end) continue;
+            text += input.slice(at, marker.start) + marker.original;
+            at = marker.end;
+        }
+        text += input.slice(at, end);
+        const token = literalPrefix + literals.length + 'END';
+        literals.push(text);
+        return token;
+    }
     // Scan in source order: a result/request owns its entire payload. Protocol
     // tokens inside that payload must never be interpreted as outer summaries.
     const tokens = /<<<\[VCP_TOOL_BATCH_START:([^\]\r\n]+)\]>>>|<<<\[TOOL_REQUEST\]>>>|\[\[VCP调用结果信息汇总:|\[本轮工具调用摘要:\]/g;
     while (cursor < input.length) {
         tokens.lastIndex = cursor;
         const match = tokens.exec(input);
+        const code = nextDomain();
+        if (code && (!match || code.start <= match.index)) {
+            output += input.slice(cursor, code.start) + literal(code.start, code.end);
+            cursor = code.end;
+            domainIndex++;
+            continue;
+        }
         if (!match) {
             output += input.slice(cursor);
             break;
         }
         output += input.slice(cursor, match.index);
+        domains = null;
         if (match[1] !== undefined) {
             const endToken = `<<<[VCP_TOOL_BATCH_END:${match[1]}]>>>`;
             const end = input.indexOf(endToken, tokens.lastIndex);
             // Batch is a hard boundary even when old nested result markers are broken.
             const body = input.slice(tokens.lastIndex, end < 0 ? input.length : end);
-            output += '\n' + projectMemoryProtocols(body) + '\n';
+            output += '\n' + projectMemoryProtocols(body, { preserveCode: false, onResult }) + '\n';
             cursor = end < 0 ? input.length : end + endToken.length;
         } else if (match[0] === RESULT) {
             cursor = resultEnd(input, match.index);
             if (cursor < 0) cursor = input.length;
+            else onResult?.(input.slice(match.index + RESULT.length, cursor - RESULT_END.length));
             output += '\n';
         } else if (match[0] === REQUEST) {
             const request = requestInfo(input, match.index);
@@ -106,7 +160,7 @@ function projectMemoryProtocols(input) {
         } else {
             const end = input.indexOf(SUMMARY_END, tokens.lastIndex);
             const body = input.slice(tokens.lastIndex, end < 0 ? input.length : end);
-            output += `\n工具调用摘要：${projectMemoryProtocols(body).trim()}\n`;
+            output += `\n工具调用摘要：${projectMemoryProtocols(body, { preserveCode: false, onResult }).trim()}\n`;
             cursor = end < 0 ? input.length : end + SUMMARY_END.length;
         }
     }
@@ -118,7 +172,8 @@ function projectMemoryProtocols(input) {
         .replaceAll(SUMMARY_END, '')
         .replace(/[ \t]+\n/g, '\n')
         .replace(/\n{3,}/g, '\n\n')
-        .trim();
+        .trim()
+        .replace(new RegExp(literalPrefix + '(\\d+)END', 'g'), (_, index) => literals[Number(index)]);
 }
 
 module.exports = { projectMemoryProtocols };

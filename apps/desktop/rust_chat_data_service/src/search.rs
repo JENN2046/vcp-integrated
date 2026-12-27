@@ -583,19 +583,17 @@ impl SearchIndex {
     fn reconcile_revisions_with_writer(&self, writer: &mut IndexWriter) -> Result<usize> {
         let full_rebuild = self
             .needs_full_rebuild
-            .swap(false, std::sync::atomic::Ordering::AcqRel);
+            .load(std::sync::atomic::Ordering::Acquire);
         let pending = if full_rebuild {
             self.database.all_active_topic_revisions()?
         } else {
             self.database.topics_needing_index()?
         };
         let count = pending.len();
-        if let Err(error) = self.rewrite_topics(writer, &pending, full_rebuild) {
-            if full_rebuild {
-                self.needs_full_rebuild
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
-            return Err(error);
+        self.rewrite_topics(writer, &pending, full_rebuild)?;
+        if full_rebuild {
+            self.needs_full_rebuild
+                .store(false, std::sync::atomic::Ordering::Release);
         }
         Ok(count)
     }
@@ -1044,7 +1042,15 @@ mod tests {
             }
             drop(runtime);
             let runtime = SearchRuntime::new(directory.path().join("search-index"), database.clone());
+            // The version upgrade requires a full rebuild even if SQLite lookup
+            // temporarily fails, with no topic revision gaps to trigger a retry.
+            let opened = runtime.ensure_initialized().unwrap();
+            database.connection.lock().execute_batch("ALTER TABLE topics RENAME TO topics_fault").unwrap();
+            assert!(runtime.search_messages(&request).is_err());
+            assert!(opened.needs_full_rebuild.load(std::sync::atomic::Ordering::Acquire));
+            database.connection.lock().execute_batch("ALTER TABLE topics_fault RENAME TO topics").unwrap();
             assert_eq!(runtime.search_messages(&request).unwrap().len(), 2);
+            assert!(!opened.needs_full_rebuild.load(std::sync::atomic::Ordering::Acquire));
 
             database
                 .apply_sync_topic_tombstone(&key, 100)
