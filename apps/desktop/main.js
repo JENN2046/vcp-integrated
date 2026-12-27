@@ -358,11 +358,6 @@ async function getCoreAccess() {
     return metadata?.origin ? { origin: metadata.origin, version: 0, authenticated: false,
         error: 'CORE_REMOTE_PAIR_REQUIRED' } : null;
 }
-const pairedApps = require('./modules/services/pairedDesktopApps.cjs').createPairedApps({
-    runtime: () => nativeSyncLifecycle?.getRuntime(), getCoreAccess,
-    catalog: () => cachedModels,
-    agentModels: async () => (await agentHandlers.getAgentsInternal({ AGENT_DIR })).map(agent => agent.model)
-});
 let startupTeardownStarted = false;
 let topicAdmissionHost = null;
 let topicConversationResolver = null;
@@ -1858,8 +1853,30 @@ if (!gotTheLock) {
         // 注意：原 desktop-only 模式已移除。--desktop-only 参数现在仅作为
         // "启动后自动打开桌面窗口"的标志，所有 IPC 始终完整初始化。
 
-        let modelFetchGeneration = 0;
-        async function fetchAndCacheModels() {
+        const pairedApps = require('./modules/services/pairedDesktopApps.cjs').createPairedApps({
+            runtime: () => nativeSyncLifecycle?.getRuntime(), getCoreAccess,
+            catalog: async refresh => (await getModelCatalog(refresh)) ?? [],
+            agentModels: async () => (await agentHandlers.getAgentsInternal({ AGENT_DIR })).map(agent => agent.model)
+        });
+        let modelFetchGeneration = 0, fetchingModels;
+        async function getModelCatalog(refresh = false) {
+            if (!refresh && cachedModels.length) return cachedModels;
+            try { return (await fetchAndCacheModels()).catalog; }
+            catch (error) {
+                if (!cachedModels.length) throw error;
+                return cachedModels;
+            }
+        }
+        function fetchAndCacheModels() {
+            const runtime = nativeSyncLifecycle?.getRuntime();
+            if (fetchingModels && fetchingModels.runtime === runtime) return fetchingModels.promise;
+            const promise = loadModels().finally(() => {
+                if (fetchingModels?.promise === promise) fetchingModels = null;
+            });
+            fetchingModels = { runtime, promise };
+            return promise;
+        }
+        async function loadModels() {
             const generation = ++modelFetchGeneration;
             const settings = await appSettingsManager.readSettings();
             const { fetchDesktopModelCatalog } = require('./modules/services/modelCatalog');
@@ -2018,7 +2035,8 @@ if (!gotTheLock) {
         Menu.setApplicationMenu(menu);
 
         // IPC handler to provide cached models to the renderer process
-        ipcMain.handle('get-cached-models', () => {
+        ipcMain.handle('get-cached-models', async () => {
+            if (!cachedModels.length && fetchingModels) await fetchingModels.promise.catch(() => {});
             return cachedModels;
         });
 
@@ -2240,7 +2258,7 @@ if (!gotTheLock) {
             historyMutationQueue,
             topicAdmission: topicAdmissionHost.service,
             jevService: globalJevService,
-            getModelCatalog: async () => (await fetchAndCacheModels()).catalog,
+            getModelCatalog,
             gameService
         });
         regexHandlers.initialize({ AGENT_DIR });

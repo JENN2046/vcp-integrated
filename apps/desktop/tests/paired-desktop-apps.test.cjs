@@ -260,3 +260,53 @@ test('auxiliary calls honor the selected Core catalog, explicit models and no ge
     await run('other');
     assert.deepEqual(requests,[models.fast,'active-chat','active-chat','custom-model','selected','other']);
 });
+
+test('translator uses the selected catalog for all tiers and submits the visible choice without saving defaults', async t=>{
+    const {JSDOM}=require('jsdom');
+    const read=name=>require('fs').readFileSync(resolve(__dirname,'../Translatormodules',name),'utf8');
+    const url=pathToFileURL(resolve(__dirname,'../Translatormodules/translator.html')).href;
+    const w=new JSDOM(read('translator.html'),{url,runScripts:'outside-only'}).window;
+    t.after(()=>w.close());
+    const control=id=>w.document.getElementById(id);
+    const h={},origin='https://example.invalid', sent=[];
+    let refreshes=0;
+    const core={getNativeWsAccess:()=>({origin}),async beginPairedAdmin(){
+        return {origin,assertCurrent(){},cookie:'synthetic',csrf:'test',expiresAt:Date.now()+60000};
+    }};
+    const apps=createPairedApps({runtime:()=>core,agentModels:async()=>['not-listed','chat'],
+        catalog:async reload=>{if(reload)refreshes++;return [{id:'chat'},{id:'custom'},'chat',...(refreshes?['fresh']:[])];},
+        fetchImpl:async (where,opts)=>{
+            sent.push([where,JSON.parse(opts.body).model]);
+            return Response.json({choices:[{message:{content:'translated'}}]});
+        }});
+    const sender=Object.assign(new EventEmitter(),{mainFrame:{url},getURL:()=>url,getType:()=>'window',isDestroyed:()=>false});
+    registerPairedApps({ipcMain:{handle:(k,v)=>h[k]=v,on:(k,v)=>h[k]=v},apps,embedded:()=>null,owns:(_,s)=>s===sender});
+    w.structuredClone=structuredClone;
+    w.vcpTranslationContract=require('../modules/utils/translationContract');
+    w.vcpServerRoutes=routes;
+    w.utilityAPI={nativeAppRequest:opts=>h['native-app:request']({sender,senderFrame:sender.mainFrame},opts),
+        onNativeAppChunk:()=>()=>{},getCurrentTheme:async()=>'dark',onThemeUpdated(){},
+        loadTranslatorSettings:async()=>({success:true,settings:{models:{balanced:'custom'}}}),
+        saveTranslatorSettings:()=>assert.fail('no implicit save')};
+    w.eval(read('translator.js'));
+    await new Promise(r=>w.addEventListener('load',r,{once:true}));
+    await new Promise(setImmediate);
+    assert.deepEqual(Array.from(control('modelSelect').options,o=>o.title),['chat','custom','chat']);
+    control('translator-settings-btn').click();
+    await new Promise(setImmediate);
+    for(const key of ['fast','balanced','quality'])assert.equal(control(key+'ModelInput').list,control('translationModelChoices'));
+    control('qualityModelInput').value='unsaved';
+    control('refreshTranslationModels').click();
+    await new Promise(setImmediate);
+    assert.equal(refreshes,1);
+    assert.equal(control('qualityModelInput').value,'unsaved');
+    assert.deepEqual(Array.from(control('translationModelChoices').options,o=>o.value),['chat','custom','fresh']);
+    control('closeSettingsModalBtn').click();
+    control('sourceText').value='fixture';
+    for(const tier of ['fast','balanced']){
+        control('modelSelect').value=tier;
+        control('translateBtn').click();
+        await new Promise(setImmediate);
+    }
+    assert.deepEqual(sent, ['chat','custom'].map(id=>[origin+'/admin_api/ai/chat',id]));
+});

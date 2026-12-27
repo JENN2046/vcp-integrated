@@ -13,7 +13,7 @@
 // （vcp-settings-row/form-group 等）不再出现在编译产物中；行语义类
 // 映射表见 canonical-row.js 头注。
 import { walkFields } from '../schema/kernel.js';
-import { el } from './shared.js';
+import { el, buildFormIcon } from './shared.js';
 import { canonicalizeRenderedRow } from './canonical-row.js';
 import { fieldProjection, fieldDescriptor } from '../../ui-system/settings/field-registry.js';
 
@@ -337,7 +337,19 @@ function buildSchemaFieldNode(doc, field, canonicalContext = null) {
             const row = el(doc, 'div', 'vcp-settings-row' + (field.stacked ? ' vcp-settings-row-stacked' : ''), field.rowStyle);
             applyRowAnchors(row, field);
             const textInput = buildInputBase(doc, field, field.controlStyle);
-            row.append(buildLabel(doc, field, field.labelStyle), isRawProjectionField(field) ? textInput : buildInputPrimitiveWrap(doc, textInput));
+            row.append(buildLabel(doc, field, field.labelStyle));
+            if (field.modelPicker) {
+                const host = el(doc, 'div', 'model-input-container');
+                const trigger = el(doc, 'button', 'small-button');
+                trigger.type = 'button';
+                trigger.id = 'open' + field.key[0].toUpperCase() + field.key.slice(1) + 'SelectBtn';
+                trigger.dataset.modelInput = field.key;
+                trigger.title = '选择' + field.label;
+                trigger.setAttribute('aria-label', trigger.title);
+                trigger.append(buildFormIcon(doc, 'chevron-down'));
+                host.append(textInput, trigger);
+                row.append(host);
+            } else row.append(isRawProjectionField(field) ? textInput : buildInputPrimitiveWrap(doc, textInput));
             const hint = buildHint(doc, field, field.hintStyle ?? 4);
             if (hint) row.append(hint);
             return row;

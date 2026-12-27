@@ -1817,7 +1817,7 @@ function initialize(params) {
                 } catch (e) { /* ignore */ }
             }
 
-            if (paired || await apps.configured()) return { success: true, paired: true, desktopWidgetModel: desktopWidgetModel || apps.model() };
+            if (paired || await apps.configured()) return { success: true, paired: true, desktopWidgetModel: desktopWidgetModel || await apps.resolveModel() };
             if (await fs.pathExists(forumConfigPath)) {
                 try {
                     const config = await fs.readJson(forumConfigPath);

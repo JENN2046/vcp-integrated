@@ -39,7 +39,6 @@ const settingsManager = (() => {
     let agentCustomCssInput, resetAvatarColorsBtn;
     let promptManager = null; // PromptManager instance
     let openModelSelectBtn, modelSelectModal, modelList, modelSearchInput, refreshModelsBtn;
-    let topicSummaryModelInput, openTopicSummaryModelSelectBtn; // New elements for topic summary model
     let agentTtsVoicePrimarySelect, agentTtsRegexPrimaryInput, agentTtsVoiceSecondarySelect, agentTtsRegexSecondaryInput, refreshTtsModelsBtn, agentTtsSpeedSlider;
     let currentAgentTtsDirectorPrompts = [];
     const TTS_DIRECTOR_TEMPLATE = `【角色】
@@ -1206,8 +1205,6 @@ const settingsManager = (() => {
             selectedItemNameForSettingsSpan = options.elements.selectedItemNameForSettingsSpan;
             deleteItemBtn = options.elements.deleteItemBtn;
             refreshAgentControls();
-            topicSummaryModelInput = options.elements.topicSummaryModelInput;
-            openTopicSummaryModelSelectBtn = options.elements.openTopicSummaryModelSelectBtn;
             // 🟢 监听模态框就绪事件，动态绑定延迟加载的元素
             document.addEventListener('modal-ready', (e) => {
                 const { modalId } = e.detail;
@@ -1241,25 +1238,17 @@ const settingsManager = (() => {
                         });
                     }
                 }
-                if (modalId === 'globalSettingsModal') {
-                    topicSummaryModelInput = document.getElementById('topicSummaryModel');
-                    openTopicSummaryModelSelectBtn = document.getElementById('openTopicSummaryModelSelectBtn');
-
-                    if (openTopicSummaryModelSelectBtn) {
-                        openTopicSummaryModelSelectBtn.addEventListener('click', () => handleOpenModelSelect(topicSummaryModelInput));
-                    }
-                }
             });
 
             if (!globalThis.vcpTopicSummaryClickDelegated) {
                 globalThis.vcpTopicSummaryClickDelegated = true;
                 document.addEventListener('click', (ev) => {
-                    const btn = ev.target?.closest?.('#openTopicSummaryModelSelectBtn');
+                    const btn = ev.target?.closest?.('button[data-model-input]');
                     if (!btn) return;
                     ev.preventDefault();
                     ev.stopPropagation();
-                    const input = document.getElementById('topicSummaryModel');
-                    handleOpenModelSelect(input);
+                    const input = btn.closest('.model-input-container')?.querySelector('input');
+                    if (input?.id === btn.dataset.modelInput && !input.disabled) handleOpenModelSelect(input);
                 });
             }
 
@@ -1701,10 +1690,8 @@ const settingsManager = (() => {
             if (!models || models.length === 0) {
                 console.log('[SettingsManager] Cached models empty, requesting refresh...');
                 if (electronAPI.refreshModels) {
-                    electronAPI.refreshModels();
-                    // 等待一小会儿让主进程获取模型
-                    await new Promise(resolve => setTimeout(resolve, 1500));
-                    models = await electronAPI.getCachedModels();
+                    const result = await electronAPI.refreshModels();
+                    models = result?.models ?? await electronAPI.getCachedModels();
                 }
             }
             currentModelSelectTarget = targetInputElement || null;

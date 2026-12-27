@@ -74,23 +74,27 @@ function createPairedApps({runtime,getCoreAccess=()=>runtime()?.getNativeWsAcces
         access.assertCurrent();
         return response;
     }
-    const presets=new Set([...Object.values(require('../utils/translationContract').models),'gemini-2.5-flash-preview-05-20']);
+    const builtins={...require('../utils/translationContract').models,summary:'gemini-2.5-flash-preview-05-20'};
+    const presets=new Set(Object.values(builtins));
     function model(value){
         return !value || presets.has(value) ? process.env.VCPCHAT_AUXILIARY_MODEL || value : value;
     }
-    // Only replace an unavailable built-in preset. Never retry a submitted generation.
-    async function resolveModel(value){
-        const selected=model(value);
-        if (!agentModels || process.env.VCPCHAT_AUXILIARY_MODEL ||
-            (selected && !presets.has(selected))) return selected;
+    // The menu and the request use the same active profile. Never retry a generation.
+    async function directory(refresh=false){
         const current=runtime();
-        const cached=catalog();
-        const rows=cached.length ? cached : await current?.coreSingle?.listModels?.();
-        const ids=new Set(rows?.map(row=>typeof row==='string'?row:row.id));
-        if (ids.has(selected)) return selected;
-        const configured=await agentModels();
+        const rows=await catalog(refresh);
+        const ids=[...new Set(rows.map(row=>typeof row==='string'?row:row?.id).filter(Boolean))];
+        const preferred=process.env.VCPCHAT_AUXILIARY_MODEL;
+        const inherited=!preferred && agentModels && ids.length && current?.getNativeWsAccess?.()?.origin
+            ? (await agentModels()).find(id=>ids.includes(id)) : undefined;
         if (runtime()!==current) throw Error('CORE_CONNECTION_CHANGED');
-        return configured.find(id=>id && ids.has(id)) || selected;
+        const resolve=value=>preferred || (ids.includes(value)?value:inherited || value);
+        return { ids, defaults:Object.fromEntries(Object.entries(builtins).map(([key,id])=>[key,resolve(id)])), inherited:resolve() };
+    }
+    async function resolveModel(value){
+        if (!agentModels || process.env.VCPCHAT_AUXILIARY_MODEL || (value && !presets.has(value))) return model(value);
+        const {ids,inherited}=await directory();
+        return ids.includes(value) ? value : inherited || value;
     }
     const chat=async ({body,signal})=>{
         const data=JSON.parse(body);
@@ -101,7 +105,7 @@ function createPairedApps({runtime,getCoreAccess=()=>runtime()?.getNativeWsAcces
             max_tokens:data.max_tokens,stream:data.stream===true,tool_choice:'none'
         })});
     };
-    return {configured,session,request,chat,model};
+    return {configured,session,request,chat,model,directory,resolveModel};
 }
 
 function registerPairedApps({ipcMain,apps,embedded,owns}){
@@ -164,6 +168,14 @@ function registerPairedApps({ipcMain,apps,embedded,owns}){
         try { paired=await apps.configured(); }
         catch { return {error:'CORE_CONNECTION_UNAVAILABLE'}; }
         if (caller(event)!==role) return {error:'NATIVE_APP_SENDER'};
+        if(options.models===true){
+            if(path!==undefined || !['translator','chat'].includes(role))return {error:'NATIVE_APP_SCOPE'};
+            try {
+                const result=await apps.directory(options.refresh===true);
+                if(caller(event)!==role||event.senderFrame!==event.sender.mainFrame)return {error:'NATIVE_APP_SENDER'};
+                return {paired,ids:result.ids,...(paired && {defaults:result.defaults,inherited:result.inherited})};
+            } catch {return {error:'CORE_MODEL_CATALOG_UNAVAILABLE'};}
+        }
         if(options.check){
             if(!paired)return {paired:false};
             try {await apps.session();return {paired:true,owner:true};}

@@ -317,6 +317,11 @@ test('advanced-features：依赖行、分隔线与模型复合控件', () => {
     const topicSummaryIcon = form.querySelector('#openTopicSummaryModelSelectBtn .vcp-ui-icon');
     assert.ok(topicSummaryIcon, '模型选择按钮应直出 vcp-ui-icon');
     assert.equal(topicSummaryIcon.textContent, 'chevron-down');
+    for (const key of ['contextCompactionModel','contextCompactionFallbackModel','topicSummaryModel','mermaidRepairModel','desktopWidgetModel']) {
+        const button = form.querySelector('button[data-model-input="'+key+'"]');
+        assert.equal(button.closest('.model-input-container').querySelector('input').id, key);
+        assert.equal(button.type, 'button');
+    }
     const topicSummaryInput = form.querySelector('#topicSummaryModel');
     assert.equal(topicSummaryInput.value, 'gemini-2.5-flash-preview-05-20');
     assert.equal(topicSummaryInput.placeholder, '默认: gemini-2.5-flash-preview-05-20');

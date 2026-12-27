@@ -143,7 +143,7 @@
                     if (errorText) errorMsg += ': ' + errorText.substring(0, 200);
                 }
                 if (!finalModel) {
-                    errorMsg += '（未指定模型：请在 options.model 传入，或在 AppData/settings.json 设置 desktopWidgetModel）';
+                    errorMsg += '（未指定模型：请在 options.model 传入，或在高级功能中选择桌面挂件模型）';
                 }
                 return { success: false, error: errorMsg };
             }

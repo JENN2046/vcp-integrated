@@ -327,6 +327,8 @@ function historicalPayload(payload) {
     delete profile.toolExpansion;
     delete profile.toolBubbleMotion;
     const historical = {...payload, appearanceProfile: profile};
+    delete historical.desktopWidgetModel;
+    delete historical.mermaidRepairModel;
     delete historical.gpuPreference;
     delete historical.showTopbarWeather;
     delete historical.showComposerContextPressure;
@@ -559,6 +561,8 @@ test('值语义通道：rust/论坛/头像字段不进全量载荷，通道清�
 
 
 test('上下文压缩设置独立保存主备模型、引擎提示词与两类发送提示词', () => {
+    form.querySelector('#desktopWidgetModel').value = '  widget-test ';
+    form.querySelector('#mermaidRepairModel').value = '  repair-test ';
     form.querySelector('#enableContextCompaction').checked = true;
     form.querySelector('#contextCompactionModel').value = '  compressor-model  ';
     form.querySelector('#contextCompactionFallbackModel').value = '  long-context-model  ';
@@ -570,6 +574,8 @@ test('上下文压缩设置独立保存主备模型、引擎提示词与两类�
     for (const [key, value] of Object.entries(values)) form.querySelector(`#${key}`).value = value;
     const payload = collectSettings(schemaSurfaceSections(), { form, ...makeScope(baseCurrentSettings()) });
     assert.equal(payload.enableContextCompaction, true);
+    assert.equal(payload.desktopWidgetModel, 'widget-test');
+    assert.equal(payload.mermaidRepairModel, 'repair-test');
     assert.equal(payload.contextCompactionModel, 'compressor-model');
     assert.equal(payload.contextCompactionFallbackModel, 'long-context-model');
     for (const [key, value] of Object.entries(values)) assert.equal(payload[key], value);

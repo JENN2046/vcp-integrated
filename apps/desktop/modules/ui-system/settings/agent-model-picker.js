@@ -51,7 +51,7 @@ export function mountTypedModelPicker(form, {
                 ? '选择模型'
                 : inputId === 'groupUnifiedModelInput'
                     ? '选择群组统一模型'
-                    : '选择话题总结模型',
+                    : trigger.title || '选择模型',
             selectedId: input.value || undefined,
             options: modelDirectory.options,
             directory: modelDirectory,
@@ -148,15 +148,26 @@ export function mountTypedGroupModelPicker(form) {
     });
 }
 
-export function mountTypedTopicSummaryModelPicker(form) {
-    mountTypedModelPicker(form, {
-        inputId: 'topicSummaryModel',
-        triggerId: 'openTopicSummaryModelSelectBtn',
-        marker: 'vcpTypedTopicSummaryModelPicker',
-        scopeLabel: 'topic-summary-model-picker-production',
-        eventKind: 'topic-summary',
-        portalZIndex: 'calc(var(--vcp-ui-z-overlay, 1400) + 1)',
-    });
+export function mountGlobalModelPickers(form) {
+    const summary = form.querySelector('#topicSummaryModel');
+    const widget = form.querySelector('#desktopWidgetModel');
+    if (summary && !form.querySelector('#openTopicSummaryModelSelectBtn')?.dataset.vcpTypedGlobalModelPicker) {
+        // Show the effective fallback without turning a default into a saved override.
+        window.chatAPI?.nativeAppRequest?.({models:true}).then(result => {
+            if (!summary.isConnected || !result?.paired || !result.defaults) return;
+            const label = form.querySelector('#topicSummaryModelContainer small');
+            if (label) label.textContent = '默认使用 ' + result.defaults.summary + '，也可以自行指定。';
+            if (widget && result.inherited) widget.placeholder = '默认使用 ' + result.inherited;
+        }).catch(() => {});
+    }
+    for (const trigger of form.querySelectorAll('button[data-model-input]')) {
+        const inputId = trigger.dataset.modelInput;
+        mountTypedModelPicker(form, {
+            inputId, triggerId: trigger.id, marker: 'vcpTypedGlobalModelPicker',
+            scopeLabel: inputId + '-model-picker', eventKind: 'topic-summary',
+            portalZIndex: 'calc(var(--vcp-ui-z-overlay, 1400) + 1)',
+        });
+    }
 }
 
 export function cleanupDisconnectedAgentModelPickers() {
