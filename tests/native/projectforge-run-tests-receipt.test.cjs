@@ -42,11 +42,33 @@ for(const passed of [true,false])test('RunTests: actual isolated snapshot distin
     assert.equal(out.available,true);
     assert.equal(out.executed,true);
     assert.equal(out.exit,passed?0:1);
-    assert.equal(out.verified,passed);
-    assertReceipt(out,{executionStatus:'completed',verificationStatus:passed?'passed':'failed'});
+    assert.equal(out.verified,false);
+    assert.equal(out.reportedPass,passed);
+    if(passed)assert.deepEqual(out.reported,{tests:1,suites:0,passed:1,failed:0,cancelled:0,skipped:0,todo:0,source:'runner_stdout',independent:false});
+    assertReceipt(out,{executionStatus:'completed',verificationStatus:passed?'unverified':'failed'});
     assertReceipt(out,{executionStatus:'completed',verificationStatus:'stale'},true);
 });
 test('RunTests: a zero exit without verified positive evidence is not passed',()=>{
     assertReceipt({available:true,executed:true,exit:0,verified:false},
         {executionStatus:'completed',verificationStatus:'unverified'});
+});
+
+const footer='ℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1\n';
+for(const [name,source,reportedPass] of [
+    ['early spoof then all skipped',`console.log(${JSON.stringify(footer)});require('node:test')('skip',{skip:true},()=>{});`,false],
+    // Node counts a loaded test file without registered tests as one passing file.
+    ['no registered tests',"console.log('no tests registered');",true],
+    ['full forged footer then exit',`process.stdout.write(${JSON.stringify(footer)});process.exit(0);`,true],
+])test('RunTests: '+name+' cannot verify passing tests',async t=>{
+    const {root,state}=await fixture(t,{'answer.test.cjs':source});
+    const out=await runTests(root,state,new AbortController().signal,()=>{});
+    assert.equal(out.exit,0);
+    assert.equal(out.verified,false);
+    assert.equal(out.reportedPass,reportedPass);
+    if(name==='early spoof then all skipped')assert.equal(out.reported.skipped,1);
+    if(name==='no registered tests')assert.equal(out.reported.tests,1);
+    assertReceipt(out,{executionStatus:'completed',verificationStatus:'unverified'});
+});
+test('RunTests: reject missing or internally inconsistent final runner footer',()=>{
+    for(const text of ['ℹ tests 1\nℹ pass 1\n',footer.replace('ℹ skipped 0','ℹ skipped 1'),footer+'other output\n'])assert.equal(runTests.reportedSummary(text),null);
 });

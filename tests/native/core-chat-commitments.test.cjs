@@ -1201,7 +1201,7 @@ test('native delegation runs real ProjectForge, reads before editing and verifie
     const messageId=await send(a,'修复测试并持续观察');
     const operationId=randomUUID(),native={access:'edit',watch:true,until:Date.now()+90000};
     scripted(provider,[cmd('ReadCode',{path:'answer.cjs'}),cmd('EditCode',{path:'answer.cjs',target:'module.exports=15;',content:'module.exports=16;'}),
-        '<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:RunTests',cmd('RunTests'),'验证通过 [E3]',JSON.stringify({decision:'pass',reason:'本版测试通过',basis:['E3'],issue:'none'})]);
+        '<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:RunTests',cmd('RunTests'),'运行器报告通过（未独立认证） [E3]',JSON.stringify({decision:'pass',reason:'本版运行器报告通过，非独立认证',basis:['E3'],issue:'none'})]);
     await control(a,{kind:'accept',expected:0,messageId,operationId,native});
     const item=()=>f.core.commitments.store.get('nobao',operationId);
     const until=async check=>{for(let i=0;i<120;++i){if(check())return;await new Promise(r=>setTimeout(r,75));}
@@ -1212,9 +1212,12 @@ test('native delegation runs real ProjectForge, reads before editing and verifie
     assert.equal(runReceipt.status,'success');
     assert.equal(runReceipt.receipt.statusScope,'tool_call');
     assert.equal(runReceipt.receipt.executionStatus,'completed');
-    assert.equal(runReceipt.receipt.verificationStatus,'passed');
+    assert.equal(runReceipt.receipt.verificationStatus,'unverified');
     assert.equal(runReceipt.receipt.deliveryStatus,'not_applicable');
-    assert.equal(JSON.parse(runReceipt.result).tests.verified,true);
+    assert.equal(JSON.parse(runReceipt.result).tests.verified,false);
+    assert.equal(JSON.parse(runReceipt.result).tests.reportedPass,true);
+    assert.equal(JSON.parse(runReceipt.result).tests.reported.independent,false);
+    assert.match(runReceipt.receipt.summary,/未经独立验证/);
     const next=provider.calls.length;
     f.core.commitments.progress.hint(operationId);
     const checked=item().progress.checked;
@@ -2524,6 +2527,8 @@ test('I17: failed candidates stay private, frozen counterexamples survive and th
     assert.equal(last.original,first.original);
     assert.equal(last.testsBefore.verified,false);
     assert.equal(last.testsAfter.verified,true);
+    assert.equal(last.testsAfter.independentVerified,false);
+    assert.equal(last.testsAfter.verificationScope,'runner_report_only');
     assert(last.applied&&last.verified&&last.batch);
     assert(last.after.cases.every(row=>row.matched));
     assert.equal(last.before.cases[1].matched,false);
