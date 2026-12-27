@@ -52,7 +52,7 @@ function readHealth(core, fingerprint) {
             if (row.due!=null && (counts.nextDue===null || row.due<counts.nextDue)) counts.nextDue=row.due;
         }
         result.responsibilities=counts;
-        if(result.authority==='enrolled')until=Math.max(until,core.commitments.progress?.activity?.backgroundUntil()||0);
+        if(core.commitments.daily || result.authority==='enrolled')until=Math.max(until,core.commitments.progress?.activity?.backgroundUntil()||0);
         if(until)result.backgroundUntil=until;
     } catch { /* Read failure cannot produce a positive health claim. */ }
     return result;

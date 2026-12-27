@@ -92,7 +92,7 @@ class PersonalTurn {
         if(item.policy.persona){
             owner=await this.engine.activity.nativePersona(item.owner);
             this.current();
-            check(owner.agentAlias===item.policy.persona.alias && digest(owner.systemPrompt)===item.policy.persona.snapshot,'ACTIVITY_PERSONA_CHANGED');
+            check(owner.agentAlias===item.policy.persona.alias && (item.setting || digest(owner.systemPrompt)===item.policy.persona.snapshot),'ACTIVITY_PERSONA_CHANGED');
         }
         const data=item.policy.nativeOwner?{files:[]}:this.snapshot();
         this.source=data.hash;

@@ -852,6 +852,16 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         nativeDeletionContext(scope) { return { success: true, kind: 'shared', core: true, ...(scope?.topicId && { sharedId: mapTopic(scope).sharedId }) }; },
         canExecute: () => !remote || permissions.has('execute'),
         async manageCommitment(descriptor, intent) {
+            if (intent?.kind==='activityToggle') {
+                if(!remote || !runtime.canExecute() || descriptor?.itemType!=='agent')throw fail('ACTIVITY_UNAVAILABLE');
+                runtime.assertCanConfigure();
+                const {operationId,enabled,expected}=intent;
+                const receipt=await runtime.send(runtime.coreSingle.route(mapTopic(descriptor),'activity'),
+                    {body:{operationId,enabled,expected}});
+                if(receipt?.operationId!==operationId || receipt.version!==expected+1 ||
+                    receipt.state!==(enabled?'enabled':'paused'))throw fail('ACTIVITY_CHANGED');
+                return {receipt};
+            }
             if (!remote || !reviewCommitment || !runtime.canExecute() || descriptor?.itemType!=='agent')
                 throw fail('RESPONSIBILITY_UNAVAILABLE');
             const deviceId=remoteSession?.deviceId;

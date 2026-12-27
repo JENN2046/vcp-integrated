@@ -288,3 +288,23 @@ test('incremental sharing signs only the requested switch without opening anothe
         assert.equal(button('activityShare'),null);
     }
 });
+
+test('one activity switch works without signing and never asks for an extra grant',async t=>{
+    const {render,panel,button,calls}=fixture(t);
+    const activity={toggle:true,canConfigure:true,enabled:true,waiting:true,at:Date.now()+3600000,version:4};
+    render({activity,authority:'not-enrolled'},{...scope},{commitmentIdentity:false});
+    const input=button('activityToggle');
+    assert.ok(input.checked && !input.disabled);
+    assert.match(panel.textContent,/下次唤醒/);
+    assert.equal(button('activityGrant'),null);
+    await input.onchange();
+    const {operationId,...intent}=calls[0].intent;
+    assert.ok(operationId);
+    assert.deepEqual(intent,{kind:'activityToggle',expected:4,enabled:false});
+    render({activity:{...activity,enabled:false,version:5},authority:'enrolled'});
+    assert.ok(!button('activityToggle').checked);
+    assert.equal(button('activityWeb'),null);
+    assert.equal(button('activityShare'),null);
+    render({activity:{...activity,canConfigure:false}});
+    assert.ok(button('activityToggle').disabled);
+});

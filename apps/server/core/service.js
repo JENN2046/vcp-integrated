@@ -1162,6 +1162,16 @@ class CoreService {
             if (work.principal !== actor.principal) throw failure('WORK_CONTROL_FORBIDDEN', 403);
             res.json(await this.runner.agentAssistant.stop(work, req.params.taskId));
         }));
+        router.post('/:workspace/:key/activity', route((req,res)=>{
+            const {actor,topic}=scope(req,'execute');
+            const activity=this.commitments?.progress?.activity;
+            if (!activity || this.runner.draining || actor.kind!=='desktop' ||
+                req.get('x-vcp-core-storage-id')!==this.store.storageId)
+                throw failure('ACTIVITY_UNAVAILABLE',403);
+            this.remote.live(actor.principal,'config');
+            this.local.authorize(actor,topic.workspace,'config');
+            res.json(activity.toggle(actor,topic,req.body));
+        }));
         router.post('/:workspace/:key/responsibility-request', route((req,res)=>{
             const {actor,topic}=scope(req,'execute');
             if(actor.kind!=='mobile'||!this.commitments||this.runner.draining)

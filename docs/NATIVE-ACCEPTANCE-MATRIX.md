@@ -1,5 +1,12 @@
 # NATIVE-PARITY 真实验收与剩余能力
 
+## 2026-12-27 · 日用版自主活动开关
+
+- 日用版复用现有 Agent 配置和执行权限，在责任工作台直接切换自主活动。停用会阻止新派工、取消正在运行的工作并保留已安排的休息。开启时以当前本人单聊为留言目标，按现有工程绑定及可用的原生公开阅读能力运行。旧安排继续按原范围执行，只有明确开启才采用新范围。
+- 复用 activity 记录、版本、回执、原生权限、Core Work 和恢复队列。日用版拒绝原逐项签署入口。长期责任仍由独立的登记身份签署，旧 Core 的签署界面仅作兼容。TimeGrain 353053ad 的闲暇开关与当前工具循环的 VCPSleep 均不替代持久唤醒。
+- Node 24 运行 tests/run-host-suite.cjs native，见 core-r3-daily 和 core-private-activity。覆盖未登记开关、双端互控、设备权限、过期版本、重复请求、停用重启和原休息事件保留。桌面用例见 agent-commitments、commitment-dock、commitment-transport、native-sync-query-sender 和 mac-profile-update。
+- 在隔离 Core 中通过开关启动真实模型，两次分别完成按用途发现合成图鉴并读取、公开检索与读取网页。未切换生产中的本人开关。
+
 ## 2026-12-27 · 自主活动复用本轮原生工具目录
 
 - 本人自主时段通过 requestToolScope 取目录。模型、ToolQuery 和派发共用本轮可见的指令，派发前核对当前注册及原生资源授权。已接入 Core 授权、返回只读许可的内置 direct 插件无需另填 R3 分类。保留原生插件主动缩小范围的能力，登记本身不授予外发、文件或桌面权限。

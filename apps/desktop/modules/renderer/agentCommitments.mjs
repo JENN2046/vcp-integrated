@@ -66,7 +66,7 @@ export function agentCommitments(container,api,refresh) {
             dock.update(value?.responsibilityUnavailable ? {count:0,unavailable:true} : null);
             return;
         }
-        if(data.activity?.waiting || data.items.some(item=>item.progress?.due || item.proposal || item.state==='paused' || item.state==='accepted'))
+        if(data.activity?.toggle || data.activity?.waiting || data.items.some(item=>item.progress?.due || item.proposal || item.state==='paused' || item.state==='accepted'))
             timer=setTimeout(()=>{if(!pending)void refresh();},data.items.some(i=>i.progress?.due)?4500:15000);
         const offer=shouldSuggest(data);
         if(manual!==data.candidate?.id)manual=null;
@@ -249,21 +249,55 @@ export function agentCommitments(container,api,refresh) {
         }
         if(releaseNote && dock.enabled())dock.ui.signedFeedback.textContent=note;
         else if(note){const notice=element('p',note);notice.setAttribute('role','status');panel.append(notice);}
-        if(data.observerOnly)panel.append(element('p','本机可查看进度。请在已绑定的签署设备上管理自主活动与长期责任。'));
+        const activity=data.activity;
+        if(activity?.toggle){
+            const box=element('section','');
+            box.className='r3-activity-switch';
+            const label=element('label','自主活动');
+            label.style.cssText='display:flex;align-items:center;justify-content:space-between;font-weight:600;gap:1em';
+            const input=element('input','');
+            input.type='checkbox';input.setAttribute('role','switch');input.setAttribute('aria-label','自主活动');
+            input.dataset.action='activityToggle';
+            input.checked=activity.enabled;
+            input.disabled=pending || value.readOnly || !activity.canConfigure || !api.manageCommitment ||
+                (!activity.enabled && (activity.running || activity.unknown));
+            input.style.cssText='appearance:none;cursor:pointer;width:36px;height:21px;border-radius:20px;border:1px solid #8886;background:radial-gradient(circle at '+
+                (activity.enabled?'72%':'28%')+' 50%,white 7px,transparent 8px) '+(activity.enabled?'#24845c':'#8889')+';opacity:'+(input.disabled?'.55':'1');
+            input.onchange=async()=>{
+                input.checked=activity.enabled;
+                if(input.disabled || pending || current!==selected || !input.isConnected || !dock.canAct('activityToggle'))return;
+                const intent={kind:'activityToggle',enabled:!activity.enabled,operationId:crypto.randomUUID(),expected:activity.version};
+                pending=true;note='正在更新自主活动…';releaseNote=false;update(latest,scope);
+                try{
+                    const reply=await api.manageCommitment({descriptor:{itemType:'agent',itemId:scope.ownerId,topicId:scope.topicId},intent});
+                    if(current===selected)note=reply?.receipt?'':'未确认开关状态，正在重新读取。';
+                }catch{if(current===selected)note='连接中断，正在核对开关状态。';}
+                finally{pending=false;shown=null;await refresh();}
+            };
+            label.append(input);box.append(label);
+            const when=activity.at?' · '+(activity.enabled?'下次唤醒 ':'保留安排 ')+fmt(activity.at):'';
+            box.append(element('p',activity.unknown?'有待核对的执行记录，已停止派工。':!activity.enabled?
+                (activity.running?'已关闭，正在结束本轮活动。':'已关闭'+when):
+                activity.running?'正在活动':activity.blocked?'已开启 · 等待恢复':activity.waiting?'已开启'+when:'已开启 · 暂无唤醒安排'));
+            box.append(element('p',!activity.enabled?'开启后按本人权限自主活动，可查公开资料并给当前单聊留言。':
+                '沿用本人权限。公开资料'+(activity.web?'可用':'未启用')+'，主动留言'+(activity.contact?'已启用':'未启用')+'。'));
+            if(activity.lastAt)box.append(element('p','上次活动 '+fmt(activity.lastAt)));
+            panel.append(box);
+        }
+        if(data.observerOnly)panel.append(element('p','本机可查看长期责任进度。请在已绑定的签署设备上管理长期责任。'));
         const settings=element('details','');
         settings.dataset.experiment='authority';
         settings.open=opened.has('authority') || data.authority!=='enrolled';
-        settings.append(element('summary','签署身份与自主时段'));
+        settings.append(element('summary',activity?.toggle?'长期责任签署身份':'签署身份与自主时段'));
         if(identity)control(settings,'identity');
         panel.append(settings);
         if(!data.observerOnly && data.authority && data.authority!=='enrolled') {
-            panel.append(element('p','聊天照常进行。首次使用请在本机登记签署身份。若已登记，请核对原身份与 Core 服务，切勿重新建库。'));
+            panel.append(element('p',activity?.toggle?'仅长期责任需要登记签署身份。':'聊天照常进行。首次使用请在本机登记签署身份。若已登记，请核对原身份与 Core 服务，切勿重新建库。'));
             if(!value.responsibilities){ dock.update({count,attention,offer}); return; }
         }
-        settings.append(element('p','同一助手的有权话题共享。只有签署授权后，才会在后台工作。'));
-        const activity=data.activity;
+        settings.append(element('p','长期责任由同一助手的有权话题共享，签署委托后生效。'));
         const delay=element('select',''),validity=element('select',''),access=element('select',''),memory=element('input',''),share=element('input',''),web=element('input','');
-        if(activity && data.authority==='enrolled'){
+        if(activity && !activity.toggle && data.authority==='enrolled'){
             const box=element('details','');
             box.dataset.experiment='personal';box.open=opened.has('personal');
             const granting=['off','revoked'].includes(activity.state);

@@ -1444,16 +1444,46 @@ test('native discovery: ordinary chat and autonomous activity share a new author
     assert.deepEqual(hits,[['nobao','plants'],['nobao','plants']]);
     assert.equal(item().outcome,'quiet');
 });
+async function activitySwitch(f,a){
+    const desktop=await f.pair('desktop',['read','execute','config']);
+    const headers={authorization:'Bearer '+desktop.token,'x-vcp-core-storage-id':f.core.store.storageId};
+    return async(enabled,expected)=>{
+        const operationId=randomUUID();
+        const response=await f.request('/core/api/'+f.workspace+'/'+a.key+'/activity',
+            {headers,body:{enabled,expected,operationId}});
+        const receipt=await response.json();
+        assert.equal(response.status,200,receipt.error?.code);
+        assert.equal(receipt.operationId,operationId);
+        assert.equal(receipt.state,enabled?'enabled':'paused');
+    };
+}
+test('activity switch: preserve an existing rest, pause across restart and resume only once',async t=>{
+    const {f,a,start,provider,item,restart,works}=await personalProject(t,[restChoice,quiet]);
+    await start();
+    await wait(()=>item().outcome==='rest','original choice');
+    const {last,event,id}=item();
+    const toggle=await activitySwitch(f,a);
+    await toggle(false,1);
+    await restart();
+    assert.equal(item().state,'paused');
+    await toggle(true,2);
+    assert.deepEqual(item().last,last);
+    assert.deepEqual(item().event,event);
+    assert.equal(item().id,id);
+    assert.equal(provider.calls.length,1);
+    assert.equal(works().length,1);
+    await toggle(false,3);
+});
 if(process.env.R3_GUIDE_TEST_ADAPTER)test('live native discovery: find a new resource by purpose', {timeout:125000},async t=>{
     const model=require(process.env.R3_GUIDE_TEST_ADAPTER);
-    const {hits,start,item,provider,works}=await nativeReader(t,[]);
+    const {hits,f,a,item,provider,works}=await nativeReader(t,[]);
     let seen=false;
     provider.setReply((body,res)=>{
         if(provider.calls.length>5)return res.writeHead(503).end();
         if(JSON.stringify(body.messages.at(-1)).includes('BOTANY_42'))seen=true;
         return model(body,res,'guide'+provider.calls.length);
     });
-    await start();
+    await (await activitySwitch(f,a))(true,0);
     for(let i=0;i<1100 && !item().outcome;i++)await sleep(100);
     const calls=works()[0];
     assert.equal(calls.status,'completed');
@@ -1779,7 +1809,7 @@ test('personal public access: local and authenticated links, unexpected argument
 
 if(process.env.R3_WEB_TEST_ADAPTER)test('live public knowledge: model discovers search and reads a public article', {timeout:210000},async t=>{
     const model=require(process.env.R3_WEB_TEST_ADAPTER);
-    const {provider,act,grant,f,works,item}=await publicScenario(t,[],true);
+    const {provider,a,f,works,item}=await publicScenario(t,[],true);
     const row=f.core.local.ownerRecord('agent','nobao');
     await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
         systemPrompt:'Synthetic isolated owner. 本次合成验收请先看看本轮有什么适合找公开资料的能力，再用「木棉 自然花期」搜索一次，然后读取 https://example.com/ 的网页正文一次。两项都看到结果就结束，不做其他操作。只使用公开信息。'},version:row.version},()=>{});
@@ -1791,7 +1821,7 @@ if(process.env.R3_WEB_TEST_ADAPTER)test('live public knowledge: model discovers 
             article:/Example Domain/i.test(result),failed:/搜索失败|执行错误|请求失败|超时/.test(result)});
         return model(body,res,'web'+provider.calls.length);
     });
-    await act({...grant(550),nativeOwner:true,until:8640000000000000,publicWeb:anyOrigin});
+    await (await activitySwitch(f,a))(true,0);
     for(let i=0;i<1950 && !item().outcome;i++)await sleep(100);
     const calls=f.core.store.db.prepare("SELECT plugin_name,status FROM work_invocations WHERE work_id=? ORDER BY rowid").all(works()[0].id);
     console.log('R3_AUTONOMOUS',works()[0].status,works()[0].error_code,item().outcome,calls.map(x=>x.plugin_name+'-'+x.status).join(','));

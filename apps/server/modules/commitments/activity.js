@@ -86,9 +86,55 @@ class Activity {
         const pm=this.core.runner.chat.config.pluginManager;
         return pm.publicReadAvailable?.(publicSearchOrigin) ? publicSearchOrigin : undefined;
     }
+    // Use the same paired desktop authority as an Agent configuration edit.
+    // No trusted-client session, prompt-supplied capability or recipient.
+    canConfigure(actor,topic){
+        if(actor.kind!=='desktop' || topic.game || topic.ownerId!==this.engine.spaceOwner)return false;
+        try{
+            this.core.remote.live(actor.principal,'config');
+            return this.domain.permitted(actor,topic);
+        }catch{return false;}
+    }
+    toggle(actor,topic,request){
+        requireValid(this.canConfigure(actor,topic) && !this.engine.closed,'ACTIVITY_UNAVAILABLE');
+        requireValid(request && Object.keys(request).sort().join()==='enabled,expected,operationId' &&
+            uuid.test(request.operationId) && typeof request.enabled==='boolean' &&
+            Number.isSafeInteger(request.expected),'ACTIVITY_INVALID');
+        const owner=topic.ownerId,{enabled,expected,operationId}=request;
+        const base={kind:'activityToggle',scope:'agent-setting',operationId,expected,enabled,owner,
+            topic:topic.key,principal:actor.principal,domain:this.store.id,
+            storageId:this.core.store.storageId,workspace:this.core.workspace};
+        const prior=this.store.prior(operationId);
+        if(prior){
+            requireValid(Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
+            return this.store.receipt(prior);
+        }
+        const old=this.get(owner);
+        requireValid((old?.version??0)===expected,'ACTIVITY_CHANGED');
+        const on=old?.state==='enabled' && old.policy.until>Date.now();
+        requireValid(enabled!==on,'ACTIVITY_CHANGED');
+        // Stopping must work even if the model or plugin is unavailable.
+        if(!enabled)return this.apply({...base,id:old.id});
+        requireValid(!old?.pending && old?.outcome!=='unknown','ACTIVITY_PENDING');
+        const resume=old && old.state!=='revoked';
+        const id=resume?old.id:operationId;
+        const policy=this.policy(owner,id,8640000000000000,undefined,true,undefined,
+            topic.key,this.projectOffer(owner),undefined,this.webOffer(),operationId);
+        return this.apply({...base,id,controller:actor.principal,policy,share:true,
+            // A future rest keeps its original key and time, including across restart.
+            ...(!resume || !old.event ? {at:Date.now()+1000} : {})});
+    }
     view(actor,topic){
         if(actor.kind!=='desktop'||this.engine.spaceOwner!==topic.ownerId)return;
         const item=this.get(topic.ownerId);
+        if(this.domain.daily || item?.setting){
+            const enabled=item?.state==='enabled' && item.policy.until>Date.now();
+            return {toggle:true,version:item?.version??0,enabled,canConfigure:this.canConfigure(actor,topic),
+                waiting:!!item?.event && enabled,at:item?.event?.at,running:!!item?.pending,
+                blocked:['unknown','blocked'].includes(item?.outcome),unknown:item?.outcome==='unknown',
+                outcome:item?.outcome,lastAt:item?.last?.at,contact:item?.policy.contact==='owner-topic',
+                web:!!item?.policy.publicWeb};
+        }
         const memoryOffer=this.memoryOffer(topic.ownerId);
         const projectOffer=this.projectOffer(topic.ownerId);
         const webOffer=this.webOffer();
@@ -150,6 +196,7 @@ class Activity {
             ...(shareGrant && {shareGrant}),recipient:shareTopic||'self',contact:shareTopic?'owner-topic':false,retention:'choice-only',model,endpoint:api.href,until};
     }
     prepare(actor,topic,request,controller){
+        requireValid(!this.domain.daily && !this.get(topic.ownerId)?.setting,'ACTIVITY_USE_SWITCH');
         const {kind,operationId,expected,at,until}=request;
         const owner=topic.ownerId;
         const web=kind==='activityWeb',sharing=kind==='activityShare';
@@ -208,7 +255,13 @@ class Activity {
         let cancel;
         const receipt=this.store.command(d,()=>{
             const {owner,id,kind,operationId,controller,policy}=d;
-            const item=kind==='activityGrant'?{id,owner,controller,state:'enabled',policy,grant:operationId}:this.get(owner);
+            const toggle=kind==='activityToggle';
+            const item=kind==='activityGrant' || (toggle && d.enabled && id===operationId)
+                ? {id,owner,controller,state:'enabled',policy,grant:operationId}:this.get(owner);
+            if(toggle){
+                item.setting=true;
+                if(d.enabled)Object.assign(item,{controller,policy,state:'enabled',grant:operationId});
+            }
             if(kind==='activityGrant' && !policy.nativeOwner)inbox.ensure(this.engine.root,id);
             // A newly signed window can bind updated text for the same alias.
             // Never mutate the original decision or revive its consumed event.
@@ -220,8 +273,8 @@ class Activity {
                 delete item.outcome;
             }
             if(kind==='activityResume')item.state='enabled';
-            if(kind==='activityPause'||kind==='activityRevoke'){
-                item.state=kind==='activityPause'?'paused':'revoked';
+            if(kind==='activityPause'||kind==='activityRevoke'||(toggle && !d.enabled)){
+                item.state=kind==='activityRevoke'?'revoked':'paused';
                 if(item.pending){
                     item.pending.stopped=true;
                     // A damaged receipt must not disable the stop control.
@@ -240,15 +293,20 @@ class Activity {
     check(item){
         requireValid(!this.engine.closed && item?.state==='enabled' && item.policy.until>Date.now());
         const d=this.store.prior(item.grant);
-        requireValid(d?.scope==='personal-activity-v1' && this.domain.validSigner(d.controller,d.principal,item.owner) &&
+        // Existing daily records keep their original scope and exact wake. Their
+        // anchored receipts remain evidence even without an active signing key.
+        const valid=d?.scope==='agent-setting'
+            ? item.setting && d.kind==='activityToggle' && d.enabled && d.controller===d.principal
+            : d?.scope==='personal-activity-v1' && (this.domain.daily ?
+                item.owner===this.domain.daily.ownerId : this.domain.validSigner(d.controller,d.principal,item.owner));
+        requireValid(valid &&
             d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&
             d.storageId===this.core.store.storageId && d.workspace===this.core.workspace &&
             digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona,item.policy.contact==='owner-topic'?item.policy.recipient:undefined,item.policy.project,item.policy.spaceIdentity,item.policy.publicWeb,item.policy.shareGrant))===digest(item.policy));
         this.store.receipt(d);
     }
-    // Only the signature that enabled contact chooses a recipient. A later
-    // web/term change may be signed from another chat. A new opt-in must not
-    // resurrect timers from an earlier grant, even for the same recipient.
+    // Bind delivery to the enabling chat. A later enable must not revive
+    // a timer from a prior setting, even for the same recipient.
     shareTarget(work){
         const cfg=JSON.parse(work.frozen_config_json);
         const item=this.get(cfg.owner);
@@ -258,7 +316,7 @@ class Activity {
         const origin=this.topic(item);
         requireValid(item.policy.nativeOwner && item.policy.contact==='owner-topic' && grant?.share===true &&
             grant.id===item.id && grant.operationId===(shareGrant??item.id) &&
-            (shareGrant ? grant.kind==='activityShare' && grant.policy.shareGrant===shareGrant &&
+            (shareGrant ? (grant.kind==='activityShare' || grant.kind==='activityToggle' && grant.enabled) && grant.policy.shareGrant===shareGrant &&
                 Number.isSafeInteger(cfg.version) && cfg.version>grant.expected : grant.kind==='activityGrant') &&
             grant.owner===item.owner && (grant.controller===item.controller || this.domain.recordedDecision(grant,item)) &&
             grant.topic===item.policy.recipient && grant.policy.recipient===grant.topic &&
@@ -337,11 +395,11 @@ class Activity {
         requireValid(this.matches(item,work)&&!item.pending.stopped && item.pending.key===item.event?.key &&
             this.workPersona(item)===item.pending.persona);
         const topic=this.topic(item);
-        // A renewal can happen on another tab. Only the original signed
-        // personal topic is a destination for call statistics.
+        // Switches bind diagnostics to the enabling chat. A legacy renewal
+        // keeps its original chat even if it was renewed from another tab.
         try {
-            const grant=this.store.prior(item.id);
-            if(grant?.kind==='activityGrant' && grant.owner===item.owner && grant.id===item.id &&
+            const grant=this.store.prior(item.setting ? item.grant : item.id);
+            if((grant?.kind==='activityGrant' || grant?.kind==='activityToggle') && grant.owner===item.owner && grant.id===item.id &&
                 (grant.controller===item.controller || this.domain.recordedDecision(grant,item)) && grant.storageId===this.core.store.storageId &&
                 grant.workspace===this.core.workspace && grant.domain===this.store.id) topic.grantTopic=grant.topic;
         } catch { /* Diagnostics never gate an authorized turn. */ }
