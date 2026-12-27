@@ -20,7 +20,7 @@ test('authorized Core memory reads project inserts, edits and deletes into the n
     core.store.transaction(() => {
         core.store.ensureConversation(topic);
         core.store.insertMessage({ id: 'bridge_before', key: topic.key, role: 'user', content: '昨天的青铜器笔记' });
-        core.store.insertMessage({ id: 'bridge_target', key: topic.key, role: 'assistant', content: '今天查阅了红外光谱和长江大桥' });
+        core.store.insertMessage({ id: 'bridge_target', key: topic.key, role: 'assistant', content: '今天查阅了红外光谱和长江大桥\n```html\n<script>URL.createObjectURL(blob);</script>\n```' });
         core.store.insertMessage({ id: 'bridge_after', key: topic.key, role: 'user', content: '明天继续记录' });
     });
     const search = (query, options = {}) => mobile.call(route + '/memories', { query, windowBefore: 1, windowAfter: 1, ...options });
@@ -34,6 +34,8 @@ test('authorized Core memory reads project inserts, edits and deletes into the n
     histories.mock.resetCalls();
     assert.equal((await search('红外光谱', { excludeCurrentTopic: true })).windows.length, 0);
     assert.equal(histories.mock.callCount(), 0);
+    const codeHits = await search('createObjectURL');
+    assert.ok(codeHits.windows.some(w => w.messages.some(m=>m.msgId==='bridge_target')));
     await mobile.call(route.replace('/personal/', '/foreign/') + '/memories', { query: '红外光谱' }, 403);
 
     const { createCoreMemory } = require(CHAT + '/modules/services/nativeSync/coreMemory');
@@ -49,7 +51,13 @@ test('authorized Core memory reads project inserts, edits and deletes into the n
     const deep = require(CHAT + '/VCPDistributedServer/Plugin/DeepMemo/DeepMemoService');
     deep.initialize({ config: { DeepMemoExcludeCurrentTopic: false }, services: { coreMemory: adapter } });
     const context = { vcpContext: { agentId: descriptor.itemId, topicId: descriptor.topicId } };
-    assert.match(await deep.processToolCall({ keyword: '红外光谱' }, context), /桥/);
+    const recalled = await deep.processToolCall({ keyword: '红外光谱' }, context);
+    assert.match(recalled,/桥/);
+    assert.match(recalled,/投影版本 [a-f0-9]{16}/);
+    assert.match(recalled,/messageId="bridge_target"/);
+    const source = await memo.processToolCall({...input, messageId:'bridge_target'});
+    assert.match(source,/URL\.createObjectURL/);
+    assert.doesNotMatch(source,/昨天的青铜器笔记|明天继续记录/);
     const manifest = require(CHAT + '/VCPDistributedServer/Plugin/TopicMemo/plugin-manifest.json');
     pluginManager.plugins.set(manifest.name, { ...manifest, pluginType: 'distributed' });
     t.after(() => pluginManager.plugins.delete(manifest.name));

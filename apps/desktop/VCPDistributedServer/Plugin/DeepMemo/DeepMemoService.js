@@ -2,6 +2,7 @@
 
 const { projectMemoryProtocols } = require('../../shared/memoryProtocolProjection');
 const axios = require('axios');
+const { protectMarkdownCode } = require('@vcp/core-rules/memory-code');
 
 
 const DEFAULTS = Object.freeze({
@@ -92,7 +93,7 @@ async function processToolCall(rawArgs = {}, executionContext = {}, core) {
                     finalMaxChars
                 );
                 const formatted = formatMemoryWindows(selected);
-                if (formatted) return formatted;
+                if (formatted) return describeSearch(request, response, selected, formatted);
             } catch (error) {
                 runtime.logger.warn?.(
                     `[DeepMemo] Rerank failed; using CDS ranking: ${error.message}`
@@ -103,21 +104,34 @@ async function processToolCall(rawArgs = {}, executionContext = {}, core) {
                     finalMaxChars
                 );
                 const fallbackFormatted = formatMemoryWindows(fallbackWindows);
-                if (fallbackFormatted) return fallbackFormatted;
+                if (fallbackFormatted) return describeSearch(request, response, fallbackWindows, fallbackFormatted);
             }
         }
 
         const hasMessages = response.windows.some(window => Array.isArray(window?.messages));
+        const selected = selectWindowsWithinBudget(response.windows, finalResultLimit, finalMaxChars);
         const formatted = hasMessages
-            ? formatMemoryWindows(selectWindowsWithinBudget(response.windows, finalResultLimit, finalMaxChars))
+            ? formatMemoryWindows(selected)
             : cleanMemoryOutput(response.formattedResult);
-        return formatted || `[DeepMemo] 未找到与关键词“${args.keyword}”相关的回忆。`;
+        return describeSearch(request, response, selected, formatted || `[DeepMemo] 未找到与关键词“${args.keyword}”相关的回忆。`);
     } catch (error) {
         runtime.logger.warn?.(
             `[DeepMemo] Central search failed (${error.code || 'CDS_ERROR'}): ${error.message}`
         );
         throw new Error(`[DeepMemo] 中央聊天数据服务搜索失败：${error.message}`);
     }
+}
+
+// The CDS response is bounded retrieval, not evidence of absence in all history.
+function describeSearch(request, response, selected, formatted) {
+    const scope = request.excludeCurrentTopic
+        ? (request.currentTopicId ? `排除当前话题 ${JSON.stringify(request.currentTopicId)}；当前话题请用 TopicMemo` : '要求排除当前话题，但没有可信当前话题 ID，无法确认排除')
+        : '含当前话题（仅限有权读取的检索范围）';
+    const coverage = response.coverage
+        ? `；已同步可读话题 ${response.coverage.readableTopics} 个，实际搜索 ${response.coverage.searchedTopics} 个，投影版本 ${response.coverage.version}`
+        : '；索引覆盖及版本未报告';
+    const owner = request.ownerId ? `主体 ID ${JSON.stringify(request.ownerId)}；` : '';
+    return `[DeepMemo 检索范围] ${owner}${scope}${coverage}；返回 ${selected.length}/${response.windows.length} 个候选窗口（受候选数和字符预算限制，不是全部匹配）。正文为清洗后的召回片段，需核对详情时按来源 topic_id/messageId 用 TopicMemo 回读（其他主体须指定有权读取的主体）。\n${formatted}`;
 }
 
 function normalizeArgs(rawArgs) {
@@ -269,27 +283,29 @@ function combineQuery(keyword, preset) {
         .join(',');
 }
 
-function formatWindowDocument(window) {
+function formatWindowDocument(window, includeSource = false) {
     const topic = cleanMemoryOutput(firstNonEmptyString(window?.topicName));
     const messages = Array.isArray(window?.messages)
         ? window.messages
             .map(message => {
-                const content = cleanMemoryOutput(firstNonEmptyString(message?.contentRaw, message?.contentText));
+                const content = cleanMemoryOutput(firstNonEmptyString(message?.contentRaw, message?.contentText), includeSource);
                 if (!content) return '';
                 const name = cleanMemoryOutput(firstNonEmptyString(message?.speakerName))
                     || (message?.role === 'user' ? '用户' : 'Assistant');
-                return `${name}: ${content}`;
+                const source = includeSource && message?.msgId ? ` [messageId=${JSON.stringify(message.msgId)}]` : '';
+                return `${name}${source}: ${content}`;
             })
             .filter(Boolean)
         : [];
-    return [topic ? `主题: ${topic}` : '', ...messages].filter(Boolean).join('\n');
+    const source = includeSource && window?.topicId ? `来源: topic_id=${JSON.stringify(window.topicId)}` : '';
+    return [topic ? `主题: ${topic}` : '', source, ...messages].filter(Boolean).join('\n');
 }
 
 function formatMemoryWindows(windows) {
     if (!Array.isArray(windows)) return '';
     return windows
         .map((window, index) => {
-            const document = formatWindowDocument(window);
+            const document = formatWindowDocument(window, true);
             return document ? `[回忆片段${index + 1}]:\n${document}` : '';
         })
         .filter(Boolean)
@@ -408,7 +424,7 @@ function selectWindowsWithinBudget(windows, resultLimit, maxChars) {
     let totalChars = 0;
     for (const window of windows) {
         if (selected.length >= resultLimit) break;
-        const chars = estimateTokens(formatWindowDocument(window));
+        const chars = estimateTokens(formatWindowDocument(window, true));
         if (selected.length > 0 && totalChars + chars > maxChars) break;
         selected.push(window);
         totalChars += chars;
@@ -416,18 +432,22 @@ function selectWindowsWithinBudget(windows, resultLimit, maxChars) {
     return selected;
 }
 
-function cleanMemoryOutput(content) {
+function cleanMemoryOutput(content, preserveCode = true) {
     if (typeof content !== 'string' || !content.trim()) return '';
     content = projectMemoryProtocols(content);
+    // Only the local model-facing result retains literal code; keep the existing
+    // redaction behavior for the configured external rerank request.
+    const code = preserveCode ? protectMarkdownCode(content) : { text: content, restore: value => value };
+    content = code.text;
 
     if (!/<[a-z][\s\S]*?>/i.test(content)) {
-        return stripLeakedCss(content)
+        return code.restore(stripLeakedCss(content)
             .replace(/\u00a0/g, ' ')
             .replace(/[ \t]+\n/g, '\n')
             .replace(/\n[ \t]+/g, '\n')
             .replace(/[ \t]{2,}/g, ' ')
             .replace(/\n{3,}/g, '\n\n')
-            .trim();
+            .trim());
     }
 
     // HTML-only dependencies: startup and plain-text memories do not need this graph.
@@ -480,13 +500,13 @@ function cleanMemoryOutput(content) {
     let markdown = turndown.turndown($.html() || '');
     markdown = stripLeakedCss(markdown);
 
-    return markdown
+    return code.restore(markdown
         .replace(/\u00a0/g, ' ')
         .replace(/[ \t]+\n/g, '\n')
         .replace(/\n[ \t]+/g, '\n')
         .replace(/[ \t]{2,}/g, ' ')
         .replace(/\n{3,}/g, '\n\n')
-        .trim();
+        .trim());
 }
 
 function stripLeakedCss(content) {

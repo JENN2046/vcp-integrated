@@ -92,7 +92,14 @@ class CoreCdsIndex {
                     throw error;
                 }
             }
-            return client.searchMemories({ ...request, ownerType: topic.ownerType, ownerId: owner, currentTopicId: topic.key });
+            const result = await client.searchMemories({ ...request, ownerType: topic.ownerType, ownerId: owner, currentTopicId: topic.key });
+            // Issued only after all readable topic projections are synchronized.
+            const coverage = {
+                readableTopics: rows.length,
+                searchedTopics: rows.filter(row => !request.excludeCurrentTopic || row.id !== topic.key).length,
+                version: hash(JSON.stringify(rows.map(row => [row.id, row.sequence, row.name]))).slice(0, 16)
+            };
+            return { ...result, coverage };
         });
         this.tail = task.catch(() => {});
         return task;

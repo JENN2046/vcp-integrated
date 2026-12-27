@@ -792,7 +792,7 @@ class CoreService {
         }
         const { processToolCall } = require(path.join(plugins, 'TopicMemo/TopicMemo'));
         args = memoryQuery.topicRequest(args, authorized, authority);
-        const result = await processToolCall(args, null, {
+        const result = await processToolCall(args, { vcpContext: { topicId: authorized.key } }, {
             userName: '用户',
             findAgent: query => {
                 const selected=this.memoryAgent(query,authority,name,caller());

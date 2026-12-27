@@ -26,6 +26,48 @@ use crate::{
 };
 
 const JIEBA_TOKENIZER: &str = "vcp_jieba";
+const SEARCH_PROJECTION_VERSION: &str = "markdown-fenced-code-v1";
+
+// The authoritative message and sync hash are unchanged. The derived index
+// also covers literal code inside fenced Markdown, which must not be treated
+// as executable/renderable HTML by search.
+fn search_projection(message: &MessageView) -> String {
+    let mut text = message.content_text.clone();
+    if !message.content_raw.contains("```") && !message.content_raw.contains("~~~") {
+        return text;
+    }
+    let mut fence: Option<(char, usize)> = None;
+    for line in message.content_raw.lines() {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if line.len() - trimmed.len() <= 3 {
+            let marker = trimmed.chars().next();
+            if let Some(marker @ ('`' | '~')) = marker {
+                let count = trimmed.chars().take_while(|value| *value == marker).count();
+                let rest = &trimmed[count..];
+                if let Some((opening, length)) = fence {
+                    if marker == opening && count >= length && rest.trim().is_empty() {
+                        fence = None;
+                        continue;
+                    }
+                } else if count >= 3 && (marker != '`' || !rest.contains('`')) {
+                    fence = Some((marker, count));
+                    continue;
+                }
+            }
+        }
+        if fence.is_some() && !line.trim().is_empty() && !message.content_text.contains(line) {
+            text.push(' ');
+            text.push_str(line);
+        }
+    }
+    text
+}
+
+fn commit_projection(writer: &mut IndexWriter) -> tantivy::Result<u64> {
+    let mut commit = writer.prepare_commit()?;
+    commit.set_payload(SEARCH_PROJECTION_VERSION);
+    commit.commit()
+}
 
 #[derive(Clone)]
 struct JiebaTokenizer {
@@ -322,6 +364,7 @@ impl SearchIndex {
         .build();
         index.tokenizers().register(JIEBA_TOKENIZER, tokenizer);
 
+        let projection_changed = index.load_metas()?.payload.as_deref() != Some(SEARCH_PROJECTION_VERSION);
         let fields = SearchFields::from_schema(&index.schema())?;
         let writer = index.writer(50_000_000)?;
         let reader = index
@@ -336,7 +379,7 @@ impl SearchIndex {
             fields,
             database,
             rebuilding: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            needs_full_rebuild: Arc::new(std::sync::atomic::AtomicBool::new(!index_existed)),
+            needs_full_rebuild: Arc::new(std::sync::atomic::AtomicBool::new(!index_existed || projection_changed)),
         })
     }
 
@@ -481,7 +524,7 @@ impl SearchIndex {
             };
             indexed.push((key.clone(), revision));
         }
-        if let Err(error) = writer.commit() {
+        if let Err(error) = commit_projection(&mut writer) {
             writer.rollback()?;
             return Err(error.into());
         }
@@ -523,7 +566,7 @@ impl SearchIndex {
             }
             indexed.push((key.clone(), revision));
         }
-        if let Err(error) = writer.commit() {
+        if let Err(error) = commit_projection(writer) {
             writer.rollback()?;
             return Err(error.into());
         }
@@ -722,7 +765,7 @@ impl SearchIndex {
             self.fields.owner_type => message.owner_type.as_str(),
             self.fields.owner_id => message.owner_id.clone(),
             self.fields.topic_id => message.topic_id.clone(),
-            self.fields.content => message.content_text.clone(),
+            self.fields.content => search_projection(message),
         );
         if let Some(speaker_name) = &message.speaker_name {
             document.add_text(self.fields.speaker_name, speaker_name);
@@ -930,7 +973,7 @@ mod tests {
             let mut history = Vec::new();
             let mut append = |id: &str| {
                 history.push(json!({
-                    "id": id, "role": "user", "content": "needle",
+                    "id": id, "role": "user", "content": "```html\n<script>needle</script>\n```\n<script>outsidehidden</script>",
                     "timestamp": history.len() + 1
                 }));
                 let bytes = serde_json::to_vec(&history).expect("serialize history");
@@ -977,6 +1020,10 @@ mod tests {
                 .collect::<Vec<_>>();
             ids.sort_unstable();
             assert_eq!(ids, vec!["first", "second"]);
+            assert!(runtime.search_messages(&MessageSearchRequest {
+                query: "outsidehidden".to_string(),
+                ..request.clone()
+            }).unwrap().is_empty());
             assert_eq!(
                 runtime
                     .ensure_initialized()
@@ -986,6 +1033,18 @@ mod tests {
                     .num_docs(),
                 2
             );
+
+            // Simulate an old, already-marked-indexed projection missing fenced text.
+            // No revision gap exists; a new runtime must replace the derived projection.
+            {
+                let index = runtime.ensure_initialized().unwrap();
+                let mut writer = index.writer.lock();
+                writer.delete_all_documents().unwrap();
+                writer.commit().unwrap(); // old projection has no version payload
+            }
+            drop(runtime);
+            let runtime = SearchRuntime::new(directory.path().join("search-index"), database.clone());
+            assert_eq!(runtime.search_messages(&request).unwrap().len(), 2);
 
             database
                 .apply_sync_topic_tombstone(&key, 100)

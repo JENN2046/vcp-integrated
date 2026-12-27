@@ -65,7 +65,8 @@ test('旧参数被规范化并通过 maid 调用中央搜索', async () => {
         windowsize: '7'
     });
 
-    assert.equal(result, '[回忆片段1]:\n主人: 测试\n小克: 成功');
+    assert.match(result, /无法确认排除/);
+    assert.ok(result.endsWith('[回忆片段1]:\n主人: 测试\n小克: 成功'));
     assert.deepEqual(capturedRequest, {
         query: '深度回忆',
         ownerType: 'agent',
@@ -114,7 +115,8 @@ test('可信执行上下文覆盖模型参数并精确排除当前 Topic', async
         }
     });
 
-    assert.equal(result, '[回忆片段1]:\n可信上下文命中');
+    assert.match(result, /排除当前话题 "trusted_topic"/);
+    assert.ok(result.endsWith('[回忆片段1]:\n可信上下文命中'));
     assert.equal(capturedRequest.ownerId, 'trusted_agent');
     assert.equal(capturedRequest.ownerType, 'agent');
     assert.equal(capturedRequest.currentTopicId, 'trusted_topic');
@@ -148,7 +150,8 @@ test('查询预设与旧 keyword 合并后交给 CDS 解析', async () => {
     assert.equal(capturedRequest.candidateLimit, 30);
     assert.equal(capturedRequest.resultLimit, 5);
     assert.equal(capturedRequest.maxChars, 9000);
-    assert.equal(result, '[DeepMemo] 未找到与关键词“VCP”相关的回忆。');
+    assert.match(result, /返回 0\/0/);
+    assert.ok(result.endsWith('[DeepMemo] 未找到与关键词“VCP”相关的回忆。'));
 });
 
 test('没有 owner 上下文或 maid 时拒绝请求', async () => {

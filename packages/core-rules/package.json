@@ -10,6 +10,7 @@
     "./signed-model": "./signedModel.cjs",
     "./tavern": "./tavernRulesEngine.cjs",
     "./sanitizer": "./contextSanitizer.cjs",
+    "./memory-code": "./memoryCode.cjs",
     "./trajectory": "./modelTrajectory.cjs",
     "./request-envelope": "./requestEnvelope.cjs",
     "./attachment-images": "./attachmentImages.cjs",
