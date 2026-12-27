@@ -23,6 +23,17 @@ function exchange(first, second, helperRoot) {
     execFileSync(path.join(helperRoot, 'Contents/Helpers/vcp-bundle-swap'), [first, second], { timeout: 10000 });
 }
 
+function keychainPending(stateRoot, operationId, buildId) {
+    try {
+        const file = path.join(stateRoot, 'keychain-' + operationId + '.json');
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile() || stat.size > 512) return false;
+        const marker = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return marker.operationId === operationId && marker.buildId === buildId &&
+            Number.isSafeInteger(marker.pid) && marker.pid > 1 && alive(marker.pid);
+    } catch { return false; }
+}
+
 async function launch(plan, buildId, upgrading) {
     const operationId = createOperationId(upgrading ? 'mac-upgrade' : 'mac-restore');
     const env = {
@@ -41,7 +52,10 @@ async function launch(plan, buildId, upgrading) {
     let ended = false;
     child.once('error', () => { ended = true; });
     child.once('exit', () => { ended = true; });
-    const deadline = Date.now() + 75000;
+    // The OS can block the main thread during authentication. Let the user
+    // answer the original prompt, without relaunching or swapping a live app.
+    let deadline = Date.now() + 75000;
+    let waiting = false;
     while (!ended && Date.now() < deadline) {
         const { record } = readReadyRecord({ stateRoot: plan.stateRoot, operationId });
         if (record?.operationId === operationId && record.buildId === buildId &&
@@ -50,7 +64,17 @@ async function launch(plan, buildId, upgrading) {
             await delay(1200);
             if (!ended && alive(record.pid)) return { ok: true, pid: record.pid, operationId };
         }
-        await delay(200);
+        const pending = keychainPending(plan.stateRoot, operationId, buildId);
+        if (pending !== waiting) {
+            waiting = pending;
+            try {
+                writeJsonAtomic(path.join(plan.temp, 'progress.json'), {
+                    operationId, buildId, stage: pending ? 'keychain-access' : 'starting'
+                });
+            } catch { /* Progress is optional. Only the ready record proves startup. */ }
+        }
+        if (pending) deadline = Date.now() + 75000;
+        await delay(pending ? 1000 : 200);
     }
     if (!ended || !safeToExchange(plan.profile)) {
         throw Object.assign(new Error('Application exit is unconfirmed'), { code: 'MAC_UPDATE_UNKNOWN' });
@@ -92,8 +116,9 @@ async function runWorker(plan) {
     } finally {
         lock?.release();
         writeJsonAtomic(receipt, result);
+        try { fs.unlinkSync(path.join(plan.temp, 'progress.json')); } catch { /* Optional. */ }
     }
 }
 
 if (require.main === module) runWorker(JSON.parse(process.argv[2]));
-module.exports = { promote, runWorker, launch };
+module.exports = { promote, runWorker, launch, keychainPending };

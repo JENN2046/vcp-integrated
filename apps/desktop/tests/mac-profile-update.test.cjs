@@ -110,3 +110,24 @@ test('quit-to-launch handoff rejects device loss, silent rebinding or credential
     fs.unlinkSync(path.join(core, 'device.json'));
     assert.throws(read, { code: 'MAC_PROFILE_UNVERIFIED' });
 });
+
+test('Mac update reports only live, matching keychain access and clears progress even on failure', t => {
+    const {duringKeychainAccess}=require('../modules/bootstrap/mac-profile.cjs');
+    const {keychainPending}=require('../modules/bootstrap/mac-update-worker.cjs');
+    const {home}=fixture(t);
+    const id='mac-upgrade-test', build='1'.repeat(40);
+    const env={VCPCHAT_BOOTSTRAP_OPERATION_ID:id,VCPCHAT_BUILD_ID:build,VCPCHAT_STATE_DIR:home,VCPCHAT_UPDATE_PROFILE_PROOF:'private'};
+    const read=()=>{
+        assert.equal(keychainPending(home,id,build),true);
+        assert.equal(keychainPending(home,id,'other'),false);
+        assert.equal(keychainPending(home,id+'2',build),false);
+        const marker=JSON.parse(fs.readFileSync(path.join(home,'keychain-'+id+'.json')));
+        assert.deepEqual(marker,{operationId:id,buildId:build,pid:process.pid});
+        return 42;
+    };
+    assert.equal(duringKeychainAccess(read,env,'darwin'),42);
+    assert.equal(keychainPending(home,id,build),false);
+    assert.throws(()=>duringKeychainAccess(()=>{read();throw Error('cancelled');},env,'darwin'),/cancelled/);
+    assert.deepEqual(fs.readdirSync(home),[]);
+    for(const platform of ['linux','win32'])duringKeychainAccess(()=>assert.deepEqual(fs.readdirSync(home),[]),env,platform);
+});

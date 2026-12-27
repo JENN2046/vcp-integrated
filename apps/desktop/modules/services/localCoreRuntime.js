@@ -238,9 +238,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         } else if (!credential && stored) {
             // A saved device is not revoked simply because the OS keyring is
             // inaccessible. Preserve its ciphertext and report the keyring fault.
-            if (!safeStorageAvailable()) throw fail('CORE_REMOTE_KEYRING_REQUIRED');
             try {
-                credential = storage.decryptString(Buffer.from(stored.encrypted, 'base64'));
+                credential = require('../bootstrap/mac-profile.cjs').duringKeychainAccess(() => {
+                    if (!safeStorageAvailable()) throw fail('CORE_REMOTE_KEYRING_REQUIRED');
+                    return storage.decryptString(Buffer.from(stored.encrypted, 'base64'));
+                });
             } catch {
                 throw fail('CORE_REMOTE_KEYRING_REQUIRED');
             }
