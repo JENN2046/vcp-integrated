@@ -8,6 +8,15 @@ const { failure } = require('./store');
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 
+// Native CDS now attests the specific ingested history source, independently
+// of global repair status. For an older binary, a successful ingest with no
+// global repair pending is sufficient; never infer local readiness from a
+// global pending or missing status.
+function acceptedSource(result) {
+    return result?.accepted === true &&
+        (result.sourceReady === true || (result.sourceReady === undefined && result.historyRepairPending === false));
+}
+
 async function writeProjection(filename, value) {
     await fs.mkdir(path.dirname(filename), { recursive: true, mode: 0o700 });
     const staging = filename + '.' + randomUUID();
@@ -71,7 +80,7 @@ class CoreCdsIndex {
                         await writeProjection(filename, messages);
                         if (!layoutChanged) {
                             const result = await client.ingestHistoryPath(filename, 'core', { timeoutMs: 300000 });
-                            if (!result.accepted || result.historyRepairPending !== false) throw failure('CORE_CDS_INGEST_INCOMPLETE', 503);
+                            if (!acceptedSource(result)) throw failure('CORE_CDS_INGEST_INCOMPLETE', 503);
                         }
                     }
                     if (layoutChanged) {
@@ -83,13 +92,15 @@ class CoreCdsIndex {
                         for (const item of entries) {
                             if (item.isDirectory() && !active.has(item.name)) await fs.rm(path.join(directory, item.name), { recursive: true });
                         }
-                        const stats = (await client.reconcile({ timeoutMs: 300000 }))?.stats;
-                        // HTTP success only means reconcile returned; incomplete/unknown
-                        // coverage is not proof that the authoritative snapshot was indexed.
-                        if (!Number.isSafeInteger(stats?.filesInvalid) || stats.filesInvalid < 0 || typeof stats.repairsPending !== 'boolean')
-                            throw failure('CORE_CDS_RECONCILE_UNKNOWN', 503);
-                        if (stats.filesInvalid !== 0 || stats.repairsPending)
-                            throw failure('CORE_CDS_RECONCILE_INCOMPLETE', 503);
+                        // Keep native layout reconciliation (including deletions),
+                        // but its aggregate status covers unrelated owners. Attest
+                        // every *authorized* source in this owner's current layout.
+                        await client.reconcile({ timeoutMs: 300000 });
+                        for (const row of rows) {
+                            const filename = path.join(directory, row.id, 'history.json');
+                            const result = await client.ingestHistoryPath(filename, 'core', { timeoutMs: 300000 });
+                            if (!acceptedSource(result)) throw failure('CORE_CDS_RECONCILE_INCOMPLETE', 503);
+                        }
                     }
                     this.applied.set(owner, { ownerType: topic.ownerType, config, sequences: new Map(rows.map(row => [row.id, row.sequence])) });
                 } catch (error) {

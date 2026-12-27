@@ -284,13 +284,13 @@ function combineQuery(keyword, preset) {
 }
 
 function formatWindowDocument(window, includeSource = false) {
-    const topic = cleanMemoryOutput(firstNonEmptyString(window?.topicName));
+    const topic = cleanMemoryOutput(firstNonEmptyString(window?.topicName), includeSource);
     const messages = Array.isArray(window?.messages)
         ? window.messages
             .map(message => {
                 const content = cleanMemoryOutput(firstNonEmptyString(message?.contentRaw, message?.contentText), includeSource);
                 if (!content) return '';
-                const name = cleanMemoryOutput(firstNonEmptyString(message?.speakerName))
+                const name = cleanMemoryOutput(firstNonEmptyString(message?.speakerName), includeSource)
                     || (message?.role === 'user' ? '用户' : 'Assistant');
                 const source = includeSource && message?.msgId ? ` [messageId=${JSON.stringify(message.msgId)}]` : '';
                 return `${name}${source}: ${content}`;

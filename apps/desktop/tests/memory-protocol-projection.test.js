@@ -160,3 +160,39 @@ test('only genuine result domains are provided for explicitly included tool rece
     assert.match(withTools,/工具回执 · Actual/);
     assert.doesNotMatch(withTools,/工具回执 · Fake|工具回执 · Hidden|hidden secret/);
 });
+
+test('all external rerank fields use the original sanitization; local literal code stays readable', async () => {
+    const axios=require('axios');
+    const original=axios.post;
+    const code=marker=>'```html\n<script>'+marker+'()</script>\n```';
+    const window={topicId:'topic_sensitive_id',topicName:'visibleTitle\n'+code('titleSecret'),messages:[{
+        msgId:'source_sensitive_id',speakerName:'visibleSpeaker\n'+code('speakerSecret'),
+        contentRaw:'visibleBody\n'+code('bodySecret'),role:'assistant'
+    }]};
+    let sends=0;
+    try {
+        axios.post=async(_url,payload)=>{
+            sends++;
+            const doc=payload.documents.join('\n');
+            assert.match(doc,/visibleTitle/);
+            assert.match(doc,/visibleSpeaker/);
+            assert.match(doc,/visibleBody/);
+            assert.doesNotMatch(doc,/titleSecret|speakerSecret|bodySecret|topic_sensitive_id|source_sensitive_id/);
+            return {data:{results:[{index:0,relevance_score:1}]}};
+        };
+        const local=await deep.processToolCall({keyword:'fixture',rerank:true},{
+            vcpContext:{agentId:'fixture',topicId:'active'}
+        },{
+            config:{RerankSearch:true,RerankUrl:'http://localhost:8000'},
+            search:async()=>({windows:[window]})
+        });
+        assert.equal(sends,1);
+        assert.match(local,/titleSecret/);
+        assert.match(local,/speakerSecret/);
+        assert.match(local,/bodySecret/);
+        assert.match(local,/topic_sensitive_id/);
+        assert.match(local,/source_sensitive_id/);
+    }finally{
+        axios.post=original;
+    }
+});

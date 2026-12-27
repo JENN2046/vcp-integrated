@@ -123,6 +123,8 @@ fn default_api_origin() -> String {
 struct IngestResponse {
     accepted: bool,
     history_repair_pending: bool,
+    // Per-ingest source evidence; the historical pending flag remains global.
+    source_ready: bool,
     changed: bool,
     revision: Option<i64>,
     message_count: usize,
@@ -458,10 +460,23 @@ async fn ingest_history_path(
             .map_err(ServiceError::internal)?;
     }
 
+    let source_ready = if let Some(commit) = &commit {
+        state
+            .reconciler
+            .database()
+            .source_metadata(&path)
+            .map_err(ServiceError::internal)?
+            .is_some_and(|source| {
+                source.matches_topic(&commit.topic) && source.status == "ready" && source.last_error.is_none()
+            })
+    } else {
+        false
+    };
     Ok(Json(match commit {
         Some(commit) => IngestResponse {
             accepted: true,
             history_repair_pending: state.reconciler.admission().pending(),
+            source_ready,
             changed: commit.changed,
             revision: Some(commit.revision),
             message_count: commit.message_count,
@@ -469,6 +484,7 @@ async fn ingest_history_path(
         None => IngestResponse {
             accepted: false,
             history_repair_pending: state.reconciler.admission().pending(),
+            source_ready,
             changed: false,
             revision: None,
             message_count: 0,
