@@ -25,7 +25,7 @@ function nativePath(role, method, path) {
     if (method==='POST' && scope.post?.includes(pathname)) return true;
     return !!scope.domains?.some(domain=>pathname.startsWith('/'+domain+'/'));
 }
-function createPairedApps({runtime,getCoreAccess=()=>runtime()?.getNativeWsAccess?.(),fetchImpl=fetch}) {
+function createPairedApps({runtime,getCoreAccess=()=>runtime()?.getNativeWsAccess?.(),catalog=()=>[],agentModels,fetchImpl=fetch}) {
     const cloud = require('../bootstrap/mac-cloud.cjs').active;
     let pending, owner;
     async function configured() {
@@ -74,16 +74,30 @@ function createPairedApps({runtime,getCoreAccess=()=>runtime()?.getNativeWsAcces
         access.assertCurrent();
         return response;
     }
+    const presets=new Set([...Object.values(require('../utils/translationContract').models),'gemini-2.5-flash-preview-05-20']);
     function model(value){
-        const preferred=process.env.VCPCHAT_AUXILIARY_MODEL;
-        const defaults=Object.values(require('../utils/translationContract').models);
-        if(preferred && (!value || defaults.includes(value) || value==='gemini-2.5-flash-preview-05-20'))return preferred;
-        return value;
+        return !value || presets.has(value) ? process.env.VCPCHAT_AUXILIARY_MODEL || value : value;
     }
-    const chat=({body,signal})=>{
+    // Only replace an unavailable built-in preset. Never retry a submitted generation.
+    async function resolveModel(value){
+        const selected=model(value);
+        if (!agentModels || process.env.VCPCHAT_AUXILIARY_MODEL ||
+            (selected && !presets.has(selected))) return selected;
+        const current=runtime();
+        const cached=catalog();
+        const rows=cached.length ? cached : await current?.coreSingle?.listModels?.();
+        const ids=new Set(rows?.map(row=>typeof row==='string'?row:row.id));
+        if (ids.has(selected)) return selected;
+        const configured=await agentModels();
+        if (runtime()!==current) throw Error('CORE_CONNECTION_CHANGED');
+        return configured.find(id=>id && ids.has(id)) || selected;
+    }
+    const chat=async ({body,signal})=>{
         const data=JSON.parse(body);
+        const selected=await resolveModel(data.model);
+        signal?.throwIfAborted();
         return request('/ai/chat',{method:'POST',signal,body:JSON.stringify({
-            messages:data.messages,model:model(data.model),temperature:data.temperature,
+            messages:data.messages,model:selected,temperature:data.temperature,
             max_tokens:data.max_tokens,stream:data.stream===true,tool_choice:'none'
         })});
     };

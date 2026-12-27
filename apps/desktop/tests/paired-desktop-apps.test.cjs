@@ -239,3 +239,24 @@ test('a failed or absent profile lookup never authorizes the previous server',as
     const standalone=createPairedApps({runtime:()=>null,getCoreAccess:async()=>null});
     assert.equal(await standalone.configured(),false);
 });
+
+test('auxiliary calls honor the selected Core catalog, explicit models and no generation replay',async t=>{
+    const requests=[];
+    const {models}=require('../modules/utils/translationContract');
+    const runtime={getNativeWsAccess:()=>({origin:'https://test.invalid'}),
+        async beginPairedAdmin(){return {origin:'https://test.invalid',cookie:'fixture',csrf:'fixture',expiresAt:Date.now()+30000,assertCurrent(){}}}};
+    const apps=createPairedApps({runtime:()=>runtime,
+        catalog:()=>[{id:models.fast},{id:'catalog-only'},{id:'active-chat'}],
+        agentModels:async()=>['absent','active-chat'],
+        fetchImpl:async (url,opts)=>{requests.push(JSON.parse(opts.body).model);return new Response('',{status:503});}});
+    const old=process.env.VCPCHAT_AUXILIARY_MODEL;
+    t.after(()=>{if(old===undefined)delete process.env.VCPCHAT_AUXILIARY_MODEL;else process.env.VCPCHAT_AUXILIARY_MODEL=old;});
+    delete process.env.VCPCHAT_AUXILIARY_MODEL;
+    const run=model=>apps.chat({body:JSON.stringify({model,messages:[]})});
+    for(const model of [models.fast,models.balanced,'gemini-2.5-flash-preview-05-20','custom-model'])
+        assert.equal((await run(model)).status,503);
+    process.env.VCPCHAT_AUXILIARY_MODEL='selected';
+    await run(models.quality);
+    await run('other');
+    assert.deepEqual(requests,[models.fast,'active-chat','active-chat','custom-model','selected','other']);
+});

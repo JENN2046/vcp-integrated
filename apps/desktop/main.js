@@ -359,7 +359,9 @@ async function getCoreAccess() {
         error: 'CORE_REMOTE_PAIR_REQUIRED' } : null;
 }
 const pairedApps = require('./modules/services/pairedDesktopApps.cjs').createPairedApps({
-    runtime: () => nativeSyncLifecycle?.getRuntime(), getCoreAccess
+    runtime: () => nativeSyncLifecycle?.getRuntime(), getCoreAccess,
+    catalog: () => cachedModels,
+    agentModels: async () => (await agentHandlers.getAgentsInternal({ AGENT_DIR })).map(agent => agent.model)
 });
 let startupTeardownStarted = false;
 let topicAdmissionHost = null;
