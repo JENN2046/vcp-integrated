@@ -6,7 +6,15 @@ export async function readAttachment(url,{signal,fetchImpl=fetch}={}){
  return response.blob();
 }
 export function saveAttachment(blob,name){
- const url=URL.createObjectURL(blob),link=document.createElement('a');
- link.href=url;link.download=name||'attachment';document.body.append(link);
- try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+ // Browser download initiation is not a disk-write completion receipt.
+ // Never fall back to executing HTML in the host or an unauthenticated URL.
+ if(typeof URL.createObjectURL!=='function'||typeof URL.revokeObjectURL!=='function')return {status:'unavailable',error:'当前浏览器不支持文件下载，请使用桌面客户端。'};
+ let url,link;
+ try{
+  url=URL.createObjectURL(blob);link=document.createElement('a');
+  if(!('download' in link))return {status:'unavailable',error:'当前浏览器不支持文件下载，请使用桌面客户端。'};
+  link.href=url;link.download=name||'attachment';document.body.append(link);link.click();
+  return {status:'requested'};
+ }catch{return {status:'failed',error:'未能发起下载，请重试。'};}
+ finally{link?.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),60000);}
 }

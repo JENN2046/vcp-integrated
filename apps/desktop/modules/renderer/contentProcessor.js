@@ -3,6 +3,7 @@ import * as cssTree from '../../node_modules/css-tree/dist/csstree.esm.js';
 import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
 import { createMathRenderer } from './mathRenderer.js';
 import { linkProseUrls } from './proseLinks.js';
+import { createHtmlSourceSaveButton } from './htmlSourceSave.js';
 
 export function formatAIButtonMessage(value) {
     if (typeof value !== 'string' || !value.trim()) return '';
@@ -785,6 +786,7 @@ function setupHtmlPreview(preElement, htmlContent) {
     actionBtn.dataset.vcpInteractive = 'true';
     actionBtn.type = 'button';
     actions.appendChild(actionBtn);
+    actions.appendChild(createHtmlSourceSaveButton(ownerDocument, htmlContent));
 
     let previewFrame = null;
     let messageHandler = null;

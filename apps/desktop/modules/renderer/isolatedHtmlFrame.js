@@ -1,3 +1,4 @@
+import { createHtmlSourceSaveButton } from './htmlSourceSave.js';
 // Model/document HTML is display data. Its scripts run in an opaque browser
 // frame, never in the application's preload/DOM context.
 export const DISPLAY_ONLY_HTML = 'pre, code, .vcp-html-preview-container, .html-preview-container, .vcp-stream-code-block, [data-vcp-tool-data], [data-vcp-block-type="tool-batch"], .vcp-tool-result-bubble, .vcp-tool-use-bubble';
@@ -262,6 +263,8 @@ export function mountIsolatedHtmlIslands(container,{visibilityOptimizer=null}={}
     for(const slot of container.querySelectorAll(SLOT)){
         if(isDisplayOnly(slot)||retiredSlots.has(slot)||slot.querySelector(':scope > iframe[data-vcp-opaque-html]'))continue;const source=slot.querySelector(':scope > template[data-vcp-isolated-source]');if(!source)continue;
         const handle=createOpaqueHtmlFrame({html:source.innerHTML,ownerDocument:owner,scopeId,css,wrapScripts:true,paused:Boolean(messageItem&&visibilityOptimizer),onError:error=>{slot.setAttribute('data-vcp-isolated-error',error)}});handles.add(handle);handle.onDispose(()=>{handles.delete(handle);retiredSlots.add(slot)});slot.querySelector('[data-vcp-isolated-waiting]')?.remove();slot.appendChild(handle.frame);
+        // Only the host offers an export of the inert preview source. No child download bridge.
+        if (owner.defaultView?.chatAPI) slot.appendChild(createHtmlSourceSaveButton(owner,source.innerHTML,{fragment:true}));
         if(messageItem&&visibilityOptimizer?.registerIsolatedFrame){const register=()=>{if(!handle.isDestroyed){const release=visibilityOptimizer.registerIsolatedFrame(messageItem,handle);if(release)handle.onDispose(release)}};register();handle.ready.then(register).catch(()=>{});}
     }
 }
