@@ -3,7 +3,7 @@ const test=require('node:test'), assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const fs=require('node:fs/promises');
 const {BOX,CHAT,coreFixture,host,localProvider,wait}=require('./fixtures/coreSingleHarness.cjs');
-const {key}=require('./fixtures/commitmentSession.cjs');
+const {key,aliasOwner}=require('./fixtures/commitmentSession.cjs');
 const {provisionDaily}=require(BOX+'/modules/commitments/daily');
 const {attach}=require(BOX+'/modules/commitments/host');
 const {createCommitmentReview}=require(CHAT+'/modules/services/trustedConversation/commitments.cjs');
@@ -60,6 +60,7 @@ test('daily R3: two independent device keys, one version, ordinary approvals sta
             send:body=>call(i,'responsibilities',body)},request);
     });
     await f.core.local.defineAgent(ownerId,{config:{name:"Nobao",model:"synthetic",systemPrompt:"Personal."}},()=>{});
+    const {alias}=await aliasOwner(t,{f});
     // No signer is enrolled. Only the ordinary authenticated configuration
     // route is needed for the switch. A lost reply is safe to look up.
     const set=(i,enabled,expected,operationId=randomUUID())=>call(i,'activity',{enabled,expected,operationId});
@@ -68,6 +69,8 @@ test('daily R3: two independent device keys, one version, ordinary approvals sta
     const first=randomUUID();
     assert.equal((await state(0)).enabled,false);
     const result=await set(0,true,0,first);
+    assert.deepEqual(engine.get(ownerId).policy.persona,{alias});
+    engine.check(engine.get(ownerId));
     assert.deepEqual(await set(0,true,0,first),result);
     assert.equal((await state(1)).enabled,true);
     const event=engine.get(ownerId).event;

@@ -1,5 +1,12 @@
 # NATIVE-PARITY 真实验收与剩余能力
 
+## 2026-12-27 · 原生角色的日用开关与到期恢复
+
+- 原生角色的日用开关只固定别名，已签署的旧许可仍核对正文快照。开关在原事务里读回设置与回执，执行同一派工前校验，校验失败整体回滚。重读已确认的操作与关闭开关不重复执行开启校验。
+- 预检失败保留原事件，桌面显示可公开的原因。等待、执行、阻塞互斥，未知副作用仍须核对。正常恢复走现有 Core 调度器和原事件幂等键，无需重建任务或手工结清。
+- Node 24 下运行 tests/run-host-suite.cjs native，重点用例为 core-r3-daily、core-private-activity、core-r3-bound-activity。合成角色复现旧校验失败，再让修复后的宿主重启，核对同一事件只产生一次派工、模拟查询、个人日记与指定单聊留言。另用 agent-commitments.test.mjs 验证错误提示及未知状态。
+- 生产核验按同一事件关联 Work、接纳回执、工具终态和去重后的模型轨迹。若已有执行或未知副作用，先核对已有记录，禁止另建事件重试。桌面诊断文案随桌面更新生效。
+
 ## 2026-12-27 · TimeGrain 与日用自主活动
 
 - 继承 [lioensky/VCPToolBox 的 TimeGrain](https://github.com/lioensky/VCPToolBox/tree/79a42501e1206f1d46e818e8e471d6c4890eb49f/Plugin/TimeGrain)，沿用 VCPToolBox 的 CC BY-NC-SA 4.0。引入原生 core、store 与 services 中的 11 个源文件，保留原生状态模型、衰减、试行经验及上下文选择。store/db.js 去掉三条活跃兴趣的硬上限。集成入口和 manifest 接现有 Core 权限与工具目录，未启动独立调度、反思任务、家庭动态、外发或另一套文件管理。

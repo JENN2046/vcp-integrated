@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {randomUUID}=require('node:crypto');
 const {BOX,wait}=require('./fixtures/coreSingleHarness.cjs');
-const {setup}=require('./fixtures/commitmentSession.cjs');
+const {setup,aliasOwner}=require('./fixtures/commitmentSession.cjs');
 const {readHealth}=require(BOX+'/modules/commitments/health');
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 test.after(async()=>{
@@ -297,25 +297,6 @@ test('a personal rest survives Core restart and returns once on the original clo
     assert.ok(!JSON.stringify([works(),item()]).includes(marker));
 });
 
-async function aliasOwner(t,env){
-    const manager=env.f.core.local.configValidator.agentManager;
-    const alias='SynthOwner',file='synthetic-persona.txt';
-    const dir=fs.mkdtempSync(require('node:os').tmpdir()+'/persona-');
-    const original=manager.agentDir;
-    const marker='SYNTHETIC_PERSONA_'+randomUUID();
-    assert.equal(manager.isAgent(alias),false);
-    manager.setAgentDir(dir);
-    manager.agentMap.set(alias,file);
-    t.after(()=>{
-        manager.promptCache.delete(alias);manager.agentMap.delete(alias);
-        manager.setAgentDir(original);fs.rmSync(dir,{recursive:true,force:true});
-    });
-    const replace=text=>{fs.writeFileSync(dir+'/'+file,text);manager.promptCache.delete(alias);};
-    replace(marker);
-    await env.f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',systemPrompt:'{{agent:'+alias+'}}'},
-        version:env.f.core.local.ownerRecord('agent','nobao').version},()=>{});
-    return {alias,marker,replace};
-}
 test('a newly signed personal opening uses the native persona once, keeping the original read scope',async t=>{
     const env=await scenario(t,[read('R1'),quiet]);
     const {alias,marker}=await aliasOwner(t,env);
@@ -2267,4 +2248,130 @@ test('TimeGrain: native self authority, personal growth, decay and role isolatio
         assert.equal(mood.half_life_ms,14400000);
         assert.equal(intensityAt(mood,mood.started_at+14400000),mood.initial_strength/2);
     }finally{db.close();}
+});
+
+test('activity switch: reject failed readback atomically and never revalidate a receipt replay or stop',async t=>{
+    const env=await personalProject(t,[]);
+    const {f,a,item,provider}=env;
+    await aliasOwner(t,env);
+    const desktop=await f.pair('desktop',['read','execute','config']);
+    const headers={authorization:'Bearer '+desktop.token,'x-vcp-core-storage-id':f.core.store.storageId};
+    const send=body=>f.request('/core/api/'+f.workspace+'/'+a.key+'/activity',{headers,body});
+    const request={operationId:randomUUID(),expected:0,enabled:true};
+    const engine=f.core.commitments.progress.activity;
+    const broken=()=>t.mock.method(engine,'check',saved=>{
+        assert.deepEqual(saved,item());
+        assert.ok(engine.store.prior(saved.grant));
+        throw Object.assign(Error('private detail'),{code:'ACTIVITY_PERSONA_UNAVAILABLE',status:409});
+    });
+    const first=broken();
+    const rejected=await send(request);
+    assert.equal(rejected.status,409);
+    assert.equal((await rejected.json()).error.code,'ACTIVITY_PERSONA_UNAVAILABLE');
+    assert.equal(first.mock.callCount(),1);
+    assert.equal(item(),undefined);
+    assert.equal(engine.store.prior(request.operationId),undefined);
+    first.mock.restore();
+    for(const [code,expected] of [['WRITE_AUTHORITY_RECEIPT_INVALID','WRITE_AUTHORITY_RECEIPT_INVALID'],
+        ['PRIVATE_INTERNAL_DETAIL','ACTIVITY_PREFLIGHT_FAILED']]){
+        const bad=t.mock.method(engine,'check',()=>{throw Object.assign(Error('private'),{code});});
+        const res=await send(request);
+        assert.equal(res.status,409);
+        assert.equal((await res.json()).error.code,expected);
+        assert.equal(item(),undefined);
+        assert.equal(engine.store.prior(request.operationId),undefined);
+        bad.mock.restore();
+    }
+    const receipt=await (await send(request)).json();
+    assert.equal(receipt.version,1);
+    const second=broken();
+    assert.deepEqual(await (await send(request)).json(),receipt);
+    assert.equal((await send({operationId:randomUUID(),expected:1,enabled:false})).status,200);
+    assert.equal(second.mock.callCount(),0);
+    const paused=item();
+    const resume={operationId:randomUUID(),expected:2,enabled:true};
+    assert.equal((await send(resume)).status,409);
+    assert.deepEqual(item(),paused);
+    assert.equal(engine.store.prior(resume.operationId),undefined);
+    assert.equal(provider.calls.length,0);
+    second.mock.restore();
+    await env.restart();
+    assert.deepEqual(item(),paused);
+});
+
+test('activity switch: live alias resumes the original blocked rest once, preserving grants and tool receipts',async t=>{
+    const mark='SYNTHETIC_MEM_'+randomUUID(),msg='SYNTHETIC_SHARE_'+randomUUID();
+    const env=await publicScenario(t,[restChoice,
+        nativeCall('TimeGrain',{command:'interest',action:'add',topic:'木棉',progressNote:mark}),
+        nativeCall('AnySearch',{command:'search',query:'木棉 开花'}),
+        nativeCall('DailyNote',{command:'create',Content:mark,Tag:'fixture'}),
+        nativeCall('ProjectForge',{command:'ListWorkspaces'}),
+        nativeCall('TopicSponsor',{command:'ReplyToTopic',message:msg}),restChoice]);
+    const {f,a,item,works,provider,restart,act,grant,received,root,notes}=env;
+    env.ctx.VCP_CORE_R3_NATIVE_SPACE=root;
+    const reopen=attachTimeGrain(t,env);
+    const {alias,replace}=await aliasOwner(t,env);
+    const toggle=await activitySwitch(f,a);
+    await act({...grant(650),nativeOwner:true,until:8640000000000000,project:root});
+    await wait(()=>item().outcome==='rest','signed baseline');
+    const {last,event,id,policy}=item();
+    const engine=f.core.commitments.progress.activity;
+    const original=engine.store.prior(id);
+    await toggle(false,1);
+    await toggle(true,2);
+    assert.deepEqual(item().event,event);
+    assert.deepEqual(item().policy.persona,{alias});
+    const switched=item().policy;
+    assert.equal(switched.spaceIdentity,policy.spaceIdentity);
+    assert.equal(switched.publicWeb,anyOrigin);
+    assert.equal(switched.recipient,a.key);
+    const live='CURRENT_'+randomUUID();
+    replace(live);
+    // Reproduce the old pre-admission failure at the due time, after a valid save.
+    const build=engine.policy.bind(engine);
+    const old=t.mock.method(engine,'policy',(...args)=>{
+        const p=build(...args);
+        if(p.persona && args[5])p.persona.snapshot=args[5].snapshot;
+        return p;
+    });
+    const now=Date.now,offset=event.at+500-now();
+    const clock=t.mock.method(Date,'now',()=>now()+offset);
+    try{
+        engine.tick();
+        assert.equal(item().outcome,'blocked');
+        assert.equal(item().blockedReason,'WRITE_AUTHORITY_RECEIPT_INVALID');
+        const view=engine.view({kind:'desktop'}, {ownerId:'nobao'});
+        assert.ok(view.enabled && view.blocked && !view.unknown && !view.waiting && !view.running);
+        assert.equal(view.blockedReason,item().blockedReason);
+        assert.deepEqual(item().event,event);
+        assert.deepEqual(item().last,last);
+        assert.equal(provider.calls.length,1);
+        assert.equal(works().length,1);
+        old.mock.restore();
+        await restart();reopen();
+        await wait(()=>item().last?.key===event.key,'rest consumed once');
+        assert.equal(item().outcome,'rest');
+        assert.ok(provider.calls[1].messages[0].content.includes(live));
+        assert.equal(item().blockedReason,undefined);
+        assert.deepEqual(item().policy,switched);
+        assert.deepEqual(f.core.commitments.store.prior(id),original);
+        const following=item().event;
+        const once=()=>{
+            const runs=works().filter(w=>w.request_id===event.key);
+            assert.equal(runs.length,1);
+            assert.equal(runs[0].status,'completed');
+            const rows=f.core.store.db.prepare('select plugin_name,status from work_invocations where work_id=? order by rowid').all(runs[0].id);
+            assert.deepEqual(rows.map(x=>x.plugin_name),['TimeGrain','AnySearch','DailyNote','ProjectForge','TopicSponsor']);
+            assert.ok(rows.every(x=>x.status==='returned'));
+            assert.equal(received.length,1);
+            assert.equal(fs.readdirSync(notes+'/own').length,1);
+            const messages=f.core.store.db.prepare('select conversation_id from messages where content=?').all(msg);
+            assert.deepEqual(messages.map(m=>m.conversation_id),[a.key]);
+            assert.deepEqual(item().event,following);
+        };
+        once();
+        await restart();reopen();
+        f.core.commitments.progress.tick();
+        once();
+    }finally{clock.mock.restore();}
 });

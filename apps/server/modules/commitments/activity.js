@@ -7,6 +7,11 @@ const inbox=require('./inbox');
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const requireValid=(ok,code='ACTIVITY_FENCED')=>{if(!ok)throw fail(code);};
 const active=new Set(['queued','running','waiting_approval','cancelling']);
+// Only stable pre-dispatch codes may cross the private turn boundary.
+const safeBlocks=new Set(['ACTIVITY_PERSONA_UNAVAILABLE','ACTIVITY_PERSONA_CHANGED',
+    'ACTIVITY_CHANNEL_CHANGED','ACTIVITY_FENCED','RESPONSIBILITY_RECEIPT_UNCONFIRMED',
+    'WRITE_AUTHORITY_RECEIPT_INVALID']);
+const blockCode=code=>safeBlocks.has(code)?code:'ACTIVITY_PREFLIGHT_FAILED';
 const day=86400000;
 // TimeGrain leisure floor. Only a natural end without an explicit plan
 // becomes a future opportunity. No second timer, queue or AgentAssistant.
@@ -139,9 +144,13 @@ class Activity {
         const item=this.get(topic.ownerId);
         if(this.domain.daily || item?.setting){
             const enabled=item?.state==='enabled' && item.policy.until>Date.now();
+            const stopped=item?.outcome==='blocked';
+            const unknown=item?.outcome==='unknown';
             return {toggle:true,version:item?.version??0,enabled,canConfigure:this.canConfigure(actor,topic),
-                waiting:!!item?.event && enabled,at:item?.event?.at,running:!!item?.pending,
-                blocked:['unknown','blocked'].includes(item?.outcome),unknown:item?.outcome==='unknown',
+                waiting:!!item?.event && enabled && !stopped && !unknown && !item.pending,
+                at:item?.event?.at,running:!!item?.pending && !unknown,
+                ...(stopped && {blockedReason:blockCode(item.blockedReason)}),
+                blocked:stopped || unknown,unknown,
                 outcome:item?.outcome,lastAt:item?.last?.at,contact:item?.policy.contact==='owner-topic',
                 web:!!item?.policy.publicWeb};
         }
@@ -202,7 +211,7 @@ class Activity {
         // silently pick up an alias, even when both prompts happen to match.
         return {purpose:'personal',...(publicWeb && {publicWeb}),access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner&&{nativeOwner:true}),...(project&&{project,spaceIdentity:spaceIdentity??this.engine.spaceIdentity()}),...(!nativeOwner&&{directory:inbox.directory(this.engine.root,id)}),
             ...(memory && {memory}),
-            ...(agentAlias && {persona:{alias:agentAlias,...(persona && {snapshot:persona.snapshot})}}),
+            ...(agentAlias && {persona:{alias:agentAlias,...(persona?.snapshot!==undefined && {snapshot:persona.snapshot})}}),
             ...(shareGrant && {shareGrant}),recipient:shareTopic||'self',contact:shareTopic?'owner-topic':false,retention:'choice-only',model,endpoint:api.href,until};
     }
     prepare(actor,topic,request,controller){
@@ -270,7 +279,11 @@ class Activity {
                 ? {id,owner,controller,state:'enabled',policy,grant:operationId}:this.get(owner);
             if(toggle){
                 item.setting=true;
-                if(d.enabled)Object.assign(item,{controller,policy,state:'enabled',grant:operationId});
+                if(d.enabled){
+                    Object.assign(item,{controller,policy,state:'enabled',grant:operationId});
+                    if(item.outcome==='blocked')delete item.outcome;
+                    delete item.blockedReason;
+                }
             }
             if(kind==='activityGrant' && !policy.nativeOwner)inbox.ensure(this.engine.root,id);
             // A newly signed window can bind updated text for the same alias.
@@ -295,7 +308,17 @@ class Activity {
             item.version=d.expected+1;
             this.save(item);
             return {id,operationId,state:item.state,version:item.version};
-        });
+        },d.kind==='activityToggle' && d.enabled ? ()=>{
+            // Read back BOTH rows in the same transaction. Never dispatch here.
+            try {
+                const saved=this.get(d.owner);
+                this.check(saved);
+                this.workPersona(saved);
+            } catch(error) {
+                if(error.code?.startsWith('SQLITE'))throw error;
+                throw fail(blockCode(error.code));
+            }
+        } : undefined);
         if(cancel)this.core.runner.cancel(cancel.conversation_id,cancel.id);
         this.engine.schedule();
         return receipt;
@@ -312,7 +335,12 @@ class Activity {
         requireValid(valid &&
             d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&
             d.storageId===this.core.store.storageId && d.workspace===this.core.workspace &&
-            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona,item.policy.contact==='owner-topic'?item.policy.recipient:undefined,item.policy.project,item.policy.spaceIdentity,item.policy.publicWeb,item.policy.shareGrant))===digest(item.policy));
+            digest(d.policy)===digest(item.policy));
+        const p=item.policy;
+        const current=this.policy(item.owner,item.id,p.until,p.memory,p.nativeOwner,p.persona,
+            p.contact==='owner-topic'?p.recipient:undefined,p.project,p.spaceIdentity,p.publicWeb,p.shareGrant);
+        requireValid(current.persona?.alias===p.persona?.alias,'ACTIVITY_PERSONA_CHANGED');
+        requireValid(digest(current)===digest(p),'ACTIVITY_CHANNEL_CHANGED');
         this.store.receipt(d);
     }
     // Bind delivery to the enabling chat. A later enable must not revive
@@ -522,6 +550,7 @@ class Activity {
                 if(e.code?.startsWith('SQLITE'))throw e;
                 this.blocked.set(item.owner,item.version);
                 item.outcome=item.pending?'unknown':'blocked';
+                if(!item.pending)item.blockedReason=blockCode(e.code);
                 this.save(item);
             }
         }
@@ -566,6 +595,7 @@ class Activity {
         this.check(item);
         if(!item.pending && item.event.cause==='floor' && this.deferForChat(item))return;
         delete item.outcome;
+        delete item.blockedReason;
         if(!item.pending){
             item.pending={key:item.event.key,version:item.version,persona:this.workPersona(item)};
             this.save(item);

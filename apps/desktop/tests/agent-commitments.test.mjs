@@ -8,13 +8,13 @@ const candidate = {id:'message-1',text:'等两份资料到齐后请核对差异�
 const accepted = {id:'responsibility-1',state:'accepted',version:4,intentVersion:3,goal:candidate.text,
     originalGoal:'旧目标',understanding:'<i>对话</i>'};
 
-function fixture(t) {
+function fixture(t,reply={success:true,cancelled:true}) {
     const {window}=new JSDOM('<main><div id="chat"></div></main>');
     const doc=window.document;
     const calls=[];
     let displayed;
     const control=agentCommitments(doc.querySelector('#chat'),{
-        async manageCommitment(payload) { calls.push(payload);return {success:true,cancelled:true}; }
+        async manageCommitment(payload) { calls.push(payload);return reply; }
     },async()=>control.update(...displayed));
     t.after(()=>{control.dispose();window.close();});
     const panel=doc.querySelector('.agent-commitments');
@@ -307,4 +307,22 @@ test('one activity switch works without signing and never asks for an extra gran
     assert.equal(button('activityShare'),null);
     render({activity:{...activity,canConfigure:false}});
     assert.ok(button('activityToggle').disabled);
+});
+
+test('activity status explains a blocked wake without exposing private details or promising a next wake',async t=>{
+    const {render,panel,button}=fixture(t,{success:false,error:'ACTIVITY_PERSONA_UNAVAILABLE'});
+    const activity={toggle:true,enabled:true,canConfigure:true,waiting:true,blocked:true,at:Date.now(),version:3};
+    render({activity:{...activity,blockedReason:'WRITE_AUTHORITY_RECEIPT_INVALID'}});
+    assert.match(panel.textContent,/本轮未派工，授权记录格式校验失败。原安排已保留/);
+    assert.doesNotMatch(panel.textContent,/下次唤醒/);
+    assert.ok(!button('activityToggle').disabled);
+    render({activity:{...activity,blockedReason:'PRIVATE_DETAIL'}});
+    assert.match(panel.textContent,/派工前检查未通过/);
+    assert.doesNotMatch(panel.textContent,/PRIVATE_DETAIL/);
+    render({activity:{...activity,unknown:true,blockedReason:'ACTIVITY_FENCED'}});
+    assert.match(panel.textContent,/待核对/);
+    assert.doesNotMatch(panel.textContent,/本轮未派工/);
+    render({activity:{...activity,enabled:false,blocked:false}});
+    await button('activityToggle').onchange();
+    assert.match(panel.textContent,/未开启自主活动，角色配置暂时不可用/);
 });

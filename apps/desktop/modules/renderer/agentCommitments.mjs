@@ -1,5 +1,16 @@
 import { connectCommitments, needsAttention, shouldSuggest } from './commitmentDock.mjs';
 
+// Never show raw Core exceptions, private payloads or unknown diagnostic strings.
+const activityReasons=new Map([
+    ['ACTIVITY_PERSONA_UNAVAILABLE','角色配置暂时不可用'],
+    ['ACTIVITY_PERSONA_CHANGED','角色身份已变化'],
+    ['ACTIVITY_CHANNEL_CHANGED','模型或连接配置已变化'],
+    ['ACTIVITY_FENCED','当前活动与授权记录不匹配'],
+    ['RESPONSIBILITY_RECEIPT_UNCONFIRMED','授权回执未确认'],
+    ['WRITE_AUTHORITY_RECEIPT_INVALID','授权记录格式校验失败'],
+    ['ACTIVITY_PREFLIGHT_FAILED','派工前检查未通过']
+]);
+
 function intervals(lines){
     const result=[];
     for(const n of lines){
@@ -270,15 +281,20 @@ export function agentCommitments(container,api,refresh) {
                 pending=true;note='正在更新自主活动…';releaseNote=false;update(latest,scope);
                 try{
                     const reply=await api.manageCommitment({descriptor:{itemType:'agent',itemId:scope.ownerId,topicId:scope.topicId},intent});
-                    if(current===selected)note=reply?.receipt?'':'未确认开关状态，正在重新读取。';
+                    if(current===selected){
+                        const reason=activityReasons.get(reply?.error);
+                        note=reply?.receipt?'':intent.enabled && reason?'未开启自主活动，'+reason+'。':'未确认开关状态，正在重新读取。';
+                    }
                 }catch{if(current===selected)note='连接中断，正在核对开关状态。';}
                 finally{pending=false;shown=null;await refresh();}
             };
             label.append(input);box.append(label);
+            const reason=activityReasons.get(activity.blockedReason)||'派工前检查未通过';
             const when=activity.at?' · '+(activity.enabled?'下次唤醒 ':'保留安排 ')+fmt(activity.at):'';
             box.append(element('p',activity.unknown?'有待核对的执行记录，已停止派工。':!activity.enabled?
                 (activity.running?'已关闭，正在结束本轮活动。':'已关闭'+when):
-                activity.running?'正在活动':activity.blocked?'已开启 · 等待恢复':activity.waiting?'已开启'+when:'已开启 · 暂无唤醒安排'));
+                activity.blocked?'本轮未派工，'+reason+'。'+(activity.at?'原安排已保留。':''):
+                activity.running?'正在活动':activity.waiting?'已开启'+when:'已开启 · 暂无唤醒安排'));
             box.append(element('p',!activity.enabled?'开启后按本人权限自主活动，可查公开资料并给当前单聊留言。':
                 '沿用本人权限。公开资料'+(activity.web?'可用':'未启用')+'，主动留言'+(activity.contact?'已启用':'未启用')+'。'));
             if(activity.lastAt)box.append(element('p','上次活动 '+fmt(activity.lastAt)));

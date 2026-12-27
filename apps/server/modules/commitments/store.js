@@ -152,7 +152,7 @@ class CommitmentStore {
         if (!row || row.hash!==digest(decision)) throw fail('RESPONSIBILITY_RECEIPT_UNCONFIRMED');
         return JSON.parse(row.result);
     }
-    command(decision,apply) {
+    command(decision,apply,verifyBeforeCommit) {
         const id=decision.operationId, hash=digest(decision);
         return this.write(()=>{
             const prior=this.db.prepare('SELECT * FROM commands WHERE id=?').get(id);
@@ -163,6 +163,9 @@ class CommitmentStore {
             const result=apply();
             this.db.prepare('INSERT INTO commands VALUES(?,?,?,?)')
                 .run(id,hash,JSON.stringify(result),JSON.stringify(decision));
+            // A new command can check its persisted shape and receipt before
+            // advancing the anchor. Replays never rerun the check or effect.
+            verifyBeforeCommit?.();
             return result;
         });
     }
