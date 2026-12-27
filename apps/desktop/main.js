@@ -448,7 +448,7 @@ function finishStartup(checks) {
             stateRoot: managedBootstrapStateRoot,
             operationId: managedBootstrapOperationId,
             buildId: process.env.VCPCHAT_BUILD_ID?.trim() || null,
-            checks: macUpdateVerified ? { ...checks, macUpdate: 'ready' } : checks,
+            checks: macUpdateVerified ? { ...checks, ...macUpdateVerified, macUpdate: 'ready' } : checks,
         });
     } else if (!isRagObserverOnlyMode && !isAutoOpenDesktop) {
         publishNativeSplashReady();
@@ -2674,11 +2674,10 @@ if (!gotTheLock) {
         const macUpdate = process.platform === 'darwin' && app.isPackaged &&
             /^mac-(upgrade|restore)-/.test(managedBootstrapOperationId || '');
         if (macUpdate) {
-            await require('./modules/bootstrap/mac-update.cjs').checkStartup({
+            macUpdateVerified = await require('./modules/bootstrap/mac-update.cjs').checkStartup({
                 profile: APP_DATA_ROOT_IN_PROJECT, nativeSyncLifecycle, chatDataService,
                 buildId: process.env.VCPCHAT_BUILD_ID
             });
-            macUpdateVerified = true;
         }
         await loadStartupSurface({ window: mainWindow, load: loadMainWindow, waitForMainRenderer: true });
         if (historyRequired) historyAuthority.assertNativeAdmission();

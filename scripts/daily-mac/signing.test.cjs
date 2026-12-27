@@ -32,3 +32,13 @@ test('later builds keep the existing leaf even with multiple identities and veri
     signCandidate(__dirname,__filename,plan,execute);
     assert.throws(()=>signCandidate(__dirname,__filename,plan,host({changed:true})),/CONTINUITY_FAILED/);
 });
+test('matching an untrusted identity by name alone cannot authorize a build',()=>{
+    const execute=(tool,args)=>{
+        if(tool==='security'){
+            if(args[0]==='find-certificate')return '';
+            return args.includes('-v')?'':' 1) '+fp+' "VCPChat Daily Signing 2026" (CSSMERR_TP_NOT_TRUSTED)';
+        }
+        return host({adhoc:true})(tool,args);
+    };
+    assert.throws(()=>signingPlan('installed',{execute,fingerprint:fp}),/MAC_SIGNER_REQUIRED/);
+});

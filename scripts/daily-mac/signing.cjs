@@ -20,6 +20,28 @@ function matches(bundle, requirement, execute) {
 const leaf = hash => 'certificate leaf = H"' + hash + '"';
 const id = 'com.vcp.chatdesktop';
 
+// Local self-signed leaves have no system trust chain. Only accept a current
+// self-signed code-signing leaf when pinned explicitly or by the installed app.
+// This never adds a trust anchor or changes other clients' trust policies.
+function localLeaves(execute) {
+    const {X509Certificate}=require('node:crypto');
+    const name='VCPChat Daily Signing 2026';
+    const rows=execute('security',['find-identity','-p','codesigning']);
+    const candidates=new Set(Array.from(rows.matchAll(/^\s*\d+\)\s+([A-Fa-f0-9]{40})\s+"VCPChat Daily Signing 2026"\s+\(CSSMERR_TP_NOT_TRUSTED\)\s*$/gm), m=>m[1].toUpperCase()));
+    if (!candidates.size) return [];
+    const pem=execute('security',['find-certificate','-a','-p','-c',name]);
+    const hashes=[];
+    for(const block of pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g)||[]){
+        const cert=new X509Certificate(block);
+        const hash=cert.fingerprint.replaceAll(':','');
+        if(candidates.has(hash) && cert.subject==='CN='+name && cert.issuer===cert.subject &&
+            !cert.ca && cert.keyUsage?.length===1 && cert.keyUsage[0]==='1.3.6.1.5.5.7.3.3' &&
+            Date.parse(cert.validFrom)<=Date.now() && Date.now()<Date.parse(cert.validTo) &&
+            cert.verify(cert.publicKey)) hashes.push(hash);
+    }
+    return hashes;
+}
+
 function signingPlan(source, {fingerprint, rehearsal = false, execute = run} = {}) {
     execute('codesign', ['--verify', '--strict', '--deep', source]);
     const info = path.join(source, 'Contents/Info.plist');
@@ -33,6 +55,7 @@ function signingPlan(source, {fingerprint, rehearsal = false, execute = run} = {
     if (fingerprint && !/^[0-9a-f]{40}$/i.test(fingerprint)) throw Error('Invalid signing fingerprint');
     const output = execute('security', ['find-identity','-v','-p','codesigning']);
     const available = [...new Set(Array.from(output.matchAll(/^\s*\d+\)\s+([A-F0-9]{40})\s/gmi), m=>m[1].toUpperCase()))];
+    if (!adhoc || fingerprint) available.push(...localLeaves(execute));
     const signer = fingerprint?.toUpperCase() || (!adhoc && available.find(hash => matches(source, leaf(hash), execute)));
     if (!signer || !available.includes(signer))
         throw Error('MAC_SIGNER_REQUIRED: select an available local signing identity by full fingerprint');
