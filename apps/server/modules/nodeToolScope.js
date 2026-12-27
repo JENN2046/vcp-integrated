@@ -31,6 +31,8 @@ function createNodeToolScope(manager, policy) {
     const bindings = execution.toolBindings();
     const plugins = new Map(pluginsForDevice(manager, target));
     for (const [name, manifest] of plugins) {
+        if (name==='TimeGrain' && (!manager.getServiceModule?.(name)?.available?.() || manifest.isDistributed))
+            plugins.delete(name);
         if (manifest.isDistributed && bindings && bindings[name] !== manifest.registrationId) plugins.delete(name);
     }
 

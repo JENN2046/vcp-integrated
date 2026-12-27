@@ -8,6 +8,16 @@ const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const requireValid=(ok,code='ACTIVITY_FENCED')=>{if(!ok)throw fail(code);};
 const active=new Set(['queued','running','waiting_approval','cancelling']);
 const day=86400000;
+// TimeGrain leisure floor. Only a natural end without an explicit plan
+// becomes a future opportunity. No second timer, queue or AgentAssistant.
+const floorInterval=48*3600000;
+const busyChat=15*60000;
+function floorEvent(item) {
+    if(!item.policy.nativeOwner || item.policy.until!==8640000000000000 ||
+        item.state!=='enabled' || item.pending || item.event || item.outcome!=='done' ||
+        item.last?.choice!=='done' || !item.last.work || !Number.isSafeInteger(item.last.at))return;
+    return {key:digest(['floor',item.id,item.last.work]),at:item.last.at+floorInterval,cause:'floor'};
+}
 const principal=id=>'r3:activity:'+id;
 const keyFor=(storage,owner,id)=>'private_'+digest([storage,owner,id]);
 const publicSearchOrigin='https://api.anysearch.com';
@@ -450,6 +460,36 @@ class Activity {
     }
     // No R3 timer or execution queue of our own. A claimed event remains
     // recoverable by its exact Core admission key even before Work backfill.
+    // Recover an already settled pre-upgrade turn without changing its Work.
+    restoreFloor(){
+        const item=this.engine.spaceOwner && this.get(this.engine.spaceOwner);
+        if(!item || (!item.setting && !this.domain.daily))return;
+        const next=floorEvent(item);
+        if(!next)return;
+        this.check(item);
+        const pending={key:item.last.key,work:item.last.work,version:item.version,persona:this.workPersona(item)};
+        const work=this.lookup({...item,pending});
+        if(work?.status!=='completed')return;
+        const choice=JSON.parse(this.core.store.privateOutput(work).content);
+        if(choice.choice!=='done' || choice.next || choice.at!==item.last.at)return;
+        item.event=next;
+        this.save(item);
+    }
+    deferForChat(item){
+        const now=Date.now();
+        if(item.event?.cause!=='floor' || item.event.at>now || item.pending)return false;
+        const row=this.core.store.db.prepare(`SELECT max(w.created_at) latest,
+            max(w.status IN ('queued','running','waiting_approval','cancelling')) busy
+            FROM works w JOIN core_topics t ON t.id=w.conversation_id
+            WHERE t.owner_type='agent' AND t.owner_id=? AND t.deleted=0
+            AND w.user_message_id IS NOT NULL AND (w.principal GLOB 'desktop:*' OR w.principal GLOB 'mobile:*')
+            AND (w.created_at>? OR w.status IN ('queued','running','waiting_approval','cancelling'))`)
+            .get(item.owner,now-busyChat);
+        if(!row.busy && !row.latest)return false;
+        item.event.at=Math.max(row.latest+busyChat,row.busy?now+busyChat:0);
+        this.save(item);
+        return true;
+    }
     rows(){
         return this.store.db.prepare("SELECT body FROM activity WHERE json_type(body,'$.pending')='object' OR json_type(body,'$.event')='object'")
             .all().map(row=>JSON.parse(row.body));
@@ -508,7 +548,12 @@ class Activity {
                     item.last={key,work:work.id};
                     delete item.event;
                 }
+                const stopped=item.pending.stopped;
                 delete item.pending;
+                if(!stopped && (item.setting || this.domain.daily)){
+                    const next=floorEvent(item);
+                    if(next)item.event=next;
+                }
                 this.save(item);
                 return;
             }
@@ -519,6 +564,7 @@ class Activity {
             }
         }
         this.check(item);
+        if(!item.pending && item.event.cause==='floor' && this.deferForChat(item))return;
         delete item.outcome;
         if(!item.pending){
             item.pending={key:item.event.key,version:item.version,persona:this.workPersona(item)};

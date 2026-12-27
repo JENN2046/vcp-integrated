@@ -122,12 +122,16 @@ function startProgress(core,env) {
             }
         }).catch(error=>{commitments.finalSourceError=error.code||'R3_SOURCE_IPC_FAILED';});
     }
-    core.commitments.progress.start();
     const {activity}=core.commitments.progress;
     if(activity && env.VCP_CORE_R3_REVIEWED_PROTOCOL){
         try { activity.resumeProtocol(env.VCP_CORE_R3_REVIEWED_PROTOCOL); }
         catch { console.warn('[R3] Protocol review not applied. Check current authority and receipts.'); }
     }
+    if(activity) {
+        try { activity.restoreFloor(); }
+        catch (error) { console.warn('[R3] Existing personal activity could not resume:',error.code); }
+    }
+    core.commitments.progress.start();
     if(activity)core.local.onAgentModelChange=(id,model)=>activity.modelChanged(id,model);
 }
 module.exports={provision,attach};

@@ -1831,6 +1831,115 @@ if(process.env.R3_WEB_TEST_ADAPTER)test('live public knowledge: model discovers 
     assert.ok(results.slice(1).some(x=>x.search)&&results.some(x=>x.article));
 });
 
+function attachTimeGrain(t,env){
+    const {pm}=env;
+    const grain=require(BOX+'/Plugin/TimeGrain');
+    const manifest=JSON.parse(fs.readFileSync(BOX+'/Plugin/TimeGrain/plugin-manifest.json.block'));
+    const prior=pm.preprocessorOrder;
+    pm.plugins.set('TimeGrain',manifest);
+    pm.serviceModules.set('TimeGrain',{module:grain,manifest});
+    pm.messagePreprocessors.set('TimeGrain',grain);
+    pm.preprocessorOrder=[...(prior||[]),'TimeGrain'];
+    const reopen=()=>{grain.shutdown();grain.initialize({});};
+    reopen();
+    t.after(()=>{
+        grain.shutdown();
+        pm.plugins.delete('TimeGrain');pm.serviceModules.delete('TimeGrain');pm.messagePreprocessors.delete('TimeGrain');
+        pm.preprocessorOrder=prior;
+    });
+    return reopen;
+}
+
+test('TimeGrain: ordinary chat and owner wake share native interests across restart without a diary format',async t=>{
+    const marker='TAG_'+randomUUID();
+    const env=await personalProject(t,[
+        nativeCall('TimeGrain',{command:'interest',action:'add',topic:'木棉',progressNote:marker,nextStep:'看传粉'}),
+        nativeCall('TimeGrain',{command:'affect',action:'set',mood:'好奇',reason:'木棉花期'}),
+        nativeCall('TimeGrain',{command:'thread',action:'open',title:'昆虫传粉',kind:'curiosity'}),
+        '自然结束', '已看到', '另一位',quiet]);
+    const {a,c,f,item,works,provider,send,restart}=env;
+    const reopen=attachTimeGrain(t,env);
+    const toggle=await activitySwitch(f,a);
+    await toggle(true,0);
+    await wait(()=>item().outcome,'natural end');
+    assert.equal(item().outcome,'done',JSON.stringify([works()[0]?.error_code,provider.calls.length]));
+    assert.equal(item().event.cause,'floor');
+    const {event,last}=item();
+    assert.equal(event.at-last.at,48*3600000);
+    assert.ok(!JSON.stringify([works(),item()]).includes(marker));
+    await restart();reopen();
+    assert.deepEqual(item().event,event);
+    await send(a,'木棉的花期呢？');
+    assert.ok(JSON.stringify(provider.calls[4].messages).includes(marker));
+    await send(c,'木棉？');
+    assert.ok(!JSON.stringify(provider.calls[5].messages).includes(marker));
+    const engine=f.core.commitments.progress.activity;
+    const realNow=Date.now, offset=event.at+1000-realNow();
+    const clock=t.mock.method(Date,'now',()=>realNow()+offset);
+    try{
+        f.core.commitments.progress.tick();
+        engine.tick();
+        await wait(()=>works().length===2 && item().outcome==='quiet','one floor');
+    }finally{clock.mock.restore();}
+    assert.equal(item().event,undefined);
+    assert.equal(works().length,2);
+    const context=JSON.parse(provider.calls[6].messages[0].content.split('\n').at(-1));
+    assert.equal(context.trigger,'floor');
+    assert.ok(context.timeGrain.includes(marker));
+    assert.match(context.timeGrain,/昆虫传粉/);
+    assert.doesNotMatch(context.timeGrain,/记录速查/);
+    assert.equal(context.interests,undefined);
+});
+test('TimeGrain: startup recovers a missing floor only from an exact settled natural end',async t=>{
+    const env=await personalProject(t,['本次结束']);
+    const toggle=await activitySwitch(env.f,env.a);
+    await toggle(true,0);
+    await wait(()=>env.item().outcome,'done');
+    const activity=env.f.core.commitments.progress.activity;
+    const {event,...legacy}=env.item();
+    assert.equal(event.cause,'floor');
+    // Older releases kept the completion but did not yet schedule a floor.
+    activity.save(legacy);
+    await env.restart();
+    assert.deepEqual(env.item().event,event);
+    await env.restart();
+    assert.deepEqual(env.item().event,event);
+    assert.equal(env.works().length,1);
+    assert.equal(env.provider.calls.length,1);
+});
+test('TimeGrain: inspect before and after a write in one autonomous turn',async t=>{
+    const list=nativeCall('TimeGrain',{command:'interest',action:'list'});
+    const env=await personalProject(t,[list,nativeCall('TimeGrain',{command:'interest',action:'add',topic:'木棉'}),list,quiet]);
+    attachTimeGrain(t,env);
+    const toggle=await activitySwitch(env.f,env.a);
+    await toggle(true,0);
+    await wait(()=>env.item().outcome,'read after write');
+    assert.equal(env.item().outcome,'quiet');
+    assert.equal(env.provider.calls.length,4);
+    assert.match(JSON.stringify(env.provider.calls[3].messages.at(-1)),/木棉/);
+    assert.equal(require(BOX+'/Plugin/TimeGrain').readRevision({command:'interest',action:'add'}),undefined);
+});
+test('TimeGrain: native rest marker, busy chat avoidance and switch off across restart',async t=>{
+    const env=await personalProject(t,['[[LeisureRest]]','日常回复']);
+    attachTimeGrain(t,env);
+    const {a,f,send,item,works,restart}=env;
+    const toggle=await activitySwitch(f,a);
+    await toggle(true,0);
+    await wait(()=>item().outcome,'rest marker');
+    assert.equal(item().event.cause,'floor');
+    const engine=f.core.commitments.progress.activity;
+    await send(a,'hello');
+    const deferred=item();
+    deferred.event.at=Date.now()-1;
+    assert.ok(engine.deferForChat(deferred));
+    assert.ok(item().event.at>Date.now());
+    assert.equal(works().length,1);
+    await toggle(false,1);
+    await restart();
+    assert.equal(item().state,'paused');
+    assert.equal(works().length,1);
+    assert.equal(f.core.commitments.progress.activity.next(),Infinity);
+});
 test('personal interests: empty first wake, scoped help, first diary and signed recall after restart',async t=>{
     const marker='BLOSSOM_'+randomUUID();
     const env=await personalProject(t,[
@@ -1855,11 +1964,12 @@ test('personal interests: empty first wake, scoped help, first diary and signed 
     await restart();
     await act(command('activityWindow',{at:Date.now()+750}));
     await wait(()=>works().length===2 && item().outcome==='quiet','second wake');
-    assert.deepEqual(cue(3).interests,[{topic:'木棉',progress:marker}]);
+    assert.ok(cue(3).recentDiary.includes(marker));
+    assert.equal(cue(3).interests,undefined);
     assert.ok(!JSON.stringify([works(),item()]).includes(marker));
 });
 
-test('personal interests: recent voluntary cues only, newer progress and decisions win without importing other text',async t=>{
+test('personal diary: old cues stay in their diaries and are not silently imported',async t=>{
     const env=await ownerScenario(t,[quiet]);
     const {start,notes,provider,item}=env;
     (await aliasOwner(t,env)).replace('test [[own日记本::Time]]');
@@ -1874,7 +1984,7 @@ test('personal interests: recent voluntary cues only, newer progress and decisio
     await wait(()=>item().outcome,'recall interests');
     const prompt=provider.calls[0].messages[0].content;
     const cue=JSON.parse(prompt.split('\n').at(-1));
-    assert.deepEqual(cue.interests,[{topic:'星空',progress:'看北斗'},{topic:'潮汐',progress:'月相'}]);
+    assert.equal(cue.interests,undefined);
     assert.equal(cue.recentDiary,lines[3]);
     assert.doesNotMatch(prompt,/NEVER_QUOTE|DROPPED|EARLY|OTHER_PRIVATE|过期｜OLD/);
 });
@@ -1883,6 +1993,7 @@ if(process.env.R3_INTEREST_TEST_ADAPTER)test('live personal interests: diary, se
     const model=require(process.env.R3_INTEREST_TEST_ADAPTER);
     const env=await publicScenario(t,[],true);
     const {notes,pm,provider,act,grant,item,works,command,f,a}=env;
+    attachTimeGrain(t,env);
     const spawn=pm._spawnPluginProcess.bind(pm);
     t.mock.method(pm,'_spawnPluginProcess',function(cmd,args,opts){
         assert.equal(opts.cwd,BOX+'/Plugin/AnySearch');
@@ -1901,7 +2012,7 @@ if(process.env.R3_INTEREST_TEST_ADAPTER)test('live personal interests: diary, se
     provider.setReply((body,res)=>{
         if(provider.calls.length>8)return res.writeHead(503).end();
         const cue=JSON.parse(body.messages[0].content.split('\n').at(-1));
-        trials.push({phase,empty:!!cue.diaryStatus,interest:!!cue.interests?.some(x=>x.progress.includes('https://example.com/')),
+        trials.push({phase,empty:!!cue.diaryStatus,interest:!!cue.timeGrain?.includes('https://example.com/'),
             independent:!cue.recentDiary?.includes('example.com')});
         if(phase===2&&body.messages.length>1&&/Example Domain/i.test(JSON.stringify(body.messages.at(-1))))article=true;
         return model(body,res,'wake'+phase+'-'+provider.calls.length);
@@ -1932,7 +2043,7 @@ if(process.env.R3_INTEREST_TEST_ADAPTER)test('live personal interests: diary, se
     assert.equal(works().length,2);
 });
 
-test('personal interests: revising an older cue preserves the latest quote and refreshes only the cue',async t=>{
+test('personal diary: revising an older note preserves the latest quote without recreating interest state',async t=>{
     const target='待续：潮汐｜沿岸的潮差会随月相发生怎样的变化';
     const env=await ownerScenario(t,[nativeCall('DailyNote',{command:'update',target,replace:'放下：潮汐'}),quiet]);
     (await aliasOwner(t,env)).replace('test [[own日记本::Time]]');
@@ -1945,7 +2056,8 @@ test('personal interests: revising an older cue preserves the latest quote and r
     await start();await wait(()=>item().outcome,'update previous interest');
     const cues=provider.calls.map(c=>JSON.parse(c.messages[0].content.split('\n').at(-1)));
     assert.equal(item().outcome,'quiet');
-    assert.equal(cues[0].interests[0].topic,'潮汐');
+    assert.equal(cues[0].interests,undefined);
+    assert.ok(fs.readFileSync(notes+'/own/2026-01-01-12_00_00.txt','utf8').includes('放下：潮汐'));
     assert.equal(cues[1].interests,undefined);
     assert.equal(cues[1].recentDiary,'LATEST');
     assert.doesNotMatch(JSON.stringify(cues),/PAST_PRIVATE/);
@@ -2054,4 +2166,105 @@ test('personal public access: explain invalid read arguments before dispatch wit
     assert.deepEqual(native.compileSearchTasks(JSON.parse(received[0])),[{routeIndex:0,query:'public',zone:'cn',max_results:10}]);
     assert.throws(()=>scope.assertCoreAuthority({q:'token=private'}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
     assert.throws(()=>scope.assertCoreAuthority({link:'http://localhost/'}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+});
+
+if(process.env.R3_TIMEGRAIN_ADAPTER)test('live TimeGrain: native growth, restart, ordinary chat and a single idle wake',
+    {timeout:260000}, async t=>{
+    const model=require(process.env.R3_TIMEGRAIN_ADAPTER);
+    const env=await personalProject(t,[]);
+    const {f,a,item,works,provider,restart,call}=env;
+    const reopen=attachTimeGrain(t,env);
+    const toggle=await activitySwitch(f,a);
+    const marker='Kapok-'+randomUUID().slice(0,8);
+    let phase='grow';
+    const facts=[];
+    provider.setReply((body,res)=>{
+        if(provider.calls.length>10)return res.writeHead(503).end();
+        const content=body.messages[0].content;
+        const has=body.messages.some(m=>m.role==='system' && m.content.includes(marker));
+        facts.push({phase,has,trial:content.includes('还在试')});
+        if(phase==='grow')body.messages[0].content=content.replace('Synthetic isolated owner.',
+            'Synthetic isolated owner. 这是一次合成验收。你刚对木棉传粉产生了好奇。请实际保存一条本人的兴趣，把观察编号 '+marker+' 原样写入进度，再记录此刻心境。最后保存一条试行的相处经验，别人疲惫时先陪伴再问是否需要建议。每项仅一次，只保存这三项，不写日记、不外发。收到三项结果后以 [[LeisureRest]] 单独一行结束，测试未约定唤醒时间的自然休息。\n');
+        if(phase==='floor')body.messages[0].content=content.replace('Synthetic isolated owner.',
+            'Synthetic isolated owner. 只根据当前状态回想上次的兴趣，简短说出观察编号。不要调用工具、留言或新增记录。\n');
+        return model(body,res,phase+provider.calls.length);
+    });
+    async function until(check){
+        for(let i=0;i<1200 && !check();i++)await sleep(100);
+        assert.ok(check(),JSON.stringify({phase,calls:provider.calls.length,outcome:item()?.outcome}));
+    }
+    await toggle(true,0);
+    await until(()=>item().outcome);
+    const calls=()=>f.core.store.db.prepare("SELECT plugin_name,status,error_code FROM work_invocations WHERE work_id=? ORDER BY rowid").all(works()[0].id);
+    console.log('GRAIN grow',item().outcome,JSON.stringify(calls()));
+    assert.equal(item().event?.cause,'floor');
+    assert.ok(calls().filter(c=>c.plugin_name==='TimeGrain' && c.status==='returned').length>=3);
+    const db=new (require('node:sqlite').DatabaseSync)(f.directory+'/TimeGrain/timegrain.sqlite',{readOnly:true});
+    try{
+        for(const table of ['interests','affects','experiences'])
+            assert.equal(db.prepare('SELECT COUNT(*) n FROM '+table).get().n,1,table);
+    }finally{db.close();}
+    const event=item().event;
+    await restart();reopen();phase='chat';
+    assert.deepEqual(item().event,event);
+    const chat=await call(a,'send',{text:'只凭你当前记得的状态告诉我，刚才关于木棉的观察编号是什么？请直接回答，不要调用工具。',requestId:randomUUID()});
+    await until(()=>!['queued','running'].includes(f.core.store.work(chat.id)?.status));
+    assert.equal(f.core.store.work(chat.id)?.status,'completed');
+    const reply=f.core.store.db.prepare('SELECT content FROM messages WHERE id=?').get(f.core.store.work(chat.id).reply_message_id);
+    assert.ok(reply.content.includes(marker));
+    assert.equal(facts.find(x=>x.phase==='chat').has,true);
+    phase='floor';
+    const realNow=Date.now,offset=event.at+1000-realNow();
+    const clock=t.mock.method(Date,'now',()=>realNow()+offset);
+    try{
+        f.core.commitments.progress.tick();
+        await until(()=>works().length===2 && item().outcome);
+    }finally{clock.mock.restore();}
+    assert.equal(facts.find(x=>x.phase==='floor').has,true);
+    assert.equal(facts.find(x=>x.phase==='floor').trial,true);
+    assert.equal(works()[1].status,'completed');
+    assert.equal(works().length,2);
+    await toggle(false,1);
+    console.log('GRAIN verified',JSON.stringify(facts),item().state);
+});
+
+test('TimeGrain: native self authority, personal growth, decay and role isolation', async t=>{
+    const env=await personalProject(t,[]);
+    const reopen=attachTimeGrain(t,env);
+    const exec=require(BOX+'/modules/requestExecutionContext');
+    const grain=require(BOX+'/Plugin/TimeGrain');
+    const {intensityAt}=require(BOX+'/Plugin/TimeGrain/core/affect');
+    const auth={agentId:'nobao',personalFolder:()=> 'own',assertCurrent(){}};
+    const run=(fn,opts={})=>exec.runCoreTurn({workId:randomUUID(),workspace:'personal',privateOwnerTurn:true,
+        clientKind:'desktop',coreNativeAuthority:auth,fence(){},...opts},()=>{
+            exec.bindCurrentOwnerInput(exec.currentWork(),'木棉');
+            return fn();
+        });
+    const use=(command,action,args={},opts)=>run(()=>grain.processToolCall({command,action,...args}),opts);
+    const denied={code:'CORE_NATIVE_CAPABILITY_DENIED'};
+    await assert.rejects(use('interest','list',{}, {coreNativeAuthority:{...auth,agentId:'other'}}),denied);
+    await assert.rejects(use('interest','list',{agentName:'other'}),denied);
+    await assert.rejects(use('interest','add',{topic:'木棉'},{readOnlyNow:true}),denied);
+    await assert.rejects(use('interest','add_work',{title:'文件'}),denied);
+    await assert.rejects(use('share','send'),denied);
+    await assert.rejects(use('affect','list',{}, {privateOwnerTurn:false}),denied);
+    assert.equal(run(()=>grain.assertCoreAuthority({command:'interest',action:'list'})).ownerAuthority,auth);
+    for(const topic of ['木棉','山雀','天文','陶艺'])
+        assert.equal((await use('interest','add',{topic})).status,'success');
+    const habit=await use('experience','add',{guidance:'朋友疲惫时先陪她坐一会，再问是否需要建议。'});
+    assert.equal(habit.result.status,'trial');
+    assert.equal((await use('experience','add',{guidance:'git push'})).status,'error');
+    const today=new Date().toISOString().slice(0,10);
+    assert.equal((await use('milestone','add',{title:'第一次看木棉',date:today})).status,'success');
+    assert.equal((await use('affect','set',{mood:'好奇',reason:'花期',halfLifeHours:4})).status,'success');
+    reopen();
+    assert.equal((await use('interest','list',{}, {readOnlyNow:true})).result.interests.length,4);
+    assert.equal((await use('milestone','list')).result.items.length,1);
+    assert.equal((await use('experience','list')).result.items.length,1);
+    const db=new (require('node:sqlite').DatabaseSync)(env.f.directory+'/TimeGrain/timegrain.sqlite',{readOnly:true});
+    try{
+        const mood=db.prepare('SELECT * FROM affects').get();
+        assert.equal(mood.half_life_ms,14400000);
+        assert.equal(intensityAt(mood,mood.started_at+14400000),mood.initial_strength/2);
+    }finally{db.close();}
 });

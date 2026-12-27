@@ -1,0 +1,19 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "TimeGrain",
+  "version": "1.0.0",
+  "displayName": "岁月有痕",
+  "author": "VCPToolBox / Integrated",
+  "description": "本人兴趣、好奇与未完事项、心境、相处经验和纪念日。按需留存简短线索，不保存私密思考。日记用 DailyNote，作品保存在原工程。",
+  "pluginType": "hybridservice",
+  "requiresContextBridge": true,
+  "entryPoint": {"type":"nodejs","script":"index.js"},
+  "communication": {"protocol":"direct","timeout":10000},
+  "capabilities": {"invocationCommands": [
+    {"commandIdentifier":"interest","command":"interest","description":"兴趣。action=list 查看，add 要 topic，可附 question、progressNote、nextStep。progress、pause、activate、archive 用 id，进展用 progressNote 和 nextStep。"},
+    {"commandIdentifier":"thread","command":"thread","description":"好奇和未完事项。action=open 用 title、kind=curiosity、summary。list 查看，update、resolve、no_follow_up、reopen 用 id。"},
+    {"commandIdentifier":"affect","command":"affect","description":"情绪。action=set 用 mood、reason，可选 intensity、halfLifeHours、threadId。list 查看，resolve 或 reappraise 用 id。"},
+    {"commandIdentifier":"experience","command":"experience","description":"从经历沉淀自己的相处习惯。action=add 用 trigger、guidance、note，初始为试行；list 查看，support、promote、retire、restore 用 id。"},
+    {"commandIdentifier":"milestone","command":"milestone","description":"纪念日。action=list 查看，add 用 title、date（YYYY-MM-DD）、note，可选 annual。"}
+  ]}
+}
