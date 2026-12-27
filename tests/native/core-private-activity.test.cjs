@@ -1697,3 +1697,123 @@ if(process.env.R3_WEB_TEST_ADAPTER)test('live public knowledge: model discovers 
     assert.equal(calls.filter(c=>c.plugin_name==='AnySearch' && c.status==='returned').length,2);
     assert.ok(results.slice(1).some(x=>x.search)&&results.some(x=>x.article));
 });
+
+test('personal interests: empty first wake, scoped help, first diary and signed recall after restart',async t=>{
+    const marker='BLOSSOM_'+randomUUID();
+    const env=await personalProject(t,[
+        nativeCall('ToolQuery',{mode:'inf',targetTools:'DailyNote'}),
+        nativeCall('DailyNote',{command:'create',Date:'2026-12-27',Content:'春天\n待续：木棉｜'+marker,Tag:'植物'}),quiet,quiet]);
+    const {notes,provider,pm,start,act,item,command,restart,works}=env;
+    (await aliasOwner(t,env)).replace('test [[own日记本::Time]]');
+    fs.rmdirSync(notes+'/own');
+    await start();
+    await wait(()=>item().outcome,'first note');
+    const cue=i=>JSON.parse(provider.calls[i].messages[0].content.split('\n').at(-1));
+    assert.equal(item().outcome,'quiet');
+    assert.match(cue(0).diaryStatus,/暂未/);
+    assert.equal(cue(0).memory,undefined);
+    const tools=cue(0).tools.find(t=>t.name==='DailyNote').info;
+    assert.doesNotMatch(JSON.stringify(tools),/maid|folder|小克/);
+    assert.match(JSON.stringify(pm.plugins.get('DailyNote').capabilities.invocationCommands),/maid/);
+    const answer=JSON.stringify(provider.calls[1].messages.at(-1));
+    assert.match(answer,/自动绑定本人/);
+    assert.doesNotMatch(answer,/小克|必须提供maid/);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+    await restart();
+    await act(command('activityWindow',{at:Date.now()+750}));
+    await wait(()=>works().length===2 && item().outcome==='quiet','second wake');
+    assert.deepEqual(cue(3).interests,[{topic:'木棉',progress:marker}]);
+    assert.ok(!JSON.stringify([works(),item()]).includes(marker));
+});
+
+test('personal interests: recent voluntary cues only, newer progress and decisions win without importing other text',async t=>{
+    const env=await ownerScenario(t,[quiet]);
+    const {start,notes,provider,item}=env;
+    (await aliasOwner(t,env)).replace('test [[own日记本::Time]]');
+    const lines=['待续：过期｜OLD','待续：星空｜EARLY\n待续：花｜DROPPED\n待续：潮汐｜月相',
+        'NEVER_QUOTE\n待续：星空｜看北斗','昨晚\n放下：花'];
+    for(const [i,line] of lines.entries()){
+        const file=notes+'/own/'+i+'.md',at=new Date(Date.now()+(i+1)*10000);
+        fs.writeFileSync(file,line);fs.utimesSync(file,at,at);
+    }
+    fs.writeFileSync(notes+'/other/hidden.md','待续：天｜OTHER_PRIVATE');
+    await start();
+    await wait(()=>item().outcome,'recall interests');
+    const prompt=provider.calls[0].messages[0].content;
+    const cue=JSON.parse(prompt.split('\n').at(-1));
+    assert.deepEqual(cue.interests,[{topic:'星空',progress:'看北斗'},{topic:'潮汐',progress:'月相'}]);
+    assert.equal(cue.recentDiary,lines[3]);
+    assert.doesNotMatch(prompt,/NEVER_QUOTE|DROPPED|EARLY|OTHER_PRIVATE|过期｜OLD/);
+});
+
+if(process.env.R3_INTEREST_TEST_ADAPTER)test('live personal interests: diary, separate wake, public article and test chat', {timeout:240000},async t=>{
+    const model=require(process.env.R3_INTEREST_TEST_ADAPTER);
+    const env=await publicScenario(t,[],true);
+    const {notes,pm,provider,act,grant,item,works,command,f,a}=env;
+    const spawn=pm._spawnPluginProcess.bind(pm);
+    t.mock.method(pm,'_spawnPluginProcess',function(cmd,args,opts){
+        assert.equal(opts.cwd,BOX+'/Plugin/AnySearch');
+        const proc=spawn(cmd,args,opts),write=proc.stdin.write.bind(proc.stdin);
+        proc.stdin.write=(raw,...rest)=>{
+            const data=JSON.parse(String(raw));
+            assert.deepEqual(data,{command:'extract',url:'https://example.com/'});
+            return write(raw,...rest);
+        };
+        return proc;
+    });
+    (await aliasOwner(t,env)).replace('Synthetic isolated owner. [[own日记本::Time]]');
+    fs.rmdirSync(notes+'/own');
+    const trials=[];
+    let phase=1,article=false;
+    provider.setReply((body,res)=>{
+        if(provider.calls.length>8)return res.writeHead(503).end();
+        const cue=JSON.parse(body.messages[0].content.split('\n').at(-1));
+        trials.push({phase,empty:!!cue.diaryStatus,interest:!!cue.interests?.some(x=>x.progress.includes('https://example.com/')),
+            independent:!cue.recentDiary?.includes('example.com')});
+        if(phase===2&&body.messages.length>1&&/Example Domain/i.test(JSON.stringify(body.messages.at(-1))))article=true;
+        return model(body,res,'wake'+phase+'-'+provider.calls.length);
+    });
+    const check=async n=>{
+        for(let i=0;i<1100 && !(works().length===n && item().outcome);i++)await sleep(100);
+        const w=works()[n-1];
+        const rows=f.core.store.db.prepare('select plugin_name,status,error_code from work_invocations where work_id=? order by rowid').all(w.id);
+        console.log('R3_INTEREST',n,w.status,w.error_code,item().outcome,rows.map(x=>[x.plugin_name,x.status,x.error_code].join('/')).join(','),JSON.stringify(trials.at(-1)));
+        assert.equal(w.status,'completed');
+        return rows.filter(x=>x.status==='returned').map(x=>x.plugin_name);
+    };
+    await act({...grant(650),nativeOwner:true,until:8640000000000000,publicWeb:anyOrigin,share:true});
+    const first=await check(1);
+    assert.ok(trials[0].empty && first.filter(x=>x==='DailyNote').length===1);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+    assert.ok(!item().event);
+    fs.writeFileSync(notes+'/own/later.md','Another unrelated synthetic entry.');
+    phase=2;
+    await act(command('activityWindow',{at:Date.now()+750}));
+    const second=await check(2);
+    assert.ok(trials.filter(t=>t.phase===2).every(t=>t.interest && t.independent));
+    assert.ok(article && second.filter(x=>x==='AnySearch').length===1);
+    const rows=f.core.store.db.prepare("SELECT content,conversation_id FROM messages WHERE role='assistant'").all();
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].conversation_id,a.key);
+    assert.ok(/Example Domain/i.test(rows[0].content));
+    assert.equal(works().length,2);
+});
+
+test('personal interests: revising an older cue preserves the latest quote and refreshes only the cue',async t=>{
+    const target='待续：潮汐｜沿岸的潮差会随月相发生怎样的变化';
+    const env=await ownerScenario(t,[nativeCall('DailyNote',{command:'update',target,replace:'放下：潮汐'}),quiet]);
+    (await aliasOwner(t,env)).replace('test [[own日记本::Time]]');
+    const {notes,start,item,provider}=env;
+    fs.writeFileSync(notes+'/own/2026-01-01-12_00_00.txt','PAST_PRIVATE\n'+target);
+    const latest=notes+'/own/2026-01-02-12_00_00.txt';
+    fs.writeFileSync(latest,'LATEST');
+    const later=new Date(Date.now()+60000);
+    fs.utimesSync(latest,later,later);
+    await start();await wait(()=>item().outcome,'update previous interest');
+    const cues=provider.calls.map(c=>JSON.parse(c.messages[0].content.split('\n').at(-1)));
+    assert.equal(item().outcome,'quiet');
+    assert.equal(cues[0].interests[0].topic,'潮汐');
+    assert.equal(cues[1].interests,undefined);
+    assert.equal(cues[1].recentDiary,'LATEST');
+    assert.doesNotMatch(JSON.stringify(cues),/PAST_PRIVATE/);
+});

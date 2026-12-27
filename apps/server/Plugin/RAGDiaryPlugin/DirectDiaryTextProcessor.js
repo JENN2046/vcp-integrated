@@ -535,8 +535,7 @@ class DirectDiaryTextProcessor {
         if(s.isDirectory())return [root,String(s.dev),String(s.ino)];
     }
 
-    async readPersonalLatest() {
-        const io=require('node:fs');
+    async readPersonalLatest({withInterests=false}={}) {
         const {resolveSafePath,assertSafePathSync}=require('../../modules/safeFilePath');
         const folder=diaryAuthority.resolveFolder({});
         const root=this.dailyNoteRootPath;
@@ -544,8 +543,49 @@ class DirectDiaryTextProcessor {
         if(!folder || !diaryAuthority.ownsDiary(folder) || !this.personalRoot())deny();
         const dir=resolveSafePath(root,folder,{singleSegment:true});
         assertSafePathSync(root,dir);
-        const [latest]=await this.getRecentDiaryFileMetas(folder,1,true);
+        const [latest,...recent]=await this.getRecentDiaryFileMetas(folder,withInterests?3:1,true);
         if(!latest)return null;
+        const current=this.personalSnapshot(root,folder,dir,latest);
+        if(!withInterests)return current;
+        // TimeGrain leisure: the newest decision for a topic supersedes older
+        // progress. Only self-authored diary cues survive between wakes.
+        const sources=[current];
+        for(const meta of recent){
+            try {
+                const prior=this.personalSnapshot(root,folder,dir,meta);
+                if(/^[ \t]*(?:待续|放下)[：:]/m.test(prior.text))sources.push(prior);
+            } catch { /* A missing or oversized older note cannot displace the latest. */ }
+        }
+        function project(notes){
+            const seen=new Set(),interests=[];
+            for(const note of notes){
+                for(const line of note.text.split(/\r?\n/).reverse()){
+                    const match=/^(待续|放下)[：:]([^｜|]{1,48})(?:[｜|](.{1,240}))?$/u.exec(line.trim());
+                    if(!match)continue;
+                    const topic=match[2].trim(),progress=match[3]?.trim();
+                    if(!topic || seen.has(topic) || (match[1]==='待续' && !progress))continue;
+                    seen.add(topic);
+                    if(match[1]==='待续' && interests.length<3)interests.push({topic,progress});
+                }
+            }
+            return {text:notes[0].text,interests,validate(){for(const note of notes)note.validate();},
+                prepareRevision(file){
+                    for(const [i,note] of notes.entries()){
+                        const read=note.prepareRevision(file);
+                        if(read)return ()=>{
+                            const updated=read();
+                            return {changedText:updated.text, ...project(notes.with(i,updated))};
+                        };
+                    }
+                }};
+        }
+        return project(sources);
+    }
+
+    personalSnapshot(root,folder,dir,latest) {
+        const io=require('node:fs');
+        const {resolveSafePath,assertSafePathSync}=require('../../modules/safeFilePath');
+        const deny=()=>{throw Error('PERSONAL_DIARY_UNAVAILABLE');};
         const target=resolveSafePath(dir,latest.file,{singleSegment:true});
         const revision=s=>[s.dev,s.ino,s.size,s.ctimeNs,s.mtimeNs].join(':');
         const inspect=()=>{

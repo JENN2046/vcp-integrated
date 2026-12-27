@@ -1787,7 +1787,21 @@ module.exports = {
     setDependencies,
     processToolCall,
     personalResource: 'diary',
-    describeScope(scope,declared) { return scope?.personal && scope.hasDiary ? declared : null; },
+    describeScope(scope,declared) {
+        if (!scope?.personal || !scope.hasDiary || !Array.isArray(declared)) return null;
+        // The owner queue supplies both fields. Share this view with ToolQuery
+        // without changing the general manifest or the authority checks.
+        const descriptions = {
+            create: '创建日记时自动绑定本人，省略目录和署名。提供 Date、Content，另给 Tag 或在正文末行写 Tag: 标签。',
+            update: '修改日记时自动绑定本人，省略目录和署名。用 target（至少15字符）唯一匹配旧内容，replace 为新内容，可用 fileName 缩小范围。'
+        };
+        return declared.map(cmd => {
+            if (!Object.hasOwn(descriptions, cmd.commandIdentifier)) return cmd;
+            const { example, parameters, ...info } = cmd;
+            return { ...info, description: descriptions[cmd.commandIdentifier],
+                parameters: (parameters || []).filter(p => !['maid','folder'].includes(p.name)) };
+        });
+    },
     assertCoreAuthority,
     shutdown,
     dispatchCommand,
