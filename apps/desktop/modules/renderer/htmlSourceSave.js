@@ -1,7 +1,10 @@
 // App-owned control; the iframe cannot call this or choose a destination.
 // Save the source, not a screenshot or a claim that generated download data exists.
+const hostSaveButtons = new WeakSet();
+export function isHtmlSourceSaveButton(button) { return hostSaveButtons.has(button); }
 export function createHtmlSourceSaveButton(ownerDocument, source, { fragment = false } = {}) {
     const button = ownerDocument.createElement('button');
+    hostSaveButtons.add(button);
     button.type = 'button';
     button.className = 'vcp-code-copy-button';
     const label = fragment ? '保存预览片段' : '保存 HTML 源码';
@@ -11,6 +14,7 @@ export function createHtmlSourceSaveButton(ownerDocument, source, { fragment = f
     button.addEventListener('click', async event => {
         event.preventDefault();
         event.stopPropagation();
+        event.stopImmediatePropagation();
         // Synthetic clicks from renderer scripts must not open a save dialog.
         if (!event.isTrusted || !button.isConnected || button.disabled) return;
         const api = ownerDocument.defaultView?.chatAPI;

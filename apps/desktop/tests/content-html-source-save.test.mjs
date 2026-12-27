@@ -51,13 +51,16 @@ test('fenced HTML and raw active cards offer host source export without sandbox 
     const dom=new JSDOM('<body><div id="chat"><pre><code class="language-html"></code></pre></div></body>');
     const {document}=dom.window;const root=document.querySelector('#chat');root.querySelector('code').textContent=source;
     let saves=0;dom.window.chatAPI={saveHtmlSource:async()=>{saves++;return {status:'saved'};}};
-    const processor=createContentProcessor();processor.processAllPreBlocksInContentDiv(root);
+    const messages=[];const processor=createContentProcessor();processor.initializeContentProcessor({chatMessagesDiv:root,messageCommands:{handleSendMessage:text=>messages.push(text)},uiHelper:{}});processor.processRenderedContent(root,{}, {skipMath:true});
     const save=root.querySelector('button[aria-live]');assert.equal(save.textContent,'保存 HTML 源码');save.click();assert.equal(saves,0);
     root.querySelector('.vcp-html-preview-toggle').click();const iframe=root.querySelector('iframe');assert.equal(iframe.getAttribute('sandbox'),'allow-scripts');
     root.querySelector('.vcp-html-preview-toggle').click();
     const raw=document.createElement('section');raw.innerHTML=prepareIsolatedHtmlMarkup('<div><script>console.log("fixture")</script></div>',document);root.append(raw);
     mountIsolatedHtmlIslands(raw);assert.equal(raw.querySelector('button[aria-live]').textContent,'保存预览片段');assert.equal(raw.querySelector('iframe').getAttribute('sandbox'),'allow-scripts');
-    raw.querySelector('button[aria-live]').click();assert.equal(saves,0);
+    processor.processRenderedContent(root,{}, {skipMath:true});raw.querySelector('button[aria-live]').click();assert.equal(saves,0);
+    await new Promise(resolve=>setTimeout(resolve,35));assert.deepEqual(messages,[]);
+    assert.equal(save.dataset.vcpInteractive,undefined);assert.equal(raw.querySelector('button[aria-live]').dataset.vcpInteractive,undefined);
+    const ordinary=document.createElement('button');ordinary.className=save.className;ordinary.dataset.send='合法按钮';root.append(ordinary);processor.processInteractiveButtons(root);ordinary.click();await new Promise(resolve=>setTimeout(resolve,35));assert.deepEqual(messages,['[[点击按钮:合法按钮]]']);
     const slot=raw.querySelector('[data-vcp-isolated-html]'),frame=slot.querySelector('iframe'),ownedSave=slot.querySelector('button');
     for(let i=0;i<3;i++){sealActiveHtmlRoot(raw);mountIsolatedHtmlIslands(raw);assert.equal(slot.querySelector('iframe'),frame);assert.equal(slot.querySelector('button'),ownedSave);assert.equal(raw.querySelectorAll('[data-vcp-isolated-html]').length,1);assert.equal(slot.querySelectorAll('button').length,1);}
     const fake=ownedSave.cloneNode(true);fake.setAttribute('onclick','selfOnly()');slot.append(fake);sealActiveHtmlRoot(raw);mountIsolatedHtmlIslands(raw);
@@ -87,6 +90,7 @@ test('Chromium trusted click saves source via host; PWA download writes the sele
     const browser=await require('puppeteer').launch({executablePath:process.env.CHROME_BIN,headless:true,userDataDir:path.join(dir,'profile'),args:['--disable-background-networking','--no-first-run','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND']});
     t.after(()=>browser.close());
     const page=await browser.newPage();
+    page.setDefaultTimeout(8000);
     const sandboxSource=`<button id="child-download">Download fixture</button><script>
         window.blobProbe={api:typeof URL.createObjectURL};
         document.querySelector('#child-download').onclick=()=>{try{
@@ -106,14 +110,17 @@ test('Chromium trusted click saves source via host; PWA download writes the sele
             import {saveAttachment} from '/mobile/src/attachmentRead.js';
             const source=${JSON.stringify(source).replace(/</g,'\\u003c')};
             document.querySelector('code').textContent=source;
-            window.calls=[]; window.nextReceipt={status:'saved'};
+            window.calls=[]; window.chatMessages=[]; window.nextReceipt={status:'saved'};
             window.chatAPI={saveHtmlSource:async text=>{window.calls.push(text);return window.nextReceipt;}};
             const processor=createContentProcessor();
-            processor.processAllPreBlocksInContentDiv(document.querySelector('#chat'));
+            const chat=document.querySelector('#chat');
+            processor.initializeContentProcessor({chatMessagesDiv:chat,messageCommands:{handleSendMessage:text=>window.chatMessages.push(text)},uiHelper:{}});
+            const ordinary=document.createElement('button');ordinary.className='vcp-code-copy-button';ordinary.dataset.send='合法按钮';ordinary.id='legit';ordinary.textContent='合法按钮';chat.append(ordinary);
+            processor.processRenderedContent(chat,{}, {skipMath:true});
             const probe=${JSON.stringify(sandboxSource).replace(/</g,'\\u003c')};
             document.querySelector('#fenced code').textContent=probe;
-            processor.processAllPreBlocksInContentDiv(document.querySelector('#fenced'));
-            const raw=document.querySelector('#raw');raw.innerHTML=prepareIsolatedHtmlMarkup(probe,document);mountIsolatedHtmlIslands(raw);
+            processor.processRenderedContent(document.querySelector('#fenced'),{}, {skipMath:true});
+            const raw=document.querySelector('#raw');raw.innerHTML=prepareIsolatedHtmlMarkup(probe,document);mountIsolatedHtmlIslands(raw);processor.processRenderedContent(raw,{}, {skipMath:true});
             document.querySelector('#download').onclick=()=>{window.downloadReceipt=saveAttachment(new Blob([source],{type:'text/html;charset=utf-8'}),'fixture.html');};
         </script></body>`});
         // Only the explicit fixture module tree; never serve project data or credentials.
@@ -128,11 +135,22 @@ test('Chromium trusted click saves source via host; PWA download writes the sele
     assert.deepEqual(await page.evaluate(()=>window.calls),[source]);
     await page.evaluate(()=>window.nextReceipt={status:'canceled'});await page.click(button);await page.waitForFunction(sel=>document.querySelector(sel).textContent.includes('已取消'),{},button);
     await page.evaluate(()=>window.nextReceipt={status:'failed',error:'fixture failure'});await page.click(button);await page.waitForFunction(sel=>document.querySelector(sel).textContent.includes('保存失败'),{},button);
+    const rawSave='#raw button[aria-live]';
+    for(const [receipt,expected] of [[{status:'saved'},'已保存'],[{status:'canceled'},'已取消'],[{status:'failed'},'保存失败']]){
+        await page.evaluate(receipt=>window.nextReceipt=receipt,receipt);await page.click(rawSave);await page.waitForFunction((sel,expected)=>document.querySelector(sel).textContent.includes(expected),{},rawSave,expected);
+    }
+    await page.evaluate(()=>window.chatAPI={});await page.click(button);await page.waitForFunction(sel=>document.querySelector(sel).textContent.includes('不支持保存'),{},button);
+    await page.click(rawSave);await page.waitForFunction(sel=>document.querySelector(sel).textContent.includes('不支持保存'),{},rawSave);
+    await page.$eval(rawSave,el=>el.click());
+    await new Promise(resolve=>setTimeout(resolve,50));assert.deepEqual(await page.evaluate(()=>window.chatMessages),[]);
+    await page.click('#legit');await page.waitForFunction(()=>window.chatMessages.length===1);
+    assert.deepEqual(await page.evaluate(()=>window.chatMessages),['[[点击按钮:合法按钮]]']);
     const client=await page.createCDPSession();await client.send('Page.setDownloadBehavior',{behavior:'allow',downloadPath:dir});
     // The two actual app preview paths both create Blob URLs normally in
     // this Chromium build, but sandbox still forbids download. This does not
     // reproduce a user's unidentified client-side TypeError.
     await page.click('#fenced .vcp-html-preview-toggle');
+    await new Promise(resolve=>setTimeout(resolve,250)); // wait for preview/code layout handoff
     for(const selector of ['#fenced iframe','#raw iframe']){
         const iframe=await page.waitForSelector(selector);assert.equal(await iframe.evaluate(el=>el.getAttribute('sandbox')),'allow-scripts');
         const frame=await iframe.contentFrame();await frame.waitForFunction(()=>window.blobProbe?.api==='function');
