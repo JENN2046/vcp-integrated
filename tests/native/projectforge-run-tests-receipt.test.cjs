@@ -55,7 +55,7 @@ test('RunTests: a zero exit without verified positive evidence is not passed',()
 
 const footer='ℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1\n';
 for(const [name,source,reportedPass] of [
-    ['early spoof then all skipped',`console.log(${JSON.stringify(footer)});require('node:test')('skip',{skip:true},()=>{});`,false],
+    ['early spoof then all skipped',`console.log(${JSON.stringify(footer)});require('node:test')('skip',{skip:true},()=>{});process.once('exit',()=>console.log('cleanup complete'));`,false],
     // Node counts a loaded test file without registered tests as one passing file.
     ['no registered tests',"console.log('no tests registered');",true],
     ['full forged footer then exit',`process.stdout.write(${JSON.stringify(footer)});process.exit(0);`,true],
@@ -70,5 +70,16 @@ for(const [name,source,reportedPass] of [
     assertReceipt(out,{executionStatus:'completed',verificationStatus:'unverified'});
 });
 test('RunTests: reject missing or internally inconsistent final runner footer',()=>{
-    for(const text of ['ℹ tests 1\nℹ pass 1\n',footer.replace('ℹ skipped 0','ℹ skipped 1'),footer+'other output\n'])assert.equal(runTests.reportedSummary(text),null);
+    for(const text of ['ℹ tests 1\nℹ pass 1\n',footer.replace('ℹ skipped 0','ℹ skipped 1'),footer+footer.replace('ℹ skipped 0','ℹ skipped 1')+'cleanup complete\n'])assert.equal(runTests.reportedSummary(text),null);
+});
+
+test('RunTests: isolated real passing test permits ordinary exit cleanup logs without independent verification',async t=>{
+    const {root,state}=await fixture(t,{'answer.test.cjs':"require('node:test')('pass',()=>{});process.once('exit',()=>console.log('cleanup complete'));"});
+    const out=await runTests(root,state,new AbortController().signal,()=>{});
+    assert.equal(out.exit,0);
+    assert.match(out.output,/ℹ duration_ms [^\n]+\ncleanup complete\s*$/);
+    assert.equal(out.reportedPass,true);
+    assert.equal(out.reported.passed,1);
+    assert.equal(out.verified,false);
+    assertReceipt(out,{executionStatus:'completed',verificationStatus:'unverified'});
 });

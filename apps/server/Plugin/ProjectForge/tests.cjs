@@ -28,10 +28,12 @@ async function withSnapshot(root,version,run){
 
 // A spec footer is useful diagnostic evidence, not an independent verdict:
 // --test-isolation=none executes the project in the reporter's process.
-// Require a complete final footer (not arbitrary early counter lines), and
-// keep its reported counts separate from the verification claim.
+// Read the latest complete footer (not arbitrary early counter lines);
+// legitimate exit/cleanup logging may follow the reporter. Its reported
+// counts remain separate from the verification claim.
 function reportedSummary(output){
-    const match=output.match(/(?:^|\n)ℹ tests (\d+)\r?\nℹ suites (\d+)\r?\nℹ pass (\d+)\r?\nℹ fail (\d+)\r?\nℹ cancelled (\d+)\r?\nℹ skipped (\d+)\r?\nℹ todo (\d+)\r?\nℹ duration_ms (\d+(?:\.\d+)?)\r?\n?$/u);
+    let match;
+    for(const block of output.matchAll(/^ℹ tests (\d+)\r?\nℹ suites (\d+)\r?\nℹ pass (\d+)\r?\nℹ fail (\d+)\r?\nℹ cancelled (\d+)\r?\nℹ skipped (\d+)\r?\nℹ todo (\d+)\r?\nℹ duration_ms (\d+(?:\.\d+)?)\r?$/gmu))match=block;
     if(!match)return null;
     const values=match.slice(1,8).map(Number);
     if(!values.every(Number.isSafeInteger))return null;

@@ -2515,6 +2515,9 @@ test('small',()=>assert.equal(fee(8),5));`);
 
 test('I17: failed candidates stay private, frozen counterexamples survive and the verified repair lands once',async t=>{
     const {a,root,control,provider,current,intent,read,submit}=await buildFixture(t);
+    // Legitimate project teardown may log after the runner's footer. The
+    // existing Develop regression gate must accept that ordinary report.
+    await fs.appendFile(root+'/fee.test.cjs',"\nprocess.once('exit',()=>console.log('cleanup complete'));\n");
     scripted(provider,[read,submit('x>11'),submit('x>=10',{design:'check("wrong",8,0);check("bad",10,5);'}),
         read,'核实后修复 [E1][E2][E3][E4]',decision('pass','已对照两次实验与落盘','none',['E1','E2','E3','E4'])]);
     await control(a,intent);
@@ -2529,6 +2532,7 @@ test('I17: failed candidates stay private, frozen counterexamples survive and th
     assert.equal(last.testsAfter.verified,true);
     assert.equal(last.testsAfter.independentVerified,false);
     assert.equal(last.testsAfter.verificationScope,'runner_report_only');
+    assert.match(last.testsAfter.output,/ℹ duration_ms [^\n]+\ncleanup complete\s*$/);
     assert(last.applied&&last.verified&&last.batch);
     assert(last.after.cases.every(row=>row.matched));
     assert.equal(last.before.cases[1].matched,false);
