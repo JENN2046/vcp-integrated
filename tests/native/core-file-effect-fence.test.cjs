@@ -212,3 +212,39 @@ for(const legacy of [false,true])test('a completed parent cannot release its tim
     assert.throws(()=>fence.check(store,append(root+'/renamed.md')),{code:'FILE_WRITE_REVIEW_REQUIRED'});
     fence.check(store,fileEffect(scope,{command:'ReadFile',path:root+'/renamed.md'}));
 });
+
+test('a signed new private server project does not settle or inherit an older remote hold',
+    {skip:process.platform!=='linux'},t=>{
+    const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'private-effect-'));
+    const project=fs.mkdtempSync(root+'/personal-');
+    const store=new CoreStore(root+'/core.sqlite'),db=store.db;
+    t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+    const name='ProjectForge',id='old-remote-work',notice='notice_'+id;
+    const past=Math.floor(fs.statSync(project).birthtimeMs)-20000;
+    const binding=JSON.stringify({toolBindings:{ProjectForge:randomUUID()}});
+    db.exec("INSERT INTO conversations VALUES('prior','personal','another')");
+    db.prepare("INSERT INTO works(id,conversation_id,principal,request_id,status,admitted_seq,frozen_config_json,created_at) VALUES (?,'prior','desktop:original','req','review_required',1,?,?)")
+        .run(id,binding,past-5000);
+    db.prepare("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES ('legacy',?,?,'unknown')").run(id,name);
+    const policy={project,nativeOwner:true,spaceIdentity:fingerprint(project)};
+    const item={policy,owner:'self'},work={principal:'r3:activity:fixture',created_at:Date.now()+10};
+    const progress={activity:{load:()=>({item}),projectOffer:()=>project},spaceIdentity:()=>fingerprint(project)};
+    const check=()=>fence.check(store,projectEffect(project),progress,work,name);
+    const held=()=>assert.throws(check,{code:'FILE_WRITE_REVIEW_REQUIRED'});
+    held();
+    const save=at=>db.prepare("INSERT OR REPLACE INTO idempotency_receipts VALUES ('internal:work-advice-v1',?,'example',?)")
+        .run(notice,JSON.stringify({at,status:'review_required',workId:id}));
+    save(Date.now()+1);held();
+    save(past);check();
+    assert.throws(()=>fence.check(store,projectEffect(project)),{code:'FILE_WRITE_REVIEW_REQUIRED'});
+    assert.throws(()=>fence.check(store,projectEffect(root),progress,work,name),{code:'FILE_WRITE_REVIEW_REQUIRED'});
+    item.owner='another';held();item.owner='self';
+    policy.spaceIdentity=fingerprint(root);held();policy.spaceIdentity=fingerprint(project);
+    const change=cfg=>db.prepare("UPDATE works SET frozen_config_json=? WHERE id=?").run(cfg,id);
+    change(JSON.stringify({toolBindings:{ProjectForge:'local'}}));held();change(binding);
+    db.exec("UPDATE work_invocations SET effect_scope_json='{}'");held();
+    db.exec("UPDATE work_invocations SET effect_scope_json=NULL,status='dispatched'");held();
+    db.exec("UPDATE work_invocations SET status='unknown'");check();
+    assert.equal(store.work(id).status,'review_required');
+    assert.equal(db.prepare("SELECT status FROM work_invocations").get().status,'unknown');
+});

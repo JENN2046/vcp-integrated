@@ -143,7 +143,7 @@ class Progress {
         this.store.receipt(grant);
         return x.until;
     }
-    check(item,renewing=false) {
+    check(item,renewing=false,renewalRequest=null) {
         const p=item?.progress;
         requireValid(!this.closed && p && item.state==='accepted' && (renewing || this.effectiveUntil(item)>Date.now()));
         requireValid(!this.fulfillment(item),'R3_DELIVERY_CLOSED');
@@ -152,16 +152,17 @@ class Progress {
             const original=this.store.prior(p.grant);
             requireValid(original && grant?.kind==='renew' && grant.grant===p.grant &&
                 grant.from>=original.background.until && grant.from<grant.background.until &&
-                ['id','owner','controller','domain','workspace','storageId','messageDigest'].every(k=>grant[k]===original[k]) &&
+                ['id','owner','domain','workspace','storageId','messageDigest'].every(k=>grant[k]===original[k]) &&
                 digest({...original.background,until:grant.background.until})===digest(grant.background));
             this.store.receipt(original);
         }
-        const signer=this.domain.admission.client(item.controller);
-        const device=this.domain.device;
-        if(device)requireValid(grant?.principal==='desktop:'+device.deviceId && item.owner===device.ownerId &&
-            signer?.keyVersion===device.keyVersion && this.domain.deviceActive());
-        requireValid(signer?.enrollmentState==='ENROLLED' && signer.publicKeyFingerprint===this.domain.fingerprint &&
-            signer.implementationProfileId==='vcp_chat.c2.r3' && grant?.controller===item.controller &&
+        const peerRenewal = renewing && this.domain.daily && renewalRequest?.kind==='renew' &&
+            renewalRequest.id===item.id && renewalRequest.expected===item.version &&
+            this.domain.validSigner(renewalRequest.controller,renewalRequest.principal,item.owner) &&
+            this.domain.recordedDecision(grant,item);
+        requireValid(grant && (peerRenewal || this.domain.validSigner(grant.controller,grant.principal,item.owner)) &&
+            (grant.controller===item.controller || (this.domain.daily && p.renewal &&
+                this.store.prior(p.grant).controller===item.controller)) &&
             grant.owner===item.owner && grant.id===item.id && grant.domain===this.store.id &&
             grant.storageId===this.core.store.storageId && grant.workspace===this.core.workspace &&
             digest(grant.background)===digest(p.policy) && grant.messageDigest===item.current.digest);
@@ -402,7 +403,8 @@ class Progress {
             AND json_extract(frozen_config_json,'$.responsibility')=? ORDER BY rowid LIMIT 1`).get(item.id);
         if(!work)return null;
         const grant=this.store.prior(work.principal.slice(prefix.length));
-        requireValid(grant?.id===item.id && grant.controller===item.controller && grant.owner===item.owner &&
+        requireValid(grant?.id===item.id && (grant.controller===item.controller ||
+            this.domain.recordedDecision(grant,item)) && grant.owner===item.owner &&
             grant.domain===this.store.id && grant.storageId===this.core.store.storageId && grant.background);
         return {work:work.id,error:work.error_code,version:require('../../core/workRecovery').reviewVersion(this.core.store,work)};
     }
@@ -1067,15 +1069,23 @@ class Progress {
         if(core.db.prepare("SELECT 1 FROM works WHERE conversation_id=? AND status IN ('queued','running','waiting_approval','cancelling','review_required')")
             .get(topic.key))return true;
         if(!autonomous.native(p) || p.policy.access!=='edit' || p.pending?.phase==='review')return false;
+        return this.projectBusy(p.policy);
+    }
+    projectBusy(policy,currentWork){
+        const core=this.core.store;
         // A different topic can target the same original. Use the existing
         // Work and signed grant, not a second lock or an unsourced file guess.
         // A review-required writer still owns the unknown outcome until release.
-        for(const row of core.db.prepare(`SELECT principal FROM works WHERE principal GLOB 'r3:*'
+        for(const row of core.db.prepare(`SELECT id,principal FROM works WHERE principal GLOB 'r3:*'
             AND status IN ('queued','running','waiting_approval','cancelling','review_required')
-            AND json_extract(frozen_config_json,'$.nativeWorkspace')=1`).iterate()){
-            const other=this.store.prior(row.principal.slice(prefix.length))?.background;
-            if(other?.access==='edit' && other.space===p.policy.space &&
-                (!other.spaceIdentity || !p.policy.spaceIdentity || other.spaceIdentity===p.policy.spaceIdentity))return true;
+            AND (json_extract(frozen_config_json,'$.nativeWorkspace')=1 OR principal GLOB 'r3:activity:*')`).iterate()){
+            if(row.id===currentWork)continue;
+            const activity=row.principal.startsWith('r3:activity:');
+            const d=this.store.prior(row.principal.slice(activity?'r3:activity:'.length:prefix.length));
+            const other=activity?d?.policy:d?.background;
+            const space=activity?other?.project:other?.access==='edit'&&other.space;
+            if(space===policy.space && (!other.spaceIdentity || !policy.spaceIdentity ||
+                other.spaceIdentity===policy.spaceIdentity))return true;
         }
         return false;
     }

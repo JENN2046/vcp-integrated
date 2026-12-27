@@ -13,6 +13,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { systemApi } from "@/api";
+import { isHttpError } from "@/platform/http/errors";
 import { createLogger } from "@/utils";
 
 const logger = createLogger("NotificationsStore");
@@ -422,6 +423,11 @@ export const useNotificationsStore = defineStore("notifications", () => {
       }
       openSocket(connectionInfo.wsUrl);
     } catch (error) {
+      if (manuallyClosed) return;
+      if (isHttpError(error) && [401, 403, 429].includes(error.status ?? 0)) {
+        setStatus("error", error.status === 429 ? "请求受限，已暂停自动重连" : "请重新确认后台登录和通知权限");
+        return;
+      }
       logger.error("获取通知连接信息失败:", error);
       setStatus(
         "error",

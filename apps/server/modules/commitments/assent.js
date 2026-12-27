@@ -96,12 +96,8 @@ function load(engine,work,config) {
     const a=config.assent;
     const actor=core.liveActor(a.principal);
     const target=core.topic(actor,core.workspace,a.topic,'execute');
-    const signer=domain.admission.client(a.controller);
     invariant(!engine.closed && work.principal===prefix+domain.store.id && a.storageId===core.store.storageId &&
-        signer?.enrollmentState==='ENROLLED' && signer.publicKeyFingerprint===domain.fingerprint &&
-        signer.implementationProfileId==='vcp_chat.c2.r3' && a.owner===target.ownerId &&
-        (!domain.device || domain.deviceActive() && actor.deviceId===domain.device.deviceId &&
-            signer.keyVersion===domain.device.keyVersion && a.owner===domain.device.ownerId) &&
+        a.owner===target.ownerId && domain.validSigner(a.controller,a.principal,a.owner) &&
         config.privateResult===true && config.phase==='assent' && work.request_id===a.request.operationId &&
         !domain.store.prior(work.request_id) && Date.now()<work.created_at+120000);
     const d=domain.prepare(actor,target,a.request,a.controller);
@@ -123,4 +119,4 @@ function load(engine,work,config) {
     return {topic,p:{policy:{endpoint:a.endpoint,assentRoute:a.backend}},body};
 }
 
-module.exports={resolve,load,prefix};
+module.exports={resolve,load,prefix,original};

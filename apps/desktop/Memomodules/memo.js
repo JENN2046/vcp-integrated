@@ -497,6 +497,7 @@ async function apiFetch(endpoint, options = {}) {
 // ========== 业务逻辑 ==========
 
 async function loadFolders() {
+    if (!admin) return initApp();
     try {
         const data = await apiFetch('/folders');
         renderFolders(data.folders);
@@ -1158,6 +1159,7 @@ async function handleDeleteMemo() {
 }
 
 async function sendMemoRequest(tool,args,options={}) {
+    if (!admin) throw Error("请先刷新日记，恢复连接。");
     if (!admin.paired) return globalThis.vcpServerRoutes.postHumanTool(await api.loadSettings(),tool,args,options);
     const path = tool==='DailyNote'?'/dailynotes/create':'/dailynotes/semantic-search';
     return admin.request(path,{...options,method:'POST',body:JSON.stringify(args)});

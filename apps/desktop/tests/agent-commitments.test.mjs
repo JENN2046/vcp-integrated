@@ -8,13 +8,13 @@ const candidate = {id:'message-1',text:'等两份资料到齐后请核对差异�
 const accepted = {id:'responsibility-1',state:'accepted',version:4,intentVersion:3,goal:candidate.text,
     originalGoal:'旧目标',understanding:'<i>对话</i>'};
 
-function fixture(t) {
+function fixture(t,reply={success:true,cancelled:true}) {
     const {window}=new JSDOM('<main><div id="chat"></div></main>');
     const doc=window.document;
     const calls=[];
     let displayed;
     const control=agentCommitments(doc.querySelector('#chat'),{
-        async manageCommitment(payload) { calls.push(payload);return {success:true,cancelled:true}; }
+        async manageCommitment(payload) { calls.push(payload);return reply; }
     },async()=>control.update(...displayed));
     t.after(()=>{control.dispose();window.close();});
     const panel=doc.querySelector('.agent-commitments');
@@ -241,4 +241,88 @@ test('observer shows progress without offering signing or an editable grant', t=
     render({...view,activity:{state:'enabled',nativeOwner:true,waiting:true,until:Date.now()+60000}});
     assert.match(panel.textContent,/已有安排/);
     assert.equal(panel.querySelector('select,button'),null);
+});
+
+test('personal project is disclosed and bound only on a new native owner permission', async t=>{
+    const {render,panel,button,calls}=fixture(t);
+    const projectOffer='/srv/example-owner-space';
+    render({activity:{state:'off',version:0,ownerModeAvailable:true,projectOffer}});
+    assert.match(panel.textContent,/隔离实验和测试/);
+    assert.ok(panel.textContent.includes(projectOffer));
+    await button('activityGrant').onclick();
+    assert.equal(calls[0].intent.project,projectOffer);
+    const access=panel.querySelector('[aria-label="自主活动权限"]');
+    access.value='read';
+    access.dispatchEvent(new panel.ownerDocument.defaultView.Event('change'));
+    await button('activityGrant').onclick();
+    assert.ok(!Object.hasOwn(calls[1].intent,'project'));
+});
+
+test('public knowledge: an existing personal permission can change only its public access, preserving the wake',async t=>{
+    const {render,button,calls}=fixture(t);
+    const activity={state:'enabled',id:'a',version:5,nativeOwner:true,waiting:true,until:8640000000000000,webOffer:'https://api.anysearch.com'};
+    render({activity});
+    await button('activityWeb').onclick();
+    assert.equal(calls[0].intent.publicWeb,activity.webOffer);
+    assert.equal(calls[0].intent.at,undefined);
+    assert.equal(calls[0].intent.until,undefined);
+    render({activity:{...activity,publicWeb:activity.webOffer}});
+    await button('activityWeb').onclick();
+    assert.equal(calls[1].intent.publicWeb,false);
+    render({activity,observerOnly:true});
+    assert.equal(button('activityWeb'),null);
+});
+
+test('incremental sharing signs only the requested switch without opening another window',async t=>{
+    const {render,button,calls}=fixture(t);
+    const activity={state:'enabled',id:'a',version:9,nativeOwner:true,waiting:true,until:8640000000000000,
+        publicWeb:'https://api.anysearch.com',shareOffer:true};
+    render({activity});
+    await button('activityShare').onclick();
+    render({activity:{...activity,state:'paused',shareTopic:'chat'}});
+    await button('activityShare').onclick();
+    assert.deepEqual(calls.map(x=>x.intent.share),[true,false]);
+    for(const {intent} of calls)for(const k of ['at','until','publicWeb','recipient','project'])assert.ok(!Object.hasOwn(intent,k));
+    for(const data of [{activity,observerOnly:true},{activity:{...activity,shareOffer:false}}]){
+        render(data);
+        assert.equal(button('activityShare'),null);
+    }
+});
+
+test('one activity switch works without signing and never asks for an extra grant',async t=>{
+    const {render,panel,button,calls}=fixture(t);
+    const activity={toggle:true,canConfigure:true,enabled:true,waiting:true,at:Date.now()+3600000,version:4};
+    render({activity,authority:'not-enrolled'},{...scope},{commitmentIdentity:false});
+    const input=button('activityToggle');
+    assert.ok(input.checked && !input.disabled);
+    assert.match(panel.textContent,/下次唤醒/);
+    assert.equal(button('activityGrant'),null);
+    await input.onchange();
+    const {operationId,...intent}=calls[0].intent;
+    assert.ok(operationId);
+    assert.deepEqual(intent,{kind:'activityToggle',expected:4,enabled:false});
+    render({activity:{...activity,enabled:false,version:5},authority:'enrolled'});
+    assert.ok(!button('activityToggle').checked);
+    assert.equal(button('activityWeb'),null);
+    assert.equal(button('activityShare'),null);
+    render({activity:{...activity,canConfigure:false}});
+    assert.ok(button('activityToggle').disabled);
+});
+
+test('activity status explains a blocked wake without exposing private details or promising a next wake',async t=>{
+    const {render,panel,button}=fixture(t,{success:false,error:'ACTIVITY_PERSONA_UNAVAILABLE'});
+    const activity={toggle:true,enabled:true,canConfigure:true,waiting:true,blocked:true,at:Date.now(),version:3};
+    render({activity:{...activity,blockedReason:'WRITE_AUTHORITY_RECEIPT_INVALID'}});
+    assert.match(panel.textContent,/本轮未派工，授权记录格式校验失败。原安排已保留/);
+    assert.doesNotMatch(panel.textContent,/下次唤醒/);
+    assert.ok(!button('activityToggle').disabled);
+    render({activity:{...activity,blockedReason:'PRIVATE_DETAIL'}});
+    assert.match(panel.textContent,/派工前检查未通过/);
+    assert.doesNotMatch(panel.textContent,/PRIVATE_DETAIL/);
+    render({activity:{...activity,unknown:true,blockedReason:'ACTIVITY_FENCED'}});
+    assert.match(panel.textContent,/待核对/);
+    assert.doesNotMatch(panel.textContent,/本轮未派工/);
+    render({activity:{...activity,enabled:false,blocked:false}});
+    await button('activityToggle').onchange();
+    assert.match(panel.textContent,/未开启自主活动，角色配置暂时不可用/);
 });

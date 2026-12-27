@@ -168,13 +168,16 @@ async function applyGroup({root,forge,attempt,grant,check,fence,signal}){
     attempt.applied=attempt.verified=true;
     return after;
 }
-module.exports=async({root,state,src,args,projectId,forge,signal,grant,check,hasRead})=>{
+module.exports=async({root,state,src,args,projectId,forge,signal,grant,personal=false,check,hasRead})=>{
+    // The activity already owns a fenced Work and its private invocation receipts.
+    // Only delegated builds participate in proposal acceptance and group recovery.
+    if(!grant && !personal)throw Error('MISSING_PROJECT_AUTHORITY');
     const {path:file,operation,content,target}=args;
     const version=state.version;
     const reject=reason=>({file,version,applied:false,reason});
     if(!eligible(file))return reject('仅限普通 .js、.cjs、.mjs 源文件，测试与配置不可改。');
     const group=operation==='group';
-    if(operation!=='check' && group!==!!grant.group)return reject('操作与签署范围不符。');
+    if(operation!=='check' && group!==!!grant?.group)return reject('操作与签署范围不符。');
     if(!['create','repair','check','group'].includes(operation))return reject('无效操作。');
     const plan=group?groupPlan(args,state,hasRead):null;
     if(plan?.reason)return {...reject(plan.reason),...plan};
@@ -186,9 +189,9 @@ module.exports=async({root,state,src,args,projectId,forge,signal,grant,check,has
         signal.throwIfAborted();
         check();
         const now=snapshot(root);
-        if(now.version!==version || grant.group && now.directories!==state.directories)throw Object.assign(Error('SOURCE_CHANGED'),{code:'SOURCE_CHANGED'});
+        if(now.version!==version || grant?.group && now.directories!==state.directories)throw Object.assign(Error('SOURCE_CHANGED'),{code:'SOURCE_CHANGED'});
     }
-    const start=grant.beginBuild(version,file,args,state.directories);
+    const start=grant?grant.beginBuild(version,file,args,state.directories):{};
     if(start.reason)return reject(start.reason);
     try{
         const previous=start.frozen;
@@ -233,7 +236,7 @@ module.exports=async({root,state,src,args,projectId,forge,signal,grant,check,has
             return reject('更正后的 probe 未复现原件的逐项观测值，保留原用例，不写入。');
         const finish=(reason,after=state)=>{
             const receipt={version:after.version,file,development:{...attempt,reason:wrappedProbe(attempt)?.reason||reason}};
-            grant.recordBuild(receipt);
+            grant?.recordBuild(receipt);
             return receipt;
         };
         if(operation==='check'){
@@ -290,7 +293,7 @@ module.exports=async({root,state,src,args,projectId,forge,signal,grant,check,has
         attempt.verified=true;
         attempt.batch=edited.details.batchId;
         return finish('落盘内容与通过验证的候选快照一致。',after);
-    }finally{grant.endBuild();}
+    }finally{grant?.endBuild();}
 };
 module.exports.eligible=eligible;
 module.exports.groupPlan=groupPlan;

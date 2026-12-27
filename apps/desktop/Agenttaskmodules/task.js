@@ -129,13 +129,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         await loadLocalAgentsList();
         await initializeApi();
 
-        if (admin) {
-            refreshAllData();
-            // Start auto-refresh for status
-            setInterval(fetchFAStatus, 15000);
-            startDelegationPolling();
-        }
-
     } catch (e) {
         console.error('[Task UI] Initialization error:', e);
         connectionStatus.textContent = '初始化异常';
@@ -222,18 +215,25 @@ function setupModals() {
 
 // ========== Networking Setup ==========
 async function initializeApi() {
+    connectionStatus.onclick = null;
     try {
         admin = await globalThis.vcpServerRoutes.adminConnection(api);
         connectionStatus.textContent = admin.paired ? '● 已连接 (Core Owner)' : '● 已连接 (Admin)';
         connectionStatus.className = 'status-indicator connected';
+        connectionStatus.onclick = null;
+        refreshAllData();
+        setInterval(fetchFAStatus, 15000);
+        startDelegationPolling();
     } catch (error) {
         admin = null;
-        connectionStatus.textContent = error.message || '初始化失败';
+        connectionStatus.textContent = (error.message || '初始化失败') + ' · 点击重试';
+        connectionStatus.onclick = initializeApi;
         connectionStatus.className = 'status-indicator error';
     }
 }
 
 async function apiFetch(endpoint, options = {}) {
+    if (!admin) throw Error("请先重新连接。");
     const response = await admin.request(endpoint, options);
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));

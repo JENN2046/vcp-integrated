@@ -2,38 +2,10 @@
 // 依赖行：净化深度容器依赖 enableContextSanitizer（typed-field-owners
 // 快照路径也按容器 id 直写其可见性，id 即锚点）。话题总结模型行为
 // model-input-container 复合控件保留原生输入与 SettingsManager 兼容命令。
-import { section, switchField, number, custom, text, textarea, disclosure } from './kernel.js';
-import { buildFormIcon } from '../render/shared.js';
+import { section, switchField, number, text, textarea, disclosure } from './kernel.js';
 
-function buildTopicSummaryModelRow(doc) {
-    const row = doc.createElement('div');
-    row.className = 'vcp-settings-row';
-    row.id = 'topicSummaryModelContainer';
-    const label = doc.createElement('label');
-    label.setAttribute('for', 'topicSummaryModel');
-    label.textContent = '话题总结模型';
-    const container = doc.createElement('div');
-    container.className = 'model-input-container';
-    const input = doc.createElement('input');
-    input.type = 'text';
-    input.id = 'topicSummaryModel';
-    input.name = 'topicSummaryModel';
-    input.value = 'gemini-2.5-flash-preview-05-20';
-    input.placeholder = '默认: gemini-2.5-flash-preview-05-20';
-    const button = doc.createElement('button');
-    button.type = 'button';
-    button.id = 'openTopicSummaryModelSelectBtn';
-    button.className = 'small-button';
-    button.title = '选择模型';
-    // M5-c pass6：表单图标直出（原 form-icons pass 收编为 vcp-ui-icon 节点，
-    // 由 lucide-adapter 统一渲染为下拉箭头）。
-    button.append(buildFormIcon(doc, 'chevron-down'));
-    container.append(input, button);
-    const hint = doc.createElement('small');
-    hint.setAttribute('data-vcp-style', '4');
-    hint.textContent = '用于自动生成话题摘要的模型';
-    row.append(label, container, hint);
-    return row;
+function chatModel(key, label, hint, options = {}) {
+    return text(key, { label, hint, modelPicker:true, rowId:key+'Container', save:{trim:true}, ...options });
 }
 
 export const advancedFeaturesSection = section('advanced-features', '高级功能', [
@@ -46,14 +18,8 @@ export const advancedFeaturesSection = section('advanced-features', '高级功�
                 label: '开启上下文智能压缩',
                 hint: '快照自动附带宿主审计：标识符保真与未决项延续，缺失时在压缩卡片与完成通知中点名。',
             }),
-            text('contextCompactionModel', {
-                label: '上下文压缩模型', hint: '填写模型 ID；使用当前 VCP 服务器和密钥。',
-                when: ['enableContextCompaction'], save: { trim: true },
-            }),
-            text('contextCompactionFallbackModel', {
-                label: '备用压缩模型', hint: '可留空。主模型遇到可重试错误时，使用同一 VCP 服务器尝试该模型一次。',
-                when: ['enableContextCompaction'], save: { trim: true },
-            }),
+            chatModel('contextCompactionModel', '上下文压缩模型', '选择当前连接提供的对话模型。', { when:['enableContextCompaction'] }),
+            chatModel('contextCompactionFallbackModel', '备用压缩模型', '可留空。主模型遇到可重试错误时才使用。', { when:['enableContextCompaction'] }),
             textarea('contextCompactionPrompt', {
                 label: '压缩提示词（引擎职责与输出规范）', defaultValue: '',
                 placeholder: '留空使用默认压缩提示词',
@@ -110,7 +76,9 @@ export const advancedFeaturesSection = section('advanced-features', '高级功�
     }),
     // 旧 advancedDivider（<hr>，data-vcp-style=36）不再编译输出：行语义分隔
     // 由 canonical 行自带的 hairline 承担，投影 pass 本就挂载即删（M5-b）。
-    custom('topicSummaryModelContainer', buildTopicSummaryModelRow, ['topicSummaryModel'], {
-        saveMap: { topicSummaryModel: { trim: true } },
+    chatModel('topicSummaryModel', '话题总结模型', '用于自动生成话题标题。', {
+        value:'gemini-2.5-flash-preview-05-20', placeholder:'默认: gemini-2.5-flash-preview-05-20'
     }),
+    chatModel('mermaidRepairModel', '图表修复模型', '留空时不调用模型修复 Mermaid 图表。'),
+    chatModel('desktopWidgetModel', '桌面挂件模型', '挂件未指定模型时使用。留空沿用当前连接的默认值。'),
 ]);

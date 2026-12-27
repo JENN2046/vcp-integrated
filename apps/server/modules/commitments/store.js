@@ -16,7 +16,7 @@ class CommitmentStore {
 
     #boundSource;
     static emptyHead(binding) {
-        return digest({...(binding?.device && {source:digest(binding)}),commands:[],sources:[],responsibilities:[]});
+        return digest({...((binding?.device || binding?.profile) && {source:digest(binding)}),commands:[],sources:[],responsibilities:[]});
     }
 
     // No duplicate ledger. Bind receipts and business changes (including
@@ -48,11 +48,11 @@ class CommitmentStore {
         // Bind the cloud enrollment to the same independent anchor as its
         // receipts, including before the first signed command. The registry
         // itself supplies the authority ID. Existing KVM heads stay unchanged.
-        if(binding.device){
+        if(binding.device || binding.profile){
             const {authority,...source}=binding;
             this.#boundSource=digest(source);
         }
-        const version=authorityStore?3:2;
+        const version=binding.profile ? 4 : authorityStore?3:2;
         const db=this.db=new DatabaseSync(file);
         try {
             if (create) this.write(()=>{
@@ -152,7 +152,7 @@ class CommitmentStore {
         if (!row || row.hash!==digest(decision)) throw fail('RESPONSIBILITY_RECEIPT_UNCONFIRMED');
         return JSON.parse(row.result);
     }
-    command(decision,apply) {
+    command(decision,apply,verifyBeforeCommit) {
         const id=decision.operationId, hash=digest(decision);
         return this.write(()=>{
             const prior=this.db.prepare('SELECT * FROM commands WHERE id=?').get(id);
@@ -163,6 +163,9 @@ class CommitmentStore {
             const result=apply();
             this.db.prepare('INSERT INTO commands VALUES(?,?,?,?)')
                 .run(id,hash,JSON.stringify(result),JSON.stringify(decision));
+            // A new command can check its persisted shape and receipt before
+            // advancing the anchor. Replays never rerun the check or effect.
+            verifyBeforeCommit?.();
             return result;
         });
     }

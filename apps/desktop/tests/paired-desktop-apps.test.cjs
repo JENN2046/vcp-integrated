@@ -79,7 +79,8 @@ test('pairedFetch keeps the raw SSE chunks and releases its listener',async()=>{
     const result=await routes.pairedFetch(api,'/ai/chat',{method:'POST'});
     assert.equal(await result.text(),'data: first\n\ndata: [DONE]\n\n');
     assert.equal(off,true);
-    assert.equal(await routes.paired({}),false);
+    await assert.rejects(routes.paired({}), /Core/);
+    assert.equal(await routes.paired({nativeAppRequest:async()=>({paired:false})}),false);
 });
 
 test('shared admin connection never borrows a legacy account on refusal or resubmits a write',async()=>{
@@ -103,7 +104,7 @@ test('shared admin connection never borrows a legacy account on refusal or resub
     assert.equal(calls[0].path,'/forum/posts');
 });
 test('standalone forum keeps interactive sign-in, binds UTF-8 Basic to its own server',async t=>{
-    const api={loadSettings:async()=>({vcpServerUrl:'https://example.invalid/v1'})};
+    const api={nativeAppRequest:async()=>({paired:false}), loadSettings:async()=>({vcpServerUrl:'https://example.invalid/v1'})};
     assert.equal(await routes.adminConnection(api,{interactive:true}),null);
     const admin=await routes.adminConnection(api,{credentials:{username:'原生',password:'fixture'}});
     assert.equal(admin.paired,false);
@@ -180,4 +181,132 @@ test('Memo reuses only the bound Core transport for paired diary reads',async t=
         await h.apps.request('/dailynotes/folders');
         assert.equal(h.calls[0].options.dispatcher,origin==='https://fixture.invalid'?dispatcher:undefined);
     }
+});
+
+test('daily Memo follows the selected Core across startup and refresh, including semantic search and create',async t=>{
+    const {JSDOM}=require('jsdom');
+    const fs=require('node:fs');
+    const read=f=>fs.readFileSync(resolve(__dirname,'../Memomodules',f),'utf8');
+    const url=pathToFileURL(resolve(__dirname,'../Memomodules/memo.html')).href;
+    const {window:w}=new JSDOM(read('memo.html'),{url,runScripts:'outside-only'});
+    t.after(()=>w.close());
+    await new Promise(resolve=>w.document.addEventListener('DOMContentLoaded',resolve,{once:true}));
+    const handlers={}, origin='https://current.invalid', calls=[];
+    let current=null, legacy=0;
+    const apps=createPairedApps({runtime:()=>current,getCoreAccess:async()=>({origin}),
+        fetchImpl:async (url,opts)=>{calls.push([url,opts.method]);return Response.json({folders:[]});}});
+    const sender=Object.assign(new EventEmitter(),{mainFrame:{url},getURL:()=>url,getType:()=>'window',isDestroyed:()=>false});
+    const ipcMain={handle:(k,v)=>handlers[k]=v,on:(k,v)=>handlers[k]=v};
+    registerPairedApps({ipcMain,apps,owns:(_,s)=>s===sender,embedded:()=>null});
+    w.utilityAPI={
+        nativeAppRequest:opts=>handlers['native-app:request']({sender,senderFrame:sender.mainFrame},opts),
+        onNativeAppChunk:()=>()=>{},loadMemoConfig:async()=>({}),
+        loadSettings:async()=>({vcpServerUrl:'https://old.invalid',humanToolUrl:'https://tools.invalid',humanToolToken:'synthetic'}),
+        loadForumConfig:async()=>{legacy++;return {username:'fixture',password:'fixture'};}
+    };
+    t.mock.method(global,'fetch',async()=>{legacy++;throw Error('wrong server');});
+    w.console.error=()=>{};
+    w.vcpServerRoutes=routes;
+    w.eval(['memo.js','memo-graph.js','memo-workbench.js'].map(read).join('\n;')+
+        '\nwindow.memoTest={initApp,setupEventListeners,sendMemoRequest}');
+    const ui=w.memoTest;
+    ui.setupEventListeners();
+    await ui.initApp();
+    const grid=w.document.getElementById('memo-grid');
+    assert.match(grid.textContent,/Core/);
+    assert.doesNotMatch(grid.textContent,/Owner|URL/);
+    current={getNativeWsAccess:()=>({origin}),async beginPairedAdmin(){throw Object.assign(Error(),{code:'R3_ADMIN_OWNER_REQUIRED'});}};
+    await ui.initApp();
+    assert.match(grid.textContent,/Owner/);
+    assert.deepEqual(calls,[]);
+    current={getNativeWsAccess:()=>({origin}),async beginPairedAdmin(){
+        return {origin,assertCurrent(){},cookie:'synthetic',csrf:'fixture',expiresAt:Date.now()+30000};
+    }};
+    await w.document.getElementById('refresh-folders-btn').onclick();
+    await ui.sendMemoRequest('LightMemo',{query:'test'});
+    await ui.sendMemoRequest('DailyNote',{maid:'Fixture',Date:'2026-01-01',Content:'synthetic'});
+    assert.equal(legacy,0);
+    assert.deepEqual(calls,['folders','semantic-search','create'].map((route,i)=>[
+        origin+'/admin_api/dailynotes/'+route,i?'POST':'GET']));
+});
+
+test('a failed or absent profile lookup never authorizes the previous server',async()=>{
+    for(const status of [undefined,{}, {error:'NATIVE_APP_SENDER'}, {paired:false,error:'CORE_CONNECTION_UNAVAILABLE'}]){
+        const api={nativeAppRequest:async()=>status,loadSettings:()=>assert.fail('legacy read')};
+        await assert.rejects(routes.paired(api),/Core/);
+        await assert.rejects(routes.adminConnection(api),/Core/);
+    }
+    const standalone=createPairedApps({runtime:()=>null,getCoreAccess:async()=>null});
+    assert.equal(await standalone.configured(),false);
+});
+
+test('auxiliary calls honor the selected Core catalog, explicit models and no generation replay',async t=>{
+    const requests=[];
+    const {models}=require('../modules/utils/translationContract');
+    const runtime={getNativeWsAccess:()=>({origin:'https://test.invalid'}),
+        async beginPairedAdmin(){return {origin:'https://test.invalid',cookie:'fixture',csrf:'fixture',expiresAt:Date.now()+30000,assertCurrent(){}}}};
+    const apps=createPairedApps({runtime:()=>runtime,
+        catalog:()=>[{id:models.fast},{id:'catalog-only'},{id:'active-chat'}],
+        agentModels:async()=>['absent','active-chat'],
+        fetchImpl:async (url,opts)=>{requests.push(JSON.parse(opts.body).model);return new Response('',{status:503});}});
+    const old=process.env.VCPCHAT_AUXILIARY_MODEL;
+    t.after(()=>{if(old===undefined)delete process.env.VCPCHAT_AUXILIARY_MODEL;else process.env.VCPCHAT_AUXILIARY_MODEL=old;});
+    delete process.env.VCPCHAT_AUXILIARY_MODEL;
+    const run=model=>apps.chat({body:JSON.stringify({model,messages:[]})});
+    for(const model of [models.fast,models.balanced,'gemini-2.5-flash-preview-05-20','custom-model'])
+        assert.equal((await run(model)).status,503);
+    process.env.VCPCHAT_AUXILIARY_MODEL='selected';
+    await run(models.quality);
+    await run('other');
+    assert.deepEqual(requests,[models.fast,'active-chat','active-chat','custom-model','selected','other']);
+});
+
+test('translator uses the selected catalog for all tiers and submits the visible choice without saving defaults', async t=>{
+    const {JSDOM}=require('jsdom');
+    const read=name=>require('fs').readFileSync(resolve(__dirname,'../Translatormodules',name),'utf8');
+    const url=pathToFileURL(resolve(__dirname,'../Translatormodules/translator.html')).href;
+    const w=new JSDOM(read('translator.html'),{url,runScripts:'outside-only'}).window;
+    t.after(()=>w.close());
+    const control=id=>w.document.getElementById(id);
+    const h={},origin='https://example.invalid', sent=[];
+    let refreshes=0;
+    const core={getNativeWsAccess:()=>({origin}),async beginPairedAdmin(){
+        return {origin,assertCurrent(){},cookie:'synthetic',csrf:'test',expiresAt:Date.now()+60000};
+    }};
+    const apps=createPairedApps({runtime:()=>core,agentModels:async()=>['not-listed','chat'],
+        catalog:async reload=>{if(reload)refreshes++;return [{id:'chat'},{id:'custom'},'chat',...(refreshes?['fresh']:[])];},
+        fetchImpl:async (where,opts)=>{
+            sent.push([where,JSON.parse(opts.body).model]);
+            return Response.json({choices:[{message:{content:'translated'}}]});
+        }});
+    const sender=Object.assign(new EventEmitter(),{mainFrame:{url},getURL:()=>url,getType:()=>'window',isDestroyed:()=>false});
+    registerPairedApps({ipcMain:{handle:(k,v)=>h[k]=v,on:(k,v)=>h[k]=v},apps,embedded:()=>null,owns:(_,s)=>s===sender});
+    w.structuredClone=structuredClone;
+    w.vcpTranslationContract=require('../modules/utils/translationContract');
+    w.vcpServerRoutes=routes;
+    w.utilityAPI={nativeAppRequest:opts=>h['native-app:request']({sender,senderFrame:sender.mainFrame},opts),
+        onNativeAppChunk:()=>()=>{},getCurrentTheme:async()=>'dark',onThemeUpdated(){},
+        loadTranslatorSettings:async()=>({success:true,settings:{models:{balanced:'custom'}}}),
+        saveTranslatorSettings:()=>assert.fail('no implicit save')};
+    w.eval(read('translator.js'));
+    await new Promise(r=>w.addEventListener('load',r,{once:true}));
+    await new Promise(setImmediate);
+    assert.deepEqual(Array.from(control('modelSelect').options,o=>o.title),['chat','custom','chat']);
+    control('translator-settings-btn').click();
+    await new Promise(setImmediate);
+    for(const key of ['fast','balanced','quality'])assert.equal(control(key+'ModelInput').list,control('translationModelChoices'));
+    control('qualityModelInput').value='unsaved';
+    control('refreshTranslationModels').click();
+    await new Promise(setImmediate);
+    assert.equal(refreshes,1);
+    assert.equal(control('qualityModelInput').value,'unsaved');
+    assert.deepEqual(Array.from(control('translationModelChoices').options,o=>o.value),['chat','custom','fresh']);
+    control('closeSettingsModalBtn').click();
+    control('sourceText').value='fixture';
+    for(const tier of ['fast','balanced']){
+        control('modelSelect').value=tier;
+        control('translateBtn').click();
+        await new Promise(setImmediate);
+    }
+    assert.deepEqual(sent, ['chat','custom'].map(id=>[origin+'/admin_api/ai/chat',id]));
 });

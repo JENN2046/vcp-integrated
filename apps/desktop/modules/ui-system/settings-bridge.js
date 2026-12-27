@@ -32,7 +32,7 @@ import { mountSettingsSidebarForm } from './settings/settings-sidebar-runtime.js
 import {
     mountTypedAgentModelPicker,
     mountTypedGroupModelPicker,
-    mountTypedTopicSummaryModelPicker,
+    mountGlobalModelPickers,
     cleanupDisconnectedAgentModelPickers,
     releaseAllAgentModelPickers,
 } from './settings/agent-model-picker.js';
@@ -321,7 +321,7 @@ function enhanceGlobalSettings(root, form) {
                 mountForumCredentialInputs(form, api(), scope());
                 // M5-c pass2：步进器行结构已由渲染器直出，这里只激活行为。
                 mountGlobalSteppers(form, api(), scope());
-                mountTypedTopicSummaryModelPicker(form);
+                mountGlobalModelPickers(form);
             },
         },
         { name: 'forum-field-owner', run: () => mountTypedForumFieldOwner(root, form) },

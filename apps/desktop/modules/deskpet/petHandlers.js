@@ -131,6 +131,7 @@ function initialize(options) {
     ctx.assets = createPetAssets({ paths, stagedCorePath: () => coreInstaller?.stagedPath });
     ctx.stateStore = createPetStateStore({ file: path.join(paths.appDataRoot, 'deskpet', 'state.json') });
     ctx.services = {
+        auxiliaryApps: options.auxiliaryApps,
         readSettings: typeof options.readSettings === 'function' ? options.readSettings : null,
         historyQueue: typeof options.historyQueue === 'function' ? options.historyQueue : null,
         agentOps: typeof options.agentOps === 'function' ? options.agentOps : null,

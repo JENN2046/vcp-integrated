@@ -4,6 +4,8 @@ const fs = require('fs');
 const path = require('path');
 const db = require('./OneRingDB.js');
 const execution = require('../../modules/requestExecutionContext');
+const { effortFields } = require('../../modules/chatReasoningEffort');
+const { promptTokensFromUsage } = require('../../modules/contextBudget');
 
 const MEMO_TRIGGER_REGEX = /\[\[OneRingMemo::([^:\]\r\n]+?)\]\]/g;
 const VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER = '[[VCPToolUse=Forbidden]]';
@@ -28,6 +30,7 @@ function renderPromptTemplate(customPrompt, fallbackPrompt, variables = {}) {
 const DEFAULT_CONFIG = Object.freeze({
     enabled: true,
     autoGenerate: false,
+    reasoningEffortByAgent: Object.freeze({}),
     updateIntervalMinutes: 360,
     timelineDays: 3,
     fallbackMessageCount: 30,
@@ -93,10 +96,21 @@ function normalizePositiveInteger(value, fallback, min = 1, max = Number.MAX_SAF
     return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
 }
 
+function normalizeEfforts(value = {}) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('摘要推理设置格式无效');
+    const entries = [];
+    for (const [agent, effort] of Object.entries(value)) {
+        const { reasoning_effort } = effortFields({ reasoning_effort: effort });
+        if (reasoning_effort) entries.push([agent, reasoning_effort]);
+    }
+    return Object.fromEntries(entries);
+}
+
 function normalizeConfig(raw = {}) {
     return {
         enabled: raw.enabled !== false,
         autoGenerate: raw.autoGenerate === true,
+        reasoningEffortByAgent: normalizeEfforts(raw.reasoningEffortByAgent),
         updateIntervalMinutes: normalizePositiveInteger(raw.updateIntervalMinutes, DEFAULT_CONFIG.updateIntervalMinutes, 1, 525600),
         timelineDays: normalizePositiveInteger(raw.timelineDays, DEFAULT_CONFIG.timelineDays, 1, 7),
         fallbackMessageCount: normalizePositiveInteger(raw.fallbackMessageCount, DEFAULT_CONFIG.fallbackMessageCount, 1, 1000),
@@ -301,6 +315,24 @@ function splitByTokenBudget(text, tokenBudget) {
     return chunks.filter(Boolean);
 }
 
+// A generation may include several chunks and merge rounds. An absent counter
+// in any response makes that total unknown, never zero or a partial sum.
+function accumulateUsage(totals, usage) {
+    totals.calls++;
+    const values = {
+        inputTokens: promptTokensFromUsage(usage),
+        outputTokens: usage?.completion_tokens ?? usage?.output_tokens,
+        reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens
+            ?? usage?.output_tokens_details?.reasoning_tokens ?? usage?.reasoning_tokens,
+        cachedInputTokens: usage?.prompt_tokens_details?.cached_tokens ?? usage?.input_tokens_details?.cached_tokens
+            ?? usage?.prompt_cache_hit_tokens ?? usage?.cache_read_input_tokens
+    };
+    for (const [key, count] of Object.entries(values)) {
+        totals[key] = totals[key] !== null && Number.isSafeInteger(count) && count >= 0
+            ? (totals[key] ?? 0) + count : null;
+    }
+}
+
 async function callSummaryModel(model, systemPrompt, input, memoConfig) {
     const port = runtimeConfig.PORT || process.env.PORT || 3000;
     const key = runtimeConfig.Key || require('../../modules/trustRuntime').apiKey() || '';
@@ -318,6 +350,7 @@ async function callSummaryModel(model, systemPrompt, input, memoConfig) {
             model,
             stream: false,
             max_tokens: memoConfig.maxOutputTokens,
+            ...effortFields(memoConfig),
             messages: [
                 { role: 'system', content: withToolUseForbidden(systemPrompt) },
                 { role: 'user', content: input }
@@ -327,6 +360,10 @@ async function callSummaryModel(model, systemPrompt, input, memoConfig) {
     const text = await response.text();
     if (!response.ok) throw new Error(`摘要模型返回 ${response.status}: ${text.slice(0, 500)}`);
     const payload = JSON.parse(text);
+    accumulateUsage(memoConfig.usage, payload?.usage);
+    if (payload?.choices?.[0]?.finish_reason === 'length' || payload?.vcp_incomplete) {
+        throw new Error('摘要未完整生成，已保留上次摘要');
+    }
     const output = payload?.choices?.[0]?.message?.content;
     if (typeof output !== 'string' || !output.trim()) throw new Error('摘要模型未返回有效文本');
     return output.trim();
@@ -412,6 +449,10 @@ async function generateMemo(agentName, rawConfig, reason = 'manual') {
         throw error;
     }
 
+    const started = performance.now();
+    const efforts = memoConfig.reasoningEffortByAgent;
+    const effort = Object.hasOwn(efforts, agentName) ? efforts[agentName] : null;
+    const usage = { calls: 0 };
     generationStatuses.set(agentName, createGenerationStatus(agentName, reason));
     const task = (async () => {
         const rows = selectSourceMessages(agentName, memoConfig);
@@ -423,7 +464,7 @@ async function generateMemo(agentName, rawConfig, reason = 'manual') {
         const summary = await recursivelySummarize(
             agentName,
             formatTimelineRows(rows, agentName),
-            memoConfig,
+            { ...memoConfig, reasoning_effort: effort, usage },
             progress => updateGenerationStatus(agentName, progress)
         );
         updateGenerationStatus(agentName, {
@@ -439,6 +480,7 @@ async function generateMemo(agentName, rawConfig, reason = 'manual') {
             editedAt: null,
             source: reason,
             model: memoConfig.model,
+            usage: { ...usage, requestedEffort: effort, durationMs: Math.round(performance.now() - started) },
             timelineDays: memoConfig.timelineDays,
             fallbackMessageCount: memoConfig.fallbackMessageCount,
             sourceMessageCount: rows.length,

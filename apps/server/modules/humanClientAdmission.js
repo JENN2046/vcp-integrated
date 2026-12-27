@@ -38,7 +38,7 @@ class HumanClientAdmission {
   #starts = new Map();
   #terminal = [];
 
-  constructor({ authority, store, now = Date.now, trustedHostOrigin, humanIntentVerifier, httpRoot = ROOT, isolatedResearch = false, researchDeviceId }) {
+  constructor({ authority, store, now = Date.now, trustedHostOrigin, humanIntentVerifier, httpRoot = ROOT, isolatedResearch = false, researchDeviceId, daily = false }) {
     if (!authority || !store || typeof humanIntentVerifier !== 'function') C.fail('ADMISSION_DISABLED');
     if (typeof httpRoot !== 'string' || !/^\/(?:[a-z0-9-]+\/)*[a-z0-9-]+$/u.test(httpRoot)) C.fail('ADMISSION_DISABLED');
     this.authority = authority;
@@ -47,7 +47,8 @@ class HumanClientAdmission {
     this.hostOrigin = C.origin(trustedHostOrigin);
     this.httpRoot = httpRoot;
     this.humanIntentVerifier = humanIntentVerifier;
-    if (isolatedResearch) {
+    if (daily && (isolatedResearch || !researchDeviceId)) C.fail('ADMISSION_DISABLED');
+    if (isolatedResearch || daily) {
       const { TrustedClientAuthorityStore } = require('./trustedClientAuthorityStore');
       if (!(store instanceof TrustedClientAuthorityStore) || store.testOnly || authority.testOnly ||
           (!/^https:\/\/127\.0\.0\.1:\d+$/.test(this.hostOrigin) &&
@@ -56,7 +57,8 @@ class HumanClientAdmission {
         C.fail('ADMISSION_DISABLED');
       this.#research = true;
     }
-    this.implementationProfile = this.#research ? PROFILES['vcp_chat.c2.r3'] : profile(store);
+    this.dailyDevice = daily ? researchDeviceId : undefined;
+    this.implementationProfile = daily ? PROFILES['vcp_chat.r3.daily'] : this.#research ? PROFILES['vcp_chat.c2.r3'] : profile(store);
     authority.setHumanClientAdmission(this);
   }
 
@@ -210,6 +212,7 @@ class HumanClientAdmission {
       enrollmentState: 'ENROLLED',
       admissionState: productionAdmitted({ implementationProfileId }) ? 'ADMITTED' : 'DENIED',
       createdAt: this.now(),
+      ...(this.dailyDevice && {r3DeviceId:this.dailyDevice}),
       implementationProfileId
     });
     this.#enrollments.delete(enrollmentId);
@@ -322,7 +325,8 @@ class HumanClientAdmission {
     if (!this.#research) C.fail('SURFACE_NOT_ADMITTED');
     const session = this.#session(sessionId);
     const client = this.store.get(session.clientEnrollmentId);
-    if (client.implementationProfileId !== 'vcp_chat.c2.r3' ||
+    if (client.implementationProfileId !== this.implementationProfile.id ||
+        (this.dailyDevice && client.r3DeviceId !== this.dailyDevice) ||
         client.publicKeyFingerprint !== session.fingerprint) C.fail('SESSION_REVOKED');
     return session.clientEnrollmentId;
   }

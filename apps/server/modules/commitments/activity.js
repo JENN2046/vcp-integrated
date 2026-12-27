@@ -7,10 +7,27 @@ const inbox=require('./inbox');
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const requireValid=(ok,code='ACTIVITY_FENCED')=>{if(!ok)throw fail(code);};
 const active=new Set(['queued','running','waiting_approval','cancelling']);
+// Only stable pre-dispatch codes may cross the private turn boundary.
+const safeBlocks=new Set(['ACTIVITY_PERSONA_UNAVAILABLE','ACTIVITY_PERSONA_CHANGED',
+    'ACTIVITY_CHANNEL_CHANGED','ACTIVITY_FENCED','RESPONSIBILITY_RECEIPT_UNCONFIRMED',
+    'WRITE_AUTHORITY_RECEIPT_INVALID']);
+const blockCode=code=>safeBlocks.has(code)?code:'ACTIVITY_PREFLIGHT_FAILED';
 const day=86400000;
+// TimeGrain leisure floor. Only a natural end without an explicit plan
+// becomes a future opportunity. No second timer, queue or AgentAssistant.
+const floorInterval=48*3600000;
+const busyChat=15*60000;
+function floorEvent(item) {
+    if(!item.policy.nativeOwner || item.policy.until!==8640000000000000 ||
+        item.state!=='enabled' || item.pending || item.event || item.outcome!=='done' ||
+        item.last?.choice!=='done' || !item.last.work || !Number.isSafeInteger(item.last.at))return;
+    return {key:digest(['floor',item.id,item.last.work]),at:item.last.at+floorInterval,cause:'floor'};
+}
 const principal=id=>'r3:activity:'+id;
 const keyFor=(storage,owner,id)=>'private_'+digest([storage,owner,id]);
+const publicSearchOrigin='https://api.anysearch.com';
 const operations={
+    activityWeb:['enabled','paused'],activityShare:['enabled','paused'],
     activityGrant:['off','revoked'],activityPause:['enabled'],activityResume:['paused'],
     activityRevoke:['enabled','paused'],activityRenew:['enabled','paused'],activityWindow:['enabled']
 };
@@ -73,11 +90,74 @@ class Activity {
     memoryOffer(owner){
         try{return this.memoryAccess(owner,()=>{})?.binding;}catch{return undefined;}
     }
+    projectOffer(owner){
+        if(!this.engine.space || this.engine.spaceOwner!==owner)return;
+        const service=this.core.runner.chat.config.pluginManager.scopedRoute?.('ProjectForge')?.service;
+        if(service?.personalWorkspace===this.engine.space && service.personalOwner===owner &&
+            service===require.cache[require.resolve('../../Plugin/ProjectForge/index.cjs')]?.exports)
+            return this.engine.space;
+    }
+    webOffer(){
+        const pm=this.core.runner.chat.config.pluginManager;
+        return pm.publicReadAvailable?.(publicSearchOrigin) ? publicSearchOrigin : undefined;
+    }
+    // Use the same paired desktop authority as an Agent configuration edit.
+    // No trusted-client session, prompt-supplied capability or recipient.
+    canConfigure(actor,topic){
+        if(actor.kind!=='desktop' || topic.game || topic.ownerId!==this.engine.spaceOwner)return false;
+        try{
+            this.core.remote.live(actor.principal,'config');
+            return this.domain.permitted(actor,topic);
+        }catch{return false;}
+    }
+    toggle(actor,topic,request){
+        requireValid(this.canConfigure(actor,topic) && !this.engine.closed,'ACTIVITY_UNAVAILABLE');
+        requireValid(request && Object.keys(request).sort().join()==='enabled,expected,operationId' &&
+            uuid.test(request.operationId) && typeof request.enabled==='boolean' &&
+            Number.isSafeInteger(request.expected),'ACTIVITY_INVALID');
+        const owner=topic.ownerId,{enabled,expected,operationId}=request;
+        const base={kind:'activityToggle',scope:'agent-setting',operationId,expected,enabled,owner,
+            topic:topic.key,principal:actor.principal,domain:this.store.id,
+            storageId:this.core.store.storageId,workspace:this.core.workspace};
+        const prior=this.store.prior(operationId);
+        if(prior){
+            requireValid(Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
+            return this.store.receipt(prior);
+        }
+        const old=this.get(owner);
+        requireValid((old?.version??0)===expected,'ACTIVITY_CHANGED');
+        const on=old?.state==='enabled' && old.policy.until>Date.now();
+        requireValid(enabled!==on,'ACTIVITY_CHANGED');
+        // Stopping must work even if the model or plugin is unavailable.
+        if(!enabled)return this.apply({...base,id:old.id});
+        requireValid(!old?.pending && old?.outcome!=='unknown','ACTIVITY_PENDING');
+        const resume=old && old.state!=='revoked';
+        const id=resume?old.id:operationId;
+        const policy=this.policy(owner,id,8640000000000000,undefined,true,undefined,
+            topic.key,this.projectOffer(owner),undefined,this.webOffer(),operationId);
+        return this.apply({...base,id,controller:actor.principal,policy,share:true,
+            // A future rest keeps its original key and time, including across restart.
+            ...(!resume || !old.event ? {at:Date.now()+1000} : {})});
+    }
     view(actor,topic){
         if(actor.kind!=='desktop'||this.engine.spaceOwner!==topic.ownerId)return;
         const item=this.get(topic.ownerId);
+        if(this.domain.daily || item?.setting){
+            const enabled=item?.state==='enabled' && item.policy.until>Date.now();
+            const stopped=item?.outcome==='blocked';
+            const unknown=item?.outcome==='unknown';
+            return {toggle:true,version:item?.version??0,enabled,canConfigure:this.canConfigure(actor,topic),
+                waiting:!!item?.event && enabled && !stopped && !unknown && !item.pending,
+                at:item?.event?.at,running:!!item?.pending && !unknown,
+                ...(stopped && {blockedReason:blockCode(item.blockedReason)}),
+                blocked:stopped || unknown,unknown,
+                outcome:item?.outcome,lastAt:item?.last?.at,contact:item?.policy.contact==='owner-topic',
+                web:!!item?.policy.publicWeb};
+        }
         const memoryOffer=this.memoryOffer(topic.ownerId);
-        if(!item)return {state:'off',version:0,ownerModeAvailable:true,...(memoryOffer && {memoryOffer})};
+        const projectOffer=this.projectOffer(topic.ownerId);
+        const webOffer=this.webOffer();
+        if(!item)return {webOffer,state:'off',version:0,ownerModeAvailable:true,...(projectOffer && {projectOffer}),...(memoryOffer && {memoryOffer})};
         const {state,id,version,policy}=item;
         // Explain only a pre-admission mismatch to the owner's desktop.
         // Never expose the endpoint, selected model, titles, or a private result.
@@ -85,7 +165,9 @@ class Activity {
         if(state==='enabled' && item.outcome==='blocked' && !item.pending && item.event && policy.until>Date.now()){
             try{modelMismatch=this.owner(item.owner).model!==policy.model;}catch{}
         }
-        return {state,id,version,...(state==='revoked'?{ownerModeAvailable:true}:policy.nativeOwner?{nativeOwner:true}:{}),until:policy.until,directory:policy.directory,
+        return {state,id,version,...(!item.pending && {webOffer}),
+            ...(policy.nativeOwner && !item.pending && state!=='revoked' && policy.until>Date.now() && (!topic.game || policy.contact==='owner-topic') && {shareOffer:true}),
+            ...(policy.publicWeb && state!=='revoked' && {publicWeb:policy.publicWeb}),...(state==='revoked'?{ownerModeAvailable:true,...(projectOffer && {projectOffer})}:policy.nativeOwner?{nativeOwner:true,...(policy.project && {project:policy.project})}:{}),until:policy.until,directory:policy.directory,
             ...(modelMismatch && {modelMismatch}),
             ...(state!=='revoked' && policy.contact==='owner-topic' && {shareTopic:policy.recipient}),
             ...(state==='revoked' && memoryOffer && {memoryOffer}),
@@ -115,7 +197,9 @@ class Activity {
     workPersona(item){
         return item.policy.persona?.snapshot ?? digest(this.owner(item.owner).systemPrompt);
     }
-    policy(owner,id,until,memory,nativeOwner,persona,shareTopic){
+    policy(owner,id,until,memory,nativeOwner,persona,shareTopic,project,spaceIdentity,publicWeb,shareGrant){
+        requireValid(shareGrant===undefined || (nativeOwner && shareTopic && uuid.test(shareGrant)));
+        requireValid(!publicWeb || (nativeOwner && publicWeb===publicSearchOrigin));
         const {model,agentAlias}=this.owner(owner);
         const host=this.core.runner.chat.config;
         const api=new URL(host.apiUrl+'/v1/chat/completions');
@@ -125,33 +209,45 @@ class Activity {
             host.modelRedirectHandler.redirectModelForBackend(model)===model,'ACTIVITY_CHANNEL_CHANGED');
         // Preserve old decisions byte-for-byte. A desktop-persona grant cannot
         // silently pick up an alias, even when both prompts happen to match.
-        return {purpose:'personal',access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner&&{nativeOwner:true}),...(!nativeOwner&&{directory:inbox.directory(this.engine.root,id)}),
+        return {purpose:'personal',...(publicWeb && {publicWeb}),access:nativeOwner?'owner':'read',tool:nativeOwner?'native':'R3Source',...(nativeOwner&&{nativeOwner:true}),...(project&&{project,spaceIdentity:spaceIdentity??this.engine.spaceIdentity()}),...(!nativeOwner&&{directory:inbox.directory(this.engine.root,id)}),
             ...(memory && {memory}),
-            ...(agentAlias && {persona:{alias:agentAlias,...(persona && {snapshot:persona.snapshot})}}),
-            recipient:shareTopic||'self',contact:shareTopic?'owner-topic':false,retention:'choice-only',model,endpoint:api.href,until};
+            ...(agentAlias && {persona:{alias:agentAlias,...(persona?.snapshot!==undefined && {snapshot:persona.snapshot})}}),
+            ...(shareGrant && {shareGrant}),recipient:shareTopic||'self',contact:shareTopic?'owner-topic':false,retention:'choice-only',model,endpoint:api.href,until};
     }
     prepare(actor,topic,request,controller){
+        requireValid(!this.domain.daily && !this.get(topic.ownerId)?.setting,'ACTIVITY_USE_SWITCH');
         const {kind,operationId,expected,at,until}=request;
         const owner=topic.ownerId;
+        const web=kind==='activityWeb',sharing=kind==='activityShare';
         const grant=kind==='activityGrant', renewal=kind==='activityRenew', window=kind==='activityWindow';
         requireValid(Object.hasOwn(operations,kind) && actor.kind==='desktop' && this.domain.permitted(actor,topic) &&
             uuid.test(operationId) && Number.isSafeInteger(expected) && (grant || uuid.test(request.id)) &&
             Object.keys(request).sort().join()===['kind','operationId','expected',...(!grant?['id']:[]),...(grant&&request.nativeOwner===true?['nativeOwner']:[]),
-                ...(grant&&request.nativeOwner===true&&request.share===true?['share']:[]),...(grant&&Object.hasOwn(request,'memory')?['memory']:[]),
+                ...(web||grant&&request.nativeOwner===true&&request.publicWeb===publicSearchOrigin?['publicWeb']:[]),
+                ...(grant&&request.nativeOwner===true&&typeof request.project==='string'?['project']:[]),
+                ...(sharing||grant&&request.nativeOwner===true&&request.share===true?['share']:[]),...(grant&&Object.hasOwn(request,'memory')?['memory']:[]),
                 ...(grant||window?['at']:[]),...(grant||renewal?['until']:[])].sort().join(),'ACTIVITY_INVALID');
         const id=grant?operationId:request.id;
         const base={...request,id,owner,controller,topic:topic.key,workspace:this.core.workspace,storageId:this.core.store.storageId,
             domain:this.store.id,principal:actor.principal,scope:'personal-activity-v1'};
         const prior=this.store.prior(operationId);
         if(prior){
-            requireValid(prior.share===request.share && prior.nativeOwner===request.nativeOwner && prior.memory===request.memory && Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
+            requireValid(prior.publicWeb===request.publicWeb && prior.project===request.project && prior.share===request.share && prior.nativeOwner===request.nativeOwner && prior.memory===request.memory && Object.entries(base).every(([k,v])=>prior[k]===v),'COMMITMENT_COMMAND_CONFLICT');
             return prior;
         }
         const old=this.get(owner),now=Date.now();
         requireValid((old?.version??0)===expected && operations[kind].includes(old?.state||'off') &&
-            (!old || old.controller===controller && (grant||old.id===id)),'ACTIVITY_CHANGED');
+            (!old || this.domain.canManage(old,base) && (grant||old.id===id)),'ACTIVITY_CHANGED');
         if(grant)requireValid(!old?.pending,'ACTIVITY_PENDING');
+        if(sharing)requireValid((!request.share || !topic.game) && !old.pending && old.policy.nativeOwner && old.policy.until>now &&
+            typeof request.share==='boolean' && request.share!==(old.policy.contact==='owner-topic'),'ACTIVITY_PENDING');
+        if(web)requireValid(!old.pending && old.policy.nativeOwner && old.policy.until>now &&
+            (request.publicWeb===false?!!old.policy.publicWeb:!old.policy.publicWeb),'ACTIVITY_PENDING');
+        if((web && request.publicWeb!==false) || (grant && request.publicWeb))
+            requireValid(request.publicWeb===publicSearchOrigin && request.publicWeb===this.webOffer(),'ACTIVITY_WEB_UNAVAILABLE');
         if(request.nativeOwner)requireValid(!Object.hasOwn(request,'memory'),'ACTIVITY_INVALID');
+        if(grant && request.project!==undefined)
+            requireValid(request.project && request.project===this.projectOffer(owner),'ACTIVITY_PROJECT_UNAVAILABLE');
         const standing=grant && request.nativeOwner && until===8640000000000000;
         if((grant||renewal) && !standing)requireValid(Number.isSafeInteger(until)&&until>now&&until<=now+30*day&&
             (grant||until>old.policy.until),'ACTIVITY_DEADLINE');
@@ -159,29 +255,49 @@ class Activity {
         if(window)requireValid(!old.event && !old.pending && !['unknown','blocked'].includes(old.outcome),'ACTIVITY_PENDING');
         if(grant && Object.hasOwn(request,'memory'))
             requireValid(typeof request.memory==='string' && request.memory===this.memoryOffer(owner),'ACTIVITY_MEMORY_UNAVAILABLE');
-        const policy=grant?this.policy(owner,id,until,request.memory,request.nativeOwner,undefined,request.share?topic.key:undefined):{...old.policy,...(renewal&&{until})};
-        if(renewal||window||kind==='activityResume')
-            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner,policy.persona,policy.contact==='owner-topic'?policy.recipient:undefined))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
+        const policy=grant?this.policy(owner,id,until,request.memory,request.nativeOwner,undefined,request.share?topic.key:undefined,request.project,undefined,request.publicWeb):{...old.policy,...(renewal&&{until})};
+        if(web){
+            if(request.publicWeb)policy.publicWeb=request.publicWeb;
+            else delete policy.publicWeb;
+        }
+        if(sharing){
+            policy.contact=request.share?'owner-topic':false;
+            policy.recipient=request.share?topic.key:'self';
+            if(request.share)policy.shareGrant=operationId;
+            else delete policy.shareGrant;
+        }
+        if(web||sharing||renewal||window||kind==='activityResume')
+            requireValid(digest(this.policy(owner,id,policy.until,policy.memory,policy.nativeOwner,policy.persona,policy.contact==='owner-topic'?policy.recipient:undefined,policy.project,policy.spaceIdentity,policy.publicWeb,policy.shareGrant))===digest(policy),'ACTIVITY_CHANNEL_CHANGED');
         return {...base,policy};
     }
     apply(d){
         let cancel;
         const receipt=this.store.command(d,()=>{
             const {owner,id,kind,operationId,controller,policy}=d;
-            const item=kind==='activityGrant'?{id,owner,controller,state:'enabled',policy,grant:operationId}:this.get(owner);
+            const toggle=kind==='activityToggle';
+            const item=kind==='activityGrant' || (toggle && d.enabled && id===operationId)
+                ? {id,owner,controller,state:'enabled',policy,grant:operationId}:this.get(owner);
+            if(toggle){
+                item.setting=true;
+                if(d.enabled){
+                    Object.assign(item,{controller,policy,state:'enabled',grant:operationId});
+                    if(item.outcome==='blocked')delete item.outcome;
+                    delete item.blockedReason;
+                }
+            }
             if(kind==='activityGrant' && !policy.nativeOwner)inbox.ensure(this.engine.root,id);
             // A newly signed window can bind updated text for the same alias.
             // Never mutate the original decision or revive its consumed event.
-            if(kind==='activityRenew'||(kind==='activityWindow' && policy.persona?.snapshot!==item.policy.persona?.snapshot)){
-                item.policy=policy;item.grant=operationId;
+            if(kind==='activityWeb'||kind==='activityShare'||kind==='activityRenew'||(kind==='activityWindow' && policy.persona?.snapshot!==item.policy.persona?.snapshot)){
+                item.policy=policy;item.grant=operationId;item.controller=controller;
             }
             if(d.at!=null){
                 item.event={key:digest([owner,id,operationId]),at:d.at,cause:kind==='activityGrant'?'first':'window'};
                 delete item.outcome;
             }
             if(kind==='activityResume')item.state='enabled';
-            if(kind==='activityPause'||kind==='activityRevoke'){
-                item.state=kind==='activityPause'?'paused':'revoked';
+            if(kind==='activityPause'||kind==='activityRevoke'||(toggle && !d.enabled)){
+                item.state=kind==='activityRevoke'?'revoked':'paused';
                 if(item.pending){
                     item.pending.stopped=true;
                     // A damaged receipt must not disable the stop control.
@@ -192,7 +308,17 @@ class Activity {
             item.version=d.expected+1;
             this.save(item);
             return {id,operationId,state:item.state,version:item.version};
-        });
+        },d.kind==='activityToggle' && d.enabled ? ()=>{
+            // Read back BOTH rows in the same transaction. Never dispatch here.
+            try {
+                const saved=this.get(d.owner);
+                this.check(saved);
+                this.workPersona(saved);
+            } catch(error) {
+                if(error.code?.startsWith('SQLITE'))throw error;
+                throw fail(blockCode(error.code));
+            }
+        } : undefined);
         if(cancel)this.core.runner.cancel(cancel.conversation_id,cancel.id);
         this.engine.schedule();
         return receipt;
@@ -200,33 +326,45 @@ class Activity {
     check(item){
         requireValid(!this.engine.closed && item?.state==='enabled' && item.policy.until>Date.now());
         const d=this.store.prior(item.grant);
-        const signer=this.domain.admission.client(item.controller);
-        const device=this.domain.device;
-        if(device)requireValid(d?.principal==='desktop:'+device.deviceId && item.owner===device.ownerId &&
-            signer?.keyVersion===device.keyVersion && this.domain.deviceActive());
-        requireValid(signer?.enrollmentState==='ENROLLED'&&signer.publicKeyFingerprint===this.domain.fingerprint&&
-            signer.implementationProfileId==='vcp_chat.c2.r3' && d?.scope==='personal-activity-v1' &&
+        // Existing daily records keep their original scope and exact wake. Their
+        // anchored receipts remain evidence even without an active signing key.
+        const valid=d?.scope==='agent-setting'
+            ? item.setting && d.kind==='activityToggle' && d.enabled && d.controller===d.principal
+            : d?.scope==='personal-activity-v1' && (this.domain.daily ?
+                item.owner===this.domain.daily.ownerId : this.domain.validSigner(d.controller,d.principal,item.owner));
+        requireValid(valid &&
             d.owner===item.owner && d.controller===item.controller && d.id===item.id && d.domain===this.store.id &&
             d.storageId===this.core.store.storageId && d.workspace===this.core.workspace &&
-            digest(d.policy)===digest(item.policy) && digest(this.policy(item.owner,item.id,item.policy.until,item.policy.memory,item.policy.nativeOwner,item.policy.persona,item.policy.contact==='owner-topic'?item.policy.recipient:undefined))===digest(item.policy));
+            digest(d.policy)===digest(item.policy));
+        const p=item.policy;
+        const current=this.policy(item.owner,item.id,p.until,p.memory,p.nativeOwner,p.persona,
+            p.contact==='owner-topic'?p.recipient:undefined,p.project,p.spaceIdentity,p.publicWeb,p.shareGrant);
+        requireValid(current.persona?.alias===p.persona?.alias,'ACTIVITY_PERSONA_CHANGED');
+        requireValid(digest(current)===digest(p),'ACTIVITY_CHANNEL_CHANGED');
         this.store.receipt(d);
     }
-    // Resolve only the originally signed personal chat, even after a renewal on another tab.
+    // Bind delivery to the enabling chat. A later enable must not revive
+    // a timer from a prior setting, even for the same recipient.
     shareTarget(work){
         const cfg=JSON.parse(work.frozen_config_json);
         const item=this.get(cfg.owner);
         this.check(item);
-        const grant=this.store.prior(item.id);
+        const shareGrant=item.policy.shareGrant;
+        const grant=this.store.prior(shareGrant??item.id);
         const origin=this.topic(item);
         requireValid(item.policy.nativeOwner && item.policy.contact==='owner-topic' && grant?.share===true &&
-            grant.kind==='activityGrant' && grant.owner===item.owner && grant.controller===item.controller &&
+            grant.id===item.id && grant.operationId===(shareGrant??item.id) &&
+            (shareGrant ? (grant.kind==='activityShare' || grant.kind==='activityToggle' && grant.enabled) && grant.policy.shareGrant===shareGrant &&
+                Number.isSafeInteger(cfg.version) && cfg.version>grant.expected : grant.kind==='activityGrant') &&
+            grant.owner===item.owner && (grant.controller===item.controller || this.domain.recordedDecision(grant,item)) &&
             grant.topic===item.policy.recipient && grant.policy.recipient===grant.topic &&
             grant.policy.contact===item.policy.contact && grant.workspace===this.core.workspace &&
             grant.storageId===this.core.store.storageId && grant.domain===this.store.id &&
             cfg.activity===item.id && cfg.privateResult===true && cfg.persona===this.workPersona(item) &&
             work.conversation_id===origin.key && work.principal===origin.actor.principal);
         this.store.receipt(grant);
-        const actor=this.core.liveActor(grant.principal,'execute');
+        const authority=this.domain.daily ? this.store.prior(item.grant) : grant;
+        const actor=this.core.liveActor(authority.principal,'execute');
         const target=this.core.topic(actor,grant.workspace,grant.topic,'execute');
         requireValid(actor.kind==='desktop' && target.ownerType==='agent' && target.ownerId===item.owner &&
             !target.game && this.domain.permitted(actor,target));
@@ -295,12 +433,12 @@ class Activity {
         requireValid(this.matches(item,work)&&!item.pending.stopped && item.pending.key===item.event?.key &&
             this.workPersona(item)===item.pending.persona);
         const topic=this.topic(item);
-        // A renewal can happen on another tab. Only the original signed
-        // personal topic is a destination for call statistics.
+        // Switches bind diagnostics to the enabling chat. A legacy renewal
+        // keeps its original chat even if it was renewed from another tab.
         try {
-            const grant=this.store.prior(item.id);
-            if(grant?.kind==='activityGrant' && grant.owner===item.owner && grant.id===item.id &&
-                grant.controller===item.controller && grant.storageId===this.core.store.storageId &&
+            const grant=this.store.prior(item.setting ? item.grant : item.id);
+            if((grant?.kind==='activityGrant' || grant?.kind==='activityToggle') && grant.owner===item.owner && grant.id===item.id &&
+                (grant.controller===item.controller || this.domain.recordedDecision(grant,item)) && grant.storageId===this.core.store.storageId &&
                 grant.workspace===this.core.workspace && grant.domain===this.store.id) topic.grantTopic=grant.topic;
         } catch { /* Diagnostics never gate an authorized turn. */ }
         return {topic,item};
@@ -317,8 +455,69 @@ class Activity {
         requireValid(work && this.matches(item,work) && (!item.pending.work || item.pending.work===work.id));
         return work;
     }
+    // Operator-reviewed protocol stop only. The release is a Core receipt;
+    // if the process exits before the anchored save, resume from that exact
+    // receipt. No ordinary restart, timeout or model text can release a hold.
+    resumeProtocol(version){
+        const owner=this.engine.spaceOwner;
+        if(!owner || !/^[0-9a-f]{64}$/.test(version))return false;
+        const item=this.get(owner);
+        if(!item?.policy.nativeOwner || item.state!=='enabled' || item.outcome!=='unknown' ||
+            item.pending || item.event || !item.last?.work || item.last.choice || item.owner!==owner)return false;
+        this.check(item);
+        const {store}=this.core;
+        const pending={key:item.last.key,work:item.last.work,version:item.version,persona:this.workPersona(item)};
+        const work=this.lookup({...item,pending});
+        if(!work || work.error_code!=='R3_INCOMPLETE_TOOL_TURN' || !work.dispatched ||
+            work.pending_final_json || work.reply_message_id || work.external_source_json ||
+            !['review_required','review_released'].includes(work.status))return false;
+        const calls=store.db.prepare('SELECT id,status,error_code,effect_scope_json FROM work_invocations WHERE work_id=?').all(work.id);
+        if(!calls.length || calls.some(c=>c.status!=='returned' || c.error_code ||
+            (c.effect_scope_json!=null && c.effect_scope_json!=='false') ||
+            store.commandReceipt(work.principal,'schedule_'+c.id)) ||
+            store.db.prepare('SELECT 1 FROM core_aa_tasks WHERE work_id=?').get(work.id))return false;
+        const op='protocol_review_'+work.id;
+        if(work.status==='review_released' && !store.commandReceipt(work.principal,op))return false;
+        const result=store.control(work.conversation_id,work.principal,op,work.id,'release',version);
+        requireValid(result.status==='review_released' && result.workId===work.id && result.evidenceVersion===version);
+        item.event={key:digest([op,version]),at:result.reviewedAt,cause:'protocol-review'};
+        delete item.outcome;
+        this.save(item);
+        this.engine.schedule();
+        return true;
+    }
     // No R3 timer or execution queue of our own. A claimed event remains
     // recoverable by its exact Core admission key even before Work backfill.
+    // Recover an already settled pre-upgrade turn without changing its Work.
+    restoreFloor(){
+        const item=this.engine.spaceOwner && this.get(this.engine.spaceOwner);
+        if(!item || (!item.setting && !this.domain.daily))return;
+        const next=floorEvent(item);
+        if(!next)return;
+        this.check(item);
+        const pending={key:item.last.key,work:item.last.work,version:item.version,persona:this.workPersona(item)};
+        const work=this.lookup({...item,pending});
+        if(work?.status!=='completed')return;
+        const choice=JSON.parse(this.core.store.privateOutput(work).content);
+        if(choice.choice!=='done' || choice.next || choice.at!==item.last.at)return;
+        item.event=next;
+        this.save(item);
+    }
+    deferForChat(item){
+        const now=Date.now();
+        if(item.event?.cause!=='floor' || item.event.at>now || item.pending)return false;
+        const row=this.core.store.db.prepare(`SELECT max(w.created_at) latest,
+            max(w.status IN ('queued','running','waiting_approval','cancelling')) busy
+            FROM works w JOIN core_topics t ON t.id=w.conversation_id
+            WHERE t.owner_type='agent' AND t.owner_id=? AND t.deleted=0
+            AND w.user_message_id IS NOT NULL AND (w.principal GLOB 'desktop:*' OR w.principal GLOB 'mobile:*')
+            AND (w.created_at>? OR w.status IN ('queued','running','waiting_approval','cancelling'))`)
+            .get(item.owner,now-busyChat);
+        if(!row.busy && !row.latest)return false;
+        item.event.at=Math.max(row.latest+busyChat,row.busy?now+busyChat:0);
+        this.save(item);
+        return true;
+    }
     rows(){
         return this.store.db.prepare("SELECT body FROM activity WHERE json_type(body,'$.pending')='object' OR json_type(body,'$.event')='object'")
             .all().map(row=>JSON.parse(row.body));
@@ -351,6 +550,7 @@ class Activity {
                 if(e.code?.startsWith('SQLITE'))throw e;
                 this.blocked.set(item.owner,item.version);
                 item.outcome=item.pending?'unknown':'blocked';
+                if(!item.pending)item.blockedReason=blockCode(e.code);
                 this.save(item);
             }
         }
@@ -377,7 +577,12 @@ class Activity {
                     item.last={key,work:work.id};
                     delete item.event;
                 }
+                const stopped=item.pending.stopped;
                 delete item.pending;
+                if(!stopped && (item.setting || this.domain.daily)){
+                    const next=floorEvent(item);
+                    if(next)item.event=next;
+                }
                 this.save(item);
                 return;
             }
@@ -388,7 +593,9 @@ class Activity {
             }
         }
         this.check(item);
+        if(!item.pending && item.event.cause==='floor' && this.deferForChat(item))return;
         delete item.outcome;
+        delete item.blockedReason;
         if(!item.pending){
             item.pending={key:item.event.key,version:item.version,persona:this.workPersona(item)};
             this.save(item);

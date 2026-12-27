@@ -3,15 +3,22 @@ const jev = require('../../modules/jevToolCallExp');
 // A presentation threshold, not a truncation limit. Short and single-command
 // answers should not force another round trip to get the same information.
 const AUTO_INDEX_CHARS = 4096;
+// VCPToolBox fcf125177522e77ac72a1fc3656b6526583a8afa ToolQuery catalog and batch API.
+// Feed the compiler only the catalog resolved for the current turn.
+const {compileInfPlugin,compileInfCatalog}=require('../../modules/manifestContractCompiler');
+const MAX_BATCH_TARGETS=25;
 let manager;
 
 exports.initialize = (_, { pluginManager }) => { manager = pluginManager; };
 
 // A document lookup only reads the request's existing device-scoped catalog.
 // Do not register this as a delegated resource or authorize target commands.
-exports.describeScope = () => null;
+exports.describeScope = scope => scope?.personal ? '工具和参数已明确时可直接调用。仅缺说明时查询，不执行目标。mode=list 按 keyword 找工具，targetTool + targetCommand 查单项，targetTool + detail=full 查全，detail=index 看目录，targetTools 用逗号分隔配 mode=inf 查简表。' : null;
 exports.assertCoreAuthority = args => {
     const execution = require('../../modules/requestExecutionContext');
+    const session=execution.currentResearch();
+    if(session?.ownerAuthority && session.ownerAuthority===execution.currentCoreNativeAuthority() && session.toolScope?.plugins)
+        return {access:'read',catalog:session.toolScope.plugins};
     if (!execution.readOnlyNow()) return;
     const allowed = ['targetTool', 'toolName', 'toolname', 'targetCommand', 'detail', 'maid', 'valet'];
     const target = args?.targetTool ?? args?.toolName ?? args?.toolname;
@@ -30,11 +37,71 @@ function block(value) {
     return `${fence}text\n${text}\n${fence}`;
 }
 
-exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, detail }) => {
+function dedupTargets(items) {
+    const seen = new Set();
+    const out = [];
+    for (const raw of items) {
+        const clean = String(raw ?? '').trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(clean);
+    }
+    return out;
+}
+
+function normalizeTargetList(targetTools, fallbackInput) {
+    if (Array.isArray(targetTools)) {
+        return dedupTargets(targetTools);
+    }
+    if (typeof targetTools === 'string' && targetTools.trim()) {
+        const raw = targetTools.trim();
+        if (raw.startsWith('[')) {
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) {
+                    return dedupTargets(parsed);
+                }
+            } catch {
+                // Fall through to delimiter splitting.
+            }
+        }
+        return dedupTargets(raw.split(/[,，\n]+/));
+    }
+    if (typeof fallbackInput === 'string' && /[,，]/.test(fallbackInput)) {
+        return dedupTargets(fallbackInput.split(/[,，]+/));
+    }
+    return [];
+}
+
+exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, detail, targetTools, mode, keyword, query, origin, command }) => {
     require('../../modules/toolQueryDiagnostics').count('plugin_enter');
     const input = targetTool ?? toolName ?? toolname;
-    if (typeof input !== 'string' || !input.trim()) throw new Error('请指定 targetTool（插件名或 JEV 别名）');
-    const { plugins } = manager.requestToolScope?.() || manager;
+    const session=require('../../modules/requestExecutionContext').currentResearch();
+    const plugins=session ? (session.ownerAuthority ? session.toolScope?.plugins : session.catalog)
+        : (manager.requestToolScope?.() || manager).plugins;
+    if(!plugins)return '本轮未提供工具目录。';
+    // A personal discovery request with no target is a request for this
+    // turn's directory. No host action is performed by a help lookup.
+    const format=String(mode??command??'').trim().toLowerCase();
+    if(format==='list'||format==='catalog'||(session?.toolScope && !input && !targetTools && !targetCommand)){
+        return compileInfCatalog(plugins.values(),{keyword:keyword??query??input,origin});
+    }
+    const render=name=>renderSingle(plugins,name,targetCommand,detail??(format==='full'?'full':''),format==='inf');
+    const names=normalizeTargetList(targetTools,input);
+    if(names.length){
+        const footer=names.length>MAX_BATCH_TARGETS?'\n\n只展示前 '+MAX_BATCH_TARGETS+' 项，其余请分批查询。':'';
+        return names.slice(0,MAX_BATCH_TARGETS).map(render).join('\n\n---\n\n')+footer;
+    }
+    if (typeof input !== 'string' || !input.trim()) {
+        if(session?.toolScope)return '请用 mode=list 查看本轮目录，或用 targetTool 指定一个工具。';
+        throw new Error('请指定 targetTool（插件名或 JEV 别名）');
+    }
+    return render(input);
+};
+
+function renderSingle(plugins,input,targetCommand,detail,compact){
     const names = jev.queryToolNames(input.trim(), plugins);
     if (!names.length) return '未找到已注册的插件。';
     if (names.length > 1) return `别名有歧义，请指定正式插件名：${names.join('、')}`;
@@ -43,6 +110,10 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
     const commands = plugin.capabilities?.invocationCommands;
     if (!Array.isArray(commands) || !commands.length) return `${lines[0]}\n\n该插件配置文件未暴露调用指令。`;
     if (plugin.agentCallable === false) return `${lines[0]}\n\n该插件未开放模型调用。`;
+    if (compact && !targetCommand) {
+        const compiled=compileInfPlugin(plugin);
+        if(compiled)return compiled.infText;
+    }
     const label = cmd => cmd?.commandIdentifier || cmd?.command || cmd?.name || cmd?.invocation?.command;
     const wanted = typeof targetCommand === 'string' ? targetCommand.trim().toLowerCase() : '';
     const mode = String(detail ?? '').trim().toLowerCase();
@@ -77,4 +148,4 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
         if (index.length < text.length) return index;
     }
     return text;
-};
+}

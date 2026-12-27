@@ -160,6 +160,143 @@ test("the production window helper uses an ephemeral isolated partition and keep
         requestHeaders:{}},x=>assert.equal(x.cancel,true));
 });
 
+test("admin menu never falls back to another Core or a password window after Owner denial",async()=>{
+    const {actualNamedFunction}=require("./helpers/ipc-source-fixture.cjs");
+    const file=path.resolve(__dirname,"../modules/ipc/desktopHandlers.js");
+    const opened=[];
+    let origin="https://daily.example.test", enabled=false, owner=false;
+    const ctx={
+        process:{env:{}},resolveAppActionToAppId:()=>null,
+        getPairedAdminRuntime:()=>({getNativeWsAccess:()=>({origin}),hasPairedAdmin:()=>enabled}),
+        openPublicAdminPanel:async()=>opened.push("account"),
+        openNativeAdminPanel:async()=>{
+            if(!owner)throw Object.assign(Error(),{code:"R3_ADMIN_OWNER_REQUIRED"});
+            opened.push("paired");
+        },
+        adminLaunchFailure:actualNamedFunction(file,"adminLaunchFailure",{}),dialog:{showErrorBox(){}}
+    };
+    const launch=actualNamedFunction(file,"launchVchatApp",ctx);
+    const menu=()=>launch("open-native-admin-panel");
+    assert.equal((await menu()).code,"R3_ADMIN_UNAVAILABLE");
+    enabled=true;
+    assert.equal((await menu()).code,"R3_ADMIN_OWNER_REQUIRED");
+    assert.deepEqual(opened,[]);
+    owner=true;
+    assert.equal((await menu()).success,true);
+    origin="https://vcp.skmt617.top";
+    owner=false;
+    assert.equal((await menu()).code,"R3_ADMIN_OWNER_REQUIRED");
+    enabled=false;
+    assert.equal((await menu()).success,true);
+    assert.deepEqual(opened,["paired","account"]);
+});
+
+test("daily admin uses only the paired Core capability and probes without a bearer",async t=>{
+    const root=await mkdtemp(path.join(os.tmpdir(),"daily-admin-"));
+    t.after(()=>rm(root,{recursive:true,force:true}));
+    const origin="https://daily.example.test";
+    const session={workspace,deviceId,permissions:["read","config"],wsTicketVersion:1};
+    const observed=[];
+    t.mock.method(require("../modules/services/pairedAdminHandoff.cjs"),"verifyLeaf",async target=>{
+        assert.equal(target,origin);
+        return leaf;
+    });
+    let valid=true;
+    t.mock.method(globalThis,"fetch",async(url,options)=>{
+        const u=new URL(url);
+        assert.equal(u.origin,origin);
+        assert.equal(options.redirect,"error");
+        if(u.pathname==="/core/api/session")return Response.json(session);
+        if(u.pathname.endsWith("/identity"))return Response.json({workspace,storageId});
+        if(u.pathname.endsWith("/desktop-directory"))return Response.json({agents:[],topics:[]});
+        observed.push(u.pathname);
+        assert.equal(options.headers["X-VCP-Core-Storage-Id"],storageId);
+        assert.equal(options.headers.Origin,origin);
+        if(u.pathname.endsWith("/handoff")){
+            assert.equal(options.headers.Authorization,"Bearer "+pair);
+            return mint();
+        }
+        assert.equal(options.headers.Authorization,undefined);
+        if(u.pathname.endsWith("/session/exchange"))return finish();
+        assert.equal(u.pathname,"/core/api/r3-admin/session");
+        assert.equal(options.headers.Cookie,COOKIE+"="+cookie);
+        return valid?Response.json({pairedOwner:true,workspace,audience:"r3-admin-panel",expiresAt:Date.now()+50000}):
+            Response.json({code:"R3_ADMIN_SESSION_EXPIRED"},{status:401});
+    });
+    const runtime=await openLocalCore({
+        queue:{configureSync(){},async inspect(){return {history:[]};}},appDataRoot:root,
+        readSettings:async()=>({}),readAgent:async()=>null,workspace,remoteOrigin:origin,remoteToken:pair
+    });
+    t.after(()=>runtime.close());
+    assert.equal(runtime.hasPairedAdmin(),false);
+    await assert.rejects(runtime.beginPairedAdmin(),{code:"R3_ADMIN_PAIR_REQUIRED"});
+    session.pairedAdmin={enabled:true,owner:false};
+    await runtime.getSessionStatus();
+    assert.equal(runtime.hasPairedAdmin(),true);
+    await assert.rejects(runtime.beginPairedAdmin(()=>assert.fail("Owner registration")),{code:"R3_ADMIN_OWNER_REQUIRED"});
+    assert.deepEqual(observed,[]);
+    session.pairedAdmin.owner=true;
+    await runtime.getSessionStatus();
+    const access=await runtime.beginPairedAdmin();
+    assert.equal(access.origin,origin);
+    assert.equal(await access.sessionValid(),true);
+    valid=false;
+    assert.equal(await access.sessionValid(),false);
+    session.pairedAdmin.owner=false;
+    await runtime.getSessionStatus();
+    assert.throws(()=>access.assertCurrent(),{code:"R3_ADMIN_OWNER_REQUIRED"});
+});
+
+test("admin window coalesces renewal, survives a lost session and never replays a write",async t=>{
+    const hooks={}, cookies=[];
+    const partition=Object.assign(new EventEmitter(),{
+        setCertificateVerifyProc(){},setPermissionCheckHandler(){},setPermissionRequestHandler(){},
+        cookies:{async set(entry){cookies.push(entry.value);}},async clearStorageData(){},
+        webRequest:{onBeforeRequest(){},onBeforeSendHeaders(fn){hooks.send=fn;},onCompleted(filter,fn){hooks.complete=fn;}}
+    });
+    class Window extends EventEmitter{
+        constructor(){super();this.webContents=Object.assign(new EventEmitter(),{id:1,setWindowOpenHandler(){}});}
+        setMenu(){}
+        async loadURL(){this.loads=(this.loads||0)+1;}
+        destroy(){this.closed=true;this.emit("closed");}
+        isVisible(){return true;}
+        isMinimized(){return false;}
+    }
+    let now=Date.now(), valid=true, owner=true, issued=0;
+    t.mock.method(Date,"now",()=>now);
+    const start=()=>{
+        if(!owner)throw Object.assign(Error(),{code:"R3_ADMIN_OWNER_REQUIRED"});
+        valid=true;
+        ++issued;
+        return {identity,origin:identity.origin,leaf,expiresAt:now+600000,cookie:"cookie"+issued,csrf:"csrf"+issued,
+            assertCurrent(){},async sessionValid(){return valid;}};
+    };
+    const electron={BrowserWindow:Window,session:{fromPartition:()=>partition}};
+    const {window,ready}=prepareAdminWindow(electron,start(),{renew:start});
+    t.after(()=>{if(!window.closed)window.destroy();});
+    await ready;
+    const write={method:"PUT",webContentsId:1,url:identity.origin+"/admin_api/test",
+        requestHeaders:{Cookie:"stale",Authorization:"unused",Origin:identity.origin}};
+    let sent=0;
+    const send=()=>new Promise(resolve=>hooks.send(write,r=>{sent++;resolve(r);}));
+    now+=550000;
+    for(const {requestHeaders} of await Promise.all([send(),send()])){
+        assert.equal(requestHeaders.Cookie,COOKIE+"=cookie2");
+        assert.equal(requestHeaders["X-R3-Admin-CSRF"],"csrf2");
+        assert.equal(requestHeaders.Authorization,undefined);
+    }
+    assert.equal(issued,2);
+    valid=false;
+    hooks.complete({...write,statusCode:403});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(cookies,["cookie1","cookie2","cookie3"]);
+    assert.equal(sent,2);
+    assert.equal(window.loads,1);
+    owner=valid=false;
+    assert.deepEqual(await send(),{cancel:true});
+    assert.equal(window.closed,true);
+});
+
 test("certificate observation uses authenticated localhost TLS, including explicit app-trusted CA only",async t=>{
     const tls=require("node:tls"),fs=require("node:fs");
     const {execFileSync}=require("node:child_process");
@@ -177,4 +314,64 @@ test("certificate observation uses authenticated localhost TLS, including explic
     const {verifyLeaf}=require("../modules/services/pairedAdminHandoff.cjs");
     await assert.rejects(verifyLeaf(origin),{code:"R3_ADMIN_TLS_UNVERIFIED"});
     assert.equal(await verifyLeaf(origin,pem),new X509Certificate(pem).fingerprint256);
+});
+
+test("Owner handoff uses server time across desktop clock skew, retaining strict lifetime bounds",async()=>{
+    const local=1800000000000;
+    for (const offset of [7, 1800010, -1800010]) {
+        const server=local+offset;
+        const options=(ttl=30000)=>({identity,assertCurrent(){},certificate:async()=>leaf,clock:()=>local,
+            request:async(route,body,paired)=>{
+                const headers={date:new Date(server).toUTCString()};
+                if(paired)return Response.json({ticket,exchangePath:"/core/api/r3-admin/session/exchange",expiresAt:server+ttl},{headers});
+                return Response.json({csrf,landingPath:"/AdminPanel/base-config",expiresAt:server+600000},
+                    {headers:{...headers,"set-cookie":COOKIE+"="+cookie+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600"}});
+            }});
+        const accepted=await beginPairedAdmin(options());
+        assert.ok(accepted.expiresAt>local+598000 && accepted.expiresAt<=local+600000);
+        for (const ttl of [-1,32000]) await assert.rejects(beginPairedAdmin(options(ttl)),{code:"R3_ADMIN_INVALID_SESSION"});
+    }
+});
+
+test("close and reopen validates live Owner, shares only the runtime's memory cache, and discards on logout",async()=>{
+    const {acquireAdminAccess}=require("../modules/services/pairedAdminWindow.cjs");
+    const runtime={},other={},partitions=[];
+    let issued=0,probes=0,cleared=0,valid=true;
+    const open=()=>({identity,origin:identity.origin,leaf,expiresAt:Date.now()+600000,
+        cookie:'c'+(++issued),assertCurrent(){},async sessionValid(){probes++;return valid;}});
+    class Window extends EventEmitter{
+        constructor(options){super();this.webContents=Object.assign(new EventEmitter(),{id:1,
+            session:options.webPreferences.session,setWindowOpenHandler(){}});}
+        setMenu(){}
+        async loadURL(){}
+        close(){this.closed=true;this.emit('closed');}
+        isDestroyed(){return !!this.closed;}
+    }
+    const electron={BrowserWindow:Window,session:{fromPartition(name,options){
+        assert.match(name,/^r3-admin-/);
+        assert.equal(options.cache,true);
+        const part=Object.assign(new EventEmitter(),{setCertificateVerifyProc(){},setPermissionCheckHandler(){},
+            setPermissionRequestHandler(){},cookies:{async set(){}},async clearStorageData(){cleared++;},
+            webRequest:{onBeforeRequest(){},onBeforeSendHeaders(){},onCompleted(_filter,fn){part.complete=fn;}}});
+        partitions.push(part);return part;
+    }}};
+    const use=async key=>{
+        const access=await acquireAdminAccess(key,open);
+        const {ready,window}=prepareAdminWindow(electron,access,{cacheKey:key});
+        await ready;return window;
+    };
+    const first=await use(runtime);first.close();
+    assert.equal(partitions[0].listenerCount("will-download"),0);
+    const second=await use(runtime);
+    assert.equal(issued,1);assert.equal(probes,1);assert.equal(cleared,1);
+    assert.equal(second.webContents.session,first.webContents.session);
+    second.close();valid=false;
+    const third=await use(runtime);assert.equal(issued,2);assert.equal(probes,2);
+    third.webContents.session.complete({webContentsId:1,url:identity.origin+'/admin_api/logout',statusCode:200});
+    valid=true;
+    const afterLogout=await use(runtime);
+    assert.equal(issued,3);assert.equal(probes,2);
+    const independent=await use(other);
+    assert.notEqual(afterLogout.webContents.session,independent.webContents.session);
+    for(const w of [afterLogout,independent])w.webContents.session.complete({webContentsId:1,url:identity.origin+'/admin_api/logout',statusCode:200});
 });

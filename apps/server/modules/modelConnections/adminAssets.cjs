@@ -10,7 +10,14 @@ const {route}=require("./adminIngress.cjs");
  * Pair authority is held in Core. Never forward a paired cookie to port+1.
  */
 function createAdminAssets({authority,assetRoot,logout}){
-    const serve=express.static(assetRoot,{dotfiles:"deny",fallthrough:false,redirect:false,index:"index.html",cacheControl:false});
+    const serve=express.static(assetRoot,{dotfiles:"deny",fallthrough:false,redirect:false,index:"index.html",cacheControl:false,
+        setHeaders(res,file){
+            const name=path.relative(assetRoot,file).split(path.sep).join("/");
+            // Only Vite content-addressed files. HTML, authorization and all
+            // administrative data are reloaded and reauthorized on every open.
+            if(/^assets\/(?:js\/|css\/)?[\w.-]+-[\w-]{8}\.(?:js|css|woff2?|png|svg|webp)$/i.test(name))
+                res.setHeader("Cache-Control","private, max-age=86400, immutable");
+        }});
     return function isolatedPairedAdmin(req,res,next) {
         const kind=route(req.originalUrl,req.method,req.headers);
         if(kind==="logout")return logout?logout(req,res):res.sendStatus(403);

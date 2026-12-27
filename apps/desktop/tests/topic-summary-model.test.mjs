@@ -24,6 +24,7 @@ test('missing topicSummaryModel uses the settings-page default', async () => {
     let requestBody;
     globalThis.window = {
         chatAPI: {
+            async nativeAppRequest() { return {paired:false}; },
             async loadSettings() {
                 return { vcpServerUrl: 'https://vcpchat.test', vcpApiKey: 'key' };
             },

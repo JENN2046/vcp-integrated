@@ -245,8 +245,13 @@ function personalReader(reader) {
     scoped.forExecution=(workspace,id,persona)=>{
         const read=reader.forExecution(workspace,id,persona);
         return ()=>{
-            const folder=read()[personalDomain];
-            return folder ? {diaries:[folder],[personalDomain]:folder} : {};
+            const grants=read(), folder=grants[personalDomain];
+            // Preserve explicit route-local grants, never workspace/public
+            // defaults (symbols), foreign history or shared diary access.
+            const personal=Object.fromEntries(Object.entries(grants).filter(([key])=>
+                !['diaries','diaryWrites','TopicMemo','DeepMemo'].includes(key)));
+            if(folder)Object.assign(personal,{diaries:[folder],[personalDomain]:folder});
+            return personal;
         };
     };
     return scoped;

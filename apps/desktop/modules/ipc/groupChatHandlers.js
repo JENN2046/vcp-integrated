@@ -90,7 +90,6 @@ function initialize(mainWindow, context) {
     });
 
     if (gameService) {
-        let modelCache = { fetchedAt: 0, ids: [] };
         const readAllAgentConfigs = async () => {
             const entries = await fs.readdir(AGENT_DIR, { withFileTypes: true });
             const configs = await Promise.all(entries.filter(entry => entry.isDirectory())
@@ -116,30 +115,16 @@ function initialize(mainWindow, context) {
             },
             listModels: async ({ forceRefresh = false } = {}) => {
                 const modelUsageTracker = require('../modelUsageTracker');
-                const { fetchDesktopModelCatalog, gameModelChoices } = require('../services/modelCatalog');
+                const { gameModelChoices } = require('../services/modelCatalog');
                 const [favoriteModels, hotModels, agentConfigs] = await Promise.all([
                     modelUsageTracker.getFavoriteModels().catch(() => []),
                     modelUsageTracker.getHotModels(15).catch(() => []),
                     readAllAgentConfigs().catch(() => []),
                 ]);
-                const now = Date.now();
-                if (forceRefresh || !modelCache.fetchedAt || now - modelCache.fetchedAt > 30000) {
-                    try {
-                        const models = getModelCatalog ? await getModelCatalog() : await (async () => {
-                            const root = path.dirname(USER_DATA_DIR);
-                            const settingsPath = path.join(root, 'settings.json');
-                            const settings = await fs.pathExists(settingsPath) ? await fs.readJson(settingsPath) : {};
-                            return fetchDesktopModelCatalog({
-                                root, settings, getCoreClient: async () => historyMutationQueue.coreClient
-                            });
-                        })();
-                        modelCache = Array.isArray(models) ? { fetchedAt: now, ids: models } : { fetchedAt: 0, ids: [] };
-                    } catch {
-                        // Fall back to cached / local agent models without blocking table setup.
-                    }
-                }
+                // Use the desktop directory, including explicit refresh and paired authority.
+                const catalog = getModelCatalog ? await getModelCatalog(forceRefresh).catch(() => []) : null;
                 return gameModelChoices({
-                    catalog: modelCache.fetchedAt ? modelCache.ids : null,
+                    catalog,
                     favoriteModels, hotModels, agentModels: agentConfigs.map(config => config.model)
                 });
             },

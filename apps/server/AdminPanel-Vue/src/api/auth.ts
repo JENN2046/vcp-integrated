@@ -185,11 +185,9 @@ export const authApi = {
       return authApi.verifyLogin()
     }
 
-    logger.warn('check-auth failed, falling back to verify-login:', {
-      status: result.status,
-      message: result.message,
-    })
-    return authApi.verifyLogin()
+    // Only a missing check-auth endpoint needs the legacy compatibility call.
+    logger.warn('check-auth failed:', { status: result.status })
+    return false
   },
 
   async getCurrentUserInfo(): Promise<AuthUserInfo | null> {

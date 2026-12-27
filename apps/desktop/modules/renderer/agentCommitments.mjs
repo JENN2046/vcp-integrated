@@ -1,5 +1,16 @@
 import { connectCommitments, needsAttention, shouldSuggest } from './commitmentDock.mjs';
 
+// Never show raw Core exceptions, private payloads or unknown diagnostic strings.
+const activityReasons=new Map([
+    ['ACTIVITY_PERSONA_UNAVAILABLE','角色配置暂时不可用'],
+    ['ACTIVITY_PERSONA_CHANGED','角色身份已变化'],
+    ['ACTIVITY_CHANNEL_CHANGED','模型或连接配置已变化'],
+    ['ACTIVITY_FENCED','当前活动与授权记录不匹配'],
+    ['RESPONSIBILITY_RECEIPT_UNCONFIRMED','授权回执未确认'],
+    ['WRITE_AUTHORITY_RECEIPT_INVALID','授权记录格式校验失败'],
+    ['ACTIVITY_PREFLIGHT_FAILED','派工前检查未通过']
+]);
+
 function intervals(lines){
     const result=[];
     for(const n of lines){
@@ -12,7 +23,7 @@ function ranges(lines){
     return intervals(lines).map(([start,end])=>start===end?String(start):start+'–'+end).join('、');
 }
 const states={enabled:'已开放',accepted:'已接纳',paused:'已暂停',withdrawn:'已停止',revoked:'已撤销'};
-const actions={activityGrant:'开放自主时段',activityRenew:'续期一天',activityWindow:'另开一次时段',
+const actions={activityShare:'调整主动留言',activityWeb:'调整公开资料访问',activityGrant:'开放自主时段',activityRenew:'续期一天',activityWindow:'另开一次时段',
     activityPause:'暂停自主活动',activityResume:'恢复自主许可',activityRevoke:'撤销自主许可',identity:'登记或查看签署身份',dismiss:'搁置建议',renew:'按原范围续权',release:'核对并解除原话题阻塞',enable:'开启资料等待',accept:'只接纳',revise:'用上面的消息更新',pause:'暂停',resume:'恢复',withdraw:'停止跟进',revoke:'撤销委托'};
 export function agentCommitments(container,api,refresh) {
     const doc=container.ownerDocument;
@@ -66,7 +77,7 @@ export function agentCommitments(container,api,refresh) {
             dock.update(value?.responsibilityUnavailable ? {count:0,unavailable:true} : null);
             return;
         }
-        if(data.activity?.waiting || data.items.some(item=>item.progress?.due || item.proposal || item.state==='paused' || item.state==='accepted'))
+        if(data.activity?.toggle || data.activity?.waiting || data.items.some(item=>item.progress?.due || item.proposal || item.state==='paused' || item.state==='accepted'))
             timer=setTimeout(()=>{if(!pending)void refresh();},data.items.some(i=>i.progress?.due)?4500:15000);
         const offer=shouldSuggest(data);
         if(manual!==data.candidate?.id)manual=null;
@@ -186,7 +197,7 @@ export function agentCommitments(container,api,refresh) {
         function control(parent,kind,item,count,research=false,native,period,candidate,duration,source){
             if(data.observerOnly)return;
             const trial=research==='trial',compare=trial||research==='compare',scout=compare||research==='explore';
-            const button=element('button',source?'接纳并等待这份独立资料':native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
+            const button=element('button',kind==='activityShare'?(item.shareTopic?'关闭主动留言':'允许给当前单聊留言'):kind==='activityWeb'?(item.publicWeb?'关闭公开资料访问':'允许查公开资料（AnySearch）'):source?'接纳并等待这份独立资料':native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
             button.type='button';button.disabled=pending;button.dataset.action=source?'accept-independent-source':period?.type==='datetime-local'?'renew-precise':native?.group?'group-'+kind:native?.build?'build-'+kind:native?.lab?'lab-'+kind:trial?'trial-'+kind:compare?'compare-'+kind:scout?'public-explore-'+kind:native?.explore?'explore-'+kind:native?'native-'+kind:research?'research-'+kind:count&&!item?'accept-wait':kind;
             button.onclick=async()=>{
                 if(selected!==current||!button.isConnected||pending||!dock.canAct(kind))return;
@@ -206,10 +217,12 @@ export function agentCommitments(container,api,refresh) {
                     const now=Date.now();
                     if(kind==='activityGrant'||kind==='activityWindow')
                         intent.at=delay.value==='off'?null:now+Number(delay.value)*60000;
+                    if(kind==='activityShare')intent.share=!activity.shareTopic;
+                    if(kind==='activityWeb')intent.publicWeb=activity.publicWeb?false:activity.webOffer;
                     if(kind==='activityRenew')intent.until=Math.max(now,item.until)+86400000;
                     if(kind==='activityGrant'){
                         delete intent.id;
-                        if(access.value==='owner'){intent.nativeOwner=true;if(share.checked)intent.share=true;}
+                        if(access.value==='owner'){intent.nativeOwner=true;if(activity.projectOffer)intent.project=activity.projectOffer;if(share.checked)intent.share=true;if(web.checked && activity.webOffer)intent.publicWeb=activity.webOffer;}
                         intent.until=validity.value==='standing'?8640000000000000:now+Number(validity.value)*60000;
                         if(!intent.nativeOwner && activity.memoryOffer && memory.checked)intent.memory=activity.memoryOffer;
                     }
@@ -247,21 +260,60 @@ export function agentCommitments(container,api,refresh) {
         }
         if(releaseNote && dock.enabled())dock.ui.signedFeedback.textContent=note;
         else if(note){const notice=element('p',note);notice.setAttribute('role','status');panel.append(notice);}
-        if(data.observerOnly)panel.append(element('p','本机可查看进度。请在已绑定的签署设备上管理自主活动与长期责任。'));
+        const activity=data.activity;
+        if(activity?.toggle){
+            const box=element('section','');
+            box.className='r3-activity-switch';
+            const label=element('label','自主活动');
+            label.style.cssText='display:flex;align-items:center;justify-content:space-between;font-weight:600;gap:1em';
+            const input=element('input','');
+            input.type='checkbox';input.setAttribute('role','switch');input.setAttribute('aria-label','自主活动');
+            input.dataset.action='activityToggle';
+            input.checked=activity.enabled;
+            input.disabled=pending || value.readOnly || !activity.canConfigure || !api.manageCommitment ||
+                (!activity.enabled && (activity.running || activity.unknown));
+            input.style.cssText='appearance:none;cursor:pointer;width:36px;height:21px;border-radius:20px;border:1px solid #8886;background:radial-gradient(circle at '+
+                (activity.enabled?'72%':'28%')+' 50%,white 7px,transparent 8px) '+(activity.enabled?'#24845c':'#8889')+';opacity:'+(input.disabled?'.55':'1');
+            input.onchange=async()=>{
+                input.checked=activity.enabled;
+                if(input.disabled || pending || current!==selected || !input.isConnected || !dock.canAct('activityToggle'))return;
+                const intent={kind:'activityToggle',enabled:!activity.enabled,operationId:crypto.randomUUID(),expected:activity.version};
+                pending=true;note='正在更新自主活动…';releaseNote=false;update(latest,scope);
+                try{
+                    const reply=await api.manageCommitment({descriptor:{itemType:'agent',itemId:scope.ownerId,topicId:scope.topicId},intent});
+                    if(current===selected){
+                        const reason=activityReasons.get(reply?.error);
+                        note=reply?.receipt?'':intent.enabled && reason?'未开启自主活动，'+reason+'。':'未确认开关状态，正在重新读取。';
+                    }
+                }catch{if(current===selected)note='连接中断，正在核对开关状态。';}
+                finally{pending=false;shown=null;await refresh();}
+            };
+            label.append(input);box.append(label);
+            const reason=activityReasons.get(activity.blockedReason)||'派工前检查未通过';
+            const when=activity.at?' · '+(activity.enabled?'下次唤醒 ':'保留安排 ')+fmt(activity.at):'';
+            box.append(element('p',activity.unknown?'有待核对的执行记录，已停止派工。':!activity.enabled?
+                (activity.running?'已关闭，正在结束本轮活动。':'已关闭'+when):
+                activity.blocked?'本轮未派工，'+reason+'。'+(activity.at?'原安排已保留。':''):
+                activity.running?'正在活动':activity.waiting?'已开启'+when:'已开启 · 暂无唤醒安排'));
+            box.append(element('p',!activity.enabled?'开启后按本人权限自主活动，可查公开资料并给当前单聊留言。':
+                '沿用本人权限。公开资料'+(activity.web?'可用':'未启用')+'，主动留言'+(activity.contact?'已启用':'未启用')+'。'));
+            if(activity.lastAt)box.append(element('p','上次活动 '+fmt(activity.lastAt)));
+            panel.append(box);
+        }
+        if(data.observerOnly)panel.append(element('p','本机可查看长期责任进度。请在已绑定的签署设备上管理长期责任。'));
         const settings=element('details','');
         settings.dataset.experiment='authority';
         settings.open=opened.has('authority') || data.authority!=='enrolled';
-        settings.append(element('summary','签署身份与自主时段'));
+        settings.append(element('summary',activity?.toggle?'长期责任签署身份':'签署身份与自主时段'));
         if(identity)control(settings,'identity');
         panel.append(settings);
         if(!data.observerOnly && data.authority && data.authority!=='enrolled') {
-            panel.append(element('p','聊天照常进行。首次使用请在本机登记签署身份。若已登记，请核对原身份与 Core 服务，切勿重新建库。'));
+            panel.append(element('p',activity?.toggle?'仅长期责任需要登记签署身份。':'聊天照常进行。首次使用请在本机登记签署身份。若已登记，请核对原身份与 Core 服务，切勿重新建库。'));
             if(!value.responsibilities){ dock.update({count,attention,offer}); return; }
         }
-        settings.append(element('p','同一助手的有权话题共享。只有签署授权后，才会在后台工作。'));
-        const activity=data.activity;
-        const delay=element('select',''),validity=element('select',''),access=element('select',''),memory=element('input',''),share=element('input','');
-        if(activity && data.authority==='enrolled'){
+        settings.append(element('p','长期责任由同一助手的有权话题共享，签署委托后生效。'));
+        const delay=element('select',''),validity=element('select',''),access=element('select',''),memory=element('input',''),share=element('input',''),web=element('input','');
+        if(activity && !activity.toggle && data.authority==='enrolled'){
             const box=element('details','');
             box.dataset.experiment='personal';box.open=opened.has('personal');
             const granting=['off','revoked'].includes(activity.state);
@@ -277,8 +329,21 @@ export function agentCommitments(container,api,refresh) {
                 box.append(access);
             }
             if(activity.nativeOwner || granting && activity.ownerModeAvailable){
-                const info=element('p','本人原生权限可读本人话题、读写整理个人日记、读取绑定工程。可带入最近话题线索及角色配置的本人日记。');
+                const project=granting?activity.projectOffer:activity.project;
+                const info=element('p','可读本人话题、读写整理个人日记，承接近期对话、摘要、时间线和留言。'+
+                    (project?'可在本人独立工程自主创作和修改源码，运行隔离实验和测试，通过验证后写入。目录 '+project:'绑定工程仅可读取。'));
                 box.append(info);
+                if(granting && !data.observerOnly && activity.webOffer){
+                    const label=element('label','');
+                    web.type='checkbox';
+                    label.append(web,' 允许查公开资料（查询词、网址发送到 AnySearch）');
+                    box.append(label);
+                    access.addEventListener('change',()=>{label.hidden=access.value!=='owner';if(label.hidden)web.checked=false;});
+                }else if(activity.nativeOwner){
+                    if(activity.publicWeb)box.append(element('p','公开资料访问已授权 · AnySearch'));
+                    if(!data.observerOnly && (activity.webOffer||activity.publicWeb) && activity.until>Date.now())
+                        control(box,'activityWeb',activity);
+                }
                 if(granting && !data.observerOnly){
                     const label=element('label','');
                     share.type='checkbox';
@@ -288,6 +353,8 @@ export function agentCommitments(container,api,refresh) {
                 }else if(activity.shareTopic){
                     box.append(element('p','允许向签署时的单聊留言 · '+activity.shareTopic));
                 }
+                if(!granting && !data.observerOnly && activity.shareOffer && activity.until>Date.now())
+                    control(box,'activityShare',activity);
                 access.addEventListener('change',()=>{info.hidden=access.value!=='owner';});
             }
             if(granting && activity.memoryOffer && !data.observerOnly){

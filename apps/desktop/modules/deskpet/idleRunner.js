@@ -115,7 +115,8 @@ function createIdleRunner(deps) {
         const agentOps = deps.services.agentOps?.();
         const queue = deps.services.historyQueue?.();
         const appSettings = await deps.services.readSettings?.().catch(() => null);
-        if (!agentOps || !queue || !appSettings?.vcpServerUrl) return { spoke: false, reason: 'no-service' };
+        const apps = await deps.services.auxiliaryApps?.();
+        if (!agentOps || !queue || !appSettings || (!apps && !appSettings.vcpServerUrl)) return { spoke: false, reason: 'no-service' };
         const fail = (reason) => {
             state.lastFailedAt = Date.now();
             return { spoke: false, reason };
@@ -133,7 +134,10 @@ function createIdleRunner(deps) {
         });
         let line;
         try {
-            line = idleChat.cleanLine(await idleChat.generate({ url: vcpChatUrl(appSettings.vcpServerUrl), key: appSettings.vcpApiKey, model: config?.model, messages }));
+            line = idleChat.cleanLine(await idleChat.generate({
+                ...(apps ? { apps } : { url: vcpChatUrl(appSettings.vcpServerUrl), key: appSettings.vcpApiKey }),
+                model: config?.model, messages
+            }));
         } catch (error) {
             console.warn('[DeskPet] idle chat generate failed:', error?.message || error);
             return fail('generate');

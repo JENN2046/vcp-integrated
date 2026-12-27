@@ -351,9 +351,13 @@ let chatDataService = null; // Optional VCP-CDS shadow service.
 let chatDataServiceStartPromise = null;
 let historyMutationQueue = null;
 let nativeSyncLifecycle = null;
-const pairedApps = require('./modules/services/pairedDesktopApps.cjs').createPairedApps({
-    runtime: () => isolatedR3 ? nativeSyncLifecycle?.getRuntime() : null
-});
+// The profile selects the Core even before its session can authenticate.
+async function getCoreAccess() {
+    if (nativeSyncLifecycle?.getNativeWsAccess) return nativeSyncLifecycle.getNativeWsAccess();
+    const metadata = await require('./modules/nativeSyncDesktopRuntime').readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
+    return metadata?.origin ? { origin: metadata.origin, version: 0, authenticated: false,
+        error: 'CORE_REMOTE_PAIR_REQUIRED' } : null;
+}
 let startupTeardownStarted = false;
 let topicAdmissionHost = null;
 let topicConversationResolver = null;
@@ -448,7 +452,7 @@ function finishStartup(checks) {
             stateRoot: managedBootstrapStateRoot,
             operationId: managedBootstrapOperationId,
             buildId: process.env.VCPCHAT_BUILD_ID?.trim() || null,
-            checks: macUpdateVerified ? { ...checks, macUpdate: 'ready' } : checks,
+            checks: macUpdateVerified ? { ...checks, ...macUpdateVerified, macUpdate: 'ready' } : checks,
         });
     } else if (!isRagObserverOnlyMode && !isAutoOpenDesktop) {
         publishNativeSplashReady();
@@ -570,7 +574,10 @@ function scheduleMainRendererRecovery(details = {}) {
 function startDistributedServerAfterRenderer() {
     if (distributedServerStartPromise || isFinalizingQuit || app.isQuitting) return distributedServerStartPromise;
     if (!nativeConnections) return null;
-    distributedServerStartPromise = nativeConnections.apply().then(result => {
+    distributedServerStartPromise = require('./modules/services/restorePairedChannels.cjs')
+        .restorePairedChannels(appSettingsManager, () => nativeSyncLifecycle?.getNativeWsAccess())
+        .catch(() => console.warn('[Main] Saved connection settings left unchanged'))
+        .then(() => nativeConnections.apply()).then(result => {
         if (!result.success) console.warn('[Main] Native connections:', result.code);
         return distributedServer;
     });
@@ -1124,9 +1131,10 @@ async function reviewTrustedApproval(window, connection, transport, sessionId, t
 }
 
 const {showCommitmentReview, ownsReview} = require('./modules/services/trustedConversation/commitmentReviewWindow.cjs');
-const reviewCommitment = require('./modules/services/trustedConversation/commitments.cjs').createCommitmentReview({
-    transportFor: humanClientTransport, cloud:signatureCloud,
-    identityFor: origin => getHumanClientIdentity().existing(origin),
+function makeReview(cloudBinding, identity, transport) {
+    return require('./modules/services/trustedConversation/commitments.cjs').createCommitmentReview({
+    transportFor: transport, cloud:cloudBinding,
+    identityFor: origin => identity().existing(origin),
     async confirm(review) {
         if (humanIdentityPromptOpen || !isApprovalWindowForeground()) return false;
         humanIdentityPromptOpen=true;
@@ -1137,6 +1145,50 @@ const reviewCommitment = require('./modules/services/trustedConversation/commitm
         } finally {humanIdentityPromptOpen=false;}
     }
 });
+}
+const reviewCommitment = makeReview(signatureCloud,getHumanClientIdentity,humanClientTransport);
+
+// Only the main process can select a signer. A daily responsibility identity
+// never opens the ordinary approval key or inherits its authority.
+const dailyRoot = path.join(APP_DATA_ROOT_IN_PROJECT,'.vcp-core');
+let dailyClient;
+function dailyIdentity() {
+    return dailyClient ??= require('./modules/services/trustedConversation/humanClientIdentity.cjs')
+        .createHumanClientIdentity({root:dailyRoot,safeStorage:require('electron').safeStorage});
+}
+function dailyTransport(binding) {
+    const runtime=nativeSyncLifecycle?.getRuntime();
+    return (origin,identity)=>{
+        const current=()=>runtime && runtime===nativeSyncLifecycle?.getRuntime() &&
+            require('node:util').isDeepStrictEqual(binding,runtime.dailySigner());
+        if(!current() || origin!==binding.origin || !binding.fingerprint || identity.fingerprint!==binding.fingerprint)
+            throw Object.assign(Error(),{code:'R3_IDENTITY_REQUIRED'});
+        const access=runtime.cloudSigner();
+        return require('./modules/services/trustedConversation/humanClientTransport.cjs')
+            .createHumanClientTransport(origin,identity,(url,options)=>{
+                if (!current()) throw Object.assign(Error(),{code:'CORE_CONNECTION_CHANGED'});
+                return access.post(url,options);
+            });
+    };
+}
+let dailyBusy=false;
+async function dailyReview(context,intent) {
+    const binding=nativeSyncLifecycle?.getRuntime()?.dailySigner?.();
+    if (dailyBusy || !binding || !context.current() || context.origin!==binding.origin ||
+        context.deviceId!==binding.deviceId || context.workspace!==binding.workspace ||
+        context.storageId!==binding.storageId || context.owner!==binding.ownerId)
+        throw Object.assign(Error(),{code:'R3_IDENTITY_REQUIRED'});
+    dailyBusy=true;
+    try {
+        if(intent?.kind==='identity'){
+            if(isApprovalWindowForeground())await prepareHumanClientIdentity(binding);
+            return {};
+        }
+        return await makeReview(binding,dailyIdentity,dailyTransport(binding))(context,intent);
+    } finally {dailyBusy=false;}
+}
+dailyReview.dailyOnly=true;
+
 
 const trustedApprovalDelivery = createTrustedApprovalDelivery({
     isForeground: isApprovalWindowForeground,
@@ -1188,7 +1240,9 @@ const trustedApprovalDelivery = createTrustedApprovalDelivery({
     onError: error => console.warn('[Trusted Approval] Desktop delivery unavailable:', trustedApprovalErrorCode(error))
 });
 
-async function prepareHumanClientIdentity() {
+async function prepareHumanClientIdentity(daily=null) {
+    const signing=daily || signatureCloud;
+    const responsibility=!!daily || isolatedR3;
     if (humanIdentityPromptOpen) return;
     humanIdentityPromptOpen = true;
     try {
@@ -1200,11 +1254,12 @@ async function prepareHumanClientIdentity() {
             await dialog.showMessageBox(window, { type: 'info', message: '请先连接正式 Core，再准备可信审批身份。' });
             return;
         }
-        if (isolatedR3 && (connection.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
+        if (daily && (daily.origin!==connection.origin || daily.workspace!==connection.workspace)) return;
+        if (!daily && responsibility && (connection.origin !== process.env.VCPCHAT_CORE_REMOTE_ORIGIN ||
             connection.workspace !== process.env.VCPCHAT_LOCAL_CORE_WORKSPACE ||
-            !(signatureCloud ? signatureCloud.origin === connection.origin && new URL(connection.origin).protocol==='https:'
+            !(signing ? signing.origin === connection.origin && new URL(connection.origin).protocol==='https:'
                 : /^https:\/\/127\.0\.0\.1:\d+$/.test(connection.origin)))) return;
-        if (isolatedR3 && process.env.R3_SIGNING_BLOCKED) {
+        if (responsibility && process.env.R3_SIGNING_BLOCKED) {
             const reason = require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
                 .recoveryMessage(process.env.R3_SIGNING_BLOCKED);
             await dialog.showMessageBox(window, {
@@ -1214,44 +1269,59 @@ async function prepareHumanClientIdentity() {
             return;
         }
         const confirmation = await dialog.showMessageBox(window, {
-            type: 'question', title: signatureCloud ? '云端版 · 可信签署身份' : isolatedR3 ? '隔离版 · 可信签署身份' : '准备可信审批身份',
+            type: 'question', title: daily ? '日用版 · 责任签署' : signing ? '云端版 · 可信签署身份' : responsibility ? '隔离版 · 可信签署身份' : '准备可信审批身份',
             message: '使用系统密钥库为当前 Core 准备独立的签名身份？',
-            detail: isolatedR3 ? connection.origin + ' · ' + connection.workspace +
+            detail: responsibility ? connection.origin + ' · ' + connection.workspace +
                 '\n用于自主活动与长期责任签署。密钥留在本机，此步不会登记或授权。' : connection.origin, buttons: ['取消', '准备或查看指纹'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (confirmation.response !== 1 || window.isDestroyed()) return;
         const current = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
         if (current?.origin !== connection.origin || !current.configured) return;
-        const identity = isolatedR3
+        const profile = daily && !daily.revokeOnly && process.platform==='win32'
+            ? await require('./modules/services/trustedConversation/isolatedEnrollment.cjs').windowsDailyProfile(dailyRoot)
+            : daily ? dailyRoot : APP_DATA_ROOT_IN_PROJECT;
+        const identity = daily?.revokeOnly ? await dailyIdentity().existing(connection.origin) : responsibility
             ? await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
-                .desktopIdentity(APP_DATA_ROOT_IN_PROJECT, getHumanClientIdentity(), connection.origin)
+                .desktopIdentity(profile, daily ? dailyIdentity() : getHumanClientIdentity(), connection.origin)
             : await getHumanClientIdentity().prepare(connection.origin);
-        const binding = signatureCloud && await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
-            .exportCloudBinding(APP_DATA_ROOT_IN_PROJECT, signatureCloud, cloudSigner(connection.origin).target, identity.fingerprint);
+        if (daily?.revokeOnly && identity?.fingerprint!==daily.fingerprint)
+            throw Object.assign(Error(),{code:'R3_ORIGINAL_IDENTITY_REQUIRED'});
+        const binding = signing && !daily?.revokeOnly && await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
+            .exportCloudBinding(profile, signing, daily || cloudSigner(connection.origin).target, identity.fingerprint);
+        if (daily && !daily.fingerprint) {
+            await dialog.showMessageBox(window, {
+                type:'info', title:'日用版 · 责任签署', message:'本机签名身份已准备，尚未登记',
+                detail:connection.origin+' · '+binding.workspace+' · '+binding.ownerId+'\n'+identity.fingerprint+
+                    '\n请在 Core 核对本机公开指纹。绑定后刷新责任工作台，再由你本人登记。此步骤不授予工具审批权。',
+                buttons:['关闭'], defaultId:0, cancelId:0, noLink:true
+            });
+            return;
+        }
         const action = await dialog.showMessageBox(window, {
-            type: 'info', title: signatureCloud ? '云端版 · 可信签署身份' : isolatedR3 ? '隔离版 · 可信签署身份' : '可信审批身份指纹', message: '本机签名身份',
-            detail: connection.origin + '\n' + identity.fingerprint + (binding ?
-                '\n' + signatureCloud.title + ' · ' + binding.workspace + ' · ' + binding.ownerId +
+            type: 'info', title: daily ? '日用版 · 责任签署' : signing ? '云端版 · 可信签署身份' : responsibility ? '隔离版 · 可信签署身份' : '可信审批身份指纹', message: '本机签名身份',
+            detail: connection.origin + '\n' + identity.fingerprint + (daily?.revokeOnly ? '\n责任库不可用。仅可撤销本机责任签署登记。' : binding ?
+                '\n' + signing.title + ' · ' + binding.workspace + ' · ' + binding.ownerId +
                 '\n设备 ' + binding.deviceId + '\n存储 ' + binding.storageId +
-                '\n已在专属目录生成 enrollment.public.json。首次请先在云端核对并预置公开绑定，再登记。登记不会自动开启自主活动或接纳委托。' : isolatedR3 ?
+                '\n已在专属目录生成 enrollment.public.json。首次请先在云端核对并预置公开绑定，再登记。登记不会自动开启自主活动或接纳委托。' : responsibility ?
                 '\n首次登记将此指纹绑定到隔离实例。每份责任仍需单独签署。撤销身份后不能自动重新登记。\n重启后请挂载原数据盘和信任锚盘，解锁原密钥环，再启动持久隔离版。身份或卷无法核实时，责任暂停派工。' : ''),
-            buttons: ['关闭', '登记或核实准入', '撤销登记'], defaultId: 0, cancelId: 0, noLink: true
+            buttons: daily?.revokeOnly ? ['关闭','撤销本机签署登记'] : ['关闭', '登记或核实准入', '撤销登记'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (!action.response || window.isDestroyed()) return;
         const latest = await readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
         if (!latest?.configured || latest.origin !== connection.origin || latest.workspace !== connection.workspace) return;
-        const transport = humanClientTransport(connection.origin, identity);
-        if (action.response === 2) {
+        const transport = (daily ? dailyTransport(daily) : humanClientTransport)(connection.origin, identity);
+        if (daily?.revokeOnly || action.response === 2) {
             const decision = await dialog.showMessageBox(window, {
-                type: 'warning', title: '撤销可信审批登记', message: '撤销本机的可信审批身份登记？',
+                type: 'warning', title: daily ? '撤销本机责任签署登记' : '撤销可信审批登记',
+                message: daily ? '撤销本机的责任签署资格？依赖本机许可的新派工将暂停，其他设备的独立登记保留。' : '撤销本机的可信审批身份登记？',
                 buttons: ['取消', '撤销'], defaultId: 0, cancelId: 0, noLink: true
             });
             if (decision.response !== 1 || window.isDestroyed()) return;
             await transport.revoke((await transport.authenticate()).session.sessionId);
-            await dialog.showMessageBox(window, { type: 'info', message: isolatedR3 ? '隔离服务已撤销本机签署登记。' : '正式 Core 已确认撤销本机登记。' });
+            await dialog.showMessageBox(window, { type: 'info', message: daily ? '已撤销本机责任签署登记。' : responsibility ? '隔离服务已撤销本机签署登记。' : '正式 Core 已确认撤销本机登记。' });
             return;
         }
-        if (isolatedR3 && !signatureCloud) {
+        if (responsibility && !signing) {
             if(localSignerBinding){
                 const {target}=cloudSigner(connection.origin);
                 await require('./modules/services/trustedConversation/isolatedEnrollment.cjs')
@@ -1268,8 +1338,8 @@ async function prepareHumanClientIdentity() {
             if (error.code !== 'TRUSTED_CLIENT_NOT_ENROLLED') throw error;
             receipt = await transport.enroll();
         }
-        if (isolatedR3) {
-            if (receipt.client?.implementationProfileId !== 'vcp_chat.c2.r3' || receipt.client.productionAdmission !== 'DENIED')
+        if (responsibility) {
+            if (receipt.client?.implementationProfileId !== (daily ? 'vcp_chat.r3.daily' : 'vcp_chat.c2.r3') || (daily && (receipt.client.r3DeviceId!==daily.deviceId || receipt.client.publicKeyFingerprint!==daily.fingerprint)) || receipt.client.productionAdmission !== 'DENIED')
                 throw Object.assign(Error(), {code:'R3_IDENTITY_REQUIRED'});
             await dialog.showMessageBox(window, {type:'info', title:'可信签署登记回执',
                 message:'签署身份已登记。请回到聊天，在「长期责任」中单独确认自主许可或委托。', detail:identity.fingerprint, noLink:true});
@@ -1289,8 +1359,8 @@ async function prepareHumanClientIdentity() {
             event ? () => event.expiresAt > Date.now() : undefined);
     } catch (error) {
         await dialog.showMessageBox({
-            type: 'error', title: signatureCloud ? '云端版 · 签署身份' : isolatedR3 ? '隔离版 · 签署身份' : '可信审批身份',
-            message: isolatedR3 ? '暂时无法确认签署身份。请核对本机原密钥库、签署登记及隔离服务。' : '可信审批身份暂不可用。',
+            type: 'error', title: daily ? '日用版 · 责任签署' : signing ? '云端版 · 签署身份' : responsibility ? '隔离版 · 签署身份' : '可信审批身份',
+            message: responsibility ? '暂时无法确认签署身份。请核对本机原密钥库、签署登记及对应服务。' : '可信审批身份暂不可用。',
             detail: trustedApprovalErrorCode(error)
         });
     } finally {
@@ -1393,6 +1463,12 @@ function createTray() {
                 desktopHandlers.openDesktopWindow();
             }
         },
+        ...(!isolatedR3 && nativeSyncLifecycle?.getRuntime()?.dailySigner?.() ? [{
+            label:'本机责任签署身份', click:()=>{
+                const daily=nativeSyncLifecycle?.getRuntime()?.dailySigner?.();
+                if(daily && isApprovalWindowForeground())void prepareHumanClientIdentity(daily);
+            }
+        }] : []),
         { label: '可信审批身份', click: () => { void prepareHumanClientIdentity(); } },
         ...(process.platform === 'darwin' ? [] : browserShareMenu()),
         ...hostHooks.collect('tray:menu-items'),
@@ -1685,12 +1761,7 @@ if (!gotTheLock) {
             WebSocket: require('ws'),
             createDistributedServer: createNativeDistributedServer,
             powerMonitor: process.platform === 'darwin' ? powerMonitor : null,
-            getCoreAccess: async () => {
-                if (nativeSyncLifecycle?.getNativeWsAccess) return nativeSyncLifecycle.getNativeWsAccess();
-                const metadata = await require('./modules/nativeSyncDesktopRuntime').readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
-                return metadata?.origin ? { origin: metadata.origin, version: 0, authenticated: false,
-                    error: 'CORE_REMOTE_PAIR_REQUIRED' } : null;
-            },
+            getCoreAccess,
             onDistributedServer: server => { distributedServer = server; },
             onStatusChanged: status => {
                 if (process.platform === 'darwin') macTrayStatus = status;
@@ -1782,8 +1853,30 @@ if (!gotTheLock) {
         // 注意：原 desktop-only 模式已移除。--desktop-only 参数现在仅作为
         // "启动后自动打开桌面窗口"的标志，所有 IPC 始终完整初始化。
 
-        let modelFetchGeneration = 0;
-        async function fetchAndCacheModels() {
+        const pairedApps = require('./modules/services/pairedDesktopApps.cjs').createPairedApps({
+            runtime: () => nativeSyncLifecycle?.getRuntime(), getCoreAccess,
+            catalog: async refresh => (await getModelCatalog(refresh)) ?? [],
+            agentModels: async () => (await agentHandlers.getAgentsInternal({ AGENT_DIR })).map(agent => agent.model)
+        });
+        let modelFetchGeneration = 0, fetchingModels;
+        async function getModelCatalog(refresh = false) {
+            if (!refresh && cachedModels.length) return cachedModels;
+            try { return (await fetchAndCacheModels()).catalog; }
+            catch (error) {
+                if (!cachedModels.length) throw error;
+                return cachedModels;
+            }
+        }
+        function fetchAndCacheModels() {
+            const runtime = nativeSyncLifecycle?.getRuntime();
+            if (fetchingModels && fetchingModels.runtime === runtime) return fetchingModels.promise;
+            const promise = loadModels().finally(() => {
+                if (fetchingModels?.promise === promise) fetchingModels = null;
+            });
+            fetchingModels = { runtime, promise };
+            return promise;
+        }
+        async function loadModels() {
             const generation = ++modelFetchGeneration;
             const settings = await appSettingsManager.readSettings();
             const { fetchDesktopModelCatalog } = require('./modules/services/modelCatalog');
@@ -1942,7 +2035,8 @@ if (!gotTheLock) {
         Menu.setApplicationMenu(menu);
 
         // IPC handler to provide cached models to the renderer process
-        ipcMain.handle('get-cached-models', () => {
+        ipcMain.handle('get-cached-models', async () => {
+            if (!cachedModels.length && fetchingModels) await fetchingModels.promise.catch(() => {});
             return cachedModels;
         });
 
@@ -2164,7 +2258,7 @@ if (!gotTheLock) {
             historyMutationQueue,
             topicAdmission: topicAdmissionHost.service,
             jevService: globalJevService,
-            getModelCatalog: async () => (await fetchAndCacheModels()).catalog,
+            getModelCatalog,
             gameService
         });
         regexHandlers.initialize({ AGENT_DIR });
@@ -2266,7 +2360,7 @@ if (!gotTheLock) {
         musicHandlers.initialize({ mainWindow, openChildWindows, APP_DATA_ROOT_IN_PROJECT, startAudioEngine, stopAudioEngine, settingsManager: appSettingsManager });
         diceHandlers.initialize({ projectRoot: PROJECT_ROOT });
         themeHandlers.initialize({ mainWindow, openChildWindows, projectRoot: PROJECT_ROOT, APP_DATA_ROOT_IN_PROJECT, settingsManager: appSettingsManager });
-        emoticonHandlers.initialize({ SETTINGS_FILE, APP_DATA_ROOT_IN_PROJECT, pairedApps: isolatedR3 ? pairedApps : null, protocol });
+        emoticonHandlers.initialize({ SETTINGS_FILE, APP_DATA_ROOT_IN_PROJECT, pairedApps, protocol });
         emoticonHandlers.setupEmoticonHandlers();
         canvasHandlers.initialize({ mainWindow, openChildWindows, CANVAS_CACHE_DIR });
         await installChartEmbedProtocol({ protocol, net: require('electron').net, projectRoot: PROJECT_ROOT });
@@ -2300,7 +2394,10 @@ if (!gotTheLock) {
             APP_DATA_ROOT_IN_PROJECT,
             appFeatures,
             distributedPluginState,
-            getPairedAdminRuntime: isolatedR3 ? () => nativeSyncLifecycle?.getRuntime() : () => null,
+            getPairedAdminRuntime: () => {
+                const runtime = nativeSyncLifecycle?.getRuntime();
+                return isolatedR3 || runtime?.getNativeWsAccess?.()?.origin ? runtime : null;
+            },
             getEmbeddedAppSessions: () => embeddedAppSessions,
         });
         await embeddedAppSessions?.closeAll();
@@ -2498,7 +2595,7 @@ if (!gotTheLock) {
                 if (intent?.kind !== 'identity') return reviewCommitment(context, intent);
                 if (isApprovalWindowForeground()) await prepareHumanClientIdentity();
                 return {};
-            } : undefined,
+            } : dailyReview,
             withCorePairing: configure => nativeConnections.withCorePairing(configure),
             invalidateAgentCaches: () => require('./modules/ipc/agentHandlers').invalidateCaches(),
         };
@@ -2508,7 +2605,8 @@ if (!gotTheLock) {
             finally { await appFeatures.disposeAll(); }
         });
         appFeatures.registerAll({
-            readWarpedField: route => pairedApps.configured()
+            auxiliaryApps: async () => await pairedApps.configured() ? { chat: pairedApps.chat } : null,
+            readWarpedField: async route => await pairedApps.configured()
                 ? pairedApps.request('/warped-field-atlas'+route,{signal:AbortSignal.timeout(60000)}) : null,
             hooks: hostHooks,
             tts: sovitsHandlers,
@@ -2599,11 +2697,10 @@ if (!gotTheLock) {
         const macUpdate = process.platform === 'darwin' && app.isPackaged &&
             /^mac-(upgrade|restore)-/.test(managedBootstrapOperationId || '');
         if (macUpdate) {
-            await require('./modules/bootstrap/mac-update.cjs').checkStartup({
+            macUpdateVerified = await require('./modules/bootstrap/mac-update.cjs').checkStartup({
                 profile: APP_DATA_ROOT_IN_PROJECT, nativeSyncLifecycle, chatDataService,
                 buildId: process.env.VCPCHAT_BUILD_ID
             });
-            macUpdateVerified = true;
         }
         await loadStartupSurface({ window: mainWindow, load: loadMainWindow, waitForMainRenderer: true });
         if (historyRequired) historyAuthority.assertNativeAdmission();

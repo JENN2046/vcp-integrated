@@ -536,7 +536,6 @@ class DirectDiaryTextProcessor {
     }
 
     async readPersonalLatest() {
-        const io=require('node:fs');
         const {resolveSafePath,assertSafePathSync}=require('../../modules/safeFilePath');
         const folder=diaryAuthority.resolveFolder({});
         const root=this.dailyNoteRootPath;
@@ -545,7 +544,13 @@ class DirectDiaryTextProcessor {
         const dir=resolveSafePath(root,folder,{singleSegment:true});
         assertSafePathSync(root,dir);
         const [latest]=await this.getRecentDiaryFileMetas(folder,1,true);
-        if(!latest)return null;
+        return latest ? this.personalSnapshot(root,folder,dir,latest) : null;
+    }
+
+    personalSnapshot(root,folder,dir,latest) {
+        const io=require('node:fs');
+        const {resolveSafePath,assertSafePathSync}=require('../../modules/safeFilePath');
+        const deny=()=>{throw Error('PERSONAL_DIARY_UNAVAILABLE');};
         const target=resolveSafePath(dir,latest.file,{singleSegment:true});
         const revision=s=>[s.dev,s.ino,s.size,s.ctimeNs,s.mtimeNs].join(':');
         const inspect=()=>{

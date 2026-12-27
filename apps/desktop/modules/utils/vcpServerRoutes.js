@@ -57,10 +57,15 @@
         });
     }
 
+    // Only an explicit standalone result may select credentials from settings.
+    async function connectionStatus(api, options = {}) {
+        const status = await api?.nativeAppRequest?.(options);
+        if (status?.error === 'CORE_PAIR_REQUIRED') throw Error('请在主窗口重新连接已配对的 Core。');
+        if (status?.error || typeof status?.paired !== 'boolean') throw Error('Core 连接暂不可用，请恢复连接后重试。');
+        return status;
+    }
     async function paired(api) {
-        if(!api?.nativeAppRequest)return false;
-        const status=await api.nativeAppRequest({});
-        return status?.paired===true;
+        return (await connectionStatus(api)).paired;
     }
     // Adapt the original window's fetch call, retaining cancellation and SSE.
     function pairedFetch(api,path,{method='GET',body,signal}={}){
@@ -106,9 +111,7 @@
     // Resolve one transport per page. Once paired, an expired/revoked session
     // must never fall through to a stored password or replay a submission.
     async function adminConnection(api, {settings, credentials, interactive=false}={}) {
-        const status = await api.nativeAppRequest?.({check:true});
-        if (api.nativeAppRequest && !status) throw Error('Core 连接状态不可用');
-        if (status?.error) throw Error(status.error);
+        const status = await connectionStatus(api, {check:true});
         if (status?.paired) {
             if (!status.owner) throw Error('当前 Core 设备未取得 Owner 会话，请检查连接和设备权限。');
             return {paired:true, request:(path,options)=>pairedFetch(api,path,options)};
@@ -134,5 +137,5 @@
         };
     }
 
-    return Object.freeze({ paired, pairedFetch, adminConnection, auxiliaryChat, normalizeVcpServerUrl, vcpServerEndpoint, vcpChatUrl, postHumanTool });
+    return Object.freeze({ connectionStatus, paired, pairedFetch, adminConnection, auxiliaryChat, normalizeVcpServerUrl, vcpServerEndpoint, vcpChatUrl, postHumanTool });
 });

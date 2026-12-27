@@ -177,6 +177,11 @@ async function checkStartup({ profile, nativeSyncLifecycle, chatDataService, bui
         const runtime = await nativeSyncLifecycle?.ready;
         const session = await runtime?.getSessionStatus?.();
         check(session?.authenticated && session.read, '原有设备尚未恢复认证。');
+        const signer = runtime.dailySigner?.();
+        return { pairedCore: 'authenticated', ...(signer && {
+            dailySigner: signer.revokeOnly ? 'revoke-only' : signer.fingerprint ? 'enrolled' : 'unregistered'
+        }) };
     }
+    return {};
 }
 module.exports = { localUpdateMenu, verifyApp, parseDigest, stage, sha256, checkStartup };

@@ -110,3 +110,50 @@ test('quit-to-launch handoff rejects device loss, silent rebinding or credential
     fs.unlinkSync(path.join(core, 'device.json'));
     assert.throws(read, { code: 'MAC_PROFILE_UNVERIFIED' });
 });
+
+test('Mac update reports only live, matching keychain access and clears progress even on failure', t => {
+    const {duringKeychainAccess}=require('../modules/bootstrap/mac-profile.cjs');
+    const {keychainPending}=require('../modules/bootstrap/mac-update-worker.cjs');
+    const {home}=fixture(t);
+    const id='mac-upgrade-test', build='1'.repeat(40);
+    const env={VCPCHAT_BOOTSTRAP_OPERATION_ID:id,VCPCHAT_BUILD_ID:build,VCPCHAT_STATE_DIR:home,VCPCHAT_UPDATE_PROFILE_PROOF:'private'};
+    const read=()=>{
+        assert.equal(keychainPending(home,id,build),true);
+        assert.equal(keychainPending(home,id,'other'),false);
+        assert.equal(keychainPending(home,id+'2',build),false);
+        const marker=JSON.parse(fs.readFileSync(path.join(home,'keychain-'+id+'.json')));
+        assert.deepEqual(marker,{operationId:id,buildId:build,pid:process.pid});
+        return 42;
+    };
+    assert.equal(duringKeychainAccess(read,env,'darwin'),42);
+    assert.equal(keychainPending(home,id,build),false);
+    assert.throws(()=>duringKeychainAccess(()=>{read();throw Error('cancelled');},env,'darwin'),/cancelled/);
+    assert.deepEqual(fs.readdirSync(home),[]);
+    for(const platform of ['linux','win32'])duringKeychainAccess(()=>assert.deepEqual(fs.readdirSync(home),[]),env,platform);
+});
+
+test('Mac readiness reports live session and enrollment status without identifiers', async t=>{
+    const {home,profile,core}=fixture(t);
+    bind(core);
+    const {profileProof}=require('../modules/bootstrap/mac-profile.cjs');
+    const {checkStartup}=require('../modules/bootstrap/mac-update.cjs');
+    const original=Object.getOwnPropertyDescriptor(process,'resourcesPath');
+    const old=process.env.VCPCHAT_UPDATE_PROFILE_PROOF;
+    t.after(()=>{
+        if(original)Object.defineProperty(process,'resourcesPath',original);
+        else delete process.resourcesPath;
+        if(old===undefined)delete process.env.VCPCHAT_UPDATE_PROFILE_PROOF;
+        else process.env.VCPCHAT_UPDATE_PROFILE_PROOF=old;
+    });
+    Object.defineProperty(process,'resourcesPath',{configurable:true,value:home});
+    fs.writeFileSync(path.join(home,'vcp-runtime-closure.json'),JSON.stringify({buildId:'fixture'}));
+    process.env.VCPCHAT_UPDATE_PROFILE_PROOF=profileProof(profile);
+    const check=(session,signer)=>checkStartup({profile,buildId:'fixture',nativeSyncLifecycle:{ready:Promise.resolve({
+        getSessionStatus:async()=>session,dailySigner:()=>signer
+    })}});
+    const session={authenticated:true,read:true};
+    assert.deepEqual(await check(session,{fingerprint:'private',deviceId:'private'}),{pairedCore:'authenticated',dailySigner:'enrolled'});
+    assert.deepEqual(await check(session,null),{pairedCore:'authenticated'});
+    assert.deepEqual(await check(session,{revokeOnly:true}),{pairedCore:'authenticated',dailySigner:'revoke-only'});
+    await assert.rejects(check({authenticated:false},{}),/尚未恢复认证/);
+});

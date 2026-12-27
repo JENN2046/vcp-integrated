@@ -78,4 +78,27 @@ function resolveDesktopProfile(options) {
     return profile;
 }
 
-module.exports = { desktopProfile, resolveDesktopProfile, profileProof };
+// Keep the synchronous safeStorage prompt distinct from a lost pairing.
+// This transient progress signal is never evidence of a successful launch.
+function duringKeychainAccess(read, env = process.env, platform = process.platform) {
+    const id = env.VCPCHAT_BOOTSTRAP_OPERATION_ID;
+    const root = env.VCPCHAT_STATE_DIR;
+    if (platform !== 'darwin' || !env.VCPCHAT_UPDATE_PROFILE_PROOF || !root || !path.isAbsolute(root) ||
+        !/^mac-(?:upgrade|restore)-[a-z0-9-]{1,80}$/i.test(id)) return read();
+    const file = path.join(root, 'keychain-' + id + '.json');
+    let published = false;
+    try {
+        require('./launch-protocol').writeJsonAtomic(file, {
+            operationId: id, buildId: env.VCPCHAT_BUILD_ID, pid: process.pid
+        });
+        published = true;
+    } catch { /* Failure to report progress cannot prevent authentication. */ }
+    try { return read(); }
+    finally {
+        if (published) {
+            try { fs.unlinkSync(file); } catch { /* The launch receipt takes precedence. */ }
+        }
+    }
+}
+
+module.exports = { desktopProfile, resolveDesktopProfile, profileProof, duringKeychainAccess };

@@ -137,6 +137,14 @@
       </header>
 
       <div v-if="selectedAgent" class="memo-body">
+        <div class="effort-setting">
+          <UiField :label="selectedAgent + ' 的摘要推理强度'">
+            <UiSelect v-model="selectedEffort" :disabled="saving || generating" aria-label="摘要推理强度">
+              <option v-for="(label, value) in effortLabels" :key="value" :value="value">{{ label }}</option>
+            </UiSelect>
+          </UiField>
+          <p class="helper">点击「保存配置」后应用于该角色的自动和手动摘要。日常聊天和其他角色保持原设置。</p>
+        </div>
         <div v-if="generationStatus?.running" class="generation-progress" role="status" aria-live="polite">
           <div class="generation-progress-title">
             <span class="material-symbols-outlined spinning">progress_activity</span>
@@ -162,6 +170,21 @@
           <span>来源消息：{{ currentMemo?.sourceMessageCount ?? '-' }} 条</span>
           <span>范围：{{ currentMemo?.sourceFirstTimestamp || '-' }} → {{ currentMemo?.sourceLastTimestamp || '-' }}</span>
         </div>
+        <section v-if="usage" class="usage-panel" aria-label="最近一次摘要用量">
+          <div class="usage-head">
+            <strong>最近一次摘要用量</strong>
+            <span>{{ currentMemo?.model }} · {{ effortLabels[usage.requestedEffort || ''] }} · {{ usage.calls }} 次请求 · {{ (usage.durationMs / 1000).toFixed(2) }} 秒</span>
+          </div>
+          <dl class="usage-grid">
+            <div><dt>输入 Token</dt><dd>{{ number(usage.inputTokens) }}</dd></div>
+            <div><dt>其中缓存</dt><dd>{{ number(usage.cachedInputTokens) }}</dd></div>
+            <div><dt>输出 Token</dt><dd>{{ number(usage.outputTokens) }}</dd></div>
+            <div><dt>其中推理</dt><dd>{{ number(usage.reasoningTokens) }}</dd></div>
+            <div><dt>合计 Token</dt><dd>{{ number(usage.inputTokens == null || usage.outputTokens == null ? null : usage.inputTokens + usage.outputTokens) }}</dd></div>
+          </dl>
+          <small class="helper">按模型回执汇总所有分段和合并请求。缓存与推理已计入各自总量。</small>
+        </section>
+        <p v-else class="helper">暂无用量记录，下次摘要生成后显示。</p>
         <UiTextarea v-model="memoDraft" rows="18" :disabled="generating" placeholder="当前 Agent 尚无摘要。可人工填写或点击生成摘要。" />
       </div>
       <div v-else class="empty-state">尚无 OneRing Agent 数据，或请选择一个 Agent。</div>
@@ -181,6 +204,7 @@ import UiSelect from '@/components/ui/UiSelect.vue'
 import UiTextarea from '@/components/ui/UiTextarea.vue'
 import type { OneRingConfig, OneRingMemoAgent, OneRingMemoGenerationStatus } from '@/types/api.system'
 import { showMessage } from '@/utils'
+import { effortLabels } from '@/utils/effortLabels'
 
 const defaultConfig: OneRingConfig = {
   enabled: true,
@@ -213,6 +237,17 @@ const generationStatus = ref<OneRingMemoGenerationStatus | null>(null)
 const memoSaving = ref(false)
 let generationPollTimer: ReturnType<typeof setTimeout> | null = null
 const currentMemo = computed(() => agents.value.find(item => item.agentName === selectedAgent.value)?.memo || null)
+const usage = computed(() => currentMemo.value?.usage)
+const number = (value: number | null) => value == null ? '未返回' : value.toLocaleString('zh-CN')
+const selectedEffort = computed({
+  get: () => draft.value.memo.reasoningEffortByAgent?.[selectedAgent.value] || '',
+  set(value: string) {
+    const settings = { ...draft.value.memo.reasoningEffortByAgent }
+    if (value) settings[selectedAgent.value] = value
+    else delete settings[selectedAgent.value]
+    draft.value.memo.reasoningEffortByAgent = settings
+  },
+})
 const generating = computed(() => Boolean(generationStatus.value?.running))
 const generationProgressPercent = computed(() => {
   const status = generationStatus.value
@@ -278,8 +313,10 @@ async function saveConfig() {
     const response = await systemApi.saveOneRingConfig(normalizeDraft(), {}, { showLoader: false })
     draft.value = structuredClone(response.config)
     showMessage(response.message || 'OneRing 配置已保存', 'success')
+    return true
   } catch (error) {
     showMessage(`保存配置失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+    return false
   } finally {
     saving.value = false
   }
@@ -352,7 +389,7 @@ async function generateMemo() {
   const agentName = selectedAgent.value
   if (!agentName || generating.value) return
   try {
-    await saveConfig()
+    if (!await saveConfig()) return
     const response = await systemApi.generateOneRingMemo(agentName, {}, { showLoader: false })
     generationStatus.value = response.status || null
     showMessage(response.message || '摘要任务已启动', 'success')
@@ -392,6 +429,14 @@ onUnmounted(stopGenerationPolling)
 .section-header { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-3); }
 .agent-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .memo-body { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-4); }
+.effort-setting, .usage-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.effort-setting > :first-child { min-width: min(100%, 220px); }
+.effort-setting p { flex: 1 1 240px; margin: 0; line-height: 1.6; }
+.usage-panel { padding: var(--space-3); border: 1px solid var(--border-color); border-radius: var(--radius-md); background: color-mix(in srgb, var(--highlight-text) 4%, transparent); }
+.usage-head { justify-content: space-between; }
+.usage-head span, .usage-grid dt { color: var(--secondary-text); font-size: var(--font-size-helper); }
+.usage-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(110px,1fr)); gap: var(--space-3); margin: var(--space-3) 0; }
+.usage-grid dd { margin: 4px 0 0; font-size: 1.16em; font-weight: 600; font-variant-numeric: tabular-nums; }
 .memo-meta { display: flex; flex-wrap: wrap; gap: 8px 18px; }
 .generation-progress { display: flex; flex-direction: column; gap: 9px; padding: 14px; border: 1px solid color-mix(in srgb, var(--highlight-text) 48%, var(--border-color)); border-radius: var(--radius-md); background: color-mix(in srgb, var(--highlight-text) 8%, transparent); }
 .generation-progress-title { display: flex; align-items: center; gap: 8px; color: var(--highlight-text); }

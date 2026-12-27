@@ -6,7 +6,14 @@ function readHealth(core, fingerprint) {
     const result = { authority: 'unverified', responsibilities: 'unavailable' };
     try {
         const admission = core.remote.trustedHuman?.admission;
-        if (admission && fingerprint)
+        const domain=core.commitments;
+        if(domain?.daily){
+            const {registry,profile,devices}=domain.daily;
+            const registered=registry.snapshot().clients.filter(c=>c.implementationProfileId===profile &&
+                domain.validSigner(c.clientEnrollmentId,'desktop:'+c.r3DeviceId,domain.daily.ownerId));
+            result.signers={configured:devices.size,active:registered.length};
+            result.authority=registered.length?'enrolled':'not-enrolled';
+        } else if (admission && fingerprint)
             result.authority = admission.store.enrollmentStatus(fingerprint, 'vcp_chat.c2.r3');
         if (core.commitments?.device) {
             if (result.authority==='not-enrolled' && admission.store.snapshot().clients.some(client =>
@@ -36,12 +43,16 @@ function readHealth(core, fingerprint) {
             if (!p) continue;
             if (p.state==='unknown' || p.unresolved) counts.unconfirmed++;
             if (p.policy.until<=now) { counts.expired++; continue; }
+            const grant=core.commitments.daily && core.commitments.store.prior(p.renewal||p.grant);
+            if (core.commitments.daily && (!grant || !core.commitments.validSigner(grant.controller,grant.principal,item.owner))) {
+                counts.blocked++;continue;
+            }
             if (result.authority!=='enrolled' || p.state==='blocked') { counts.blocked++; continue; }
             if(row.due!=null && Number.isSafeInteger(p.policy.until))until=Math.max(until,p.policy.until);
             if (row.due!=null && (counts.nextDue===null || row.due<counts.nextDue)) counts.nextDue=row.due;
         }
         result.responsibilities=counts;
-        if(result.authority==='enrolled')until=Math.max(until,core.commitments.progress?.activity?.backgroundUntil()||0);
+        if(core.commitments.daily || result.authority==='enrolled')until=Math.max(until,core.commitments.progress?.activity?.backgroundUntil()||0);
         if(until)result.backgroundUntil=until;
     } catch { /* Read failure cannot produce a positive health claim. */ }
     return result;

@@ -30,18 +30,29 @@ const server = require('./apps/server/package-lock.json').packages;
 const deps = 'apps/desktop/node_modules';
 mkdirSync(deps + '/@vcp', { recursive: true });
 symlinkSync('../../../../packages/core-rules', deps + '/@vcp/core-rules');
-for (const name of ['axios', 'cheerio', 'turndown']) {
+for (const name of ['axios', 'cheerio', 'turndown', 'ignore', 'diff-match-patch']) {
     const key = 'node_modules/' + name;
     const locked = desktop[key];
     assert.ok(locked?.integrity && server[key]?.version === locked.version &&
         server[key].integrity === locked.integrity, 'Desktop and server lock entries differ for ' + name);
     symlinkSync('../../server/' + key, deps + '/' + name);
 }
+// Same worker dependencies as scripts/unified/assemble.sh. The Core worker
+// uses the server lock, not a desktop Electron installation.
+mkdirSync(deps + '/@eslint', {recursive:true});
+for (const name of ['eslint', '@eslint/js', 'globals']) {
+    const key = 'node_modules/' + name;
+    assert.ok(server[key]?.integrity && !server[key].dev, 'Missing runtime dependency ' + name);
+    symlinkSync((name.includes('/') ? '../' : '') + '../../server/' + key, deps + '/' + name);
+}
 JS
     node apps/desktop/scripts/build-shared-renderer-rules.cjs
 )
 # Dependencies install from the committed locks. The archive carries the relative links.
+node -e "require('node:assert/strict').equal(require('./apps/desktop/node_modules/@babel/parser/package.json').version, require('./apps/desktop/package-lock.json').packages['node_modules/@babel/parser'].version)"
 assets=(
+  apps/desktop/VCPDistributedServer/Plugin/ProjectForge/bin/linux-x64/projectforge_indexer
+  apps/desktop/node_modules/@babel/parser/{package.json,lib/index.js,bin/babel-parser.js,LICENSE}
   apps/server/rust-vexus-lite/vexus-lite.linux-x64-gnu.node
   apps/server/Plugin/DailyNoteSearcher/DailyNoteSearcher-x86_64-unknown-linux-gnu
   apps/server/Plugin/NativeSync/mobile-dist
@@ -51,6 +62,7 @@ assets=(
 )
 for asset in "${assets[@]}"; do
     [[ -e "$asset" && ! -L "$asset" ]]
+    mkdir -p "$stage/$(dirname "$asset")"
     cp -a -- "$asset" "$stage/$(dirname "$asset")/"
 done
 

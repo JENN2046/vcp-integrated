@@ -153,7 +153,8 @@ class RemoteAccess {
         const advertised = req => ({ ...server, serverUrl: origin(req) });
         router.use((req, res, next) => {
             // The only proxy trusted for this surface is the colocated TLS terminator.
-            if (!protectedHttps(req) || (!req.socket.encrypted && req.get('x-forwarded-proto') !== 'https') ||
+            const ownerIngress = !mobile && this.dailyAdmin?.verify(req);
+            if ((!ownerIngress && !protectedHttps(req)) || (!req.socket.encrypted && req.get('x-forwarded-proto') !== 'https') ||
                 !origin(req)) return next(failure('HTTPS_REQUIRED', 403));
             if (req.get('origin') && req.get('origin') !== origin(req) ||
                 mobile && !['GET', 'HEAD'].includes(req.method) && req.get('origin') !== origin(req)) {
@@ -184,7 +185,17 @@ class RemoteAccess {
                 router.get('/r3-admin/session', r3Admin.status);
                 router.post('/r3-admin/logout', r3Admin.logout);
             }
-            if (this.trustedHuman || this.isolatedEnrollment) router.use(this.trustedHuman?.mountPath || '/human-client', (req, res, next) => {
+            if (this.trustedHuman || this.isolatedEnrollment || this.dailySigners) router.use(this.trustedHuman?.mountPath || '/human-client', (req, res, next) => {
+                if (this.dailySigners && origin(req) === this.dailySigners.origin) {
+                    const actor = authorize(req, workspace, 'read');
+                    authorize(req, workspace, 'execute');
+                    const selected = this.dailySigners.routers.get(actor.deviceId);
+                    if (!selected || req.get('x-vcp-core-storage-id') !== this.core.store.storageId)
+                        return next(failure('TRUSTED_CLIENT_NOT_PROVISIONED', 403));
+                    if (this.dailySigners.revokeOnly && !req.path.startsWith('/sessions/'))
+                        return next(failure('TRUSTED_CLIENT_NOT_PROVISIONED',403));
+                    return selected.router(req, res, next);
+                }
                 if (!this.trustedHuman) return next(failure('TRUSTED_CLIENT_NOT_PROVISIONED',403));
                 if (origin(req) !== this.url.origin) return next(failure('TRUSTED_CLIENT_ORIGIN_MISMATCH', 403));
                 if (this.trustedHuman.deviceId) {
@@ -227,7 +238,14 @@ class RemoteAccess {
             router.get('/session', (req, res) => {
                 const actor = authorize(req, workspace, 'read');
                 const scopes = JSON.parse(find(req).scopes);
-                res.json({ deviceId: actor.deviceId, workspace, wsTicketVersion: 1, permissions: scopes.filter(scope => scope.startsWith('shared:' + workspace + ':')).map(scope => scope.split(':').at(-1)) });
+                const daily = this.dailySigners;
+                const slot = daily?.devices.get(actor.deviceId);
+                const responsibilitySigner = slot && origin(req) === daily.origin && scopes.includes('shared:'+workspace+':execute')
+                    ? {profile:daily.profile, ownerId:daily.ownerId, fingerprint:slot.fingerprint,
+                        ...(daily.revokeOnly && {revokeOnly:true})} : null;
+                const pairedAdmin = this.pairedAdmin && this.dailyAdmin?.origin === origin(req)
+                    ? { enabled:true, owner:Boolean(this.ownerRole(find(req))) } : null;
+                res.json({ ...(pairedAdmin && {pairedAdmin}), ...(responsibilitySigner && {responsibilitySigner}), deviceId: actor.deviceId, workspace, wsTicketVersion: 1, permissions: scopes.filter(scope => scope.startsWith('shared:' + workspace + ':')).map(scope => scope.split(':').at(-1)) });
             });
             router.post('/:workspace/ws-ticket', exchange, (req, res) => {
                 // Unlike existing Core APIs, the derived-credential endpoint

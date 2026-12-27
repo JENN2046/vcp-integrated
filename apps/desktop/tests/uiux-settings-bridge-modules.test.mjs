@@ -1078,8 +1078,10 @@ test('话题总结模型复用 Agent 下拉并将 body portal 提升到全局设
     const owner = read(path.join(settingsDir, 'agent-model-picker.js'));
     const picker = read(path.join(root, 'modules', 'uiux', 'generated', 'primitives', 'agent-model-picker.js'));
 
-    assert.match(owner, /inputId:\s*'topicSummaryModel'/);
-    assert.match(owner, /triggerId:\s*'openTopicSummaryModelSelectBtn'/);
+    assert.match(owner, /querySelectorAll\('button\[data-model-input\]'\)/);
+    assert.match(owner, /inputId = trigger\.dataset\.modelInput/);
+    assert.match(owner, /triggerId: trigger\.id/);
+    assert.match(read(path.join(root,'modules/settings/schema/advanced-features.js')), /chatModel\('topicSummaryModel'/);
     assert.match(owner, /portalZIndex:\s*'calc\(var\(--vcp-ui-z-overlay,\s*1400\)\s*\+\s*1\)'/);
     assert.match(owner, /inputId:\s*'groupUnifiedModelInput'/);
     assert.match(owner, /triggerId:\s*'openGroupModelSelectBtn'/);

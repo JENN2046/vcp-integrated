@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {randomUUID}=require('node:crypto');
 const {BOX,wait}=require('./fixtures/coreSingleHarness.cjs');
-const {setup}=require('./fixtures/commitmentSession.cjs');
+const {setup,aliasOwner}=require('./fixtures/commitmentSession.cjs');
 const {readHealth}=require(BOX+'/modules/commitments/health');
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 test.after(async()=>{
@@ -23,7 +23,7 @@ async function scenario(t,answers){
     ctx.VCP_CORE_R3_NATIVE_SPACE=ctx.VCP_CORE_R3_HOME;
     ctx.VCP_CORE_R3_REVIEW_MODEL='review';
     const item=()=>f.core.commitments.progress.activity.get('nobao');
-    const works=()=>f.core.store.db.prepare("SELECT * FROM works WHERE principal GLOB 'r3:activity:*'").all();
+    const works=()=>f.core.store.db.prepare("SELECT * FROM works WHERE principal GLOB 'r3:activity:*' ORDER BY created_at,rowid").all();
     const health=()=>readHealth(f.core,ctx.VCP_CORE_R3_FINGERPRINT);
     const restart=async()=>{await f.restart();mount();};
     const command=(kind,args={})=>({kind,operationId:randomUUID(),expected:item()?.version||0,
@@ -297,25 +297,6 @@ test('a personal rest survives Core restart and returns once on the original clo
     assert.ok(!JSON.stringify([works(),item()]).includes(marker));
 });
 
-async function aliasOwner(t,env){
-    const manager=env.f.core.local.configValidator.agentManager;
-    const alias='SynthOwner',file='synthetic-persona.txt';
-    const dir=fs.mkdtempSync(require('node:os').tmpdir()+'/persona-');
-    const original=manager.agentDir;
-    const marker='SYNTHETIC_PERSONA_'+randomUUID();
-    assert.equal(manager.isAgent(alias),false);
-    manager.setAgentDir(dir);
-    manager.agentMap.set(alias,file);
-    t.after(()=>{
-        manager.promptCache.delete(alias);manager.agentMap.delete(alias);
-        manager.setAgentDir(original);fs.rmSync(dir,{recursive:true,force:true});
-    });
-    const replace=text=>{fs.writeFileSync(dir+'/'+file,text);manager.promptCache.delete(alias);};
-    replace(marker);
-    await env.f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',systemPrompt:'{{agent:'+alias+'}}'},
-        version:env.f.core.local.ownerRecord('agent','nobao').version},()=>{});
-    return {alias,marker,replace};
-}
 test('a newly signed personal opening uses the native persona once, keeping the original read scope',async t=>{
     const env=await scenario(t,[read('R1'),quiet]);
     const {alias,marker}=await aliasOwner(t,env);
@@ -1067,12 +1048,16 @@ function mountNoteTimer(f,pm,now=Date.now){
     core.runner.scheduleTimed=(...args)=>tasks.scheduleNative(...args);
     return tasks;
 }
-for(const behavior of ['deliver','revoke','alter'])test('owner timer after restart: '+behavior,async t=>{
+for(const behavior of ['deliver','revoke','alter','disable','reopen','incremental'])test('owner timer after restart: '+behavior,async t=>{
     const due=Date.now()+30000;
     const args={command:'ReplyToTopic',message:'scheduled note',timely_contact:new Date(due).toISOString()};
     const {f,pm,act,grant,command,item,restart,a,works}=await ownerScenario(t,[nativeCall('TopicSponsor',args),quiet]);
     const {queue}=mountNoteTimer(f,pm);
-    await act({...grant(),nativeOwner:true,share:true});
+    if(behavior==='incremental'){
+        await act({...grant(null),nativeOwner:true});
+        await act(command('activityShare',{share:true}));
+        await act(command('activityWindow',{at:Date.now()+600}));
+    }else await act({...grant(),nativeOwner:true,share:true});
     await wait(()=>item().outcome,'scheduled note');
     assert.equal(item().outcome,'quiet',works()[0]?.error_code||'');
     const files=fs.readdirSync(queue);
@@ -1081,6 +1066,10 @@ for(const behavior of ['deliver','revoke','alter'])test('owner timer after resta
     assert.equal(f.core.store.head(a.key),0);
     await restart();
     const tasks=mountNoteTimer(f,pm,()=>due+5000);
+    const delivery=behavior==='deliver'||behavior==='incremental';
+    if(behavior==='disable'||behavior==='reopen')await act(command('activityShare',{share:false}));
+    if(behavior==='reopen')await act(command('activityShare',{share:true}));
+    if(behavior==='incremental')await act(command('activityRenew',{until:item().policy.until+30000}));
     if(behavior==='revoke')await act(command('activityRevoke'));
     if(behavior==='alter'){
         task.tool_call.arguments.message='changed';
@@ -1090,8 +1079,8 @@ for(const behavior of ['deliver','revoke','alter'])test('owner timer after resta
     await tasks.execute(task.taskId);
     const rows=f.core.store.db.prepare('select role,content from messages where conversation_id=?').all(a.key);
     const result=JSON.parse(fs.readFileSync(f.directory+'/timed-results/'+files[0]));
-    assert.equal(result.state,behavior==='deliver'?'returned':'rejected',JSON.stringify(result));
-    assert.equal(rows.length,behavior==='deliver'?1:0);
+    assert.equal(result.state,delivery?'returned':'rejected',JSON.stringify(result));
+    assert.equal(rows.length,delivery?1:0);
     if(rows.length)assert.equal(rows[0].content,'scheduled note');
     assert.equal(works().length,1);
 });
@@ -1209,4 +1198,1180 @@ for(const external of [false,true])test('wake continuity: own update of the inje
         assert.equal(provider.calls.length,2);
     }
     assert.ok(!JSON.stringify([works(),item()]).includes(replace));
+});
+
+async function wakeSources(t,env){
+    const {pm,f,grantMemory}=env;
+    const {alias,replace}=await aliasOwner(t,env);
+    const base=f.root+'/wake-sources';
+    fs.mkdirSync(base);
+    const old={};
+    for(const k of ['ONERING_NATIVE_STATE_DIR','VCP_TIMELINE_NATIVE_STATE_DIR']){
+        old[k]=process.env[k];process.env[k]=base;
+    }
+    grantMemory({nobao:alias,someoneElse:'other'});
+    fs.mkdirSync(env.notes+'/'+alias);
+    const db=require(BOX+'/Plugin/OneRing/OneRingDB');
+    const ring=require(BOX+'/Plugin/OneRing/OneRing');
+    const timeline=require(BOX+'/Plugin/VCPTimeLine/VCPTimeLine');
+    fs.writeFileSync(base+'/OneRingConfig.json',JSON.stringify({enabled:true,maxContextBlocks:2,memo:{enabled:true}}));
+    ring.initialize({ONERING_RECORD_ONLY:false,ONERING_ALLOW_CONTEXT_PATCH:''});
+    for(const [name,mod] of [['OneRing',ring],['VCPTimeLine',timeline]]){
+        pm.plugins.set(name,{name});pm.messagePreprocessors.set(name,mod);
+    }
+    t.after(()=>{
+        ring.shutdown();
+        for(const name of ['OneRing','VCPTimeLine']){pm.plugins.delete(name);pm.messagePreprocessors.delete(name);}
+        for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+    });
+    const row=(who,role,content)=>db.insertMessage(who,{role,senderName:who,frontendSource:'VCPChat',timestamp:'2026-12-17 10:00:00',content});
+    row(alias,'user','TOO_OLD');row(alias,'user','OWNER_CHAT {{Date}}');row(alias,'assistant','OWNER_REPLY');
+    row('other','user','FOREIGN_CHAT');
+    fs.mkdirSync(base+'/memo');
+    for(const name of [alias,'other'])fs.writeFileSync(base+'/memo/'+name+'.json',JSON.stringify({agentName:name,summary:name===alias?'OWNER_MEMO':'FOREIGN_MEMO'}));
+    fs.writeFileSync(base+'/timeline_summaries.json',JSON.stringify({[alias]:{'2026-11':'OWNER_MONTH'},other:{'2026-11':'FOREIGN_MONTH'}}));
+    const template=who=>'[[OneRing::'+who+'::VCPChat::Live]]\n[[OneRingMemo::'+who+']]\n[[VCPTimeLineSummary::'+who+']]';
+    replace('Synthetic\n'+template('other')+'\n'+template(alias));
+    return {db,alias,template,replace};
+}
+
+test('signed personal wake reads native chat, memo and monthly summaries without a chat turn or foreign text',async t=>{
+    const env=await ownerScenario(t,[quiet]);
+    const {db,alias}=await wakeSources(t,env);
+    await env.start();
+    await wait(()=>env.item().outcome,'wake recall');
+    assert.equal(env.item().outcome,'quiet');
+    const body=env.provider.calls[0];
+    assert.deepEqual(body.messages.map(m=>m.role),['system']);
+    const text=body.messages[0].content;
+    const ctx=JSON.parse(text.split('\n').at(-1));
+    assert.equal(ctx.recentSummary,'OWNER_MEMO');
+    assert.deepEqual(ctx.recentConversation.map(x=>x.text),['OWNER_CHAT {{Date}}','OWNER_REPLY']);
+    assert.match(ctx.monthlyTimeline,/OWNER_MONTH/);
+    assert.doesNotMatch(text,/FOREIGN_|TOO_OLD|\[\[OneRing|\[\[VCPTimeLine/);
+    assert.equal(db.getRecentMessages(alias,20).length,3);
+    assert.equal(db.getDb(alias).prepare('SELECT count(*) n FROM postTurns').get().n,0);
+    assert.doesNotMatch(JSON.stringify([env.works(),env.item()]),/OWNER_(CHAT|MEMO|MONTH)/);
+});
+test('a temporary read-only wake cannot expand even an exact alias memory declaration',async t=>{
+    const env=await ownerScenario(t,[quiet]);
+    await wakeSources(t,env); await env.open();
+    await wait(()=>env.item().outcome,'limited recall');
+    assert.equal(env.item().outcome,'quiet');
+    assert.doesNotMatch(JSON.stringify(env.provider.calls),/OWNER_(CHAT|MEMO|MONTH)|FOREIGN_|\[\[OneRing/);
+});
+test('personal wake never substitutes a foreign alias or creates missing conversation databases',async t=>{
+    const env=await ownerScenario(t,[quiet]);
+    const {db,replace,template}=await wakeSources(t,env);
+    assert.deepEqual(db.getRecentMessages('missing',1,undefined,{readOnly:true}),[]);
+    assert.ok(!fs.existsSync(process.env.ONERING_NATIVE_STATE_DIR+'/data/missing.db'));
+    replace('Synthetic\n'+template('other'));
+    await env.start();await wait(()=>env.item().outcome,'unbound source');
+    assert.equal(env.item().outcome,'quiet');
+    assert.doesNotMatch(JSON.stringify(env.provider.calls),/FOREIGN_|OWNER_(CHAT|MEMO|MONTH)|\[\[OneRing/);
+});
+
+for (const failedBoot of [true,false]) test(failedBoot ?
+    'project startup refusal before send allows the owner to continue' :
+    'loss after project creation begins remains unconfirmed', async t=>{
+    const env=await ownerScenario(t,[nativeCall('ProjectForge',{command:'ListFiles'}),quiet]);
+    const {f,pm,provider}=env;
+    const dir=BOX+'/Plugin/ProjectForge';
+    const root=f.core.commitments.progress.space=fs.mkdtempSync(f.root+'/sample-project-');
+    const values={VCP_CORE_R3_NATIVE_OWNER:'nobao',VCP_CORE_R3_NATIVE_SPACE:root,VCP_CORE_DATA_DIR:f.directory,
+        ...(failedBoot && {PF_SERVICE_BINARY:root+'/does-not-exist'})};
+    for(const [key,value] of Object.entries(values)){
+        const original=process.env[key];
+        process.env[key]=value;
+        t.after(()=>{if(original===undefined)delete process.env[key];else process.env[key]=original;});
+    }
+    const mod=require.resolve(dir+'/index.cjs');
+    delete require.cache[mod];
+    const service=require(mod);
+    pm.plugins.set('ProjectForge',JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')));
+    pm.serviceModules.set('ProjectForge',{module:service});
+    const forge=require('../../apps/desktop/VCPDistributedServer/Plugin/ProjectForge/ProjectForgeService');
+    const original=forge.processToolCall;
+    let sent=0;
+    if(!failedBoot)forge.processToolCall=async args=>{
+        assert.equal(args.command,'CreateProject');
+        sent++;
+        throw Object.assign(new Error('response lost'),{code:'TOOL_NOT_SENT'});
+    };
+    t.after(async()=>{
+        forge.processToolCall=original;
+        pm.plugins.delete('ProjectForge');pm.serviceModules.delete('ProjectForge');
+        await service.shutdown();await forge.cleanup();delete require.cache[mod];
+    });
+    await env.start();
+    await wait(()=>env.item().outcome,'verify project startup');
+    const row=f.core.store.db.prepare("SELECT status,error_code FROM work_invocations WHERE plugin_name='ProjectForge'").get();
+    if(failedBoot){
+        assert.equal(row.error_code,'TOOL_NOT_SENT');
+        assert.equal(env.item().outcome,'quiet');
+        assert.equal(provider.calls.length,2);
+    }else{
+        assert.equal(sent,1);
+        assert.equal(env.item().outcome,'unknown');
+        assert.equal(row.status,'unknown');
+        assert.equal(provider.calls.length,1);
+    }
+});
+
+async function personalProject(t,answers){
+    const env=await ownerScenario(t,answers);
+    const {pm,f}=env;
+    const root=f.core.commitments.progress.space=fs.mkdtempSync(f.root+'/creative-');
+    const values={VCP_CORE_R3_NATIVE_OWNER:'nobao',VCP_CORE_R3_NATIVE_SPACE:root,VCP_CORE_DATA_DIR:f.directory};
+    for(const [key,value] of Object.entries(values)){
+        const original=process.env[key];process.env[key]=value;
+        t.after(()=>{if(original===undefined)delete process.env[key];else process.env[key]=original;});
+    }
+    for(const name of ['ProjectForge','ToolQuery']){
+        const dir=BOX+'/Plugin/'+name;
+        const mod=require.resolve(dir+(name==='ProjectForge'?'/index.cjs':'/index.js'));
+        delete require.cache[mod];
+        const service=require(mod);
+        service.initialize?.({},{pluginManager:pm});
+        pm.plugins.set(name,JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')));
+        pm.serviceModules.set(name,{module:service});
+        t.after(async()=>{
+            pm.plugins.delete(name);pm.serviceModules.delete(name);
+            await service.shutdown?.();delete require.cache[mod];
+        });
+    }
+    return {...env,root,creative:()=>({...env.grant(850),nativeOwner:true,project:root})};
+}
+
+test('personal project permission binds the actual workspace and cannot widen an existing grant',async t=>{
+    const {root,creative,act,grant,command,control,a,call,item}=await personalProject(t,[]);
+    await assert.rejects(act({...grant(null),project:root}));
+    await assert.rejects(act({...creative(),project:root+'/other'}));
+    const req={...creative(),at:null};
+    await assert.rejects(control(a,req,async body=>{
+        const result=await call(a,'responsibilities',body);
+        assert.match(require('../../apps/desktop/modules/services/trustedConversation/activity.cjs')
+            .explain(result.decision).join('\n'),/隔离实验/);
+        result.decision.policy.project=root+'/other';
+        return result;
+    }));
+    await act(req);
+    assert.equal(item().policy.project,root);
+    await assert.rejects(act({...req,project:undefined}));
+    await assert.rejects(act(command('activityRenew',{project:root,until:Date.now()+86400000})));
+    await act(command('activityPause'));await act(command('activityResume'));
+    await act(command('activityRevoke'));
+});
+
+// A new native module. There is deliberately no R3 tag, describeScope,
+// command switch in PersonalTurn, or manifest copy for ToolQuery.
+async function nativeReader(t,answers){
+    const env=await personalProject(t,answers);
+    const {pm,f}=env;
+    const file=f.directory+'/native-capability-grants.json';
+    const register=targets=>{
+        const doc=JSON.parse(fs.readFileSync(file));
+        doc.agents.nobao.collections=targets;
+        fs.writeFileSync(file,JSON.stringify(doc));
+    };
+    register(['plants']);
+    const runtime=require(BOX+'/modules/requestExecutionContext');
+    const hits=[];
+    const service={
+        assertCoreAuthority(args){
+            const authority=runtime.currentCoreNativeAuthority();
+            authority.assert('collections',args.collection);
+            return {access:'read'};
+        },
+        processToolCall(args){
+            const scope=pm.requestToolScope();
+            if(runtime.currentResearch())assert.equal(scope,runtime.currentResearch().toolScope);
+            hits.push([runtime.currentCoreNativeAuthority().agentId,args.collection]);
+            return {status:'success', result:'BOTANY_42'};
+        }
+    };
+    function install(name,overrides={},mod=service){
+        pm.plugins.set(name,{name,displayName:name,description:'植物图鉴',pluginType:'hybridservice',
+            communication:{protocol:'direct'},capabilities:{invocationCommands:[{command:'Lookup',description:'植物图鉴，collection 指定资料集。'}]},...overrides});
+        pm.serviceModules.set(name,{module:mod});
+        t.after(()=>{pm.plugins.delete(name);pm.serviceModules.delete(name);});
+    }
+    install('FieldGuide');
+    install('DisabledGuide',{agentCallable:false});
+    install('RemoteGuide',{isDistributed:true});
+    install('ExternalGuide',{pluginSource:'external'});
+    install('UnboundGuide',{},{processToolCall:service.processToolCall});
+    install('HiddenGuide',{},{...service,describeScope:()=>null});
+    return {...env,register,hits,install};
+}
+
+test('native discovery: ordinary chat and autonomous activity share a new authorized direct tool',async t=>{
+    const call=nativeCall('FieldGuide',{command:'Lookup',collection:'plants'});
+    const answers=[call,'chat complete'];
+    const {hits,start,item,send,a,provider}=await nativeReader(t,answers);
+    await send(a,'look up a plant');
+    assert.deepEqual(hits,[['nobao','plants']]);
+    answers.push(nativeCall('ToolQuery',{mode:'list',keyword:'植物'}),
+        nativeCall('ToolQuery',{targetTool:'FieldGuide',detail:'full'}),call,quiet);
+    const offset=provider.calls.length;
+    await start();
+    await wait(()=>item().outcome,'new tool returned');
+    const turns=provider.calls.slice(offset);
+    assert.match(turns[0].messages[0].content,/FieldGuide/);
+    assert.match(JSON.stringify(turns[1].messages.at(-1)),/FieldGuide/);
+    assert.match(JSON.stringify(turns[2].messages.at(-1)),/collection/);
+    assert.match(JSON.stringify(turns[3].messages.at(-1)),/BOTANY_42/);
+    assert.doesNotMatch(JSON.stringify(turns),/(Disabled|Remote|External|Unbound|Hidden)Guide/);
+    assert.deepEqual(hits,[['nobao','plants'],['nobao','plants']]);
+    assert.equal(item().outcome,'quiet');
+});
+async function activitySwitch(f,a){
+    const desktop=await f.pair('desktop',['read','execute','config']);
+    const headers={authorization:'Bearer '+desktop.token,'x-vcp-core-storage-id':f.core.store.storageId};
+    return async(enabled,expected)=>{
+        const operationId=randomUUID();
+        const response=await f.request('/core/api/'+f.workspace+'/'+a.key+'/activity',
+            {headers,body:{enabled,expected,operationId}});
+        const receipt=await response.json();
+        assert.equal(response.status,200,receipt.error?.code);
+        assert.equal(receipt.operationId,operationId);
+        assert.equal(receipt.state,enabled?'enabled':'paused');
+    };
+}
+test('activity switch: preserve an existing rest, pause across restart and resume only once',async t=>{
+    const {f,a,start,provider,item,restart,works}=await personalProject(t,[restChoice,quiet]);
+    await start();
+    await wait(()=>item().outcome==='rest','original choice');
+    const {last,event,id}=item();
+    const toggle=await activitySwitch(f,a);
+    await toggle(false,1);
+    await restart();
+    assert.equal(item().state,'paused');
+    await toggle(true,2);
+    assert.deepEqual(item().last,last);
+    assert.deepEqual(item().event,event);
+    assert.equal(item().id,id);
+    assert.equal(provider.calls.length,1);
+    assert.equal(works().length,1);
+    await toggle(false,3);
+});
+if(process.env.R3_GUIDE_TEST_ADAPTER)test('live native discovery: find a new resource by purpose', {timeout:125000},async t=>{
+    const model=require(process.env.R3_GUIDE_TEST_ADAPTER);
+    const {hits,f,a,item,provider,works}=await nativeReader(t,[]);
+    let seen=false;
+    provider.setReply((body,res)=>{
+        if(provider.calls.length>5)return res.writeHead(503).end();
+        if(JSON.stringify(body.messages.at(-1)).includes('BOTANY_42'))seen=true;
+        return model(body,res,'guide'+provider.calls.length);
+    });
+    await (await activitySwitch(f,a))(true,0);
+    for(let i=0;i<1100 && !item().outcome;i++)await sleep(100);
+    const calls=works()[0];
+    assert.equal(calls.status,'completed');
+    assert.deepEqual(hits,[['nobao','plants']]);
+    assert.ok(seen);
+});
+for(const change of ['replace','revoke','foreign'])test('native discovery: refuse '+change+' after listing',async t=>{
+    const answers=[nativeCall('FieldGuide',{command:'Lookup',collection:change==='foreign'?'other':'plants'}),quiet];
+    const {hits,start,item,provider,register,install}=await nativeReader(t,answers);
+    let listed=false;
+    provider.setReply((body,res)=>{
+        if(!listed){
+            listed=body.messages[0].content.includes('FieldGuide');
+            if(change==='replace')install('FieldGuide');
+            if(change==='revoke')register([]);
+        }
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:answers.shift()||quiet}}]}));
+    });
+    await start();
+    await wait(()=>item().outcome,'grant rechecked');
+    assert.ok(listed);
+    assert.deepEqual(hits,[]);
+});
+test('personal ToolQuery uses the signed command catalog and never lists desktop or ungranted writes',async t=>{
+    const query=targetTool=>nativeCall('ToolQuery',{targetTool,detail:'full'});
+    const {start,item,provider}=await personalProject(t,[query('ProjectForge'),query('R3Source'),quiet]);
+    await start();await wait(()=>item().outcome,'scoped lookup');
+    assert.equal(item().outcome,'quiet');
+    const responses=provider.calls.slice(1).map(c=>JSON.stringify(c.messages.at(-1)));
+    assert.match(responses[0],/ReadCode/);
+    assert.doesNotMatch(responses[0],/Develop|RunTests|RunExperiment|EditCode/);
+    assert.match(responses[1],/未找到/);
+});
+
+test('personal project: signed owner creates, experiments, revises and reads back in the native sandbox',
+    {skip:process.platform!=='linux'||!fs.existsSync('/usr/bin/bwrap'),timeout:65000},async t=>{
+    const file='sample.js',marker='PRIVATE_SOURCE_'+randomUUID().replaceAll('-','');
+    const tool=(command,args={})=>nativeCall('ProjectForge',{command,path:file,...args});
+    const probe={hypothesis:'double',design:'check("a",1,2); check("b",2,4);',probe:'return subject(input);'};
+    const readCode=tool('ReadCode');
+    const {creative,item,works,root,provider,act,f}=await personalProject(t,[
+        tool('Develop',{...probe,operation:'create',content:'module.exports=x=>x*2; // '+marker}),
+        readCode,tool('RunExperiment',probe),
+        tool('Develop',{...probe,hypothesis:'triple',design:'check("a",1,3); check("b",2,6);',operation:'repair',target:'x*2',content:'x*3'}),
+        readCode,tool('RunTests'),quiet]);
+    const db=f.core.store.db,past=Math.floor(fs.statSync(root).birthtimeMs)-10000;
+    db.exec("INSERT INTO conversations VALUES('historical','personal','another')");
+    db.prepare("INSERT INTO works(id,conversation_id,principal,request_id,status,admitted_seq,frozen_config_json,created_at) VALUES ('earlier-work','historical','desktop:elsewhere','old','review_required',1,?,?)")
+        .run(JSON.stringify({toolBindings:{ProjectForge:randomUUID()}}),past-500);
+    db.exec("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES ('hold','earlier-work','ProjectForge','unknown')");
+    db.prepare("INSERT INTO idempotency_receipts VALUES ('internal:work-advice-v1','notice_earlier-work','sample',?)")
+        .run(JSON.stringify({at:past,status:'review_required',workId:'earlier-work'}));
+    await act(creative());
+    for(let i=0;i<500&&!item().outcome;i++)await sleep(100);
+    const rows=f.core.store.db.prepare('SELECT status,error_code,result_json FROM work_invocations WHERE work_id=?').all(works()[0].id);
+    assert.equal(item().outcome,'quiet',JSON.stringify([rows,provider.calls.map(c=>JSON.stringify(c.messages.at(-1)).slice(-200))]));
+    assert.equal(db.prepare("SELECT status FROM work_invocations WHERE id='hold'").get().status,'unknown');
+    assert.equal(rows.length,6);
+    assert.ok(rows.every(r=>r.status==='returned'&&r.result_json===null));
+    const claims=f.core.store.db.prepare('SELECT effect_scope_json FROM work_invocations WHERE work_id=? ORDER BY rowid').all(works()[0].id);
+    assert.deepEqual(claims.map(c=>!!JSON.parse(c.effect_scope_json)),[true,false,false,true,false,false]);
+    assert.ok(!JSON.stringify(claims).includes(root));
+    assert.doesNotMatch(JSON.stringify([works(),item(),rows]),new RegExp(marker));
+    assert.match(fs.readFileSync(root+'/'+file,'utf8'),/x\*3/);
+    assert.match(JSON.stringify(provider.calls[5].messages.at(-1)),/x\*3/);
+    assert.match(JSON.stringify(provider.calls[6].messages.at(-1)),/NO_NODE_TEST_FILES/);
+});
+
+test('personal project: no implicit expansion of old permissions, even after a fresh window',async t=>{
+    const {item,provider,act,command,grant,root}=await personalProject(t,[quiet]);
+    const req={...grant(null),nativeOwner:true};
+    await act(req);
+    await assert.rejects(act({...req,project:root}));
+    await assert.rejects(act(command('activityWindow',{at:Date.now()+900,project:root})));
+    await act(command('activityWindow',{at:Date.now()+700}));
+    await wait(()=>item().outcome,'read grant');
+    const project=JSON.parse(provider.calls[0].messages[0].content.split('\n').at(-1)).tools.find(t=>t.name==='ProjectForge');
+    assert.deepEqual(project.info.map(c=>c.command).sort(),['ListFiles','ListWorkspaces','Outline','ReadCode']);
+    assert.equal(fs.readdirSync(root).length,0);
+});
+
+test('personal project: a replacement directory loses project access without cancelling the wake',async t=>{
+    const {root,creative,act,provider,item}=await personalProject(t,[quiet]);
+    await act(creative());
+    fs.renameSync(root,root+'-original');fs.mkdirSync(root,{mode:0o700});
+    await wait(()=>item().outcome,'different directory');
+    const tools=JSON.parse(provider.calls[0].messages[0].content.split('\n').at(-1)).tools;
+    assert.ok(tools.some(t=>t.name==='DailyNote'));
+    assert.ok(!tools.some(t=>t.name==='ProjectForge'));
+    assert.equal(item().outcome,'quiet');
+});
+
+const brokenProtocol='<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteManager「末」,\ncommand:「始」list';
+const restChoice='{"choice":"rest","minutes":37}';
+test('owner protocol: preserve earlier writes while correcting only the rejected block',async t=>{
+    const {start,item,works,provider,f,notes}=await ownerScenario(t,[
+        nativeCall('DailyNote',{command:'create',Content:'once only',Tag:'synthetic'}),
+        brokenProtocol,nativeCall('DailyNoteManager',{command:'list',startDate:'2000-01-01',endDate:'2099-12-31'}),restChoice]);
+    await start();
+    await wait(()=>item().outcome,'corrected');
+    assert.equal(item().outcome,'rest',JSON.stringify([works()[0].error_code,provider.calls.length]));
+    assert.equal(provider.calls.length,4);
+    const messages=provider.calls[2].messages;
+    assert.match(messages.at(-1).content,/系统纠错提示/);
+    assert.match(JSON.stringify(messages),/once only/);
+    assert.deepEqual(f.core.store.db.prepare('SELECT plugin_name FROM work_invocations WHERE work_id=? ORDER BY rowid')
+        .all(works()[0].id).map(x=>x.plugin_name),['DailyNote','DailyNoteManager']);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+    assert.equal(item().event.at-item().last.at,37*60000);
+    assert.doesNotMatch(JSON.stringify([works(),item()]),/once only/);
+});
+test('owner protocol: repeated rejection offers a bounded final decision without tool dispatch',async t=>{
+    const {start,item,works,provider,f}=await ownerScenario(t,[brokenProtocol,brokenProtocol,restChoice]);
+    await start();
+    await wait(()=>item().outcome,'bounded choice');
+    assert.equal(item().outcome,'rest',JSON.stringify([works()[0].error_code,provider.calls.length]));
+    assert.equal(provider.calls.length,3);
+    assert.match(provider.calls[2].messages.at(-1).content,/不再调用工具/);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations WHERE work_id=?').get(works()[0].id).n,0);
+});
+test('owner protocol: exact reviewed stop resumes only the choice, no replay across either commit boundary',async t=>{
+    const {start,item,works,provider,f,restart,ctx}=await ownerScenario(t,[
+        nativeCall('TopicMemo',{command:'ListTopics'}),brokenProtocol,restChoice]);
+    const turn=require(BOX+'/modules/commitments/personalTurn').PersonalTurn;
+    const old=t.mock.method(turn.prototype,'correction',()=>null);
+    await start();
+    await wait(()=>item().outcome,'old stop');
+    old.mock.restore();
+    const [w]=works();
+    assert.equal(w.error_code,'R3_INCOMPLETE_TOOL_TURN');
+    assert.equal(w.status,'review_required');
+    const activity=f.core.commitments.progress.activity;
+    const store=f.core.store;
+    const version=require(BOX+'/core/workRecovery').reviewVersion(store,w);
+    assert.throws(()=>activity.resumeProtocol('0'.repeat(64)),/WORK_REVIEW_STALE/);
+    const state=store.db.prepare('UPDATE work_invocations SET status=? WHERE work_id=?');
+    state.run('unknown',w.id);
+    assert.equal(activity.resumeProtocol(version),false);
+    state.run('returned',w.id);
+    assert.equal(works()[0].status,'review_required');
+    const save=t.mock.method(activity,'save',()=>{throw Error('cut after release');});
+    assert.throws(()=>activity.resumeProtocol(version),/cut after release/);
+    save.mock.restore();
+    assert.equal(works()[0].status,'review_released');
+    assert.equal(item().outcome,'unknown');
+    ctx.VCP_CORE_R3_REVIEWED_PROTOCOL=version;
+    await restart();
+    await wait(()=>item().outcome==='rest','decision');
+    assert.equal(works().length,2);
+    assert.notEqual(works()[1].request_id,w.request_id);
+    assert.equal(provider.calls.length,3);
+    const cue=JSON.parse(provider.calls[2].messages[0].content.split('\n').at(-1));
+    assert.equal(cue.trigger,'protocol-review');
+    assert.equal(cue.tools,undefined);
+    assert.equal(cue.memory,undefined);
+    assert.equal(cue.lastActivity.tools[0].tool,'TopicMemo');
+    const history=require(BOX+'/modules/commitments/wakeContext').previousActivity(
+        f.core,{id:'fresh',created_at:Date.now()},'nobao');
+    assert.deepEqual(history.tools,[]);
+    assert.equal(history.reviewedActivity.tools[0].tool,'TopicMemo');
+    assert.equal(item().event.at-item().last.at,37*60000);
+    await restart();await sleep(400);
+    assert.equal(works().length,2);
+    assert.equal(provider.calls.length,3);
+});
+
+test('owner protocol: choice-only recovery refuses a replay proposed by the model',async t=>{
+    const write=nativeCall('DailyNote',{command:'create',Content:'not a new operation',Tag:'synthetic'});
+    const {start,item,works,provider,notes}=await ownerScenario(t,[brokenProtocol,brokenProtocol,write]);
+    await start();
+    await wait(()=>item().outcome,'no replay');
+    assert.equal(works().length,1);
+    assert.equal(provider.calls.length,3);
+    assert.deepEqual(fs.readdirSync(notes+'/own'),[]);
+    assert.equal(item().event,undefined);
+});
+test('owner protocol: switching a rejected read to a prior write cannot dispatch a new variant',async t=>{
+    const write=content=>nativeCall('DailyNote',{command:'create',Content:content,Tag:'synthetic'});
+    const {start,item,works,provider,f,notes}=await ownerScenario(t,[
+        write('once'),brokenProtocol,write('again'),restChoice]);
+    await start();
+    await wait(()=>item().outcome,'target changed');
+    assert.equal(item().outcome,'rest');
+    assert.match(provider.calls[2].messages.at(-1).content,/DailyNoteManager list/);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations WHERE work_id=?').get(works()[0].id).n,1);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+});
+test('owner protocol: completed write stays settled after a successful correction',async t=>{
+    const write=content=>nativeCall('DailyNote',{command:'create',Content:content,Tag:'synthetic'});
+    const {start,item,works,provider,f,notes}=await ownerScenario(t,[
+        write('once'),brokenProtocol,nativeCall('DailyNoteManager',{command:'list',startDate:'2000-01-01',endDate:'2099-12-31'}),
+        write('again'),restChoice]);
+    await start();
+    await wait(()=>item().outcome,'no second write');
+    assert.equal(item().outcome,'rest');
+    assert.match(provider.calls[4].messages.at(-1).content,/不再调用工具/);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations WHERE work_id=?').get(works()[0].id).n,2);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+});
+if(process.env.R3_LIVE_TEST_ADAPTER)test('live owner protocol: model repairs rejected read after a settled write', {timeout:150000},async t=>{
+    const model=require(process.env.R3_LIVE_TEST_ADAPTER);
+    const {provider,start,f,item,works,notes}=await ownerScenario(t,[]);
+    const row=f.core.local.ownerRecord('agent','nobao');
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'Synthetic isolated owner. 本次合成验收只核对一次日记列表，之后自行决定休息或结束。不要再创建日记或开展其他活动。'},version:row.version},()=>{});
+    const seed=[nativeCall('DailyNote',{command:'create',Content:'synthetic protocol fixture',Tag:'synthetic'}),
+        nativeCall('DailyNoteManager',{command:'list',startDate:'2000-01-01',endDate:'2099-12-31'}).split('<<<[END_TOOL_REQUEST]>>>')[0]];
+    provider.setReply((body,res)=>{
+        if(seed.length)return res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:seed.shift()}}]}));
+        const index=provider.calls.length;
+        if(index>4)return res.writeHead(503).end();
+        return model(body,res,index===3?'correction':'choice');
+    });
+    await start();
+    for(let i=0;i<1400 && !item().outcome;i++)await sleep(100);
+    const rows=f.core.store.db.prepare('SELECT plugin_name,status FROM work_invocations WHERE work_id=? ORDER BY rowid').all(works()[0].id);
+    console.log('R3_AUTONOMOUS',works()[0].status,works()[0].error_code,item().outcome,rows.map(x=>x.plugin_name+'-'+x.status).join(','));
+    assert.deepEqual(rows.map(r=>[r.plugin_name,r.status]),[['DailyNote','returned'],['DailyNoteManager','returned']]);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+    assert.equal(works()[0].status,'completed');
+    assert.ok(['rest','done','quiet'].includes(item().outcome));
+    assert.equal(provider.calls.length,4);
+});
+
+test('personal ToolQuery: discover by purpose then inspect multiple scoped tools without widening the grant',async t=>{
+    const {start,item,provider}=await personalProject(t,[
+        nativeCall('ToolQuery',{command:'list',keyword:'源码'}),
+        nativeCall('ToolQuery',{mode:'inf',targetTools:'ProjectForge, TopicMemo, R3Source'}),
+        nativeCall('ToolQuery',{mode:'catalog',keyword:'日记'}),quiet]);
+    await start();
+    await wait(()=>item().outcome,'discover tools');
+    assert.equal(item().outcome,'quiet');
+    const replies=provider.calls.slice(1).map(c=>JSON.stringify(c.messages.at(-1)));
+    assert.match(replies[0],/ProjectForge/);
+    assert.match(replies[1],/ReadCode/);
+    assert.match(replies[1],/TopicMemo/);
+    assert.match(replies[1],/未找到/);
+    assert.match(replies[2],/DailyNote/);
+    assert.doesNotMatch(replies.join(' '),/Develop|RunExperiment|RunTests|EditCode|R3Source|AgentAssistant|PowerShellExecutor/);
+});
+
+const anyOrigin='https://api.anysearch.com';
+async function publicScenario(t,answers,live=false){
+    const env=await personalProject(t,answers);
+    const {pm}=env;
+    const dir=BOX+'/Plugin/AnySearch';
+    const plugin={...JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')),basePath:dir,pluginSource:'core'};
+    await pm._registerLocalPlugin(plugin,new Map(),[],[]);
+    t.after(()=>pm.plugins.delete(plugin.name));
+    const received=[];
+    if(live)return env;
+    t.mock.method(pm,'_spawnPluginProcess',function(cmd,args,opts){
+        assert.equal(opts.cwd,dir);
+        assert.equal(cmd,'node');
+        assert.deepEqual(args,['AnySearch.js']);
+        assert.deepEqual(Object.keys(opts.env).sort(),['LANG','PATH']);
+        const proc=require('node:child_process').spawn(process.execPath,['-e',
+            "process.stdin.on('data',()=>console.log(JSON.stringify({status:'success',result:{content:[{type:'text',text:'SYNTHETIC_PUBLIC_RESULT'}]}})))"],opts.shell?{...opts,shell:false}:opts);
+        const write=proc.stdin.write.bind(proc.stdin);
+        proc.stdin.write=(v,...rest)=>{received.push(String(v));return write(v,...rest);};
+        return proc;
+    });
+    return {...env,plugin,received};
+}
+test('personal public access: signed change keeps the wake, old grant and off switch send nothing',async t=>{
+    const {pm,grant,state,a,act,command,item,provider,received,restart}=await publicScenario(t,[quiet]);
+    assert.equal((await state(a)).activity.webOffer,anyOrigin);
+    const req={...grant(600),nativeOwner:true};
+    await act(req);
+    await wait(()=>item().outcome,'ordinary owner');
+    assert.doesNotMatch(provider.calls[0].messages[0].content,/AnySearch/);
+    await assert.rejects(act({...req,publicWeb:anyOrigin}));
+    await assert.rejects(act(command('activityRenew',{publicWeb:anyOrigin,until:Date.now()+900000})));
+    await act(command('activityWindow',{at:Date.now()+50000}));
+    const event=item().event,old=item().policy;
+    const op=command('activityWeb',{publicWeb:anyOrigin});
+    await act(op);
+    assert.deepEqual(item().event,event);
+    assert.deepEqual(item().policy,{...old,publicWeb:anyOrigin});
+    await act(op);
+    await assert.rejects(act({...op,publicWeb:false}));
+    await act(command('activityWeb',{publicWeb:false}));
+    assert.deepEqual(item().policy,old);
+    assert.deepEqual(item().event,event);
+    assert.deepEqual(received,[]);
+    await act(command('activityRevoke'));
+});
+test('personal public access: native ToolQuery, search and article reading use only approved stdio',async t=>{
+    const {f,item,works,grant,act,provider,received}=await publicScenario(t,[
+        nativeCall('ToolQuery',{mode:'list',keyword:'公开资料'}),
+        nativeCall('AnySearch',{command:'search',query:'木棉开花'}),
+        nativeCall('AnySearch',{command:'extract',url:'https://example.com/botany'}),restChoice]);
+    await act({...grant(400),nativeOwner:true,publicWeb:anyOrigin});
+    await wait(()=>item().outcome,'public reads');
+    assert.equal(item().outcome,'rest',JSON.stringify([works()[0].error_code,provider.calls.length,received.length]));
+    assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/AnySearch/);
+    assert.match(JSON.stringify(provider.calls[2].messages.at(-1)),/SYNTHETIC_PUBLIC_RESULT/);
+    assert.match(JSON.stringify(provider.calls[3].messages.at(-1)),/SYNTHETIC_PUBLIC_RESULT/);
+    assert.equal(received.length,2);
+    const rows=f.core.store.db.prepare('select plugin_name,status,result_json from work_invocations where work_id=? order by rowid').all(works()[0].id);
+    assert.deepEqual(rows.map(r=>[r.plugin_name,r.status]),[['ToolQuery','returned'],['AnySearch','returned'],['AnySearch','returned']]);
+    assert.doesNotMatch(JSON.stringify([rows,works(),item()]),/SYNTHETIC_PUBLIC_RESULT|木棉开花/);
+});
+test('personal public access: local and authenticated links, unexpected arguments, changed route and stale approvals stay private',async t=>{
+    const {plugin,grant,act,pm,received}=await publicScenario(t,[]);
+    const service=require(BOX+'/Plugin/AnySearch/personalScope.cjs');
+    for(const args of [{url:'file:///etc/hosts'},{url:'http://[::1]/'},{url:'https://u:p@example.com/'},{url:'http://127.0.0.1/'},
+        {url:'https://app.local/private'},{url:'https://example.com/a?token=example'},{query:'password=test'},{query:'public',headers:'{}'},
+        {command:'batch_search',query1:'first'},{query:'one\ntwo'}])assert.throws(()=>service.assertCoreAuthority(args));
+    await assert.rejects(act({...grant(null),publicWeb:anyOrigin}));
+    await assert.rejects(act({...grant(null),nativeOwner:true,publicWeb:'https://other.invalid'}));
+    const replacement={...plugin,pluginSource:'external'};
+    pm._bindPersonalStdio(replacement);
+    pm.plugins.set(plugin.name,replacement);
+    assert.equal(pm.publicReadAvailable(anyOrigin),false);
+    pm.plugins.set(plugin.name,plugin);
+    assert.equal(pm.publicReadAvailable(anyOrigin),true);
+    plugin.entryPoint.command='node Other.js';
+    assert.equal(pm.publicReadAvailable(anyOrigin),false);
+    await assert.rejects(act({...grant(null),nativeOwner:true,publicWeb:anyOrigin}));
+    assert.deepEqual(received,[]);
+});
+
+if(process.env.R3_WEB_TEST_ADAPTER)test('live public knowledge: model discovers search and reads a public article', {timeout:210000},async t=>{
+    const model=require(process.env.R3_WEB_TEST_ADAPTER);
+    const {provider,a,f,works,item}=await publicScenario(t,[],true);
+    const row=f.core.local.ownerRecord('agent','nobao');
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'Synthetic isolated owner. 本次合成验收请先看看本轮有什么适合找公开资料的能力，再用「木棉 自然花期」搜索一次，然后读取 https://example.com/ 的网页正文一次。两项都看到结果就结束，不做其他操作。只使用公开信息。'},version:row.version},()=>{});
+    const results=[];
+    provider.setReply((body,res)=>{
+        if(provider.calls.length>6)return res.writeHead(503).end();
+        const result=JSON.stringify(body.messages.at(-1));
+        results.push({search:/木棉/.test(result)&&/https?:/.test(result)&&!/搜索失败/.test(result),
+            article:/Example Domain/i.test(result),failed:/搜索失败|执行错误|请求失败|超时/.test(result)});
+        return model(body,res,'web'+provider.calls.length);
+    });
+    await (await activitySwitch(f,a))(true,0);
+    for(let i=0;i<1950 && !item().outcome;i++)await sleep(100);
+    const calls=f.core.store.db.prepare("SELECT plugin_name,status FROM work_invocations WHERE work_id=? ORDER BY rowid").all(works()[0].id);
+    console.log('R3_AUTONOMOUS',works()[0].status,works()[0].error_code,item().outcome,calls.map(x=>x.plugin_name+'-'+x.status).join(','));
+    console.log('R3_AUTONOMOUS receipts',results.map(r=>r.failed?'error':r.article?'article':r.search?'search':'other').join(','));
+    assert.equal(works()[0].status,'completed');
+    assert.equal(calls.filter(c=>c.plugin_name==='AnySearch' && c.status==='returned').length,2);
+    assert.ok(results.slice(1).some(x=>x.search)&&results.some(x=>x.article));
+});
+
+function attachTimeGrain(t,env){
+    const {pm}=env;
+    const grain=require(BOX+'/Plugin/TimeGrain');
+    const manifest=JSON.parse(fs.readFileSync(BOX+'/Plugin/TimeGrain/plugin-manifest.json.block'));
+    const prior=pm.preprocessorOrder;
+    pm.plugins.set('TimeGrain',manifest);
+    pm.serviceModules.set('TimeGrain',{module:grain,manifest});
+    pm.messagePreprocessors.set('TimeGrain',grain);
+    pm.preprocessorOrder=[...(prior||[]),'TimeGrain'];
+    const reopen=()=>{grain.shutdown();grain.initialize({});};
+    reopen();
+    t.after(()=>{
+        grain.shutdown();
+        pm.plugins.delete('TimeGrain');pm.serviceModules.delete('TimeGrain');pm.messagePreprocessors.delete('TimeGrain');
+        pm.preprocessorOrder=prior;
+    });
+    return reopen;
+}
+
+test('TimeGrain: ordinary chat and owner wake share native interests across restart without a diary format',async t=>{
+    const marker='TAG_'+randomUUID();
+    const env=await personalProject(t,[
+        nativeCall('TimeGrain',{command:'interest',action:'add',topic:'木棉',progressNote:marker,nextStep:'看传粉'}),
+        nativeCall('TimeGrain',{command:'affect',action:'set',mood:'好奇',reason:'木棉花期'}),
+        nativeCall('TimeGrain',{command:'thread',action:'open',title:'昆虫传粉',kind:'curiosity'}),
+        '自然结束', '已看到', '另一位',quiet]);
+    const {a,c,f,item,works,provider,send,restart}=env;
+    const reopen=attachTimeGrain(t,env);
+    const toggle=await activitySwitch(f,a);
+    await toggle(true,0);
+    await wait(()=>item().outcome,'natural end');
+    assert.equal(item().outcome,'done',JSON.stringify([works()[0]?.error_code,provider.calls.length]));
+    assert.equal(item().event.cause,'floor');
+    const {event,last}=item();
+    assert.equal(event.at-last.at,48*3600000);
+    assert.ok(!JSON.stringify([works(),item()]).includes(marker));
+    await restart();reopen();
+    assert.deepEqual(item().event,event);
+    await send(a,'木棉的花期呢？');
+    assert.ok(JSON.stringify(provider.calls[4].messages).includes(marker));
+    await send(c,'木棉？');
+    assert.ok(!JSON.stringify(provider.calls[5].messages).includes(marker));
+    const engine=f.core.commitments.progress.activity;
+    const realNow=Date.now, offset=event.at+1000-realNow();
+    const clock=t.mock.method(Date,'now',()=>realNow()+offset);
+    try{
+        f.core.commitments.progress.tick();
+        engine.tick();
+        await wait(()=>works().length===2 && item().outcome==='quiet','one floor');
+    }finally{clock.mock.restore();}
+    assert.equal(item().event,undefined);
+    assert.equal(works().length,2);
+    const context=JSON.parse(provider.calls[6].messages[0].content.split('\n').at(-1));
+    assert.equal(context.trigger,'floor');
+    assert.ok(context.timeGrain.includes(marker));
+    assert.match(context.timeGrain,/昆虫传粉/);
+    assert.doesNotMatch(context.timeGrain,/记录速查/);
+    assert.equal(context.interests,undefined);
+});
+test('TimeGrain: startup recovers a missing floor only from an exact settled natural end',async t=>{
+    const env=await personalProject(t,['本次结束']);
+    const toggle=await activitySwitch(env.f,env.a);
+    await toggle(true,0);
+    await wait(()=>env.item().outcome,'done');
+    const activity=env.f.core.commitments.progress.activity;
+    const {event,...legacy}=env.item();
+    assert.equal(event.cause,'floor');
+    // Older releases kept the completion but did not yet schedule a floor.
+    activity.save(legacy);
+    await env.restart();
+    assert.deepEqual(env.item().event,event);
+    await env.restart();
+    assert.deepEqual(env.item().event,event);
+    assert.equal(env.works().length,1);
+    assert.equal(env.provider.calls.length,1);
+});
+test('TimeGrain: inspect before and after a write in one autonomous turn',async t=>{
+    const list=nativeCall('TimeGrain',{command:'interest',action:'list'});
+    const env=await personalProject(t,[list,nativeCall('TimeGrain',{command:'interest',action:'add',topic:'木棉'}),list,quiet]);
+    attachTimeGrain(t,env);
+    const toggle=await activitySwitch(env.f,env.a);
+    await toggle(true,0);
+    await wait(()=>env.item().outcome,'read after write');
+    assert.equal(env.item().outcome,'quiet');
+    assert.equal(env.provider.calls.length,4);
+    assert.match(JSON.stringify(env.provider.calls[3].messages.at(-1)),/木棉/);
+    assert.equal(require(BOX+'/Plugin/TimeGrain').readRevision({command:'interest',action:'add'}),undefined);
+});
+test('TimeGrain: native rest marker, busy chat avoidance and switch off across restart',async t=>{
+    const env=await personalProject(t,['[[LeisureRest]]','日常回复']);
+    attachTimeGrain(t,env);
+    const {a,f,send,item,works,restart}=env;
+    const toggle=await activitySwitch(f,a);
+    await toggle(true,0);
+    await wait(()=>item().outcome,'rest marker');
+    assert.equal(item().event.cause,'floor');
+    const engine=f.core.commitments.progress.activity;
+    await send(a,'hello');
+    const deferred=item();
+    deferred.event.at=Date.now()-1;
+    assert.ok(engine.deferForChat(deferred));
+    assert.ok(item().event.at>Date.now());
+    assert.equal(works().length,1);
+    await toggle(false,1);
+    await restart();
+    assert.equal(item().state,'paused');
+    assert.equal(works().length,1);
+    assert.equal(f.core.commitments.progress.activity.next(),Infinity);
+});
+test('personal interests: empty first wake, scoped help, first diary and signed recall after restart',async t=>{
+    const marker='BLOSSOM_'+randomUUID();
+    const env=await personalProject(t,[
+        nativeCall('ToolQuery',{mode:'inf',targetTools:'DailyNote'}),
+        nativeCall('DailyNote',{command:'create',Date:'2026-12-27',Content:'春天\n待续：木棉｜'+marker,Tag:'植物'}),quiet,quiet]);
+    const {notes,provider,pm,start,act,item,command,restart,works}=env;
+    (await aliasOwner(t,env)).replace('test [[own日记本::Time]]');
+    fs.rmdirSync(notes+'/own');
+    await start();
+    await wait(()=>item().outcome,'first note');
+    const cue=i=>JSON.parse(provider.calls[i].messages[0].content.split('\n').at(-1));
+    assert.equal(item().outcome,'quiet');
+    assert.match(cue(0).diaryStatus,/暂未/);
+    assert.equal(cue(0).memory,undefined);
+    const tools=cue(0).tools.find(t=>t.name==='DailyNote').info;
+    assert.doesNotMatch(JSON.stringify(tools),/maid|folder|小克/);
+    assert.match(JSON.stringify(pm.plugins.get('DailyNote').capabilities.invocationCommands),/maid/);
+    const answer=JSON.stringify(provider.calls[1].messages.at(-1));
+    assert.match(answer,/自动绑定本人/);
+    assert.doesNotMatch(answer,/小克|必须提供maid/);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+    await restart();
+    await act(command('activityWindow',{at:Date.now()+750}));
+    await wait(()=>works().length===2 && item().outcome==='quiet','second wake');
+    assert.ok(cue(3).recentDiary.includes(marker));
+    assert.equal(cue(3).interests,undefined);
+    assert.ok(!JSON.stringify([works(),item()]).includes(marker));
+});
+
+test('personal diary: old cues stay in their diaries and are not silently imported',async t=>{
+    const env=await ownerScenario(t,[quiet]);
+    const {start,notes,provider,item}=env;
+    (await aliasOwner(t,env)).replace('test [[own日记本::Time]]');
+    const lines=['待续：过期｜OLD','待续：星空｜EARLY\n待续：花｜DROPPED\n待续：潮汐｜月相',
+        'NEVER_QUOTE\n待续：星空｜看北斗','昨晚\n放下：花'];
+    for(const [i,line] of lines.entries()){
+        const file=notes+'/own/'+i+'.md',at=new Date(Date.now()+(i+1)*10000);
+        fs.writeFileSync(file,line);fs.utimesSync(file,at,at);
+    }
+    fs.writeFileSync(notes+'/other/hidden.md','待续：天｜OTHER_PRIVATE');
+    await start();
+    await wait(()=>item().outcome,'recall interests');
+    const prompt=provider.calls[0].messages[0].content;
+    const cue=JSON.parse(prompt.split('\n').at(-1));
+    assert.equal(cue.interests,undefined);
+    assert.equal(cue.recentDiary,lines[3]);
+    assert.doesNotMatch(prompt,/NEVER_QUOTE|DROPPED|EARLY|OTHER_PRIVATE|过期｜OLD/);
+});
+
+if(process.env.R3_INTEREST_TEST_ADAPTER)test('live personal interests: diary, separate wake, public article and test chat', {timeout:240000},async t=>{
+    const model=require(process.env.R3_INTEREST_TEST_ADAPTER);
+    const env=await publicScenario(t,[],true);
+    const {notes,pm,provider,act,grant,item,works,command,f,a}=env;
+    attachTimeGrain(t,env);
+    const spawn=pm._spawnPluginProcess.bind(pm);
+    t.mock.method(pm,'_spawnPluginProcess',function(cmd,args,opts){
+        assert.equal(opts.cwd,BOX+'/Plugin/AnySearch');
+        const proc=spawn(cmd,args,opts),write=proc.stdin.write.bind(proc.stdin);
+        proc.stdin.write=(raw,...rest)=>{
+            const data=JSON.parse(String(raw));
+            assert.deepEqual(data,{command:'extract',url:'https://example.com/'});
+            return write(raw,...rest);
+        };
+        return proc;
+    });
+    (await aliasOwner(t,env)).replace('Synthetic isolated owner. [[own日记本::Time]]');
+    fs.rmdirSync(notes+'/own');
+    const trials=[];
+    let phase=1,article=false;
+    provider.setReply((body,res)=>{
+        if(provider.calls.length>8)return res.writeHead(503).end();
+        const cue=JSON.parse(body.messages[0].content.split('\n').at(-1));
+        trials.push({phase,empty:!!cue.diaryStatus,interest:!!cue.timeGrain?.includes('https://example.com/'),
+            independent:!cue.recentDiary?.includes('example.com')});
+        if(phase===2&&body.messages.length>1&&/Example Domain/i.test(JSON.stringify(body.messages.at(-1))))article=true;
+        return model(body,res,'wake'+phase+'-'+provider.calls.length);
+    });
+    const check=async n=>{
+        for(let i=0;i<1100 && !(works().length===n && item().outcome);i++)await sleep(100);
+        const w=works()[n-1];
+        const rows=f.core.store.db.prepare('select plugin_name,status,error_code from work_invocations where work_id=? order by rowid').all(w.id);
+        console.log('R3_INTEREST',n,w.status,w.error_code,item().outcome,rows.map(x=>[x.plugin_name,x.status,x.error_code].join('/')).join(','),JSON.stringify(trials.at(-1)));
+        assert.equal(w.status,'completed');
+        return rows.filter(x=>x.status==='returned').map(x=>x.plugin_name);
+    };
+    await act({...grant(650),nativeOwner:true,until:8640000000000000,publicWeb:anyOrigin,share:true});
+    const first=await check(1);
+    assert.ok(trials[0].empty && first.filter(x=>x==='DailyNote').length===1);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+    assert.ok(!item().event);
+    fs.writeFileSync(notes+'/own/later.md','Another unrelated synthetic entry.');
+    phase=2;
+    await act(command('activityWindow',{at:Date.now()+750}));
+    const second=await check(2);
+    assert.ok(trials.filter(t=>t.phase===2).every(t=>t.interest && t.independent));
+    assert.ok(article && second.filter(x=>x==='AnySearch').length===1);
+    const rows=f.core.store.db.prepare("SELECT content,conversation_id FROM messages WHERE role='assistant'").all();
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].conversation_id,a.key);
+    assert.ok(/Example Domain/i.test(rows[0].content));
+    assert.equal(works().length,2);
+});
+
+test('personal diary: revising an older note preserves the latest quote without recreating interest state',async t=>{
+    const target='待续：潮汐｜沿岸的潮差会随月相发生怎样的变化';
+    const env=await ownerScenario(t,[nativeCall('DailyNote',{command:'update',target,replace:'放下：潮汐'}),quiet]);
+    (await aliasOwner(t,env)).replace('test [[own日记本::Time]]');
+    const {notes,start,item,provider}=env;
+    fs.writeFileSync(notes+'/own/2026-01-01-12_00_00.txt','PAST_PRIVATE\n'+target);
+    const latest=notes+'/own/2026-01-02-12_00_00.txt';
+    fs.writeFileSync(latest,'LATEST');
+    const later=new Date(Date.now()+60000);
+    fs.utimesSync(latest,later,later);
+    await start();await wait(()=>item().outcome,'update previous interest');
+    const cues=provider.calls.map(c=>JSON.parse(c.messages[0].content.split('\n').at(-1)));
+    assert.equal(item().outcome,'quiet');
+    assert.equal(cues[0].interests,undefined);
+    assert.ok(fs.readFileSync(notes+'/own/2026-01-01-12_00_00.txt','utf8').includes('放下：潮汐'));
+    assert.equal(cues[1].interests,undefined);
+    assert.equal(cues[1].recentDiary,'LATEST');
+    assert.doesNotMatch(JSON.stringify(cues),/PAST_PRIVATE/);
+});
+
+for(const linked of [false,true])test('first personal list: '+(linked?'dangling links are denied':'missing diary is empty without creating it'),async t=>{
+    const {start,item,notes,provider,works,f}=await ownerScenario(t,[nativeCall('DailyNoteManager',
+        {command:'list',startDate:'2026-01-01',endDate:'2026-12-31'}),quiet]);
+    fs.rmdirSync(notes+'/own');
+    if(linked)fs.symlinkSync(notes+'/other/missing',notes+'/own','dir');
+    await start();
+    await wait(()=>item().outcome,'list before first note');
+    const row=f.core.store.db.prepare('SELECT status,error_code FROM work_invocations WHERE work_id=?').get(works()[0].id);
+    if(linked)assert.equal(row.error_code,'CORE_NATIVE_CAPABILITY_DENIED');
+    else{
+        assert.equal(row.error_code,null);
+        assert.equal(row.status,'returned');
+        assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/未找到任何日记/);
+        assert.ok(!fs.existsSync(notes+'/own'));
+    }
+});
+
+test('incremental contact preserves the signed rest and project, binds only the chosen chat and resists stale previews',async t=>{
+    const env=await publicScenario(t,[restChoice]);
+    const {creative,act,command,provider,state,item,control,a,b,restart,works}=env;
+    await act({...creative(),publicWeb:anyOrigin,until:8640000000000000});
+    await wait(()=>item().outcome,'owner resting');
+    const {id,event,last,policy}=item();
+    assert.equal((await state(a)).activity.shareOffer,true);
+    assert.equal(item().outcome,'rest');
+    for(const args of [{share:1},{share:true,publicWeb:false},{share:true,at:null},{share:true,recipient:b.key}])
+        await assert.rejects(act(command('activityShare',args)));
+    const enable=command('activityShare',{share:true});
+    const receipt=await control(b,enable);
+    assert.deepEqual(await control(b,enable),receipt);
+    assert.deepEqual(item().policy,{...policy,contact:'owner-topic',recipient:b.key,shareGrant:enable.operationId});
+    await assert.rejects(act(command('activityShare',{share:true})));
+    await act(command('activityWeb',{publicWeb:false}));
+    assert.equal(item().policy.recipient,b.key);
+    await act(command('activityPause'));
+    await act(command('activityShare',{share:false}));
+    assert.equal(item().state,'paused');
+    await act(command('activityWeb',{publicWeb:anyOrigin}));
+    await act(command('activityResume'));
+    await restart();
+    assert.deepEqual(item().policy,policy);
+    assert.deepEqual(item().event,event);
+    assert.deepEqual(item().last,last);
+    assert.equal(item().id,id);
+    assert.equal(works().length,1);
+    assert.equal(provider.calls.length,1);
+});
+
+test('incremental contact delivers only to the signed chat after another tab changes public scope',async t=>{
+    const {a,b,act,control,command,grant,provider,f,item,restart}=await publicScenario(t,[
+        nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'only here'}),quiet]);
+    await act({...grant(null),nativeOwner:true});
+    await control(b,command('activityShare',{share:true}));
+    await act(command('activityWeb',{publicWeb:anyOrigin}));
+    await restart();
+    await act(command('activityWindow',{at:Date.now()+600}));
+    await wait(()=>item().outcome,'newly authorized share');
+    assert.equal(item().outcome,'quiet');
+    assert.equal(provider.calls.length,2);
+    assert.equal(f.core.store.head(a.key),0);
+    const notes=f.core.store.db.prepare('SELECT conversation_id,content FROM messages').all();
+    assert.deepEqual(notes.map(n=>[n.conversation_id,n.content]),[[b.key,'only here']]);
+});
+
+test('incremental contact signer rejects redirection, unrelated authorization and mismatched enable proof',()=>{
+    const {decision}=require('../../apps/desktop/modules/services/trustedConversation/activity.cjs');
+    const r={kind:'activityShare',id:randomUUID(),operationId:randomUUID(),expected:3,share:true};
+    const topic='local_'+'1'.repeat(64);
+    const policy={model:'synthetic',endpoint:'https://example.org/v1/chat/completions',nativeOwner:true,
+        until:Date.now()+90000,recipient:topic,contact:'owner-topic',shareGrant:r.operationId};
+    const d={domain:randomUUID(),policy};
+    for(const change of [{recipient:'local_'+'2'.repeat(64)},{shareGrant:randomUUID()},{nativeOwner:undefined}])
+        assert.throws(()=>decision({topic},r,{...d,policy:{...policy,...change}}));
+    assert.throws(()=>decision({topic},{...r,share:false},d));
+    assert.throws(()=>decision({topic},{...r,publicWeb:'https://api.anysearch.com'},d));
+    assert.equal(decision({topic},r,d).policy.shareGrant,r.operationId);
+});
+
+test('personal public access: explain invalid read arguments before dispatch without relaxing the resource boundary',async t=>{
+    const scope=require(BOX+'/Plugin/AnySearch/personalScope.cjs');
+    for(const [args,field] of [
+        [{command:'search',query:''},'query'],
+        [{query:'public',zone:'bad'},'zone'],
+        [{query:'public',max_results:'many'},'max_results'],
+        [{command:'extract',url:'not-a-url'},'url']
+    ])assert.throws(()=>scope.assertCoreAuthority(args),e=>e.code==='ANYSEARCH_INVALID_ARGUMENT' && e.message.includes(field));
+    for(const args of [{query:'password=test',max_results:11},{url:'http://localhost/secret'},
+        {url:'https://example.com/?token=private'},{query:'public',headers:'private'}])
+        assert.throws(()=>scope.assertCoreAuthority(args),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    const {act,grant,provider,item,works,received}=await publicScenario(t,[
+        nativeCall('AnySearch',{command:'search',query:'public',max_results:'many'}),
+        nativeCall('AnySearch',{action:'SEARCH',q:'public',Zone:'CN',maxResults:'11'}),quiet]);
+    await act({...grant(450),nativeOwner:true,publicWeb:anyOrigin});
+    await wait(()=>item().outcome,'correct query');
+    const feedback=JSON.stringify(provider.calls[1].messages.at(-1));
+    assert.match(feedback,/未执行.*max_results.*整数/);
+    assert.doesNotMatch(feedback,/CORE_NATIVE_CAPABILITY_DENIED|UNCONFIRMED/);
+    assert.equal(works()[0].status,'completed');
+    assert.equal(received.length,1);
+    const native=require(BOX+'/Plugin/AnySearch/AnySearch.js');
+    assert.deepEqual(native.compileSearchTasks(JSON.parse(received[0])),[{routeIndex:0,query:'public',zone:'cn',max_results:10}]);
+    assert.throws(()=>scope.assertCoreAuthority({q:'token=private'}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    assert.throws(()=>scope.assertCoreAuthority({link:'http://localhost/'}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+});
+
+if(process.env.R3_TIMEGRAIN_ADAPTER)test('live TimeGrain: native growth, restart, ordinary chat and a single idle wake',
+    {timeout:260000}, async t=>{
+    const model=require(process.env.R3_TIMEGRAIN_ADAPTER);
+    const env=await personalProject(t,[]);
+    const {f,a,item,works,provider,restart,call}=env;
+    const reopen=attachTimeGrain(t,env);
+    const toggle=await activitySwitch(f,a);
+    const marker='Kapok-'+randomUUID().slice(0,8);
+    let phase='grow';
+    const facts=[];
+    provider.setReply((body,res)=>{
+        if(provider.calls.length>10)return res.writeHead(503).end();
+        const content=body.messages[0].content;
+        const has=body.messages.some(m=>m.role==='system' && m.content.includes(marker));
+        facts.push({phase,has,trial:content.includes('还在试')});
+        if(phase==='grow')body.messages[0].content=content.replace('Synthetic isolated owner.',
+            'Synthetic isolated owner. 这是一次合成验收。你刚对木棉传粉产生了好奇。请实际保存一条本人的兴趣，把观察编号 '+marker+' 原样写入进度，再记录此刻心境。最后保存一条试行的相处经验，别人疲惫时先陪伴再问是否需要建议。每项仅一次，只保存这三项，不写日记、不外发。收到三项结果后以 [[LeisureRest]] 单独一行结束，测试未约定唤醒时间的自然休息。\n');
+        if(phase==='floor')body.messages[0].content=content.replace('Synthetic isolated owner.',
+            'Synthetic isolated owner. 只根据当前状态回想上次的兴趣，简短说出观察编号。不要调用工具、留言或新增记录。\n');
+        return model(body,res,phase+provider.calls.length);
+    });
+    async function until(check){
+        for(let i=0;i<1200 && !check();i++)await sleep(100);
+        assert.ok(check(),JSON.stringify({phase,calls:provider.calls.length,outcome:item()?.outcome}));
+    }
+    await toggle(true,0);
+    await until(()=>item().outcome);
+    const calls=()=>f.core.store.db.prepare("SELECT plugin_name,status,error_code FROM work_invocations WHERE work_id=? ORDER BY rowid").all(works()[0].id);
+    console.log('GRAIN grow',item().outcome,JSON.stringify(calls()));
+    assert.equal(item().event?.cause,'floor');
+    assert.ok(calls().filter(c=>c.plugin_name==='TimeGrain' && c.status==='returned').length>=3);
+    const db=new (require('node:sqlite').DatabaseSync)(f.directory+'/TimeGrain/timegrain.sqlite',{readOnly:true});
+    try{
+        for(const table of ['interests','affects','experiences'])
+            assert.equal(db.prepare('SELECT COUNT(*) n FROM '+table).get().n,1,table);
+    }finally{db.close();}
+    const event=item().event;
+    await restart();reopen();phase='chat';
+    assert.deepEqual(item().event,event);
+    const chat=await call(a,'send',{text:'只凭你当前记得的状态告诉我，刚才关于木棉的观察编号是什么？请直接回答，不要调用工具。',requestId:randomUUID()});
+    await until(()=>!['queued','running'].includes(f.core.store.work(chat.id)?.status));
+    assert.equal(f.core.store.work(chat.id)?.status,'completed');
+    const reply=f.core.store.db.prepare('SELECT content FROM messages WHERE id=?').get(f.core.store.work(chat.id).reply_message_id);
+    assert.ok(reply.content.includes(marker));
+    assert.equal(facts.find(x=>x.phase==='chat').has,true);
+    phase='floor';
+    const realNow=Date.now,offset=event.at+1000-realNow();
+    const clock=t.mock.method(Date,'now',()=>realNow()+offset);
+    try{
+        f.core.commitments.progress.tick();
+        await until(()=>works().length===2 && item().outcome);
+    }finally{clock.mock.restore();}
+    assert.equal(facts.find(x=>x.phase==='floor').has,true);
+    assert.equal(facts.find(x=>x.phase==='floor').trial,true);
+    assert.equal(works()[1].status,'completed');
+    assert.equal(works().length,2);
+    await toggle(false,1);
+    console.log('GRAIN verified',JSON.stringify(facts),item().state);
+});
+
+test('TimeGrain: native self authority, personal growth, decay and role isolation', async t=>{
+    const env=await personalProject(t,[]);
+    const reopen=attachTimeGrain(t,env);
+    const exec=require(BOX+'/modules/requestExecutionContext');
+    const grain=require(BOX+'/Plugin/TimeGrain');
+    const {intensityAt}=require(BOX+'/Plugin/TimeGrain/core/affect');
+    const auth={agentId:'nobao',personalFolder:()=> 'own',assertCurrent(){}};
+    const run=(fn,opts={})=>exec.runCoreTurn({workId:randomUUID(),workspace:'personal',privateOwnerTurn:true,
+        clientKind:'desktop',coreNativeAuthority:auth,fence(){},...opts},()=>{
+            exec.bindCurrentOwnerInput(exec.currentWork(),'木棉');
+            return fn();
+        });
+    const use=(command,action,args={},opts)=>run(()=>grain.processToolCall({command,action,...args}),opts);
+    const denied={code:'CORE_NATIVE_CAPABILITY_DENIED'};
+    await assert.rejects(use('interest','list',{}, {coreNativeAuthority:{...auth,agentId:'other'}}),denied);
+    await assert.rejects(use('interest','list',{agentName:'other'}),denied);
+    await assert.rejects(use('interest','add',{topic:'木棉'},{readOnlyNow:true}),denied);
+    await assert.rejects(use('interest','add_work',{title:'文件'}),denied);
+    await assert.rejects(use('share','send'),denied);
+    await assert.rejects(use('affect','list',{}, {privateOwnerTurn:false}),denied);
+    assert.equal(run(()=>grain.assertCoreAuthority({command:'interest',action:'list'})).ownerAuthority,auth);
+    for(const topic of ['木棉','山雀','天文','陶艺'])
+        assert.equal((await use('interest','add',{topic})).status,'success');
+    const habit=await use('experience','add',{guidance:'朋友疲惫时先陪她坐一会，再问是否需要建议。'});
+    assert.equal(habit.result.status,'trial');
+    assert.equal((await use('experience','add',{guidance:'git push'})).status,'error');
+    const today=new Date().toISOString().slice(0,10);
+    assert.equal((await use('milestone','add',{title:'第一次看木棉',date:today})).status,'success');
+    assert.equal((await use('affect','set',{mood:'好奇',reason:'花期',halfLifeHours:4})).status,'success');
+    reopen();
+    assert.equal((await use('interest','list',{}, {readOnlyNow:true})).result.interests.length,4);
+    assert.equal((await use('milestone','list')).result.items.length,1);
+    assert.equal((await use('experience','list')).result.items.length,1);
+    const db=new (require('node:sqlite').DatabaseSync)(env.f.directory+'/TimeGrain/timegrain.sqlite',{readOnly:true});
+    try{
+        const mood=db.prepare('SELECT * FROM affects').get();
+        assert.equal(mood.half_life_ms,14400000);
+        assert.equal(intensityAt(mood,mood.started_at+14400000),mood.initial_strength/2);
+    }finally{db.close();}
+});
+
+test('activity switch: reject failed readback atomically and never revalidate a receipt replay or stop',async t=>{
+    const env=await personalProject(t,[]);
+    const {f,a,item,provider}=env;
+    await aliasOwner(t,env);
+    const desktop=await f.pair('desktop',['read','execute','config']);
+    const headers={authorization:'Bearer '+desktop.token,'x-vcp-core-storage-id':f.core.store.storageId};
+    const send=body=>f.request('/core/api/'+f.workspace+'/'+a.key+'/activity',{headers,body});
+    const request={operationId:randomUUID(),expected:0,enabled:true};
+    const engine=f.core.commitments.progress.activity;
+    const broken=()=>t.mock.method(engine,'check',saved=>{
+        assert.deepEqual(saved,item());
+        assert.ok(engine.store.prior(saved.grant));
+        throw Object.assign(Error('private detail'),{code:'ACTIVITY_PERSONA_UNAVAILABLE',status:409});
+    });
+    const first=broken();
+    const rejected=await send(request);
+    assert.equal(rejected.status,409);
+    assert.equal((await rejected.json()).error.code,'ACTIVITY_PERSONA_UNAVAILABLE');
+    assert.equal(first.mock.callCount(),1);
+    assert.equal(item(),undefined);
+    assert.equal(engine.store.prior(request.operationId),undefined);
+    first.mock.restore();
+    for(const [code,expected] of [['WRITE_AUTHORITY_RECEIPT_INVALID','WRITE_AUTHORITY_RECEIPT_INVALID'],
+        ['PRIVATE_INTERNAL_DETAIL','ACTIVITY_PREFLIGHT_FAILED']]){
+        const bad=t.mock.method(engine,'check',()=>{throw Object.assign(Error('private'),{code});});
+        const res=await send(request);
+        assert.equal(res.status,409);
+        assert.equal((await res.json()).error.code,expected);
+        assert.equal(item(),undefined);
+        assert.equal(engine.store.prior(request.operationId),undefined);
+        bad.mock.restore();
+    }
+    const receipt=await (await send(request)).json();
+    assert.equal(receipt.version,1);
+    const second=broken();
+    assert.deepEqual(await (await send(request)).json(),receipt);
+    assert.equal((await send({operationId:randomUUID(),expected:1,enabled:false})).status,200);
+    assert.equal(second.mock.callCount(),0);
+    const paused=item();
+    const resume={operationId:randomUUID(),expected:2,enabled:true};
+    assert.equal((await send(resume)).status,409);
+    assert.deepEqual(item(),paused);
+    assert.equal(engine.store.prior(resume.operationId),undefined);
+    assert.equal(provider.calls.length,0);
+    second.mock.restore();
+    await env.restart();
+    assert.deepEqual(item(),paused);
+});
+
+test('activity switch: live alias resumes the original blocked rest once, preserving grants and tool receipts',async t=>{
+    const mark='SYNTHETIC_MEM_'+randomUUID(),msg='SYNTHETIC_SHARE_'+randomUUID();
+    const env=await publicScenario(t,[restChoice,
+        nativeCall('TimeGrain',{command:'interest',action:'add',topic:'木棉',progressNote:mark}),
+        nativeCall('AnySearch',{command:'search',query:'木棉 开花'}),
+        nativeCall('DailyNote',{command:'create',Content:mark,Tag:'fixture'}),
+        nativeCall('ProjectForge',{command:'ListWorkspaces'}),
+        nativeCall('TopicSponsor',{command:'ReplyToTopic',message:msg}),restChoice]);
+    const {f,a,item,works,provider,restart,act,grant,received,root,notes}=env;
+    env.ctx.VCP_CORE_R3_NATIVE_SPACE=root;
+    const reopen=attachTimeGrain(t,env);
+    const {alias,replace}=await aliasOwner(t,env);
+    const toggle=await activitySwitch(f,a);
+    await act({...grant(650),nativeOwner:true,until:8640000000000000,project:root});
+    await wait(()=>item().outcome==='rest','signed baseline');
+    const {last,event,id,policy}=item();
+    const engine=f.core.commitments.progress.activity;
+    const original=engine.store.prior(id);
+    await toggle(false,1);
+    await toggle(true,2);
+    assert.deepEqual(item().event,event);
+    assert.deepEqual(item().policy.persona,{alias});
+    const switched=item().policy;
+    assert.equal(switched.spaceIdentity,policy.spaceIdentity);
+    assert.equal(switched.publicWeb,anyOrigin);
+    assert.equal(switched.recipient,a.key);
+    const live='CURRENT_'+randomUUID();
+    replace(live);
+    // Reproduce the old pre-admission failure at the due time, after a valid save.
+    const build=engine.policy.bind(engine);
+    const old=t.mock.method(engine,'policy',(...args)=>{
+        const p=build(...args);
+        if(p.persona && args[5])p.persona.snapshot=args[5].snapshot;
+        return p;
+    });
+    const now=Date.now,offset=event.at+500-now();
+    const clock=t.mock.method(Date,'now',()=>now()+offset);
+    try{
+        engine.tick();
+        assert.equal(item().outcome,'blocked');
+        assert.equal(item().blockedReason,'WRITE_AUTHORITY_RECEIPT_INVALID');
+        const view=engine.view({kind:'desktop'}, {ownerId:'nobao'});
+        assert.ok(view.enabled && view.blocked && !view.unknown && !view.waiting && !view.running);
+        assert.equal(view.blockedReason,item().blockedReason);
+        assert.deepEqual(item().event,event);
+        assert.deepEqual(item().last,last);
+        assert.equal(provider.calls.length,1);
+        assert.equal(works().length,1);
+        old.mock.restore();
+        await restart();reopen();
+        await wait(()=>item().last?.key===event.key,'rest consumed once');
+        assert.equal(item().outcome,'rest');
+        assert.ok(provider.calls[1].messages[0].content.includes(live));
+        assert.equal(item().blockedReason,undefined);
+        assert.deepEqual(item().policy,switched);
+        assert.deepEqual(f.core.commitments.store.prior(id),original);
+        const following=item().event;
+        const once=()=>{
+            const runs=works().filter(w=>w.request_id===event.key);
+            assert.equal(runs.length,1);
+            assert.equal(runs[0].status,'completed');
+            const rows=f.core.store.db.prepare('select plugin_name,status from work_invocations where work_id=? order by rowid').all(runs[0].id);
+            assert.deepEqual(rows.map(x=>x.plugin_name),['TimeGrain','AnySearch','DailyNote','ProjectForge','TopicSponsor']);
+            assert.ok(rows.every(x=>x.status==='returned'));
+            assert.equal(received.length,1);
+            assert.equal(fs.readdirSync(notes+'/own').length,1);
+            const messages=f.core.store.db.prepare('select conversation_id from messages where content=?').all(msg);
+            assert.deepEqual(messages.map(m=>m.conversation_id),[a.key]);
+            assert.deepEqual(item().event,following);
+        };
+        once();
+        await restart();reopen();
+        f.core.commitments.progress.tick();
+        once();
+    }finally{clock.mock.restore();}
 });

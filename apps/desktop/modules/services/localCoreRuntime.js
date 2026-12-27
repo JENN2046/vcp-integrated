@@ -127,7 +127,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     let renewal;
     const request = async (route, options = {}) => {
         // Explicit candidate credentials are inspected without changing the active binding's status.
-        if (options.pairedAdmin && !['/core/api/r3-admin/handoff','/core/api/r3-admin/session/exchange'].includes(route))
+        if (options.pairedAdmin && !['/core/api/r3-admin/handoff','/core/api/r3-admin/session/exchange','/core/api/r3-admin/session'].includes(route))
             throw fail('R3_ADMIN_PAIR_REQUIRED');
         const ticket = options.connectionTicket || (!Object.hasOwn(options, 'credential') ? status?.startRequest() : null);
         try {
@@ -138,6 +138,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 method: options.method || (options.body ? 'POST' : 'GET'),
                 headers: { ...(storageId && { 'X-VCP-Core-Storage-Id': storageId }), ...(requestCredential && { Authorization: 'Bearer ' + requestCredential }),
                     ...(options.pairedAdmin && { Origin: endpoint.origin }),
+                    ...(options.adminCookie && { Cookie: options.adminCookie }),
                     ...(options.body && { 'Content-Type': 'application/json' }) },
                 ...(options.body && { body: JSON.stringify(options.body) }),
                 redirect: 'error', cache: 'no-store', signal: options.signal || AbortSignal.timeout(15000)
@@ -167,7 +168,15 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             throw Object.assign(fail('CORE_WORKSPACE_FORBIDDEN'), { status: 403 });
         }
         if (session.wsTicketVersion === 1 && !/^[0-9a-f-]{36}$/.test(session.deviceId || '')) throw fail('CORE_REMOTE_DEVICE_INVALID');
-        return { permissions: new Set(session.permissions), wsTicketVersion: session.wsTicketVersion === 1 ? 1 : 0,
+        const signer = session.responsibilitySigner;
+        const dailySigner = signer?.profile === 'vcp_chat.r3.daily' && session.permissions.includes('execute') &&
+            typeof signer.ownerId === 'string' && signer.ownerId.trim() &&
+            (signer.fingerprint === null || /^[a-f0-9]{64}$/.test(signer.fingerprint)) ?
+            {ownerId:signer.ownerId, fingerprint:signer.fingerprint, ...(signer.revokeOnly===true && {revokeOnly:true})} : null;
+        const admin = session.pairedAdmin;
+        return { ...(dailySigner && {dailySigner}),
+            ...(admin?.enabled === true && {pairedAdmin:{owner:admin.owner===true}}),
+            permissions: new Set(session.permissions), wsTicketVersion: session.wsTicketVersion === 1 ? 1 : 0,
             deviceId: typeof session.deviceId === 'string' ? session.deviceId : null };
     };
     let permissions, remoteSession, storage, stored, pendingDevice;
@@ -229,9 +238,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         } else if (!credential && stored) {
             // A saved device is not revoked simply because the OS keyring is
             // inaccessible. Preserve its ciphertext and report the keyring fault.
-            if (!safeStorageAvailable()) throw fail('CORE_REMOTE_KEYRING_REQUIRED');
             try {
-                credential = storage.decryptString(Buffer.from(stored.encrypted, 'base64'));
+                credential = require('../bootstrap/mac-profile.cjs').duringKeychainAccess(() => {
+                    if (!safeStorageAvailable()) throw fail('CORE_REMOTE_KEYRING_REQUIRED');
+                    return storage.decryptString(Buffer.from(stored.encrypted, 'base64'));
+                });
             } catch {
                 throw fail('CORE_REMOTE_KEYRING_REQUIRED');
             }
@@ -539,40 +550,75 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 redoPairing = false;
             }
         },
+        hasPairedAdmin() { return pairedAdminEnabled || !!remoteSession?.pairedAdmin; },
         async beginPairedAdmin(confirmLocalOwner) {
-            if (!pairedAdminEnabled || !remote || !currentMarker?.remote || !remoteSession?.deviceId || !permissions.has('config'))
+            if (!runtime.hasPairedAdmin() || !remote || !currentMarker?.remote || !remoteSession?.deviceId)
                 throw fail('R3_ADMIN_PAIR_REQUIRED');
-            const identity=redoIdentity(), anchor=currentMarker, generation=redoAuthorityGeneration, bearer=credential;
+            const identity=redoIdentity(), generation=redoAuthorityGeneration;
+            if (!pairedAdminEnabled && !remoteSession.pairedAdmin.owner) throw fail('R3_ADMIN_OWNER_REQUIRED');
+            if (!permissions.has('config')) throw fail('R3_ADMIN_PAIR_REQUIRED');
+            if (renewal) await renewal.ensure();
+            const bearer=credential;
             const assertCurrent=()=>{
-                if(runtime.closed||redoPairing||currentMarker!==anchor||redoAuthorityGeneration!==generation||
-                    stable(redoIdentity())!==stable(identity)||bearer!==credential||!permissions.has('config')||
-                    anchor.origin!==identity.origin||anchor.workspace!==identity.workspace||anchor.storageId!==identity.storageId)
+                if(runtime.closed||redoPairing||redoAuthorityGeneration!==generation||!currentMarker?.remote||
+                    stable(redoIdentity())!==stable(identity)||!permissions.has('config')||
+                    currentMarker.origin!==identity.origin||currentMarker.workspace!==identity.workspace||currentMarker.storageId!==identity.storageId)
                     throw fail('R3_ADMIN_CONNECTION_CHANGED');
+                if (!pairedAdminEnabled && !remoteSession.pairedAdmin?.owner) throw fail('R3_ADMIN_OWNER_REQUIRED');
                 runtime.assertSharedAccess();
             };
-            const {beginPairedAdmin,verifyLeaf}=require('./pairedAdminHandoff.cjs');
+            const {beginPairedAdmin,verifyLeaf,COOKIE}=require('./pairedAdminHandoff.cjs');
             let missingOwner=false;
-            const open=()=>beginPairedAdmin({identity,assertCurrent,
-                certificate:origin=>verifyLeaf(origin,cloud?.ca),
-                request:async(route,body,sendPair)=>{
-                    try { return await request(route,{body,credential:sendPair?bearer:null,pairedAdmin:true}); }
-                    catch(error){
-                        missingOwner=sendPair && error.status===403 && error.code==='R3_ADMIN_PAIRED_OWNER_REQUIRED';
+            const open=async()=>{
+                const access=await beginPairedAdmin({
+                    identity,profile:pairedAdminEnabled?undefined:currentMarker,assertCurrent,
+                    certificate:origin=>verifyLeaf(origin,cloud?.ca),
+                    request:async(route,body,sendPair)=>{
+                        try { return await request(route,{body,credential:sendPair?bearer:null,pairedAdmin:true}); }
+                        catch(error){
+                            missingOwner=sendPair && error.status===403 && error.code==='R3_ADMIN_PAIRED_OWNER_REQUIRED';
+                            throw error;
+                        }
+                    }
+                });
+                // A Core restart or bearer rotation invalidates only the short-lived
+                // admin session. Check it without ever sending a pairing token.
+                async function sessionValid() {
+                    assertCurrent();
+                    if (bearer!==credential || access.expiresAt<=Date.now()) return false;
+                    try {
+                        const response=await request('/core/api/r3-admin/session',{pairedAdmin:true,
+                            credential:null, adminCookie:COOKIE+'='+access.cookie});
+                        const info=await response.json();
+                        assertCurrent();
+                        return info.pairedOwner===true && info.workspace===workspace &&
+                            info.audience==='r3-admin-panel' && Number.isSafeInteger(info.expiresAt) && access.expiresAt>Date.now();
+                    } catch (error) {
+                        if (error.status===401 || error.status===403) return false;
                         throw error;
                     }
-                }});
+                }
+                return Object.freeze({...access, sessionValid});
+            };
             try { return await open(); }
             catch(error){
-                if(!missingOwner||error.code!=='R3_ADMIN_OWNER_REQUIRED'||typeof confirmLocalOwner!=='function')throw error;
+                if(!pairedAdminEnabled||!missingOwner||error.code!=='R3_ADMIN_OWNER_REQUIRED'||typeof confirmLocalOwner!=='function')throw error;
                 assertCurrent();
                 if(!await confirmLocalOwner(Object.freeze({...identity}),assertCurrent))return null;
                 assertCurrent();
                 return open();
             }
         },
+        dailySigner() {
+            if (!remote || !remoteSession?.dailySigner || !remoteSession.deviceId || !runtime.canExecute() ||
+                runtime.closed || redoPairing || !currentMarker?.remote ||
+                currentMarker.storageId !== storageId || currentMarker.origin !== endpoint.origin ||
+                currentMarker.workspace !== workspace) return null;
+            return {...redoIdentity(), ...remoteSession.dailySigner, daily:true, title:'日用版 · 责任签署'};
+        },
         cloudSigner() {
             runtime.assertSharedAccess();
-            if ((!cloud && !pairedAdminEnabled) || !runtime.canExecute() || !remoteSession?.deviceId) throw fail('R3_IDENTITY_REQUIRED');
+            if ((!cloud && !pairedAdminEnabled && !runtime.dailySigner()) || !runtime.canExecute() || !remoteSession?.deviceId) throw fail('R3_IDENTITY_REQUIRED');
             const target = redoIdentity();
             return {target, post(url, options) {
                 runtime.assertSharedAccess();
@@ -806,6 +852,16 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         nativeDeletionContext(scope) { return { success: true, kind: 'shared', core: true, ...(scope?.topicId && { sharedId: mapTopic(scope).sharedId }) }; },
         canExecute: () => !remote || permissions.has('execute'),
         async manageCommitment(descriptor, intent) {
+            if (intent?.kind==='activityToggle') {
+                if(!remote || !runtime.canExecute() || descriptor?.itemType!=='agent')throw fail('ACTIVITY_UNAVAILABLE');
+                runtime.assertCanConfigure();
+                const {operationId,enabled,expected}=intent;
+                const receipt=await runtime.send(runtime.coreSingle.route(mapTopic(descriptor),'activity'),
+                    {body:{operationId,enabled,expected}});
+                if(receipt?.operationId!==operationId || receipt.version!==expected+1 ||
+                    receipt.state!==(enabled?'enabled':'paused'))throw fail('ACTIVITY_CHANGED');
+                return {receipt};
+            }
             if (!remote || !reviewCommitment || !runtime.canExecute() || descriptor?.itemType!=='agent')
                 throw fail('RESPONSIBILITY_UNAVAILABLE');
             const deviceId=remoteSession?.deviceId;
@@ -819,9 +875,11 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             if (!descriptor.itemId || !descriptor.topicId) return { enabled: true, core: true };
             await runtime.define(descriptor);
             const status = await runtime.coreSingle.status(descriptor);
-            if (remote && reviewCommitment && runtime.canExecute() && descriptor.itemType === 'agent')
+            const daily=runtime.dailySigner();
+            if (remote && reviewCommitment && (!reviewCommitment.dailyOnly || daily?.ownerId===descriptor.itemId) &&
+                runtime.canExecute() && descriptor.itemType === 'agent')
                 status.commitmentIdentity = true;
-            if (cloud && status.commitmentIdentity && status.responsibilities && descriptor.itemId === cloud.ownerId)
+            if ((daily || cloud) && status.commitmentIdentity && status.responsibilities && descriptor.itemId === (daily || cloud).ownerId)
                 status.responsibilities = {...status.responsibilities, preciseRenew:true, signingOnly:true};
             return status;
         },

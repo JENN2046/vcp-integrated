@@ -20,7 +20,7 @@ function initialize(paths) {
             if (await fs.pathExists(FORUM_CONFIG_FILE)) {
                 const config = await fs.readJson(FORUM_CONFIG_FILE);
                 console.log('[Forum] Configuration loaded successfully');
-                if (pairedApps?.configured()) return { replyUsername: config.replyUsername || '' };
+                if (await pairedApps?.configured()) return { replyUsername: config.replyUsername || '' };
                 // Ensure all fields are present
                 return {
                     username: config.username || '',
@@ -58,7 +58,7 @@ function initialize(paths) {
             await fs.ensureDir(USER_DATA_DIR);
             
             // 只保存需要持久化的字段
-            const paired = pairedApps?.configured();
+            const paired = await pairedApps?.configured();
             const configToSave = paired ? {
                 ...(await fs.pathExists(FORUM_CONFIG_FILE) ? await fs.readJson(FORUM_CONFIG_FILE) : {}),
                 replyUsername: config.replyUsername || ''

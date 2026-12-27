@@ -1,6 +1,7 @@
 'use strict';
 // OneRing.js — 统一上下文预处理器主模块
 // 触发语法：系统提示词中包含 [[OneRing::AgentName::Frontend]]
+// Core 的 [[OneRing::AgentName::Frontend::Live]] 仅从当前输入开始积累，不回填旧话题。
 // Only 模式：[[OneRing::AgentName::Frontend::Only]] 或独立 [[OneRing::Only]] 只入库/标记，不做跨端上下文追加。
 // 本机临时契约：[[OneRing临时契约::Frontend]] 仅覆盖本次请求客户端，不单独激活。
 
@@ -959,6 +960,31 @@ async function dedupeAdjacentSimilarConversation(messages, threshold = 0.98) {
 }
 
 class OneRingPreprocessor {
+    // Read the signed owner's existing sources without running the chat preprocessor.
+    readForWake(alias, prompt) {
+        const authority = execution.currentCoreNativeAuthority();
+        if (!authority || execution.currentResearch()?.ownerAuthority !== authority || !authority.ownsDiary(alias)) return {};
+        const result = {};
+        const declaration = getLastTriggerMatch(prompt);
+        const mode = declaration?.[3]?.trim().toLowerCase();
+        const recordOnly = String(config.ONERING_RECORD_ONLY ?? 'true').toLowerCase() !== 'false';
+        const patch = config.ONERING_ALLOW_CONTEXT_PATCH;
+        const allowPatch = patch === '' ? mode === 'live' : String(patch ?? 'true').toLowerCase() !== 'false';
+        if (hotConfig.enabled && allowPatch && !recordOnly && declaration?.[1].trim() === alias &&
+            mode !== 'only' && !getLastOnlyTriggerMatch(prompt)) {
+            try {
+                const rows = db.getRecentMessages(alias, getOneRingMaxContextBlocks(), projectBasePath, {readOnly:true});
+                result.recentConversation = rows.filter(row => ['user','assistant'].includes(row.role))
+                    .map(row => ({role:row.role, at:row.timestamp, sender:row.senderName, text:stripOneRingTailTagText(row.content)}));
+            } catch { console.warn('[OneRing] Recent conversation unavailable for personal wake'); }
+        }
+        if (hotConfig.memo.enabled && stripVcpRagBlocks(prompt).includes('[[OneRingMemo::' + alias + ']]')) {
+            const memo = oneRingMemo.readMemo(alias);
+            if (memo?.agentName === alias && memo.summary.trim()) result.recentSummary = memo.summary;
+        }
+        return result;
+    }
+
     async processMessages(messages, requestConfig) {
         let result = messages;
         try {
@@ -974,7 +1000,11 @@ class OneRingPreprocessor {
         // - 只替换顶层连续 system 前缀中的倒数第一个占位符；
         // - 替换结果不再次进入变量或 Memo 解析流程，因此禁止递归展开。
         try {
-            return oneRingMemo.injectMemo(result);
+            const injected = oneRingMemo.injectMemo(result);
+            // Memo expansion copies the array. Preserve the turn ID for final settlement.
+            const meta = result?.__oneRingMeta;
+            if (meta && injected !== result) this._attachMeta(injected, meta.agentName, meta.frontendSource, meta);
+            return injected;
         } catch (error) {
             console.warn('[OneRingMemo] Injection failed; forwarding OneRing result unchanged:', error.message);
             return result;
@@ -1009,6 +1039,9 @@ class OneRingPreprocessor {
         const frontendSource = getTemporaryFrontendSource(originalMessages || messages) || triggerMatch[2].trim();
         const triggerMode = (triggerMatch[3] || '').trim();
         const onlyMode = triggerMode.toLowerCase() === 'only' || !!onlyTriggerMatch;
+        // Core Live uses the admitted input and native final hook only. An old topic
+        // remains available for inference but is never a source of imports or edits.
+        const live = execution.isCoreTurn() && triggerMode.toLowerCase() === 'live';
         const effectiveTriggerMode = onlyMode && !triggerMode ? 'Only' : triggerMode;
         systemMsg.content = replaceTriggerWithNotice(systemMsg.content, triggerMatch[0], agentName, frontendSource, effectiveTriggerMode);
         if (onlyTriggerMatch) {
@@ -1017,7 +1050,10 @@ class OneRingPreprocessor {
         const defaultUserName = resolveDefaultUserName(cfg, process.env);
         const threshold = parseFloat(cfg.ONERING_DEDUP_SIMILARITY ?? '0.92');
         const maxUnknownRatio = parseFloat(cfg.ONERING_MAX_UNKNOWN_RATIO ?? '0.35');
-        const allowPatch = String(cfg.ONERING_ALLOW_CONTEXT_PATCH ?? 'true').toLowerCase() !== 'false';
+        // A blank legacy panel field used to be coerced to false. Use the native
+        // default only for Live, keeping both explicit false and other roles intact.
+        const allowPatch = cfg.ONERING_ALLOW_CONTEXT_PATCH === '' ? live
+            : String(cfg.ONERING_ALLOW_CONTEXT_PATCH ?? 'true').toLowerCase() !== 'false';
         const maxBlocks = getOneRingMaxContextBlocks();
         const recordOnly = String(cfg.ONERING_RECORD_ONLY ?? 'true').toLowerCase() !== 'false';
         const snapshotMaxBlocks = parseInt(cfg.ONERING_POST_SNAPSHOT_MAX_BLOCKS ?? '20', 10);
@@ -1051,7 +1087,7 @@ class OneRingPreprocessor {
 
         if (historyBlocks.length === 0) return messages;
 
-        if (onlyMode || recordOnly) {
+        if (!live && (onlyMode || recordOnly)) {
             if (debugMode) {
                 const reason = onlyMode ? 'trigger Only mode' : 'ONERING_RECORD_ONLY';
                 console.log(`[OneRing] Record-only mode enabled by ${reason} for agent="${agentName}" frontend="${frontendSource}"`);
@@ -1129,7 +1165,7 @@ class OneRingPreprocessor {
 
         let snapshotEditTimestampBindings = { boundTimestampsByIndex: {} };
         let snapshotApplyResult = null;
-        try {
+        if (!live) try {
             const snapshotResult = snapshot.applySnapshotEdits(
                 agentName,
                 frontendSource,
@@ -1194,7 +1230,11 @@ class OneRingPreprocessor {
         // 入库必须以“实际 post 传入的上下文”为真相；
         // DB 补齐必须在 post 本体写库/补标之后进行，否则前端不回传 OneRing 时间戳时，
         // prepend / middle insert 没有可信 post 时间锚点，时间线合并会失效。
-        const tailPostBatch = this._findTailPostBatch(messages, defaultUserName, agentName);
+        const tail = this._findTailPostBatch(messages, defaultUserName, agentName);
+        const current = live && classifyUserContent(execution.currentOwnerInput() || '', defaultUserName, agentName);
+        const tailPostBatch = live
+            ? (current && tail?.user ? { user: { ...tail.user, classified: current }, assistants: [] } : null)
+            : tail;
 
         const currentPostTimestampBindings = { boundTimestampsByIndex: {} };
 
@@ -1245,7 +1285,9 @@ class OneRingPreprocessor {
             ...(snapshotEditTimestampBindings.boundTimestampsByIndex || {}),
             ...(clientTimestampBindings.boundTimestampsByIndex || {})
         };
-        timelineStrategy.scheduleTimestampCorrections?.(agentName, frontendSource, clientTimestampBindings.verifiedBindings, 'normal-client-hash');
+        // The native correction job also INSERTs missing history, including rendered
+        // workspace hints. Live still uses the verified timestamps for ordering above.
+        if (!live) timelineStrategy.scheduleTimestampCorrections?.(agentName, frontendSource, clientTimestampBindings.verifiedBindings, 'normal-client-hash');
         patchMessages = this._markTimelineBindings(
             patchMessages,
             messages,
@@ -1257,9 +1299,9 @@ class OneRingPreprocessor {
         );
 
         // ── 5. 跨端历史补全：先基于统一时间线元数据判定注入点，最后再统一写 OneRing 尾标 ──
-        if (allowPatch) {
+        if (allowPatch && !onlyMode && !recordOnly) {
             try {
-                patchMessages = this._doHashOnlyTimestampPatch(patchMessages, agentName, frontendSource, maxBlocks);
+                patchMessages = this._doHashOnlyTimestampPatch(patchMessages, agentName, frontendSource, maxBlocks, current?.cleanText);
                 summaryStats.injected += patchMessages.__oneRingInjectedCount || 0;
             } catch (e) {
                 console.error('[OneRing] Patch error, using timestamped post messages:', e.message);
@@ -1279,7 +1321,7 @@ class OneRingPreprocessor {
         const afterDedupeCount = patchMessages.filter(m => m && (m.role === 'user' || m.role === 'assistant')).length;
         summaryStats.outputDeduped += Math.max(0, beforeDedupeCount - afterDedupeCount);
 
-        try {
+        if (!live) try {
             const snapshotSaveResult = snapshot.saveSnapshotFromDb(
                 agentName,
                 frontendSource,
@@ -1376,7 +1418,7 @@ class OneRingPreprocessor {
      * 将 hash 缺失的块按时间戳合并补入上下文。
      * 不再使用 Levenshtein fuzzy，避免普通补齐路径阻塞主线程或误判轻微编辑。
      */
-    _doHashOnlyTimestampPatch(messages, agentName, frontendSource, maxBlocks) {
+    _doHashOnlyTimestampPatch(messages, agentName, frontendSource, maxBlocks, currentText) {
         const histMsgs = messages.filter(m => m.role === 'user' || m.role === 'assistant');
         const remaining = Math.max(0, maxBlocks - histMsgs.length);
         if (remaining <= 0) return isOneRingTimeInsertEnabled()
@@ -1405,6 +1447,8 @@ class OneRingPreprocessor {
             }
             return acc;
         }, { user: [], assistant: [], hashes: { user: new Set(), assistant: new Set() } });
+        // The current rendered block can include extra workspace instructions.
+        if (currentText) postKeysByRole.hashes.user.add(fuzzy.normalizedHashFromKey(fuzzy.normalize(currentText)));
         const dbCandidates = dbHistory
             .map(item => {
                 const key = fuzzy.normalize(item.content);

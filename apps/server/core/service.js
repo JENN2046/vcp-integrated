@@ -303,6 +303,9 @@ class CoreService {
             }
         }
         const latest = history.filter(message => message.sourceWorkId === work.id && !message.contextCompaction).at(-1)?.id || work.user_message_id;
+        const input = history.find(m => m.id === latest && m.role === 'user' && !m.contextCompaction);
+        native.bindCurrentOwnerInput(work.id, !regeneration && !config.sponsoredByWorkId && !config.game &&
+            /^(desktop|mobile):/.test(work.principal) ? input?.content : null);
         const budget = { bytes: 0 };
         const messages = await effectiveRequest(history, config, latest, async message => {
             const parts = message.attachments?.length
@@ -427,9 +430,10 @@ class CoreService {
                 !options.externalSource && !options.flowlock && !config.game && !config.sponsoredByWorkId) {
                 frozen = { ...config };
                 // An interrupted ordinary stream keeps its unverified preview out of the reply slot.
-                if (this.commitments) frozen.replyRecovery = 'receipt-notice-v1';
+                const applies=!this.dailyResponsibilityOwner || topic.ownerId===this.dailyResponsibilityOwner;
+                if (this.commitments && applies) frozen.replyRecovery = 'receipt-notice-v1';
                 else if (!config.streamOutput) frozen.replyRecovery = 'daily-receipt-notice-v1';
-                if (this.commitments || this.remote?.isolatedEnrollment || this.commitmentUnavailable) {
+                if (applies && (this.commitments || this.remote?.isolatedEnrollment || this.commitmentUnavailable)) {
                     const { isProposal, readOnlyNow } = require('../modules/commitments');
                     if (isProposal(text)) frozen.proposalOnly = true;
                     if (readOnlyNow(text)) frozen.readOnlyNow = true;
@@ -1158,6 +1162,16 @@ class CoreService {
             if (work.principal !== actor.principal) throw failure('WORK_CONTROL_FORBIDDEN', 403);
             res.json(await this.runner.agentAssistant.stop(work, req.params.taskId));
         }));
+        router.post('/:workspace/:key/activity', route((req,res)=>{
+            const {actor,topic}=scope(req,'execute');
+            const activity=this.commitments?.progress?.activity;
+            if (!activity || this.runner.draining || actor.kind!=='desktop' ||
+                req.get('x-vcp-core-storage-id')!==this.store.storageId)
+                throw failure('ACTIVITY_UNAVAILABLE',403);
+            this.remote.live(actor.principal,'config');
+            this.local.authorize(actor,topic.workspace,'config');
+            res.json(activity.toggle(actor,topic,req.body));
+        }));
         router.post('/:workspace/:key/responsibility-request', route((req,res)=>{
             const {actor,topic}=scope(req,'execute');
             if(actor.kind!=='mobile'||!this.commitments||this.runner.draining)
@@ -1168,6 +1182,7 @@ class CoreService {
         router.post('/:workspace/:key/responsibilities', route(async (req,res)=>{
             const {actor,topic}=scope(req,'execute');
             if (actor.kind!=='desktop'||!this.commitments||this.runner.draining ||
+                (this.commitments.daily && req.get('host')!==new URL(this.commitments.daily.origin).host) ||
                 req.get('x-vcp-core-storage-id')!==this.store.storageId)
                 throw failure('RESPONSIBILITY_UNAVAILABLE',403);
             const path='/core/api/'+this.workspace+'/'+topic.key+'/responsibilities';
@@ -1201,7 +1216,7 @@ class CoreService {
             }
             const responsibilities=this.commitments?.visible(actor,topic);
             res.json({ ...(otherReviews && {otherReviews}), ...(responsibilities && { responsibilities }),
-                ...(this.commitmentUnavailable && { responsibilityUnavailable:true }),
+                ...(this.commitmentUnavailable && (!this.dailyResponsibilityOwner || topic.ownerId===this.dailyResponsibilityOwner) && { responsibilityUnavailable:true }),
                 works: list().map(({ principal,internalPhase, ...work }) => ({
                 ...work, ...(principal.startsWith('r3:') && { responsibilityWork:true }),
                 ...(internalPhase && { responsibilityPhase:internalPhase }),

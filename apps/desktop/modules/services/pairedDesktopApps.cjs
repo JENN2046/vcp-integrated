@@ -25,15 +25,17 @@ function nativePath(role, method, path) {
     if (method==='POST' && scope.post?.includes(pathname)) return true;
     return !!scope.domains?.some(domain=>pathname.startsWith('/'+domain+'/'));
 }
-function createPairedApps({runtime,fetchImpl=fetch}) {
+function createPairedApps({runtime,getCoreAccess=()=>runtime()?.getNativeWsAccess?.(),catalog=()=>[],agentModels,fetchImpl=fetch}) {
     const cloud = require('../bootstrap/mac-cloud.cjs').active;
     let pending, owner;
-    function configured() {
-        return !!runtime()?.getNativeWsAccess?.()?.origin;
+    async function configured() {
+        return Boolean((await getCoreAccess())?.origin);
     }
     async function session(){
         const current=runtime();
         if(!current?.beginPairedAdmin)throw Error('CORE_CONNECTION_REQUIRED');
+        const accessState=current.getNativeWsAccess?.();
+        if(accessState?.authenticated===false)throw Object.assign(Error('Core offline'),{code:accessState.error});
         // Coalesce simultaneous launches and renew before any request is sent.
         for (let attempt=0; attempt<2; attempt++) {
             if (!pending || owner!==current) {
@@ -72,20 +74,38 @@ function createPairedApps({runtime,fetchImpl=fetch}) {
         access.assertCurrent();
         return response;
     }
+    const builtins={...require('../utils/translationContract').models,summary:'gemini-2.5-flash-preview-05-20'};
+    const presets=new Set(Object.values(builtins));
     function model(value){
-        const preferred=process.env.VCPCHAT_AUXILIARY_MODEL;
-        const defaults=Object.values(require('../utils/translationContract').models);
-        if(preferred && (!value || defaults.includes(value) || value==='gemini-2.5-flash-preview-05-20'))return preferred;
-        return value;
+        return !value || presets.has(value) ? process.env.VCPCHAT_AUXILIARY_MODEL || value : value;
     }
-    const chat=({body,signal})=>{
+    // The menu and the request use the same active profile. Never retry a generation.
+    async function directory(refresh=false){
+        const current=runtime();
+        const rows=await catalog(refresh);
+        const ids=[...new Set(rows.map(row=>typeof row==='string'?row:row?.id).filter(Boolean))];
+        const preferred=process.env.VCPCHAT_AUXILIARY_MODEL;
+        const inherited=!preferred && agentModels && ids.length && current?.getNativeWsAccess?.()?.origin
+            ? (await agentModels()).find(id=>ids.includes(id)) : undefined;
+        if (runtime()!==current) throw Error('CORE_CONNECTION_CHANGED');
+        const resolve=value=>preferred || (ids.includes(value)?value:inherited || value);
+        return { ids, defaults:Object.fromEntries(Object.entries(builtins).map(([key,id])=>[key,resolve(id)])), inherited:resolve() };
+    }
+    async function resolveModel(value){
+        if (!agentModels || process.env.VCPCHAT_AUXILIARY_MODEL || (value && !presets.has(value))) return model(value);
+        const {ids,inherited}=await directory();
+        return ids.includes(value) ? value : inherited || value;
+    }
+    const chat=async ({body,signal})=>{
         const data=JSON.parse(body);
+        const selected=await resolveModel(data.model);
+        signal?.throwIfAborted();
         return request('/ai/chat',{method:'POST',signal,body:JSON.stringify({
-            messages:data.messages,model:model(data.model),temperature:data.temperature,
+            messages:data.messages,model:selected,temperature:data.temperature,
             max_tokens:data.max_tokens,stream:data.stream===true,tool_choice:'none'
         })});
     };
-    return {configured,session,request,chat,model};
+    return {configured,session,request,chat,model,directory,resolveModel};
 }
 
 function registerPairedApps({ipcMain,apps,embedded,owns}){
@@ -99,7 +119,7 @@ function registerPairedApps({ipcMain,apps,embedded,owns}){
     const active=new Map();
     const observers=new WeakMap();
     ipcMain.handle('native-app:observer',async event=>{
-        if(caller(event)!=='observer'||!apps.configured())return false;
+        if(caller(event)!=='observer'||!await apps.configured())return false;
         const sender=event.sender,frame=event.senderFrame;
         const current=()=>!sender.isDestroyed()&&frame===sender.mainFrame&&!frame.detached&&caller(event)==='observer';
         try {
@@ -144,13 +164,28 @@ function registerPairedApps({ipcMain,apps,embedded,owns}){
         const {id,path,method='GET',body}=options;
         const role=caller(event);
         if(!role)return {error:'NATIVE_APP_SENDER'};
-        if(options.check){
-            if(!apps.configured())return {paired:false};
-            try {await apps.session();return {paired:true,owner:true};}
-            catch{return {paired:true,owner:false};}
+        let paired;
+        try { paired=await apps.configured(); }
+        catch { return {error:'CORE_CONNECTION_UNAVAILABLE'}; }
+        if (caller(event)!==role) return {error:'NATIVE_APP_SENDER'};
+        if(options.models===true){
+            if(path!==undefined || !['translator','chat'].includes(role))return {error:'NATIVE_APP_SCOPE'};
+            try {
+                const result=await apps.directory(options.refresh===true);
+                if(caller(event)!==role||event.senderFrame!==event.sender.mainFrame)return {error:'NATIVE_APP_SENDER'};
+                return {paired,ids:result.ids,...(paired && {defaults:result.defaults,inherited:result.inherited})};
+            } catch {return {error:'CORE_MODEL_CATALOG_UNAVAILABLE'};}
         }
-        if(path===undefined)return {paired:apps.configured(),defaultModel:apps.configured()?apps.model():undefined};
-        if(!apps.configured() || !['GET','POST','PUT','PATCH','DELETE'].includes(method) ||
+        if(options.check){
+            if(!paired)return {paired:false};
+            try {await apps.session();return {paired:true,owner:true};}
+            catch(error){
+                if(error.code==='R3_ADMIN_OWNER_REQUIRED')return {paired:true,owner:false};
+                return {paired:true,error:error.code==='R3_ADMIN_PAIR_REQUIRED'?'CORE_PAIR_REQUIRED':'CORE_CONNECTION_UNAVAILABLE'};
+            }
+        }
+        if(path===undefined)return {paired,defaultModel:paired?apps.model():undefined};
+        if(!paired || !['GET','POST','PUT','PATCH','DELETE'].includes(method) ||
             !nativePath(role,method,path) || typeof id!=='string' || active.has(id))return {error:'NATIVE_APP_SCOPE'};
         const ctrl=new AbortController(),abort=()=>ctrl.abort(),sender=event.sender,frame=event.senderFrame;
         const live=()=>!sender.isDestroyed()&&sender.mainFrame===frame&&!frame.detached&&caller(event)===role;

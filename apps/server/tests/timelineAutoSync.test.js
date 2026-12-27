@@ -228,3 +228,18 @@ test('native OneRing preprocesses and reopens a settled turn in its own state di
     assert.ok(rows.some(message=>message.role==='assistant'&&message.content==='isolated native OneRing result'));
     assert.equal(engine.getDb('Fixture',root).name,path.join(root,'data','Fixture.db'));
 });
+
+test('timeline sync accepts Core owner by alias only in the selected personal folders', async t => {
+    const { make } = await fixture(t);
+    const plugin = make({ aliases: { Nova: ['nova-owner'] }, agentFolders: { Nova: ['Nova','NovaNotes'] } });
+    for (const folder of ['Nova', 'NovaNotes', 'NovaOther', '公共']) {
+        const dir = path.join(plugin.dailyNoteRoot, folder);
+        await fs.mkdir(dir, { recursive: true });
+        for (const author of ['nova-owner', 'Other']) {
+            await fs.writeFile(path.join(dir, author+'.txt'), '[2026-12-26] - '+author+'\n'+folder);
+        }
+    }
+    const result = (await plugin.discoverMemories('Nova','2026-12','2026-12')).get('2026-12');
+    assert.equal(result.length, 2);
+    assert.doesNotMatch(JSON.stringify(result), /Other|公共/);
+});

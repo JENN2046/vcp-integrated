@@ -117,16 +117,17 @@ function cleanLine(raw) {
 }
 
 /** 调 VCP 服务器（OpenAI 兼容接口，不流式）。失败抛错。 */
-async function generate({ fetchImpl = fetch, url, key, model, messages, timeoutMs = 45000 }) {
-    if (!url || !model) throw new Error('没有配置服务器或模型');
+async function generate({ apps, fetchImpl = fetch, url, key, model, messages, timeoutMs = 45000 }) {
+    if ((!apps && !url) || !model) throw new Error('没有配置服务器或模型');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        const response = await fetchImpl(url, {
+        const body = JSON.stringify({ model, messages, stream: false, temperature: 0.9, max_tokens: 2000 });
+        const signal = controller.signal;
+        const response = apps ? await apps.chat({ body, signal }) : await fetchImpl(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-            body: JSON.stringify({ model, messages, stream: false, temperature: 0.9, max_tokens: 2000 }),
-            signal: controller.signal,
+            body, signal,
         });
         if (!response.ok) throw new Error(`服务器返回 ${response.status}`);
         const data = await response.json();

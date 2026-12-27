@@ -1167,7 +1167,14 @@ test('P1 对抗性防线: 侧边栏 Unmount 脱水态切换与加载 Agent 测�
         sm.init({
             electronAPI: {
                 saveAgentConfig: async () => ({ success: true }),
-                getAgentConfig: async () => ({ name: 'Agent 2' }),
+                getAgentConfig: async () => ({
+                    name: '测试助手2号', model:'selected-model',
+                    cardCss: '.agent-2-card { border: 2px solid gold; }',
+                    chatCss: '.agent-2-chat { color: cyan; }',
+                    streamOutput: false,
+                    disableCustomColors: true,
+                    useThemeColorsInChat: true
+                }),
                 sovitsGetModels: async () => ({ models: [] })
             },
             uiHelper: { showToastNotification: () => {}, showSaveFeedback: () => {} },
@@ -1208,17 +1215,11 @@ test('P1 对抗性防线: 侧边栏 Unmount 脱水态切换与加载 Agent 测�
         await sm.displaySettingsForItem({
             id: 'agent-2',
             type: 'agent',
-            config: {
-                name: '测试助手2号',
-                cardCss: '.agent-2-card { border: 2px solid gold; }',
-                chatCss: '.agent-2-chat { color: cyan; }',
-                streamOutput: false,
-                disableCustomColors: true,
-                useThemeColorsInChat: true
-            }
+            config: {name:'stale', model:'old'}
         });
 
         // 验证表单 DOM 中已正确灌入 Agent 2 的配置
+        assert.equal(form.querySelector('#agentModel').value,'selected-model');
         assert.equal(form.querySelector('#agentCardCss').value, '.agent-2-card { border: 2px solid gold; }', '脱水态下 cardCss 必须正确加载到 DOM 控件');
         assert.equal(form.querySelector('#agentChatCss').value, '.agent-2-chat { color: cyan; }', '脱水态下 chatCss 必须正确加载到 DOM 控件');
         assert.equal(form.querySelector('#agentStreamOutputFalse').checked, true, '脱水态下 streamOutput 必须正确加载到 DOM 控件');
@@ -1384,6 +1385,9 @@ test('P1 对抗性防线: 群组设置在脱水态下的 DOM 解析与安全删�
 
         let deletedGroupId = null;
         const fakeElectronAPI = {
+            getNativeDeletionContext: async ({itemType,itemId}) => ({
+                success:itemType==='group' && itemId==='group-detached-999', kind:'local'
+            }),
             deleteAgentGroup: async id => {
                 deletedGroupId = id;
                 return { success: true };
@@ -1753,6 +1757,7 @@ test('P1 对抗性防线: displaySettingsForItem 兼容字符串 item 参数及�
             saveAgentConfig: async () => ({ success: true }),
             getAgentConfig: async id => {
                 fetchedId = id;
+                if (id === 'agent-b') return { id, name: '助手 B', model: 'model-b' };
                 if (delayConfig) return new Promise(resolve => { resolveDelayed = resolve; });
                 return { id, name: '字符串加载助手', model: 'claude-3-opus' };
             },

@@ -38,7 +38,7 @@ function lookup(engine,item,ref) {
         const result=store.receipt(decision);
         requireMatch(decision.owner===item.owner && decision.id===item.id &&
             decision.workspace===workspace && decision.domain===store.id && decision.storageId===core.storageId &&
-            decision.controller===item.controller && decision.messageDigest===source.digest &&
+            (decision.controller===item.controller || engine.domain?.recordedDecision?.(decision,item)) && decision.messageDigest===source.digest &&
             (!decision.source || digest(decision.source)===digest(source)) &&
             result.id===item.id && result.operationId===decision.operationId &&
             result.version===decision.expected+1 && result.version<=version);

@@ -71,4 +71,24 @@ async function setup(t,consent=false,reviewer,recovery=false,persistent=false){
     return {f,events,provider,a,b,c,call,control,state,send,mount,ctx,desktop,mobile,reader,transport,allow(){consent=true;}};
 }
 
-module.exports={setup,key};
+async function aliasOwner(t,env){
+    const fs=require('node:fs');
+    const manager=env.f.core.local.configValidator.agentManager;
+    const alias='SynthOwner',file='synthetic-persona.txt';
+    const dir=fs.mkdtempSync(require('node:os').tmpdir()+'/persona-');
+    const original=manager.agentDir;
+    const marker='SYNTHETIC_PERSONA_'+randomUUID();
+    assert.equal(manager.isAgent(alias),false);
+    manager.setAgentDir(dir);
+    manager.agentMap.set(alias,file);
+    t.after(()=>{
+        manager.promptCache.delete(alias);manager.agentMap.delete(alias);
+        manager.setAgentDir(original);fs.rmSync(dir,{recursive:true,force:true});
+    });
+    const replace=text=>{fs.writeFileSync(dir+'/'+file,text);manager.promptCache.delete(alias);};
+    replace(marker);
+    await env.f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',systemPrompt:'{{agent:'+alias+'}}'},
+        version:env.f.core.local.ownerRecord('agent','nobao').version},()=>{});
+    return {alias,marker,replace};
+}
+module.exports={setup,key,aliasOwner};

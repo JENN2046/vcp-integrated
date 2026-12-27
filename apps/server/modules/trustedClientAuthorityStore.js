@@ -102,6 +102,11 @@ function validatePair(registry, anchor, testOnly, validateRecords = true) {
       'publicKeyFingerprint', 'keyVersion', 'enrollmentState', 'admissionState',
       'createdAt', 'revokedAt', 'revocationReason', 'implementationProfileId', 'clientLabel'
     ];
+    if (client.implementationProfileId === 'vcp_chat.r3.daily') {
+      if (registry.version !== 2 || client.admissionState !== 'DENIED' ||
+          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(client.r3DeviceId || '')) fail();
+      allowed.push('r3DeviceId');
+    }
     if (Object.keys(client).some(key => !allowed.includes(key))) fail();
     ids.add(client.clientEnrollmentId);
   }

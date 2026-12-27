@@ -283,6 +283,7 @@ export function buildNativeConnectionPanel(doc) {
         const useCore = usingCore();
         configuration.hidden = !enabled && !remoteCore(); disabledNote.hidden = enabled;
         legacyMode.row.hidden = !remoteCore();
+        httpDetails.hidden = remoteCore();
         key.row.hidden = useCore;
         sameServer.row.hidden = useCore;
         address.input.disabled = useCore || sameServer.input.checked || busy;
@@ -333,7 +334,7 @@ export function buildNativeConnectionPanel(doc) {
                     ? settings.nativeWsAuthMode === 'core' && settings.enableVcpNotifications === true
                     : settings.enableVcpNotifications === true || (configured && settings.enableVcpNotifications !== false);
                 tools.input.checked = (!coreSelected || settings.nativeWsAuthMode === 'core') && settings.enableDistributedServer === true;
-                nativeUrl.input.value = settings.vcpServerUrl || ''; address.input.value = settings.vcpLogUrl || '';
+                nativeUrl.input.value = remoteCore() ? '' : settings.vcpServerUrl || ''; address.input.value = settings.vcpLogUrl || '';
                 let derived = '';
                 try { derived = deriveWebSocketAddress(currentCore?.origin || normalizeNativeServerAddress(doc, settings.vcpServerUrl)); } catch {}
                 try { sameServer.input.checked = !settings.vcpLogUrl || Boolean(derived && explicitWebSocketAddress(settings.vcpLogUrl) === derived); }
@@ -384,7 +385,7 @@ export function buildNativeConnectionPanel(doc) {
             if (!drafts.size || transportEdited || (!useCore && !settings.vcpLogUrl && changedChannels.some(([, input]) => input.checked))) {
                 try {
                     const origin = normalizeNativeServerAddress(doc, nativeUrl.input.value);
-                    if (drafts.has(nativeUrl.input) || !drafts.size) patch.vcpServerUrl = origin;
+                    if (!remoteCore() && (drafts.has(nativeUrl.input) || !drafts.size)) patch.vcpServerUrl = origin;
                     if (!useCore) {
                         patch.vcpLogUrl = sameServer.input.checked
                             ? deriveWebSocketAddress(currentCore?.origin || origin) : explicitWebSocketAddress(address.input.value);
@@ -397,7 +398,7 @@ export function buildNativeConnectionPanel(doc) {
                 }
             }
             for (const [name, input] of [['vcpApiKey', nativeKey.input], ['fileKey', fileKey.input]]) {
-                if (input.value.trim()) patch[name] = input.value.trim();
+                if (!remoteCore() && input.value.trim()) patch[name] = input.value.trim();
             }
             const coordinator = getSaveCoordinator(panel.closest('form'));
             const saved = coordinator

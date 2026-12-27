@@ -2,6 +2,9 @@
 const express = require('express');
 const r3AdminTlsIngress = process.env.VCP_R3_LOCAL_PAIRED_ADMIN==='1' &&
     require('./modules/modelConnections/adminIngress.cjs').fromParent(process,process.env.VCP_CORE_REMOTE_ORIGIN);
+const dailyAdminSocket = process.env.VCP_CORE_PAIRED_ADMIN_SOCKET &&
+    require('./modules/modelConnections/pairedAdminSocket.cjs').createPairedAdminSocket(
+        process.env.VCP_CORE_PAIRED_ADMIN_SOCKET,process.env.VCP_CORE_PUBLIC_ORIGIN);
 require('./modules/dotenvPatch.js'); // 应用 dotenv.parse 补丁以支持特殊字符
 const trust = require('./modules/trustRuntime');
 trust.bootstrapTrust(__dirname);
@@ -1372,6 +1375,14 @@ async function initialize() {
     if (tdbKnowledgeManager.initialized || tdbKnowledgeManager.migrationTask) {
         pluginManager.setTdbKnowledgeManager(tdbKnowledgeManager);
     }
+    if (process.env.VCP_CORE_DATA_DIR) {
+        try {
+            const result = await require('./modules/upgradeToolGuide')(__dirname, TVS_DIR);
+            if (result === 'upgraded') console.log('[Core] Migrated default tool guide to ToolQuery');
+        } catch (error) {
+            console.warn('[Core] Tool guide migration incomplete, keeping existing guide:', error.code || 'CHECK_ASSETS');
+        }
+    }
     await dynamicToolRegistry.initialize({
         pluginManager,
         projectBasePath: __dirname,
@@ -1420,7 +1431,7 @@ async function initialize() {
         process.env.VCP_JSO_DINGTALK_ENABLED === '1') {
         await fs.mkdir(VCP_TIMED_CONTACTS_DIR, { recursive: true });
         coreHost = await require('./core/host').startServerCoreHost({
-            app, r3AdminTlsIngress, chat: chatCompletionHandler, serverKey, modelCatalog: queryModelCatalog, pluginManager,
+            app, r3AdminTlsIngress, dailyAdminSocket, chat: chatCompletionHandler, serverKey, modelCatalog: queryModelCatalog, pluginManager,
             timedQueue: VCP_TIMED_CONTACTS_DIR,
             nativeStickers: {
                 root: path.join(__dirname, 'image'),
@@ -1607,6 +1618,12 @@ async function startServer() {
 
         // --- 注入依赖 ---
         webSocketServer.setPluginManager(pluginManager);
+        if (dailyAdminSocket && coreHost?.remote?.dailyAdmin) {
+            dailyAdminSocket.start(server).catch(() => {
+                delete coreHost.remote.dailyAdmin;
+                console.error('[Core] R3_ADMIN_SOCKET_UNAVAILABLE');
+            });
+        }
 
         // 初始化 FileFetcherServer
         FileFetcherServer.initialize(webSocketServer);
@@ -1657,6 +1674,7 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
             humanServer?.close();
             humanServer?.closeAllConnections();
             console.log(`[Server][ShutdownTrace] Phase 2/10 - closing HTTP server listener`);
+            if (dailyAdminSocket) dailyAdminSocket.close();
             await closeHttpServerGracefully();
             console.log(`[Server][ShutdownTrace] Phase 2/10 - HTTP server listener closed. trackedSockets=${trackedSockets.size}, activeHttpRequests=${activeHttpRequests.size}`);
 

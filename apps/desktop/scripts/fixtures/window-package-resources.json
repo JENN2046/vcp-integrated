@@ -100,8 +100,8 @@
     },
     {
       "path": "Agenttaskmodules/task.js",
-      "size": 58102,
-      "sha256": "0dd0bc2ef463c366accc1c04ccc2a0906d341344d3e0fde44352a2b503110210"
+      "size": 58218,
+      "sha256": "b41a810fb6348d5683158937702d594b8e39cab2ad0e6255b124fb6550c00120"
     },
     {
       "path": "Canvasmodules/canvas.css",
@@ -135,8 +135,8 @@
     },
     {
       "path": "Desktopmodules/api/vcpProxy.js",
-      "size": 8171,
-      "sha256": "035b9b429439f42465a9764f80876034951cb1c0887379347e8d7695e2b90ef2"
+      "size": 8162,
+      "sha256": "413065180d9bc1d450d3b5156f82502a592c9043aacdff5abd4df48a51ebed57"
     },
     {
       "path": "Desktopmodules/builtinWidgets/appTrayWidget.js",
@@ -380,8 +380,8 @@
     },
     {
       "path": "Forummodules/forum.js",
-      "size": 86964,
-      "sha256": "c5d3eb04a4c06ab59ce3dbf84d4c0d4fcddf99631ecb3fec2bd4a408b99f51a9"
+      "size": 87330,
+      "sha256": "33b7897b5dd6c675fd56db9e2bcf647202d25a392e7d1563d985a2ba7f991685"
     },
     {
       "path": "Gamemodules/doudizhu/index.html",
@@ -695,8 +695,8 @@
     },
     {
       "path": "Logmodules/log.js",
-      "size": 15342,
-      "sha256": "4b05e28c0186363cf90982a5bf1ddb3e65db6fe77f31ad69323a97addafdf892"
+      "size": 15452,
+      "sha256": "24406bb1fd85ceddf703b76c87f77e21d5e4f075adb62e13bbb6e276cef841cc"
     },
     {
       "path": "Loommodules/device-menu.html",
@@ -735,8 +735,8 @@
     },
     {
       "path": "Memomodules/memo.js",
-      "size": 65857,
-      "sha256": "8b60a6e224868af3c18dea51c10894f63bc889869c7270ec8393d4442c550749"
+      "size": 65960,
+      "sha256": "ed16d9d65afe333b0c77d8c44168394aeb1c391e52b57574a462ed48842a29db"
     },
     {
       "path": "Musicmodules/music-ambient-pixi.js",
@@ -980,8 +980,8 @@
     },
     {
       "path": "RAGmodules/RAG_Observer.html",
-      "size": 15344,
-      "sha256": "2df32cc037276f4aecca4fc051ae5b9ebf0744ff61d089ee000081c53cfb23a7"
+      "size": 15408,
+      "sha256": "3f045f1bf35cc41d01b0a2de28ab5780608e3f33fd28c668757c0461a200b89a"
     },
     {
       "path": "RAGmodules/RAG_Observer.js",
@@ -995,8 +995,8 @@
     },
     {
       "path": "RAGmodules/rag-observer-config.js",
-      "size": 14567,
-      "sha256": "6cefb821a256ad9dd18168874f603eff57b8ba94b7d05e55d72741f88e85e842"
+      "size": 14665,
+      "sha256": "f833bea0f469116e50b1cb48dcf3a9010eb1feb9523d62843ca3ca816fed4f34"
     },
     {
       "path": "Themesmodules/themes-module.css",

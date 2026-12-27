@@ -32,7 +32,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     const DEFAULT_TRANSLATOR_SETTINGS = { models: contract.models, stream: false };
 
     // 配置和状态变量
-    let pairedCore = false;
+    const directory = document.getElementById('translationModelChoices');
+    const refreshModels = document.getElementById('refreshTranslationModels');
+    const tierInputs = {fast: fastModelInput, balanced: balancedModelInput, quality: qualityModelInput};
+    let defaults = contract.models;
     let connection;
     let currentTheme = 'dark'; // 默认是暗色主题
     let abortController = null; // 用于中止 fetch 请求
@@ -44,17 +47,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     const cloneDefaultSettings = () => structuredClone(DEFAULT_TRANSLATOR_SETTINGS);
 
     const normalizeTranslatorSettings = (settings = {}) => ({
-        models: {
-            ...DEFAULT_TRANSLATOR_SETTINGS.models,
-            ...Object.fromEntries(Object.entries(settings.models || {}).filter(([key,value]) =>
-                !pairedCore || value !== contract.models[key]))
-        },
+        models: { ...contract.models, ...settings.models },
         stream: Boolean(settings.stream)
     });
 
+    const effectiveModel = tier => {
+        const value = contract.resolveModel(translatorSettings, tier);
+        return value === contract.models[tier] ? defaults[tier] : value;
+    };
+
     const getSelectedModelConfig = () => {
         const selectedMode = modelSelect.value;
-        const model = contract.resolveModel(translatorSettings, selectedMode);
+        const model = effectiveModel(selectedMode);
         return { model, temperature: 0.7, stream: translatorSettings.stream };
     };
 
@@ -66,16 +70,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         };
 
         Array.from(modelSelect.options).forEach((option) => {
-            const modelName = translatorSettings.models[option.value] || DEFAULT_TRANSLATOR_SETTINGS.models[option.value] || '';
+            const modelName = effectiveModel(option.value);
             option.textContent = `${labels[option.value] || option.value} · ${modelName}`;
             option.title = modelName;
         });
     };
 
     const fillSettingsForm = () => {
-        fastModelInput.value = translatorSettings.models.fast;
-        balancedModelInput.value = translatorSettings.models.balanced;
-        qualityModelInput.value = translatorSettings.models.quality;
+        for (const [tier,input] of Object.entries(tierInputs)) {
+            input.value = translatorSettings.models[tier] === contract.models[tier] ? '' : translatorSettings.models[tier];
+        }
         streamModeToggle.checked = translatorSettings.stream;
         settingsSaveStatus.textContent = '';
     };
@@ -91,6 +95,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const openSettingsModal = () => {
         fillSettingsForm();
+        void updateModels();
         settingsModal.classList.remove('hidden');
         setTimeout(() => fastModelInput.focus(), 0);
     };
@@ -113,12 +118,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 从主进程加载 VCP 配置
     async function loadConfig() {
         try {
-            const current = await api.nativeAppRequest?.({});
+            const current = await globalThis.vcpServerRoutes.connectionStatus(api);
             if (current?.paired) {
-                pairedCore = true;
                 connection = {api};
-                if (current.defaultModel) DEFAULT_TRANSLATOR_SETTINGS.models = Object.fromEntries(
-                    Object.keys(contract.models).map(tier => [tier,current.defaultModel]));
                 return;
             }
             const settings = await api.loadSettings();
@@ -134,6 +136,25 @@ document.addEventListener('DOMContentLoaded', async () => {
             alert('加载配置时出错。');
         }
     }
+
+    async function updateModels(refresh = false) {
+        if (refreshModels.disabled) return;
+        refreshModels.disabled = true;
+        try {
+            const result = await api.nativeAppRequest({models:true, refresh});
+            if (!Array.isArray(result?.ids)) throw Error();
+            defaults = result.defaults || contract.models;
+            directory.replaceChildren(...result.ids.map(id => new Option(id, id)));
+            for (const [tier,input] of Object.entries(tierInputs)) input.placeholder = '默认使用 ' + defaults[tier];
+            refreshModelSelectLabels();
+            if (refresh) setSettingsStatus('可选模型 ' + result.ids.length + ' 个', 'success');
+        } catch {
+            setSettingsStatus('模型目录暂不可用，保留现有选择。', 'error');
+        } finally {
+            refreshModels.disabled = false;
+        }
+    }
+    refreshModels.addEventListener('click', () => updateModels(true));
 
     async function loadTranslatorSettings() {
         try {
@@ -353,8 +374,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     settingsModalBackdrop.addEventListener('click', closeSettingsModal);
     saveSettingsBtn.addEventListener('click', saveTranslatorSettingsFromForm);
     resetSettingsBtn.addEventListener('click', () => {
-        translatorSettings = cloneDefaultSettings();
-        fillSettingsForm();
+        for (const input of Object.values(tierInputs)) input.value = '';
+        streamModeToggle.checked = false;
         setSettingsStatus('已恢复默认，点击保存后生效。', 'pending');
     });
 
@@ -367,7 +388,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // --- Initialization and Theme Handling ---
     async function initialize() {
         await loadConfig(); // Load VCP settings first
-        await loadTranslatorSettings();
+        await Promise.all([loadTranslatorSettings(), updateModels()]);
 
         // Then initialize theme
         try {

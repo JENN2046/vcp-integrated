@@ -699,9 +699,9 @@ const TYPED_FIELD_DEFINITIONS = Object.freeze({
     appearanceSidebarRowHeight: { path: 'appearanceProfile.sidebarRowHeight', kind: 'number' },
     appearanceSidebarAvatarSize: { path: 'appearanceProfile.sidebarAvatarSize', kind: 'number' },
     appearanceCustomRadius: { path: 'appearanceProfile.customRadius', kind: 'number' },
-    // The model-selection button still uses the shared legacy modal, but the
-    // canonical text value can already use the single typed save owner.
-    topicSummaryModel: { path: 'topicSummaryModel', kind: 'string' },
+    topicSummaryModel: { path: 'topicSummaryModel', kind: 'string', trimValue: true },
+    desktopWidgetModel: { path: 'desktopWidgetModel', kind: 'string', trimValue: true },
+    mermaidRepairModel: { path: 'mermaidRepairModel', kind: 'string', trimValue: true },
     enableContextCompaction: { path: 'enableContextCompaction', kind: 'boolean' },
     contextCompactionModel: { path: 'contextCompactionModel', kind: 'string', trimValue: true },
     contextCompactionFallbackModel: { path: 'contextCompactionFallbackModel', kind: 'string', trimValue: true },

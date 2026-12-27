@@ -39,6 +39,16 @@ function provision(core, origin, root, anchor, fingerprint, registryRoot, persis
     }).close();
 }
 function attach(core,origin,env) {
+    if (env.VCP_CORE_R3_DAILY_SIGNERS) {
+        require('./daily').attachDaily(core,env);
+        try { return startProgress(core,env); }
+        catch (error) {
+            core.commitments.close();
+            delete core.commitments;
+            delete core.remote.dailySigners;
+            throw error;
+        }
+    }
     if (core.remote.trustedHuman || env.VCP_CORE_TRUSTED_CLIENT_REGISTRY || env.VCP_CORE_PUBLIC_ORIGIN)
         throw fail('R3_ISOLATED_ONLY');
     const fingerprint=env.VCP_CORE_R3_FINGERPRINT;
@@ -66,9 +76,12 @@ function attach(core,origin,env) {
         throw error;
     }
     core.commitments=new Commitments(core,store,signer.admission,fingerprint,opts.binding.device);
+    core.remote.trustedHuman=signer;
+    return startProgress(core,env);
+}
+function startProgress(core,env) {
     const {Progress}=require('./progress');
     core.commitments.progress=new Progress(core.commitments,env.VCP_CORE_R3_HOME,env.VCP_CORE_R3_REVIEW_MODEL);
-    core.remote.trustedHuman=signer;
     if(env.VCP_CORE_R3_NATIVE_SPACE && env.VCP_CORE_R3_NATIVE_OWNER && env.VCP_CORE_R3_REVIEW_MODEL) {
         const space=env.VCP_CORE_R3_NATIVE_SPACE;
         try{
@@ -90,7 +103,7 @@ function attach(core,origin,env) {
     core.commitments.progress.reference=env.VCP_CORE_R3_INTEGRATED;
     if(env.VCP_CORE_R3_INTEGRATED)core.commitments.progress.trial=JSON.parse(env.VCP_CORE_R3_INTEGRATED).trial;
     const finalSourceDirectory=env.VCP_CORE_R3_FINAL_SOURCE_RECEIVER;
-    if(finalSourceDirectory && env.VCP_CORE_R3_FINAL_SOURCE_ISOLATED==='1' && persistent){
+    if(!core.commitments.daily && finalSourceDirectory && env.VCP_CORE_R3_FINAL_SOURCE_ISOLATED==='1' && env.VCP_CORE_R3_PERSISTENT==='1'){
         const commitments=core.commitments;
         const ipc=require('./finalSourceIpc');
         commitments.sourceBindingRequired=env.VCP_CORE_R3_FINAL_SOURCE_BINDING_REQUIRED==='1';
@@ -109,8 +122,16 @@ function attach(core,origin,env) {
             }
         }).catch(error=>{commitments.finalSourceError=error.code||'R3_SOURCE_IPC_FAILED';});
     }
-    core.commitments.progress.start();
     const {activity}=core.commitments.progress;
+    if(activity && env.VCP_CORE_R3_REVIEWED_PROTOCOL){
+        try { activity.resumeProtocol(env.VCP_CORE_R3_REVIEWED_PROTOCOL); }
+        catch { console.warn('[R3] Protocol review not applied. Check current authority and receipts.'); }
+    }
+    if(activity) {
+        try { activity.restoreFloor(); }
+        catch (error) { console.warn('[R3] Existing personal activity could not resume:',error.code); }
+    }
+    core.commitments.progress.start();
     if(activity)core.local.onAgentModelChange=(id,model)=>activity.modelChanged(id,model);
 }
 module.exports={provision,attach};

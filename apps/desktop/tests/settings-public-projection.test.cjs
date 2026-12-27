@@ -35,7 +35,7 @@ test('settings IPC omits the native WS key across load, save, conflict and exter
     finally { Module._load = oldLoad; delete require.cache[target]; }
     initialize({ SETTINGS_FILE: file, USER_AVATAR_FILE: path.join(dir, 'avatar.png'), AGENT_DIR: path.join(dir, 'Agents'),
         settingsManager: manager, mainWindow: null, getMainWindow: () => currentWindow, projectRoot: path.resolve(__dirname, '..'),
-        nativeConnections: { async refreshStatus() { refreshes++; }, async apply() { applies++; } } });
+        nativeConnections: { noteSettingsSaved() {}, async refreshStatus() { refreshes++; }, async apply() { applies++; } } });
     const call = (name, payload) => handlers.get(name)({}, payload);
     const assertPublic = value => {
         assert.equal(Object.hasOwn(value, 'vcpLogKey'), false);
