@@ -1817,3 +1817,20 @@ test('personal interests: revising an older cue preserves the latest quote and r
     assert.equal(cues[1].recentDiary,'LATEST');
     assert.doesNotMatch(JSON.stringify(cues),/PAST_PRIVATE/);
 });
+
+for(const linked of [false,true])test('first personal list: '+(linked?'dangling links are denied':'missing diary is empty without creating it'),async t=>{
+    const {start,item,notes,provider,works,f}=await ownerScenario(t,[nativeCall('DailyNoteManager',
+        {command:'list',startDate:'2026-01-01',endDate:'2026-12-31'}),quiet]);
+    fs.rmdirSync(notes+'/own');
+    if(linked)fs.symlinkSync(notes+'/other/missing',notes+'/own','dir');
+    await start();
+    await wait(()=>item().outcome,'list before first note');
+    const row=f.core.store.db.prepare('SELECT status,error_code FROM work_invocations WHERE work_id=?').get(works()[0].id);
+    if(linked)assert.equal(row.error_code,'CORE_NATIVE_CAPABILITY_DENIED');
+    else{
+        assert.equal(row.error_code,null);
+        assert.equal(row.status,'returned');
+        assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/未找到任何日记/);
+        assert.ok(!fs.existsSync(notes+'/own'));
+    }
+});

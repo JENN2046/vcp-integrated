@@ -225,6 +225,17 @@ async function handleListCommand(args, signal) {
         return { status: "error", error: `不允许访问被忽略的文件夹: ${sanitizedFolder}` };
     }
 
+    // DailyNote creates the owner folder on first write. An absent leaf under
+    // a real root is empty. lstat keeps even dangling links on the denial path.
+    if (diaryAuthority.isCoreTurn() && folder === sanitizedFolder &&
+        diaryAuthority.ownsDiary(folder) && diaryAuthority.allows(folder)) {
+        diaryAuthority.assertCurrent();
+        try {
+            if (lstatSync(dailyNoteRootPath).isDirectory() && !lstatSync(dirPath, { throwIfNoEntry: false })) {
+                return { status: 'success', result: `日期范围 ${startDate} ~ ${endDate} 内未找到任何日记文件。` };
+            }
+        } catch { throw denied(); }
+    }
     diaryAuthority.assertPath(dailyNoteRootPath, dirPath, sanitizedFolder);
     try {
         await fs.access(dirPath);
