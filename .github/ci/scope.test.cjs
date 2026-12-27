@@ -15,7 +15,7 @@ test('only known docs skip integration, a mixed or unknown change cannot hide', 
     assert.deepEqual(selected(['.github/workflows/integration-seam.yml']), jobs);
 });
 test('ordinary UI and contract inputs keep startup without distribution builds', () => {
-    for (const name of ['style.css','renderer.js','Agenttaskmodules/task.css','tests/window-package-contract.test.mjs']) {
+    for (const name of ['style.css','styles/ui-system/side-pane-workbench.css','renderer.js','Agenttaskmodules/task.css','tests/window-package-contract.test.mjs']) {
         assert.deepEqual(selected(['apps/desktop/' + name]), ['integration','startup']);
     }
     assert.deepEqual(selected(['tests/native/core-dws-employee.test.cjs']), ['integration']);
@@ -25,7 +25,7 @@ test('ordinary UI and contract inputs keep startup without distribution builds',
 });
 test('packaging and shared runtime changes require a candidate, installation has separate inputs', () => {
     for (const name of ['apps/desktop/preloads/api/bridge.js','apps/desktop/rust_audio_engine/src/lib.rs',
-        'packages/core-rules/renderer.js', 'scripts/verify-packed-desktop-abi.cjs']) {
+        'packages/core-rules/renderer.js', 'scripts/daily-mac/stage.cjs', 'scripts/verify-packed-desktop-abi.cjs']) {
         assert.deepEqual(selected([name]), ['integration','startup','candidate']);
     }
     assert.deepEqual(selected(['apps/desktop/apps/bootstrap-installer/package-lock.json']), jobs);

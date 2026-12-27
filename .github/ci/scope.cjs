@@ -21,9 +21,9 @@ function plan(files) {
     const full = infrastructure || unknown;
     const rollback = full || any(/^apps\/desktop\/(?!tests\/|docs\/)(?:rust_chat_data_service\/|migration\/|modules\/services\/chatDataService\/|scripts\/(?:verify-cds-rollback|vcpchat-cds-upgrade|stage-cds-continuity)|.*(?:history|profile|migration|rollback|storage|database|sqlite|schema\.sql))/i);
     const installer = full || any(/^apps\/desktop\/(?:apps\/bootstrap-installer\/|launchers\/|modules\/bootstrap\/|scripts\/(?:vcpchat-.*\.mjs|package-portable-installer\.mjs)|package(-lock)?\.json$)/);
-    const candidate = rollback || installer || any(/^(?:packages\/|provenance\/|scripts\/(?:build|dependencies|verify-|package-)|apps\/server\/scripts\/build_rust_plugin\.js)/) ||
+    const candidate = rollback || installer || any(/^(?:packages\/|provenance\/|scripts\/(?:build|dependencies|verify-|package-|daily-mac\/|cloud-mac\/|unified\/)|apps\/server\/scripts\/build_rust_plugin\.js)/) ||
         changed.some(f => f.startsWith('apps/desktop/') &&
-            !/^apps\/desktop\/(?:tests\/|docs\/|(?:renderer\.js|style\.css|main\.html)$|(?:modules\/(?:chat|ui-system|renderer)\/|[A-Za-z]+modules\/).*\.(?:m?js|html|css)$)/.test(f));
+            !/^apps\/desktop\/(?:tests\/|docs\/|styles\/.*\.css$|(?:renderer\.js|style\.css|main\.html)$|(?:modules\/(?:chat|ui-system|renderer)\/|[A-Za-z]+modules\/).*\.(?:m?js|html|css)$)/.test(f));
     // Skip platform startup only for isolated tests or server-only work with
     // no shared transport, device or desktop lifecycle inputs.
     const startup = candidate || changed.some(f => !/^(?:tests\/(?:native|collaboration)\/|apps\/server\/(?:modules\/|tests\/|Plugin\/))/.test(f) ||
