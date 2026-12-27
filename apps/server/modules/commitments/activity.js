@@ -324,6 +324,37 @@ class Activity {
         requireValid(work && this.matches(item,work) && (!item.pending.work || item.pending.work===work.id));
         return work;
     }
+    // Operator-reviewed protocol stop only. The release is a Core receipt;
+    // if the process exits before the anchored save, resume from that exact
+    // receipt. No ordinary restart, timeout or model text can release a hold.
+    resumeProtocol(version){
+        const owner=this.engine.spaceOwner;
+        if(!owner || !/^[0-9a-f]{64}$/.test(version))return false;
+        const item=this.get(owner);
+        if(!item?.policy.nativeOwner || item.state!=='enabled' || item.outcome!=='unknown' ||
+            item.pending || item.event || !item.last?.work || item.last.choice || item.owner!==owner)return false;
+        this.check(item);
+        const {store}=this.core;
+        const pending={key:item.last.key,work:item.last.work,version:item.version,persona:this.workPersona(item)};
+        const work=this.lookup({...item,pending});
+        if(!work || work.error_code!=='R3_INCOMPLETE_TOOL_TURN' || !work.dispatched ||
+            work.pending_final_json || work.reply_message_id || work.external_source_json ||
+            !['review_required','review_released'].includes(work.status))return false;
+        const calls=store.db.prepare('SELECT id,status,error_code,effect_scope_json FROM work_invocations WHERE work_id=?').all(work.id);
+        if(!calls.length || calls.some(c=>c.status!=='returned' || c.error_code ||
+            (c.effect_scope_json!=null && c.effect_scope_json!=='false') ||
+            store.commandReceipt(work.principal,'schedule_'+c.id)) ||
+            store.db.prepare('SELECT 1 FROM core_aa_tasks WHERE work_id=?').get(work.id))return false;
+        const op='protocol_review_'+work.id;
+        if(work.status==='review_released' && !store.commandReceipt(work.principal,op))return false;
+        const result=store.control(work.conversation_id,work.principal,op,work.id,'release',version);
+        requireValid(result.status==='review_released' && result.workId===work.id && result.evidenceVersion===version);
+        item.event={key:digest([op,version]),at:result.reviewedAt,cause:'protocol-review'};
+        delete item.outcome;
+        this.save(item);
+        this.engine.schedule();
+        return true;
+    }
     // No R3 timer or execution queue of our own. A claimed event remains
     // recoverable by its exact Core admission key even before Work backfill.
     rows(){

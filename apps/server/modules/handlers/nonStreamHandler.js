@@ -696,12 +696,16 @@ class NonStreamHandler {
           ...(reasoning_details != null ? { reasoning_details } : {})
         };
       };
+      if (toolCalls.length && research?.rejectCorrection?.(toolCalls)) {
+        toolCalls = [];
+        textProtocolErrors = [{errorCode:'R3_CORRECTION_TARGET_CHANGED',message:'纠错目标发生变化，未执行。'}];
+      }
       require('../requestExecutionContext').assertToolBatch(toolCalls);
       const residentProposalCalls = toolCalls.filter(isResidentProposalToolCall);
 
       if (toolCalls.length === 0 && textProtocolErrors.length > 0) {
         const isLengthTruncated = nativeChoice?.finish_reason === 'length' || nativeChoice?.native_finish_reason === 'length';
-        const correction = research && !isLengthTruncated ? research.correction() :
+        const correction = research && !isLengthTruncated ? research.correction(textProtocolErrors, maxCorrectionRetries - correctionRetries, currentAIContentForLoop) :
           delegated && !correctionRetries ? '本轮请求没有解析为有效工具调用，没有执行。请核对已有回执，已完成的操作绝不能重复。只补缺少的验证或直接根据原件作答。VCP 参数包括命令名必须用「始」与「末」包裹。' : null;
         const canRetryText =
           !isLengthTruncated &&

@@ -1442,3 +1442,131 @@ test('personal project: a replacement directory loses project access without can
     assert.ok(!tools.some(t=>t.name==='ProjectForge'));
     assert.equal(item().outcome,'quiet');
 });
+
+const brokenProtocol='<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteManager「末」,\ncommand:「始」list';
+const restChoice='{"choice":"rest","minutes":37}';
+test('owner protocol: preserve earlier writes while correcting only the rejected block',async t=>{
+    const {start,item,works,provider,f,notes}=await ownerScenario(t,[
+        nativeCall('DailyNote',{command:'create',Content:'once only',Tag:'synthetic'}),
+        brokenProtocol,nativeCall('DailyNoteManager',{command:'list',startDate:'2000-01-01',endDate:'2099-12-31'}),restChoice]);
+    await start();
+    await wait(()=>item().outcome,'corrected');
+    assert.equal(item().outcome,'rest',JSON.stringify([works()[0].error_code,provider.calls.length]));
+    assert.equal(provider.calls.length,4);
+    const messages=provider.calls[2].messages;
+    assert.match(messages.at(-1).content,/系统纠错提示/);
+    assert.match(JSON.stringify(messages),/once only/);
+    assert.deepEqual(f.core.store.db.prepare('SELECT plugin_name FROM work_invocations WHERE work_id=? ORDER BY rowid')
+        .all(works()[0].id).map(x=>x.plugin_name),['DailyNote','DailyNoteManager']);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+    assert.equal(item().event.at-item().last.at,37*60000);
+    assert.doesNotMatch(JSON.stringify([works(),item()]),/once only/);
+});
+test('owner protocol: repeated rejection offers a bounded final decision without tool dispatch',async t=>{
+    const {start,item,works,provider,f}=await ownerScenario(t,[brokenProtocol,brokenProtocol,restChoice]);
+    await start();
+    await wait(()=>item().outcome,'bounded choice');
+    assert.equal(item().outcome,'rest',JSON.stringify([works()[0].error_code,provider.calls.length]));
+    assert.equal(provider.calls.length,3);
+    assert.match(provider.calls[2].messages.at(-1).content,/不再调用工具/);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations WHERE work_id=?').get(works()[0].id).n,0);
+});
+test('owner protocol: exact reviewed stop resumes only the choice, no replay across either commit boundary',async t=>{
+    const {start,item,works,provider,f,restart,ctx}=await ownerScenario(t,[
+        nativeCall('TopicMemo',{command:'ListTopics'}),brokenProtocol,restChoice]);
+    const turn=require(BOX+'/modules/commitments/personalTurn').PersonalTurn;
+    const old=t.mock.method(turn.prototype,'correction',()=>null);
+    await start();
+    await wait(()=>item().outcome,'old stop');
+    old.mock.restore();
+    const [w]=works();
+    assert.equal(w.error_code,'R3_INCOMPLETE_TOOL_TURN');
+    assert.equal(w.status,'review_required');
+    const activity=f.core.commitments.progress.activity;
+    const store=f.core.store;
+    const version=require(BOX+'/core/workRecovery').reviewVersion(store,w);
+    assert.throws(()=>activity.resumeProtocol('0'.repeat(64)),/WORK_REVIEW_STALE/);
+    const state=store.db.prepare('UPDATE work_invocations SET status=? WHERE work_id=?');
+    state.run('unknown',w.id);
+    assert.equal(activity.resumeProtocol(version),false);
+    state.run('returned',w.id);
+    assert.equal(works()[0].status,'review_required');
+    const save=t.mock.method(activity,'save',()=>{throw Error('cut after release');});
+    assert.throws(()=>activity.resumeProtocol(version),/cut after release/);
+    save.mock.restore();
+    assert.equal(works()[0].status,'review_released');
+    assert.equal(item().outcome,'unknown');
+    ctx.VCP_CORE_R3_REVIEWED_PROTOCOL=version;
+    await restart();
+    await wait(()=>item().outcome==='rest','decision');
+    assert.equal(works().length,2);
+    assert.notEqual(works()[1].request_id,w.request_id);
+    assert.equal(provider.calls.length,3);
+    const cue=JSON.parse(provider.calls[2].messages[0].content.split('\n').at(-1));
+    assert.equal(cue.trigger,'protocol-review');
+    assert.equal(cue.tools,undefined);
+    assert.equal(cue.memory,undefined);
+    assert.equal(cue.lastActivity.tools[0].tool,'TopicMemo');
+    assert.equal(item().event.at-item().last.at,37*60000);
+    await restart();await sleep(400);
+    assert.equal(works().length,2);
+    assert.equal(provider.calls.length,3);
+});
+
+test('owner protocol: choice-only recovery refuses a replay proposed by the model',async t=>{
+    const write=nativeCall('DailyNote',{command:'create',Content:'not a new operation',Tag:'synthetic'});
+    const {start,item,works,provider,notes}=await ownerScenario(t,[brokenProtocol,brokenProtocol,write]);
+    await start();
+    await wait(()=>item().outcome,'no replay');
+    assert.equal(works().length,1);
+    assert.equal(provider.calls.length,3);
+    assert.deepEqual(fs.readdirSync(notes+'/own'),[]);
+    assert.equal(item().event,undefined);
+});
+test('owner protocol: switching a rejected read to a prior write cannot dispatch a new variant',async t=>{
+    const write=content=>nativeCall('DailyNote',{command:'create',Content:content,Tag:'synthetic'});
+    const {start,item,works,provider,f,notes}=await ownerScenario(t,[
+        write('once'),brokenProtocol,write('again'),restChoice]);
+    await start();
+    await wait(()=>item().outcome,'target changed');
+    assert.equal(item().outcome,'rest');
+    assert.match(provider.calls[2].messages.at(-1).content,/DailyNoteManager list/);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations WHERE work_id=?').get(works()[0].id).n,1);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+});
+test('owner protocol: completed write stays settled after a successful correction',async t=>{
+    const write=content=>nativeCall('DailyNote',{command:'create',Content:content,Tag:'synthetic'});
+    const {start,item,works,provider,f,notes}=await ownerScenario(t,[
+        write('once'),brokenProtocol,nativeCall('DailyNoteManager',{command:'list',startDate:'2000-01-01',endDate:'2099-12-31'}),
+        write('again'),restChoice]);
+    await start();
+    await wait(()=>item().outcome,'no second write');
+    assert.equal(item().outcome,'rest');
+    assert.match(provider.calls[4].messages.at(-1).content,/不再调用工具/);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations WHERE work_id=?').get(works()[0].id).n,2);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+});
+if(process.env.R3_LIVE_TEST_ADAPTER)test('live owner protocol: model repairs rejected read after a settled write', {timeout:150000},async t=>{
+    const model=require(process.env.R3_LIVE_TEST_ADAPTER);
+    const {provider,start,f,item,works,notes}=await ownerScenario(t,[]);
+    const row=f.core.local.ownerRecord('agent','nobao');
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'Synthetic isolated owner. 本次合成验收只核对一次日记列表，之后自行决定休息或结束。不要再创建日记或开展其他活动。'},version:row.version},()=>{});
+    const seed=[nativeCall('DailyNote',{command:'create',Content:'synthetic protocol fixture',Tag:'synthetic'}),
+        nativeCall('DailyNoteManager',{command:'list',startDate:'2000-01-01',endDate:'2099-12-31'}).split('<<<[END_TOOL_REQUEST]>>>')[0]];
+    provider.setReply((body,res)=>{
+        if(seed.length)return res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:seed.shift()}}]}));
+        const index=provider.calls.length;
+        if(index>4)return res.writeHead(503).end();
+        return model(body,res,index===3?'correction':'choice');
+    });
+    await start();
+    for(let i=0;i<1400 && !item().outcome;i++)await sleep(100);
+    const rows=f.core.store.db.prepare('SELECT plugin_name,status FROM work_invocations WHERE work_id=? ORDER BY rowid').all(works()[0].id);
+    console.log('R3_AUTONOMOUS',works()[0].status,works()[0].error_code,item().outcome,rows.map(x=>x.plugin_name+'-'+x.status).join(','));
+    assert.deepEqual(rows.map(r=>[r.plugin_name,r.status]),[['DailyNote','returned'],['DailyNoteManager','returned']]);
+    assert.equal(fs.readdirSync(notes+'/own').length,1);
+    assert.equal(works()[0].status,'completed');
+    assert.ok(['rest','done','quiet'].includes(item().outcome));
+    assert.equal(provider.calls.length,4);
+});
