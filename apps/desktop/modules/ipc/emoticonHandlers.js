@@ -9,7 +9,7 @@ let emoticonLibrary = [];
 let pairedApps;
 async function pairedImage({ url }) {
     const entry = emoticonLibrary.find(item => item.url === url);
-    if (entry && pairedApps?.configured()) {
+    if (entry && await pairedApps?.configured()) {
         try {
             const file = encodeURIComponent(entry.category + '/' + entry.filename);
             const res = await pairedApps.request('/emojis/file?path=' + file);
@@ -53,7 +53,7 @@ async function generateEmoticonLibrary() {
     console.log('[EmoticonFixer] Starting to generate emoticon library...');
 
     try {
-        const paired = pairedApps?.configured();
+        const paired = await pairedApps?.configured();
         let response, baseUrl, fileKey;
         if (paired) {
             response = await pairedApps.request('/emojis/list');
@@ -144,14 +144,17 @@ async function generateEmoticonLibrary() {
 }
 
 function setupEmoticonHandlers() {
+    // Prime standalone libraries as before. Paired libraries load on demand.
     if (!pairedApps) generateEmoticonLibrary();
+    else pairedApps.configured().then(paired => { if (!paired) return generateEmoticonLibrary(); })
+        .catch(() => setDegradedState('Core connection unavailable'));
 
     ipcMain.handle('get-emoticon-library', async () => {
         if (emoticonLibrary.length > 0) {
             return emoticonLibrary;
         }
 
-        if (!pairedApps?.configured() && await fs.pathExists(emoticonLibraryPath)) {
+        if (!await pairedApps?.configured() && await fs.pathExists(emoticonLibraryPath)) {
             try {
                 emoticonLibrary = await fs.readJson(emoticonLibraryPath);
                 if (Array.isArray(emoticonLibrary) && emoticonLibrary.length > 0) {

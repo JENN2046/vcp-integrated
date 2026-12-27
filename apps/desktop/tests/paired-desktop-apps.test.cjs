@@ -79,7 +79,8 @@ test('pairedFetch keeps the raw SSE chunks and releases its listener',async()=>{
     const result=await routes.pairedFetch(api,'/ai/chat',{method:'POST'});
     assert.equal(await result.text(),'data: first\n\ndata: [DONE]\n\n');
     assert.equal(off,true);
-    assert.equal(await routes.paired({}),false);
+    await assert.rejects(routes.paired({}), /Core/);
+    assert.equal(await routes.paired({nativeAppRequest:async()=>({paired:false})}),false);
 });
 
 test('shared admin connection never borrows a legacy account on refusal or resubmits a write',async()=>{
@@ -103,7 +104,7 @@ test('shared admin connection never borrows a legacy account on refusal or resub
     assert.equal(calls[0].path,'/forum/posts');
 });
 test('standalone forum keeps interactive sign-in, binds UTF-8 Basic to its own server',async t=>{
-    const api={loadSettings:async()=>({vcpServerUrl:'https://example.invalid/v1'})};
+    const api={nativeAppRequest:async()=>({paired:false}), loadSettings:async()=>({vcpServerUrl:'https://example.invalid/v1'})};
     assert.equal(await routes.adminConnection(api,{interactive:true}),null);
     const admin=await routes.adminConnection(api,{credentials:{username:'原生',password:'fixture'}});
     assert.equal(admin.paired,false);
@@ -180,4 +181,61 @@ test('Memo reuses only the bound Core transport for paired diary reads',async t=
         await h.apps.request('/dailynotes/folders');
         assert.equal(h.calls[0].options.dispatcher,origin==='https://fixture.invalid'?dispatcher:undefined);
     }
+});
+
+test('daily Memo follows the selected Core across startup and refresh, including semantic search and create',async t=>{
+    const {JSDOM}=require('jsdom');
+    const fs=require('node:fs');
+    const read=f=>fs.readFileSync(resolve(__dirname,'../Memomodules',f),'utf8');
+    const url=pathToFileURL(resolve(__dirname,'../Memomodules/memo.html')).href;
+    const {window:w}=new JSDOM(read('memo.html'),{url,runScripts:'outside-only'});
+    t.after(()=>w.close());
+    await new Promise(resolve=>w.document.addEventListener('DOMContentLoaded',resolve,{once:true}));
+    const handlers={}, origin='https://current.invalid', calls=[];
+    let current=null, legacy=0;
+    const apps=createPairedApps({runtime:()=>current,getCoreAccess:async()=>({origin}),
+        fetchImpl:async (url,opts)=>{calls.push([url,opts.method]);return Response.json({folders:[]});}});
+    const sender=Object.assign(new EventEmitter(),{mainFrame:{url},getURL:()=>url,getType:()=>'window',isDestroyed:()=>false});
+    const ipcMain={handle:(k,v)=>handlers[k]=v,on:(k,v)=>handlers[k]=v};
+    registerPairedApps({ipcMain,apps,owns:(_,s)=>s===sender,embedded:()=>null});
+    w.utilityAPI={
+        nativeAppRequest:opts=>handlers['native-app:request']({sender,senderFrame:sender.mainFrame},opts),
+        onNativeAppChunk:()=>()=>{},loadMemoConfig:async()=>({}),
+        loadSettings:async()=>({vcpServerUrl:'https://old.invalid',humanToolUrl:'https://tools.invalid',humanToolToken:'synthetic'}),
+        loadForumConfig:async()=>{legacy++;return {username:'fixture',password:'fixture'};}
+    };
+    t.mock.method(global,'fetch',async()=>{legacy++;throw Error('wrong server');});
+    w.console.error=()=>{};
+    w.vcpServerRoutes=routes;
+    w.eval(['memo.js','memo-graph.js','memo-workbench.js'].map(read).join('\n;')+
+        '\nwindow.memoTest={initApp,setupEventListeners,sendMemoRequest}');
+    const ui=w.memoTest;
+    ui.setupEventListeners();
+    await ui.initApp();
+    const grid=w.document.getElementById('memo-grid');
+    assert.match(grid.textContent,/Core/);
+    assert.doesNotMatch(grid.textContent,/Owner|URL/);
+    current={getNativeWsAccess:()=>({origin}),async beginPairedAdmin(){throw Object.assign(Error(),{code:'R3_ADMIN_OWNER_REQUIRED'});}};
+    await ui.initApp();
+    assert.match(grid.textContent,/Owner/);
+    assert.deepEqual(calls,[]);
+    current={getNativeWsAccess:()=>({origin}),async beginPairedAdmin(){
+        return {origin,assertCurrent(){},cookie:'synthetic',csrf:'fixture',expiresAt:Date.now()+30000};
+    }};
+    await w.document.getElementById('refresh-folders-btn').onclick();
+    await ui.sendMemoRequest('LightMemo',{query:'test'});
+    await ui.sendMemoRequest('DailyNote',{maid:'Fixture',Date:'2026-01-01',Content:'synthetic'});
+    assert.equal(legacy,0);
+    assert.deepEqual(calls,['folders','semantic-search','create'].map((route,i)=>[
+        origin+'/admin_api/dailynotes/'+route,i?'POST':'GET']));
+});
+
+test('a failed or absent profile lookup never authorizes the previous server',async()=>{
+    for(const status of [undefined,{}, {error:'NATIVE_APP_SENDER'}, {paired:false,error:'CORE_CONNECTION_UNAVAILABLE'}]){
+        const api={nativeAppRequest:async()=>status,loadSettings:()=>assert.fail('legacy read')};
+        await assert.rejects(routes.paired(api),/Core/);
+        await assert.rejects(routes.adminConnection(api),/Core/);
+    }
+    const standalone=createPairedApps({runtime:()=>null,getCoreAccess:async()=>null});
+    assert.equal(await standalone.configured(),false);
 });

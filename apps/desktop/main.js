@@ -351,8 +351,15 @@ let chatDataService = null; // Optional VCP-CDS shadow service.
 let chatDataServiceStartPromise = null;
 let historyMutationQueue = null;
 let nativeSyncLifecycle = null;
+// The profile selects the Core even before its session can authenticate.
+async function getCoreAccess() {
+    if (nativeSyncLifecycle?.getNativeWsAccess) return nativeSyncLifecycle.getNativeWsAccess();
+    const metadata = await require('./modules/nativeSyncDesktopRuntime').readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
+    return metadata?.origin ? { origin: metadata.origin, version: 0, authenticated: false,
+        error: 'CORE_REMOTE_PAIR_REQUIRED' } : null;
+}
 const pairedApps = require('./modules/services/pairedDesktopApps.cjs').createPairedApps({
-    runtime: () => isolatedR3 ? nativeSyncLifecycle?.getRuntime() : null
+    runtime: () => nativeSyncLifecycle?.getRuntime(), getCoreAccess
 });
 let startupTeardownStarted = false;
 let topicAdmissionHost = null;
@@ -1757,12 +1764,7 @@ if (!gotTheLock) {
             WebSocket: require('ws'),
             createDistributedServer: createNativeDistributedServer,
             powerMonitor: process.platform === 'darwin' ? powerMonitor : null,
-            getCoreAccess: async () => {
-                if (nativeSyncLifecycle?.getNativeWsAccess) return nativeSyncLifecycle.getNativeWsAccess();
-                const metadata = await require('./modules/nativeSyncDesktopRuntime').readConnectionMetadata(APP_DATA_ROOT_IN_PROJECT);
-                return metadata?.origin ? { origin: metadata.origin, version: 0, authenticated: false,
-                    error: 'CORE_REMOTE_PAIR_REQUIRED' } : null;
-            },
+            getCoreAccess,
             onDistributedServer: server => { distributedServer = server; },
             onStatusChanged: status => {
                 if (process.platform === 'darwin') macTrayStatus = status;
@@ -2338,7 +2340,7 @@ if (!gotTheLock) {
         musicHandlers.initialize({ mainWindow, openChildWindows, APP_DATA_ROOT_IN_PROJECT, startAudioEngine, stopAudioEngine, settingsManager: appSettingsManager });
         diceHandlers.initialize({ projectRoot: PROJECT_ROOT });
         themeHandlers.initialize({ mainWindow, openChildWindows, projectRoot: PROJECT_ROOT, APP_DATA_ROOT_IN_PROJECT, settingsManager: appSettingsManager });
-        emoticonHandlers.initialize({ SETTINGS_FILE, APP_DATA_ROOT_IN_PROJECT, pairedApps: isolatedR3 ? pairedApps : null, protocol });
+        emoticonHandlers.initialize({ SETTINGS_FILE, APP_DATA_ROOT_IN_PROJECT, pairedApps, protocol });
         emoticonHandlers.setupEmoticonHandlers();
         canvasHandlers.initialize({ mainWindow, openChildWindows, CANVAS_CACHE_DIR });
         await installChartEmbedProtocol({ protocol, net: require('electron').net, projectRoot: PROJECT_ROOT });
@@ -2583,7 +2585,8 @@ if (!gotTheLock) {
             finally { await appFeatures.disposeAll(); }
         });
         appFeatures.registerAll({
-            readWarpedField: route => pairedApps.configured()
+            auxiliaryApps: async () => await pairedApps.configured() ? { chat: pairedApps.chat } : null,
+            readWarpedField: async route => await pairedApps.configured()
                 ? pairedApps.request('/warped-field-atlas'+route,{signal:AbortSignal.timeout(60000)}) : null,
             hooks: hostHooks,
             tts: sovitsHandlers,

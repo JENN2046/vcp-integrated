@@ -25,15 +25,17 @@ function nativePath(role, method, path) {
     if (method==='POST' && scope.post?.includes(pathname)) return true;
     return !!scope.domains?.some(domain=>pathname.startsWith('/'+domain+'/'));
 }
-function createPairedApps({runtime,fetchImpl=fetch}) {
+function createPairedApps({runtime,getCoreAccess=()=>runtime()?.getNativeWsAccess?.(),fetchImpl=fetch}) {
     const cloud = require('../bootstrap/mac-cloud.cjs').active;
     let pending, owner;
-    function configured() {
-        return !!runtime()?.getNativeWsAccess?.()?.origin;
+    async function configured() {
+        return Boolean((await getCoreAccess())?.origin);
     }
     async function session(){
         const current=runtime();
         if(!current?.beginPairedAdmin)throw Error('CORE_CONNECTION_REQUIRED');
+        const accessState=current.getNativeWsAccess?.();
+        if(accessState?.authenticated===false)throw Object.assign(Error('Core offline'),{code:accessState.error});
         // Coalesce simultaneous launches and renew before any request is sent.
         for (let attempt=0; attempt<2; attempt++) {
             if (!pending || owner!==current) {
@@ -99,7 +101,7 @@ function registerPairedApps({ipcMain,apps,embedded,owns}){
     const active=new Map();
     const observers=new WeakMap();
     ipcMain.handle('native-app:observer',async event=>{
-        if(caller(event)!=='observer'||!apps.configured())return false;
+        if(caller(event)!=='observer'||!await apps.configured())return false;
         const sender=event.sender,frame=event.senderFrame;
         const current=()=>!sender.isDestroyed()&&frame===sender.mainFrame&&!frame.detached&&caller(event)==='observer';
         try {
@@ -144,13 +146,20 @@ function registerPairedApps({ipcMain,apps,embedded,owns}){
         const {id,path,method='GET',body}=options;
         const role=caller(event);
         if(!role)return {error:'NATIVE_APP_SENDER'};
+        let paired;
+        try { paired=await apps.configured(); }
+        catch { return {error:'CORE_CONNECTION_UNAVAILABLE'}; }
+        if (caller(event)!==role) return {error:'NATIVE_APP_SENDER'};
         if(options.check){
-            if(!apps.configured())return {paired:false};
+            if(!paired)return {paired:false};
             try {await apps.session();return {paired:true,owner:true};}
-            catch{return {paired:true,owner:false};}
+            catch(error){
+                if(error.code==='R3_ADMIN_OWNER_REQUIRED')return {paired:true,owner:false};
+                return {paired:true,error:error.code==='R3_ADMIN_PAIR_REQUIRED'?'CORE_PAIR_REQUIRED':'CORE_CONNECTION_UNAVAILABLE'};
+            }
         }
-        if(path===undefined)return {paired:apps.configured(),defaultModel:apps.configured()?apps.model():undefined};
-        if(!apps.configured() || !['GET','POST','PUT','PATCH','DELETE'].includes(method) ||
+        if(path===undefined)return {paired,defaultModel:paired?apps.model():undefined};
+        if(!paired || !['GET','POST','PUT','PATCH','DELETE'].includes(method) ||
             !nativePath(role,method,path) || typeof id!=='string' || active.has(id))return {error:'NATIVE_APP_SCOPE'};
         const ctrl=new AbortController(),abort=()=>ctrl.abort(),sender=event.sender,frame=event.senderFrame;
         const live=()=>!sender.isDestroyed()&&sender.mainFrame===frame&&!frame.detached&&caller(event)===role;

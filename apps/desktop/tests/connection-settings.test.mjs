@@ -383,3 +383,16 @@ for (const { from, to, notifications, distributed } of [
         assert.equal(f.nativeKeyIs('synthetic-saved-key'), true);
     });
 }
+
+test('paired settings hide obsolete HTTP fields and preserve their stored values on apply',async t=>{
+    const f=await fixture(t,{
+        settings:{nativeWsAuthMode:'core',vcpServerUrl:'https://old.invalid',enableVcpNotifications:true},
+        core:{origin:'https://current.invalid',authenticated:true},
+        native:{authMode:'core',coreAuthenticated:true,coreTicketSupported:true,permissions:{notifications:true}}
+    });
+    assert.equal(f.get('nativeHttpAdvanced').hidden,true);
+    assert.equal(f.get('vcpServerUrl').value,'');
+    await f.click('nativeConnectionApply');
+    assert.equal(f.calls.save.length,1);
+    assert.equal(f.owner.get().vcpServerUrl,'https://old.invalid');
+});

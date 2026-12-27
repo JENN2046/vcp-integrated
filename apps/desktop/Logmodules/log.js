@@ -101,6 +101,10 @@ function setupSettings() {
 
 function setupEvents() {
     elements.refreshBtn?.addEventListener('click', async () => {
+        if (!admin) {
+            await initAuthAndServer();
+            if (admin) startPolling();
+        }
         await fetchLog({ incremental: false, silent: false });
     });
 

@@ -136,6 +136,8 @@ async function loadForumConfig() {
             loadPosts();
             return;
         }
+        usernameInput.hidden = passwordInput.hidden = rememberMeCheckbox.parentElement.hidden = false;
+        loginButton.textContent = '进入论坛';
         const config = await api?.loadForumConfig();
         if (config && !config.error) {
             forumConfig = { ...forumConfig, ...config };
@@ -151,6 +153,8 @@ async function loadForumConfig() {
             switchView('login');
         }
     } catch (error) {
+        usernameInput.hidden = passwordInput.hidden = rememberMeCheckbox.parentElement.hidden = true;
+        loginButton.textContent = '重新连接 Core';
         switchView('login');
         showError(loginError, error.message);
     }
@@ -178,6 +182,7 @@ async function apiFetch(endpoint, options = {}) {
 }
 
 async function handleLogin() {
+    if (usernameInput.hidden) return loadForumConfig();
     const user = usernameInput.value.trim();
     const pass = passwordInput.value.trim();
     if (!user || !pass) return showError(loginError, 'Please enter username and password');

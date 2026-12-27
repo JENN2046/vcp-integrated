@@ -8,7 +8,7 @@ function createTranslation({ pairedApps, getSettings, getTranslatorSettings, get
         const quality = getQuality();
         const extraRequirements = '保留学术术语、数字和换行结构。KEEP_ 开头的占位符必须原样保留，各出现一次且顺序不变。' +
             (profile === 'tex' ? '这是 LaTeX 源码中的单段文本。只翻译自然语言；不得增加命令、环境、数学分隔符或空行。返回可回填的片段。' : '仅翻译当前阅读块，不添加标题或编号。');
-        const apps = pairedApps?.configured() ? pairedApps : null;
+        const apps = await pairedApps?.configured() ? pairedApps : null;
         const [settings, translator] = await Promise.all([apps ? null : getSettings(), getTranslatorSettings()]);
         const requested = contract.resolveModel(translator, quality);
         const model = apps ? apps.model(requested) : requested;

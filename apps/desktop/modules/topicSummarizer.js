@@ -17,7 +17,7 @@ async function summarizeTopicFromMessages(messages, agentName) {
     let settings, pairedCore;
     try {
         settings = await topicSummarizerApi.loadSettings();
-        pairedCore = await globalThis.vcpServerRoutes?.paired?.(topicSummarizerApi);
+        pairedCore = await globalThis.vcpServerRoutes.paired(topicSummarizerApi);
         if (!settings || (!pairedCore && (!settings.vcpServerUrl || !settings.vcpApiKey))) {
             console.error('[TopicSummarizer] VCP settings are missing or invalid.');
             return null; // Can't proceed without settings

@@ -336,8 +336,12 @@ window.addEventListener('DOMContentLoaded', async () => {
     window.setNotificationChannelEnabledFromObserver = (enabled) => config.setNotificationChannelEnabled(enabled);
 
     const api=window.utilityAPI || window.electronAPI;
-    if((await api?.nativeAppRequest?.({}))?.paired)config.startPaired(api);
-    config.autoConnect();
+    try {
+        if (api && await window.vcpServerRoutes.paired(api)) config.startPaired(api);
+        config.autoConnect();
+    } catch (error) {
+        updateStatus('error', error.message);
+    }
 
     // --- Platform Detection ---
     if (window.electronAPI) {

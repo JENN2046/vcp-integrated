@@ -113,7 +113,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 从主进程加载 VCP 配置
     async function loadConfig() {
         try {
-            const current = await api.nativeAppRequest?.({});
+            const current = await globalThis.vcpServerRoutes.connectionStatus(api);
             if (current?.paired) {
                 pairedCore = true;
                 connection = {api};

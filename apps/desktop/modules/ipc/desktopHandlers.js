@@ -1794,7 +1794,7 @@ function initialize(params) {
 
     // 获取 VCP 后端凭据（供桌面 widget 的 vcpAPI 使用）：
     ipcMain.handle('desktop-get-credentials', async () => {
-        const paired = apps.configured();
+        const paired = await apps.configured();
         try {
             const settingsPath = path.join(appDataRoot, 'settings.json');
             const forumConfigPath = path.join(appDataRoot, 'UserData', 'forum.config.json');
@@ -1817,7 +1817,7 @@ function initialize(params) {
                 } catch (e) { /* ignore */ }
             }
 
-            if (paired || apps.configured()) return { success: true, paired: true, desktopWidgetModel: desktopWidgetModel || apps.model() };
+            if (paired || await apps.configured()) return { success: true, paired: true, desktopWidgetModel: desktopWidgetModel || apps.model() };
             if (await fs.pathExists(forumConfigPath)) {
                 try {
                     const config = await fs.readJson(forumConfigPath);

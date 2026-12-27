@@ -144,7 +144,7 @@ function initializeScholar({ pairedApps, appDataRoot, getMainWindow, openChildWi
         if (operation === 'suggestIndexTags') {
             const {title, abstract} = request || {};
             if (typeof title !== 'string' || title.length > 1000 || typeof abstract !== 'string' || !abstract.trim() || abstract.length > 24000) throw Error('需要有效标题和摘要');
-            const apps = pairedApps?.configured() ? pairedApps : null;
+            const apps = await pairedApps?.configured() ? pairedApps : null;
             const settings = apps ? null : await readSettings();
             const model = require('../utils/translationContract').resolveModel(null,'balanced');
             const response = await require('../utils/vcpServerRoutes').auxiliaryChat(

@@ -40,7 +40,7 @@ class VTradeClient {
     }
     // The page address. The Agents the page offers come from syncRoster on the orchestrator, not from the address.
     async pageUrl() {
-        if (this.pairedApps?.configured()) {
+        if (await this.pairedApps?.configured()) {
             const { origin } = await this.pairedApps.session();
             return { origin, url: new URL(PAGE, origin).href, pairedApps: this.pairedApps };
         }
@@ -48,7 +48,7 @@ class VTradeClient {
         return { url: new URL(PAGE, origin).toString(), origin, authorization };
     }
     async duel(action, input = {}) {
-        const paired = this.pairedApps?.configured();
+        const paired = await this.pairedApps?.configured();
         const account = paired ? null : await this.account();
         const options = { method: 'POST', body: JSON.stringify({ action, ...input }), signal: AbortSignal.timeout(this.timeoutMs) };
         let response;
