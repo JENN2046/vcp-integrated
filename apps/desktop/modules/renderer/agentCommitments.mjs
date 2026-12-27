@@ -12,7 +12,7 @@ function ranges(lines){
     return intervals(lines).map(([start,end])=>start===end?String(start):start+'–'+end).join('、');
 }
 const states={enabled:'已开放',accepted:'已接纳',paused:'已暂停',withdrawn:'已停止',revoked:'已撤销'};
-const actions={activityGrant:'开放自主时段',activityRenew:'续期一天',activityWindow:'另开一次时段',
+const actions={activityWeb:'调整公开资料访问',activityGrant:'开放自主时段',activityRenew:'续期一天',activityWindow:'另开一次时段',
     activityPause:'暂停自主活动',activityResume:'恢复自主许可',activityRevoke:'撤销自主许可',identity:'登记或查看签署身份',dismiss:'搁置建议',renew:'按原范围续权',release:'核对并解除原话题阻塞',enable:'开启资料等待',accept:'只接纳',revise:'用上面的消息更新',pause:'暂停',resume:'恢复',withdraw:'停止跟进',revoke:'撤销委托'};
 export function agentCommitments(container,api,refresh) {
     const doc=container.ownerDocument;
@@ -186,7 +186,7 @@ export function agentCommitments(container,api,refresh) {
         function control(parent,kind,item,count,research=false,native,period,candidate,duration,source){
             if(data.observerOnly)return;
             const trial=research==='trial',compare=trial||research==='compare',scout=compare||research==='explore';
-            const button=element('button',source?'接纳并等待这份独立资料':native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
+            const button=element('button',kind==='activityWeb'?(item.publicWeb?'关闭公开资料访问':'允许查公开资料（AnySearch）'):source?'接纳并等待这份独立资料':native?.group?(kind==='revise'?'修订并写入多文件':'多文件创造与修复（可写）'):native?.build?(kind==='revise'?'修订并写入单文件':'创造与修复（可写）'):native?.lab?(kind==='revise'?'修订并实验':'通用实验'):trial?(kind==='revise'?'修订并验证':'自主验证'):compare?(kind==='revise'?'修订并重新对照':'对照 Integrated'):scout?(kind==='revise'?'修订并探索上游':'探索上游机会'):native?.explore?(kind==='revise'?'修订并只读探索':'主动探索'):native?(kind==='revise'?'修订并自主推进':'自主推进'):research?(kind==='revise'?'换题并重新调查':'研究 VCPToolBox 上游'):count&&!item?'接纳并等待资料':actions[kind]);
             button.type='button';button.disabled=pending;button.dataset.action=source?'accept-independent-source':period?.type==='datetime-local'?'renew-precise':native?.group?'group-'+kind:native?.build?'build-'+kind:native?.lab?'lab-'+kind:trial?'trial-'+kind:compare?'compare-'+kind:scout?'public-explore-'+kind:native?.explore?'explore-'+kind:native?'native-'+kind:research?'research-'+kind:count&&!item?'accept-wait':kind;
             button.onclick=async()=>{
                 if(selected!==current||!button.isConnected||pending||!dock.canAct(kind))return;
@@ -206,10 +206,11 @@ export function agentCommitments(container,api,refresh) {
                     const now=Date.now();
                     if(kind==='activityGrant'||kind==='activityWindow')
                         intent.at=delay.value==='off'?null:now+Number(delay.value)*60000;
+                    if(kind==='activityWeb')intent.publicWeb=activity.publicWeb?false:activity.webOffer;
                     if(kind==='activityRenew')intent.until=Math.max(now,item.until)+86400000;
                     if(kind==='activityGrant'){
                         delete intent.id;
-                        if(access.value==='owner'){intent.nativeOwner=true;if(activity.projectOffer)intent.project=activity.projectOffer;if(share.checked)intent.share=true;}
+                        if(access.value==='owner'){intent.nativeOwner=true;if(activity.projectOffer)intent.project=activity.projectOffer;if(share.checked)intent.share=true;if(web.checked && activity.webOffer)intent.publicWeb=activity.webOffer;}
                         intent.until=validity.value==='standing'?8640000000000000:now+Number(validity.value)*60000;
                         if(!intent.nativeOwner && activity.memoryOffer && memory.checked)intent.memory=activity.memoryOffer;
                     }
@@ -260,7 +261,7 @@ export function agentCommitments(container,api,refresh) {
         }
         settings.append(element('p','同一助手的有权话题共享。只有签署授权后，才会在后台工作。'));
         const activity=data.activity;
-        const delay=element('select',''),validity=element('select',''),access=element('select',''),memory=element('input',''),share=element('input','');
+        const delay=element('select',''),validity=element('select',''),access=element('select',''),memory=element('input',''),share=element('input',''),web=element('input','');
         if(activity && data.authority==='enrolled'){
             const box=element('details','');
             box.dataset.experiment='personal';box.open=opened.has('personal');
@@ -281,6 +282,17 @@ export function agentCommitments(container,api,refresh) {
                 const info=element('p','可读本人话题、读写整理个人日记，承接近期对话、摘要、时间线和留言。'+
                     (project?'可在本人独立工程自主创作和修改源码，运行隔离实验和测试，通过验证后写入。目录 '+project:'绑定工程仅可读取。'));
                 box.append(info);
+                if(granting && !data.observerOnly && activity.webOffer){
+                    const label=element('label','');
+                    web.type='checkbox';
+                    label.append(web,' 允许查公开资料（查询词、网址发送到 AnySearch）');
+                    box.append(label);
+                    access.addEventListener('change',()=>{label.hidden=access.value!=='owner';if(label.hidden)web.checked=false;});
+                }else if(activity.nativeOwner){
+                    if(activity.publicWeb)box.append(element('p','公开资料访问已授权 · AnySearch'));
+                    if(!data.observerOnly && (activity.webOffer||activity.publicWeb) && activity.until>Date.now())
+                        control(box,'activityWeb',activity);
+                }
                 if(granting && !data.observerOnly){
                     const label=element('label','');
                     share.type='checkbox';

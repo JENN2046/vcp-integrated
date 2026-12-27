@@ -1,5 +1,12 @@
 # NATIVE-PARITY 真实验收与剩余能力
 
+## 2026-12-27 · 自主活动中的工具发现和公开资料阅读
+
+- 选入 lioensky/VCPToolBox 的 `fcf125177522e77ac72a1fc3656b6526583a8afa` 版本。原样复用 `modules/manifestContractCompiler.js`，移植 ToolQuery 的目录与批量查询，保留本轮可见范围、单条指令与完整说明。上游整体继承基线不变。
+- 复用 AnySearch 原生标准输入输出进程。自主时段只用官方匿名搜索与正文提取，保留工具原有审批。原许可缺少公开访问范围时不提供此工具。Mac 或 Windows 的原签署端可单独变更公开访问，不改变下次唤醒、留言对象、工程或日记权限。暂停、撤权和未知操作继续使用现有机制。
+- 参考 TimeGrain 的闲暇探索和续读做法，按兴趣自主阅读，按需在本人日记记录出处与未决问题。保留 R3 原有调度和记忆，未启用第二套后台。
+- 隔离真实模型使用合成人格、公开检索词和示例网址，宿主收到目录、搜索和阅读回执。正式个人签署与自然使用需分别核查。覆盖用例见 `core-private-activity.test.cjs`、`core-r3-daily.test.cjs`、`core-tool-query.test.cjs` 与 `agent-commitments.test.mjs`。
+
 ## 2026-12-23 · 原生连接收敛，Windows 云端体验版
 
 对照 f47b8d65、3b432273、4cc54ea8、8863042e，核实配对身份、原生插件管理、后台、桌面应用和辅助模型接线。本批按文件更新当前 Linux 开发 Core 和已配对的 Windows 云端版。未向日用、生产或其他设备投放。

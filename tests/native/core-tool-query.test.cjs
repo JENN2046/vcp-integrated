@@ -173,3 +173,19 @@ test('brief preserves source and names across classification changes, only expli
         assert.doesNotMatch(full,/OTHER_DETAIL/);
     }
 });
+
+test('catalog, compact batches and full help always use the scoped native registry',()=>{
+    const plugins=new Map([['Allowed',demo('Allowed','A_VISIBLE')],['Other',{...demo('Other','REMOTE'),isDistributed:true}],
+        ['Hidden',{...demo('Hidden','HIDDEN'),agentCallable:false}]]);
+    query.initialize({}, {pluginManager:{plugins:new Map([['Private',demo('Private','GLOBAL')]]),requestToolScope:()=>({plugins})}});
+    const ask=query.processToolCall;
+    assert.match(ask({mode:'list',query:'allowed'}),/Allowed/);
+    assert.doesNotMatch(ask({mode:'catalog',origin:'cloud'}),/Allowed|Hidden|Private/);
+    assert.match(ask({mode:'catalog',origin:'cloud'}),/Other/);
+    const batch=ask({mode:'inf',targetTools:'["Allowed","allowed","Private","Hidden","Other"]'});
+    assert.equal(batch.match(/### Allowed/g)?.length,1);
+    assert.match(batch,/Other/);
+    assert.doesNotMatch(batch,/GLOBAL|HIDDEN/);
+    assert.match(ask({targetTools:'Allowed，Other',mode:'full'}),/A_VISIBLE[\s\S]*REMOTE/);
+    assert.match(ask({targetTools:Array.from({length:26},(_,i)=>'A'+i)}),/前 25/);
+});

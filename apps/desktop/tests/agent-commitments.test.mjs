@@ -257,3 +257,18 @@ test('personal project is disclosed and bound only on a new native owner permiss
     await button('activityGrant').onclick();
     assert.ok(!Object.hasOwn(calls[1].intent,'project'));
 });
+
+test('public knowledge: an existing personal permission can change only its public access, preserving the wake',async t=>{
+    const {render,button,calls}=fixture(t);
+    const activity={state:'enabled',id:'a',version:5,nativeOwner:true,waiting:true,until:8640000000000000,webOffer:'https://api.anysearch.com'};
+    render({activity});
+    await button('activityWeb').onclick();
+    assert.equal(calls[0].intent.publicWeb,activity.webOffer);
+    assert.equal(calls[0].intent.at,undefined);
+    assert.equal(calls[0].intent.until,undefined);
+    render({activity:{...activity,publicWeb:activity.webOffer}});
+    await button('activityWeb').onclick();
+    assert.equal(calls[1].intent.publicWeb,false);
+    render({activity,observerOnly:true});
+    assert.equal(button('activityWeb'),null);
+});

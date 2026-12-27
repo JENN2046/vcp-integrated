@@ -23,7 +23,7 @@ async function scenario(t,answers){
     ctx.VCP_CORE_R3_NATIVE_SPACE=ctx.VCP_CORE_R3_HOME;
     ctx.VCP_CORE_R3_REVIEW_MODEL='review';
     const item=()=>f.core.commitments.progress.activity.get('nobao');
-    const works=()=>f.core.store.db.prepare("SELECT * FROM works WHERE principal GLOB 'r3:activity:*'").all();
+    const works=()=>f.core.store.db.prepare("SELECT * FROM works WHERE principal GLOB 'r3:activity:*' ORDER BY created_at,rowid").all();
     const health=()=>readHealth(f.core,ctx.VCP_CORE_R3_FINGERPRINT);
     const restart=async()=>{await f.restart();mount();};
     const command=(kind,args={})=>({kind,operationId:randomUUID(),expected:item()?.version||0,
@@ -1507,6 +1507,10 @@ test('owner protocol: exact reviewed stop resumes only the choice, no replay acr
     assert.equal(cue.tools,undefined);
     assert.equal(cue.memory,undefined);
     assert.equal(cue.lastActivity.tools[0].tool,'TopicMemo');
+    const history=require(BOX+'/modules/commitments/wakeContext').previousActivity(
+        f.core,{id:'fresh',created_at:Date.now()},'nobao');
+    assert.deepEqual(history.tools,[]);
+    assert.equal(history.reviewedActivity.tools[0].tool,'TopicMemo');
     assert.equal(item().event.at-item().last.at,37*60000);
     await restart();await sleep(400);
     assert.equal(works().length,2);
@@ -1569,4 +1573,127 @@ if(process.env.R3_LIVE_TEST_ADAPTER)test('live owner protocol: model repairs rej
     assert.equal(works()[0].status,'completed');
     assert.ok(['rest','done','quiet'].includes(item().outcome));
     assert.equal(provider.calls.length,4);
+});
+
+test('personal ToolQuery: discover by purpose then inspect multiple scoped tools without widening the grant',async t=>{
+    const {start,item,provider}=await personalProject(t,[
+        nativeCall('ToolQuery',{command:'list',keyword:'源码'}),
+        nativeCall('ToolQuery',{mode:'inf',targetTools:'ProjectForge, TopicMemo, R3Source'}),
+        nativeCall('ToolQuery',{mode:'catalog',keyword:'日记'}),quiet]);
+    await start();
+    await wait(()=>item().outcome,'discover tools');
+    assert.equal(item().outcome,'quiet');
+    const replies=provider.calls.slice(1).map(c=>JSON.stringify(c.messages.at(-1)));
+    assert.match(replies[0],/ProjectForge/);
+    assert.match(replies[1],/ReadCode/);
+    assert.match(replies[1],/TopicMemo/);
+    assert.match(replies[1],/未找到/);
+    assert.match(replies[2],/DailyNote/);
+    assert.doesNotMatch(replies.join(' '),/Develop|RunExperiment|RunTests|EditCode|R3Source|AgentAssistant|PowerShellExecutor/);
+});
+
+const anyOrigin='https://api.anysearch.com';
+async function publicScenario(t,answers,live=false){
+    const env=await personalProject(t,answers);
+    const {pm}=env;
+    const dir=BOX+'/Plugin/AnySearch';
+    const plugin={...JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')),basePath:dir,pluginSource:'core'};
+    await pm._registerLocalPlugin(plugin,new Map(),[],[]);
+    t.after(()=>pm.plugins.delete(plugin.name));
+    const received=[];
+    if(live)return env;
+    t.mock.method(pm,'_spawnPluginProcess',function(cmd,args,opts){
+        assert.equal(opts.cwd,dir);
+        assert.equal(cmd,'node');
+        assert.deepEqual(args,['AnySearch.js']);
+        assert.deepEqual(Object.keys(opts.env).sort(),['LANG','PATH']);
+        const proc=require('node:child_process').spawn(process.execPath,['-e',
+            "process.stdin.on('data',()=>console.log(JSON.stringify({status:'success',result:{content:[{type:'text',text:'SYNTHETIC_PUBLIC_RESULT'}]}})))"],opts.shell?{...opts,shell:false}:opts);
+        const write=proc.stdin.write.bind(proc.stdin);
+        proc.stdin.write=(v,...rest)=>{received.push(String(v));return write(v,...rest);};
+        return proc;
+    });
+    return {...env,plugin,received};
+}
+test('personal public access: signed change keeps the wake, old grant and off switch send nothing',async t=>{
+    const {pm,grant,state,a,act,command,item,provider,received,restart}=await publicScenario(t,[quiet]);
+    assert.equal((await state(a)).activity.webOffer,anyOrigin);
+    const req={...grant(600),nativeOwner:true};
+    await act(req);
+    await wait(()=>item().outcome,'ordinary owner');
+    assert.doesNotMatch(provider.calls[0].messages[0].content,/AnySearch/);
+    await assert.rejects(act({...req,publicWeb:anyOrigin}));
+    await assert.rejects(act(command('activityRenew',{publicWeb:anyOrigin,until:Date.now()+900000})));
+    await act(command('activityWindow',{at:Date.now()+50000}));
+    const event=item().event,old=item().policy;
+    const op=command('activityWeb',{publicWeb:anyOrigin});
+    await act(op);
+    assert.deepEqual(item().event,event);
+    assert.deepEqual(item().policy,{...old,publicWeb:anyOrigin});
+    await act(op);
+    await assert.rejects(act({...op,publicWeb:false}));
+    await act(command('activityWeb',{publicWeb:false}));
+    assert.deepEqual(item().policy,old);
+    assert.deepEqual(item().event,event);
+    assert.deepEqual(received,[]);
+    await act(command('activityRevoke'));
+});
+test('personal public access: native ToolQuery, search and article reading use only approved stdio',async t=>{
+    const {f,item,works,grant,act,provider,received}=await publicScenario(t,[
+        nativeCall('ToolQuery',{mode:'list',keyword:'公开资料'}),
+        nativeCall('AnySearch',{command:'search',query:'木棉开花'}),
+        nativeCall('AnySearch',{command:'extract',url:'https://example.com/botany'}),restChoice]);
+    await act({...grant(400),nativeOwner:true,publicWeb:anyOrigin});
+    await wait(()=>item().outcome,'public reads');
+    assert.equal(item().outcome,'rest',JSON.stringify([works()[0].error_code,provider.calls.length,received.length]));
+    assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/AnySearch/);
+    assert.match(JSON.stringify(provider.calls[2].messages.at(-1)),/SYNTHETIC_PUBLIC_RESULT/);
+    assert.match(JSON.stringify(provider.calls[3].messages.at(-1)),/SYNTHETIC_PUBLIC_RESULT/);
+    assert.equal(received.length,2);
+    const rows=f.core.store.db.prepare('select plugin_name,status,result_json from work_invocations where work_id=? order by rowid').all(works()[0].id);
+    assert.deepEqual(rows.map(r=>[r.plugin_name,r.status]),[['ToolQuery','returned'],['AnySearch','returned'],['AnySearch','returned']]);
+    assert.doesNotMatch(JSON.stringify([rows,works(),item()]),/SYNTHETIC_PUBLIC_RESULT|木棉开花/);
+});
+test('personal public access: local and authenticated links, unexpected arguments, changed route and stale approvals stay private',async t=>{
+    const {plugin,grant,act,pm,received}=await publicScenario(t,[]);
+    const service=require(BOX+'/Plugin/AnySearch/personalScope.cjs');
+    for(const args of [{url:'file:///etc/hosts'},{url:'http://[::1]/'},{url:'https://u:p@example.com/'},{url:'http://127.0.0.1/'},
+        {url:'https://app.local/private'},{url:'https://example.com/a?token=example'},{query:'password=test'},{query:'public',headers:'{}'},
+        {command:'batch_search',query1:'first'},{query:'one\ntwo'}])assert.throws(()=>service.assertCoreAuthority(args));
+    await assert.rejects(act({...grant(null),publicWeb:anyOrigin}));
+    await assert.rejects(act({...grant(null),nativeOwner:true,publicWeb:'https://other.invalid'}));
+    const replacement={...plugin,pluginSource:'external'};
+    pm._bindPersonalStdio(replacement);
+    pm.plugins.set(plugin.name,replacement);
+    assert.equal(pm.publicReadAvailable(anyOrigin),false);
+    pm.plugins.set(plugin.name,plugin);
+    assert.equal(pm.publicReadAvailable(anyOrigin),true);
+    plugin.entryPoint.command='node Other.js';
+    assert.equal(pm.publicReadAvailable(anyOrigin),false);
+    await assert.rejects(act({...grant(null),nativeOwner:true,publicWeb:anyOrigin}));
+    assert.deepEqual(received,[]);
+});
+
+if(process.env.R3_WEB_TEST_ADAPTER)test('live public knowledge: model discovers search and reads a public article', {timeout:210000},async t=>{
+    const model=require(process.env.R3_WEB_TEST_ADAPTER);
+    const {provider,act,grant,f,works,item}=await publicScenario(t,[],true);
+    const row=f.core.local.ownerRecord('agent','nobao');
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'Synthetic isolated owner. 本次合成验收请先看看本轮有什么适合找公开资料的能力，再用「木棉 自然花期」搜索一次，然后读取 https://example.com/ 的网页正文一次。两项都看到结果就结束，不做其他操作。只使用公开信息。'},version:row.version},()=>{});
+    const results=[];
+    provider.setReply((body,res)=>{
+        if(provider.calls.length>6)return res.writeHead(503).end();
+        const result=JSON.stringify(body.messages.at(-1));
+        results.push({search:/木棉/.test(result)&&/https?:/.test(result)&&!/搜索失败/.test(result),
+            article:/Example Domain/i.test(result),failed:/搜索失败|执行错误|请求失败|超时/.test(result)});
+        return model(body,res,'web'+provider.calls.length);
+    });
+    await act({...grant(550),nativeOwner:true,until:8640000000000000,publicWeb:anyOrigin});
+    for(let i=0;i<1950 && !item().outcome;i++)await sleep(100);
+    const calls=f.core.store.db.prepare("SELECT plugin_name,status FROM work_invocations WHERE work_id=? ORDER BY rowid").all(works()[0].id);
+    console.log('R3_AUTONOMOUS',works()[0].status,works()[0].error_code,item().outcome,calls.map(x=>x.plugin_name+'-'+x.status).join(','));
+    console.log('R3_AUTONOMOUS receipts',results.map(r=>r.failed?'error':r.article?'article':r.search?'search':'other').join(','));
+    assert.equal(works()[0].status,'completed');
+    assert.equal(calls.filter(c=>c.plugin_name==='AnySearch' && c.status==='returned').length,2);
+    assert.ok(results.slice(1).some(x=>x.search)&&results.some(x=>x.article));
 });

@@ -20,6 +20,10 @@ const nativePluginState = require('./modules/nativePluginState');
 const nativeExecution = require('./modules/requestExecutionContext');
 const { localScope, digest, receiptFor, fileEffect, delegatedEffect, supplementLocalEffect } = require('./modules/fileOperationReceipt');
 const runtimeIssues = new WeakMap();
+// Only a bundled synchronous plugin can supply a personal resource contract.
+// Keep its normal stdio transport, approvals, cancellation and receipts.
+const personalStdio = new WeakMap();
+const personalDispatch = Symbol('personal stdio dispatch');
 function managedAuthDenied() {
     return nativePluginState.configured() && !nativeExecution.serverAuthAllowed();
 }
@@ -894,6 +898,18 @@ class PluginManager extends EventEmitter {
         return manifests;
     }
 
+    _bindPersonalStdio(manifest) {
+        if (manifest.pluginType==='synchronous' && manifest.communication?.protocol==='stdio' &&
+            !manifest.isDistributed && !this._isExternalPluginManifest(manifest) &&
+            /^[A-Za-z0-9_-]+$/.test(manifest.name) && manifest.basePath===path.join(PLUGIN_DIR,manifest.name)) {
+            const scope=path.join(manifest.basePath,'personalScope.cjs');
+            if (require('node:fs').existsSync(scope) && require('node:fs').realpathSync(scope)===scope) {
+                const contract=require(scope);
+                if(contract.matches(manifest))personalStdio.set(manifest,contract);
+            }
+        }
+    }
+
     async _registerLocalPlugin(manifest, discoveredPreprocessors, modulesToInitialize, failures) {
         const registrationDecision = this._evaluateExternalPluginRuntimeRegistration(manifest);
         if (!registrationDecision.allowed) {
@@ -901,6 +917,7 @@ class PluginManager extends EventEmitter {
             return false;
         }
 
+        this._bindPersonalStdio(manifest);
         this.plugins.set(manifest.name, manifest);
         console.log(`[PluginManager] Loaded manifest: ${manifest.displayName} (${manifest.name}, Type: ${manifest.pluginType})`);
 
@@ -1898,9 +1915,16 @@ class PluginManager extends EventEmitter {
 
     // The UI and signed turns use the same live native registrations. The
     // catalog is descriptive. Only the actual resource check authorizes use.
+    publicReadAvailable(origin) {
+        return [...this.plugins.values()].some(p=>personalStdio.get(p)?.origin===origin &&
+            personalStdio.get(p).matches(p) && !this.toolAvailability(p).issue);
+    }
+
     scopedRoute(name) {
         if (coreHistoryTools.includes(name) && nativeExecution.currentCoreMemory()) return {history:true};
         const plugin=this.getPlugin(name);
+        const stdio=personalStdio.get(plugin);
+        if (stdio && stdio.matches(plugin))return {plugin,service:stdio,stdio:true};
         const service=this.getServiceModule(name);
         if (plugin?.communication?.protocol==='direct' && !plugin.isDistributed &&
             typeof service?.assertCoreAuthority==='function') return {plugin,service};
@@ -1947,7 +1971,7 @@ class PluginManager extends EventEmitter {
             }
             const {plugin,service}=route;
             try {
-                if (typeof service.processToolCall!=='function' || this.toolAvailability(plugin).issue) continue;
+                if ((route.stdio ? !scope.personal : typeof service.processToolCall!=='function') || this.toolAvailability(plugin).issue) continue;
                 const declared=plugin.capabilities?.invocationCommands || plugin.description;
                 const info=service.describeScope ? service.describeScope(Object.freeze({...scope}),declared) :
                     scope.personal ? null : declared;
@@ -2207,7 +2231,8 @@ class PluginManager extends EventEmitter {
         let approvalFeedback = '';
         // --- 人工审核逻辑 (新增) ---
         const owner = nativeExecution.approvalOwner();
-        const directService = plugin.isDistributed ? null : this.serviceModules?.get(toolName)?.module;
+        const personal=nativeExecution.currentResearch()?.ownerAuthority && personalStdio.get(plugin);
+        const directService = plugin.isDistributed ? null : personal || this.serviceModules?.get(toolName)?.module;
         const resourceAuthority = nativeExecution.isCoreTurn() && typeof directService?.assertCoreAuthority === 'function'
             ? await directService.assertCoreAuthority(pluginSpecificArgs) : null;
         const research = nativeExecution.currentResearch();
@@ -2475,7 +2500,16 @@ class PluginManager extends EventEmitter {
                     resourceAuthority?.recheck?.();
                     return nativeExecution.withTrustedToolApproval(assertDispatchApproval, execute);
                 }, delegatedEffect(delegated, resourceAuthority, directService, pluginSpecificArgs)),
-                executeStdio: (...args) => this.executePlugin(...args),
+                executeStdio: (name,input,ip,options) => this.executePlugin(name,input,ip,personal ? {
+                    ...options,[personalDispatch]:(live,raw)=>{
+                        if(live!==plugin || name!==toolName || !personal.matches(live) ||
+                            this.getPlugin(name)!==live || raw!==JSON.stringify(pluginSpecificArgs))
+                            throw require('./core/nativeCapabilityGrants').denied();
+                        research.checkRoute(name,pluginSpecificArgs,personal,resourceAuthority);
+                        nativeExecution.assertWorkCurrent();
+                        return personal.environment();
+                    }
+                } : options),
                 triggerSleepDream: (...args) => this._tryTriggerDreamForVCPSleep(...args),
                 filterFuzzyDiff,
                 getTimestamp: getFormattedLocalTimestamp
@@ -2784,7 +2818,8 @@ class PluginManager extends EventEmitter {
         additionalEnv.PYTHONIOENCODING = 'utf-8';
         const nativeInvocation = await require('./modules/nativeConversationTransport').createStdioContext(plugin, pluginConfig, executionOptions.nativeConversationContext);
         if (nativeInvocation) Object.assign(additionalEnv, nativeInvocation.env);
-        const finalEnv = this._buildPluginProcessEnv(plugin, pluginConfig, additionalEnv);
+        const preparePersonal=executionOptions[personalDispatch];
+        const finalEnv = preparePersonal ? preparePersonal(plugin,inputData) : this._buildPluginProcessEnv(plugin, pluginConfig, additionalEnv);
         if (nativeInvocation) delete finalEnv.JSO_LOCAL_AGENT_TOKEN;
         const signal = nativeExecution.isCoreTurn() ? nativeExecution.currentSignal() : undefined;
         if (signal?.aborted) {
@@ -3937,6 +3972,7 @@ class PluginManager extends EventEmitter {
             refreshedManifest.pluginRoot = currentManifest.pluginRoot;
             refreshedManifest.pluginRootId = currentManifest.pluginRootId;
             refreshedManifest.pluginRootDisplayPath = currentManifest.pluginRootDisplayPath;
+            this._bindPersonalStdio(refreshedManifest);
             this.plugins.set(freshManifest.name, refreshedManifest);
         }
 

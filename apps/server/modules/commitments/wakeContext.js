@@ -25,11 +25,27 @@ function previousActivity(core,work,owner){
     }
     // A returned scheduling tool only confirms a reservation. Actual posting
     // is determined by committed messages below, not by this receipt.
-    previous.tools=store.db.prepare(`SELECT i.plugin_name tool,i.status status,
+    const tools=store.db.prepare(`SELECT i.plugin_name tool,i.status status,
         CASE WHEN r.op_id IS NOT NULL THEN 'schedule' ELSE 'call' END kind,count(*) n
         FROM work_invocations i LEFT JOIN idempotency_receipts r
         ON r.principal=? AND r.op_id='schedule_'||i.id
-        WHERE i.work_id=? GROUP BY tool,i.status,kind ORDER BY min(i.rowid)`).all(w.principal,w.id);
+        WHERE i.work_id=? GROUP BY tool,i.status,kind ORDER BY min(i.rowid)`);
+    previous.tools=tools.all(w.principal,w.id);
+    // Decision-only recovery has no calls of its own. Keep the original
+    // ledger distinct and bind both links through the exact release receipt.
+    if(!previous.tools.length && previous.choice==='rest'){
+        const old=store.db.prepare(`SELECT id,created_at FROM works
+            WHERE principal=? AND conversation_id=? AND created_at<=? AND id<>?
+            ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(w.principal,w.conversation_id,w.created_at,w.id);
+        if(old){
+            const op='protocol_review_'+old.id;
+            const receipt=store.commandReceipt(w.principal,op);
+            const release=receipt && JSON.parse(receipt.result_json);
+            if(release?.status==='review_released' && release.workId===old.id &&
+                require('../approvalReceiptAuthority').digest([op,release.evidenceVersion])===w.request_id)
+                previous.reviewedActivity={started:localTime(old.created_at),tools:tools.all(w.principal,old.id)};
+        }
+    }
     return previous;
 }
 
