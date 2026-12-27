@@ -7,7 +7,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createRequire} from 'node:module';
 import {JSDOM} from 'jsdom';
 import {createContentProcessor} from '../modules/renderer/contentProcessor.js';
-import {mountIsolatedHtmlIslands,prepareIsolatedHtmlMarkup,cleanupIsolatedHtmlIslands} from '../modules/renderer/isolatedHtmlFrame.js';
+import {mountIsolatedHtmlIslands,prepareIsolatedHtmlMarkup,cleanupIsolatedHtmlIslands,sealActiveHtmlRoot} from '../modules/renderer/isolatedHtmlFrame.js';
 const require=createRequire(import.meta.url);
 const {actualIpcCallback}=require('./helpers/ipc-source-fixture.cjs');
 const {createApplicationSenderGuard}=require('../modules/ipc/applicationSender');
@@ -58,7 +58,11 @@ test('fenced HTML and raw active cards offer host source export without sandbox 
     const raw=document.createElement('section');raw.innerHTML=prepareIsolatedHtmlMarkup('<div><script>console.log("fixture")</script></div>',document);root.append(raw);
     mountIsolatedHtmlIslands(raw);assert.equal(raw.querySelector('button[aria-live]').textContent,'保存预览片段');assert.equal(raw.querySelector('iframe').getAttribute('sandbox'),'allow-scripts');
     raw.querySelector('button[aria-live]').click();assert.equal(saves,0);
-    cleanupIsolatedHtmlIslands(raw);processor.dispose();dom.window.close();
+    const slot=raw.querySelector('[data-vcp-isolated-html]'),frame=slot.querySelector('iframe'),ownedSave=slot.querySelector('button');
+    for(let i=0;i<3;i++){sealActiveHtmlRoot(raw);mountIsolatedHtmlIslands(raw);assert.equal(slot.querySelector('iframe'),frame);assert.equal(slot.querySelector('button'),ownedSave);assert.equal(raw.querySelectorAll('[data-vcp-isolated-html]').length,1);assert.equal(slot.querySelectorAll('button').length,1);}
+    const fake=ownedSave.cloneNode(true);fake.setAttribute('onclick','selfOnly()');slot.append(fake);sealActiveHtmlRoot(raw);mountIsolatedHtmlIslands(raw);
+    assert.equal(fake.isConnected,false);assert.equal(slot.querySelector('iframe'),frame);assert.equal(slot.querySelector('button'),ownedSave);
+    cleanupIsolatedHtmlIslands(raw);assert.equal(frame.isConnected,false);assert.equal(ownedSave.isConnected,false);processor.dispose();dom.window.close();
 });
 
 test('PWA download distinguishes request, unavailable API and thrown launch', async()=>{
@@ -83,19 +87,33 @@ test('Chromium trusted click saves source via host; PWA download writes the sele
     const browser=await require('puppeteer').launch({executablePath:process.env.CHROME_BIN,headless:true,userDataDir:path.join(dir,'profile'),args:['--disable-background-networking','--no-first-run','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND']});
     t.after(()=>browser.close());
     const page=await browser.newPage();
+    const sandboxSource=`<button id="child-download">Download fixture</button><script>
+        window.blobProbe={api:typeof URL.createObjectURL};
+        document.querySelector('#child-download').onclick=()=>{try{
+            const url=URL.createObjectURL(new Blob(['synthetic child bytes'],{type:'text/plain'}));
+            window.blobProbe.created=url.startsWith('blob:');
+            const a=document.createElement('a');a.href=url;a.download='sandbox-probe.txt';document.body.append(a);a.click();a.remove();
+        }catch(error){window.blobProbe.error=String(error);}};
+    </script>`;
     const root=path.resolve(desktop,'..');
     await page.setRequestInterception(true);
     page.on('request',async req=>{
         const url=new URL(req.url());
         if(url.hostname!=='fixture.invalid')return req.abort();
-        if(url.pathname==='/fixture.html')return req.respond({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><body><div id="chat"><pre><code class="language-html"></code></pre></div><button id="download">download</button><script type="module">
+        if(url.pathname==='/fixture.html')return req.respond({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><body><div id="chat"><pre><code class="language-html"></code></pre></div><div id="fenced"><pre><code class="language-html"></code></pre></div><div id="raw"></div><button id="download">download</button><script type="module">
             import {createContentProcessor} from '/desktop/modules/renderer/contentProcessor.js';
+            import {prepareIsolatedHtmlMarkup,mountIsolatedHtmlIslands} from '/desktop/modules/renderer/isolatedHtmlFrame.js';
             import {saveAttachment} from '/mobile/src/attachmentRead.js';
             const source=${JSON.stringify(source).replace(/</g,'\\u003c')};
             document.querySelector('code').textContent=source;
             window.calls=[]; window.nextReceipt={status:'saved'};
             window.chatAPI={saveHtmlSource:async text=>{window.calls.push(text);return window.nextReceipt;}};
-            createContentProcessor().processAllPreBlocksInContentDiv(document.querySelector('#chat'));
+            const processor=createContentProcessor();
+            processor.processAllPreBlocksInContentDiv(document.querySelector('#chat'));
+            const probe=${JSON.stringify(sandboxSource).replace(/</g,'\\u003c')};
+            document.querySelector('#fenced code').textContent=probe;
+            processor.processAllPreBlocksInContentDiv(document.querySelector('#fenced'));
+            const raw=document.querySelector('#raw');raw.innerHTML=prepareIsolatedHtmlMarkup(probe,document);mountIsolatedHtmlIslands(raw);
             document.querySelector('#download').onclick=()=>{window.downloadReceipt=saveAttachment(new Blob([source],{type:'text/html;charset=utf-8'}),'fixture.html');};
         </script></body>`});
         // Only the explicit fixture module tree; never serve project data or credentials.
@@ -111,6 +129,18 @@ test('Chromium trusted click saves source via host; PWA download writes the sele
     await page.evaluate(()=>window.nextReceipt={status:'canceled'});await page.click(button);await page.waitForFunction(sel=>document.querySelector(sel).textContent.includes('已取消'),{},button);
     await page.evaluate(()=>window.nextReceipt={status:'failed',error:'fixture failure'});await page.click(button);await page.waitForFunction(sel=>document.querySelector(sel).textContent.includes('保存失败'),{},button);
     const client=await page.createCDPSession();await client.send('Page.setDownloadBehavior',{behavior:'allow',downloadPath:dir});
+    // The two actual app preview paths both create Blob URLs normally in
+    // this Chromium build, but sandbox still forbids download. This does not
+    // reproduce a user's unidentified client-side TypeError.
+    await page.click('#fenced .vcp-html-preview-toggle');
+    for(const selector of ['#fenced iframe','#raw iframe']){
+        const iframe=await page.waitForSelector(selector);assert.equal(await iframe.evaluate(el=>el.getAttribute('sandbox')),'allow-scripts');
+        const frame=await iframe.contentFrame();await frame.waitForFunction(()=>window.blobProbe?.api==='function');
+        await frame.click('#child-download');await frame.waitForFunction(()=>window.blobProbe.created===true);
+        assert.equal(await frame.evaluate(()=>window.blobProbe.error),undefined);
+    }
+    await new Promise(resolve=>setTimeout(resolve,400));
+    assert.equal((await fs.readdir(dir)).some(name=>name.startsWith('sandbox-probe')),false);
     await page.click('#download');assert.equal(await page.evaluate(()=>window.downloadReceipt.status),'requested');
     const file=path.join(dir,'fixture.html');
     for(let n=0;n<50;n++){if(await fs.readFile(file,'utf8').then(x=>x===source,()=>false))break;await new Promise(resolve=>setTimeout(resolve,100));}
