@@ -60,8 +60,9 @@ if [[ "${VERIFY_CDS_HISTORY:-false}" == true ]]; then
     --cds-disabled-rollback --no-cds-notify --interrupt-before-reconcile
   exit 0
 fi
-run_gui=()
-if [[ "$RUNNER_OS" == Linux ]]; then run_gui=(xvfb-run -a); fi
-"${run_gui[@]}" node scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed"
-"${run_gui[@]}" node scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed" \
+# Bash 3.2 on macOS treats an empty array as unbound under nounset.
+run_node=(node)
+if [[ "$RUNNER_OS" == Linux ]]; then run_node=(xvfb-run -a node); fi
+"${run_node[@]}" scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed"
+"${run_node[@]}" scripts/vcpchat-cds-upgrade-smoke.mjs "$tmp/previous-installed" "$tmp/desktop-installed" \
   --history-continuity --no-cds-notify
