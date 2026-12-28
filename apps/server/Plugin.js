@@ -46,8 +46,8 @@ function localComputation(manifest, saved) {
     try { if(require('node:fs').realpathSync(file)!==file)return; } catch {return;}
     return {matches,inputOnly:true,assertCoreAuthority:()=>({access:'read'}),
         environment(){
-            // The entry and assets must still match after approvals. Never
-            // fall back to the ordinary host environment on a stale proof.
+            // Recheck the manifest after approval. Asset equivalence belongs
+            // to deployment. Never fall back to the host environment.
             if(inherited && !verify())throw require('./core/nativeCapabilityGrants').denied();
             return {PATH:process.env.PATH,LANG:'C.UTF-8',PYTHONDONTWRITEBYTECODE:'1'};
         }};

@@ -226,7 +226,7 @@ function inputTree(dir, manifest) {
     return digest(files);
 }
 
-function inputReleaseBinding(dir, source, saved, required) {
+function inputReleaseBinding(tree, source, saved, required) {
     const manifest = { ...source, permissions:[] };
     if (!inputContract(manifest) || saved.name!==source.name || saved.resourceContract!==undefined ||
         !(saved.inputContract ? saved.inputContract.original===saved.contract &&
@@ -237,33 +237,43 @@ function inputReleaseBinding(dir, source, saved, required) {
     const active = new Set(cards.map(c=>c.commandIdentifier || c.command));
     if (!required.length || !required.every(n=>active.has(n))) return;
     return digest({ identity:resourceContract(source.name,manifest,saved), input:saved.inputContract,
-        required, tree:inputTree(dir,source) });
+        required, tree });
 }
 
 function verifyInputRelease(dir, manifest, saved) {
     try {
         const proof = saved?.inputRelease;
-        return !!proof && typeof proof.binding==='string' && Array.isArray(proof.required) &&
+        return !!proof && path.isAbsolute(dir) && path.basename(dir)===manifest.name &&
+            typeof proof.tree==='string' && /^[0-9a-f]{64}$/.test(proof.tree) &&
+            typeof proof.binding==='string' && Array.isArray(proof.required) &&
             (!Object.hasOwn(manifest,'permissions') ||
                 (inputOnly(manifest) && stateMatchesContract(manifest,saved,true))) &&
-            proof.binding===inputReleaseBinding(dir,manifest,saved,proof.required);
+            proof.binding===inputReleaseBinding(proof.tree,manifest,saved,proof.required);
     } catch { return false; }
 }
 
 function attestInputRelease({priorDir,nextDir,priorManifest,nextManifest,saved}) {
     const reject = () => { throw Object.assign(Error('Incompatible native input release.'),
         {code:'NATIVE_PLUGIN_MIGRATION_MISMATCH'}); };
-    if (!saved || !inputContract(priorManifest) || !stateMatchesContract(priorManifest,saved,true) ||
-        priorManifest.name!==nextManifest.name || Object.hasOwn(nextManifest,'permissions')) reject();
-    const required = priorManifest.capabilities.invocationCommands.map(c=>c.commandIdentifier || c.command).sort();
+    if (!saved || priorManifest?.name!==nextManifest?.name) reject();
     try {
-        const binding = inputReleaseBinding(priorDir,priorManifest,saved,required);
-        if (!binding || binding!==inputReleaseBinding(nextDir,nextManifest,saved,required)) reject();
-        if (saved.inputRelease!==undefined) {
-            if (!verifyInputRelease(priorDir,priorManifest,saved)) reject();
-            return saved;
-        }
-        return {...saved,inputRelease:{binding,required}};
+        // Only the deployment lock protects both trees. Runtime checks bind
+        // the installed manifest to the recorded release without scanning disk.
+        const prior=saved.inputRelease;
+        if (!prior && (!inputContract(priorManifest) || !stateMatchesContract(priorManifest,saved,true) ||
+            Object.hasOwn(nextManifest,'permissions'))) reject();
+        const required=prior ? prior.required :
+            priorManifest.capabilities.invocationCommands.map(c=>c.commandIdentifier || c.command).sort();
+        const tree=inputTree(priorDir,priorManifest);
+        const binding=inputReleaseBinding(tree,priorManifest,saved,required);
+        if (!binding || tree!==inputTree(nextDir,nextManifest) ||
+            binding!==inputReleaseBinding(tree,nextManifest,saved,required)) reject();
+        // Older releases already included the tree digest in binding.
+        if (prior && (prior.binding!==binding || (prior.tree!==undefined && prior.tree!==tree))) reject();
+        const result=prior?.tree ? saved : {...saved,inputRelease:{binding,required,tree}};
+        if (!verifyInputRelease(priorDir,priorManifest,result) ||
+            !verifyInputRelease(nextDir,nextManifest,result)) reject();
+        return result;
     } catch { reject(); }
 }
 

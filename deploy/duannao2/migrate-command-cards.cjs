@@ -30,7 +30,7 @@ async function main() {
         if (!saved) continue; // keep filename defaults on an unmanaged install
         // Establish equivalence once from a reviewed input-only release.
         // Subsequent upgrades and rollbacks use the existing proof.
-        const nextState=saved.inputRelease ? saved : state.inputOnly(before.manifest)
+        const nextState=saved.inputRelease || state.inputOnly(before.manifest)
             ? state.attestInputRelease({priorDir:before.pluginPath,nextDir:after.pluginPath,
                 priorManifest:before.manifest,nextManifest:after.manifest,saved})
             : state.migrateCommandCards(folder,before.manifest,after.manifest,saved);
@@ -42,7 +42,7 @@ async function main() {
         const {resourceContract:current,inputRelease:newProof,...contents}=nextState;
         const {resourceContract:previous,inputRelease:oldProof,...original}=saved;
         assert.deepEqual(contents,original);
-        if (oldProof) assert.deepEqual(newProof,oldProof);
+        if (oldProof) assert.deepEqual(newProof,{tree:newProof.tree,...oldProof});
         assert.equal(rollback.managedState?.contract,saved.contract);
         assert.deepEqual(trial.managedState,nextState);
         // Exercise a real admin save in memory, including rollback. No

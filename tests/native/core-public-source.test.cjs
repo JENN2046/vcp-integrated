@@ -17,7 +17,7 @@ const text='const sample = 1;\nfunction pick() { return sample; }';
 const oid=crypto.createHash('sha1').update('blob '+text.length+'\0'+text).digest('hex');
 function api(t,overrides={}) {
     const requests=[];
-    const responses={'commits/main':{sha:head,commit:{tree:{sha:tree}}},
+    const responses={'commits?per_page=1':[{sha:head,commit:{tree:{sha:tree}}}],
         ['git/trees/'+tree+'?recursive=1']:{sha:tree,truncated:false,tree:[
             {path:'src/example.js',sha:oid,type:'blob',size:text.length,mode:'100644'},
             {path:'link.js',sha:oid,type:'blob',size:9,mode:'120000'},
@@ -34,7 +34,7 @@ function api(t,overrides={}) {
     return requests;
 }
 const invoke=async args=>JSON.parse((await source.processToolCall(args)).result);
-test('owner chat pins one main tree, searches locally and fetches only the selected ordinary blob',async t=>{
+test('owner chat pins one default branch tree, searches locally and fetches only the selected ordinary blob',async t=>{
     const requests=api(t);
     let active=true;
     await turn(async()=>{
@@ -42,7 +42,7 @@ test('owner chat pins one main tree, searches locally and fetches only the selec
         assert.deepEqual(a.paths,['src/example.js']);assert.deepEqual(b,a);
         for(const p of ['../etc','link.js','https://invalid.test','.env'])
             assert.ok((await invoke({command:'Read',path:p})).error);
-        assert.equal(requests.length,2);
+        assert.deepEqual(requests,['commits?per_page=1','git/trees/'+tree+'?recursive=1']);
         const result=await invoke({command:'Read',path:a.paths[0],query:'pick'});
         assert.equal(result.head,head);assert.equal(result.blob,oid);
         assert.match(result.lines.at(-1)[1],/function pick/);

@@ -138,6 +138,12 @@ test('input-only release provenance follows unchanged entry and assets across un
     assert.equal(state.verifyInputRelease(nextDir,nextManifest,old),false);
     assert.throws(()=>state.attestInputRelease({...params,saved:{...old,contract:state.contract(nextManifest)}}),deny);
     let saved=state.attestInputRelease(params);
+    const legacy=structuredClone(saved);
+    delete legacy.inputRelease.tree;
+    assert.deepEqual(state.attestInputRelease({...params,saved:legacy}),saved);
+    const upgrade={priorDir:nextDir,priorManifest:nextManifest,nextDir:second.pluginPath,nextManifest:second.manifest,saved};
+    assert.equal(state.attestInputRelease(upgrade),saved);
+    assert.deepEqual(state.attestInputRelease({...upgrade,saved:legacy}),saved);
     for(const r of [first,second,last,second,first]){
         const read=state.apply(r,saved);
         assert.ok(!read.staleState && read.enabled);
@@ -154,6 +160,8 @@ test('input-only release provenance follows unchanged entry and assets across un
     blocked({...first,folderName:'other'});
     blocked(first,{...saved,contract:'changed'});
     blocked(first,{...saved,inputRelease:{...saved.inputRelease,required:[]}});
+    blocked(first,legacy);
+    blocked(first,{...saved,inputRelease:{...saved.inputRelease,tree:'0'.repeat(64)}});
     const file=nextDir+'/plugin-manifest.json';
     for(const patch of [{requiresAdmin:true},{permissions:['network']},{entryPoint:{command:'node other.js'}},
         {configSchema:{upload:{type:'boolean'}}},{nativeConversation:{}},{agentCallable:false},
@@ -169,18 +177,23 @@ test('input-only release provenance follows unchanged entry and assets across un
         const target=path.join(nextDir,rel);
         const base=path.join(priorDir,rel);
         fs.writeFileSync(target,'changed');
-        blocked(first);
+        assert.throws(()=>state.attestInputRelease(upgrade),deny);
         assert.throws(()=>state.attestInputRelease(params),deny);
         for(const link of [fs.linkSync,fs.symlinkSync]){
             fs.unlinkSync(target);
             link(base,target);
-            blocked(first);
+            assert.throws(()=>state.attestInputRelease(upgrade),deny);
             assert.throws(()=>state.attestInputRelease(params),deny);
         }
         fs.unlinkSync(target);
         fs.copyFileSync(base,target);
     }
     fs.writeFileSync(nextDir+'/unexpected.py','added');
-    blocked(first);
+    // A load checks state and manifest only, even when the tree is inaccessible.
+    const scan=t.mock.method(fs,'readdirSync',()=>{throw Error('unexpected runtime scan')});
+    assert.equal(state.apply(first,saved).enabled,true);
+    assert.equal(scan.mock.callCount(),0);
+    scan.mock.restore();
+    assert.throws(()=>state.attestInputRelease(upgrade),deny);
     assert.throws(()=>state.attestInputRelease(params),deny);
 });

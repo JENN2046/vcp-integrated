@@ -53,7 +53,8 @@ async function get(repo,endpoint,signal) {
     return body;
 }
 async function list(repo,signal) {
-    const revision=await get(repo,'commits/main',signal);
+    // Without a ref GitHub lists commits on the repository's default branch.
+    const [revision]=await get(repo,'commits?per_page=1',signal);
     const tree=revision.commit?.tree?.sha;
     if (!sha.test(revision.sha)||!sha.test(tree)) throw Error('Invalid GitHub commit');
     const data=await get(repo,'git/trees/'+tree+'?recursive=1',signal);
