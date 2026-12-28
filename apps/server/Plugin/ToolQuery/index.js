@@ -20,11 +20,13 @@ exports.assertCoreAuthority = args => {
     if(session?.ownerAuthority && session.ownerAuthority===execution.currentCoreNativeAuthority() && session.toolScope?.plugins)
         return {access:'read',catalog:session.toolScope.plugins};
     if (!execution.readOnlyNow()) return;
-    const allowed = ['targetTool', 'toolName', 'toolname', 'targetCommand', 'detail', 'maid', 'valet'];
-    const target = args?.targetTool ?? args?.toolName ?? args?.toolname;
+    const allowed = ['targetTool','toolName','toolname','targetCommand','detail','maid','valet',
+        'targetTools','mode','keyword','query','origin'];
+    if (['list','catalog','inf','full'].includes(args?.command)) allowed.push('command');
+    const batch = args?.targetTools;
     if (execution.currentDelegation() || execution.currentResearch() ||
-        typeof target !== 'string' || !target.trim() ||
-        Object.keys(args).some(k => !allowed.includes(k) || typeof args[k] !== 'string')) {
+        Object.keys(args || {}).some(k => !allowed.includes(k) || typeof args[k] !== 'string' &&
+            !(k === 'targetTools' && Array.isArray(batch) && batch.every(v => typeof v === 'string')))) {
         require('../../modules/toolQueryDiagnostics').count('scope_denied');
         throw require('../../core/nativeCapabilityGrants').denied();
     }
@@ -85,7 +87,7 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
     // A personal discovery request with no target is a request for this
     // turn's directory. No host action is performed by a help lookup.
     const format=String(mode??command??'').trim().toLowerCase();
-    if(format==='list'||format==='catalog'||(session?.toolScope && !input && !targetTools && !targetCommand)){
+    if(format==='list'||format==='catalog'||(!input && !targetTools && !targetCommand)){
         return compileInfCatalog(plugins.values(),{keyword:keyword??query??input,origin});
     }
     const render=name=>renderSingle(plugins,name,targetCommand,detail??(format==='full'?'full':''),format==='inf');

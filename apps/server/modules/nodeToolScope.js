@@ -36,6 +36,34 @@ function createNodeToolScope(manager, policy) {
         if (manifest.isDistributed && bindings && bindings[name] !== manifest.registrationId) plugins.delete(name);
     }
 
+    // Use the actual registration in all three views (brief, catalog, full).
+    // Only transform the per-request presentation, never the dispatch manifest.
+    if (!session && !execution.currentDelegation()) {
+        for (const [name, plugin] of plugins) {
+            if (plugin.isDistributed && plugin.platform) {
+                const platform = ({darwin:'macOS',win32:'Windows',linux:'Linux'})[plugin.platform] || plugin.platform;
+                const label = (plugin.displayName || name).replace(/^\[云端\]\s*/, '');
+                const view = {...plugin, displayName:'['+platform+'本机] '+label};
+                if (name === 'PTYShellExecutor' && platform === 'macOS') {
+                    const format = text => typeof text === 'string' ?
+                        text.replaceAll('Linux PTY','macOS PTY').replaceAll('Linux Shell','macOS Shell') : text;
+                    view.displayName = format(view.displayName);
+                    view.description = format(plugin.description);
+                    const commands = plugin.capabilities?.invocationCommands;
+                    if (Array.isArray(commands)) view.capabilities = {...plugin.capabilities,
+                        invocationCommands:commands.map(c=>({...c,description:format(c.description)}))};
+                }
+                plugins.set(name,view);
+            }
+        }
+        const source = plugins.get('R3Source');
+        if (source && !source.isDistributed) {
+            const help = manager.getServiceModule?.('R3Source')?.publicHelp?.();
+            if (help) plugins.set('R3Source', {...source, ...help});
+            else plugins.delete('R3Source');
+        }
+    }
+
     // Core implements these transports even with the desktop offline.
     const local = [];
     if (execution.currentCoreMemory()) local.push(...coreHistoryTools);
@@ -45,6 +73,14 @@ function createNodeToolScope(manager, policy) {
         for (const name of local) {
             const manifest = require(path.join(desktop, 'VCPDistributedServer/Plugin', name, 'plugin-manifest.json'));
             plugins.set(name, manifest);
+        }
+    }
+    if (!session && execution.readOnlyNow()) {
+        for (const [name, plugin] of plugins) {
+            const route = manager.scopedRoute?.(name);
+            if (route?.history || (route?.service && !route.stdio)) continue;
+            // Documentation stays queryable. Never imply that a help result is permission.
+            plugins.set(name,{...plugin,displayName:'[本轮只读，仅说明] '+(plugin.displayName||name),documentationOnly:true});
         }
     }
     const scope = Object.assign(Object.create(manager), {
