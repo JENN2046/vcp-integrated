@@ -45,7 +45,11 @@ test('public query validation covers the whole native request, including JSON li
     for(const site of ['localhost','10.0.0.1','local.internal','user@public.example','example.org/a'])
         assert.throws(()=>keenable.assertCoreAuthority({query:'public',site}));
     assert.throws(()=>parallel.assertCoreAuthority({command:'web_fetch',urls:['https://example.org']}));
-    for(const url of ['https://github.com/nodejs/node','user:secret@example.org/repo','../repo','a/b/c','org/name?token=x'])
+    for(const url of ['https://github.com/nodejs/node','https://deepwiki.com/nodejs/node/'])
+        assert.deepEqual(wiki.assertCoreAuthority({command:'wiki_structure',url}),wiki.assertCoreAuthority({command:'wiki_structure',url:'nodejs/node'}));
+    for(const url of ['https://github.com/nodejs/node/tree/main','https://github.com/nodejs/node?token=x',
+        'https://evil.example/nodejs/node','https://user@github.com/nodejs/node','https://github.com/../node',
+        'https://github.com/nodejs/node#section','https://github.com/nodejs/node%2Fextra','user:secret@example.org/repo','../repo','a/b/c','org/name?token=x'])
         assert.throws(()=>wiki.assertCoreAuthority({command:'wiki_structure',url}));
     assert.throws(()=>wiki.assertCoreAuthority({command:'wiki_structure',repo:'a/b',url:'a/b'}));
     assert.throws(()=>wiki.assertCoreAuthority({command:'wiki_ask',repo:'a/b',question:'test'}));
