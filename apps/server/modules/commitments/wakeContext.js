@@ -134,15 +134,11 @@ async function personalMemories(pm, authority, alias, prompt) {
     return result;
 }
 
-// Account for escaping in the sealed JSON request. Keep whole quotes, newest
-// first when space runs short, without displacing diary, notes or tool results.
-function fitMemories(context, memories, available) {
+// Keep whole quotes, newest first. Measure the actual model input, not its wire encoding.
+function fitMemories(context, memories, fits) {
     const add = (key,value) => {
-        if (!value) return false;
-        const bytes = Buffer.byteLength(JSON.stringify(JSON.stringify({[key]:value})));
-        if (bytes>available) return false;
+        if (!value || !fits({...context,[key]:value})) return false;
         context[key]=value;
-        available-=bytes;
         return true;
     };
     add('recentSummary',memories.recentSummary);

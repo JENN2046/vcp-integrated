@@ -365,9 +365,8 @@ class CoreService {
         return nativePacket(prepared, { agentId: topic.ownerId, agentName: config.name, topicId: topic.key }, work.id, {
             model: usePreset ? config.effortPreset : config.model, stream: config.streamOutput,
             ...(config.reasoningEffort && {reasoning_effort: config.reasoningEffort}),
-            contextTokenLimit: config.contextTokenLimit ?? 32000,
-            ...(config.temperature !== undefined && { temperature: config.temperature }),
-            ...(config.maxOutputTokens !== undefined && { max_tokens: config.maxOutputTokens })
+            ...require('./executionConfiguration').tokenLimits(config),
+            ...(config.temperature !== undefined && { temperature: config.temperature })
         });
     }
 

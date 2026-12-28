@@ -97,4 +97,8 @@ class ExecutionConfiguration {
     hasAgentReference(text) { return [...text.matchAll(/\{\{(?:agent:)?([^{}]+)\}\}/g)].filter(m=>m[0].startsWith('{{agent:')||this.agentManager.isAgent(m[1])); }
 }
 
-module.exports = { ExecutionConfiguration };
+function tokenLimits({ contextTokenLimit, maxOutputTokens }) {
+    return { contextTokenLimit: contextTokenLimit ?? 32000, ...(maxOutputTokens !== undefined && { max_tokens: maxOutputTokens }) };
+}
+
+module.exports = { ExecutionConfiguration, tokenLimits };

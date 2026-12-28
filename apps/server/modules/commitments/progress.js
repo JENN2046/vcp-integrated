@@ -178,6 +178,12 @@ class Progress {
         requireValid(digest(this.policy(topic,p.grant,p.policy.count,p.policy.until,!!p.policy.review,autonomous.native(p)?p.policy:undefined,isPublic(p)&&p.policy.explore,p.policy.integrated,p.policy.trial,p.policy))===digest(p.policy),'R3_MODEL_CHANGED');
         return {topic,goal:source.text};
     }
+    // Freeze the same two inputs as chat when the author work is admitted. A signed
+    // public investigation keeps its output limit, even if the topic later changes.
+    authorLimits(topic) {
+        const {contextTokenLimit,maxOutputTokens}=this.core.configuration(topic);
+        return {contextTokenLimit,maxOutputTokens};
+    }
     load(work,allowExpiredForNotice=false) {
         if(work.principal.startsWith('r3:activity:')){
             requireValid(this.activity);
@@ -202,7 +208,10 @@ class Progress {
                 e.grant===p.grant && doc && digest(doc)===e.digest,'R3_EVIDENCE_SOURCE_INVALID');
         }
         if(p.pending?.supplement)this.supplementalEvidence(item);
-        return {item,p,topic,goal};
+        // Existing queued work predates the snapshot. Keep its original output contract.
+        const limits=require('../../core/executionConfiguration').tokenLimits(config.authorLimits??{maxOutputTokens:3200});
+        if(isPublic(p))limits.max_tokens=p.policy.maxOutputTokens??3200;
+        return {item,p,topic,goal,limits};
     }
     authority(work) {
         try {this.load(work);return true;}
@@ -352,7 +361,7 @@ class Progress {
         return {id:'E0',name:'已签收的补充资料',sha256:e.digest,text:row.text};
     }
     packet(work) {
-        const {p,goal,item,body}=this.load(work);
+        const {p,goal,item,body,limits}=this.load(work);
         if(body)return body;
         if(p.pending?.phase==='evidenceChoice')return {model:p.policy.model,stream:false,max_tokens:64,messages:[
             {role:'system',content:'Private scheduling decision for the same original duty. A verified supplemental document is ready. Return exactly {"choice":"rest"} or {"choice":"continue"}. Do not use tools or write a report.'+
@@ -361,10 +370,10 @@ class Progress {
                 (this.store.prior(p.grant)?.selfExtend===true && !p.selfExtension?' Only if needed, continue may include "extendMinutes": a positive integer up to 120; this is one use before the original authorization expires.':'')},
             {role:'user',content:'Choose whether to continue this duty or defer it.'}
         ]};
-        if(p.policy.review)return this.acceptance.packet(item,goal);
+        if(p.policy.review)return this.acceptance.packet(item,goal,limits);
         const data=inbox.snapshot(this.root,p.grant);
         requireValid(data.hash===p.pending.hash && data.count>=p.policy.count,'SOURCE_CHANGED');
-        return {model:p.policy.model,stream:false,max_tokens:3200,messages:[
+        return {model:p.policy.model,stream:false,...limits,messages:[
             {role:'system',content:system},
             {role:'user',content:JSON.stringify({goal:safe(goal),materials:data.files.map(f=>({
                 name:safe(f.name),version:f.sha256.slice(0,12),text:safe(f.text)
@@ -1107,7 +1116,7 @@ class Progress {
     admitText(item,topic){
         const p=item.progress, data=p.pending, requestId=data.requestId, principal=prefix+p.grant, now=Date.now();
         const config={model:p.policy.model,owner:item.owner,responsibility:item.id,version:item.version,evidence:data.hash,
-            ...(isPublic(p)&&{research:true}),...(this.recoveryEnabled&&{r3ProviderReceipt:1})};
+            authorLimits:this.authorLimits(topic),...(isPublic(p)&&{research:true}),...(this.recoveryEnabled&&{r3ProviderReceipt:1})};
         const result=this.core.store.admit(topic,principal,requestId,{responsibility:item.id,version:item.version,hash:data.hash},()=>{
             this.check(item);
             return {config,sourceMessageId:item.current.id,attachments:[]};

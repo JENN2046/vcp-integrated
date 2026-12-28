@@ -2375,3 +2375,33 @@ test('activity switch: live alias resumes the original blocked rest once, preser
         once();
     }finally{clock.mock.restore();}
 });
+
+test('personal activity uses owner limits on every request and keeps the context budget local',async t=>{
+    const {f,provider,act,grant,item}=await scenario(t,[read('R1'),quiet]);
+    await f.core.local.defineAgent('nobao',{version:1,config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',
+        contextTokenLimit:84000,maxOutputTokens:4900}},()=>{});
+    await act(grant());
+    fs.writeFileSync(item().policy.directory+'/fixture.txt','synthetic');
+    await wait(()=>item().last||item().outcome,'settled');
+    assert.equal(item().outcome,'quiet');
+    assert.deepEqual(provider.calls.map(b=>b.max_tokens),[4900,4900]);
+    for(const body of provider.calls)assert(!Object.hasOwn(body,'contextTokenLimit'));
+});
+
+test('personal activity rejects oversize input before dispatch and does not record quiet',async t=>{
+    const {f,provider,act,grant,item}=await scenario(t,[quiet]);
+    await f.core.local.defineAgent('nobao',{version:1,config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',
+        contextTokenLimit:10}},()=>{});
+    await act(grant());
+    await wait(()=>item().outcome,'budget');
+    assert.equal(provider.calls.length,0);
+    assert.notEqual(item().outcome,'quiet');
+});
+
+test('personal progress follows distinct requests, including after 64, and still rejects a repeat',()=>{
+    const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+    const turn=new PersonalTurn({}, {},new AbortController().signal,()=>{});
+    turn.allowed=()=>{};
+    for(let i=0;i<65;i++)turn.claim('TopicMemo',{query:String(i)});
+    assert.throws(()=>turn.claim('TopicMemo',{query:'64'}),{code:'ACTIVITY_NO_PROGRESS'});
+});

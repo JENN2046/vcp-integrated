@@ -198,13 +198,12 @@ class PersonalTurn {
             '<<<[TOOL_REQUEST]>>>\ntool_name:「始」R3Source「末」,\ncommand:「始」Read「末」,\npath:「始」编号「末」\n<<<[END_TOOL_REQUEST]>>>',
             '结束时仅用 JSON 表达你的安排。静默不再安排 {"choice":"quiet"}，休息后再看 {"choice":"rest","minutes":正整数}，或本次活动结束 {"choice":"done"}。不必解释，私密正文不会保存。']),
             ''].join('\n');
-        const prompt=prefix+JSON.stringify(context);
-        this.first={model:item.policy.model,stream:false,max_tokens:3200,messages:[{role:'system',content:prompt}]};
-        if(memories){
-            // Leave room for the native tool loop within the existing 160000-byte seal.
-            fitMemories(context,memories,Math.min(48*1024,160000-Buffer.byteLength(JSON.stringify(this.first))));
-            this.first.messages[0].content=prefix+JSON.stringify(context);
-        }
+        const model=item.policy.model;
+        const limits=require('../../core/executionConfiguration').tokenLimits(owner);
+        this.budget=require('../contextBudget').createBudgetGuard({model,limit:limits.contextTokenLimit,mode:'enforce'});
+        const packet=data=>({model,stream:false,...limits,messages:[{role:'system',content:prefix+JSON.stringify(data)}]});
+        if(memories)fitMemories(context,memories,data=>this.budget.estimate(packet(data))<=this.budget.limit);
+        this.first=packet(context);
         return structuredClone(this.first);
     }
     allowed(name,args){
@@ -244,7 +243,6 @@ class PersonalTurn {
             check(!this.possibleEffects.has(this.effectKey(name,args)),'ACTIVITY_NO_PROGRESS');
         if(name==='TopicSponsor')this.possibleEffects.add(this.effectKey(name,args));
         if(name!=='R3Source'){
-            check(this.seen.size<64,'ACTIVITY_NO_PROGRESS');
             const revision=this.toolScope?.routes.get(name)?.service.readRevision?.(args);
             const key=digest(revision?[name,args,revision]:[name,args]);
             check(!this.seen.has(key),'ACTIVITY_NO_PROGRESS');
@@ -332,7 +330,7 @@ class PersonalTurn {
         this.validateNotes?.();
         this.ownerAuthority?.assertCurrent();
         check(url===policy.endpoint && body.model===policy.model && body.stream===false && !body.tools &&
-            !body.functions && Buffer.byteLength(raw)<=160000 && body.max_tokens===this.first.max_tokens &&
+            !body.functions && body.max_tokens===this.first.max_tokens &&
             digest(body.messages.slice(0,1))===digest(this.first.messages),'ACTIVITY_CHANNEL_CHANGED');
         // Verify the immutable request first. Refresh just the diary quote
         // on the wire; the native conversation and sealed prefix stay intact.
@@ -343,7 +341,7 @@ class PersonalTurn {
                 context.recentDiary=this.revisedDiary;
                 first.content=first.content.slice(0,at)+JSON.stringify(context);
                 raw=JSON.stringify(body);
-                check(Buffer.byteLength(raw)<=160000,'ACTIVITY_CHANNEL_CHANGED');
+                check(this.budget.estimate(body)<=this.budget.limit,'ACTIVITY_CONTEXT_LIMIT');
             }
         }
         const round=this.seen.size;

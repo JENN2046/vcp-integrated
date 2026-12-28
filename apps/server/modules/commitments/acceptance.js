@@ -271,7 +271,7 @@ class Acceptance {
         return {previousDraft:clean(draft.text),correction:clean(t.feedback.reason),
             evidence:sources,notes:authorNote};
     }
-    packet(item,goal) {
+    packet(item,goal,limits) {
         const p=item.progress,t=p.pending;
         const review=t.phase==='review';
         const sources=this.sources(item);
@@ -301,7 +301,7 @@ class Acceptance {
         }
         const content=JSON.stringify(data);
         ensure(Buffer.byteLength(content)<=210000,'R3_EVIDENCE_SIZE');
-        return {model:review?p.policy.review.model:p.policy.model,stream:false,max_tokens:review?2300:3200,
+        return {model:review?p.policy.review.model:p.policy.model,stream:false,...(review?{max_tokens:2300}:limits),
             messages:[{role:'system',content:review?instruction:authorNote},{role:'user',content}]};
     }
     start(item,topic,data) {
@@ -365,6 +365,7 @@ class Acceptance {
             ...((autonomous.native(p)&&p.policy.group&&p.policy.build ||
                 this.engine.recoveryEnabled)&&{r3ProviderReceipt:1}),
             candidate:t.candidate||null,manifest:t.manifest||null,
+            ...(!native && t.phase!=='review' && {authorLimits:this.engine.authorLimits(topic)}),
             ...(isPublic(p)&&t.phase!=='review'&&{research:true})};
         const result=this.core.admit(topic,topic.actor.principal,t.requestId,
             {responsibility:item.id,version:t.version,hash:t.hash,phase:t.phase},()=>{

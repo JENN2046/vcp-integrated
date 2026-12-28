@@ -915,6 +915,7 @@ class NonStreamHandler {
           });
         }
         currentMessagesForNonStreamLoop.push(...assistantMessages);
+        research?.beginBatch?.(currentMessagesForNonStreamLoop);
 
         if (residentProposalCalls.length > 0) residentProposalExecuted = true;
         correctionBlockedByDispatch ||= residentProposalCalls.length > 0 || !protocolCorrection.readOnlyOwnerTurn();

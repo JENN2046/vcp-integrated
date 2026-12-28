@@ -2,6 +2,7 @@
 
 const {digest}=require('../approvalReceiptAuthority');
 const {fail}=require('./store');
+const contextBudget=require('../contextBudget');
 const {PublicTree,remote,find,excerpt}=require('./upstream');
 const ensure=(ok,code='RESEARCH_SCOPE_DENIED')=>{if(!ok)throw fail(code,403);};
 const clean=text=>String(text).replace(/[{}<>\[\]]/gu,c=>String.fromCharCode(c.charCodeAt(0)+0xfee0));
@@ -100,7 +101,6 @@ class Investigation {
         this.refs=new Map();
         this.rounds=new Set();
         this.seen=new Set();
-        this.usedBytes=0;
     }
     assert(){
         this.signal.throwIfAborted();
@@ -108,7 +108,7 @@ class Investigation {
         return this.engine.load(this.work);
     }
     async packet() {
-        const {p,goal,item}=this.assert();
+        const {p,goal,item,limits}=this.assert();
         const revision=p.pending.phase==='revise'?this.engine.acceptance.revision(item):{};
         if(p.pending.phase==='revise')for(const r of p.pending.refs)this.refs.set(r.name,r);
         const {head,base}=p.pending;
@@ -119,7 +119,9 @@ class Investigation {
         }
         const roots=[...new Set([...this.catalog.entries.keys()].map(n=>n.split('/')[0]))];
         const prompt=guide(p.policy,p.policy);
-        this.first={model:p.policy.model,stream:false,max_tokens:p.policy.maxOutputTokens??3200,messages:[
+        const model=p.policy.model;
+        this.budget=contextBudget.createBudgetGuard({model,limit:limits.contextTokenLimit,mode:'enforce'});
+        this.first={model,stream:false,...limits,messages:[
             {role:'system',content:[prompt,p.policy.peers?.length?aa+JSON.stringify(p.policy.peers.map(peer=>clean(peer.name))):
                 p.policy.capabilities.includes('AgentAssistant')?legacyAA:'',
                 p.policy.reads?.length?readGuideExtra+JSON.stringify(p.policy.reads):'',
@@ -241,13 +243,22 @@ class Investigation {
         if(agent)this.contact={agent,args:{...args}};
         this.actions.add(id);
     }
-    // Leave space for the tool envelope, parallel replies and a final answer
-    // under the existing outbound fence. Charge this batch synchronously, even
-    // when multiple reads started before the first one returned.
+    beginBatch(messages) {
+        this.batch={messages:messages.slice()};
+        this.pendingTokens=0;
+    }
+    // Reserve each concurrent result before recording its lines. The native loop
+    // checks the exact outgoing batch again after assembling the tool wrappers.
     reserve(result) {
-        const cost=Buffer.byteLength(JSON.stringify(JSON.stringify(result)))+512;
-        if(this.seen.has('evidence-window-full')||this.usedBytes+cost>110000)return false;
-        this.usedBytes+=cost;
+        if(this.seen.has('evidence-window-full'))return false;
+        const pending=this.pendingTokens+contextBudget.estimateMessageTokens({role:'tool',content:JSON.stringify(result)});
+        const over=()=>this.budget.estimate(this.batch)+this.budget.scale(pending)>this.budget.limit;
+        if(over()){
+            // Preview compaction on a copy. All previously sent receipts precede the new batch.
+            contextBudget.slimToFit(this.batch.messages,this.batch.messages.length-1,over);
+            if(over())return false;
+        }
+        this.pendingTokens=pending;
         return true;
     }
     finishReading() {
@@ -278,7 +289,6 @@ class Investigation {
             this.seen.add('missing');
             return {missing:true,hint:'请通过 Find 查找准确的可读路径'};
         }
-        if(this.usedBytes>=110000)return this.finishReading();
         const reference=this.assert().p.policy.integrated;
         const local=reference && Object.hasOwn(reference.files,name);
         const text=local?require('./integrated').read(reference,name):await this.tree.read(this.catalog.entries,name);
@@ -288,7 +298,10 @@ class Investigation {
         const fresh=result.lines.filter(([i])=>!previous?.lines.includes(i));
         const repeated=result.lines.length-fresh.length;
         const linesOut=fresh.map(([n,s])=>[n,clean(s)]);
-        if(!this.reserve({path:clean(name),blob:sha,lines:linesOut}))return this.finishReading();
+        const receipt={path:clean(name),blob:sha,total:result.total,
+            ...(repeated && {alreadyRead:repeated}),
+            ...(result.rangeError&&{hint:'行号超出原件范围'}),lines:linesOut};
+        if(!this.reserve(receipt))return this.finishReading();
         {
             const numbers=result.lines.map(([i])=>i);
             const lines=[...new Set([...(previous?.lines||[]),...numbers])].sort((a,b)=>a-b);
@@ -300,9 +313,7 @@ class Investigation {
             p.pending.refs=[...this.refs.values()];
             this.engine.store.save(item);
         }
-        return {path:clean(name),blob:sha,total:result.total,
-            ...(repeated && {alreadyRead:repeated}),
-            ...(result.rangeError&&{hint:'行号超出原件范围'}),lines:linesOut};
+        return receipt;
     }
     async experiment(args){
         const {p}=this.assert();
@@ -352,14 +363,14 @@ class Investigation {
         const {p}=this.assert();
         const body=JSON.parse(raw);
         ensure(url===p.policy.endpoint && body.model===p.policy.model && body.stream===false &&
-            !body.functions && !body.tools && Buffer.byteLength(raw)<=160000 && body.max_tokens>0 &&
+            !body.functions && !body.tools && body.max_tokens>0 &&
             (child?body.max_tokens<=3200:body.max_tokens===this.first.max_tokens) && Array.isArray(body.messages),'R3_OUTBOUND_MISMATCH');
         if(child) {
+            ensure(this.budget.estimate(body)<=this.budget.limit,'R3_OUTBOUND_MISMATCH');
             ensure(p.policy.capabilities.includes('AgentAssistant') && this.actions.has('AgentAssistant'));
             this.seen.add('aa');
         } else {
             this.concluding=this.seen.has('evidence-window-full');
-            this.usedBytes=Buffer.byteLength(raw);
             ensure(digest(body.messages.slice(0,2))===digest(this.first.messages),'R3_OUTBOUND_MISMATCH');
         }
         const db=this.engine.core.store.db;

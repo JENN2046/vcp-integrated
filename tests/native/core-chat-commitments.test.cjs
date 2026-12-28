@@ -266,6 +266,20 @@ test('I6: an unreadable grant pauses dispatch, preserves ordinary chat and is ch
     assert.equal(works().length,1);
 });
 
+test('signed inbox freezes the topic author limits before dispatch without changing the grant',async t=>{
+    const {f,provider,current,dir,tick,works}=await waiting(t,1);
+    const before=structuredClone(current().progress.policy);
+    await f.define({ownerId:'nobao',topicId:'a',config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',
+        maxOutputTokens:5700,contextTokenLimit:91000}});
+    await fs.writeFile(dir+'/fixture.md','Synthetic source');
+    tick();
+    await wait(()=>current().progress.state==='delivered','signed inbox');
+    assert.deepEqual(current().progress.policy,before);
+    assert.deepEqual(JSON.parse(works()[0].frozen_config_json).authorLimits,{maxOutputTokens:5700,contextTokenLimit:91000});
+    assert.equal(provider.calls.at(-1).max_tokens,5700);
+    assert(!Object.hasOwn(provider.calls.at(-1),'contextTokenLimit'));
+});
+
 test('one signed inbox survives restart, merges wakeups, appends one reply and never invents a user turn',async t=>{
     const {provider,f,a,dir,info,current,works,mount,call,tick}=await waiting(t);
     const input='交付日期待确认';
@@ -979,14 +993,15 @@ test('reviewed public baseline: old grants keep their signed guide for renewal a
         assert.deepEqual(policy({...common,until:1234},signed,manager),{...signed,until:1234});
     }
     const pending={head,base:null,phase:'draft'};
-    const engine={load:()=>({p:{policy:old,pending},goal:'公开版本'}),root:f.root};
+    const limits={contextTokenLimit:32000,max_tokens:3200};
+    const engine={load:()=>({p:{policy:old,pending},goal:'公开版本',limits}),root:f.root};
     const investigation=new Investigation(engine,{},new AbortController().signal,()=>{});
     const packet=await investigation.packet();
     assert.doesNotMatch(packet.messages[0].content,/首次建立基线/);
     assert.equal(JSON.parse(packet.messages[1].content).changedCount,0);
 
     const base='b'.repeat(40);
-    engine.load=()=>({p:{policy:current,pending:{...pending,base}},goal:'公开版本'});
+    engine.load=()=>({p:{policy:current,pending:{...pending,base}},goal:'公开版本',limits});
     const followup=new Investigation(engine,{},new AbortController().signal,()=>{});
     followup.tree.catalog=async()=>({entries:new Map(),changed:['beta.md']});
     const data=JSON.parse((await followup.packet()).messages[1].content);
@@ -1086,15 +1101,16 @@ test('I5: returning to a previously published version does not run or publish tw
     assert.equal((await call(a,'messages')).messages.length,4);
 });
 
-test('public investigation keeps reading past eight files and 70 KB while evidence fits',async()=>{
+test('public investigation keeps reading past eight files and 160 KB while evidence fits',async()=>{
     const {Investigation}=require(BOX+'/modules/commitments/investigation');
     const turn=new Investigation({root:'/not-used',store:{save(){}}},{},new AbortController().signal,()=>{});
     const p={pending:{},policy:{method:'public-tree-v1'}};
     turn.assert=()=>({p,item:{}});
     turn.catalog={entries:new Map(Array.from({length:10},(_,i)=>[i+'.js',String(i)]))};
     turn.tree.read=async()=> 'evidence';
+    turn.budget=require(BOX+'/modules/contextBudget').createBudgetGuard({mode:'enforce',limit:128000});
+    turn.beginBatch([{role:'system',content:'a'.repeat(165000)},{role:'assistant',content:'read'}]);
     for (const path of turn.catalog.entries.keys()){
-        if (path==='8.js') turn.usedBytes=71000;
         const result=await turn.use({command:'Read',path});
         assert(!result.guidance);
         assert.deepEqual(result.lines,[[1,'evidence']]);
@@ -1104,19 +1120,39 @@ test('public investigation keeps reading past eight files and 70 KB while eviden
     assert.equal(turn.correction(),null);
 });
 
+test('public investigation previews native compaction without mutating the actual transcript',()=>{
+    const {Investigation}=require(BOX+'/modules/commitments/investigation');
+    const turn=new Investigation({root:'/not-used'},{},new AbortController().signal,()=>{});
+    turn.budget=require(BOX+'/modules/contextBudget').createBudgetGuard({mode:'enforce',limit:3000});
+    const messages=[{role:'user',content:'goal'},{role:'assistant',content:'read'},
+        {role:'user',content:'<!-- VCP_TOOL_PAYLOAD -->\nResults: '+'a'.repeat(15000)+'\n<!-- VCP_TOOL_PAYLOAD_END -->'},
+        {role:'assistant',content:'follow up'}];
+    turn.beginBatch(messages);
+    assert(turn.reserve({path:'next.js'}));
+    assert(messages[2].content.length>15000);
+    assert(turn.batch.messages[2].content.length<15000);
+    assert.equal(turn.batch.messages.at(-1),messages.at(-1));
+    turn.beginBatch([{role:'assistant',content:'a'.repeat(15000)}]);
+    assert(!turn.reserve({path:'next.js'}));
+});
+
 test('I6: concurrent reads leave room for a conclusion and cannot claim withheld lines',async()=>{
     const {Investigation}=require(BOX+'/modules/commitments/investigation');
     const turn=new Investigation({root:'/not-used',store:{save(){}}},{},new AbortController().signal,()=>{});
     const p={pending:{},policy:{method:'public-tree-v1'}};
     turn.assert=()=>({p,item:{}});
-    turn.usedBytes=109000;
+    const budget=require(BOX+'/modules/contextBudget');
+    const cost=budget.estimateMessageTokens({role:'tool',content:JSON.stringify({
+        path:'second.js',blob:'b',total:1,lines:[[1,'evidence'.repeat(20)]]})});
+    turn.budget=budget.createBudgetGuard({mode:'enforce',limit:cost+10});
+    turn.beginBatch([{role:'assistant',content:'read'}]);
     turn.catalog={entries:new Map([['first.js','a'],['second.js','b']])};
     turn.tree.read=async()=> 'evidence'.repeat(20);
     const rows=await Promise.all(['first.js','second.js'].map(path=>turn.use({command:'Read',path})));
     assert.equal(rows.filter(r=>r.lines?.length===1).length,1);
     assert.equal(rows.filter(r=>r.read===false).length,1);
     assert.deepEqual(p.pending.refs.map(r=>r.name),[rows.find(r=>r.lines).path]);
-    assert(turn.usedBytes<=110000);
+    assert(turn.pendingTokens<=turn.budget.limit);
     const changes=turn.seen.size;
     assert.equal((await turn.use({command:'Read',path:'second.js'})).read,false);
     assert.equal(turn.seen.size,changes);
@@ -3969,7 +4005,7 @@ test('existing public grants never inherit new peers or a substituted source rou
 
 test('new public investigations use the topic output budget and close a full evidence window once',async t=>{
     const {provider,f,a,send,control}=await setup(t,true);
-    await f.define({ownerId:'nobao',topicId:'a',config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',maxOutputTokens:64000}});
+    await f.define({ownerId:'nobao',topicId:'a',config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',contextTokenLimit:49000,maxOutputTokens:64000}});
     researchFixture(t,f);
     const messageId=await send(a,'核对公开版本。');
     const operationId=randomUUID(),research={until:Date.now()+60000};
@@ -3977,7 +4013,8 @@ test('new public investigations use the topic output budget and close a full evi
     const reserve=Investigation.prototype.reserve;
     let batches=0;
     t.mock.method(Investigation.prototype,'reserve',function(value){
-        if(++batches===2)this.usedBytes=110000;
+        assert.equal(this.budget.limit,49000);
+        if(++batches===2)return reserve.call(this,'大'.repeat(150000));
         return reserve.call(this,value);
     });
     scripted(provider,[requestTool('Read',{path:'alpha.js'}),requestTool('Read',{path:'beta.md'}),'依据 alpha.js 的原文，其他部分未核实。']);
