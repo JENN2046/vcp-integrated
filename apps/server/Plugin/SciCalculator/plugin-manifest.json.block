@@ -5,6 +5,7 @@
   "displayName": "科学计算器",
   "description": "数学计算：expression 传纯算式字符串。",
   "author": "UserProvided (Adapted by Roo)",
+  "permissions": [],
   "pluginType": "synchronous",
   "entryPoint": {
     "type": "python",

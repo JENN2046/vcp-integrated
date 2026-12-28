@@ -189,3 +189,30 @@ test('catalog, compact batches and full help always use the scoped native regist
     assert.match(ask({targetTools:'Allowed，Other',mode:'full'}),/A_VISIBLE[\s\S]*REMOTE/);
     assert.match(ask({targetTools:Array.from({length:26},(_,i)=>'A'+i)}),/前 25/);
 });
+
+test('native Inf placeholders resolve against the same request catalog as ToolQuery, once',async t=>{
+    const pm=require(BOX+'/Plugin'),{replaceOtherVariables}=require(BOX+'/modules/messageProcessor');
+    const {createNodeToolScope}=require(BOX+'/modules/nodeToolScope');
+    const manager=Object.assign(Object.create(pm),{plugins:new Map([
+        ['LocalOne',demo('LocalOne','LOCAL_MARK')],['Blocked',{...demo('Blocked','PRIVATE_MARK'),agentCallable:false}],
+        ['OtherNode',{...demo('OtherNode','OTHER_MARK'),isDistributed:true,registrationId:'stale'}]])});
+    await native.runCoreTurn({toolBindings:{}},async()=>{
+        const view=createNodeToolScope(manager);
+        assert.equal(view.getPlugin('OtherNode'),undefined);
+        assert.equal(view.getPlugin('Blocked'),undefined);
+        assert.ok(view.getPlugin('LocalOne'));
+        const pluginManager={requestToolScope:()=>view,getResolvedPluginConfigValue:()=>undefined};
+        query.initialize({},{pluginManager});
+        const ctx={pluginManager,deferStaticPluginPlaceholders:true,cachedEmojiLists:new Map(),
+            expandedGlobalPlaceholders:new Set(),expandedVcpTools:new Set()};
+        const render=text=>replaceOtherVariables(text,'fixture','system',ctx);
+        const catalog=await render('{{InfCatalog}}{{InfCatalog}}');
+        assert.equal(catalog,query.processToolCall({mode:'list'}));
+        assert.match(catalog,/LocalOne/);
+        const info=await render('{{InfLocalOne}}');
+        assert.match(info,/LOCAL_MARK/);
+        assert.equal(await render('{{InfAllTools}}'),info);
+        assert.doesNotMatch(catalog+info,/OTHER_MARK|PRIVATE_MARK/);
+        assert.equal(await render('{{InfCatalog}}{{InfAllTools}}{{InfLocalOne}}'),'');
+    });
+});

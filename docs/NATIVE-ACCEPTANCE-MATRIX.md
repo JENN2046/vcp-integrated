@@ -1,5 +1,10 @@
 # NATIVE-PARITY 真实验收与剩余能力
 
+## 2026-12-28 · R1 第二批，原生目录与调用
+
+- core-tool-query、unified-brief 和 core-private-activity 验证同一目录中的完整说明、Inf 语法、参数提取、设备隔离、入口变更、撤权、缺失 CDS 时的后续只读查询和原生工具执行。额外测试用新建合成插件验证无需单独的自主适配文件。
+- 开发机隔离验收使用真实模型、原生 Python 环境与合成身份。普通聊天和自主活动均实际调用过本地字典和计算器。自主活动另核实了文件内容。合成记忆场景明确指定 TopicMemo、DeepMemo、SciCalculator，以随机编号和另一主体的标记核对实际读取、计算与隔离。此结果不代表自然唤醒时必然调用，也不代表未测的其他插件可用。
+
 ## 2026-12-28 · 同一 Agent 的聊天与自主活动
 
 - core-private-activity、core-public-source、core-file-effect-fence、core-single 分别覆盖跨入口创建与精确编辑、模型切换后原事件只执行一次、原生文件审批与目录绑定、公开读取撤权、精确排除与换目录失效、缓存文件丢失后重新下载。

@@ -2542,3 +2542,59 @@ test('owner continuity: a switch follows the agent model on the original wake, o
     assert.equal(works().length,2);
     assert.deepEqual(item().policy,original.policy);
 });
+
+test('owner registry: a bundled input-only plugin works without a private adapter, raw config or global catalog',async t=>{
+    const name='ArithmeticFixture',flag=randomUUID();
+    const {pm,act,creative,item,provider,works,f}=await personalProject(t,[
+        nativeCall('ToolQuery',{targetTool:name,detail:'full'}),
+        nativeCall(name,{expression:'42'}),quiet]);
+    const dir=BOX+'/Plugin/'+name;
+    fs.mkdirSync(dir);
+    fs.writeFileSync(dir+'/calc.cjs',`let s='';process.stdin.on('data',x=>s+=x).on('end',()=>{
+        console.log(JSON.stringify({status:'success',result:JSON.parse(s).expression==='42' &&
+            !process.env.SECRET_TEST && !process.env.VCP_CORE_DATA_DIR ? '${flag}' : 'wrong'}))
+    })`);
+    const source={name,displayName:name,permissions:[],pluginType:'synchronous',entryPoint:{command:'node calc.cjs'},
+        communication:{protocol:'stdio'},capabilities:{invocationCommands:[{commandIdentifier:'Calculate',
+            description:'Calculate expression',example:'FULL_EXAMPLE_ONLY <<<[TOOL_REQUEST]>>>\ntool_name:「始」ArithmeticFixture「末」,\nexpression:「始」42「末」\n<<<[END_TOOL_REQUEST]>>>'}]}};
+    const live=(extra={})=>Object.assign(pm._createRuntimePluginEntryFromNativeManifest(JSON.parse(JSON.stringify({...source,...extra}))),
+        {pluginSource:'core',pluginRoot:BOX+'/Plugin',basePath:dir,pluginSpecificEnvConfig:{SECRET_TEST:'private'}});
+    t.after(()=>{pm.plugins.delete(name);fs.rmSync(dir,{recursive:true,force:true})});
+    for(const candidate of [live({permissions:undefined}),live({permissions:['network']}),live({requiresAdmin:true}),
+        {...live()},Object.assign(live(),{pluginSource:'external'}),Object.assign(live(),{isDistributed:true}),
+        Object.assign(live({permissions:['network']}),{permissions:[]})]){
+        pm._bindPersonalStdio(candidate);pm.plugins.set(name,candidate);
+        assert.equal(pm.scopedRoute(name),null);
+    }
+    const registered=live();
+    await pm._registerLocalPlugin(registered,new Map(),[],[]);
+    assert.ok(pm.scopedRoute(name)?.stdio);
+    await act(creative());
+    await wait(()=>item().outcome,'new plugin');
+    assert.equal(item().outcome,'quiet');
+    const prompt=provider.calls[0].messages[0].content;
+    assert.ok(prompt.includes(name)&&!prompt.includes('FULL_EXAMPLE_ONLY'));
+    assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/FULL_EXAMPLE_ONLY/);
+    assert.ok(JSON.stringify(provider.calls[2].messages.at(-1)).includes(flag));
+    const calls=f.core.store.db.prepare('SELECT plugin_name,status,result_json FROM work_invocations WHERE work_id=?').all(works()[0].id);
+    assert.deepEqual(calls.map(x=>x.plugin_name),['ToolQuery',name]);
+    assert.ok(calls.every(x=>x.status==='returned'&&x.result_json===null));
+    registered.entryPoint.command='node changed.cjs';
+    assert.equal(pm.scopedRoute(name),null);
+});
+
+test('owner registry: no CDS configuration returns a proven unsent search and allows TopicMemo',async t=>{
+    const {f,start,works,provider,item}=await ownerScenario(t,[
+        nativeCall('DeepMemo',{keyword:'synthetic'}),nativeCall('TopicMemo',{command:'ListTopics'}),quiet]);
+    f.core.cds.binaryPath=undefined;
+    await start();
+    await wait(()=>item().outcome,'memory fallback');
+    assert.equal(item().outcome,'quiet');
+    const rows=f.core.store.db.prepare('SELECT plugin_name,status,error_code FROM work_invocations WHERE work_id=? ORDER BY rowid').all(works()[0].id);
+    assert.equal(rows.length,2);
+    assert.equal(rows[0].error_code,'TOOL_NOT_SENT');
+    assert.equal(rows[0].plugin_name,'DeepMemo');
+    assert.equal(rows[1].plugin_name,'TopicMemo');
+    assert.equal(rows[1].status,'returned');
+    assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/未搜索/);
+});

@@ -96,17 +96,19 @@ function agentPrompt(alias) {
 
 function toolError(code) { return Object.assign(Error(code), { code }); }
 
-function assertToolsAllowed(pluginName, args) {
+function assertToolsAllowed(pluginName, args, {claim=false}={}) {
     assertToolOutcomeKnown();
     throwIfCancelled();
     const scope = local.getStore();
-    scope?.research?.allowed(pluginName,args);
     scope?.delegation?.allowed(pluginName,args);
     if (scope?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
     if (scope?.readOnlyNow && Object.hasOwn(args || {}, 'timely_contact')) throw toolError('READ_ONLY_REQUEST');
     if (scope?.core && (pluginName === 'TopicSponsor' && !scope.coreSponsor || Object.hasOwn(args || {}, 'timely_contact') && !scope.scheduleTimed)) {
         throw toolError('CORE_TOOL_NOT_MIGRATED');
     }
+    // claim validates the same arguments and records progress exactly once.
+    if (claim) scope?.research?.claim(pluginName,args);
+    else scope?.research?.allowed(pluginName,args);
 }
 
 function assertToolBatch(calls) {

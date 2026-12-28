@@ -24,6 +24,29 @@ const runtimeIssues = new WeakMap();
 // Keep its normal stdio transport, approvals, cancellation and receipts.
 const personalStdio = new WeakMap();
 const personalDispatch = Symbol('personal stdio dispatch');
+
+// An explicit empty permission list in a reviewed, bundled manifest means
+// input-only computation using the plugin's own assets. A missing declaration,
+// external registration or runtime metadata edit does not opt anything in.
+function localComputation(manifest) {
+    const source=getCurrentNativeManifest(manifest);
+    if (!Array.isArray(source?.permissions) || source.permissions.length || source.requiresAdmin ||
+        source.nativeConversation || source.hasApiRoutes || source.agentCallable===false ||
+        source.pluginType!=='synchronous' || source.communication?.protocol!=='stdio' ||
+        Object.keys(source.configSchema||{}).length) return;
+    const command=source.entryPoint?.command;
+    const entry=/^(?:python3?|node) ([\w-]+\.(?:py|c?js|mjs))$/.exec(command);
+    if(!entry || !/^[\w-]+$/.test(source.name))return;
+    const folder=path.join(PLUGIN_DIR,source.name),file=path.join(folder,entry[1]);
+    const matches=p=>p===manifest && p.name===source.name && p.pluginSource==='core' && p.pluginRoot===PLUGIN_DIR &&
+        p.basePath===folder && !p.isDistributed && !p.requiresAdmin && p.agentCallable!==false && !p.nativeConversation &&
+        p.entryPoint?.command===command && p.pluginType===source.pluginType && p.communication?.protocol==='stdio' &&
+        p.permissions?.length===0 && Array.isArray(p.permissions);
+    if(!matches(manifest))return;
+    try { if(require('node:fs').realpathSync(file)!==file)return; } catch {return;}
+    return {matches,inputOnly:true,assertCoreAuthority:()=>({access:'read'}),
+        environment:()=>({PATH:process.env.PATH,LANG:'C.UTF-8',PYTHONDONTWRITEBYTECODE:'1'})};
+}
 function managedAuthDenied() {
     return nativePluginState.configured() && !nativeExecution.serverAuthAllowed();
 }
@@ -904,6 +927,8 @@ class PluginManager extends EventEmitter {
             personalStdio.set(manifest,files);
             return;
         }
+        const compute=localComputation(manifest);
+        if(compute){personalStdio.set(manifest,compute);return;}
         if (manifest.pluginType==='synchronous' && manifest.communication?.protocol==='stdio' &&
             !manifest.isDistributed && !this._isExternalPluginManifest(manifest) &&
             /^[A-Za-z0-9_-]+$/.test(manifest.name) && manifest.basePath===path.join(PLUGIN_DIR,manifest.name)) {
@@ -1747,6 +1772,7 @@ class PluginManager extends EventEmitter {
         let overallLog = ['[PluginManager] Building individual VCP descriptions:'];
 
         for (const plugin of this.plugins.values()) {
+            if (plugin.agentCallable===false || plugin.enabled===false) continue;
             if (plugin.capabilities && plugin.capabilities.invocationCommands && plugin.capabilities.invocationCommands.length > 0) {
                 let pluginSpecificDescriptions = [];
                 plugin.capabilities.invocationCommands.forEach(cmd => {
@@ -1794,9 +1820,25 @@ class PluginManager extends EventEmitter {
         if (this.debugMode) console.log(overallLog.join('\n'));
     }
 
+    // VCPToolBox 2e751272. Compile only on demand, from this request's
+    // manifests, never the global descriptions or a different device.
+    getIndividualInfDescriptions() {
+        const {compileInfPlugin}=require('./modules/manifestContractCompiler');
+        const descriptions=new Map();
+        for(const manifest of this.plugins.values()){
+            const compiled=compileInfPlugin(manifest);
+            if(compiled?.infText)descriptions.set('Inf'+manifest.name,compiled.infText);
+        }
+        return descriptions;
+    }
+
+    getInfCatalogText() {
+        return require('./modules/manifestContractCompiler').compileInfCatalog(this.plugins.values());
+    }
+
     // New method to get all individual descriptions
     getIndividualPluginDescriptions() {
-        if (!nativeExecution.currentCoreSponsor()) return this.individualPluginDescriptions;
+        if (!nativeExecution.currentCoreSponsor() || nativeExecution.currentResearch()) return this.individualPluginDescriptions;
         const descriptions = new Map(this.individualPluginDescriptions);
         const desktop = path.resolve(path.dirname(require.resolve('@vcp/native-history-window')), '../../..');
         const manifest = require(path.join(desktop, 'VCPDistributedServer/Plugin/TopicSponsor/plugin-manifest.json'));
@@ -1974,31 +2016,45 @@ class PluginManager extends EventEmitter {
         return route;
     }
 
-    describeCoreTools(scope, bindings, manifests=this.plugins) {
+    describeCoreTools(scope, view) {
         const tools=[];
+        const policy=Object.freeze({...scope});
+        const manifests=view?.plugins || this.plugins;
         for (const name of new Set([...coreHistoryTools,...manifests.keys()])) {
-            if(scope.personal && name==='TopicSponsor'){
-                if(scope.sponsor && nativeExecution.currentCoreSponsor()) tools.push({name,info:scope.sponsor});
-                continue;
-            }
             const route=scope.personal ? this.ownerRoute(name) : this.scopedRoute(name);
-            if (!route) continue;
-            if (route.history) {
+            let info,owner;
+            if(scope.personal && name==='TopicSponsor'){
+                if(nativeExecution.currentCoreSponsor())info=scope.sponsor;
+            }else if(route?.history){
                 const authority=nativeExecution.currentCoreNativeAuthority();
-                if (authority?.allows(name,authority.agentId,{track:false}))
-                    tools.push({name,info:require('./core/memoryQuery').help[name],owner:authority.agentId});
+                if(authority?.allows(name,authority.agentId,{track:false})){
+                    owner=authority.agentId;
+                    info=require('./core/memoryQuery').help[name];
+                }
+            }else if(route){
+                const {plugin,service}=route;
+                try{
+                    if(scope.personal || (!route.stdio && typeof service.processToolCall==='function' && !this.toolAvailability(plugin).issue)){
+                        const declared=plugin.capabilities?.invocationCommands || plugin.description;
+                        info=service.describeScope ? service.describeScope(policy,declared) : declared;
+                    }
+                }catch{ /* One unavailable description must not suppress other tools. */ }
+            }
+            if(!info || (Array.isArray(info)&&!info.length)){
+                view?.plugins.delete(name);
                 continue;
             }
-            const {plugin,service}=route;
-            try {
-                if (!scope.personal && (route.stdio || typeof service.processToolCall!=='function' || this.toolAvailability(plugin).issue)) continue;
-                const declared=plugin.capabilities?.invocationCommands || plugin.description;
-                const info=service.describeScope ? service.describeScope(Object.freeze({...scope}),declared) : declared;
-                if (info && (!Array.isArray(info)||info.length)) {
-                    bindings?.set(name,route);
-                    tools.push({name,info});
+            if(view){
+                const manifest=manifests.get(name);
+                if(!manifest)continue;
+                if(route)view.routes.set(name,route);
+                if(info!==manifest.capabilities?.invocationCommands){
+                    const invocationCommands=Array.isArray(info)?info:[{commandIdentifier:name,description:info}];
+                    manifests.set(name,{name,displayName:manifest.displayName||name,
+                        description:invocationCommands.map(c=>c.description).join(' '),capabilities:{invocationCommands}});
                 }
-            } catch { /* Missing optional descriptions cannot stall the other native tools. */ }
+            }
+            tools.push({name,info,...(owner && {owner})});
         }
         return tools;
     }
@@ -2145,8 +2201,7 @@ class PluginManager extends EventEmitter {
         if (referencesVault(toolArgs) || trust.containsVaultMarker(toolArgs) || trust.shellInputReferencesVaultDirectory(toolName, toolArgs)) {
             throw require('./core/nativeCapabilityGrants').denied();
         }
-        nativeExecution.assertToolsAllowed(toolName, toolArgs, { indirect: !!executionOptions?.archeryNoReply });
-        nativeExecution.currentResearch()?.claim(toolName,toolArgs);
+        nativeExecution.assertToolsAllowed(toolName, toolArgs, { claim:true });
         const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
         const managedToolCallRecord = shouldManageToolCallRecord
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
@@ -2194,6 +2249,8 @@ class PluginManager extends EventEmitter {
         }
 
 
+        if (plugin.agentCallable===false && (nativeExecution.isCoreTurn() || sourceNode==='post' || sourceNode==='scheduler'))
+            throw require('./core/nativeCapabilityGrants').denied();
         const maidNameFromArgs = toolArgs && toolArgs.maid ? toolArgs.maid : null;
         const pluginSpecificArgs = { ...toolArgs };
         const binding = this._toolBinding(plugin);
@@ -2250,19 +2307,21 @@ class PluginManager extends EventEmitter {
         let approvalFeedback = '';
         // --- 人工审核逻辑 (新增) ---
         const owner = nativeExecution.approvalOwner();
-        const personal=nativeExecution.currentResearch()?.ownerAuthority && personalStdio.get(plugin);
+        const research=nativeExecution.currentResearch();
+        const contract=personalStdio.get(plugin);
+        const personal=(research?.ownerAuthority || (nativeExecution.isCoreTurn() && contract?.inputOnly)) && contract;
         const directService = plugin.isDistributed ? null : personal || this.serviceModules?.get(toolName)?.module;
         const resourceAuthority = nativeExecution.isCoreTurn() && typeof directService?.assertCoreAuthority === 'function'
             ? await directService.assertCoreAuthority(pluginSpecificArgs) : null;
-        const research = nativeExecution.currentResearch();
         research?.checkRoute(toolName,pluginSpecificArgs,directService,resourceAuthority);
-        if (nativeExecution.readOnlyNow() && !this.scopedRoute(toolName)?.history &&
-            (!this.scopedRoute(toolName)?.service || resourceAuthority?.access!=='read')) {
+        const delegated = nativeExecution.currentDelegation();
+        const readOnly = nativeExecution.readOnlyNow();
+        const scoped = (readOnly || delegated) && this.scopedRoute(toolName);
+        if (readOnly && !scoped?.history && (!scoped?.service || scoped.stdio || resourceAuthority?.access!=='read')) {
             diag.query(toolName, 'scope_denied');
             throw require('./core/nativeCapabilityGrants').denied();
         }
-        const delegated = nativeExecution.currentDelegation();
-        if (delegated && !this.scopedRoute(toolName)?.history && (!resourceAuthority || resourceAuthority.space!==delegated.space ||
+        if (delegated && !scoped?.history && (!resourceAuthority || resourceAuthority.space!==delegated.space ||
             !(resourceAuthority.access==='read'||resourceAuthority.access==='edit'&&delegated.access==='edit'&&
                 (!delegated.mayEdit||delegated.mayEdit(directService))))) {
             throw require('./core/nativeCapabilityGrants').denied();
@@ -2524,7 +2583,7 @@ class PluginManager extends EventEmitter {
                         if(live!==plugin || name!==toolName || !personal.matches(live) ||
                             this.getPlugin(name)!==live || raw!==JSON.stringify(pluginSpecificArgs))
                             throw require('./core/nativeCapabilityGrants').denied();
-                        research.checkRoute(name,pluginSpecificArgs,personal,resourceAuthority);
+                        research?.checkRoute(name,pluginSpecificArgs,personal,resourceAuthority);
                         nativeExecution.assertWorkCurrent();
                         return personal.environment();
                     }

@@ -767,6 +767,10 @@ class CoreService {
                 ...authorized, ownerType: 'agent', ownerId: this.memoryAgent(query, authority, name, actor).uuid
             };
             if (selected.ownerType !== 'group') authority.assert(name, selected.ownerId);
+            // A host without CDS cannot even dispatch the search. Attest this
+            // before calling DeepMemo, never infer it from a plugin exception.
+            if (!this.cds.binaryPath) throw native.notSent(name,
+                '当前主机未配置中央聊天检索服务，本次未搜索。可通过 TopicMemo 核对本人话题。');
             const sharedHistory = selected.ownerType === 'agent' && authority.usesWorkspaceHistory(name, selected.ownerId);
             const result = await processToolCall(sharedHistory ? { ...args, rerank: false } : args, { vcpContext: {
                 agentId: selected.ownerId, ownerType: selected.ownerType, topicId: topic.key

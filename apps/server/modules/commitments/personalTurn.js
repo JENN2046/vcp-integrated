@@ -161,9 +161,10 @@ class PersonalTurn {
         }
         // Share the native clock and diary syntax without running arbitrary
         // plugin variables, recording a chat turn or expanding recalled text.
-        const clock=require('../messageProcessor').replaceTimeVariables(owner.systemPrompt,now);
+        const {replaceTimeVariables,expandToolDescriptions}=require('../messageProcessor');
+        const clock=replaceTimeVariables(owner.systemPrompt,now);
         const role=require('../../Plugin/RAGDiaryPlugin/DirectDiaryTextProcessor')
-            .sanitizeNestedPlaceholders(clock,'')
+            .sanitizeNestedPlaceholders(this.toolScope && !this.decisionOnly ? expandToolDescriptions(clock,this.toolScope,{compactOnly:true}) : clock,'')
             .replace(/\[\[OneRing(?:::|临时契约::)[^\]\r\n]*\]\]/g,'')
             .replace(/<---VCP记忆思维区(?:Start|End)--->|\{\{[^{}\n]+\}\}/g,'')
             .replace(/\n{3,}/g,'\n\n');
@@ -223,7 +224,7 @@ class PersonalTurn {
                 const diary=require('../nativeDiaryAuthority');
                 check(this.ownerAuthority.ownsDiary(diary.resolveFolder(args)));
             }
-            return;
+            return route;
         }
         check(name==='R3Source' && args && Object.keys(args).sort().join()==='command,path' &&
             args.command==='Read' && typeof args.path==='string' &&
@@ -242,7 +243,7 @@ class PersonalTurn {
             check(!this.possibleEffects.has(this.effectKey(name,args)),'ACTIVITY_NO_PROGRESS');
         if(name==='TopicSponsor')this.possibleEffects.add(this.effectKey(name,args));
         if(this.nativeTool(name,args)){
-            const revision=this.toolScope?.routes.get(name)?.service.readRevision?.(args);
+            const revision=this.toolScope?.routes.get(name)?.service?.readRevision?.(args);
             const key=digest(revision?[name,args,revision]:[name,args]);
             check(!this.seen.has(key),'ACTIVITY_NO_PROGRESS');
             this.seen.add(key);
@@ -252,13 +253,10 @@ class PersonalTurn {
         this.seen.add(args.path);
     }
     checkRoute(name,args,service,grant){
-        this.allowed(name,args);
-        const pm=this.engine.core.runner.chat.config.pluginManager;
-        if(name==='TopicSponsor')return; // allowed() checked the signed target above.
-        if(this.ownerAuthority && this.nativeTool(name,args)){
-            if(pm.scopedRoute(name)?.history)return;
-            const route=this.toolScope.routes.get(name);
-            check(service && route?.service===service && grant);
+        const route=this.allowed(name,args);
+        if(name==='TopicSponsor'||route?.history)return;
+        if(route){
+            check(service && route.service===service && grant);
             if(grant.access!=='read')this.possibleEffects.add(this.effectKey(name,args));
             if(route.stdio && service.origin)check(grant.access==='read' && grant.origin===this.current().policy.publicWeb && grant.origin===service.origin);
             else if(service.personalResource==='self')check(grant.ownerAuthority===this.ownerAuthority &&
@@ -274,6 +272,7 @@ class PersonalTurn {
             this.ownerAuthority.assertCurrent();
             return;
         }
+        const pm=this.engine.core.runner.chat.config.pluginManager;
         check(service && service===pm.scopedRoute(name)?.service && grant?.session===this && grant.access==='read');
     }
     async readMemory(inject=false){

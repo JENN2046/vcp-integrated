@@ -81,7 +81,7 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
     require('../../modules/toolQueryDiagnostics').count('plugin_enter');
     const input = targetTool ?? toolName ?? toolname;
     const session=require('../../modules/requestExecutionContext').currentResearch();
-    const plugins=session ? (session.ownerAuthority ? session.toolScope?.plugins : session.catalog)
+    const plugins=session && !session.ownerAuthority ? session.catalog
         : (manager.requestToolScope?.() || manager).plugins;
     if(!plugins)return '本轮未提供工具目录。';
     // A personal discovery request with no target is a request for this

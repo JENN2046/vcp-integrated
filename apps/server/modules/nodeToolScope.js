@@ -1,6 +1,6 @@
 'use strict';
 
-// Adapted from lioensky/VCPToolBox 8484bc25 modules/nodeToolScope.js.
+// Adapted from lioensky/VCPToolBox 2e751272 modules/nodeToolScope.js.
 // Integrated binds the authenticated desktop at admission and rechecks its
 // registration at dispatch. No caller-supplied node header or second dispatcher.
 const path = require('node:path');
@@ -31,6 +31,7 @@ function createNodeToolScope(manager, policy) {
     const bindings = execution.toolBindings();
     const plugins = new Map(pluginsForDevice(manager, target));
     for (const [name, manifest] of plugins) {
+        if (manifest.agentCallable===false || manifest.enabled===false) { plugins.delete(name); continue; }
         if (name==='TimeGrain' && (!manager.getServiceModule?.(name)?.available?.() || manifest.isDistributed))
             plugins.delete(name);
         if (manifest.isDistributed && bindings && bindings[name] !== manifest.registrationId) plugins.delete(name);
@@ -92,21 +93,33 @@ function createNodeToolScope(manager, policy) {
         }
     }
     const scope = Object.assign(Object.create(manager), {
-        sourceServerId: target?.deviceId || 'local', plugins, individualPluginDescriptions: new Map()
+        sourceServerId: target?.deviceId || 'local', plugins, individualPluginDescriptions: new Map(),
+        getPlugin:name=>plugins.get(name),
+        processToolCall(name,args,...rest) {
+            if(!plugins.has(name)) throw require('../core/nativeCapabilityGrants').denied();
+            return manager.processToolCall(name,args,...rest);
+        }
     });
     if (session?.ownerAuthority) {
         // Narrow the native manifests once. Never expose commands omitted by
         // describeScope via the full-text lookup or a desktop registration.
         scope.routes = new Map();
-        scope.tools = manager.describeCoreTools(policy, scope.routes, plugins);
-        const descriptions = new Map(scope.tools.map(tool => [tool.name, tool.info]));
-        for (const [name, manifest] of plugins) {
-            const info = descriptions.get(name);
-            if (!info) { plugins.delete(name); continue; }
-            if (info === manifest.capabilities?.invocationCommands) continue;
-            const invocationCommands = Array.isArray(info) ? info : [{commandIdentifier:name, description:info}];
-            plugins.set(name, {name, displayName:manifest.displayName || name,
-                description: invocationCommands.map(c=>c.description).join(' '), capabilities:{invocationCommands}});
+        scope.tools = manager.describeCoreTools(policy, scope);
+        // The native compiler gives short, callable signatures for verbose cards.
+        // Retain the original command objects for indexed and full ToolQuery.
+        if (plugins.has('ToolQuery')) {
+            const {compileInfCommand}=require('./manifestContractCompiler');
+            for (const tool of scope.tools) {
+                if (!Array.isArray(tool.info)) continue;
+                tool.info=tool.info.map(card=>{
+                    if (!card.example && !card.examples) return card;
+                    const cmd=compileInfCommand(plugins.get(tool.name),card);
+                    if (!cmd?.signatureLine || (!cmd.parameters.length && card.parameters)) return card;
+                    const {routeKey,routeValue,injectCommand,legacyHeaderLabel}=cmd.route;
+                    return injectCommand && routeKey ? {[routeKey]:routeValue,description:cmd.signatureLine} :
+                        {description:legacyHeaderLabel+' '+cmd.signatureLine};
+                });
+            }
         }
     }
     scope.buildVCPDescription();
