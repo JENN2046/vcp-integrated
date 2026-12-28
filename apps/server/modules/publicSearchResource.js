@@ -47,6 +47,22 @@ function approvedExamples(name,source,validateInput){
     return examples.join('\n');
 }
 
+// Select transport only for a fixed public endpoint. This never adds an
+// origin to the caller's scope or copies the host's general proxy settings.
+function searchEnvironment(origin,anonymous){
+    const env={PATH:process.env.PATH,LANG:'C.UTF-8',...(anonymous && {VCP_PUBLIC_ANONYMOUS:'1'})};
+    const selected=(process.env.VCP_PUBLIC_SEARCH_PROXY_ORIGINS || '').split(',').some(x=>x.trim()===origin);
+    if (!selected) return env;
+    const proxy=(process.env.VCP_PUBLIC_SEARCH_PROXY || '').trim();
+    // Local HTTP CONNECT only. Keep credentials, redirects and network
+    // options out of model arguments and out of the parent Node process.
+    if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/?$/.test(proxy) || !URL.canParse(proxy) ||
+        !process.allowedNodeEnvironmentFlags.has('--use-env-proxy'))
+        throw Object.assign(Error('Invalid public search proxy or unsupported Node runtime.'),
+            {code:'PUBLIC_SEARCH_PROXY_INVALID'});
+    return {...env,HTTPS_PROXY:proxy,NODE_USE_ENV_PROXY:'1'};
+}
+
 function publicSearchResource({file,endpoint,action,fields,eligible,anonymous=true,notes={}}){
     const origin=new URL(endpoint).origin;
     const dir=path.dirname(file);
@@ -80,7 +96,7 @@ function publicSearchResource({file,endpoint,action,fields,eligible,anonymous=tr
             p.communication?.protocol==='stdio' && p.entryPoint?.command===command &&
             fs.existsSync(file) && fs.realpathSync(file)===file,
         describeScope,validateInput,assertCoreAuthority:validateInput,
-        environment:()=>({PATH:process.env.PATH,LANG:'C.UTF-8',...(anonymous && {VCP_PUBLIC_ANONYMOUS:'1'})})
+        environment:()=>searchEnvironment(origin,anonymous)
     };
 }
 

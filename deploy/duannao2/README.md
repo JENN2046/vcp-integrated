@@ -121,3 +121,9 @@ VCP_NATIVE_PLUGIN_STATE_DIR 使用原来的私有状态目录。预演核对通�
 ### 可选的 JEV 通道
 
 已有私有信任目录可单独放置仅属主可读写的 jev.env。仅接受官方 TypeSafe 的 VCP_CORE_JEV_PROVIDER、VCP_CORE_JEV_URL、VCP_CORE_JEV_MODEL 和 VCP_CORE_JEV_API_KEY 四项。不要放进发布包或插件环境。配置后从部署机器做一次实际判断验证，不能用加载成功代替服务可用。该配置不改变第三方实验开关、工具清单和执行权限。
+
+### 匿名公开检索出口
+
+默认直连。需要代理时在 Core 的进程环境设置 VCP_PUBLIC_SEARCH_PROXY（例如 http://127.0.0.1:7890），并在 VCP_PUBLIC_SEARCH_PROXY_ORIGINS 中填写需代理的检索服务 HTTPS 来源，多个来源用英文逗号隔开。按完整来源精确匹配，不带路径、末尾斜杠或通配符。空列表保持全部直连。不向整个 Core 设置 HTTPS_PROXY。
+
+仅通过既有权限核验的个人公开检索子进程获得 Node 内置代理设置。该列表只选择路径，不授予资源。已选来源的本机代理配置无效或代理离线时，不自动换出口重发。服务配额、认证和地区错误按服务回执核对。模型、JEV、带凭据的插件和独立直连入口保留各自设置。

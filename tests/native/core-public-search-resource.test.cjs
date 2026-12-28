@@ -160,3 +160,50 @@ test('ToolQuery uses projected native command routes, parameters and admissible 
     const index=query.processToolCall({mode:'list',keyword:'公开资料'});
     for(const name of plugins.keys())assert.ok(index.includes(name));
 });
+
+test('search proxy selection is per endpoint and cannot add origins or inherit credentials',t=>{
+    const previous=process.env;
+    t.after(()=>{process.env=previous});
+    const local='http://127.0.0.1:9876';
+    process.env={...previous,HTTPS_PROXY:'http://host.invalid',NO_PROXY:'*',NODE_USE_ENV_PROXY:'1',
+        ANYSEARCH_API_KEY:'synthetic',KeenableKey:'synthetic',DEEPWIKI_PROXY:'http://other.invalid',
+        VCP_PUBLIC_SEARCH_PROXY:local,VCP_PUBLIC_SEARCH_PROXY_ORIGINS:''};
+    const a=binding('AnySearch'),wiki=binding('DeepWikiVCP');
+    const base={PATH:previous.PATH,LANG:'C.UTF-8'};
+    assert.deepEqual(a.environment(),base);
+    process.env.VCP_PUBLIC_SEARCH_PROXY_ORIGINS=any+'.example, '+wiki.origin;
+    assert.deepEqual(a.environment(),base);
+    assert.deepEqual(wiki.environment(),{...base,VCP_PUBLIC_ANONYMOUS:'1',HTTPS_PROXY:local,NODE_USE_ENV_PROXY:'1'});
+    const native=JSON.parse(fs.readFileSync(plugin('DeepWikiVCP')+'/plugin-manifest.json.block'));
+    assert.equal(wiki.describeScope({personal:true,publicWeb:any},native.capabilities.invocationCommands),null);
+    assert.throws(()=>a.assertCoreAuthority({query:'public',proxy:local}));
+    process.env.VCP_PUBLIC_SEARCH_PROXY_ORIGINS=any;
+    assert.deepEqual(a.environment(),{...base,HTTPS_PROXY:local,NODE_USE_ENV_PROXY:'1'});
+    for(const value of ['','http://x@127.0.0.1:80','http://127.0.0.1:65536','http://example.org:80','http://127.0.0.1:80/a']){
+        process.env.VCP_PUBLIC_SEARCH_PROXY=value;
+        assert.throws(()=>a.environment(),{code:'PUBLIC_SEARCH_PROXY_INVALID'});
+        assert.deepEqual(wiki.environment(),{...base,VCP_PUBLIC_ANONYMOUS:'1'});
+    }
+});
+
+test('Node https and fetch connect only to the selected local proxy',async t=>{
+    const previous=process.env;
+    const requests=[];
+    const proxy=require('node:http').createServer();
+    t.after(()=>{process.env=previous;proxy.close()});
+    proxy.on('connect',(req,socket)=>{
+        requests.push([req.url,req.headers['proxy-authorization']]);
+        socket.on('error',()=>{});
+        socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+    });
+    await new Promise((ok,fail)=>proxy.once('error',fail).listen(0,'127.0.0.1',ok));
+    process.env={...previous,VCP_PUBLIC_SEARCH_PROXY:'http://127.0.0.1:'+proxy.address().port,
+        VCP_PUBLIC_SEARCH_PROXY_ORIGINS:any+', '+binding('DeepWikiVCP').origin};
+    for (const [name,call] of [['AnySearch',"require('node:https').get(url,r=>r.resume()).on('error',()=>{})"],
+        ['DeepWikiVCP',"fetch(url).catch(()=>{})"]]){
+        await require('node:util').promisify(require('node:child_process').execFile)(process.execPath,
+            ['-e',"const url='https://egress-check.invalid/';"+call],
+            {timeout:6000,env:binding(name).environment()});
+    }
+    assert.deepEqual(requests,Array(2).fill(['egress-check.invalid:443',undefined]));
+});
