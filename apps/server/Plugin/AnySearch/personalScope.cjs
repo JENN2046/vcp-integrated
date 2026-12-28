@@ -2,18 +2,12 @@
 
 // Use the native AnySearch process. Only its public API receives search
 // terms or a public article URL. Never inherit the host's env or cookies.
-const {denied}=require('../../core/nativeCapabilityGrants');
-const {isIP}=require('node:net');
+const {publicSearchResource,publicText,publicHost,sensitive}=require('../../modules/publicSearchResource');
 const origin='https://api.anysearch.com';
 const {normalizeCommand,compileSearchTasks,buildExtractArguments}=require('./AnySearch');
 const common=['maid','valet','command','action','tool','mode'];
 const search=new Set([...common,'query','q','text','Query','zone','Zone','max_results','maxResults','sub_domain','subDomain','subdomain']);
 const extract=new Set([...common,'url','URL','link']);
-const commands=[
-    {command:'search',description:'搜索公开资料或新鲜见闻。query 只写公共关键词。可选 zone 为 cn 或 intl，max_results 为 1 到 10。'},
-    {command:'extract',description:'阅读公开网页正文。url 为公开网页的完整 HTTP(S) 地址，不含登录凭据。'}
-];
-const sensitive=/[\p{Cc}\p{Cf}]|(?:bearer\s|-----BEGIN|sk-[\w-]{12}|(?:password|token|authorization|cookie|secret|api[_-]?key|signature|credential|sessionid|x-amz-signature)\s*[:=]|\b[A-Z]:[\\/]|\/(?:home|Users|var|etc)\/|[\w.+-]+@[\w.-]+\.\w+)/iu;
 // These checks run before approval and the stdio spawn. Never echo input
 // into the diagnostic or suggest retrying a rejected resource.
 function invalid(hint){
@@ -27,8 +21,10 @@ function eligible(args){
     // Check the actual outbound payload. The native parser owns aliases,
     // limits and format errors, both here and in the stdio child.
     if(command==='search'){
-        const [{query,sub_domain}]=compileSearchTasks(args);
-        if(sensitive.test(query) || /:\/\/|<<<|>>>/.test(query))return false;
+        const tasks=compileSearchTasks(args);
+        if(tasks.length!==1)return false;
+        const [{query,sub_domain}]=tasks;
+        if(!publicText(query))return false;
         if(query.length>256)invalid('query 最多填写 256 个字符的公开关键词。');
         return !sub_domain || /^[A-Za-z0-9_.-]{1,64}$/.test(sub_domain);
     }
@@ -41,21 +37,12 @@ function eligible(args){
     try{
         const u=new URL(url),host=u.hostname.replace(/\.$/,'');
         return ['https:','http:'].includes(u.protocol) && !u.port && !u.username && !u.password &&
-            !u.hash && !isIP(host) && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host) &&
-            !/(^|\.)(localhost|local|internal|lan|home|onion|test|invalid|arpa)$/.test(host) &&
+            !u.hash && publicHost(host) &&
             !sensitive.test(decodeURIComponent(url)) &&
+            !/(?:[a-z]+:\/\/|%[0-9a-f]{2})/i.test(decodeURIComponent(u.pathname+u.search)) &&
             ![...u.searchParams.keys()].some(k=>/key|token|auth|sign|session|code|secret|pass|credential/i.test(k));
     }catch{return false;}
 }
-module.exports={
-    origin,
-    matches:p=>p.name==='AnySearch' && p.basePath===__dirname && p.pluginSource!=='external' && !p.isDistributed && !p.requiresAdmin &&
-        p.agentCallable!==false && p.pluginType==='synchronous' && p.communication?.protocol==='stdio' &&
-        p.entryPoint?.command==='node AnySearch.js',
-    describeScope:scope=>scope.personal && scope.publicWeb===origin ? commands : null,
-    assertCoreAuthority(args){
-        if(!eligible(args))throw denied();
-        return {access:'read',origin};
-    },
-    environment:()=>({PATH:process.env.PATH,LANG:'C.UTF-8'})
-};
+module.exports=publicSearchResource({file:require.resolve('./AnySearch'),endpoint:origin,
+    fields:[...search,...extract],eligible,anonymous:false,
+    notes:{query:'仅公开关键词，与 url 二选一。',url:'完整公开 HTTP(S) 网页地址，与 query 二选一。',action:'仅 search 或 extract，可省略。'}});

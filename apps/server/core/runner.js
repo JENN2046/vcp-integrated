@@ -318,7 +318,11 @@ class CoreRunner {
             onToolDispatch: event => {
                 fence();
                 const { invocationId, pluginName } = event;
-                require('./fileEffectFence').record(this.store, work, event, this.followup?.());
+                try { require('./fileEffectFence').record(this.store, work, event, this.followup?.()); }
+                catch(error){
+                    if(temporary && error.code==='FILE_WRITE_REVIEW_REQUIRED')research?.noteWriteRefusal();
+                    throw error;
+                }
                 observe('tool', { invocationId, pluginName, status: 'dispatched' });
             },
             onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode, evidenceVersion, fileEffect }) => {
@@ -484,10 +488,15 @@ class CoreRunner {
                     trajectory:this.trajectory?.scope(topic,work,{},temporary?undefined:'reply_'+id),
                     ...(temporary?{research,bridge,...(research.ownerAuthority && {
                         coreNativeAuthority:research.ownerAuthority,
+                        toolBindings:this.chat.config.pluginManager.captureToolBindings?.(),
                         ...(research.current().policy.contact==='owner-topic' && {
-                            coreSponsor:(invocation,args)=>research.engine.activity.deliverNote(work,invocation,args),
+                            coreSponsor:(invocation,args)=>{
+                                research.checkNoteHead(args);
+                                return research.engine.activity.deliverNote(work,invocation,args);
+                            },
                             ...(this.scheduleTimed && {scheduleTimed:(task,requestId)=>{
                                 research.claim(task.tool_call.tool_name,task.tool_call.arguments);
+                                if(task.tool_call.tool_name==='TopicSponsor')research.checkNoteHead(task.tool_call.arguments);
                                 return this.scheduleTimed(work,task,requestId);
                             }})
                         }),
@@ -509,9 +518,18 @@ class CoreRunner {
                 // persona edits affect later Work, not this Work's stable authority.
                 const persona = { kind: 'owner', ...(agent.promptPolicy === 'native-alias-snapshot' &&
                     agent.agentAlias && { alias: agent.agentAlias }) };
+                const progress=this.followup?.();
+                let ownerProject;
+                if (!followup && !external && !group && !config.game && !config.sponsoredByWorkId &&
+                    ['desktop','mobile'].includes(topic.actor?.kind) && progress?.spaceOwner===topic.ownerId) {
+                    try {
+                        const identity=progress.spaceIdentity();
+                        ownerProject=()=>progress.ownerProject(topic.ownerId,id,identity);
+                    } catch { /* Loading chat remains independent of the workspace. */ }
+                }
                 fence();
                 return native.runCoreTurn({
-                    workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
+                    ownerProject, workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
                     toolBindings:config.toolBindings,
                     privateOwnerTurn: !followup && !external && !group,
                     // Use the same owner overrides frozen at admission as the native prompt.
@@ -531,6 +549,9 @@ class CoreRunner {
                     }, config.game ? undefined : 'reply_' + id + (group ? '_' + step.group_step : '')),
                     coreNativeAuthority: createWorkAuthority(this.grantsForTopic(topic), topic.workspace, group ? agent.id : topic.ownerId, fence, persona),
                     ...(!followup && this.sponsor && !config.game && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args, agent) }),
+                    ...(!followup && !external && !group && !config.game && !config.sponsoredByWorkId &&
+                        this.timedTasks && { timed: {tasks:this.timedTasks,topic:{key:work.conversation_id},
+                            actor:{principal:work.principal}} }),
                     ...(!followup && this.scheduleTimed && { scheduleTimed: (task, requestId) => this.scheduleTimed(work, task, requestId) }),
                     coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
                     ...(!external && !group && ['desktop','mobile'].includes(topic.actor?.kind) && {

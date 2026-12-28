@@ -41,3 +41,38 @@ test('standalone CapturePreprocessor uses the registered distributed tool but Co
     assert.doesNotMatch(JSON.stringify(core), /synthetic windows/);
     assert.equal(calls.length, 1);
 });
+
+test('owner batches await the original async resource check before any call starts',async()=>{
+    const {PersonalTurn}=require(box+'/modules/commitments/personalTurn');
+    const Executor=require(box+'/modules/vcpLoop/toolExecutor');
+    const executor=new Executor({pluginManager:{}});
+    const session=Object.create(PersonalTurn.prototype);
+    const real=require(box+'/Plugin/ParallelSearch/personalScope.cjs');
+    const calls=[],validated=[];
+    const service={async assertCoreAuthority(args){
+        await Promise.resolve();
+        validated.push(args.command);
+        args.command='normalized';
+        return {access:'edit',space:'project'};
+    }};
+    const routes=new Map([['OwnerTool',{service}],['ParallelSearch',{service:real,stdio:true}]]);
+    const policy={nativeOwner:true,project:'project',publicWeb:real.origin};
+    Object.assign(session,{seen:new Set(),possibleEffects:new Set(),ownerAuthority:{},current:()=>({policy}),
+        projectSpace:()=>policy.project,engine:{space:policy.project},
+        toolScope:{routes,plugins:routes,ownerRoute:name=>routes.get(name),assertOwnerBinding(){}}});
+    const first={name:'OwnerTool',args:{command:'write'}};
+    const valid={name:'ParallelSearch',args:{command:'web_search',objective:'HTTP/2',search_queries:['HTTP/2']}};
+    const denied={name:'ParallelSearch',args:{command:'web_fetch',urls:['https://example.org']}};
+    executor.execute=async call=>{calls.push(call.name);return {success:true}};
+    await native.runCoreTurn({research:session},async()=>{
+        const result=await executor.executeAll([first,denied]);
+        assert.equal(result.length,2);
+        assert(result.every(r=>!r.success));
+        assert.deepEqual(calls,[]);
+        assert.deepEqual(validated,['write']);
+        assert.equal(session.possibleEffects.size,0);
+        assert.equal(first.args.command,'write');
+        await executor.executeAll([first,valid]);
+        assert.deepEqual(calls,['OwnerTool','ParallelSearch']);
+    });
+});

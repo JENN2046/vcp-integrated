@@ -36,13 +36,37 @@ async function removeFileIfExists(filePath) {
   }
 }
 
-function isCancelAction(args) {
-  const action = String(args.action || args.command || args.operation || '').trim().toLowerCase();
-  return action === 'cancel' ||
-    action === 'delete' ||
-    action === 'remove' ||
-    action === '取消' ||
-    String(args.cancel || '').trim().toLowerCase() === 'true';
+// JEV uses QueryTimedTaskResult as the tool envelope for both actions.
+// Only the explicit action selects cancellation in a Core turn. Keep old
+// filesystem aliases isolated, and reject disagreements before touching a file.
+function parseRequest(args, core = false) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return;
+  if (core && !Object.keys(args).every(k => ['task_id','action','command','maid','valet'].includes(k))) return;
+  const ids = ['task_id','taskId','id'].filter(k => Object.hasOwn(args,k)).map(k => args[k]);
+  if (!ids.length || ids.some(id => typeof id !== 'string' && (core || !Number.isSafeInteger(id)))) return;
+  const taskId = sanitizeTaskId(ids[0]);
+  if (!taskId || ids.some(id => sanitizeTaskId(id) !== taskId)) return;
+
+  const actions = new Set();
+  const envelope = args.command === 'QueryTimedTaskResult' || args.command === 'CancelTimedTask';
+  if (args.command === 'CancelTimedTask' && args.action !== 'cancel') return;
+  if (core && Object.hasOwn(args,'command') && !envelope) return;
+  for (const key of ['action','command','operation']) {
+    if (!Object.hasOwn(args,key) || (key === 'command' && envelope)) continue;
+    if (typeof args[key] !== 'string') return;
+    const value = args[key].trim().toLowerCase();
+    if (value === 'query' || value === '查询') actions.add('query');
+    else if (value === 'cancel' || value === '取消' || (!core && ['delete','remove'].includes(value))) actions.add('cancel');
+    else return;
+  }
+  if (Object.hasOwn(args,'cancel')) {
+    if (!['boolean','string'].includes(typeof args.cancel)) return;
+    const flag = String(args.cancel).trim().toLowerCase();
+    if (!['true','false'].includes(flag)) return;
+    actions.add(flag === 'true' ? 'cancel' : 'query');
+  }
+  if (actions.size > 1 || (envelope && actions.has('cancel') && !Object.hasOwn(args,'action'))) return;
+  return {taskId, cancel:actions.has('cancel')};
 }
 
 function findRichContent(value, seen = new Set()) {
@@ -150,21 +174,20 @@ async function main() {
     }
   }
 
-  const taskId = sanitizeTaskId(args.task_id || args.taskId || args.id);
-  if (!taskId) {
-    createResponse('error', undefined, "缺少有效的 task_id。task_id 只能包含字母、数字、下划线、点和连字符。");
+  const request = parseRequest(args);
+  if (!request) {
+    createResponse('error', undefined, '任务编号无效或操作冲突。查询只传 task_id，明确取消另传 action=cancel。');
     process.exitCode = 1;
     return;
   }
+  const {taskId, cancel} = request;
 
   const projectBasePath = process.env.PROJECT_BASE_PATH || path.resolve(__dirname, '..', '..');
   const resultFilePath = path.join(projectBasePath, 'VCPTimedResults', `${taskId}.json`);
   const pendingFilePath = path.join(projectBasePath, 'VCPTimedContacts', `${taskId}.json`);
 
   try {
-    const shouldCancel = isCancelAction(args);
-
-    if (shouldCancel) {
+    if (cancel) {
       const resultData = await readJsonIfExists(resultFilePath);
       if (resultData) {
         createResponse('success', {
@@ -236,4 +259,25 @@ async function main() {
   }
 }
 
-main();
+// Core keeps receipts outside the replaceable release. Never fall through
+// to the legacy filesystem when the actor or conversation does not match.
+function coreRequest(args, binding) {
+  const request = parseRequest(args, true);
+  if (!binding || !request || !/^core-timed-[a-f0-9]{64}$/.test(request.taskId)) return;
+  const {taskId:id, cancel} = request;
+  const { tasks, topic, actor } = binding;
+  return async recheck => {
+    recheck();
+    try {
+      const result = cancel ? await tasks.cancel(topic,actor,id,recheck) : await tasks.status(topic,actor,id);
+      recheck();
+      const queryStatus = result.state === 'scheduled' ? 'pending' : result.state === 'returned' ? 'completed' : result.state;
+      return { status:'success', result:{...result, queryStatus} };
+    } catch(error) {
+      if (error.code !== 'CORE_TIMED_TASK_NOT_FOUND') throw error;
+      return { status:'success', result:{taskId:id,queryStatus:'not_found'} };
+    }
+  };
+}
+module.exports = {coreRequest};
+if (require.main === module) main();

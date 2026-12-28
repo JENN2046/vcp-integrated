@@ -27,7 +27,7 @@ function buildRequest(request, env) {
         }
         body.published_after = request.published_after;
     }
-    const key = String(env.KeenableKey || '').trim();
+    const key = env.VCP_PUBLIC_ANONYMOUS === '1' ? '' : String(env.KeenableKey || '').trim();
     const headers = { 'Content-Type': 'application/json' };
     if (key) headers['X-API-Key'] = key;
     else headers['X-Keenable-Title'] = TITLE;
@@ -58,7 +58,8 @@ async function main(request, { env = process.env, fetchImpl = globalThis.fetch }
         const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
         let response;
         try {
-            response = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+            response = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal,
+                ...(env.VCP_PUBLIC_ANONYMOUS === '1' && {redirect:'error'}) });
         } catch (error) {
             return { status: 'error', error: error.name === 'AbortError' ? 'Keenable 搜索请求超时。' : '无法连接 Keenable API，请检查网络。' };
         } finally {
@@ -74,7 +75,8 @@ async function main(request, { env = process.env, fetchImpl = globalThis.fetch }
 
 if (require.main === module) {
     try {
-        require('dotenv').config({ path: path.join(__dirname, 'config.env'), quiet: true });
+        if (process.env.VCP_PUBLIC_ANONYMOUS !== '1')
+            require('dotenv').config({ path: path.join(__dirname, 'config.env'), quiet: true });
     } catch (_) { /* dotenv 不可用时只读进程环境变量 */ }
     let input = '';
     process.stdin.setEncoding('utf8');

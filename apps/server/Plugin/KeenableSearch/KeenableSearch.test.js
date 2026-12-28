@@ -61,10 +61,16 @@ test('http errors become readable messages', async () => {
     assert.match(empty.result.content[0].text, /未找到相关结果/);
 });
 
-test('plugin-manifest jev declaration passes third-party registry validation', () => {
-    const manifest = require('./plugin-manifest.json');
+test('JEV uses one official or validated third-party registration', () => {
+    const manifest = JSON.parse(require('node:fs').readFileSync(require.resolve('./plugin-manifest.json.block'),'utf8'));
     const registry = require('../../modules/jevThirdPartyRegistry');
     const result = registry.validateDeclaration(manifest);
+    if (registry.getOfficialPluginNames().has(manifest.name)) {
+        assert.equal(result.validation.status, 'invalid');
+        assert.equal(result.validation.errors.length, 1);
+        assert.match(result.validation.errors[0], /官方 JEV/);
+        return;
+    }
     assert.equal(result.validation.status, 'valid');
     assert.deepEqual(result.validation.errors, []);
     assert.equal(result.callTemplate, '{信息获取} `KeenableSearch` 【主要内容】[约束]');

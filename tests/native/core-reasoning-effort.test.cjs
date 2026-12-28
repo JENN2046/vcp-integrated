@@ -76,3 +76,19 @@ test('native provider receives one effort per admitted work with no mode leak or
     }
     assert.equal(provider.calls.length,3);
 });
+
+test('owner effort: no fictitious user on wake, route only the signed goal without changing model',async()=>{
+    const {ownerEffort}=require(BOX+'/modules/chatReasoningEffort');
+    const inputs=[];
+    const host={semanticModelRouter:router(),pluginManager:{messagePreprocessors:new Map([['RAGDiaryPlugin',{
+        getSingleEmbeddingCached:async text=>{inputs.push(text);return text==='low'?[1,0,0]:text==='medium'?[0,1,0]:[0,0,1];}
+    }]])}};
+    assert.equal(await ownerEffort(host,'fixture',model),'low');
+    assert.deepEqual(inputs,[]);
+    assert.equal(await ownerEffort(host,'fixture',model,'signed goal'),'high');
+    assert.ok(inputs.includes('signed goal'));
+    const count=inputs.length;
+    assert.equal(await ownerEffort(host,'fixture','other','goal'),undefined);
+    assert.equal(await ownerEffort(host,'other',model,'goal'),undefined);
+    assert.equal(inputs.length,count);
+});

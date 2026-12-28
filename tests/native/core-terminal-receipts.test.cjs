@@ -12,14 +12,14 @@ const part = (command, index) => ({
 });
 const prose = content => ({finish_reason:'stop', message:{role:'assistant', content}});
 
-async function run(t, {stream=false, batches=1, tail=prose(answer), fault}={}) {
+async function run(t, {stream=false, batches=1, limit=batches, desktop=false, tail=prose(answer), fault}={}) {
     const provider = await localProvider(t);
     const {chat,pluginManager} = host(provider);
-    chat.config[stream ? 'maxVCPLoopStream' : 'maxVCPLoopNonStream'] = batches;
+    chat.config[stream ? 'maxVCPLoopStream' : 'maxVCPLoopNonStream'] = limit;
     const f = await coreFixture(t, chat);
     const topic = await f.define({config:{name:'Synthetic', model:'synthetic', systemPrompt:'Synthetic',
         streamOutput:stream, executionPolicy:{enableVcpToolInjection:true}}});
-    const phone = await f.mobile();
+    const phone = desktop ? null : await f.mobile();
     const effects = [];
     pluginManager.plugins.set(name,{name,pluginType:'hybridservice',communication:{protocol:'direct'}});
     pluginManager.serviceModules.set(name,{module:{processToolCall({command}) {
@@ -51,7 +51,14 @@ async function run(t, {stream=false, batches=1, tail=prose(answer), fault}={}) {
         };
     }
     const request={requestId:randomUUID(),text:'native mixed batch'};
-    const {id}=await phone.call(topic.route+'/send',request,202);
+    let id, headers;
+    if (desktop) {
+        const grant = await f.pair('desktop',['read','execute']);
+        headers = {Authorization:'Bearer '+grant.token};
+        const response=await f.request('/core/api/personal/'+topic.key+'/send',{body:request,headers});
+        assert.equal(response.status,202);
+        id=(await response.json()).id;
+    } else ({id}=await phone.call(topic.route+'/send',request,202));
     await wait(()=>!f.core.runner.running.size && (injected || store.work(id).status!=='queued'),'settled');
     if(fault) assert(injected);
     const snapshot=()=>f.core.store.db.prepare("SELECT id,ordinal,content,json_extract(history_metadata_json,'$.missingReplyNotice') AS notice FROM messages WHERE source_work_id=? AND role=?").all(id,'assistant');
@@ -63,11 +70,21 @@ async function run(t, {stream=false, batches=1, tail=prose(answer), fault}={}) {
     await f.restart();
     assert.equal(provider.calls.length,batches+1);
     assert(provider.calls.slice(0,batches).every(body=>body.tool_choice==='auto'));
-    assert.equal(provider.calls.at(-1).tool_choice,'none');
-    assert.match(provider.calls.at(-1).messages.at(-1).content,/不再调用工具/);
+    assert.equal(provider.calls.at(-1).tool_choice,batches===limit?'none':'auto');
+    assert.equal(provider.calls.at(-1).messages.at(-1).role,'tool');
+    assert(!JSON.stringify(provider.calls.at(-1).messages).includes('本轮工具调用已结束'));
     assert.equal(effects.length,batches*2);
     const saved=snapshot();
     if (first.length) assert.deepEqual(saved,first);
+    if (desktop) {
+        const page=await f.request('/core/api/personal/'+topic.key+'/model-trajectory?limit=80',{headers});
+        assert.equal(page.status,200);
+        const records=(await page.json()).records;
+        assert.equal(records.length,batches+1);
+        assert.ok(records.slice(0,-1).every(x=>!x.response.hostFinishReason));
+        assert.equal(records.at(-1).response.finishReason,'stop');
+        assert.equal(records.at(-1).response.hostFinishReason,batches===limit?'tool-limit':undefined);
+    }
     return {saved,work:f.core.store.work(id)};
 }
 for(const stream of [false,true]) for(const fault of [undefined,'staged','committed']) {
@@ -100,3 +117,50 @@ for (const [label,tail] of Object.entries({
     assert.doesNotMatch(saved[0].content, /not final|STALE|<think>|synthetic receipt|sample-|fixture rejected/);
     assert.notEqual(work.status,'completed');
 });
+
+for(const stream of [false,true]) for(const batches of [7,30]){
+    test('native loop at configured 30 batches: stream='+stream+', done after '+batches,async t=>{
+        const {saved,work}=await run(t,{stream,batches,limit:30,desktop:true,tail:prose('verified')});
+        assert.equal(work.status,'completed');
+        assert.equal(saved.length,1);
+        assert.equal(saved[0].content.trim(),'verified');
+    });
+}
+
+for (const stream of [false,true]) for(const readOnly of [true,false]){
+    test('malformed next FC batch after a settled call: stream='+stream+', readOnly='+readOnly,async t=>{
+        const {setup}=require('./fixtures/commitmentSession.cjs');
+        const {f,provider,call}=await setup(t);
+        const topic=await f.define({ownerId:'nobao',topicId:'probe',config:{name:'Nobao',model:'synthetic',
+            systemPrompt:'Synthetic',streamOutput:stream,executionPolicy:{enableVcpToolInjection:true}}});
+        const pm=f.core.runner.chat.config.pluginManager;
+        const effects=[];
+        const service={
+            assertCoreAuthority:()=>({access:readOnly?'read':'edit'}),
+            processToolCall({command}){effects.push(command);return {content:'fixture-'+command};}
+        };
+        const manifest={name,pluginType:'hybridservice',communication:{protocol:'direct'}};
+        pm.plugins.set(name,manifest);
+        pm.serviceModules.set(name,{manifest,module:service});
+        t.after(()=>{pm.plugins.delete(name);pm.serviceModules.delete(name);});
+        provider.setReply((body,res)=>{
+            const n=provider.calls.length;
+            const next=part(n===1?'First':'Next',0);
+            if(n===2) next.function.arguments='{"command":"Next"}';
+            const choice=n<=3 ? {finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:[next]}}:prose('finished');
+            if (!stream) return res.end(JSON.stringify({choices:[choice]}));
+            res.writeHead(200,{'Content-Type':'text/event-stream'});
+            res.end('data: '+JSON.stringify({choices:[{index:0,delta:choice.message,finish_reason:choice.finish_reason}]})+'\n\ndata: [DONE]\n\n');
+        });
+        const {id}=await call(topic,'send',{requestId:randomUUID(),text:readOnly?'只读审查两个资料':'操作两次'});
+        await wait(()=>!f.core.runner.running.size && f.core.store.work(id).status!=='queued','end of correction');
+        const w=f.core.store.work(id);
+        assert.equal(!!JSON.parse(w.frozen_config_json).readOnlyNow,readOnly);
+        assert.deepEqual(effects,readOnly?['First','Next']:['First']);
+        assert.equal(provider.calls.length,readOnly?4:2);
+        if(readOnly){
+            assert.equal(w.status,'completed');
+            assert.match(JSON.stringify(provider.calls[2].messages),/系统纠错提示/);
+        }
+    });
+}

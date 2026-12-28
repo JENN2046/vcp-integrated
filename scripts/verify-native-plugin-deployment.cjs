@@ -137,9 +137,19 @@ async function verifyDiscovery(app, root, found) {
     await manager.loadPlugins();
     const discovered = manager.getAllPluginManifests();
     const expected = found.filter(row => row.enabled && row.type !== 'renderer');
+    // Registration must never expose the host path or private environment.
+    // Resolve directory provenance against the local registry instead.
+    const registered = new Set();
+    for (const manifest of discovered) {
+        assert.ok(!Object.hasOwn(manifest, 'basePath') && !Object.hasOwn(manifest, 'pluginSpecificEnvConfig'),
+            'Distributed registration leaked host data for ' + manifest.name);
+        registered.add(manifest.name);
+    }
     for (const row of expected) {
-        assert.ok(discovered.some(plugin => path.basename(plugin.basePath) === row.folder && plugin.name === row.name),
+        const local = manager.getPlugin(row.name);
+        assert.ok(registered.has(row.name) && local && local.name === row.name,
             'Native distributed manager omitted ' + row.folder);
+        assert.equal(path.basename(local.basePath), row.folder, 'Unexpected local directory for ' + row.name);
     }
     assert.equal(discovered.length, expected.length, 'Unexpected distributed plugin was registered');
     return expected.length;

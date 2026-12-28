@@ -671,6 +671,7 @@ async function main() {
       const tasks = compileSearchTasks(payload);
       const routeResults = await executeSearchTasks(tasks);
       const text = formatSearchResults(routeResults);
+      if (!routeResults.some((route) => route.ok)) return emit({ status: "error", error: text });
       emit({
         status: "success",
         result: { content: [{ type: "text", text }] },

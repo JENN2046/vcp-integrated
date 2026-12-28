@@ -1438,7 +1438,8 @@ class ChatCompletionHandler {
       // --- 出站前预算：压缩与裁剪 ---
       // 所有展开和拆分都已完成，这里量到的才是模型真正收到的体积。
       // 预算 = 请求里的 contextTokenLimit 与服务端硬上限取小；非法值（负数、非数字）视为没有。
-      const budgetGuard = contextBudget.createBudgetGuard({
+      // Private activity and signed investigations reserve evidence against this same calibrated guard.
+      const budgetGuard = research?.budget ?? contextBudget.createBudgetGuard({
         limit: contextTokenLimit,
         mode: agentDelegation ? 'enforce' : undefined,
         model: originalBody.model,
@@ -1568,6 +1569,10 @@ class ChatCompletionHandler {
         })
         : presence?.wrapFetch(fetchForTurn) || fetchForTurn;
 
+      // Like the native node scope, bind the executor to this turn, not the
+      // global registry. Investigation and text-only turns have separate evidence.
+      const toolScope = nativeContext.isCoreTurn() && (!scopedText || research?.toolScope || nativeContext.currentDelegation()?.toolPolicy)
+        ? pluginManager.requestToolScope?.() : undefined;
       let firstAiAPIResponse = await requestFetchWithRetry(
         `${apiUrl}/v1/chat/completions`,
         {
@@ -1616,7 +1621,8 @@ class ChatCompletionHandler {
         studioCoordination: scopedText && studioCoordination,
         recoveryAdvice: scopedText && recoveryAdvice,
         touchRequestActivity, handoffGate, loopCompaction,
-        toolExecutor: this.toolExecutor,
+        ...(toolScope && {pluginManager:toolScope}),
+        toolExecutor: toolScope ? Object.assign(Object.create(this.toolExecutor), {pluginManager:toolScope}) : this.toolExecutor,
         ownsNativeVcpTools,
         ToolCallParser,
         abortController,

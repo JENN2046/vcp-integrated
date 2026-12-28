@@ -83,7 +83,25 @@ async function write(folder, state) {
     }
 }
 
-function contract(manifest) {
+// Classification uses the bundled source manifest, never the mutable display
+// card. The loader separately binds its actual file, root, and runtime entry.
+function debugOnly(schema = {}) {
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false;
+    return Object.entries(schema).every(([key, spec]) => key === 'DebugMode' &&
+        (spec === 'boolean' || (spec?.type === 'boolean' &&
+            (spec.default === undefined || typeof spec.default === 'boolean') &&
+            Object.keys(spec).every(k => ['type', 'default', 'description'].includes(k)))));
+}
+
+function inputOnly(source) {
+    return Array.isArray(source?.permissions) && !source.permissions.length &&
+        !source.requiresAdmin && !source.nativeConversation && !source.hasApiRoutes &&
+        source.agentCallable!==false && source.pluginType==='synchronous' &&
+        source.communication?.protocol==='stdio' && debugOnly(source.configSchema) &&
+        /^[\w-]+$/.test(source.name) && /^(?:python3?|node) [\w-]+\.(?:py|c?js|mjs)$/.test(source.entryPoint?.command);
+}
+
+function digest(data) {
     const stable = value => {
         if (Array.isArray(value)) return value.map(stable);
         if (value && typeof value === 'object') {
@@ -91,17 +109,227 @@ function contract(manifest) {
         }
         return value;
     };
-    const { name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
-        schedule, scheduledTasks, refreshIntervalCron, capabilities } = manifest;
-    const invocationCommands = capabilities?.invocationCommands?.map(({ description, example, ...action }) => action);
-    return createHash('sha256').update(JSON.stringify(stable({
-        name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
-        schedule, scheduledTasks, refreshIntervalCron, invocationCommands
-    }))).digest('hex');
+    return createHash('sha256').update(JSON.stringify(stable(data))).digest('hex');
 }
 
-function stateMatchesContract(manifest, previous) {
-    if (contract(manifest) === previous) return true;
+function actionOf({ description, example, ...action }) { return action; }
+
+function legacyContract(manifest, bindInput = false) {
+    const { name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
+        schedule, scheduledTasks, refreshIntervalCron, capabilities } = manifest;
+    const invocationCommands = capabilities?.invocationCommands?.map(actionOf);
+    return digest({
+        name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
+        schedule, scheduledTasks, refreshIntervalCron, invocationCommands,
+        ...(bindInput && {inputOnly:true})
+    });
+}
+
+// Bind transport and actions separately. Inserting a command no longer
+// requires guessing an old ordering or enumerating subsets of the manifest.
+function inputContract(manifest) {
+    const cards = manifest.capabilities?.invocationCommands;
+    if (!inputOnly(manifest) || !Array.isArray(cards) || !cards.length) return;
+    const names = cards.map(c => c.commandIdentifier || c.command);
+    if (names.some(n => typeof n !== 'string' || !n.trim()) || new Set(names).size !== names.length) return;
+    const binding = legacyContract({ ...manifest, configSchema: {}, capabilities: {} }, true);
+    return ['input-v1', binding, ...cards.map(c => digest(actionOf(c))).sort()].join(':');
+}
+
+function contract(manifest) {
+    return inputContract(manifest) || legacyContract(manifest);
+}
+
+function acceptsInput(manifest, previous) {
+    const current = inputContract(manifest);
+    if (!current || typeof previous !== 'string') return false;
+    const [format, binding, ...actions] = previous.split(':');
+    const [version, expected, ...active] = current.split(':');
+    const available = new Set(active);
+    return format === version && binding === expected && actions.length > 0 &&
+        actions.every(hash => available.delete(hash));
+}
+
+// The caller verifies both bundled releases and supplies the original
+// manifests. Preserve the old digest for rollback. No disk writes here.
+function migrateInputState(folder, previousManifest, nextManifest, saved) {
+    const mismatch = () => { throw Object.assign(new Error('Native input plugin evidence mismatch.'),
+        {code:'NATIVE_PLUGIN_MIGRATION_MISMATCH'}); };
+    const oldProof = previousManifest && inputContract(previousManifest);
+    const proof = nextManifest && inputContract(nextManifest);
+    if (!saved || folder !== saved.name || previousManifest?.name !== folder ||
+        nextManifest?.name !== folder || !oldProof || !proof || !acceptsInput(nextManifest,oldProof)) mismatch();
+    // The same deployment can be resumed after a state write, including when
+    // the target has extra commands which the original did not have.
+    if (saved.inputContract?.original === saved.contract && saved.inputContract?.proof === proof)
+        return {changed:false,state:saved};
+    if (!stateMatchesContract(previousManifest,saved,true)) mismatch();
+    if (saved.contract === proof) return {changed:false,state:saved};
+    return {changed:true,state:{ ...saved, inputContract:{ original:saved.contract, proof } }};
+}
+
+// This identifies an installed service, not a grant to execute its commands.
+// Keep the exact prior contract and cardUpdate for hosts that predate this
+// binding. Live actions, routing and approvals always use the current release.
+function resourceContract(folder, manifest, saved) {
+    const { description, infDescription, version, displayName, author, changelog,
+        jev, capabilities, ...identity } = manifest;
+    const { invocationCommands, ...other } = capabilities || {};
+    return 'resource-v1:' + digest({ folder, identity, other,
+        contract: saved.contract, cardUpdate: saved.cardUpdate });
+}
+
+// An earlier, reviewed pure-input release can vouch for the same exact
+// local payload. Command descriptions are not evidence of equivalence.
+function inputTree(dir, manifest) {
+    const io = require('node:fs');
+    const reject = () => { throw Error('Invalid native input release.'); };
+    if (!path.isAbsolute(dir) || io.realpathSync(dir) !== dir || path.basename(dir) !== manifest.name) reject();
+    const files = [], chunk = Buffer.allocUnsafe(65536);
+    let source;
+    function scan(folder) {
+        const before = io.lstatSync(folder, {bigint:true});
+        if (!before.isDirectory() || io.realpathSync(folder) !== folder) reject();
+        for (const name of io.readdirSync(folder).sort()) {
+            const file = path.join(folder,name), rel = path.relative(dir,file);
+            const meta = io.lstatSync(file, {bigint:true});
+            if (meta.isDirectory()) {
+                files.push([rel,null]);
+                scan(file);
+                continue;
+            }
+            if (!meta.isFile() || meta.nlink !== 1n || /[.]env$/i.test(name)) reject();
+            const fd = io.openSync(file,constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | constants.O_NONBLOCK);
+            try {
+                if (rel==='plugin-manifest.json' || rel==='plugin-manifest.json.block') {
+                    if (source) reject();
+                    source = JSON.parse(io.readFileSync(fd));
+                } else {
+                    const hash = createHash('sha256');
+                    for (let n; (n=io.readSync(fd,chunk))>0;) hash.update(chunk.subarray(0,n));
+                    files.push([rel,hash.digest('hex')]);
+                }
+                const st = io.fstatSync(fd, {bigint:true});
+                if (st.dev !== meta.dev || st.ino !== meta.ino || st.ctimeNs !== meta.ctimeNs || st.nlink !== 1n) reject();
+            } finally { io.closeSync(fd); }
+        }
+        const after = io.lstatSync(folder,{bigint:true});
+        if (before.ino !== after.ino || before.dev !== after.dev || before.ctimeNs !== after.ctimeNs) reject();
+    }
+    scan(dir);
+    const entry = manifest.entryPoint.command.split(' ')[1];
+    // apply() may already have replaced operator-editable help text.
+    const comparable = ({description,capabilities,...rest}) => digest({...rest,capabilities:{
+        ...capabilities,invocationCommands:capabilities.invocationCommands.map(actionOf)
+    }});
+    if (!source || comparable(source)!==comparable(manifest) || !files.some(([n,h])=>n===entry && h)) reject();
+    return digest(files);
+}
+
+function inputReleaseBinding(tree, source, saved, required) {
+    const manifest = { ...source, permissions:[] };
+    if (!inputContract(manifest) || saved.name!==source.name || saved.resourceContract!==undefined ||
+        !(saved.inputContract ? saved.inputContract.original===saved.contract &&
+            saved.inputContract.proof?.startsWith('input-v1:') : saved.contract?.startsWith('input-v1:'))) return;
+    const cards = manifest.capabilities.invocationCommands;
+    if (cards.some(c => c.requiresAdmin || (c.permissions!==undefined &&
+        (!Array.isArray(c.permissions) || c.permissions.length)))) return;
+    const active = new Set(cards.map(c=>c.commandIdentifier || c.command));
+    if (!required.length || !required.every(n=>active.has(n))) return;
+    return digest({ identity:resourceContract(source.name,manifest,saved), input:saved.inputContract,
+        required, tree });
+}
+
+function verifyInputRelease(dir, manifest, saved) {
+    try {
+        const proof = saved?.inputRelease;
+        return !!proof && path.isAbsolute(dir) && path.basename(dir)===manifest.name &&
+            typeof proof.tree==='string' && /^[0-9a-f]{64}$/.test(proof.tree) &&
+            typeof proof.binding==='string' && Array.isArray(proof.required) &&
+            (!Object.hasOwn(manifest,'permissions') ||
+                (inputOnly(manifest) && stateMatchesContract(manifest,saved,true))) &&
+            proof.binding===inputReleaseBinding(proof.tree,manifest,saved,proof.required);
+    } catch { return false; }
+}
+
+function attestInputRelease({priorDir,nextDir,priorManifest,nextManifest,saved}) {
+    const reject = () => { throw Object.assign(Error('Incompatible native input release.'),
+        {code:'NATIVE_PLUGIN_MIGRATION_MISMATCH'}); };
+    if (!saved || priorManifest?.name!==nextManifest?.name) reject();
+    try {
+        // Only the deployment lock protects both trees. Runtime checks bind
+        // the installed manifest to the recorded release without scanning disk.
+        const prior=saved.inputRelease;
+        if (!prior && (!inputContract(priorManifest) || !stateMatchesContract(priorManifest,saved,true) ||
+            Object.hasOwn(nextManifest,'permissions'))) reject();
+        const required=prior ? prior.required :
+            priorManifest.capabilities.invocationCommands.map(c=>c.commandIdentifier || c.command).sort();
+        const tree=inputTree(priorDir,priorManifest);
+        const binding=inputReleaseBinding(tree,priorManifest,saved,required);
+        if (!binding || tree!==inputTree(nextDir,nextManifest) ||
+            binding!==inputReleaseBinding(tree,nextManifest,saved,required)) reject();
+        // Older releases already included the tree digest in binding.
+        if (prior && (prior.binding!==binding || (prior.tree!==undefined && prior.tree!==tree))) reject();
+        const result=prior?.tree ? saved : {...saved,inputRelease:{binding,required,tree}};
+        if (!verifyInputRelease(priorDir,priorManifest,result) ||
+            !verifyInputRelease(nextDir,nextManifest,result)) reject();
+        return result;
+    } catch { reject(); }
+}
+
+// Only a verified pair of bundled releases can establish the original
+// identity for a legacy hash. Do not infer historical permissions from it.
+function migrateCommandCards(folder, before, after, saved) {
+    const reject = () => { throw Object.assign(Error('Incompatible native cards'), {code:'NATIVE_PLUGIN_MIGRATION_MISMATCH'}); };
+    if (!saved || !folder || before.name !== saved.name || after.name !== saved.name ||
+        saved.inputContract !== undefined || inputOnly(before) || inputOnly(after) ||
+        saved.contract?.startsWith('input-v1:') ||
+        !stateMatchesContract(before,saved,false,folder)) reject();
+    const proof = resourceContract(folder,before,saved);
+    if (proof !== resourceContract(folder,after,saved)) reject();
+    return saved.resourceContract === proof ? saved : {...saved,resourceContract:proof};
+}
+
+// A settings edit must not rebase the minimum supported release. In
+// particular, an old host must still see the original hash after a toggle.
+function updateSettings(record, patch) {
+    const { name, folderName, manifest, managedState } = record;
+    if (record.source !== 'core' || !folderName || record.staleState || name !== manifest.name)
+        throw Error('Invalid bundled plugin settings target.');
+    const saved = managedState || { name, enabled: record.enabled, contract: contract(manifest) };
+    // Keep input-v1 and migrated input proofs intact. Editing a description
+    // cannot retroactively attest the permissions of a legacy release.
+    const bound = inputOnly(manifest) || verifyInputRelease(record.pluginPath,manifest,saved)
+        ? saved : migrateCommandCards(folderName,manifest,manifest,saved);
+    return { ...bound, ...patch };
+}
+
+function stateMatchesContract(manifest, saved, core, folder) {
+    const previous = saved.contract;
+    if (saved.resourceContract !== undefined) {
+        // No fallback to legacyContract on a mismatch: it did not bind
+        // permission and host integration fields.
+        return !!folder && !inputOnly(manifest) && saved.inputContract === undefined &&
+            !previous?.startsWith('input-v1:') && saved.resourceContract === resourceContract(folder,manifest,saved);
+    }
+    if (saved.inputContract !== undefined) {
+        return core && saved.inputContract?.original === previous && acceptsInput(manifest,saved.inputContract.proof);
+    }
+    if (typeof previous === 'string' && previous.startsWith('input-v1:')) return core && acceptsInput(manifest, previous);
+    if (legacyContract(manifest) === previous) return true;
+    const update=saved.cardUpdate;
+    if (folder && update?.folder===folder && update.original===previous && update.next===contract(manifest)) return true;
+    if (inputOnly(manifest)) {
+        // R2 attested only plain input-only prefixes. Other older changes
+        // require evidence from the previous release.
+        const cards = manifest.capabilities?.invocationCommands;
+        if (!core || !inputContract(manifest) || Object.keys(manifest.configSchema || {}).length) return false;
+        for (let i=cards.length; i>0; i--) {
+            if (legacyContract({...manifest,capabilities:{...manifest.capabilities,
+                invocationCommands:cards.slice(0,i)}},true)===previous) return true;
+        }
+        return false;
+    }
     // Only the scope help text changed. Re-evaluate old settings with the
     // stricter directory guard, without granting any additional roots.
     if (manifest.name === 'ServerFileOperator' && manifest.configSchema?.ALLOWED_DIRECTORIES) {
@@ -130,8 +358,18 @@ function stateMatchesContract(manifest, previous) {
 
 function apply(record, state) {
     if (!state) return record;
-    if (state.name !== record.name || !stateMatchesContract(record.manifest, state.contract)) {
-        return { ...record, staleState: true };
+    const core = record.source === 'core' && record.folderName === record.name && record.name === record.manifest.name;
+    const matches = state.inputRelease!==undefined
+        ? core && verifyInputRelease(record.pluginPath,record.manifest,state)
+        : stateMatchesContract(record.manifest, state, core,
+            record.source==='core' && record.name===record.manifest.name ? record.folderName : undefined);
+    if (state.name !== record.name || !matches) {
+        // A new enabled filename cannot override a disabled choice. When a
+        // bound input proof fails, never fall back to running the changed
+        // plugin with unrestricted defaults. Other legacy states keep their
+        // original manifest behavior and remain marked for review.
+        const bound = state.inputRelease !== undefined || state.resourceContract !== undefined || state.inputContract !== undefined || state.contract?.startsWith('input-v1:');
+        return { ...record, enabled:record.enabled && state.enabled !== false && !bound, staleState:true };
     }
     const manifest = { ...record.manifest };
     if (typeof state.description === 'string') manifest.description = state.description;
@@ -199,4 +437,4 @@ async function dependencyStatus(pluginPath) {
     return { declared: true, missing };
 }
 
-module.exports = { configured, read, write, apply, contract, parseConfig, validConfig, dependencyStatus, isAgentDreamSetting };
+module.exports = { configured, read, write, apply, updateSettings, contract, inputOnly, attestInputRelease, verifyInputRelease, migrateInputState, migrateCommandCards, parseConfig, validConfig, dependencyStatus, isAgentDreamSetting };

@@ -1,0 +1,33 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+const {once}=require('node:events');
+const {registerRoutes}=require('../VCPDistributedServer/Plugin/DistImageServer/image-server');
+const {createPluginState}=require('../VCPDistributedServer/pluginState.cjs');
+
+test('DistImageServer serves only the profile-configured directory on loopback with its own key',async t=>{
+    const profileRoot=await fs.mkdtemp(path.join(os.tmpdir(),'vcp-dist-image-'));
+    t.after(()=>fs.rm(profileRoot,{recursive:true,force:true}));
+    const dir=path.join(profileRoot,'images'),other=path.join(profileRoot,'images-old');
+    await fs.mkdir(dir);await fs.mkdir(other);
+    const data=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+    await fs.writeFile(path.join(dir,'test.png'),data);
+    await fs.writeFile(path.join(other,'other.png'),data);
+    await fs.symlink(other,path.join(dir,'linked'),process.platform==='win32'?'junction':'dir');
+    await createPluginState({profileRoot}).update('DistImageServer',{configText:'DIST_IMAGE_KEY=test-only\nDIST_IMAGE_PATH='+dir+'\n'});
+    const plugin=await createPluginState({profileRoot}).read('DistImageServer');
+    const app=require('express')();
+    registerRoutes(app,require('dotenv').parse(plugin.configEnvContent));
+    const server=app.listen(0,'127.0.0.1');
+    t.after(()=>server.close());
+    await once(server,'listening');
+    const prefix='http://127.0.0.1:'+server.address().port+'/pw=';
+    const read=(file,key='test-only')=>fetch(prefix+key+'/files/'+file,{redirect:'error'});
+    const response=await read('test.png');
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('content-type'),'image/png');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()),data);
+    assert.equal((await read('test.png','invalid')).status,401);
+    assert.equal((await read('missing.png')).status,404);
+    assert.equal((await read('linked/other.png')).status,403);
+});

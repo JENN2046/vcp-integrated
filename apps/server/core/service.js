@@ -270,8 +270,9 @@ class CoreService {
     async buildPacket(topic, work, config, previousTurn) {
         if (topic.actor.kind === 'studioCoordination') return this.studioCoordination.packet(work, config);
         const delegated=topic.actor.kind==='commitment' && config.nativeWorkspace===true;
+        const duty=delegated && this.commitments.progress.load(work);
         const rows = delegated ? [{id:work.user_message_id,role:'user',content:
-            require('../modules/commitments/nativeWork').context(this.commitments.progress,work)}] : this.store.modelHistory(work.conversation_id, work, {
+            require('../modules/commitments/nativeWork').context(this.commitments.progress,work,duty)}] : this.store.modelHistory(work.conversation_id, work, {
                 resumeResults: !config.regenerateReply && !config.game && !config.sponsoredByWorkId
             });
         if (['order', 'jsoDingTalk'].includes(topic.actor.kind)) {
@@ -308,7 +309,10 @@ class CoreService {
             /^(desktop|mobile):/.test(work.principal) ? input?.content : null);
         const budget = { bytes: 0 };
         const messages = await effectiveRequest(history, config, latest, async message => {
-            const parts = message.attachments?.length
+            // A previous self-post is already in History. Do not repeatedly
+            // send the asset or its source to the model on every chat turn.
+            const posted=message.role==='assistant' && message.id?.startsWith('note_');
+            const parts = !posted && message.attachments?.length
                 ? await this.attachments.content(topic.key, message, budget)
                 : [{ type: 'text', text: message.content }];
             if (message.role === 'user' && message.externalSpeaker) {
@@ -335,16 +339,6 @@ class CoreService {
             try {
                 const note=this.commitments.context(topic,work);
                 const current=messages.at(-1);
-                const progress=this.commitments.progress;
-                if(!note && topic.actor.kind==='desktop' && progress?.space && progress.spaceOwner===topic.ownerId &&
-                    current?.role==='user' && Array.isArray(current.content)) {
-                    const tools=this.runner.chat.config.pluginManager.describeCoreTools({
-                        space:progress.space,access:'read',model:config.model
-                    });
-                    const {protocol,clean}=require('../modules/commitments/nativeWork');
-                    if(tools.length)current.content.push({type:'text',text:'\n当前工作区专项工具及参数（补充普通工具清单，各项仍须按实际权限核验）。\n'+
-                        clean(JSON.stringify(tools))+'\n'+protocol});
-                }
                 if (note && current?.role==='user' && Array.isArray(current.content)) {
                     messages.unshift({role:'system',content:note.instruction});
                     if (note.excerpt) current.content.push({type:'text',text:note.excerpt});
@@ -362,12 +356,13 @@ class CoreService {
         // A queued turn keeps its real model even if the preset is disabled or edited.
         const usePreset = config.effortPreset && config.effortPreset ===
             this.runner.chat?.config?.semanticModelRouter?.effortPresetForAgent?.(topic.ownerId, config.model);
+        const effort=config.reasoningEffort || (duty && !duty.p.policy.providerChain &&
+            await require('../modules/chatReasoningEffort').ownerEffort(this.runner.chat.config,topic.ownerId,config.model,duty.goal));
         return nativePacket(prepared, { agentId: topic.ownerId, agentName: config.name, topicId: topic.key }, work.id, {
             model: usePreset ? config.effortPreset : config.model, stream: config.streamOutput,
-            ...(config.reasoningEffort && {reasoning_effort: config.reasoningEffort}),
-            contextTokenLimit: config.contextTokenLimit ?? 32000,
-            ...(config.temperature !== undefined && { temperature: config.temperature }),
-            ...(config.maxOutputTokens !== undefined && { max_tokens: config.maxOutputTokens })
+            ...(effort && {reasoning_effort: effort}),
+            ...require('./executionConfiguration').tokenLimits(config),
+            ...(config.temperature !== undefined && { temperature: config.temperature })
         });
     }
 
@@ -573,6 +568,10 @@ class CoreService {
         const source = liveSource(), senderName = agent?.name || JSON.parse(work.frozen_config_json).name;
         const senderId = agent?.id || source.ownerId;
         const command = args.command || args.tool_name;
+        // A self-post is a final attachment, never a new sponsored user turn.
+        if (args.project_file!==undefined) {
+            return require('../modules/projectArtwork').post(this,work,invocation,args,source,liveSource);
+        }
         if (command === 'ListAgents' || command === 'ListGroups') {
             const kind = command === 'ListAgents' ? 'agent' : 'group';
             const found = this.local.allTopicRows().filter(row => row.owner_type === kind && !this.historyDeleted?.get(row.id));
@@ -778,6 +777,10 @@ class CoreService {
                 ...authorized, ownerType: 'agent', ownerId: this.memoryAgent(query, authority, name, actor).uuid
             };
             if (selected.ownerType !== 'group') authority.assert(name, selected.ownerId);
+            // A host without CDS cannot even dispatch the search. Attest this
+            // before calling DeepMemo, never infer it from a plugin exception.
+            if (!this.cds.binaryPath) throw native.notSent(name,
+                '当前主机未配置中央聊天检索服务，本次未搜索。可通过 TopicMemo 核对本人话题。');
             const sharedHistory = selected.ownerType === 'agent' && authority.usesWorkspaceHistory(name, selected.ownerId);
             const result = await processToolCall(sharedHistory ? { ...args, rerank: false } : args, { vcpContext: {
                 agentId: selected.ownerId, ownerType: selected.ownerType, topicId: topic.key
@@ -1532,6 +1535,7 @@ class CoreService {
         await this.cds.close();
         await this.attachments.close();
         this.commitments?.close();
+        await this.trajectory?.flush?.();
         this.store.db.close();
     }
 }

@@ -5,26 +5,32 @@ const jev = require('../../modules/jevToolCallExp');
 const AUTO_INDEX_CHARS = 4096;
 // VCPToolBox fcf125177522e77ac72a1fc3656b6526583a8afa ToolQuery catalog and batch API.
 // Feed the compiler only the catalog resolved for the current turn.
-const {compileInfPlugin,compileInfCatalog}=require('../../modules/manifestContractCompiler');
+const {compileInfPlugin,compileInfCatalog,resolveRouteContract}=require('../../modules/manifestContractCompiler');
 const MAX_BATCH_TARGETS=25;
 let manager;
 
 exports.initialize = (_, { pluginManager }) => { manager = pluginManager; };
 
 // A document lookup only reads the request's existing device-scoped catalog.
-// Do not register this as a delegated resource or authorize target commands.
-exports.describeScope = scope => scope?.personal ? '工具和参数已明确时可直接调用。仅缺说明时查询，不执行目标。mode=list 按 keyword 找工具，targetTool + targetCommand 查单项，targetTool + detail=full 查全，detail=index 看目录，targetTools 用逗号分隔配 mode=inf 查简表。' : null;
+// The workspace catalog contains only descriptions already bound to this turn.
+exports.describeScope = scope => scope?.personal || scope?.delegated ? '工具和参数已明确时可直接调用。仅缺说明时查询，不执行目标。mode=list 按 keyword 找工具，targetTool + targetCommand 查单项，targetTool + detail=full 查全，detail=index 看目录，targetTools 用逗号分隔配 mode=inf 查简表。' : null;
 exports.assertCoreAuthority = args => {
     const execution = require('../../modules/requestExecutionContext');
+    const delegated=execution.currentDelegation();
+    if(delegated?.toolPolicy && !execution.isInlineAssistant() &&
+        delegated.toolScope.routes.get('ToolQuery')?.service===module.exports)
+        return {access:'read',space:delegated.space};
     const session=execution.currentResearch();
     if(session?.ownerAuthority && session.ownerAuthority===execution.currentCoreNativeAuthority() && session.toolScope?.plugins)
         return {access:'read',catalog:session.toolScope.plugins};
     if (!execution.readOnlyNow()) return;
-    const allowed = ['targetTool', 'toolName', 'toolname', 'targetCommand', 'detail', 'maid', 'valet'];
-    const target = args?.targetTool ?? args?.toolName ?? args?.toolname;
+    const allowed = ['targetTool','toolName','toolname','targetCommand','detail','maid','valet',
+        'targetTools','mode','keyword','query','origin'];
+    if (['list','catalog','inf','full'].includes(args?.command)) allowed.push('command');
+    const batch = args?.targetTools;
     if (execution.currentDelegation() || execution.currentResearch() ||
-        typeof target !== 'string' || !target.trim() ||
-        Object.keys(args).some(k => !allowed.includes(k) || typeof args[k] !== 'string')) {
+        Object.keys(args || {}).some(k => !allowed.includes(k) || typeof args[k] !== 'string' &&
+            !(k === 'targetTools' && Array.isArray(batch) && batch.every(v => typeof v === 'string')))) {
         require('../../modules/toolQueryDiagnostics').count('scope_denied');
         throw require('../../core/nativeCapabilityGrants').denied();
     }
@@ -79,13 +85,13 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
     require('../../modules/toolQueryDiagnostics').count('plugin_enter');
     const input = targetTool ?? toolName ?? toolname;
     const session=require('../../modules/requestExecutionContext').currentResearch();
-    const plugins=session ? (session.ownerAuthority ? session.toolScope?.plugins : session.catalog)
+    const plugins=session && !session.ownerAuthority ? session.catalog
         : (manager.requestToolScope?.() || manager).plugins;
     if(!plugins)return '本轮未提供工具目录。';
     // A personal discovery request with no target is a request for this
     // turn's directory. No host action is performed by a help lookup.
     const format=String(mode??command??'').trim().toLowerCase();
-    if(format==='list'||format==='catalog'||(session?.toolScope && !input && !targetTools && !targetCommand)){
+    if(format==='list'||format==='catalog'||(!input && !targetTools && !targetCommand)){
         return compileInfCatalog(plugins.values(),{keyword:keyword??query??input,origin});
     }
     const render=name=>renderSingle(plugins,name,targetCommand,detail??(format==='full'?'full':''),format==='inf');
@@ -126,8 +132,20 @@ function renderSingle(plugins,input,targetCommand,detail,compact){
     if (wanted && !commands.some(matches)) {
         return '未找到该指令。\n' + directory();
     }
-    if (!wanted && mode === 'index' && labels.length) return directory();
-    if (plugin.description) lines.push(plugin.description);
+    if (!wanted && mode === 'index' && labels.length) {
+        const index = directory();
+        // For small typed catalogs the native signatures can cost less than
+        // directions to make another call. Never infer arguments from prose.
+        if (commands.every(c => c?.parameters)) {
+            const compact = compileInfPlugin(plugin, {includeInvariants:false, fallbackExtractFromDescription:false});
+            if (compact?.commands.every(c=>c.signatureLine) && compact.infText.length <= index.length)
+                return compact.infText;
+        }
+        return index;
+    }
+    // Scoped catalogs synthesize a searchable description from the commands.
+    // Reprinting that index defeats targetCommand and doubles the full reply.
+    if (plugin.description && plugin.description !== commands.map(c=>c?.description).join(' ')) lines.push(plugin.description);
     commands.forEach((cmd, i) => {
         if (!cmd || (wanted && !matches(cmd))) return;
         lines.push(`## ${i + 1}. ${label(cmd) || '未命名指令'}`);
@@ -135,10 +153,13 @@ function renderSingle(plugins,input,targetCommand,detail,compact){
         const example = cmd.example || cmd.examples;
         if (example) lines.push('**调用示例**', block(example));
         if (cmd.shortDescription && cmd.shortDescription !== cmd.description) lines.push(cmd.shortDescription);
-        if (cmd.invocation?.injectCommand === false) {
-            lines.push('**结构化调用**：桥接端仅发送业务参数，省略 command。');
-        } else if (cmd.invocation?.command) {
-            lines.push(`**结构化调用**：桥接端自动填写 command=${cmd.invocation.command}，只需提供业务参数。`);
+        if (cmd.invocation) {
+            const route = resolveRouteContract(plugin, cmd);
+            if (route.injectCommand) {
+                lines.push(`**结构化调用**：使用 ${route.routeKey}=${route.routeValue} 和业务参数。`);
+            } else if (route.routeType === 'direct_no_command') {
+                lines.push('**结构化调用**：直接传业务参数，无需额外的路由字段。');
+            }
         }
         if (cmd.parameters) lines.push('**参数**', block(cmd.parameters));
     });

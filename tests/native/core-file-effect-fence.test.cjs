@@ -248,3 +248,29 @@ test('a signed new private server project does not settle or inherit an older re
     assert.equal(store.work(id).status,'review_required');
     assert.equal(db.prepare("SELECT status FROM work_invocations").get().status,'unknown');
 });
+
+test('owner review separates only the attested invocation and local project inode',t=>{
+    const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'review-scope-'));
+    const project=fs.mkdtempSync(root+'/project-');
+    const store=new CoreStore(root+'/core.sqlite'),db=store.db;
+    t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+    db.exec(`INSERT INTO conversations VALUES('a','personal','self');
+        INSERT INTO works(id,conversation_id,principal,request_id,status,admitted_seq,frozen_config_json,created_at)
+        VALUES('old','a','desktop:old','req','review_required',1,'{"toolBindings":{"peer":"older"}}',1);
+        INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES('one','old','peer','unknown')`);
+    const progress={spaceOwner:'self',activity:{projectOffer:()=>project},spaceIdentity:()=>fingerprint(project)};
+    const probe=(p=project,name='ProjectForge')=>fence.check(store,projectEffect(p),progress,{},name);
+    const held=fn=>assert.throws(fn,{code:'FILE_WRITE_REVIEW_REQUIRED'});
+    held(probe);
+    const row={work_id:'old',invocation_id:'one',principal:'desktop:old',plugin_name:'peer',created_at:1};
+    const receipt=fence.projectExclusion(store.storageId,row,'self',progress.spaceIdentity());
+    store.command(...receipt,()=>({disjoint:true}));
+    probe();
+    held(()=>probe(root));held(()=>probe(project,'ServerFileOperator'));
+    fs.renameSync(project,project+'-old');fs.mkdirSync(project,{mode:0o700});held(probe);
+    fs.rmdirSync(project);fs.renameSync(project+'-old',project);probe();
+    db.exec("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES('two','old','peer','unknown')");
+    held(probe);
+    assert.equal(store.work('old').status,'review_required');
+    assert.equal(db.prepare("SELECT count(*) n FROM work_invocations WHERE status='unknown'").get().n,2);
+});

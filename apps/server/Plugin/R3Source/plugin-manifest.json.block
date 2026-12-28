@@ -1,7 +1,7 @@
 {
   "manifestVersion":"1.0.0",
   "name":"R3Source",
-  "displayName":"R3 公开版本取证",
+  "displayName":"R3 资料读取",
   "version":"1.0.0",
   "description":"Search and inspect text in a signed public Git tree. Requires an authorized Core Work.",
   "pluginType":"hybridservice",

@@ -125,3 +125,17 @@ test('profile override drops only the disabled terminal from tool discovery', as
     }}});
     assert.deepEqual(Array.from(manager.plugins.keys()), ['MacPowerShell','PTYShellExecutor']);
 });
+
+test('registration keeps local plugin settings on the desktop while service startup can still use them', () => {
+    const { manager } = createManager([]);
+    const manifest = { ...direct('DistImageServer'), pluginType:'service',
+        configSchema:{ DIST_IMAGE_KEY:'string', DIST_IMAGE_PATH:'string' },
+        basePath:'/local-plugin', pluginSpecificEnvConfig:{ DIST_IMAGE_KEY:'fixture-only', DIST_IMAGE_PATH:'/local-files' } };
+    manager.plugins.set(manifest.name,manifest);
+    const [remote] = manager.getAllPluginManifests();
+    assert.equal(remote.name,manifest.name);
+    assert.ok(remote.entryPoint && remote.configSchema);
+    assert.equal(Object.hasOwn(remote,'pluginSpecificEnvConfig'),false);
+    assert.doesNotMatch(JSON.stringify(remote),/fixture-only|local-files|local-plugin/);
+    assert.equal(manager._getPluginConfig(manager.getPlugin(manifest.name)).DIST_IMAGE_KEY,'fixture-only');
+});

@@ -13,6 +13,35 @@ function localScope(plugin, config) {
 
 // Authority comes from the caller's selected native adapter and exact command
 // projection, never from error strings or an "effect" supplied by a peer.
+// Share the native file adapter's real roots, aliases, command classifier
+// and child-process scope. Pass only the exact bound root to this child.
+function personalFiles(plugin, config) {
+    const current=()=>localScope(plugin,config);
+    if(!current())return;
+    const space=()=>{
+        const root=require('./requestExecutionContext').ownerProject();
+        const files=current();
+        if(root && files?.directories.includes(root) && files.allows(root))
+            return root;
+    };
+    return {
+        personalResource:'workspace',
+        matches:live=>live===plugin && !!current(),
+        describeScope:(policy,declared)=>policy.project && policy.project===space() ?
+            declared.filter(c=>isRead(c.command || c.commandIdentifier)):null,
+        assertCoreAuthority(args){
+            const root=space();
+            if(!root || !commands(args).every(isRead))throw require('../core/nativeCapabilityGrants').denied();
+            return {access:'read',space:root};
+        },
+        environment(){
+            const root=space();
+            if(!root)throw require('../core/nativeCapabilityGrants').denied();
+            return {LANG:'C.UTF-8',PATH:process.env.PATH,ALLOWED_DIRECTORIES:root,VCP_FILE_SCOPE:fileScope(root).revision};
+        }
+    };
+}
+
 function receiptFor(args, items, status, stage) {
     const names = commands(args);
     if (!Array.isArray(items) || items.length !== names.length ||
@@ -160,4 +189,4 @@ function delegatedEffect(grant, authority, service, args) {
     return projectEffect(grant.space);
 }
 
-module.exports = { digest, localScope, receiptFor, fileEffect, projectEffect, delegatedEffect, supplementLocalEffect };
+module.exports = { digest, personalFiles, localScope, receiptFor, fileEffect, projectEffect, delegatedEffect, supplementLocalEffect };

@@ -7,6 +7,13 @@ const { failure } = require('./store');
 const desktop = () => path.resolve(path.dirname(require.resolve('@vcp/native-history-window')), '../../..');
 
 function configuredJev() {
+    if (require('../modules/trustRuntime').hasPrivateJev()) {
+        const client = require('../modules/jevClient');
+        return Object.freeze({
+            getStatus: async () => ({enabled:true, ...client.getStatus()}),
+            decide: (state,questions,options) => client.decide(state,questions,options)
+        });
+    }
     const key = process.env.VCP_CORE_JEV_API_KEY;
     if (!key) return null;
     const { GlobalJevService } = require(path.join(desktop(), 'modules/services/globalJevService'));

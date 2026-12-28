@@ -477,7 +477,8 @@ class DynamicToolRegistry {
         const queryText = [intent, ...explicit].join('\n');
         // A same-name entry in the global catalog may describe another node's methods.
         const available = scope
-            ? this._extractRecords(scope, new Date().toISOString()).filter(record => record.available)
+            ? this._extractRecords(scope, new Date().toISOString()).filter(record => record.available &&
+                !scope.plugins.get(record.pluginName)?.documentationOnly)
             : this._getAvailableRecords();
         const directives = this._parseDirectives(queryText, available);
         if (available.length === 0) return 'Dynamic VCP Tools: no currently available tools.';

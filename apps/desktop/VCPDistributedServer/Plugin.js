@@ -167,7 +167,9 @@ class PluginManager {
     }
     
     getAllPluginManifests() {
-        return Array.from(this.plugins.values());
+        // Only release metadata belongs on the registration wire. The local
+        // service still needs the resolved path and its private environment.
+        return Array.from(this.plugins.values(), ({ pluginSpecificEnvConfig, basePath, ...manifest }) => manifest);
     }
 
     getPlugin(name) {

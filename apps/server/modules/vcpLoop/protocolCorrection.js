@@ -809,13 +809,32 @@ function buildNativeCorrectionPrompt(diagnostics) {
   ].join('\n');
 }
 
-// A terminal-only request must tell the model that the host cannot dispatch
-// another batch. Do not change the stored transcript or user-supplied tools.
+// A settled read must not disqualify a later, wholly unexecuted malformed
+// batch. Keep the original fence for writes and separately governed turns.
+// assertDispatch still checks unknown effects, cancellation and live grants.
+function readOnlyOwnerTurn() {
+  const turn = require('../requestExecutionContext');
+  return turn.readOnlyNow() && turn.isPrivateOwnerTurn() && !turn.isInlineAssistant() &&
+    !turn.currentResearch() && !turn.currentDelegation();
+}
+
+// Hosted FC already has a native stop control. Only the text protocol
+// needs an instruction at the actual batch ceiling.
 function terminalRequest(body, terminalOnly, ownsNativeTools) {
   if (!terminalOnly || !require('../requestExecutionContext').isCoreTurn()) return body;
+  if (ownsNativeTools && body.tools?.length) return { ...body, tool_choice: 'none' };
   const close = { role: 'user', content: '本轮工具调用已结束。请直接按原任务格式给出最终答复，不再调用工具。仅依据已收到的结果，明确说明未完成或无法核实的部分。' };
-  return { ...body, messages: [...body.messages, close],
-    ...(ownsNativeTools && body.tools?.length && { tool_choice: 'none' }) };
+  return { ...body, messages: [...body.messages, close] };
+}
+
+// Use the parser's protected ranges at both the tool loop and the draft boundary.
+function hasUnquotedMarker(text, marker = /<<<\s*\[|tool_name\s*[:：]\s*「始」|\[END_TOOL_REQUEST\]/gi) {
+  let ranges;
+  for (const match of text.matchAll(marker)) {
+    ranges ??= collectProtectedRanges(text);
+    if (!ranges.some(r => r.start <= match.index && match.index + match[0].length <= r.end)) return true;
+  }
+  return false;
 }
 
 // A final response at the batch ceiling can only supply prose. Keep the
@@ -827,17 +846,14 @@ function terminalProse(content, ToolCallParser, pluginManager) {
   if (!trimmed || /(?:^|\n)[ \t]*<\s*\/?\s*(?:tool_call|function|parameter)$/i.test(trimmed)) return null;
   // A literal example in quoted Markdown is not a tool request.
   const marker = /<<<\s*\[|\[(?:END_)?TOOL_REQUEST\]|seed:\s*tool_call|<\s*\/?\s*(?:tool_call|function|parameter)(?:\s|=|>)/gi;
-  const protectedRanges = collectProtectedRanges(text);
-  for (const match of text.matchAll(marker)) {
-    if (!protectedRanges.some(range => range.start <= match.index && match.index + match[0].length <= range.end)) return null;
-  }
+  if (hasUnquotedMarker(text, marker)) return null;
   const { validCalls, protocolErrors, hasUnclosedBlock } =
     inspectTextToolCalls(text, { ToolCallParser, pluginManager });
   return validCalls.length || protocolErrors.length || hasUnclosedBlock ? null : text;
 }
 
 module.exports = {
-  terminalRequest, terminalProse,
+  terminalRequest, terminalProse, readOnlyOwnerTurn, hasUnquotedMarker,
   DEFAULT_MAX_CORRECTION_RETRIES,
   getMaxCorrectionRetries,
   isKnownAgentOrReservedRole,

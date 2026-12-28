@@ -16,6 +16,22 @@ const PROVIDER_DEFAULTS = Object.freeze({
     })
 });
 
+// Only the host singleton uses the optional trust profile. Injected clients
+// and legacy settings keep their own channels. Credentials never live on
+// the client instance, in its resolved settings, or in public status.
+let pinned;
+function bindPrivateJev(fields) {
+    const endpoint = PROVIDER_DEFAULTS.typesafe;
+    const key = fields.VCP_CORE_JEV_API_KEY;
+    if (pinned || fields.VCP_CORE_JEV_PROVIDER !== 'typesafe' ||
+        fields.VCP_CORE_JEV_URL !== endpoint.url || fields.VCP_CORE_JEV_MODEL !== endpoint.model ||
+        typeof key !== 'string' || !/^[!-~]+$/.test(key) || /[,|"']/.test(key)) {
+        throw new Error('INVALID_PRIVATE_JEV');
+    }
+    const agent = new https.Agent({keepAlive:true, rejectUnauthorized:true});
+    pinned = Object.freeze({ key, agent, transport:axios.create({adapter:'http', proxy:false, maxRedirects:0}) });
+}
+
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504, 529]);
 const QUESTION_TYPES = new Set(['noul', 'choice', 'score']);
 
@@ -165,15 +181,22 @@ class JevClient {
             300000
         );
 
+        const bound = this === jevClient && pinned;
+        if (bound && (overrides.apiKey || overrides.proxyUrl || overrides.headers ||
+            overrides.provider && overrides.provider !== 'typesafe' ||
+            overrides.url && overrides.url !== PROVIDER_DEFAULTS.typesafe.url ||
+            overrides.model && overrides.model !== PROVIDER_DEFAULTS.typesafe.model)) {
+            throw new JevClientError('Private JEV endpoint cannot be overridden.', {code:'JEV_ENDPOINT_MISMATCH'});
+        }
         return {
-            provider,
-            url,
-            apiKeys,
-            model,
+            provider: bound ? 'typesafe' : provider,
+            url: bound ? PROVIDER_DEFAULTS.typesafe.url : url,
+            apiKeys: bound ? [] : apiKeys,
+            model: bound ? PROVIDER_DEFAULTS.typesafe.model : model,
             timeoutMs,
             maxRetries,
             retryBaseDelayMs,
-            proxyUrl,
+            proxyUrl: bound ? '' : proxyUrl,
             keepAlive,
             keepAliveMsecs,
             maxSockets,
@@ -423,17 +446,17 @@ class JevClient {
 
     isConfigured(overrides = {}) {
         const config = this._resolveConfig(overrides);
-        return Boolean(config.url && config.apiKeys.length > 0 && config.model);
+        return Boolean(config.url && (this === jevClient && pinned || config.apiKeys.length > 0) && config.model);
     }
 
     getStatus(overrides = {}) {
         const config = this._resolveConfig(overrides);
         return Object.freeze({
-            configured: Boolean(config.url && config.apiKeys.length > 0 && config.model),
+            configured: Boolean(config.url && (this === jevClient && pinned || config.apiKeys.length > 0) && config.model),
             provider: config.provider,
             url: config.url,
             model: config.model,
-            apiKeyCount: config.apiKeys.length,
+            apiKeyCount: this === jevClient && pinned ? 1 : config.apiKeys.length,
             timeoutMs: config.timeoutMs,
             maxRetries: config.maxRetries,
             keepAlive: config.keepAlive,
@@ -442,6 +465,7 @@ class JevClient {
     }
 
     destroy() {
+        if (this === jevClient && pinned) pinned.agent.destroy();
         if (this.contextEncoding) {
             this.contextEncoding.free();
             this.contextEncoding = null;
@@ -465,7 +489,8 @@ class JevClient {
         this._validateQuestions(questions);
 
         const config = this._resolveConfig(options);
-        if (!config.url || config.apiKeys.length === 0 || !config.model) {
+        const profile = this === jevClient && pinned;
+        if (!config.url || (!profile && config.apiKeys.length === 0) || !config.model) {
             throw new JevClientError(
                 'Jev 尚未配置，请设置 JEV_API_KEY，并按需设置 JEV_PROVIDER、JEV_API_URL 与 JEV_MODEL。',
                 {
@@ -486,10 +511,10 @@ class JevClient {
             state,
             questions
         };
-        const headers = this._buildHeaders(requestConfig, {
-            ...options.headers,
-            ...this._contextHeaders(state, questions, requestConfig)
-        });
+        const contextHeaders = this._contextHeaders(state, questions, requestConfig);
+        const headers = profile ? {
+            ...contextHeaders, 'Content-Type':'application/json', Authorization:'Bearer ' + profile.key
+        } : this._buildHeaders(requestConfig, {...options.headers, ...contextHeaders});
         const keepAliveOptions = {
             keepAlive: requestConfig.keepAlive,
             keepAliveMsecs: requestConfig.keepAliveMsecs,
@@ -498,7 +523,7 @@ class JevClient {
             socketTimeoutMs: requestConfig.socketTimeoutMs
         };
         const proxyAgent = this._getProxyAgent(requestConfig.proxyUrl, keepAliveOptions);
-        const agentOptions = proxyAgent
+        const agentOptions = profile ? {httpsAgent:profile.agent} : proxyAgent
             ? {
                 httpsAgent: proxyAgent,
                 httpAgent: proxyAgent,
@@ -513,7 +538,7 @@ class JevClient {
 
         for (let attempt = 0; attempt <= requestConfig.maxRetries; attempt++) {
             try {
-                const response = await axios.post(requestConfig.url, body, {
+                const response = await (profile ? profile.transport : axios).post(profile ? PROVIDER_DEFAULTS.typesafe.url : requestConfig.url, body, {
                     headers,
                     timeout: requestConfig.timeoutMs,
                     maxRedirects: 0,
@@ -524,6 +549,7 @@ class JevClient {
                 });
                 if (
                     !response.data
+                    || (profile && require('./toolResultPrivacyGuard').containsProtectedCredentials(response.data, [profile.key]))
                     || typeof response.data !== 'object'
                     || !response.data.answers
                     || typeof response.data.answers !== 'object'
@@ -565,5 +591,6 @@ class JevClient {
 const jevClient = new JevClient();
 
 module.exports = jevClient;
+module.exports.bindPrivateJev = bindPrivateJev;
 module.exports.JevClient = JevClient;
 module.exports.JevClientError = JevClientError;

@@ -85,7 +85,8 @@ async function mcpCallOnce(toolName, args, dispatcher, timeout) {
     body: JSON.stringify(payload),
     signal: controller.signal,
   };
-  if (dispatcher) fetchOptions.dispatcher = dispatcher;
+  if (process.env.VCP_PUBLIC_ANONYMOUS === '1') fetchOptions.redirect = 'error';
+  else if (dispatcher) fetchOptions.dispatcher = dispatcher;
 
   try {
     const res = await fetch(MCP_ENDPOINT, fetchOptions);
@@ -279,7 +280,7 @@ async function handleAsk(args) {
   if (isMulti) log(`多仓库查询: ${repoInput.length}个`);
 
   const adv = collectAdvancedParams(args);
-  if (Object.keys(adv).length > 0) log(`高级参数(预留): ${JSON.stringify(adv)}`);
+  if (Object.keys(adv).length > 0) log('收到预留高级参数，未转发。');
 
   log(`提问: ${label}, 问题: ${question}`);
   try {
@@ -324,16 +325,19 @@ async function processRequest(req) {
 // ============================================================
 // 10. 入口
 // ============================================================
-setupProxy();
-let inputData = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', (chunk) => { inputData += chunk; });
-process.stdin.on('end', async () => {
-  try {
-    if (!inputData.trim()) return sendError('未从stdin接收到数据');
-    await processRequest(JSON.parse(inputData));
-  } catch (e) {
-    if (e instanceof SyntaxError) sendError('无法解析JSON数据');
-    else { log(`未捕获错误: ${e.message}`); sendError(`插件出错: ${e.message}`); }
-  }
-});
+module.exports = { MCP_ENDPOINT, parseRepo };
+if (require.main === module) {
+  if (process.env.VCP_PUBLIC_ANONYMOUS !== '1') setupProxy();
+  let inputData = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => { inputData += chunk; });
+  process.stdin.on('end', async () => {
+    try {
+      if (!inputData.trim()) return sendError('未从stdin接收到数据');
+      await processRequest(JSON.parse(inputData));
+    } catch (e) {
+      if (e instanceof SyntaxError) sendError('无法解析JSON数据');
+      else { log(`未捕获错误: ${e.message}`); sendError(`插件出错: ${e.message}`); }
+    }
+  });
+}

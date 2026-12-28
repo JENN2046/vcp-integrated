@@ -88,7 +88,12 @@ test('Core single chat uses native execution without Resident and separates obse
         const reopen = await f.desktop('B');
         const readback = await reopen.runtime.coreSingle.history(descriptor);
         assert.deepEqual(readback.history.map(m => m.id), snapshot.messages.map(m => m.id));
-        assert.ok(readback.history[0].attachments[0].src.startsWith('file:'));
+        const localImage = new URL(readback.history[0].attachments[0].src);
+        assert.equal(localImage.protocol,'file:');
+        assert.deepEqual(await fs.readFile(localImage),png);
+        await fs.unlink(localImage);
+        const repaired = await reopen.runtime.coreSingle.history(descriptor);
+        assert.deepEqual(await fs.readFile(new URL(repaired.history[0].attachments[0].src)),png);
         assert.deepEqual(await reopen.queue.read(reopen.descriptor).catch(() => []), []);
         assert.deepEqual(events.slice(-2), [['one-ring', 'prefix final'], ['tavern']]);
 

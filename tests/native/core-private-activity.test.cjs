@@ -1471,6 +1471,18 @@ if(process.env.R3_GUIDE_TEST_ADAPTER)test('live native discovery: find a new res
     assert.deepEqual(hits,[['nobao','plants']]);
     assert.ok(seen);
 });
+test('authorized collection details do not need an activity-specific return schema',async t=>{
+    const call=nativeCall('FieldGuide',{command:'Lookup',collection:'plants'});
+    const {pm,provider,start,item,hits}=await nativeReader(t,[call,quiet]);
+    const service=pm.getServiceModule('FieldGuide');
+    const original=service.assertCoreAuthority;
+    service.assertCoreAuthority=args=>({...original(args),collection:args.collection});
+    await start();
+    await wait(()=>item().outcome,'verified resource');
+    assert.deepEqual(hits,[['nobao','plants']]);
+    assert.match(JSON.stringify(provider.calls.at(-1).messages.at(-1)),/BOTANY_42/);
+});
+
 for(const change of ['replace','revoke','foreign'])test('native discovery: refuse '+change+' after listing',async t=>{
     const answers=[nativeCall('FieldGuide',{command:'Lookup',collection:change==='foreign'?'other':'plants'}),quiet];
     const {hits,start,item,provider,register,install}=await nativeReader(t,answers);
@@ -1490,7 +1502,8 @@ for(const change of ['replace','revoke','foreign'])test('native discovery: refus
 });
 test('personal ToolQuery uses the signed command catalog and never lists desktop or ungranted writes',async t=>{
     const query=targetTool=>nativeCall('ToolQuery',{targetTool,detail:'full'});
-    const {start,item,provider}=await personalProject(t,[query('ProjectForge'),query('R3Source'),quiet]);
+    const {start,item,provider,pm}=await personalProject(t,[query('ProjectForge'),query('R3Source'),quiet]);
+    pm.messagePreprocessors.delete('RAGDiaryPlugin'); // No M1 or public source grant.
     await start();await wait(()=>item().outcome,'scoped lookup');
     assert.equal(item().outcome,'quiet');
     const responses=provider.calls.slice(1).map(c=>JSON.stringify(c.messages.at(-1)));
@@ -1690,10 +1703,11 @@ if(process.env.R3_LIVE_TEST_ADAPTER)test('live owner protocol: model repairs rej
 });
 
 test('personal ToolQuery: discover by purpose then inspect multiple scoped tools without widening the grant',async t=>{
-    const {start,item,provider}=await personalProject(t,[
+    const {start,item,provider,pm}=await personalProject(t,[
         nativeCall('ToolQuery',{command:'list',keyword:'源码'}),
         nativeCall('ToolQuery',{mode:'inf',targetTools:'ProjectForge, TopicMemo, R3Source'}),
         nativeCall('ToolQuery',{mode:'catalog',keyword:'日记'}),quiet]);
+    pm.messagePreprocessors.delete('RAGDiaryPlugin'); // No M1 or public source grant.
     await start();
     await wait(()=>item().outcome,'discover tools');
     assert.equal(item().outcome,'quiet');
@@ -1768,6 +1782,37 @@ test('personal public access: native ToolQuery, search and article reading use o
     assert.deepEqual(rows.map(r=>[r.plugin_name,r.status]),[['ToolQuery','returned'],['AnySearch','returned'],['AnySearch','returned']]);
     assert.doesNotMatch(JSON.stringify([rows,works(),item()]),/SYNTHETIC_PUBLIC_RESULT|木棉开花/);
 });
+test('personal public access: an exhausted search reaches the model as an error and the turn can continue',async t=>{
+    const {pm,f,item,works,grant,act,provider}=await publicScenario(t,[
+        nativeCall('AnySearch',{command:'search',query:'public'}),
+        nativeCall('ToolQuery',{mode:'list',keyword:'公开资料'}),restChoice],true);
+    let requests=0;
+    const service=require('node:http').createServer((req,res)=>{
+        requests++;
+        req.resume();
+        res.writeHead(402,{'Content-Type':'application/json'});
+        res.end(JSON.stringify({message:'quota exhausted'}));
+    });
+    t.after(()=>service.close());
+    await new Promise((ok,fail)=>service.once('error',fail).listen(0,'127.0.0.1',ok));
+    const spawn=pm._spawnPluginProcess.bind(pm);
+    t.mock.method(pm,'_spawnPluginProcess',(cmd,args,opts)=>{
+        assert.equal(opts.cwd,BOX+'/Plugin/AnySearch');
+        return spawn(cmd,args,{...opts,env:{...opts.env,
+            ANYSEARCH_SEARCH_ENDPOINT:'http://127.0.0.1:'+service.address().port}});
+    });
+    await act({...grant(400),nativeOwner:true,publicWeb:anyOrigin});
+    await wait(()=>item().outcome,'search quota feedback');
+    assert.equal(requests,1);
+    const feedback=JSON.stringify(provider.calls[1].messages.at(-1));
+    assert.match(feedback,/HTTP 402/);
+    assert.doesNotMatch(feedback,/UNCONFIRMED/);
+    assert.equal(item().outcome,'rest');
+    assert.equal(works()[0].status,'completed');
+    const rows=f.core.store.db.prepare('select plugin_name,status from work_invocations where work_id=? order by rowid').all(works()[0].id);
+    assert.deepEqual(rows.map(r=>[r.plugin_name,r.status]),[['AnySearch','error'],['ToolQuery','returned']]);
+});
+
 test('personal public access: local and authenticated links, unexpected arguments, changed route and stale approvals stay private',async t=>{
     const {plugin,grant,act,pm,received}=await publicScenario(t,[]);
     const service=require(BOX+'/Plugin/AnySearch/personalScope.cjs');
@@ -2374,4 +2419,818 @@ test('activity switch: live alias resumes the original blocked rest once, preser
         f.core.commitments.progress.tick();
         once();
     }finally{clock.mock.restore();}
+});
+
+test('personal activity uses owner limits on every request and keeps the context budget local',async t=>{
+    const {f,provider,act,grant,item}=await scenario(t,[read('R1'),quiet]);
+    await f.core.local.defineAgent('nobao',{version:1,config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',
+        contextTokenLimit:84000,maxOutputTokens:4900}},()=>{});
+    await act(grant());
+    fs.writeFileSync(item().policy.directory+'/fixture.txt','synthetic');
+    await wait(()=>item().last||item().outcome,'settled');
+    assert.equal(item().outcome,'quiet');
+    assert.deepEqual(provider.calls.map(b=>b.max_tokens),[4900,4900]);
+    for(const body of provider.calls)assert(!Object.hasOwn(body,'contextTokenLimit'));
+});
+
+test('personal activity rejects oversize input before dispatch and does not record quiet',async t=>{
+    const {f,provider,act,grant,item}=await scenario(t,[quiet]);
+    await f.core.local.defineAgent('nobao',{version:1,config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',
+        contextTokenLimit:10}},()=>{});
+    await act(grant());
+    await wait(()=>item().outcome,'budget');
+    assert.equal(provider.calls.length,0);
+    assert.notEqual(item().outcome,'quiet');
+});
+
+test('personal progress follows distinct requests, including after 64, and still rejects a repeat',()=>{
+    const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+    const turn=new PersonalTurn({}, {},new AbortController().signal,()=>{});
+    turn.allowed=()=>{};
+    for(let i=0;i<65;i++)turn.claim('TopicMemo',{query:String(i)});
+    assert.throws(()=>turn.claim('TopicMemo',{query:'64'}),{code:'ACTIVITY_NO_PROGRESS'});
+});
+
+test('personal command lookup only expands the selected command and keeps the full catalog available',async t=>{
+    const ask=args=>nativeCall('ToolQuery',{targetTool:'ProjectForge',...args});
+    const {start,item,provider}=await personalProject(t,[ask({targetCommand:'ReadCode'}),ask({detail:'full'}),quiet]);
+    await start();await wait(()=>item().outcome,'narrow lookup');
+    const [one,all]=provider.calls.slice(1).map(c=>JSON.stringify(c.messages.at(-1)));
+    assert.match(one,/读取一个文件/);
+    assert.doesNotMatch(one,/源码符号与行号|本项目相对文件名/);
+    assert.match(all,/源码符号与行号/);
+    assert.equal(all.split('读取一个文件').length,2);
+    assert.doesNotMatch(all,/EditCode|Develop/);
+    assert.equal(item().outcome,'quiet');
+});
+
+test('owner protocol: a quoted example is not a failed request or an operation',async t=>{
+    const example='资料中的调用示例如下。\n```text\n'+nativeCall('DailyNote',{command:'create',Content:'quoted'})+'\n```';
+    const {start,item,provider,notes}=await ownerScenario(t,[example,quiet]);
+    await start();await wait(()=>item().outcome,'example');
+    assert.equal(provider.calls.length,1);
+    assert.equal(item().outcome,'done');
+    assert.deepEqual(fs.readdirSync(notes+'/own'),[]);
+});
+
+test('owner protocol: correct a second distinct unexecuted read with the native allowance',async t=>{
+    const {start,item,provider,f,works}=await ownerScenario(t,[brokenProtocol,
+        nativeCall('DailyNoteManager',{command:'list',startDate:'2000-01-01',endDate:'2099-12-31'}),
+        brokenProtocol.replace('DailyNoteManager','TopicMemo').replace('list','ListTopics'),
+        nativeCall('TopicMemo',{command:'ListTopics'}),restChoice]);
+    await start();await wait(()=>item().outcome,'two reads');
+    assert.equal(item().outcome,'rest');
+    assert.equal(provider.calls.length,5);
+    assert.match(provider.calls[3].messages.at(-1).content,/系统纠错提示/);
+    assert.deepEqual(f.core.store.db.prepare('SELECT plugin_name FROM work_invocations WHERE work_id=? ORDER BY rowid')
+        .all(works()[0].id).map(x=>x.plugin_name),['DailyNoteManager','TopicMemo']);
+});
+
+for (const legacy of [false,true]) test('owner activity: real file fence stops a repeated write and permits only a final choice '+(legacy?'after review':'in turn'),async t=>{
+    const write=nativeCall('ProjectForge',{command:'Develop',operation:'create',path:'test.js',
+        content:'module.exports=()=>1;',hypothesis:'constant',design:'check("a",1,1);check("b",2,1);',probe:'return subject(input);'});
+    const {item,works,root,provider,f,a,restart,ctx}=await personalProject(t,[
+        nativeCall('TopicMemo',{command:'ListTopics'}),write,write,restChoice]);
+    const db=f.core.store.db;
+    db.exec("INSERT INTO conversations VALUES('prior','personal','nobao')");
+    db.prepare("INSERT INTO works(id,conversation_id,principal,request_id,status,admitted_seq,frozen_config_json,created_at) VALUES ('prior-work','prior','desktop:legacy','old','review_required',1,?,?)")
+        .run(JSON.stringify({toolBindings:{PowerShellExecutor:randomUUID()}}),Date.now()-200);
+    db.exec("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES ('denied-file','prior-work','PowerShellExecutor','unknown')");
+    const turn=require(BOX+'/modules/commitments/personalTurn').PersonalTurn;
+    const disabled=legacy && t.mock.method(turn.prototype,'noteWriteRefusal',()=>{});
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome,'end');
+    if(legacy){
+        disabled.mock.restore();
+        const [w]=works();
+        assert.equal(w.error_code,'ACTIVITY_NO_PROGRESS');
+        const activity=f.core.commitments.progress.activity;
+        assert.throws(()=>activity.resumeProtocol('0'.repeat(64)),/WORK_REVIEW_STALE/);
+        ctx.VCP_CORE_R3_REVIEWED_PROTOCOL=require(BOX+'/core/workRecovery').reviewVersion(f.core.store,w);
+        await restart();
+        await wait(()=>item().outcome==='rest','choice after review');
+        assert.equal(works()[0].status,'review_released');
+        assert.equal(works().length,2);
+    }
+    assert.equal(item().outcome,'rest');
+    assert.equal(item().event.at-item().last.at,37*60000);
+    assert.equal(provider.calls.length,4);
+    assert.match(JSON.stringify(provider.calls.at(-1).messages),/不再调用工具|不调用工具/);
+    assert.deepEqual(fs.readdirSync(root),[]);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM work_invocations WHERE plugin_name='ProjectForge'").get().n,0);
+    assert.equal(f.core.store.work('prior-work').status,'review_required');
+});
+
+test('owner continuity: chat creates a document, the same owner reads and revises it on wake',async t=>{
+    const path='draft.md',cmd=(command,extra={})=>nativeCall('ProjectForge',{command,path,...extra});
+    const {f,a,send,root,provider,creative,act,item}=await personalProject(t,[
+        cmd('CreateFile',{content:'first draft'}),cmd('ReadCode'),'done',
+        cmd('ReadCode'),cmd('EditCode',{target:'first draft',content:'second draft'}),cmd('ReadCode'),quiet]);
+    await send(a,'请在我的独立工程新建一份草稿。');
+    assert.equal(fs.readFileSync(root+'/'+path,'utf8').trim(),'first draft');
+    assert.doesNotMatch(JSON.stringify(provider.calls[0].messages),/当前工作区专项工具/);
+    await act(creative());
+    await wait(()=>item().outcome,'owner wake');
+    assert.equal(item().outcome,'quiet');
+    assert.equal(fs.readFileSync(root+'/'+path,'utf8').trim(),'second draft');
+    assert.match(JSON.stringify(provider.calls.at(-1).messages),/second draft/);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM work_invocations WHERE plugin_name='ProjectForge' AND status='returned'").get().n,5);
+});
+
+test('owner continuity: native file scope reads only its single bound workspace',async t=>{
+    const answers=[];
+    const {pm,f,root,provider,creative,act,item}=await personalProject(t,answers);
+    const dir=BOX+'/Plugin/FileOperator';
+    const manifest={...JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')),basePath:dir,
+        pluginSource:'core',pluginSpecificEnvConfig:{ALLOWED_DIRECTORIES:root}};
+    await pm._registerLocalPlugin(manifest,new Map(),[],[]);
+    t.after(()=>pm.plugins.delete(manifest.name));
+    const oldServer=pm.webSocketServer;
+    pm.setWebSocketServer({cancelVcpLogApprovalCache(){},broadcast(frame){
+        if(frame.type!=='tool_approval_request')return;
+        assert.equal(frame.data.toolName,manifest.name);
+        setImmediate(()=>pm.handleCoreDeviceApprovalResponse('personal',frame.data.requestId,true));
+    }});
+    t.after(()=>pm.setWebSocketServer(oldServer));
+    const file=root+'/note.txt',mark=randomUUID();
+    fs.writeFileSync(file,mark);
+    answers.push(nativeCall('ServerFileOperator',{command:'ReadFile',filePath:file}),quiet);
+    await act(creative());
+    await wait(()=>item().outcome,'native stdio');
+    const tools=JSON.parse(provider.calls[0].messages[0].content.split('\n').at(-1)).tools;
+    const catalog=tools.find(x=>x.name==='ServerFileOperator')?.info;
+    assert.ok(catalog?.some(x=>x.command==='ReadFile'));
+    assert.ok(!catalog.some(x=>x.command==='WebReadFile'||x.command==='DeleteFile'));
+    assert.match(JSON.stringify(provider.calls.at(-1).messages),new RegExp(mark));
+    assert.equal(item().outcome,'quiet');
+    const {personalFiles}=require(BOX+'/modules/fileOperationReceipt');
+    const mixed=personalFiles(manifest,()=>({ALLOWED_DIRECTORIES:root+','+f.root}));
+    assert.throws(()=>mixed.assertCoreAuthority({command:'ReadFile',filePath:file}),/DENIED/);
+});
+
+test('owner continuity: a switch follows the agent model on the original wake, once',async t=>{
+    const {a,f,item,provider,works}=await personalProject(t,['{"choice":"rest","minutes":17}',quiet]);
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome==='rest','initial rest');
+    const original=item(), engine=f.core.commitments.progress.activity;
+    const row=f.core.local.ownerRecord('agent','nobao');
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'next-model',systemPrompt:'Synthetic isolated owner.'},version:row.version},()=>{});
+    assert.deepEqual(item().event,original.event);
+    original.event.at=Date.now()-1;
+    engine.save(original);
+    engine.tick();
+    await wait(()=>{engine.tick();return item().last?.key===original.event.key || item().blockedReason;},'wake after model switch');
+    assert.equal(item().last?.key,original.event.key,item().blockedReason);
+    engine.tick();
+    assert.equal(item().outcome,'quiet');
+    assert.deepEqual(provider.calls.map(p=>p.model),['synthetic','next-model']);
+    assert.equal(works().length,2);
+    assert.deepEqual(item().policy,original.policy);
+});
+
+test('owner registry: a bundled input-only plugin works without a private adapter, raw config or global catalog',async t=>{
+    const name='ArithmeticFixture',flag=randomUUID();
+    const {pm,act,creative,item,provider,works,f}=await personalProject(t,[
+        nativeCall('ToolQuery',{targetTool:name,detail:'full'}),
+        nativeCall(name,{expression:'42'}),quiet]);
+    const dir=BOX+'/Plugin/'+name;
+    fs.mkdirSync(dir);
+    fs.writeFileSync(dir+'/calc.cjs',`let s='';process.stdin.on('data',x=>s+=x).on('end',()=>{
+        console.log(JSON.stringify({status:'success',result:JSON.parse(s).expression==='42' &&
+            !process.env.SECRET_TEST && !process.env.VCP_CORE_DATA_DIR ? '${flag}' : 'wrong'}))
+    })`);
+    const source={name,displayName:name,permissions:[],pluginType:'synchronous',entryPoint:{command:'node calc.cjs'},
+        communication:{protocol:'stdio'},capabilities:{invocationCommands:[{commandIdentifier:'Calculate',
+            description:'Calculate expression',example:'FULL_EXAMPLE_ONLY <<<[TOOL_REQUEST]>>>\ntool_name:「始」ArithmeticFixture「末」,\nexpression:「始」42「末」\n<<<[END_TOOL_REQUEST]>>>'}]}};
+    const live=(extra={})=>Object.assign(pm._createRuntimePluginEntryFromNativeManifest(JSON.parse(JSON.stringify({...source,...extra}))),
+        {pluginSource:'core',pluginRoot:BOX+'/Plugin',basePath:dir,pluginSpecificEnvConfig:{SECRET_TEST:'private'}});
+    t.after(()=>{pm.plugins.delete(name);fs.rmSync(dir,{recursive:true,force:true})});
+    for(const candidate of [live({permissions:undefined}),live({permissions:['network']}),live({requiresAdmin:true}),
+        {...live()},Object.assign(live(),{pluginSource:'external'}),Object.assign(live(),{isDistributed:true}),
+        Object.assign(live({permissions:['network']}),{permissions:[]})]){
+        pm._bindPersonalStdio(candidate);pm.plugins.set(name,candidate);
+        assert.equal(pm.scopedRoute(name),null);
+    }
+    const registered=live();
+    await pm._registerLocalPlugin(registered,new Map(),[],[]);
+    assert.ok(pm.scopedRoute(name)?.stdio);
+    await act(creative());
+    await wait(()=>item().outcome,'new plugin');
+    assert.equal(item().outcome,'quiet');
+    const prompt=provider.calls[0].messages[0].content;
+    assert.ok(prompt.includes(name)&&!prompt.includes('FULL_EXAMPLE_ONLY'));
+    assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/FULL_EXAMPLE_ONLY/);
+    assert.ok(JSON.stringify(provider.calls[2].messages.at(-1)).includes(flag));
+    const calls=f.core.store.db.prepare('SELECT plugin_name,status,result_json FROM work_invocations WHERE work_id=?').all(works()[0].id);
+    assert.deepEqual(calls.map(x=>x.plugin_name),['ToolQuery',name]);
+    assert.ok(calls.every(x=>x.status==='returned'&&x.result_json===null));
+    registered.entryPoint.command='node changed.cjs';
+    assert.equal(pm.scopedRoute(name),null);
+});
+
+test('owner registry: no CDS configuration returns a proven unsent search and allows TopicMemo',async t=>{
+    const {f,start,works,provider,item}=await ownerScenario(t,[
+        nativeCall('DeepMemo',{keyword:'synthetic'}),nativeCall('TopicMemo',{command:'ListTopics'}),quiet]);
+    f.core.cds.binaryPath=undefined;
+    await start();
+    await wait(()=>item().outcome,'memory fallback');
+    assert.equal(item().outcome,'quiet');
+    const rows=f.core.store.db.prepare('SELECT plugin_name,status,error_code FROM work_invocations WHERE work_id=? ORDER BY rowid').all(works()[0].id);
+    assert.equal(rows.length,2);
+    assert.equal(rows[0].error_code,'TOOL_NOT_SENT');
+    assert.equal(rows[0].plugin_name,'DeepMemo');
+    assert.equal(rows[1].plugin_name,'TopicMemo');
+    assert.equal(rows[1].status,'returned');
+    assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/未搜索/);
+});
+
+test('native wake: owner FC uses the admitted declaration across tool results, next wake follows off',async t=>{
+    const {a,f,item,provider,works}=await personalProject(t,[]);
+    const rules=f.core.local.ruleAuthoring;
+    rules.ensureDeployed();
+    const enable=value=>rules.apply({action:'override',base:rules.snapshot(true).base,owner:{type:'agent',id:'nobao'},
+        key:'official:builtin_hosted_native_fc',value},()=>{});
+    enable(true);
+    let i=0;
+    provider.setReply((body,res)=>{
+        const ask=++i===1;
+        if(ask)enable(false);
+        const message=ask?{role:'assistant',content:null,tool_calls:[{type:'function',id:'f1',function:{
+            name:'vcptools',arguments:JSON.stringify({tool_name:'ProjectForge',command:'ListFiles'})}}]}:
+            {role:'assistant',content:i===2?'{"choice":"rest","minutes":17}':quiet};
+        res.end(JSON.stringify({choices:[{message,finish_reason:ask?'tool_calls':'stop'}]}));
+    });
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome,'owner FC');
+    assert.equal(item().outcome,'rest');
+    const [first,next]=provider.calls;
+    assert.equal(first.tools[0].function.name,'vcptools');
+    assert.deepEqual(first.tools,next.tools);
+    assert.equal(first.messages[0].content,next.messages[0].content);
+    assert.doesNotMatch(first.messages[0].content,/只能使用 VCP 文本协议/);
+    assert.ok(next.messages.some(m=>m.role==='tool'&&m.tool_call_id==='f1'));
+    const rows=f.core.store.db.prepare('SELECT status,result_json FROM work_invocations WHERE work_id=?').all(works()[0].id);
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].status,'returned');
+    assert.equal(rows[0].result_json,null);
+    const prior=item(),engine=f.core.commitments.progress.activity;
+    prior.event.at=Date.now()-1;
+    engine.save(prior);
+    await wait(()=>{engine.tick();return item().last?.key===prior.event.key;},'owner text');
+    assert.equal(provider.calls.length,3);
+    assert.equal(provider.calls.at(-1).tools,undefined);
+    assert.match(provider.calls.at(-1).messages[0].content,/VCP 文本协议/);
+});
+
+test('wake context: a recent correction outranks a stale summary and an oversized diary',()=>{
+    const {fitMemories}=require(BOX+'/modules/commitments/wakeContext');
+    const recentConversation=[{role:'assistant',text:'unpaired'},{role:'user',text:'先不要发'.repeat(20)},{role:'assistant',text:'好'}];
+    const inputs={recentConversation,recentSummary:'旧摘要'.repeat(15),recentDiary:'长日记'.repeat(3000),memory:'M1'};
+    const whole=recentConversation.slice(1);
+    const size=v=>JSON.stringify(v).length;
+    const fit=limit=>{const result={};fitMemories(result,inputs,v=>size(v)<=limit);return result;};
+    assert.deepEqual(fit(size({recentConversation:whole,memory:'M1'})),{recentConversation:whole,memory:'M1'});
+    assert.deepEqual(fit(size({recentConversation:[whole[0]]})),{recentConversation:[whole[0]]});
+    assert.deepEqual(fit(70),{memory:'M1'});
+    assert.deepEqual(fit(1e6).recentConversation,whole);
+});
+
+test('wake context: owner recall stays independent of a missing diary reader',async t=>{
+    const env=await personalProject(t,[quiet]);
+    await wakeSources(t,env);
+    env.pm.messagePreprocessors.delete('RAGDiaryPlugin');
+    await (await activitySwitch(env.f,env.a))(true,0);
+    await wait(()=>env.item().outcome,'wake without diary');
+    const text=env.provider.calls[0].messages[0].content;
+    const ctx=JSON.parse(text.split('\n').at(-1));
+    assert.equal(ctx.recentSummary,'OWNER_MEMO');
+    assert.equal(ctx.recentConversation[0].text,'OWNER_CHAT {{Date}}');
+    assert.match(ctx.monthlyTimeline,/OWNER_MONTH/);
+    assert.doesNotMatch(text,/FOREIGN_|TOO_OLD|recentDiary/);
+    assert.equal(ctx.memory,undefined);
+});
+
+test('wake context: ambient opportunity is stable for one event, never replaces an outstanding response',()=>{
+    const {offerWander}=require(BOX+'/modules/commitments/wakeContext');
+    const item={setting:true,policy:{nativeOwner:true},event:{cause:'rest',key:'0'.repeat(64)}};
+    const prev={status:'completed',tools:[]};
+    assert.ok(offerWander(item,prev,false));
+    assert.ok(offerWander(structuredClone(item),prev,false));
+    assert.equal(offerWander(item,prev,true),false);
+    assert.equal(offerWander(item,{...prev,tools:[{status:'unknown'}]},false),false);
+    assert.equal(offerWander({...item,setting:false},prev,false),false);
+    item.event.cause='protocol-review';
+    assert.equal(offerWander(item,prev,false),false);
+    item.event.cause='floor';
+    assert.ok(offerWander(item,prev,false));
+    item.event.key='f'.repeat(64);
+    assert.equal(offerWander(item,prev,false),false);
+});
+
+test('TimeGrain: original question, compact update reference, no early cue or reactivation',()=>{
+    const {renderSoulContext}=require(BOX+'/Plugin/TimeGrain/core/context');
+    const A={id:'a1',topic:'鸟鸣',question:'清晨的鸟会去哪里'};
+    const B={id:'b2',topic:'木棉',question:'花为什么先于叶片出现',progress_note:'甲'.repeat(600),next_step:'乙'.repeat(600)};
+    const now=Date.now();
+    const render=opts=>renderSoulContext({includeToolHint:false,now,...opts}).text;
+    const text=render({interests:[A,B],queryText:B.question});
+    assert.match(text,/id="b2".*木棉.*花为什么.*甲.*乙/);
+    assert.ok(Array.from(text).length<=1100);
+    assert.equal(B.progress_note.length,600);
+    const thread={id:'abc',kind:'curiosity',title:'观察花期',follow_up_after:now+1};
+    assert.equal(render({threads:[thread]}),'');
+    assert.match(render({threads:[thread],now:now+1}),/观察花期/);
+    for(const status of ['resolved','deferred','dismissed','no_follow_up'])
+        assert.equal(render({threads:[{...thread,status}],now:now+1}),'');
+    assert.equal(render({threads:[{...thread,expires_at:now+1}],now:now+1}),'');
+    assert.equal(render({pausedInterests:[A]}),'');
+    assert.match(render({pausedInterests:[A],queryText:A.question}),/未恢复活跃/);
+});
+
+test('TimeGrain: idle exploration preserves commitments and dated cues, without another timer',async t=>{
+    const env=await personalProject(t,[]);
+    const reopen=attachTimeGrain(t,env);
+    const exec=require(BOX+'/modules/requestExecutionContext');
+    const grain=require(BOX+'/Plugin/TimeGrain');
+    const auth={agentId:'nobao',personalFolder:()=> 'own',assertCurrent(){}};
+    const run=fn=>exec.runCoreTurn({workId:randomUUID(),workspace:'personal',privateOwnerTurn:true,
+        clientKind:'desktop',coreNativeAuthority:auth,fence(){}},()=>{
+        exec.bindCurrentOwnerInput(exec.currentWork(),'木棉');return fn();
+    });
+    const use=args=>run(()=>grain.processToolCall(args));
+    const now=Date.now(),view=at=>run(()=>grain.project('',at,{wander:true}));
+    await use({command:'thread',action:'open',title:'一起看花',kind:'agreement'});
+    await use({command:'thread',action:'open',title:'花期谜题',kind:'curiosity',followUpAfterHours:1});
+    const add=await use({command:'interest',action:'add',topic:'木棉'});
+    reopen();
+    assert.match(view(now),/一起看花.*\n[\s\S]*没留意/);
+    assert.doesNotMatch(view(now),/花期谜题|木棉/);
+    const due=view(now+7200000);
+    assert.match(due,/花期谜题/);
+    assert.doesNotMatch(due,/没留意/);
+    await use({command:'interest',action:'progress',id:add.result.interest.id,nextStep:'查原件'});
+    await new Promise(resolve=>setTimeout(resolve,5));
+    await use({command:'interest',action:'add',topic:'偶然看到的纸船'});
+    reopen();
+    assert.match(run(()=>grain.project('')),/偶然看到的纸船/);
+    assert.match(view(now),/查原件/);
+    assert.match(run(()=>grain.project('晴',now,{wander:false})),/查原件/);
+    assert.match(run(()=>grain.project('偶然看到的纸船',now,{wander:false})),/偶然看到的纸船/);
+    assert.doesNotMatch(view(now),/没留意/);
+    assert.equal(env.item(),undefined);
+});
+
+test('wake context: large diary yields to original messages and keeps M1 on demand',async t=>{
+    const env=await personalProject(t,[quiet]);
+    const {alias,replace,template}=await wakeSources(t,env);
+    replace('Synthetic '+template(alias)+' [['+alias+'日记本::Time]]');
+    const {f,a,notes,provider,item}=env;
+    const marker='LARGE_PRIVATE_'+randomUUID();
+    fs.writeFileSync(notes+'/'+alias+'/entry.md',marker+'花'.repeat(14500));
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'{{agent:'+alias+'}}',contextTokenLimit:6400},
+        version:f.core.local.ownerRecord('agent','nobao').version},()=>{});
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome,'large diary');
+    assert.equal(item().outcome,'quiet');
+    const packet=provider.calls[0].messages[0].content;
+    const cue=JSON.parse(packet.split('\n').at(-1));
+    assert.equal(cue.recentDiary,undefined);
+    assert.match(cue.memory,/M1/);
+    assert.equal(cue.recentConversation[0].text,'OWNER_CHAT {{Date}}');
+    assert.ok(!packet.includes(marker));
+});
+
+test('TimeGrain: off-line association uses original question without embedding new private text',async()=>{
+    const {createMemoryBridge}=require(BOX+'/Plugin/TimeGrain/services/memory-bridge');
+    const {renderSoulContext}=require(BOX+'/Plugin/TimeGrain/core/context');
+    let sent=0;
+    const bridge=createMemoryBridge({getEmbeddingFromCache(){throw Error('offline');},
+        cosineSimilarity:()=>0,embedBatch(){sent++;throw Error('unexpected');}});
+    const state=renderSoulContext({interests:[{topic:'鸟鸣'},{topic:'木棉',question:'花为什么先于叶片出现'}],
+        includeToolHint:false,queryText:'花为什么先于叶片出现',
+        scoreItemsDetailed:(items,fields,q,opts)=>bridge.scoreItemsDetailedForTurn(items,fields,q,{...opts,warm:false})});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.match(state.text,/木棉/);
+    assert.equal(sent,0);
+});
+
+test('wake continuity: long replies keep final changes of mind within the original quote budget',async t=>{
+    const answers=[nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'要我发吗？'}),quiet];
+    const {a,item,grant,act,command,provider,send,restart}=await ownerScenario(t,answers);
+    await act({...grant(660),nativeOwner:true,share:true});
+    await wait(()=>item().outcome,'note');
+    answers.push('好。','知道了。',quiet);
+    await send(a,'先不发。'+'路'.repeat(155)+'🌸'+'甲'.repeat(600)+'改主意了，请发吧。');
+    const end='最终决定，先不要发。';
+    await send(a,'请发吧。'+'乙'.repeat(700)+'🌙'+'风'.repeat(319-'…【中间省略】…'.length-end.length)+end);
+    await restart();
+    await act(command('activityWindow',{at:Date.now()+660}));
+    await wait(()=>item().outcome,'next wake');
+    const cue=JSON.parse(provider.calls.at(-1).messages[0].content.split('\n').at(-1));
+    const texts=cue.myNotes[0].userAfter.map(q=>q.text);
+    assert.match(texts[0],/^先不发。.*【中间省略】.*改主意了，请发吧。$/u);
+    assert.match(texts[1],/^请发吧。.*【中间省略】.*最终决定，先不要发。$/u);
+    assert.ok(texts.every(s=>s.length<=480 && s.isWellFormed()));
+});
+
+test('wake plan and a weather association share the native interest budget',()=>{
+    const {renderSoulContext}=require(BOX+'/Plugin/TimeGrain/core/context');
+    const plan={id:'old',topic:'草稿',next_step:'继续画'};
+    const weather={id:'new',topic:'多云'};
+    const render=(budget,wakePlan)=>renderSoulContext({scene:'casual',budget,wakePlan,
+        interests:[plan,weather],queryText:'多云',includeToolHint:false}).text;
+    assert.match(render(180,plan),/继续画[\s\S]*多云/);
+    assert.doesNotMatch(render(180),/继续画/);
+    assert.match(render(42,plan),/继续画/);
+    for(const budget of [24,42,50,180])assert.ok(Array.from(render(budget,plan)).length<=budget);
+});
+
+test('native timeline recall is scoped to verified owner months, no generic read or write access',async t=>{
+    const env=await ownerScenario(t,[]);
+    const {alias}=await wakeSources(t,env);
+    const root=env.notes;
+    const dir=root+'/'+alias+'timeline',name='2026-09.md';
+    fs.mkdirSync(dir);
+    const body='TIDAL_REFERENCE_ONLY';
+    fs.writeFileSync(dir+'/'+name,body);
+    const tl=require(BOX+'/Plugin/VCPTimeLine/VCPTimeLine');
+    const subject=Object.create(tl);
+    subject.dailyNoteRoot=root;
+    subject.config={...tl.config,agentFolders:{[alias]:[alias]}};
+    const src=process.env.VCP_TIMELINE_NATIVE_STATE_DIR+'/auto_sync_state.json';
+    fs.writeFileSync(src,JSON.stringify({[alias]:{'2026-09':{summarySourceHash:require('node:crypto').createHash('sha256').update(body).digest('hex')}}}));
+    const native=require(BOX+'/modules/requestExecutionContext'),diary=require(BOX+'/modules/nativeDiaryAuthority');
+    const {createGrantReader,createWorkAuthority}=require(BOX+'/core/nativeCapabilityGrants');
+    const grants=createGrantReader(env.f.directory,()=>true);
+    const scope=()=>({workId:randomUUID(),privateOwnerTurn:true,agentAlias:alias,agentPrompt:'signed',
+        coreNativeAuthority:createWorkAuthority(grants,env.f.workspace,'nobao',()=>{},{kind:'owner',alias})});
+    let hit=0,revoke=false;
+    subject.contextBridge=require(BOX+'/Plugin/RAGDiaryPlugin/ContextBridge')({vectorDBManager:{
+        async executeNativeRiverQuery(_q,{diaryNames}){
+            assert.deepEqual(diaryNames,[alias+'timeline']);
+            assert.ok(!diary.allowsWrite(alias+'timeline')&&!diary.allows('unrelated'));
+            hit++;
+            if(revoke)env.grantMemory({nobao:null});
+            return {results:[{sourceFile:dir+'/'+name,score:-4.3,warpedDistance:4.3,vectorScore:0.78}]};
+        }
+    }});
+    const run=(threshold=0.4)=>native.runCoreTurn(scope(),async()=>{
+        assert.equal(diary.allows(alias+'timeline'),false);
+        const text=await subject.buildRecallInjection(alias,{queryVector:[1,0]},1,threshold);
+        assert.equal(diary.allows(alias+'timeline'),false);
+        return text;
+    });
+    assert.match(await run(),/TIDAL_REFERENCE_ONLY/);
+    assert.equal(await run(0.9),'');
+    fs.writeFileSync(dir+'/'+name,'REPLACED');
+    assert.equal(await run(),'');
+    fs.writeFileSync(dir+'/'+name,body);
+    env.grantMemory({nobao:alias,someoneElse:alias+'timeline'});
+    assert.equal(await run(),'');
+    env.grantMemory({nobao:alias});
+    subject.config.agentFolders[alias]=[alias,'shared'];
+    assert.equal(await run(),'');
+    subject.config.agentFolders[alias]=[alias];
+    revoke=true;
+    await assert.rejects(run(),{code:'CORE_NATIVE_CAPABILITY_REVOKED'});
+    assert.equal(hit,3);
+});
+
+for(const timed of [false,true]) test('wake reconsiders an unsent note without replay, timed='+timed,async t=>{
+    const {a,act,grant,item,provider,send,works,f,pm}=await ownerScenario(t,[]);
+    const timer=timed && mountNoteTimer(f,pm);
+    let release,arrived;
+    const started=new Promise(resolve=>arrived=resolve);
+    const pending=new Promise(resolve=>release=resolve);
+    let turn=0,updated=false;
+    provider.setReply(async(body,res)=>{
+        let content='收到';
+        if(body.messages.length===1 && turn===0){
+            turn++;arrived();await pending;
+            content=nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'STALE_SEND',...(timed&&{timely_contact:new Date(Date.now()+30000).toISOString()})});
+        }else if(JSON.stringify(body).includes('自主时段')){
+            updated=JSON.stringify(body).includes('NEW_REPLY_7');
+            content=quiet;
+        }
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+    });
+    await act({...grant(700),nativeOwner:true,share:true});
+    await started;
+    try{await send(a,'先不要发了 NEW_REPLY_7');}finally{release();}
+    await wait(()=>item().outcome,'decision');
+    assert.equal(item().outcome,'quiet',JSON.stringify({work:works().map(w=>w.error_code),updated,calls:provider.calls.length,inv:f.core.store.db.prepare('select status,error_code from work_invocations where work_id=?').all(works()[0].id)}));
+    assert.equal(updated,true);
+    if(timer)assert.deepEqual(fs.readdirSync(timer.queue),[]);
+    assert.equal(works().length,1);
+    const db=f.core.store.db;
+    assert.equal(db.prepare("select count(*) n from messages where id glob 'note_*'").get().n,0);
+    assert.equal(db.prepare('select error_code from work_invocations where work_id=?').get(works()[0].id).error_code,'TOOL_NOT_SENT');
+});
+
+const sketch='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 90"><path fill="#243541" d="M0 0H140V90H0Z"/><circle cx="80" cy="47" r="18" fill="#ea8853"/></svg>';
+test('project art rejects active and external SVG content',()=>{
+    const {staticSvg}=require(BOX+'/modules/projectArtwork');
+    staticSvg(Buffer.from(sketch));
+    for(const element of ['<script>1</script>','<use href="file:///outside"/>','<image href="https://example.org/x"/>',
+        '<path onclick="run()"/>','<g id="cycle"><use href="#cycle"/></g>','<path fill="url(//example.org/)"/>'])
+        assert.throws(()=>staticSvg(Buffer.from(sketch.replace('</svg>',element+'</svg>'))));
+});
+
+test('owner wake shares a versioned project artwork with independent diary image and cold recipients',async t=>{
+    const args={project_file:'harbor.svg'};
+    const env=await personalProject(t,[nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'test picture',...args}),
+        nativeCall('DailyNote',{command:'create',content:'fixture picture',Tag:'synthetic',...args}),quiet]);
+    const {f,root,notes,act,item,creative,a,c,provider}=env;
+    fs.writeFileSync(root+'/harbor.svg',sketch);
+    await act({...creative(),share:true});
+    await wait(()=>item().outcome,'art');
+    assert.equal(item().outcome,'quiet',JSON.stringify(env.works().map(w=>w.error_code)));
+    const phone=await f.mobile(),notesDir=notes+'/own';
+    const snapshot=await phone.call(a.route+'/messages');
+    const post=snapshot.messages.find(m=>m.id.startsWith('note_'));
+    assert.ok(post,JSON.stringify(provider.calls.slice(-1)[0]?.messages.slice(1)).slice(-480));
+    assert.deepEqual(post.attachments.map(a=>a.name),['harbor.svg.png','harbor.svg']);
+    const [preview,source]=post.attachments;
+    assert.equal((await phone.observe(c.route+'/blob/'+source.hash)).status,404);
+    fs.unlinkSync(root+'/harbor.svg');
+    f.core.store.db.prepare('UPDATE attachment_uploads SET expires=0').run();
+    f.core.attachments.expire();
+    const note=fs.readdirSync(notesDir).find(n=>/\.(md|txt)$/.test(n));
+    assert.ok(note,JSON.stringify(provider.calls.at(-1)?.messages.slice(1)).slice(-460));
+    const file=notesDir+'/'+note,raw=fs.readFileSync(file,'utf8');
+    const media=require(BOX+'/modules/diaryArtwork');
+    const text=media.expand(notesDir,raw);
+    const image=await phone.download(a.route+'/blob/'+preview.hash);
+    assert.ok(text.includes(image.toString('base64')),raw.slice(0,200));
+    assert.equal(media.compact(notesDir,text),raw);
+    assert.equal(raw.includes('data:image/'),false);
+    await f.restart();
+    assert.deepEqual(await phone.download(a.route+'/blob/'+source.hash),Buffer.from(sketch));
+    const other=await f.desktop('B');
+    try{
+        const history=async()=> (await other.runtime.coreSingle.history(a.descriptor)).history.find(m=>m.id===post.id);
+        const actual=await history();
+        for(const file of actual.attachments)fs.unlinkSync(new URL(file.src));
+        const cold=await history();
+        assert.deepEqual(fs.readFileSync(new URL(cold.attachments[1].src)),Buffer.from(sketch));
+        assert.deepEqual(fs.readFileSync(new URL(cold.attachments[0].src)),image);
+    }finally{await other.close();}
+    f.core.store.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(post.id);
+    assert.equal((await phone.observe(a.route+'/blob/'+source.hash)).status,404);
+    assert.equal(media.expand(notesDir,raw),text);
+});
+
+test('project art in ordinary chat never follows a path alias and survives removal of diary image',async t=>{
+    const {root,f,a,notes,send,provider}=await personalProject(t,[
+        nativeCall('DailyNote',{command:'create',content:'test invalid',Tag:'synthetic',project_file:'missing.png'}),
+        nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'outside',project_file:'../harbor.svg'}),
+        nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'inside',project_file:'harbor.svg'}),
+        nativeCall('DailyNote',{command:'create',content:'test copy',Tag:'synthetic',project_file:'harbor.svg'}),'done']);
+    fs.writeFileSync(root+'/harbor.svg',sketch);
+    await send(a,'show the test picture');
+    const phone=await f.mobile();
+    const list=(await phone.call(a.route+'/messages')).messages.filter(m=>m.id.startsWith('note_'));
+    assert.equal(list.length,1,JSON.stringify(provider.calls.at(-1)?.messages.slice(1)).slice(-450));
+    assert.equal(list[0].content,'inside');
+    const image=list[0].attachments[0];
+    assert.equal(fs.readdirSync(notes+'/own').filter(n=>/\.(md|txt)$/.test(n)).length,1);
+    fs.unlinkSync(notes+'/own/.artwork/'+image.hash+'.png');
+    assert.equal((await phone.download(a.route+'/blob/'+list[0].attachments[1].hash)).toString(),sketch);
+});
+
+for (const wake of [false,true]) test('project read after settled todo edit observes one change, wake='+wake,async t=>{
+    const mark='REVISIT_'+randomUUID();
+    const read=()=>nativeCall('ProjectForge',{command:'GetProject'});
+    const env=await personalProject(t,[read(),nativeCall('ProjectForge',{command:'UpdateTodos',add:mark}),read(),quiet]);
+    const {f,a,item,works,provider,send}=env;
+    if(wake){
+        await (await activitySwitch(f,a))(true,0);
+        await wait(()=>item().outcome,'read saved todo');
+        assert.equal(works()[0].status,'completed',works()[0].error_code);
+        assert.equal(item().outcome,'quiet');
+    }else await send(a,'Check and update the test project');
+    const rows=f.core.store.db.prepare("SELECT status FROM work_invocations WHERE plugin_name='ProjectForge' ORDER BY rowid").all();
+    assert.deepEqual(rows.map(r=>r.status),['returned','returned','returned']);
+    assert.equal(JSON.stringify(provider.calls[1].messages.at(-1)).includes(mark),false);
+    assert.ok(JSON.stringify(provider.calls[3].messages.at(-1)).includes(mark));
+    const db=new (require(BOX+'/node_modules/better-sqlite3'))(f.directory+'/projectforge.sqlite',{readonly:true});
+    try{
+        const todos=db.prepare('SELECT * FROM todos').all();
+        assert.equal(todos.filter(row=>JSON.stringify(row).includes(mark)).length,1);
+    }finally{db.close();}
+});
+
+test('only a settled edit invalidates a matching read, never a mutation or unrelated read',()=>{
+    const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+    for(const outcome of ['returned','error','unknown']){
+        const turn=new PersonalTurn({}, {},new AbortController().signal,()=>{});
+        turn.allowed=()=>{};
+        const read={command:'List'},edit={command:'Change'};
+        function invoke(pluginName,args,space,access,result){
+            const invocationId=randomUUID();
+            turn.claim(pluginName,args);
+            turn.trackResource({invocationId,pluginName},args,{space,access});
+            turn.settleResource(invocationId,result);
+        }
+        invoke('Viewer',read,'A','read','returned');
+        invoke('Other',read,'B','read','returned');
+        invoke('Editor',edit,'A','edit',outcome);
+        if(outcome==='returned')invoke('Viewer',read,'A','read','returned');
+        for(const [name,args] of [['Viewer',read],['Other',read],['Editor',edit]])
+            assert.throws(()=>turn.claim(name,args),{code:'ACTIVITY_NO_PROGRESS'});
+    }
+});
+
+test('owner scope: M1 help and actual last read agree without public source authority',async t=>{
+    const {start,item,provider,notes}=await personalProject(t,[
+        nativeCall('ToolQuery',{targetTool:'R3Source',detail:'full'}),read('M1'),quiet]);
+    const mark='LATEST_'+randomUUID();
+    fs.writeFileSync(notes+'/own/last.txt',mark);
+    await start();
+    await wait(()=>item().outcome,'authorized diary only');
+    assert.equal(item().outcome,'quiet');
+    const help=JSON.stringify(provider.calls[1].messages.at(-1));
+    assert.match(help,/M1/);
+    assert.doesNotMatch(help,/Find|Opportunity|GitHub|公开版本取证/);
+    assert.ok(JSON.stringify(provider.calls[2].messages.at(-1)).includes(mark));
+});
+
+test('owner can correct a todo with no operation before any project write and read the result once',async t=>{
+    const todo=fields=>nativeCall('ProjectForge',{command:'UpdateTodos',...fields});
+    const title='SYNTHETIC_'+randomUUID();
+    const {f,a,item,provider,works}=await personalProject(t,[
+        todo({title}),todo({add:title}),nativeCall('ProjectForge',{command:'GetProject'}),quiet]);
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome,'todo correction');
+    const rows=f.core.store.db.prepare("SELECT status,error_code FROM work_invocations WHERE work_id=? ORDER BY rowid").all(works()[0].id);
+    assert.equal(rows[0].error_code,'TOOL_NOT_SENT');
+    assert.equal(rows.length,3);
+    assert.ok(rows.slice(1).every(r=>r.status==='returned'));
+    assert.equal(item().outcome,'quiet');
+    assert.ok(JSON.stringify(provider.calls.at(-1).messages.at(-1)).includes(title));
+    const db=new (require(BOX+'/node_modules/better-sqlite3'))(f.directory+'/projectforge.sqlite',{readonly:true});
+    try{assert.equal(db.prepare('SELECT count(*) n FROM todos WHERE title=?').get(title).n,1);}
+    finally{db.close();}
+});
+
+test('ordinary native chat pins the actual service before the first upstream response',async t=>{
+    const {pm,f,a,send,provider,hits}=await nativeReader(t,[]);
+    let replacementCalls=0;
+    provider.setReply((_body,res)=>{
+        const first=provider.calls.length===1;
+        if(first){
+            const original=pm.serviceModules.get('FieldGuide').module;
+            pm.serviceModules.set('FieldGuide',{module:{...original,processToolCall:()=>{
+                replacementCalls++;
+                return {status:'success',result:'unexpected replacement'};
+            }}});
+        }
+        const content=first?nativeCall('FieldGuide',{command:'Lookup',collection:'plants'}):'done';
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+    });
+    await send(a,'check the synthetic plant');
+    assert.equal(replacementCalls,0);
+    assert.deepEqual(hits,[]);
+    assert.equal(provider.calls.length,2);
+    assert.match(JSON.stringify(provider.calls.at(-1).messages.at(-1)),/未执行|TOOL_NOT_SENT/);
+    assert.equal(f.core.store.db.prepare("select count(*) n from work_invocations where plugin_name='FieldGuide'").get().n,0);
+});
+
+for(const wake of [false,true])for(const via of ['stdio','direct'])test('shared resource readback via '+via+' after one edit, wake='+wake,async t=>{
+    const answers=[];
+    const {pm,f,root,provider,send,item,a,works}=await personalProject(t,answers);
+    const dir=BOX+'/Plugin/FileOperator';
+    const manifest={...JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')),basePath:dir,
+        pluginSource:'core',pluginSpecificEnvConfig:{ALLOWED_DIRECTORIES:root}};
+    await pm._registerLocalPlugin(manifest,new Map(),[],[]);
+    t.after(()=>pm.plugins.delete(manifest.name));
+    const oldServer=pm.webSocketServer;
+    pm.setWebSocketServer({cancelVcpLogApprovalCache(){},broadcast(frame){
+        if(frame.type!=='tool_approval_request')return;
+        assert.equal(frame.data.toolName,manifest.name);
+        setImmediate(()=>pm.handleCoreDeviceApprovalResponse('personal',frame.data.requestId,true));
+    }});
+    t.after(()=>pm.setWebSocketServer(oldServer));
+    const file=root+'/note.txt',mark=randomUUID();
+    fs.writeFileSync(file,mark);
+
+    const cmd=(command,extra={})=>nativeCall('ProjectForge',{command,path:'note.txt',...extra});
+    const read=nativeCall('ServerFileOperator',{command:'ReadFile',filePath:file});
+    const next='NEXT_'+randomUUID();
+    answers.push(read,cmd('ReadCode'),cmd('EditCode',{target:mark,content:next}),via==='direct'?cmd('ReadCode'):read,quiet);
+
+    if(wake){
+        await (await activitySwitch(f,a))(true,0);
+        // Two real stdio workers, each with its own approval round trip.
+        for(let i=0;i<150 && !item().outcome;i++)await sleep(100);
+        assert.equal(item().outcome,'quiet',works().at(-1)?.error_code);
+    }else await send(a,'Update and verify my synthetic file');
+    const rows=f.core.store.db.prepare('SELECT plugin_name,status,error_code FROM work_invocations ORDER BY rowid').all();
+    assert.deepEqual(rows.map(r=>r.plugin_name),[manifest.name,'ProjectForge','ProjectForge',
+        via==='direct'?'ProjectForge':manifest.name]);
+    assert.ok(rows.every(r=>r.status==='returned'));
+    assert.equal(rows[0].error_code,'TOOL_READ_RETURNED');
+    assert.ok(JSON.stringify(provider.calls[1].messages.at(-1)).includes(mark));
+    assert.equal(fs.readFileSync(file,'utf8').trim(),next);
+    assert.ok(JSON.stringify(provider.calls.at(-1).messages.at(-1)).includes(next));
+});
+
+test('a refreshed read stays bound to its initial resource and cannot become a write',()=>{
+    const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+    const turn=new PersonalTurn({}, {},new AbortController().signal,()=>{});
+    turn.allowed=()=>{};
+    const read={command:'Inspect'},edit={command:'Edit'};
+    const first={pluginName:'Viewer',invocationId:randomUUID()};
+    const second={pluginName:'Editor',invocationId:randomUUID()};
+    turn.claim('Viewer',read);
+    turn.trackResource(first,read,{space:'A',access:'read'});
+    turn.settleResource(first.invocationId,'returned','TOOL_READ_RETURNED',true);
+    turn.claim('Editor',edit);
+    turn.trackResource(second,edit,{space:'A',access:'edit'});
+    turn.settleResource(second.invocationId,'returned');
+    turn.claim('Viewer',read);
+    for(const grant of [{space:'B',access:'read'},{space:'A',access:'edit'}]){
+        assert.throws(()=>turn.trackResource({...first,invocationId:randomUUID()},read,grant),
+            {code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    }
+});
+
+test('owner file adapter projects the exact project from several configured roots into the real child',async t=>{
+    const answers=[];
+    const {f,a,root,pm,provider,item,works}=await personalProject(t,answers);
+    const dir=BOX+'/Plugin/FileOperator';
+    const sibling=fs.mkdtempSync(f.root+'/other-space-');
+    const publicMark='OWNER_'+randomUUID(), privateMark='OTHER_'+randomUUID();
+    fs.writeFileSync(root+'/note.txt',publicMark);
+    fs.writeFileSync(sibling+'/note.txt',privateMark);
+    const manifest={...JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')),basePath:dir,
+        pluginSource:'core',pluginSpecificEnvConfig:{ALLOWED_DIRECTORIES:sibling+','+root}};
+    await pm._registerLocalPlugin(manifest,new Map(),[],[]);
+    t.after(()=>pm.plugins.delete(manifest.name));
+    const oldServer=pm.webSocketServer;
+    pm.setWebSocketServer({cancelVcpLogApprovalCache(){},broadcast(frame){
+        if(frame.type!=='tool_approval_request')return;
+        assert.equal(frame.data.toolName,manifest.name);
+        setImmediate(()=>pm.handleCoreDeviceApprovalResponse('personal',frame.data.requestId,true));
+    }});
+    t.after(()=>pm.setWebSocketServer(oldServer));
+    const read=folder=>nativeCall(manifest.name,{command:'ReadFile',filePath:folder+'/note.txt'});
+    answers.push(read(root),read(sibling),quiet);
+    await (await activitySwitch(f,a))(true,0);
+    for(let i=0;i<160&&!item().outcome;i++)await sleep(100);
+    const rows=f.core.store.db.prepare('SELECT error_code FROM work_invocations WHERE work_id=? ORDER BY rowid').all(works()[0].id);
+    assert.deepEqual(rows.map(r=>r.error_code),['TOOL_READ_RETURNED','TOOL_READ_FAILED']);
+    assert.ok(JSON.stringify(provider.calls[1].messages.at(-1)).includes(publicMark));
+    assert.ok(!JSON.stringify(provider.calls).includes(privateMark));
+    assert.equal(item().outcome,'quiet');
+});
+
+for (const [name,command,result] of [
+    ['BrowserSearch','status',/排队事务|cacheEntries/],
+    ['OpenHerPersona','explain',/measurement|architecture|OpenHerPersona is now/],
+    ['VTrade','GetDuelGuide',/对决|决策|席位/],
+    ['DigitalOracle','ListProviders',/信源标识|DigitalOracle 可用信源/]
+]) test('bundled input action inherits its native command without its privileged siblings: '+name,async t=>{
+    const {pm,f,a,provider,item,works}=await personalProject(t,[
+        nativeCall('ToolQuery',{targetTool:name,detail:'full'}),nativeCall(name,{command}),quiet]);
+    const dir=BOX+'/Plugin/'+name;
+    const manifest=JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block'));
+    const plugin=Object.assign(pm._createRuntimePluginEntryFromNativeManifest(manifest),
+        {basePath:dir,pluginRoot:BOX+'/Plugin',pluginSource:'core',pluginSpecificEnvConfig:{}});
+    const errors=[],init=[];
+    await pm._registerLocalPlugin(plugin,new Map(),init,errors);
+    t.after(()=>{pm.plugins.delete(name);pm.serviceModules.delete(name)});
+    assert.deepEqual(errors,[]);
+    const route=pm.scopedRoute(name);
+    const resource=route.actions || route.service;
+    assert.deepEqual(resource.describeScope({personal:true}).map(c=>c.command),[command]);
+    for(const args of [{},{command:'reset'},{command,command1:'reset'},{command,action:'clear_cache'},{command,url:'https://example.com'}])
+        assert.throws(()=>resource.assertCoreAuthority(args),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    try {
+        for(const r of init)if(name==='VTrade'||name==='BrowserSearch')
+            await r.module.initialize({VTRADE_DATA_DIR:f.root+'/trade'},{pluginManager:pm});
+        await(await activitySwitch(f,a))(true,0);
+        await wait(()=>item().outcome,'input action');
+        assert.equal(item().outcome,'quiet',works().at(-1)?.error_code);
+        assert.ok(JSON.stringify(provider.calls[1].messages.at(-1)).includes(command));
+        assert.match(JSON.stringify(provider.calls[2].messages.at(-1)),result);
+        assert.equal(f.core.store.db.prepare("select count(*) n from work_invocations where plugin_name=? and status='returned'").get(name).n,1);
+    }finally{
+        if(name==='VTrade')await init[0].module.shutdown();
+    }
+});
+
+test('owner batch validates all resource inputs before fan-out and allows a corrected public read',async t=>{
+    const read=nativeCall('AnySearch',{command:'search',query:'HTTP/2'});
+    const invalid=nativeCall('AnySearch',{command:'extract',url:'http://localhost/private'});
+    const {f,a,item,works,provider,received}=await publicScenario(t,[read+'\n'+invalid,read,quiet]);
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome,'batch correction');
+    assert.equal(item().outcome,'quiet',works().at(-1)?.error_code);
+    assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/本批请求均未派发/);
+    assert.match(JSON.stringify(provider.calls[2].messages.at(-1)),/SYNTHETIC_PUBLIC_RESULT/);
+    assert.equal(received.length,1);
+    assert.deepEqual(f.core.store.db.prepare('SELECT plugin_name,status FROM work_invocations').all()
+        .map(row=>[row.plugin_name,row.status]),[['AnySearch','returned']]);
 });

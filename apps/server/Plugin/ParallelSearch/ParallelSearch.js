@@ -56,6 +56,16 @@ function normalizeArguments(input) {
     return { name, arguments: args };
 }
 
+// Pin every SDK request (including discovery) to the authorized endpoint.
+function publicFetch(fetchImpl) {
+    return (url, init = {}) => {
+        const headers = new Headers(init.headers);
+        if (String(url) !== ENDPOINT || ['authorization','proxy-authorization','cookie'].some(k => headers.has(k)))
+            throw new Error('匿名检索仅允许原始公开入口。');
+        return fetchImpl(url, {...init, redirect:'error'});
+    };
+}
+
 async function processRequest(input, { fetch: fetchImpl = globalThis.fetch } = {}) {
     const params = normalizeArguments(input);
     const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
@@ -63,7 +73,7 @@ async function processRequest(input, { fetch: fetchImpl = globalThis.fetch } = {
     const client = new Client({ name: 'VCPToolBox-ParallelSearch', version: '1.0.0' });
     const transport = new StreamableHTTPClientTransport(new URL(ENDPOINT), {
         requestInit: { headers: { 'User-Agent': USER_AGENT } },
-        fetch: fetchImpl
+        fetch: process.env.VCP_PUBLIC_ANONYMOUS === '1' ? publicFetch(fetchImpl) : fetchImpl
     });
     const options = { signal: AbortSignal.timeout(TIMEOUT_MS), timeout: TIMEOUT_MS };
     // SDK 初始化通知不使用 request options；总截止时间也必须中止传输。
@@ -101,4 +111,4 @@ if (require.main === module) {
     })();
 }
 
-module.exports = { processRequest, normalizeArguments, ENDPOINT, USER_AGENT };
+module.exports = { processRequest, normalizeArguments, ENDPOINT, USER_AGENT, publicFetch };

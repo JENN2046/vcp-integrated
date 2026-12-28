@@ -266,6 +266,20 @@ test('I6: an unreadable grant pauses dispatch, preserves ordinary chat and is ch
     assert.equal(works().length,1);
 });
 
+test('signed inbox freezes the topic author limits before dispatch without changing the grant',async t=>{
+    const {f,provider,current,dir,tick,works}=await waiting(t,1);
+    const before=structuredClone(current().progress.policy);
+    await f.define({ownerId:'nobao',topicId:'a',config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',
+        maxOutputTokens:5700,contextTokenLimit:91000}});
+    await fs.writeFile(dir+'/fixture.md','Synthetic source');
+    tick();
+    await wait(()=>current().progress.state==='delivered','signed inbox');
+    assert.deepEqual(current().progress.policy,before);
+    assert.deepEqual(JSON.parse(works()[0].frozen_config_json).authorLimits,{maxOutputTokens:5700,contextTokenLimit:91000});
+    assert.equal(provider.calls.at(-1).max_tokens,5700);
+    assert(!Object.hasOwn(provider.calls.at(-1),'contextTokenLimit'));
+});
+
 test('one signed inbox survives restart, merges wakeups, appends one reply and never invents a user turn',async t=>{
     const {provider,f,a,dir,info,current,works,mount,call,tick}=await waiting(t);
     const input='交付日期待确认';
@@ -650,7 +664,7 @@ test('public investigation recovers a malformed outstanding request after tool u
     assert.equal(current().state,'delivered');
     assert.deepEqual(current().last.refs.map(r=>r.name),['alpha.js']);
     assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations').get().n,1);
-    assert.match(JSON.stringify(provider.calls.at(-1).messages),/没有执行/);
+    assert.match(JSON.stringify(provider.calls.at(-1).messages),/工具未执行/);
 });
 
 test('public investigation retains a cited report suggestion, never creates another responsibility and respects expiry',async t=>{
@@ -979,14 +993,15 @@ test('reviewed public baseline: old grants keep their signed guide for renewal a
         assert.deepEqual(policy({...common,until:1234},signed,manager),{...signed,until:1234});
     }
     const pending={head,base:null,phase:'draft'};
-    const engine={load:()=>({p:{policy:old,pending},goal:'公开版本'}),root:f.root};
+    const limits={contextTokenLimit:32000,max_tokens:3200};
+    const engine={load:()=>({p:{policy:old,pending},goal:'公开版本',limits}),root:f.root};
     const investigation=new Investigation(engine,{},new AbortController().signal,()=>{});
     const packet=await investigation.packet();
     assert.doesNotMatch(packet.messages[0].content,/首次建立基线/);
     assert.equal(JSON.parse(packet.messages[1].content).changedCount,0);
 
     const base='b'.repeat(40);
-    engine.load=()=>({p:{policy:current,pending:{...pending,base}},goal:'公开版本'});
+    engine.load=()=>({p:{policy:current,pending:{...pending,base}},goal:'公开版本',limits});
     const followup=new Investigation(engine,{},new AbortController().signal,()=>{});
     followup.tree.catalog=async()=>({entries:new Map(),changed:['beta.md']});
     const data=JSON.parse((await followup.packet()).messages[1].content);
@@ -1086,19 +1101,58 @@ test('I5: returning to a previously published version does not run or publish tw
     assert.equal((await call(a,'messages')).messages.length,4);
 });
 
+test('public investigation keeps reading past eight files and 160 KB while evidence fits',async()=>{
+    const {Investigation}=require(BOX+'/modules/commitments/investigation');
+    const turn=new Investigation({root:'/not-used',core:{store:{unresolved:()=>false}},store:{save(){}}},{},new AbortController().signal,()=>{});
+    const p={pending:{},policy:{method:'public-tree-v1'}};
+    turn.assert=()=>({p,item:{}});
+    turn.catalog={entries:new Map(Array.from({length:10},(_,i)=>[i+'.js',String(i)]))};
+    turn.tree.read=async()=> 'evidence';
+    turn.budget=require(BOX+'/modules/contextBudget').createBudgetGuard({mode:'enforce',limit:128000});
+    turn.beginBatch([{role:'system',content:'a'.repeat(165000)},{role:'assistant',content:'read'}]);
+    for (const path of turn.catalog.entries.keys()){
+        const result=await turn.use({command:'Read',path});
+        assert(!result.guidance);
+        assert.deepEqual(result.lines,[[1,'evidence']]);
+    }
+    assert.equal(p.pending.refs.length,10);
+    assert.match(turn.correction(),/修正未执行/);
+    assert.equal(turn.correction(),null);
+});
+
+test('public investigation previews native compaction without mutating the actual transcript',()=>{
+    const {Investigation}=require(BOX+'/modules/commitments/investigation');
+    const turn=new Investigation({root:'/not-used'},{},new AbortController().signal,()=>{});
+    turn.budget=require(BOX+'/modules/contextBudget').createBudgetGuard({mode:'enforce',limit:3000});
+    const messages=[{role:'user',content:'goal'},{role:'assistant',content:'read'},
+        {role:'user',content:'<!-- VCP_TOOL_PAYLOAD -->\nResults: '+'a'.repeat(15000)+'\n<!-- VCP_TOOL_PAYLOAD_END -->'},
+        {role:'assistant',content:'follow up'}];
+    turn.beginBatch(messages);
+    assert(turn.reserve({path:'next.js'}));
+    assert(messages[2].content.length>15000);
+    assert(turn.batch.messages[2].content.length<15000);
+    assert.equal(turn.batch.messages.at(-1),messages.at(-1));
+    turn.beginBatch([{role:'assistant',content:'a'.repeat(15000)}]);
+    assert(!turn.reserve({path:'next.js'}));
+});
+
 test('I6: concurrent reads leave room for a conclusion and cannot claim withheld lines',async()=>{
     const {Investigation}=require(BOX+'/modules/commitments/investigation');
     const turn=new Investigation({root:'/not-used',store:{save(){}}},{},new AbortController().signal,()=>{});
     const p={pending:{},policy:{method:'public-tree-v1'}};
     turn.assert=()=>({p,item:{}});
-    turn.usedBytes=109000;
+    const budget=require(BOX+'/modules/contextBudget');
+    const cost=budget.estimateMessageTokens({role:'tool',content:JSON.stringify({
+        path:'second.js',blob:'b',total:1,lines:[[1,'evidence'.repeat(20)]]})});
+    turn.budget=budget.createBudgetGuard({mode:'enforce',limit:cost+10});
+    turn.beginBatch([{role:'assistant',content:'read'}]);
     turn.catalog={entries:new Map([['first.js','a'],['second.js','b']])};
     turn.tree.read=async()=> 'evidence'.repeat(20);
     const rows=await Promise.all(['first.js','second.js'].map(path=>turn.use({command:'Read',path})));
     assert.equal(rows.filter(r=>r.lines?.length===1).length,1);
     assert.equal(rows.filter(r=>r.read===false).length,1);
     assert.deepEqual(p.pending.refs.map(r=>r.name),[rows.find(r=>r.lines).path]);
-    assert(turn.usedBytes<=110000);
+    assert(turn.pendingTokens<=turn.budget.limit);
     const changes=turn.seen.size;
     assert.equal((await turn.use({command:'Read',path:'second.js'})).read,false);
     assert.equal(turn.seen.size,changes);
@@ -1188,6 +1242,10 @@ test('native delegation runs real ProjectForge, reads before editing and verifie
     const {root,cmd}=await forgeSpace(t,f);
     await fs.writeFile(root+'/answer.cjs','module.exports=15;\n');
     await fs.writeFile(root+'/answer.test.cjs',"require('node:test')('result',()=>require('node:assert').equal(require('./answer.cjs'),16));\n");
+    // This isolated owner has no desktop environment reporter. Request
+    // the native scoped card explicitly instead of assuming it is auto-injected.
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'Fixture {{VCPProjectForge}}'}},()=>{});
     scripted(provider,[cmd('ReadCode',{path:'answer.cjs'}),'已读']);
     const before=provider.calls.length;
     const read=await send(a,'读取当前工程文件');
@@ -1959,6 +2017,9 @@ test('I12: a quiet model may decline weak signals without manufacturing tool act
 test('I19: same Agent reads the same ProjectForge revision in chat and after a real workspace outage',async t=>{
     const {f,a,provider,send,control}=await setup(t,true,'review-model');
     const {root,cmd}=await forgeSpace(t,f);
+    // No desktop reporter in this fixture. Ask the native prompt renderer for both cards.
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'Fixture {{VCPToolCallFormat}} {{VCPProjectForge}}'}},()=>{});
     const id=randomUUID(),marker=randomUUID(),file='receipt.md';
     const read=cmd('ReadCode',{path:file});
     await fs.writeFile(root+'/'+file,marker);
@@ -1997,6 +2058,9 @@ test('I19: same Agent reads the same ProjectForge revision in chat and after a r
 test('I11: ordinary desktop reads a fresh original with the native protocol and no edit grant',async t=>{
     const {provider,f,a,send}=await setup(t,true,'review-model');
     const {root,cmd}=await forgeSpace(t,f);
+    // No desktop reporter in this fixture. Ask the native prompt renderer for both cards.
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'Fixture {{VCPToolCallFormat}} {{VCPProjectForge}}'}},()=>{});
     const marker=randomUUID();
     await fs.writeFile(root+'/facts.md',marker);
     scripted(provider,[cmd('ReadCode',{path:'facts.md'}),'已核对。']);
@@ -3951,7 +4015,7 @@ test('existing public grants never inherit new peers or a substituted source rou
 
 test('new public investigations use the topic output budget and close a full evidence window once',async t=>{
     const {provider,f,a,send,control}=await setup(t,true);
-    await f.define({ownerId:'nobao',topicId:'a',config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',maxOutputTokens:64000}});
+    await f.define({ownerId:'nobao',topicId:'a',config:{name:'Nobao',model:'synthetic',systemPrompt:'Synthetic.',contextTokenLimit:49000,maxOutputTokens:64000}});
     researchFixture(t,f);
     const messageId=await send(a,'核对公开版本。');
     const operationId=randomUUID(),research={until:Date.now()+60000};
@@ -3959,7 +4023,8 @@ test('new public investigations use the topic output budget and close a full evi
     const reserve=Investigation.prototype.reserve;
     let batches=0;
     t.mock.method(Investigation.prototype,'reserve',function(value){
-        if(++batches===2)this.usedBytes=110000;
+        assert.equal(this.budget.limit,49000);
+        if(++batches===2)return reserve.call(this,'大'.repeat(150000));
         return reserve.call(this,value);
     });
     scripted(provider,[requestTool('Read',{path:'alpha.js'}),requestTool('Read',{path:'beta.md'}),'依据 alpha.js 的原文，其他部分未核实。']);
@@ -4383,4 +4448,58 @@ test('R3 signed workspace routes preserve the native Chinese reviewer label', as
     await wait(()=>current().state==='delivered','reviewed delivery');
     assert.equal(current().policy.review.model,'独立复核-二');
     assert.equal(provider.calls.at(-1).model,'独立复核-二');
+});
+
+for(const limit of [0,2])test('signed research honors native correction allowance '+limit+' and quotes examples without dispatch',async t=>{
+    const {provider,f,a,control,send}=await setup(t,true);
+    researchFixture(t,f);
+    f.core.runner.chat.config.maxProtocolCorrectionRetries=limit;
+    const messageId=await send(a,'核对原件并引用示例。'),id=randomUUID();
+    const read=path=>requestTool('Read',{path});
+    const malformed=path=>read(path).replace('<<<[END_TOOL_REQUEST]>>>','line:invalid\n<<<[END_TOOL_REQUEST]>>>');
+    scripted(provider,[malformed('alpha.js'),read('alpha.js'),malformed('beta.md'),read('beta.md'),
+        '已查看两份原件。示例\n```text\n'+read('alpha.js')+'\n```']);
+    await control(a,{kind:'accept',operationId:id,expected:0,messageId,research:{until:Date.now()+120000}});
+    const current=()=>f.core.commitments.store.get('nobao',id).progress;
+    await wait(()=>['delivered','unknown','blocked'].includes(current().state),'signed correction');
+    assert.equal(provider.calls.length,limit?6:2);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations').get().n,limit);
+    if(limit){
+        assert.equal(current().state,'delivered');
+        assert.match(provider.calls.at(-2).messages.at(-1).content,/系统纠错提示/);
+        assert.deepEqual(current().last.refs.map(r=>r.name),['alpha.js','beta.md']);
+    }else assert.equal(current().last,undefined);
+});
+
+test('native delegation: FC and ToolQuery share a read-only catalog, help cannot count as evidence',async t=>{
+    const {provider,f,a,send,control}=await setup(t,true,'review-model');
+    const {root,cmd}=await forgeSpace(t,f);
+    const manager=f.core.runner.chat.config.pluginManager;
+    const query=require(BOX+'/Plugin/ToolQuery');
+    query.initialize({},{pluginManager:manager});
+    manager.plugins.set('ToolQuery',JSON.parse(await fs.readFile(BOX+'/Plugin/ToolQuery/plugin-manifest.json.block')));
+    manager.serviceModules.set('ToolQuery',{module:query});
+    t.after(()=>{manager.plugins.delete('ToolQuery');manager.serviceModules.delete('ToolQuery');});
+    await fs.writeFile(root+'/value.cjs','module.exports=836;');
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'{{InfCatalog}} {{VCPToolCallFormat}} {{VCPDynamicTools}}'}},()=>{});
+    const rules=f.core.local.ruleAuthoring;
+    rules.ensureDeployed();
+    rules.apply({action:'override',base:rules.snapshot(true).base,owner:{type:'agent',id:'nobao'},
+        key:'official:builtin_hosted_native_fc',value:true},()=>{});
+    const messageId=await send(a,'读取 value.cjs。'),operationId=randomUUID();
+    const before=provider.calls.length;
+    const help=requestTool('full',{targetTool:'ProjectForge'}).replace('R3Source','ToolQuery');
+    scripted(provider,[help,cmd('ReadCode',{path:'value.cjs'}),'读到 836 [E1]',decision('pass','已核实','none',['E1'])]);
+    await control(a,{kind:'accept',messageId,operationId,expected:0,native:{access:'read',watch:false,until:Date.now()+90000}});
+    const current=()=>f.core.commitments.store.get('nobao',operationId).progress;
+    await until(()=>['delivered','blocked','unknown','invalidReview'].includes(current().state));
+    const [first,next]=provider.calls.slice(before);
+    assert.equal(first.tools[0].function.name,'vcptools');
+    assert.doesNotMatch(JSON.stringify(first.messages),/只能使用 VCP 文本协议|EditCode|RunExperiment|CreateFile|\{\{InfCatalog/);
+    const answer=JSON.stringify(next.messages.slice(first.messages.length));
+    assert.match(answer,/ReadCode/);
+    assert.doesNotMatch(answer,/EditCode|RunExperiment|CreateFile/);
+    assert.equal(current().state,'delivered');
+    assert.deepEqual(current().last.refs.map(r=>r.name.split('#')[0]),['ProjectForge']);
 });

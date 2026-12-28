@@ -46,7 +46,7 @@ function launch(vault,layout) {
         KNOWLEDGEBASE_ROOT_PATH: host + '/diary', KNOWLEDGEBASE_STORE_PATH: host + '/vector',
         WhitelistEmbeddingModel: 'gemini-embedding-2', VECTORDB_DIMENSION: '3072', TDB_KNOWLEDGE_ENABLED: 'false',
         MultiModalModel: model, MultiModalPrompt: 'Describe both colors and layout of this synthetic test pattern in English in at least 30 words.',
-        ApiRetries: '1', MaxVCPLoopNonStream: '5', MaxVCPLoopStream: '5'
+        ApiRetries: '1'
     };
     // A provisioner may expose only the private receiver, never the writer or source.
     const receiver=path.join(host,'r3rx');

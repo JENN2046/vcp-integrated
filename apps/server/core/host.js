@@ -84,6 +84,7 @@ function startCoreHost({ app, r3AdminTlsIngress, dailyAdminSocket, chat, listenH
                 observe: (key, type, value) => core.runner.publish(key, type, value),
                 canDispatch: () => !core.runner.draining
             });
+            core.runner.timedTasks = core.timedTasks;
             core.runner.scheduleTimed = (work, task, requestId) => core.timedTasks.scheduleNative(work, task, requestId);
         }
     }

@@ -1015,6 +1015,35 @@ function replaceTimeVariables(processedText, now = new Date(), DEBUG_MODE = fals
     return processedText;
 }
 
+// VCPToolBox 2e751272 Inf placeholders share the request's scoped catalog.
+// Expand only placeholders in the original input, never in tool examples.
+function expandToolDescriptions(text, scope, context={}) {
+    const global=context.expandedGlobalPlaceholders || new Set();
+    const local=context.expandedVcpTools || new Set();
+    let inf, full;
+    return text.replace(/\{\{((Inf|VCP)[^{}\r\n]+)\}\}/g,(match,key,kind)=>{
+        // Both R3 packets already include this exact catalog. Keep explicit
+        // single/full contracts but do not repeat the automatic directory.
+        if (scope.tools && key==='InfCatalog') return '';
+        if (kind==='VCP' && context.compactOnly) return match;
+        const all=key===kind+'AllTools', catalog=key==='InfCatalog';
+        const seen=all||catalog?global:local;
+        if(seen.has(key))return '';
+        let value;
+        if(catalog)value=scope.getInfCatalogText?.() || '当前无可用工具目录。';
+        else{
+            const compact=kind==='Inf';
+            const cards=compact ? (inf??=scope.getIndividualInfDescriptions?.()||new Map())
+                : (full??=scope.getIndividualPluginDescriptions?.()||new Map());
+            value=all ? [...cards.values()].join(compact?'\n\n':'\n\n---\n\n') ||
+                (compact?'没有可用的 Inf 工具契约信息':'没有可用的VCP工具描述信息') : cards.get(key);
+        }
+        if(!value)return match;
+        seen.add(key);
+        return value;
+    });
+}
+
 async function replaceOtherVariables(text, model, role, context) {
     const { pluginManager, cachedEmojiLists, DEBUG_MODE } = context;
     if (text == null) return '';
@@ -1170,7 +1199,8 @@ async function replaceOtherVariables(text, model, role, context) {
         }
 
         const toolScope = pluginManager.requestToolScope?.() || pluginManager;
-        const individualPluginDescriptions = toolScope.getIndividualPluginDescriptions();
+        // The isolated workspace packet carries its own scoped tools and syntax.
+        if (toolScope.tools) processedText=processedText.replace(/\{\{VCP(?:ToolCallFormat|DynamicTools)\}\}/g,'');
         // Send exactly one syntax guide, selected from the actual request.
         if (processedText.includes('{{VCPToolCallFormat}}')) {
             const format = context.hostedNativeFc
@@ -1198,46 +1228,7 @@ async function replaceOtherVariables(text, model, role, context) {
                 }
             }
         }
-        if (individualPluginDescriptions && individualPluginDescriptions.size > 0) {
-            for (const [placeholderKey, description] of individualPluginDescriptions) {
-                const fullPlaceholder = `{{${placeholderKey}}}`;
-                if (!processedText.includes(fullPlaceholder)) continue;
-
-                // 🔒 工具占位符去重：跨消息只展开一次
-                if (context.expandedVcpTools && context.expandedVcpTools.has(placeholderKey)) {
-                    if (DEBUG_MODE) {
-                        console.log(`[ToolGuard] 工具占位符 ${fullPlaceholder} 已在之前消息中展开，跳过重复展开`);
-                    }
-                    processedText = processedText.replaceAll(fullPlaceholder, '');
-                    continue;
-                }
-
-                const replacement = description || `[${placeholderKey} 信息不可用]`;
-                processedText = replaceFirstPlaceholder(processedText, fullPlaceholder, replacement);
-
-                if (context.expandedVcpTools) {
-                    context.expandedVcpTools.add(placeholderKey);
-                }
-            }
-        }
-
-        if (processedText.includes('{{VCPAllTools}}')) {
-            if (context.expandedGlobalPlaceholders && context.expandedGlobalPlaceholders.has('VCPAllTools')) {
-                processedText = processedText.replaceAll('{{VCPAllTools}}', '');
-            } else {
-                const vcpDescriptionsList = [];
-                if (individualPluginDescriptions && individualPluginDescriptions.size > 0) {
-                    for (const description of individualPluginDescriptions.values()) {
-                        vcpDescriptionsList.push(description);
-                    }
-                }
-                const allVcpToolsString = vcpDescriptionsList.length > 0 ? vcpDescriptionsList.join('\n\n---\n\n') : '没有可用的VCP工具描述信息';
-                processedText = replaceFirstPlaceholder(processedText, '{{VCPAllTools}}', allVcpToolsString);
-                if (context.expandedGlobalPlaceholders) {
-                    context.expandedGlobalPlaceholders.add('VCPAllTools');
-                }
-            }
-        }
+        processedText=expandToolDescriptions(processedText,toolScope,context);
 
         if (process.env.PORT) {
             const portVal = String(process.env.PORT);
@@ -1344,6 +1335,7 @@ module.exports = {
     // 导出主函数，并重命名旧函数以供内部调用
     replaceAgentVariables: resolveAllVariables,
     replaceOtherVariables,
+    expandToolDescriptions,
     replaceTimeVariables,
     injectStaticPluginPlaceholders,
     injectStaticPluginPlaceholdersInMessages,

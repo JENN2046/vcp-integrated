@@ -12,6 +12,11 @@ const core = {
     VCP_CORE_DATA_DIR: path.join(host, 'core'), VCP_CORE_REMOTE_ORIGIN: origin,
     VCP_CORE_MODE: 'remote', VCP_CORE_WORKSPACE: cloud?'cloudnext':'cold3'
 };
+// Both launchers construct a clean child environment. Leave unset values
+// to the native server's config.env and handler defaults.
+for (const key of ['MaxVCPLoopStream', 'MaxVCPLoopNonStream']) {
+    if (process.env[key] !== undefined) core[key] = process.env[key];
+}
 const testPort = Number(process.env.R11_TEST_PORT);
 const qa = Number.isInteger(testPort) && testPort >= 1024 && testPort <= 65535;
 if(cloud && (qa || tls!==20156 || http!==20157 || root!==require('../../cloud/volumes.cjs').root))throw Error('CLOUD_INSTANCE_MISMATCH');

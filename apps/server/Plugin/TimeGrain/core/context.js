@@ -46,6 +46,30 @@ function clampChars(str, maxChars) {
   return `${chars.slice(0, maxChars).join('')}…`;
 }
 
+// Fit a *reference* to one interest, never mutate or summarize its source.
+// Keep the ID usable even when the rest of the card has to be shortened.
+function interestLine(item, remaining) {
+  const header = '【最近在琢磨的事】\n· ';
+  const id = item.id ? `id="${item.id}" ` : '';
+  const fields = [['', item.topic], [' 问：', item.question],
+    [' 进展：', item.progress_note], [' 下一步：', item.next_step]].filter(([,v]) => v);
+  const room = remaining - charLength(header + id + fields.map(([label]) => label).join(''));
+  // If even a short excerpt won't fit, try the next complete reference.
+  const minimum = fields.reduce((n,[,v])=>n+Math.min(8,charLength(v)),0);
+  if (!fields.length || room < minimum) return '';
+  // Short fields donate their unused space to longer ones.
+  let free = room;
+  const parts = [];
+  const ordered = fields.map(([label, v], i) => ({label,v,i})).sort((a,b)=>charLength(a.v)-charLength(b.v));
+  ordered.forEach(({label,v,i},n)=>{
+    const share = Math.floor(free / (fields.length - n));
+    const text = charLength(v) <= share ? v : clampChars(v, share - 1);
+    parts[i] = label + text;
+    free -= charLength(text);
+  });
+  return header + id + parts.join('');
+}
+
 function formatThreadLine(thread) {
   const tag = thread.kind === 'agreement'
     ? '约定'
@@ -74,8 +98,10 @@ function renderSoulContext({
   staleConflicts = [],
   experiences = [],
   interests = [],
+  wakePlan = null,
   pausedInterests = [],
   pendingContinuations = [],
+  wander = false,
   needDriftCheck = false,
   needReflectNudge = false,
   paused = false,
@@ -169,6 +195,9 @@ function renderSoulContext({
   }
 
   // 2. Open threads (up to 3, semantic boost when > 1 while preserving baseline order)
+  // Follow-up dates control presentation, never the Core wake schedule.
+  threads = threads.filter(t => (!t.status || t.status === 'open') &&
+    (!t.follow_up_after || t.follow_up_after <= now) && (!t.expires_at || t.expires_at > now));
   let rankedThreads = threads;
   if (queryText && threads.length > 1) {
     const threadScores = getScores(threads, (t) => ({
@@ -290,15 +319,15 @@ function renderSoulContext({
     });
   }
 
-  // 5. Personal interests (only in casual scene, max 1, semantic boost with baseline fallback)
+  // 5. Keep one semantic match. A distinct wake plan shares its existing budget.
   if (scene === 'casual' && interests.length > 0) {
-    let item = interests[0];
+    let rankedInterests = interests;
     if (queryText && interests.length > 1) {
       const interestScores = getScores(interests, (i) => ({
-        text: `${i.topic || ''} ${i.progress_note || ''} ${i.next_step || ''}`,
+        text: `${i.topic || ''} ${i.question || ''} ${i.progress_note || ''} ${i.next_step || ''}`,
         cue: i.topic || ''
       }), 'interests');
-      const rankedInterests = interests
+      rankedInterests = interests
         .map((i, idx) => ({ i, idx, score: interestScores.get(i) || 0 }))
         .sort((a, b) => {
           const aBoost = a.score >= 0.18 ? 1 : 0;
@@ -306,15 +335,9 @@ function renderSoulContext({
           if (aBoost !== bBoost) return bBoost - aBoost;
           if (aBoost && bBoost && Math.abs(b.score - a.score) > 0.01) return b.score - a.score;
           return a.idx - b.idx;
-        });
-      item = rankedInterests[0].i;
+        }).map(x => x.i);
     }
-    const progress = item.progress_note ? `——${item.progress_note}` : '';
-    const next = item.next_step ? `（打算下一步：${item.next_step}）` : '';
-    dynamicBlocks.push({
-      key: 'interests',
-      text: `【最近在琢磨的事】\n· ${item.topic}${progress}${next}（自然相关时再提，不必硬聊）`
-    });
+    dynamicBlocks.push({key:'interests', rankedInterests});
   }
 
   // 5.1 Read-only historical recall of paused interests (never reactivates or schedules)
@@ -376,6 +399,10 @@ function renderSoulContext({
     });
   }
 
+  if (wander) {
+    dynamicBlocks.push({key:'wander',text:'也可以暂时放下熟悉的话题，随意看看有什么没留意过的事。'});
+  }
+
   const kept = [];
   const includedKeys = [];
   let fittedFactEntries = [];
@@ -384,6 +411,26 @@ function renderSoulContext({
 
   for (const block of dynamicBlocks) {
     const sepCost = kept.length > 0 ? 2 : 0;
+    if (block.rankedInterests) {
+      const remaining = budget > 0 ? budget - usedChars - sepCost : Infinity;
+      for (const item of block.rankedInterests) {
+        let line;
+        if (wakePlan && wakePlan !== item) {
+          // Keep a concrete plan visible even when weather matches a different
+          // interest. Short plans donate space, tight budgets prefer the plan.
+          const plan = interestLine(wakePlan, Math.floor(remaining / 2));
+          const match = plan && interestLine(item, remaining - charLength(plan) - 2);
+          line = match ? plan + '\n\n' + match : interestLine(wakePlan, remaining);
+        }
+        if (!line) line = interestLine(item, remaining);
+        if (!line) continue;
+        kept.push(line);
+        includedKeys.push(block.key);
+        usedChars += sepCost + charLength(line);
+        break;
+      }
+      continue;
+    }
     const cost = charLength(block.text) + sepCost;
 
     // Facts block always uses whole-line budget fitting + short-candidate backfill (P17.5 / A61)

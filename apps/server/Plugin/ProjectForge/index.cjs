@@ -5,11 +5,43 @@ const {denied}=require('../../core/nativeCapabilityGrants');
 const {snapshot}=require('../../modules/commitments/nativeWork');
 const commands=JSON.parse(require('node:fs').readFileSync(path.join(__dirname,'plugin-manifest.json'+(require('node:fs').existsSync(path.join(__dirname,'plugin-manifest.json'))?'':'.block')),'utf8')).capabilities.invocationCommands;
 const root=process.env.VCP_CORE_R3_NATIVE_SPACE;
+const desktop=path.resolve(path.dirname(require.resolve('@vcp/native-history-window')),'../../..');
+const forgeDir=path.join(desktop,'VCPDistributedServer/Plugin/ProjectForge');
+const nativeArgs=require(path.join(forgeDir,'args.js'));
+const catalog=require(path.join(forgeDir,'plugin-manifest.json')).capabilities.invocationCommands;
+
+// A desktop card documents a command; it cannot grant a new operation. Only
+// forward inputs supported by this binding. Project, workspace, overwrite,
+// reason and attribution remain host-owned, including in full ToolQuery help.
+const inputs=new Map([
+    ['ListProjects',[]],['GetProject',[]],
+    ['UpdateTodos',['add','doing','done','blocked','pending','seq','title','note']],
+    ['CreateFile',['path','content']],['FindSymbol',['name']],['Trace',['target']],
+    ['SearchHistory',['path','batch']],['GetNodeDiff',['batch']]
+]);
+const writable=new Set(['EditCode','CreateFile','Develop','UpdateTodos']);
+const select=(command,args)=>Object.fromEntries(inputs.get(command).filter(k=>Object.hasOwn(args,k)).map(k=>[k,args[k]]));
+const ownerActions=new Map();
+for(const {command,description,example} of catalog){
+    if(!inputs.has(command))continue;
+    const fields=inputs.get(command);
+    const usage=command==='UpdateTodos'?'新增用 add 直接传标题文本（如 add=检查结果），不用 title。状态用序号，修改已有项用 seq 加 title 或 note。':
+        command==='CreateFile'?'已存在请先读再 EditCode。':'';
+    // The desktop example may carry projectId, a path outside this project,
+    // or optional desktop-only flags. Project just its bound arguments.
+    const sample=example && require('../../modules/vcpLoop/toolCallParser').parse(example)[0];
+    const args=sample?.args?.command===command ? select(command,sample.args) : {};
+    const summary=command==='ListProjects'?'列出本人独立工程':description.replace('某个节点或批次','某个批次').split(/[。；（]/u,1)[0];
+    ownerActions.set(command,{command,description:summary+'。'+usage,
+        parameters:{type:'object',properties:Object.fromEntries(fields.map(k=>[k,{type:'string'}])),
+            required:['UpdateTodos','SearchHistory'].includes(command)?[]:fields},
+        ...(Object.keys(args).length && {example:JSON.stringify({tool_name:'ProjectForge',command,...args})})});
+}
 let active;
 const reads=new Map();
 const {runExperiment}=require('./experiment.cjs');
 const lab=require('node:crypto').createHash('sha256').update(JSON.stringify([
-    process.versions.node,...['index.cjs','experiment.cjs','tests.cjs','isolatedNode.cjs','isolationHost.cjs'].map(name=>
+    process.versions.node,...['index.cjs','experiment.cjs','tests.cjs','isolatedNode.cjs','isolationHost.cjs','landlock.py'].map(name=>
         require('node:fs').readFileSync(path.join(__dirname,name),'utf8'))
 ])).digest('hex');
 
@@ -20,28 +52,26 @@ function assertCoreAuthority(args) {
     const grant=runtime.currentDelegation();
     const personal=runtime.currentResearch();
     const owner=personal?.ownerAuthority;
-    const creative=owner && !grant && owner===runtime.currentCoreNativeAuthority() &&
-        personal.projectSpace?.()===root && !!root;
+    const creative=!!root && runtime.ownerProject()===root;
     if(owner && !creative && (personal.current?.().policy.project || args.command==='RunTests'))throw denied();
     if(!root||!runtime.isCoreTurn()||!runtime.currentWork()||
         runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER||
-        (grant ? grant.space!==root : (runtime.currentCoreClientKind()!=='desktop' && !runtime.currentResearch()?.ownerAuthority) || runtime.isInlineAssistant()))throw denied();
+        (grant ? grant.space!==root : (!owner && (!runtime.currentCoreClientKind() || !runtime.isPrivateOwnerTurn())) || runtime.isInlineAssistant()))throw denied();
     if(!creative && args.command==='RunExperiment' && (grant?.lab!==lab || grant.access!=='read'))throw denied();
     if(!creative && args.command==='Develop' && (grant?.build!==build||grant.access!=='edit'))throw denied();
     if(args.command==='Develop' && args.operation!=='check' && !!grant?.group!==(args.operation==='group'))throw denied();
-    if(args.command==='EditCode' && (grant?.access!=='edit'||grant.build))throw denied();
-    if(!commands.some(c=>c.command===args.command))throw denied();
-    if(['ReadCode','EditCode','Outline','RunExperiment','Develop'].includes(args.command) && (typeof args.path!=='string'||!args.path ||
+    if(!creative && args.command==='EditCode' && (grant?.access!=='edit'||grant.build))throw denied();
+    if(!commands.some(c=>c.command===args.command) && !(creative && ownerActions.has(args.command)))throw denied();
+    if(['ReadCode','CreateFile','EditCode','Outline','RunExperiment','Develop'].includes(args.command) && (typeof args.path!=='string'||!args.path ||
         args.path.split('/').some(x=>!x||x.startsWith('.')||/[:\\,\x00-\x1f]/.test(x))))throw denied();
-    return {space:root,access:['EditCode','Develop'].includes(args.command)?'edit':'read'};
+    return {space:root,access:writable.has(args.command)?'edit':'read'};
 }
 async function project() {
     if(!active)active=(async()=>{
         const ws={id:'isolated',alias:'isolated',path:root,enabled:true};
         let forge,projects;
         try {
-            const desktop=path.resolve(path.dirname(require.resolve('@vcp/native-history-window')),'../../..');
-            forge=require(path.join(desktop,'VCPDistributedServer/Plugin/ProjectForge/ProjectForgeService'));
+            forge=require(path.join(forgeDir,'ProjectForgeService'));
             forge.initialize({dbPath:path.join(process.env.VCP_CORE_DATA_DIR,'projectforge.sqlite'),
                 workspaceService:{list:()=>[ws],getActiveWorkspaceId:()=>ws.id}});
             projects=await forge.gui.listProjects();
@@ -69,11 +99,31 @@ function result(value,receipt){
     if(value.version)runtime.currentDelegation()?.observed(value.version);
     return {status:'success',...(receipt&&{receipt}),result:JSON.stringify(value)};
 }
+// Use the native parser before any write. A title without a sequence
+// is ambiguous: never turn a requested revision into an insertion.
+function todoOperation(fields){
+    try {
+        const lists=['add','doing','done','blocked','pending'].map(k=>nativeArgs.list(nativeArgs.pick(fields,k)));
+        const seq=nativeArgs.pick(fields,'seq');
+        const patch=nativeArgs.pick(fields,'title','note')!==undefined;
+        if ((seq!==undefined)!==patch) return false;
+        return patch || lists.some(list=>list.length);
+    } catch { return false; }
+}
+
 async function processToolCall(args){
     assertCoreAuthority(args);
+    const fields=ownerActions.has(args.command) && select(args.command,nativeArgs.lowerKeys(args));
+    if(args.command==='UpdateTodos' && !todoOperation(fields))
+        throw runtime.notSent('ProjectForge','待办未修改。新增用 add 直接传标题文本，修改已有项用 seq 加 title 或 note。');
     const {forge,projectId}=await project();
     assertCoreAuthority(args);
     const {command,path:file}=args;
+    if(['RunTests','RunExperiment','Develop'].includes(command) && process.env.VCP_FORGE_ISOLATION_FD!=='3' &&
+        !require('node:fs').existsSync('/usr/bin/bwrap') && !require('./isolationHost.cjs').useLandlock() &&
+        (command!=='RunTests'||snapshot(root).files.some(f=>/\.test\.[cm]?js$/.test(f.name))))
+        return result({unavailable:true,executed:false,applied:false,reason:'FORGE_SANDBOX_UNAVAILABLE',
+            message:'当前宿主的隔离运行器未就绪，未执行测试或写入。可使用已授权的普通文件命令。'});
     if(command==='ListWorkspaces'){
         const view=await forge.processToolCall({command});
         assertCoreAuthority(args);
@@ -94,7 +144,25 @@ async function processToolCall(args){
         if(src && reads.get(key)!==src.sha256)return result({requiresRead:true,file,version});
         return result(await require('./develop.cjs')({root,state,src,args,projectId,forge,
             hasRead:item=>reads.get(runtime.currentWork()+'|'+item.name)===item.sha256,
-            signal:runtime.currentSignal(),grant:runtime.currentDelegation(),personal:runtime.currentResearch()?.projectSpace?.()===root,check:()=>assertCoreAuthority(args)}));
+            signal:runtime.currentSignal(),grant:runtime.currentDelegation(),personal:runtime.ownerProject()===root,check:()=>assertCoreAuthority(args)}));
+    }
+    if(command==='CreateFile'){
+        if(src)return result({alreadyExists:true,file,version});
+        if(typeof args.content!=='string'||!args.content.trim() || state.files.length>=1000 ||
+            Buffer.byteLength(args.content)+state.files.reduce((n,f)=>n+require('node:fs').statSync(path.join(root,f.name)).size,0)>4194304)
+            return result({invalidContent:true,file,version});
+        return writeFile({forge,projectId,file,command,args,version});
+    }
+    if(ownerActions.has(command)){
+        const view=await forge.processToolCall({command,projectId,...fields,
+            ...(command==='ListProjects' && {workspace:'isolated'}),maid:runtime.currentCoreNativeAuthority().agentId});
+        assertCoreAuthority(args);
+        if(snapshot(root).version!==version)return result({stale:true,version});
+        if(command==='ListProjects'){
+            const rows=view.details?.projects;
+            if(rows?.length!==1 || rows[0].id!==projectId || rows[0].workspace_id!=='isolated')throw denied();
+        }
+        return result({projectId,version,text:view.content.filter(p=>p.type==='text').map(p=>p.text).join('\n')});
     }
     if(!src)return result({missing:true,file});
     if(command==='Outline'){
@@ -133,17 +201,21 @@ async function processToolCall(args){
     if(!args.target?.trim() || typeof args.content!=='string' || args.target===args.content)
         return result({invalidEdit:true});
     reads.delete(key);
+    return writeFile({forge,projectId,file,command,args,version,src});
+}
+async function writeFile({forge,projectId,file,command,args,version,src}){
     assertCoreAuthority(args);
-    const edit=await forge.processToolCall({command,projectId,path:file,expectedHash:src.sha256,target:args.target,content:args.content,
-        reason:'Signed isolated work',maid:'Nobao'},{
+    const edit=await forge.processToolCall({command,projectId,path:file,content:args.content,
+        ...(src?{expectedHash:src.sha256,target:args.target}:{overwrite:false}),
+        reason:'Independent project',maid:runtime.currentCoreNativeAuthority().agentId},{
         beforeFileDispatch(params,dir){
             assertCoreAuthority(args);
             return dir===root && params.projectId===projectId && params.filePath===file &&
-                params.expectedHash===src.sha256 && snapshot(root).version===version;
+                (src?params.expectedHash===src.sha256:params.overwrite===false) && snapshot(root).version===version;
         }
     });
     const after=snapshot(root);
-    return result({projectId,batch:edit.details.batchId,file,previous:src.sha256,
+    return result({projectId,batch:edit.details.batchId,file,previous:src?.sha256,
         sha256:after.files.find(x=>x.name===file)?.sha256,version:after.version});
 }
 module.exports={personalResource:'workspace',personalWorkspace:root,personalOwner:process.env.VCP_CORE_R3_NATIVE_OWNER,assertCoreAuthority,processToolCall,lab,build,
@@ -151,12 +223,16 @@ module.exports={personalResource:'workspace',personalWorkspace:root,personalOwne
     // key of a write just because the target now looks different.
     readRevision:args=>['ListFiles','ReadCode','Outline','RunTests','RunExperiment'].includes(args.command) ?
         snapshot(assertCoreAuthority(args).space).version : undefined,
-    describeScope:policy=>policy.personal && (!root || policy.space!==root ||
+    describeScope,async shutdown(){if(active)await (await active)?.forge.cleanup();active=null;reads.clear();}};
+function describeScope(policy,declared){
+    if(policy.chat && (!runtime.isPrivateOwnerTurn() || runtime.isInlineAssistant() || !runtime.currentCoreClientKind()))return null;
+    const base=commands.map(c=>declared?.find?.(d=>d.command===c.command) || c);
+    return policy.personal && (!root || policy.space!==root ||
         runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER) ? null :
-        commands.filter(c=>policy.personal && policy.project===root ? c.command!=='EditCode' :
-        c.command==='RunTests'?!policy.personal:c.command==='Develop'?policy.build===build:
-        c.command==='RunExperiment'?policy.lab===lab:c.command!=='EditCode'||policy.access==='edit'&&!policy.build)
+        (policy.personal && policy.project===root ? [...base,...ownerActions.values()] : base.filter(c=>
+        c.command==='RunTests'?(!policy.personal||policy.chat===true):c.command==='Develop'?policy.build===build:
+        c.command==='RunExperiment'?policy.lab===lab:c.command!=='EditCode'||policy.access==='edit'&&!policy.build))
         .map(c=>policy.personal && c.command==='Develop'?{...c,description:c.description+
             ' 新建用 create，修改用 repair。design 调用 check(名称,输入,期望值) 至少两次，probe 用 return subject(input) 调用导出函数。先 ReadCode 再修改。'}:
-            c.command==='Develop' && policy.group?{...c,description:'多文件委托。operation 为 group 或 check。path 为已读取的公共入口。group 还要 changes（JSON 数组，2–8 项，每项含 path、operation(create/repair)、content，repair 另给唯一 target）。另给 hypothesis、design、probe。'}:c),
-    async shutdown(){if(active)await (await active)?.forge.cleanup();active=null;reads.clear();}};
+            c.command==='Develop' && policy.group?{...c,description:'多文件委托。operation 为 group 或 check。path 为已读取的公共入口。group 还要 changes（JSON 数组，2–8 项，每项含 path、operation(create/repair)、content，repair 另给唯一 target）。另给 hypothesis、design、probe。'}:c);
+}

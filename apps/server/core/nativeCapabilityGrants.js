@@ -11,6 +11,7 @@ const identity = /^(?:aa:)?[a-zA-Z0-9_-]{1,200}$/;
 const stableId = /^[a-zA-Z0-9_-]{1,200}$/;
 const privateGrantFile = Symbol();
 const personalDomain = Symbol();
+const ownTimeline = Symbol();
 const publicDiary = Symbol();
 const workspaceHistory = Symbol();
 
@@ -158,6 +159,11 @@ function createGrantReader(directory, activeOwner) {
                 !['invalid','legacy'].includes(current.state);
             return { ...routeGrant, diaries: folder ? [...new Set([...diaries, folder])] : diaries,
                 [personalDomain]: folder,
+                // A derived month index is never a general diary grant. Refuse
+                // collisions even if another owner's directory differs by case.
+                [ownTimeline]: name => folder && folder === subject.alias &&
+                    name.toLowerCase() === (folder+'timeline').toLowerCase() &&
+                    !Object.values(doc.personalMemory).some(v=>v?.toLowerCase()===name.toLowerCase()),
                 [workspaceHistory]: capability => shared && !Object.hasOwn(own(initialDocument, id), capability),
                 [publicDiary]: name => shared && nativePublicDiary(initialDocument, name) && nativePublicDiary(doc, name) };
         };
@@ -168,7 +174,9 @@ function createGrantReader(directory, activeOwner) {
 function targets(grants, capability) {
     if (capability === personalDomain) return grants[personalDomain] ? [grants[personalDomain]] : [];
     const list = grants && Object.hasOwn(grants, capability) ? grants[capability] : null;
-    const valid = ['diaries', 'diaryWrites'].includes(capability) ? diaryId : identity;
+    const valid = capability === 'publicOrigins' ? /^https:\/\/[a-z0-9.-]+$/ :
+        capability === 'publicRepositories' ? /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/ :
+        ['diaries', 'diaryWrites'].includes(capability) ? diaryId : identity;
     return Array.isArray(list) && list.every(name =>
         typeof name === 'string' && name === name.trim() && valid.test(name)) ? list : [];
 }
@@ -179,6 +187,7 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
         || (() => readGrants?.(workspace, agentId) ?? {});
     const ownsHistory = capability => capability === 'TopicMemo' || capability === 'DeepMemo';
     const permits = (grants, capability, name) => {
+        if (capability === ownTimeline) return !!grants[ownTimeline]?.(name);
         if (targets(grants, capability).includes(name)) return true;
         if (capability === 'diaries') return grants[publicDiary]?.(name) === true;
         // Historical explicit routes keep their operator-defined bounds.
@@ -190,6 +199,14 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
         workspace, agentId, blocks: new Set(),
         // The resource read shares one snapshot until an asynchronous handoff or dispatch.
         beginResourceRead() { snapshot = undefined; },
+        publicOrigins() {
+            fence();
+            return targets(read(), 'publicOrigins').slice();
+        },
+        publicRepositories() {
+            fence();
+            return targets(read(), 'publicRepositories').slice();
+        },
         personalFolder() {
             this.beginResourceRead();
             fence();
@@ -199,6 +216,9 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
         ownsDiary(folder) {
             this.beginResourceRead();
             return typeof folder === 'string' && this.allows(personalDomain, folder);
+        },
+        ownsTimeline(alias, index) {
+            return this.ownsDiary(alias) && this.allows(ownTimeline,index);
         },
         usesWorkspaceHistory(capability, name) {
             return this.allows(capability, name, { track: false }) &&

@@ -9,6 +9,8 @@ const { resolveSafePath, assertSafePathSync } = require('./safeFilePath');
 function allows(names) {
     const scope = execution.currentCoreNativeAuthority();
     if (!execution.isCoreTurn()) return true;
+    const list=Array.isArray(names)?names:[names];
+    if (list.length===1 && execution.isTimelineRead(list[0])) return true;
     return scope?.allows('diaries', names) === true;
 }
 
@@ -28,7 +30,7 @@ function allowsPath(root, file, diary) {
         const target = path.resolve(root, file);
         const relative = path.relative(realRoot, fs.realpathSync(target));
         if (relative !== diary && !relative.startsWith(diary + path.sep)) return false;
-        if (usesPublicDiary(diary) || execution.currentResearch()?.ownerAuthority) {
+        if (execution.isTimelineRead(diary) || usesPublicDiary(diary) || execution.currentResearch()?.ownerAuthority) {
             const canonical = resolveSafePath(realRoot, path.relative(path.resolve(root), target));
             assertSafePathSync(realRoot, canonical);
             const stat = fs.lstatSync(canonical);

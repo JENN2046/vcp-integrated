@@ -84,6 +84,7 @@ function projectRiverSpeaker(message) {
 // Preparation is private to this registry and tool. The regular record and
 // approval path still runs after preparation, including when auditing is off.
 const preparations = new WeakMap();
+const checkedBatch = Symbol('checked batch');
 
 class ToolExecutor {
   static registerToolPreparation(registry, toolName, prepare) {
@@ -287,11 +288,11 @@ class ToolExecutor {
    * 执行单个工具调用
    * @returns {Promise<{success: boolean, content: Array, contentForAI?: Array, error?: string, raw?: any}>}
    */
-  async execute(toolCall, clientIp, contextMessages = [], requestExecutionContext = {}) {
+  async execute(toolCall, clientIp, contextMessages = [], requestExecutionContext = {}, batch) {
     const { name, args, river, vref, archeryNoReply } = toolCall;
     const diag = require('../toolQueryDiagnostics');
     diag.query(name, 'query_requested');
-    try { nativeExecution.assertToolsAllowed(name, args); }
+    try { nativeExecution.assertToolsAllowed(name, args, { batchChecked:batch===checkedBatch }); }
     catch (error) { diag.query(name, 'scope_denied'); throw error; }
     const residentProposalCall = isResidentProposalCall(toolCall);
 
@@ -580,8 +581,20 @@ class ToolExecutor {
    * 批量执行工具调用
    */
   async executeAll(toolCalls, clientIp, contextMessages = [], requestExecutionContext = {}) {
-    nativeExecution.assertToolBatch(toolCalls);
-    return Promise.all(toolCalls.map(call => this.execute(call, clientIp, contextMessages, requestExecutionContext)));
+    try {
+      await nativeExecution.assertToolBatch(toolCalls);
+    } catch (error) {
+      require('../toolQueryDiagnostics').count('batch_denied');
+      const session = nativeExecution.currentResearch();
+      if (toolCalls.length < 2 || !session?.ownerAuthority ||
+          !(require('../../core/nativeCapabilityGrants').isDeniedBeforeEffect(error) ||
+            error.code === 'ACTIVITY_SCOPE_DENIED' || error.status === 400)) throw error;
+      nativeExecution.assertWorkCurrent();
+      session.rejectBatch(toolCalls);
+      return toolCalls.map(call => this._createErrorResult(call.name,
+        '本批请求均未派发。请核对动作、参数与资源范围，可纠正后继续，不重复此前已完成的操作。'));
+    }
+    return Promise.all(toolCalls.map(call => this.execute(call, clientIp, contextMessages, requestExecutionContext, checkedBatch)));
   }
 
   _attachRecordIdToResult(result, recordHandle) {
@@ -809,6 +822,7 @@ class ToolExecutor {
       return this._createErrorResult(name, `未找到名为 "${name}" 的插件`);
     }
 
+    this.pluginManager.assertTarget?.(name);
     const scheduledArgs = JSON.parse(JSON.stringify(args || {}));
     delete scheduledArgs.tool_password;
     const requestedAt = this._formatToLocalDateTimeWithOffset(new Date());

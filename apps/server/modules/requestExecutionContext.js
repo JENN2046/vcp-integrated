@@ -96,36 +96,40 @@ function agentPrompt(alias) {
 
 function toolError(code) { return Object.assign(Error(code), { code }); }
 
-function assertToolsAllowed(pluginName, args) {
+function assertToolsAllowed(pluginName, args, {claim=false,batchChecked=false}={}) {
     assertToolOutcomeKnown();
     throwIfCancelled();
     const scope = local.getStore();
-    scope?.research?.allowed(pluginName,args);
     scope?.delegation?.allowed(pluginName,args);
     if (scope?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
     if (scope?.readOnlyNow && Object.hasOwn(args || {}, 'timely_contact')) throw toolError('READ_ONLY_REQUEST');
     if (scope?.core && (pluginName === 'TopicSponsor' && !scope.coreSponsor || Object.hasOwn(args || {}, 'timely_contact') && !scope.scheduleTimed)) {
         throw toolError('CORE_TOOL_NOT_MIGRATED');
     }
+    // claim validates the same arguments and records progress exactly once.
+    if (claim) scope?.research?.claim(pluginName,args);
+    else if (!batchChecked || !scope?.research?.ownerAuthority) scope?.research?.allowed(pluginName,args);
 }
 
+// Before expansion, check the envelope only: JEV can itself cause I/O.
+// The executor checks all expanded inputs before fan-out.
+function assertToolEnvelope(calls) {
+    return checkToolBatch(calls,false);
+}
 function assertToolBatch(calls) {
-    try { return checkToolBatch(calls); }
-    catch (error) {
-        require('./toolQueryDiagnostics').count('batch_denied');
-        throw error;
-    }
+    return checkToolBatch(calls,true);
 }
-
-function checkToolBatch(calls) {
+function checkToolBatch(calls,inputs) {
     const delegation=local.getStore()?.delegation;
     if(delegation)for(const call of calls)delegation.allowed(call.name,call.args);
     const research=local.getStore()?.research;
-    if (research) for(const call of calls) {
+    if (calls.length && local.getStore()?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
+    if (!research) return;
+    for (const call of calls) {
         if (call.archeryNoReply || call.river || call.vref) throw toolError('RESEARCH_SCOPE_DENIED');
         research.allowed(call.name,call.args);
     }
-    if (calls.length && local.getStore()?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
+    if (inputs && calls.length>1 && research.ownerAuthority) return research.preflightBatch(calls);
 }
 
 function assertToolOutcomeKnown() {
@@ -155,7 +159,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
     const reads = context.core && context.research && pluginName === 'R3Source'
         ? (context.toolRun.sourceCalls ??= new Set()) : null;
     let invocation, began = false, unconfirmed = false, deniedCode = null;
-    const dispatch = async (fn, effectScope) => {
+    const dispatch = async (fn, effectScope, args, grant) => {
         assertToolOutcomeKnown();
         throwIfCancelled();
         const identity = Object.freeze({
@@ -174,6 +178,9 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
             began = true;
             require('./toolQueryDiagnostics').query(pluginName,'dispatch');
             try {
+                // Resource identity stays local to this invocation. Direct
+                // services and stdio use the same fenced dispatch and receipt.
+                if (grant) context.research?.trackResource?.(invocation, args, grant);
                 return await fn(invocation, evidence => { receipt = evidence; });
             }
             catch (error) {
@@ -227,6 +234,8 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
                 await confirmToolSettlement(context.bridge, { ...invocation, outcome, errorCode,
                     ...(outcome === 'unknown' && receipt?.fileEffect && { fileEffect: receipt.fileEffect }),
                     ...((receipt || deniedCode || !began) && { evidenceVersion: 1 }), ...(context.core && { value }) });
+                context.research?.settleResource?.(invocation.invocationId, outcome, errorCode,
+                    receipt?.errorCode === 'TOOL_READ_RETURNED');
                 require('./toolQueryDiagnostics').query(pluginName,outcome);
             } catch (error) {
                 require('./toolQueryDiagnostics').query(pluginName,'settlement_failed');
@@ -295,12 +304,28 @@ async function controlNativeTask(pluginName, identity, request) {
 module.exports = {
     notSent,
     withTurnSignal, runCoreTurn, notifyCoreApproval, withTrustedToolApproval, assertTrustedToolApproval,
+    // runCoreTurn allocates a new toolRun for each speaker and inline agent.
+    // Retain the same catalog through prompt expansion, lookup and dispatch.
+    turnTools(manager, build) {
+        const scope=local.getStore();
+        if (!scope?.core || !scope.toolRun) return build();
+        const views=scope.toolRun.views ??= new WeakMap();
+        if (!views.has(manager)) views.set(manager,build());
+        return views.get(manager);
+    },
     toolBindings: () => local.getStore()?.toolBindings,
     rejectedToolAttempts: () => {
         const run = local.getStore()?.toolRun;
         if (run) return run.rejectedAttempts ??= new Set();
     },
     isCoreTurn: () => local.getStore()?.core === true,
+    withTimelineRead(alias,index,run) {
+        const scope=local.getStore();
+        if (!scope?.core || !scope.privateOwnerTurn || agentPrompt(alias)===undefined ||
+            !scope.coreNativeAuthority?.ownsTimeline?.(alias,index)) return run();
+        return local.run({...scope,timelineRead:index},run);
+    },
+    isTimelineRead: name => typeof name==='string' && local.getStore()?.timelineRead===name,
     serverAuthAllowed: () => {
         const turn = local.getStore();
         if (!turn?.core || turn.inlineAssistant || turn.delegation || turn.textOnly) return false;
@@ -377,6 +402,11 @@ module.exports = {
         const scope = local.getStore();
         try { scope?.assistantTransport?.(type, { status }); } catch { /* diagnostic only */ }
     },
+    currentTimedTasks() {
+        const scope = local.getStore();
+        if (!scope?.core || scope.inlineAssistant || scope.readOnlyNow || scope.delegation || scope.research) return;
+        return scope.timed;
+    },
     scheduleTimedTool(task, recordId) {
         const schedule = local.getStore()?.scheduleTimed;
         if (!schedule) throw toolError('CORE_TIMED_RUNTIME_REQUIRED');
@@ -400,7 +430,7 @@ module.exports = {
         return false;
     },
     currentSignal: () => local.getStore()?.signal, currentWork: () => local.getStore()?.workId || null,
-    assertToolsAllowed, assertToolBatch, trackToolInvocation, approvalOwner,
+    assertToolsAllowed, assertToolEnvelope, assertToolBatch, trackToolInvocation, approvalOwner,
     assertCoreAssistant(args, baseName) {
         const scope = local.getStore();
         if (!scope?.core) return;
@@ -452,6 +482,14 @@ module.exports = {
         return true;
     },
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
+    ownerProject() {
+        const scope=local.getStore();
+        if(!scope?.core || scope.delegation || scope.textOnly || scope.inlineAssistant) return;
+        if(scope.research) return scope.research.ownerAuthority === scope.coreNativeAuthority
+            ? scope.research.projectSpace?.() : undefined;
+        if(scope.privateOwnerTurn && typeof scope.currentOwnerInput==='string' && !scope.readOnlyNow)
+            return scope.ownerProject?.();
+    },
     authorizeToolRecords(ids) {
         const authorize = local.getStore()?.authorizeToolRecords;
         const authorized = ids.length && authorize?.(ids);

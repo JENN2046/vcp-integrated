@@ -25,6 +25,7 @@ function floorEvent(item) {
 }
 const principal=id=>'r3:activity:'+id;
 const keyFor=(storage,owner,id)=>'private_'+digest([storage,owner,id]);
+// Legacy setting pins one provider. Additional recipients require live grants.
 const publicSearchOrigin='https://api.anysearch.com';
 const operations={
     activityWeb:['enabled','paused'],activityShare:['enabled','paused'],
@@ -49,7 +50,7 @@ class Activity {
         try{
             const item=this.get(owner);
             if(!item || this.blocked.get(owner)!==item.version || item.outcome!=='blocked' ||
-                !item.event || item.pending || item.policy.model!==model || item.event.at>=item.policy.until)return;
+                !item.event || item.pending || (!item.setting && item.policy.model!==model) || item.event.at>=item.policy.until)return;
             // This is a hint, never an admission. Recheck the signer, grant, deadline,
             // endpoint and owner here and again in advance() with the original key.
             this.check(item);
@@ -97,9 +98,11 @@ class Activity {
             service===require.cache[require.resolve('../../Plugin/ProjectForge/index.cjs')]?.exports)
             return this.engine.space;
     }
-    webOffer(){
+    webOffer(owner){
         const pm=this.core.runner.chat.config.pluginManager;
-        return pm.publicReadAvailable?.(publicSearchOrigin) ? publicSearchOrigin : undefined;
+        if(pm.publicReadAvailable?.(publicSearchOrigin)) return publicSearchOrigin;
+        const allowed=owner && this.core.readNativeGrants?.(this.core.workspace,owner)?.publicOrigins;
+        if(Array.isArray(allowed) && pm.publicReadOrigins?.().some(origin=>allowed.includes(origin))) return true;
     }
     // Use the same paired desktop authority as an Agent configuration edit.
     // No trusted-client session, prompt-supplied capability or recipient.
@@ -134,7 +137,7 @@ class Activity {
         const resume=old && old.state!=='revoked';
         const id=resume?old.id:operationId;
         const policy=this.policy(owner,id,8640000000000000,undefined,true,undefined,
-            topic.key,this.projectOffer(owner),undefined,this.webOffer(),operationId);
+            topic.key,this.projectOffer(owner),undefined,this.webOffer(owner),operationId);
         return this.apply({...base,id,controller:actor.principal,policy,share:true,
             // A future rest keeps its original key and time, including across restart.
             ...(!resume || !old.event ? {at:Date.now()+1000} : {})});
@@ -197,10 +200,11 @@ class Activity {
     workPersona(item){
         return item.policy.persona?.snapshot ?? digest(this.owner(item.owner).systemPrompt);
     }
-    policy(owner,id,until,memory,nativeOwner,persona,shareTopic,project,spaceIdentity,publicWeb,shareGrant){
+    policy(owner,id,until,memory,nativeOwner,persona,shareTopic,project,spaceIdentity,publicWeb,shareGrant,frozenModel){
         requireValid(shareGrant===undefined || (nativeOwner && shareTopic && uuid.test(shareGrant)));
-        requireValid(!publicWeb || (nativeOwner && publicWeb===publicSearchOrigin));
-        const {model,agentAlias}=this.owner(owner);
+        requireValid(!publicWeb || (nativeOwner && (publicWeb===publicSearchOrigin || publicWeb===true)));
+        const agent=this.owner(owner);
+        const {agentAlias}=agent,model=frozenModel??agent.model;
         const host=this.core.runner.chat.config;
         const api=new URL(host.apiUrl+'/v1/chat/completions');
         requireValid(!api.username&&!api.password&&!api.search&&!api.hash&&
@@ -338,10 +342,14 @@ class Activity {
             digest(d.policy)===digest(item.policy));
         const p=item.policy;
         const current=this.policy(item.owner,item.id,p.until,p.memory,p.nativeOwner,p.persona,
-            p.contact==='owner-topic'?p.recipient:undefined,p.project,p.spaceIdentity,p.publicWeb,p.shareGrant);
+            p.contact==='owner-topic'?p.recipient:undefined,p.project,p.spaceIdentity,p.publicWeb,p.shareGrant,
+            item.setting && item.pending ? item.pending.model??p.model : undefined);
         requireValid(current.persona?.alias===p.persona?.alias,'ACTIVITY_PERSONA_CHANGED');
-        requireValid(digest(current)===digest(p),'ACTIVITY_CHANNEL_CHANGED');
+        // Only the switch follows the owner's validated model on a new wake.
+        // The endpoint, signed grants and in-flight requests remain pinned.
+        requireValid(digest(d.scope==='agent-setting'?{...current,model:p.model}:current)===digest(p),'ACTIVITY_CHANNEL_CHANGED');
         this.store.receipt(d);
+        return current.model;
     }
     // Bind delivery to the enabling chat. A later enable must not revive
     // a timer from a prior setting, even for the same recipient.
@@ -391,7 +399,8 @@ class Activity {
         requireValid(args?.command==='ReplyToTopic' && typeof args.message==='string' &&
             args.message.trim() && args.message.length<=12000 &&
             (args.topic_id===undefined || args.topic_id===target.key) &&
-            Object.keys(args).every(k=>['command','message','topic_id','timely_contact','maid','__vcp_timed_call'].includes(k)),
+            Object.keys(args).every(k=>['command','message','topic_id','timely_contact','maid','__vcp_timed_call','project_file','project_sha256'].includes(k)) &&
+            (args.project_file===undefined || !args.timely_contact && !args.__vcp_timed_call),
             'ACTIVITY_NOTE_INVALID');
         return args.message.trim();
     }
@@ -401,6 +410,18 @@ class Activity {
         if(!task)this.load(live);
         const target=task?this.timedTarget(live,task):this.shareTarget(live);
         const content=this.noteText(args,target);
+        if(args.project_file!==undefined){
+            const turn=require('../requestExecutionContext').currentResearch();
+            return require('../projectArtwork').post(this.core,work,invocation,args,target,()=>{
+                const current=store.work(work.id);
+                this.load(current);
+                requireValid(!runner.draining && current.status==='running' && !task && store.db.prepare(
+                    "SELECT 1 FROM work_invocations WHERE id=? AND work_id=? AND plugin_name='TopicSponsor' AND status='dispatched'"
+                ).get(invocation.invocationId,work.id));
+                turn.checkNoteHead(args);
+                return this.shareTarget(current);
+            });
+        }
         const {key,ownerId}=target;
         const id='note_'+digest([work.id,content,task?.taskId||'now']);
         const receipt=store.command(work.principal,id,{key,content},()=>{
@@ -425,7 +446,7 @@ class Activity {
         return work.principal===topic.actor.principal && work.conversation_id===topic.key && work.user_message_id===null &&
             work.group_ordinal===null && work.request_id===item.pending?.key && config.activity===item.id &&
             config.owner===item.owner && config.version===item.pending.version && config.privateResult===true &&
-            config.model===item.policy.model && config.persona===item.pending.persona;
+            config.model===(item.pending.model??item.policy.model) && config.persona===item.pending.persona;
     }
     load(work){
         const item=this.get(JSON.parse(work.frozen_config_json).owner);
@@ -468,7 +489,7 @@ class Activity {
         const {store}=this.core;
         const pending={key:item.last.key,work:item.last.work,version:item.version,persona:this.workPersona(item)};
         const work=this.lookup({...item,pending});
-        if(!work || work.error_code!=='R3_INCOMPLETE_TOOL_TURN' || !work.dispatched ||
+        if(!work || !['R3_INCOMPLETE_TOOL_TURN','ACTIVITY_NO_PROGRESS'].includes(work.error_code) || !work.dispatched ||
             work.pending_final_json || work.reply_message_id || work.external_source_json ||
             !['review_required','review_released'].includes(work.status))return false;
         const calls=store.db.prepare('SELECT id,status,error_code,effect_scope_json FROM work_invocations WHERE work_id=?').all(work.id);
@@ -592,12 +613,12 @@ class Activity {
                 return;
             }
         }
-        this.check(item);
+        const model=this.check(item);
         if(!item.pending && item.event.cause==='floor' && this.deferForChat(item))return;
         delete item.outcome;
         delete item.blockedReason;
         if(!item.pending){
-            item.pending={key:item.event.key,version:item.version,persona:this.workPersona(item)};
+            item.pending={key:item.event.key,version:item.version,persona:this.workPersona(item),...(item.setting&&{model})};
             this.save(item);
         }
         const topic=this.topic(item),request=item.pending.key;
@@ -605,7 +626,13 @@ class Activity {
         try{
             result=store.admit(topic,topic.actor.principal,request,{event:request},()=>{
                 this.check(item);
-                return {config:{activity:item.id,owner:item.owner,version:item.pending.version,model:item.policy.model,
+                // A private wake has an owner, never a chat topic. Do not
+                // inherit topic-only overrides or upgrade an old read grant.
+                const rules=this.core.local.ruleAuthoring;
+                const fc=item.setting && item.policy.nativeOwner && item.event.cause!=='protocol-review'
+                    && rules.fcFor('agent',item.owner,rules.state());
+                return {config:{activity:item.id,owner:item.owner,version:item.pending.version,model,
+                    ...(fc && {executionPolicy:{hostedNativeFc:fc}}),
                     persona:item.pending.persona,privateResult:true},attachments:[]};
             });
         }catch(error){
