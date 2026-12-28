@@ -317,6 +317,31 @@ function initialize(mainWindow, context) {
         return fs.readFile(path.join(app.getAppPath(), 'vendor', animationLibraryFiles[name]), 'utf8');
     });
 
+    // Reuse the native Save dialog; never accept a model-supplied path or a
+    // sandboxed child frame. No automatic execution/opening of exported HTML.
+    const canSaveHtmlSource = createApplicationSenderGuard({ pages: ['main.html'] });
+    ipcMain.handle('chat:save-html-source', async (event, source) => {
+        if (!canSaveHtmlSource(event)) return { status: 'failed', error: '当前页面无权保存 HTML 源码。' };
+        if (typeof source !== 'string' || !source.length || Buffer.byteLength(source, 'utf8') > 16 * 1024 * 1024) {
+            return { status: 'failed', error: 'HTML 源码为空或超过 16 MB。' };
+        }
+        try {
+            const owner = BrowserWindow.fromWebContents(event.sender);
+            if (!owner) return { status: 'failed', error: '聊天窗口已关闭。' };
+            const result = await dialog.showSaveDialog(owner, {
+                title: '保存 HTML 源码（打开前请检查代码）',
+                defaultPath: 'chat-source.html',
+                filters: [{ name: 'HTML', extensions: ['html'] }],
+            });
+            if (result.canceled || !result.filePath) return { status: 'canceled' };
+            if (!canSaveHtmlSource(event)) return { status: 'failed', error: '聊天窗口已改变，未保存。' };
+            await fs.writeFile(result.filePath, source, 'utf8');
+            return { status: 'saved', filePath: result.filePath };
+        } catch (error) {
+            return { status: 'failed', error: error?.message || String(error) };
+        }
+    });
+
     ipcMain.handle('display-text-content-in-viewer', async (event, textContent, windowTitle, theme) => {
         const textViewerWindow = new BrowserWindow({
             width: 800, height: 700, minWidth: 500, minHeight: 400,

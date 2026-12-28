@@ -1,3 +1,4 @@
+import { createHtmlSourceSaveButton } from './htmlSourceSave.js';
 // Model/document HTML is display data. Its scripts run in an opaque browser
 // frame, never in the application's preload/DOM context.
 export const DISPLAY_ONLY_HTML = 'pre, code, .vcp-html-preview-container, .html-preview-container, .vcp-stream-code-block, [data-vcp-tool-data], [data-vcp-block-type="tool-batch"], .vcp-tool-result-bubble, .vcp-tool-use-bubble';
@@ -5,6 +6,8 @@ const SLOT = '[data-vcp-isolated-html]';
 const frameHandles = new WeakMap();
 const ownerHandles = new WeakMap();
 const retiredSlots = new WeakSet();
+// Native controls are authenticated by object identity, never copied attributes.
+const slotSaveButtons = new WeakMap();
 const assets = new Map();
 const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 const MAX_SNAPSHOT_DIM = 8192;
@@ -44,7 +47,12 @@ function normalizeInertSlot(slot, doc) {
     if(retiredSlots.has(slot))return true;
     const safeSource=source&&source.namespaceURI===htmlNamespace&&source.content?.nodeType===11&&!source.hasAttribute('shadowrootmode');
     const liveFrame=slot.querySelector(':scope > iframe[data-vcp-opaque-html]'),live=liveFrame&&frameHandles.get(liveFrame);
-    if(safeSource&&live&&!live.isDestroyed&&[...slot.childNodes].every(node=>node===source||node===liveFrame||node.nodeType===3&&!node.textContent.trim())){
+    if(safeSource&&live&&!live.isDestroyed){
+        const ownedSave=slotSaveButtons.get(slot);
+        // A live island owns exactly its inert source, real frame and actual
+        // host control. Discard foreign children rather than wrapping the live
+        // iframe or accepting a model-authored imitation of the control.
+        for(const node of [...slot.childNodes])if(node!==source&&node!==liveFrame&&node!==ownedSave&&!(node.nodeType===3&&!node.textContent.trim()))node.remove();
         for(const attribute of [...slot.attributes])if(activeAttribute(attribute))slot.removeAttribute(attribute.name);
         return true;
     }
@@ -262,6 +270,13 @@ export function mountIsolatedHtmlIslands(container,{visibilityOptimizer=null}={}
     for(const slot of container.querySelectorAll(SLOT)){
         if(isDisplayOnly(slot)||retiredSlots.has(slot)||slot.querySelector(':scope > iframe[data-vcp-opaque-html]'))continue;const source=slot.querySelector(':scope > template[data-vcp-isolated-source]');if(!source)continue;
         const handle=createOpaqueHtmlFrame({html:source.innerHTML,ownerDocument:owner,scopeId,css,wrapScripts:true,paused:Boolean(messageItem&&visibilityOptimizer),onError:error=>{slot.setAttribute('data-vcp-isolated-error',error)}});handles.add(handle);handle.onDispose(()=>{handles.delete(handle);retiredSlots.add(slot)});slot.querySelector('[data-vcp-isolated-waiting]')?.remove();slot.appendChild(handle.frame);
+        // Only the host offers an export of the inert preview source. No child download bridge.
+        if (owner.defaultView?.chatAPI) {
+            const save=createHtmlSourceSaveButton(owner,source.innerHTML,{fragment:true});
+            slotSaveButtons.set(slot,save);
+            slot.appendChild(save);
+            handle.onDispose(()=>{save.remove();slotSaveButtons.delete(slot)});
+        }
         if(messageItem&&visibilityOptimizer?.registerIsolatedFrame){const register=()=>{if(!handle.isDestroyed){const release=visibilityOptimizer.registerIsolatedFrame(messageItem,handle);if(release)handle.onDispose(release)}};register();handle.ready.then(register).catch(()=>{});}
     }
 }

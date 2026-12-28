@@ -3,6 +3,7 @@ import * as cssTree from '../../node_modules/css-tree/dist/csstree.esm.js';
 import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
 import { createMathRenderer } from './mathRenderer.js';
 import { linkProseUrls } from './proseLinks.js';
+import { createHtmlSourceSaveButton, isHtmlSourceSaveButton } from './htmlSourceSave.js';
 
 export function formatAIButtonMessage(value) {
     if (typeof value !== 'string' || !value.trim()) return '';
@@ -785,6 +786,7 @@ function setupHtmlPreview(preElement, htmlContent) {
     actionBtn.dataset.vcpInteractive = 'true';
     actionBtn.type = 'button';
     actions.appendChild(actionBtn);
+    actions.appendChild(createHtmlSourceSaveButton(ownerDocument, htmlContent));
 
     let previewFrame = null;
     let messageHandler = null;
@@ -953,8 +955,9 @@ function processInteractiveButtons(contentDiv, settings = {}) {
     const buttons = contentDiv.querySelectorAll('button');
 
     buttons.forEach(button => {
-        // Skip if already processed
-        if (button.dataset.vcpInteractive === 'true') return;
+        // Host save controls are never AI message controls. A copied CSS class
+        // or data attribute does not confer that identity.
+        if (isHtmlSourceSaveButton(button) || button.dataset.vcpInteractive === 'true') return;
 
         // 🟢 第一道防线：识别系统内建按钮与工具栏控件，直接放行
         if (
@@ -1002,7 +1005,7 @@ function setupButtonStyle(button) {
  */
 function handleAIButtonClick(event) {
     const button = event.currentTarget;
-    if (!button || button.tagName !== 'BUTTON') return false;
+    if (!button || button.tagName !== 'BUTTON' || isHtmlSourceSaveButton(button)) return false;
 
     // Check if button is disabled
     if (button.disabled) {

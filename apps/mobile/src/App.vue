@@ -1285,7 +1285,11 @@ function draftImageError(event){
  const preview=attachmentPreview.value;
  if(preview?.localFile&&event.target.src===preview.url)preview.error='无法预览此图片。';
 }
-function downloadAttachment(){const item=attachmentPreview.value;if(item?.blob)saveAttachment(item.blob,item.name);}
+function downloadAttachment(){
+ const item=attachmentPreview.value;if(!item?.blob)return;
+ const receipt=saveAttachment(item.blob,item.name);
+ item.downloadStatus=receipt.status==='requested'?'已请求浏览器下载，请确认文件是否保存。':receipt.error;
+}
 const steerableStates=['running','waiting_approval'];
 const coreSteeringWork=computed(()=>currentTopic.value?.coreSingle && currentTopic.value.groupMode!=='game'
  ? jobs.value.find(work=>!work.responsibilityWork&&!terminalCoreWorks.has(work.id)&&steerableStates.includes(work.state)) : null);
@@ -2281,6 +2285,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
      <small v-if="attachmentPreview.truncated">{{attachmentPreview.localFile?'仅显示文件开头。':'预览已截取，保存文件可查看完整内容。'}}</small>
     </div>
     <button v-if="!attachmentPreview.localFile" id="attachment-save" @click="downloadAttachment">保存文件</button>
+    <p v-if="attachmentPreview.downloadStatus" role="status">{{attachmentPreview.downloadStatus}}</p>
    </template>
   </dialog>
   <header :class="{'chat-header': paired && !settingsOpen}">

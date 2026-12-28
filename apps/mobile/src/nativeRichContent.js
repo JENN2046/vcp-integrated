@@ -1,4 +1,5 @@
 import { attachNativeChart } from './nativeChartEmbed.js';
+import { saveAttachment } from './attachmentRead.js';
 // Browser presentation of the existing VCP native template compiler.
 // The compiler output is untrusted until projected into this PWA DOM.
 import '../../desktop/modules/chat/historyWindow/flowlockProtocol.js';
@@ -335,7 +336,20 @@ function addCodeCopyButtons(root) {
 function addHtmlPreviewButtons(root, urls) {
     for (const code of root.querySelectorAll('pre > code.language-html')) {
         const text = code.textContent;
-        if (!text || text.length > 24000 || code.closest('.native-rich-tool')) continue;
+        if (!text || code.closest('.native-rich-tool')) continue;
+        const save = root.ownerDocument.createElement('button');
+        save.type = 'button';
+        save.className = 'native-rich-html-preview';
+        save.textContent = '保存 HTML 源码';
+        save.title = '保存代码块源码，不运行 HTML 或导出其运行时数据。打开前请检查代码。';
+        save.setAttribute('aria-live', 'polite');
+        save.addEventListener('click', event => {
+            if (!event.isTrusted || !save.isConnected) return;
+            const receipt = saveAttachment(new Blob([text], {type:'text/html;charset=utf-8'}), 'chat-source.html');
+            save.textContent = receipt.status==='requested'?'已请求下载，请确认文件':receipt.error;
+        });
+        code.parentElement.after(save);
+        if (text.length > 24000) continue; // static preview retains existing size limit
         const button = root.ownerDocument.createElement('button');
         button.type = 'button';
         button.className = 'native-rich-html-preview';
