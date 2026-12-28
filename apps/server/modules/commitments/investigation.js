@@ -377,25 +377,24 @@ class Investigation {
         const returned=db.prepare("SELECT id FROM work_invocations WHERE work_id=? AND status='returned' ORDER BY rowid")
             .all(this.work.id).map(r=>r.id);
         const round=child?'child':digest([...this.seen].sort());
-        if(!child && this.rounds.size && !this.seen.has('unexecuted-protocol-error'))ensure(returned.length>0,'R3_NO_TOOL_RECEIPT');
+        if(!child && this.rounds.size && !this.correcting)ensure(returned.length>0,'R3_NO_TOOL_RECEIPT');
+        if(!child)this.correcting=false;
         ensure(!this.rounds.has(round),'R3_NO_NEW_EVIDENCE');
         this.rounds.add(round);
         if(this.rounds.size===1)ensure(!child && db.prepare("UPDATE works SET dispatched=1 WHERE id=? AND status='running' AND dispatched=0")
             .run(this.work.id).changes===1,'WORK_FENCED');
     }
-    unfinished(content) {
-        return /<<<\s*\[|tool_name\s*[:：]\s*「始」|\[END_TOOL_REQUEST\]/i.test(content);
-    }
     correction() {
         this.assert();
         // Only the parser's unexecuted request may enter this branch. A failed
         // HTTP call, a partly executed batch or a lost receipt cannot.
-        if(this.concluding||this.seen.has('unexecuted-protocol-error'))return null;
-        this.seen.add('unexecuted-protocol-error');
-        return '上一条工具请求格式有误，没有执行。已有回执的操作不要重复。若还缺证据，可按原生 VCP 协议修正未执行的 R3Source 查询，所有值均需用「始」和「末」包裹。证据足够时直接作答。';
+        if(this.concluding || this.correcting || this.engine.core.store.unresolved(this.work.id))return null;
+        this.correcting=true;
+        this.seen.add('correction:'+this.rounds.size);
+        return '只修正未执行的请求。已有回执的操作不要重复，证据足够时直接作答。';
     }
     record(content){
-        ensure(typeof content==='string' && !this.unfinished(content),
+        ensure(typeof content==='string' && !require('../vcpLoop/protocolCorrection').hasUnquotedMarker(content),
             'R3_INCOMPLETE_TOOL_TURN');
         const {item,p}=this.assert();
         if(p.policy.explore && require('./exploration').parse(content)?.quiet)return;

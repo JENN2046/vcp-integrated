@@ -139,7 +139,9 @@ function renderSingle(plugins,input,targetCommand,detail,compact){
         }
         return index;
     }
-    if (plugin.description) lines.push(plugin.description);
+    // Scoped catalogs synthesize a searchable description from the commands.
+    // Reprinting that index defeats targetCommand and doubles the full reply.
+    if (plugin.description && plugin.description !== commands.map(c=>c?.description).join(' ')) lines.push(plugin.description);
     commands.forEach((cmd, i) => {
         if (!cmd || (wanted && !matches(cmd))) return;
         lines.push(`## ${i + 1}. ${label(cmd) || '未命名指令'}`);

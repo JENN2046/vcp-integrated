@@ -680,8 +680,8 @@ class NonStreamHandler {
         textProtocolErrors = textInspection.protocolErrors;
         if (toolCalls.length) require('../toolQueryDiagnostics').count('text_seen');
         if (textProtocolErrors.length) require('../toolQueryDiagnostics').count('text_invalid');
-        if (!toolCalls.length && !textProtocolErrors.length && (research?.unfinished(currentAIContentForLoop) ||
-            delegated && /<<<\s*\[|\[END_TOOL_REQUEST\]/i.test(currentAIContentForLoop)))
+        if (!toolCalls.length && !textProtocolErrors.length && (research || delegated) &&
+            protocolCorrection.hasUnquotedMarker(currentAIContentForLoop))
           textProtocolErrors = [{errorCode:'R3_UNFINISHED_REQUEST',message:'Incomplete request'}];
       }
 
@@ -705,15 +705,14 @@ class NonStreamHandler {
 
       if (toolCalls.length === 0 && textProtocolErrors.length > 0) {
         const isLengthTruncated = nativeChoice?.finish_reason === 'length' || nativeChoice?.native_finish_reason === 'length';
-        const correction = research && !isLengthTruncated ? research.correction(textProtocolErrors, maxCorrectionRetries - correctionRetries, currentAIContentForLoop) :
-          delegated && !correctionRetries ? '本轮请求没有解析为有效工具调用，没有执行。请核对已有回执，已完成的操作绝不能重复。只补缺少的验证或直接根据原件作答。VCP 参数包括命令名必须用「始」与「末」包裹。' : null;
-        const canRetryText =
-          !isLengthTruncated &&
-          typeof fetchWithRetry === 'function' &&
-          (research || delegated ? Boolean(correction) : !correctionBlockedByDispatch && correctionRetries < maxCorrectionRetries) &&
-          !abortController?.signal.aborted &&
-          !sink.isClosed();
-        if (canRetryText) {
+        const canRetryText = !isLengthTruncated && correctionRetries < maxCorrectionRetries &&
+          typeof fetchWithRetry === 'function' && !abortController?.signal.aborted && !sink.isClosed();
+        // One native retry counter. A scoped turn can add receipt or target constraints,
+        // but cannot override a disabled retry policy or a truncated response.
+        const correction = canRetryText && (research ? research.correction(textProtocolErrors, currentAIContentForLoop) :
+          delegated ? (delegated.access==='read' || !correctionRetries) && '只补缺少的验证，已有回执的操作不要重复。' :
+          !correctionBlockedByDispatch);
+        if (correction) {
           require('../toolQueryDiagnostics').count('correction');
           correctionRetries += 1;
           let assistantMessages = [makeAssistantMessage()];
@@ -729,7 +728,8 @@ class NonStreamHandler {
           currentMessagesForNonStreamLoop.push(...assistantMessages);
           currentMessagesForNonStreamLoop.push({
             role: 'user',
-            content: correction || protocolCorrection.buildTextCorrectionPrompt(textProtocolErrors)
+            content: research?.decisionOnly ? correction : [protocolCorrection.buildTextCorrectionPrompt(textProtocolErrors),
+              typeof correction === 'string' && correction].filter(Boolean).join('\n')
           });
           console.warn(`[VCP NonStream Protocol Correction] requestId=${originalBody?.requestId || originalBody?.messageId || 'unknown'} 文本工具协议校验失败 (${textProtocolErrors.map(e => e.errorCode).join(', ')})，正在内存纠偏重试（第 ${correctionRetries}/${maxCorrectionRetries} 次）`);
           const retryBudgetNotice = checkLoopBudget(currentMessagesForNonStreamLoop);
@@ -777,7 +777,9 @@ class NonStreamHandler {
       if (toolCalls.length > 0) {
         const expandedCalls = await (toolExecutor.expandCalls?.(toolCalls) ?? toolCalls);
         if (abortController?.signal.aborted || sink.isClosed()) break;
-        require('../requestExecutionContext').assertToolBatch(expandedCalls);
+        // expandCalls returns the original array for direct calls. executeAll
+        // still checks live authority at dispatch, including after any await.
+        if (expandedCalls !== toolCalls) require('../requestExecutionContext').assertToolBatch(expandedCalls);
         if (expandedCalls.some(hasResidentProposalIntent) && residentFrame.kind !== 'RESIDENT_PROPOSAL') {
           sink.disableReplay();
           conversationHistoryForClient.push('\n[AGENTSOSResident PROPOSAL_SEQUENCE_REJECTED]\n');

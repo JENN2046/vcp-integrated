@@ -664,7 +664,7 @@ test('public investigation recovers a malformed outstanding request after tool u
     assert.equal(current().state,'delivered');
     assert.deepEqual(current().last.refs.map(r=>r.name),['alpha.js']);
     assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations').get().n,1);
-    assert.match(JSON.stringify(provider.calls.at(-1).messages),/没有执行/);
+    assert.match(JSON.stringify(provider.calls.at(-1).messages),/工具未执行/);
 });
 
 test('public investigation retains a cited report suggestion, never creates another responsibility and respects expiry',async t=>{
@@ -1103,7 +1103,7 @@ test('I5: returning to a previously published version does not run or publish tw
 
 test('public investigation keeps reading past eight files and 160 KB while evidence fits',async()=>{
     const {Investigation}=require(BOX+'/modules/commitments/investigation');
-    const turn=new Investigation({root:'/not-used',store:{save(){}}},{},new AbortController().signal,()=>{});
+    const turn=new Investigation({root:'/not-used',core:{store:{unresolved:()=>false}},store:{save(){}}},{},new AbortController().signal,()=>{});
     const p={pending:{},policy:{method:'public-tree-v1'}};
     turn.assert=()=>({p,item:{}});
     turn.catalog={entries:new Map(Array.from({length:10},(_,i)=>[i+'.js',String(i)]))};
@@ -4438,4 +4438,25 @@ test('R3 signed workspace routes preserve the native Chinese reviewer label', as
     await wait(()=>current().state==='delivered','reviewed delivery');
     assert.equal(current().policy.review.model,'独立复核-二');
     assert.equal(provider.calls.at(-1).model,'独立复核-二');
+});
+
+for(const limit of [0,2])test('signed research honors native correction allowance '+limit+' and quotes examples without dispatch',async t=>{
+    const {provider,f,a,control,send}=await setup(t,true);
+    researchFixture(t,f);
+    f.core.runner.chat.config.maxProtocolCorrectionRetries=limit;
+    const messageId=await send(a,'核对原件并引用示例。'),id=randomUUID();
+    const read=path=>requestTool('Read',{path});
+    const malformed=path=>read(path).replace('<<<[END_TOOL_REQUEST]>>>','line:invalid\n<<<[END_TOOL_REQUEST]>>>');
+    scripted(provider,[malformed('alpha.js'),read('alpha.js'),malformed('beta.md'),read('beta.md'),
+        '已查看两份原件。示例\n```text\n'+read('alpha.js')+'\n```']);
+    await control(a,{kind:'accept',operationId:id,expected:0,messageId,research:{until:Date.now()+120000}});
+    const current=()=>f.core.commitments.store.get('nobao',id).progress;
+    await wait(()=>['delivered','unknown','blocked'].includes(current().state),'signed correction');
+    assert.equal(provider.calls.length,limit?6:2);
+    assert.equal(f.core.store.db.prepare('SELECT count(*) n FROM work_invocations').get().n,limit);
+    if(limit){
+        assert.equal(current().state,'delivered');
+        assert.match(provider.calls.at(-2).messages.at(-1).content,/系统纠错提示/);
+        assert.deepEqual(current().last.refs.map(r=>r.name),['alpha.js','beta.md']);
+    }else assert.equal(current().last,undefined);
 });

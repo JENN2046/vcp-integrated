@@ -352,7 +352,6 @@ class PersonalTurn {
         return raw;
     }
     normalize(content){return Investigation.prototype.normalize(content);}
-    unfinished(content){return Investigation.prototype.unfinished(content);}
     rejectCorrection(calls){
         const target=this.correctionTarget;
         if(!target)return this.seen.has('unexecuted-protocol-error') &&
@@ -362,11 +361,11 @@ class PersonalTurn {
         const [call]=calls;
         return calls.length!==1 || call.name!==target.name || call.args.command!==target.command;
     }
-    correction(errors,remaining,content){
+    correction(errors,content){
         // Called only for a fully rejected text batch. Keep the same sealed
         // turn, tool receipts and deduplication set across the native retry.
         this.current();
-        if(!this.ownerAuthority || this.decisionOnly || remaining<=0 ||
+        if(!this.ownerAuthority || this.decisionOnly ||
             this.engine.core.store.unresolved(this.work.id))return null;
         const parser=require('../vcpLoop/toolCallParser');
         const block=parser.stripReasoningBlocks(content).split('<<<[TOOL_REQUEST]>>>');
@@ -377,7 +376,7 @@ class PersonalTurn {
 
         const target=hint && this.toolScope?.plugins.has(hint.name) &&
             (hint.args.command===undefined || /^[A-Za-z0-9_.-]{1,80}$/.test(hint.args.command));
-        if(this.seen.has('unexecuted-protocol-error') ||
+        if(this.correctionTarget ||
             (this.seen.size && (!target || this.possibleEffects.has(this.effectKey(hint.name,hint.args))))){
             this.decisionOnly=true;
             delete this.correctionTarget;
@@ -385,9 +384,9 @@ class PersonalTurn {
             return '这次请求未执行。保留已有回执，不再调用工具。现在只用 JSON 自行决定休息后再醒来 {"choice":"rest","minutes":正整数} 或停止安排 {"choice":"quiet"}。';
         }
         this.seen.add('unexecuted-protocol-error');
+        this.seen.add('correction:'+this.attempts.size);
         if(target)this.correctionTarget={name:hint.name,command:hint.args.command};
-        return require('../vcpLoop/protocolCorrection').buildTextCorrectionPrompt(errors)+
-            (target?'\n只修正刚才未执行的 '+hint.name+' '+(hint.args.command||'')+' 这一条请求的格式，保留原参数，不得换成其他操作。':'')+
+        return (target?'\n只修正刚才未执行的 '+hint.name+' '+(hint.args.command||'')+' 这一条请求的格式，保留原参数，不得换成其他操作。':'')+
             '\n已有回执的操作不得重复。也可以直接按原要求决定休息或结束。';
     }
     record(content){
@@ -397,7 +396,7 @@ class PersonalTurn {
         // Some providers append a standalone decision after their prose, or
         // emit single-quoted keys. Accept only an unambiguous terminal rest
         // directive. Never persist the explanation or infer a duration from it.
-        const natural=this.ownerAuthority && !this.unfinished(content);
+        const natural=this.ownerAuthority && !require('../vcpLoop/protocolCorrection').hasUnquotedMarker(content);
         if(natural && /^\[\[LeisureRest\]\]$/i.test(content.trim()))
             return JSON.stringify({choice:'done',at});
         if(natural){

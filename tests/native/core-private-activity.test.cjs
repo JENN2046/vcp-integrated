@@ -2405,3 +2405,38 @@ test('personal progress follows distinct requests, including after 64, and still
     for(let i=0;i<65;i++)turn.claim('TopicMemo',{query:String(i)});
     assert.throws(()=>turn.claim('TopicMemo',{query:'64'}),{code:'ACTIVITY_NO_PROGRESS'});
 });
+
+test('personal command lookup only expands the selected command and keeps the full catalog available',async t=>{
+    const ask=args=>nativeCall('ToolQuery',{targetTool:'ProjectForge',...args});
+    const {start,item,provider}=await personalProject(t,[ask({targetCommand:'ReadCode'}),ask({detail:'full'}),quiet]);
+    await start();await wait(()=>item().outcome,'narrow lookup');
+    const [one,all]=provider.calls.slice(1).map(c=>JSON.stringify(c.messages.at(-1)));
+    assert.match(one,/读取一个文件/);
+    assert.doesNotMatch(one,/源码符号与行号|本项目相对文件名/);
+    assert.match(all,/源码符号与行号/);
+    assert.equal(all.split('读取一个文件').length,2);
+    assert.doesNotMatch(all,/EditCode|Develop/);
+    assert.equal(item().outcome,'quiet');
+});
+
+test('owner protocol: a quoted example is not a failed request or an operation',async t=>{
+    const example='资料中的调用示例如下。\n```text\n'+nativeCall('DailyNote',{command:'create',Content:'quoted'})+'\n```';
+    const {start,item,provider,notes}=await ownerScenario(t,[example,quiet]);
+    await start();await wait(()=>item().outcome,'example');
+    assert.equal(provider.calls.length,1);
+    assert.equal(item().outcome,'done');
+    assert.deepEqual(fs.readdirSync(notes+'/own'),[]);
+});
+
+test('owner protocol: correct a second distinct unexecuted read with the native allowance',async t=>{
+    const {start,item,provider,f,works}=await ownerScenario(t,[brokenProtocol,
+        nativeCall('DailyNoteManager',{command:'list',startDate:'2000-01-01',endDate:'2099-12-31'}),
+        brokenProtocol.replace('DailyNoteManager','TopicMemo').replace('list','ListTopics'),
+        nativeCall('TopicMemo',{command:'ListTopics'}),restChoice]);
+    await start();await wait(()=>item().outcome,'two reads');
+    assert.equal(item().outcome,'rest');
+    assert.equal(provider.calls.length,5);
+    assert.match(provider.calls[3].messages.at(-1).content,/系统纠错提示/);
+    assert.deepEqual(f.core.store.db.prepare('SELECT plugin_name FROM work_invocations WHERE work_id=? ORDER BY rowid')
+        .all(works()[0].id).map(x=>x.plugin_name),['DailyNoteManager','TopicMemo']);
+});

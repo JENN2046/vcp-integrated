@@ -342,7 +342,7 @@ class Progress {
     }
     recordWorkspace(work,content) {
         const {p}=this.load(work);
-        requireValid(autonomous.native(p) && !/<<<\s*\[|\[END_TOOL_REQUEST\]/i.test(content),'R3_INCOMPLETE_TOOL_TURN');
+        requireValid(autonomous.native(p) && !require('../vcpLoop/protocolCorrection').hasUnquotedMarker(content),'R3_INCOMPLETE_TOOL_TURN');
         const version=autonomous.snapshot(p.policy.space).version;
         const observed=p.pending.observation;
         requireValid(!observed||observed.work!==work.id||observed.version===version,'SOURCE_CHANGED');

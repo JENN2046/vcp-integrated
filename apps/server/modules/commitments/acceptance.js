@@ -259,7 +259,7 @@ class Acceptance {
         const output=this.private(item,t.author,t.authors.length===1?'draft':'revise');
         const discovery=item.progress.policy.explore?exploration.parse(output.content,isPublic(item.progress)?sources:null,item.progress.policy.integrated,item.progress.policy.trial):null;
         const parsed=citations(discovery?.text||output.content,sources);
-        ensure(parsed.text&&!/<<<\s*\[|\[END_TOOL_REQUEST\]/i.test(parsed.text),'R3_UNFINISHED_DRAFT');
+        ensure(parsed.text&&!require('../vcpLoop/protocolCorrection').hasUnquotedMarker(parsed.text),'R3_UNFINISHED_DRAFT');
         if(t.supplement)ensure(parsed.mentions.includes('E0'),'R3_BASIS_INCOMPLETE');
         return {...parsed,discovery,raw:output.hash,hash:digest(parsed.text)};
     }
