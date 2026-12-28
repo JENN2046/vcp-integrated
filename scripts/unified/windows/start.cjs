@@ -134,7 +134,7 @@ async function start(){
         AA_NATIVE_STATE_DIR:host+'/aa',RAG_NATIVE_STATE_DIR:host+'/rag',ONERING_NATIVE_STATE_DIR:host+'/onering',
         KNOWLEDGEBASE_ROOT_PATH:path.join(host,'diary'),KNOWLEDGEBASE_STORE_PATH:path.join(host,'vector'),
         WhitelistEmbeddingModel:'gemini-embedding-2',VECTORDB_DIMENSION:'3072',TDB_KNOWLEDGE_ENABLED:'false',
-        ApiRetries:'1',MaxVCPLoopNonStream:'5',MaxVCPLoopStream:'5'};
+        ApiRetries:'1'};
     const fd=fs.openSync(path.join(root,'server.log'),'a');
     worker=fork(path.join(server,'server.js'),[],{cwd:server,windowsHide:true,env:childEnv,stdio:['ignore',fd,fd,'ipc']});fs.closeSync(fd);
     worker.once('exit',code=>{log('core exit',code);if(!stopping)process.exitCode=1;finish();});

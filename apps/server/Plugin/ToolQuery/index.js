@@ -128,7 +128,17 @@ function renderSingle(plugins,input,targetCommand,detail,compact){
     if (wanted && !commands.some(matches)) {
         return '未找到该指令。\n' + directory();
     }
-    if (!wanted && mode === 'index' && labels.length) return directory();
+    if (!wanted && mode === 'index' && labels.length) {
+        const index = directory();
+        // For small typed catalogs the native signatures can cost less than
+        // directions to make another call. Never infer arguments from prose.
+        if (commands.every(c => c?.parameters)) {
+            const compact = compileInfPlugin(plugin, {includeInvariants:false, fallbackExtractFromDescription:false});
+            if (compact?.commands.every(c=>c.signatureLine) && compact.infText.length <= index.length)
+                return compact.infText;
+        }
+        return index;
+    }
     if (plugin.description) lines.push(plugin.description);
     commands.forEach((cmd, i) => {
         if (!cmd || (wanted && !matches(cmd))) return;

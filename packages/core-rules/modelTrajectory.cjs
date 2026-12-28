@@ -461,6 +461,7 @@ function createModelTrajectoryRecorder({
                     reasoningText: truncateText(redactText(call.reasoning), maxFieldChars),
                     toolCalls,
                     finishReason: redactText(call.finishReason) || undefined,
+                    ...(call.toolLimit && { hostFinishReason: 'tool-limit' }),
                     usage: call.usage || undefined,
                     modelId: redactText(call.responseModel) || undefined
                 };
@@ -501,7 +502,7 @@ function createModelTrajectoryRecorder({
                     } catch (_error) { /* 记录失败不影响聊天 */ }
                 },
                 /** 结束一次调用；response 是非流式的完整响应体，error 为 {name, message, stack?}，aborted 表示被用户中止。 */
-                finish({ response = null, error = null, aborted = false } = {}) {
+                finish({ response = null, error = null, aborted = false, toolLimit = false } = {}) {
                     try {
                         if (call.done) return;
                         call.done = true;
@@ -531,6 +532,8 @@ function createModelTrajectoryRecorder({
                             const outputTokens = estimateTokens(call.text + call.reasoning);
                             call.usage = { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, estimated: true };
                         }
+                        // Preserve the provider's reason independently of the host's dispatch limit.
+                        call.toolLimit = toolLimit && !aborted && !error && call.finishReason === 'stop';
                         const status = aborted ? 'aborted' : error ? 'error' : 'completed';
                         const record = snapshotOf(call, status);
                         pending.get(call.sessionKey)?.delete(call.id);
@@ -606,6 +609,8 @@ function createModelTrajectoryRecorder({
     }
 
     return { begin, list, clear, clearOwner, subscribe, getDirectory: () => rootDir, fileOf,
+        // The host stops producers first. Wait for writes already queued by finish().
+        flush: () => Promise.all(writeChains.values()),
         isPending: (sessionKey, id) => pending.get(sessionKey)?.has(id) === true };
 }
 

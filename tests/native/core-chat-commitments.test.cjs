@@ -1086,6 +1086,24 @@ test('I5: returning to a previously published version does not run or publish tw
     assert.equal((await call(a,'messages')).messages.length,4);
 });
 
+test('public investigation keeps reading past eight files and 70 KB while evidence fits',async()=>{
+    const {Investigation}=require(BOX+'/modules/commitments/investigation');
+    const turn=new Investigation({root:'/not-used',store:{save(){}}},{},new AbortController().signal,()=>{});
+    const p={pending:{},policy:{method:'public-tree-v1'}};
+    turn.assert=()=>({p,item:{}});
+    turn.catalog={entries:new Map(Array.from({length:10},(_,i)=>[i+'.js',String(i)]))};
+    turn.tree.read=async()=> 'evidence';
+    for (const path of turn.catalog.entries.keys()){
+        if (path==='8.js') turn.usedBytes=71000;
+        const result=await turn.use({command:'Read',path});
+        assert(!result.guidance);
+        assert.deepEqual(result.lines,[[1,'evidence']]);
+    }
+    assert.equal(p.pending.refs.length,10);
+    assert.match(turn.correction(),/修正未执行/);
+    assert.equal(turn.correction(),null);
+});
+
 test('I6: concurrent reads leave room for a conclusion and cannot claim withheld lines',async()=>{
     const {Investigation}=require(BOX+'/modules/commitments/investigation');
     const turn=new Investigation({root:'/not-used',store:{save(){}}},{},new AbortController().signal,()=>{});

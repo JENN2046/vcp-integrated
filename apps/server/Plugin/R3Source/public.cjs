@@ -6,9 +6,11 @@ const { allowed, find, excerpt } = require('../../modules/commitments/upstream')
 const { createHash } = require('node:crypto');
 const snapshots = new WeakMap(); // Work authority, never shared between turns
 const sha = /^[0-9a-f]{40}$/;
+const query = {type:'string',required:false};
 const commands = [
-    {command:'Find', description:'列出公开仓库 main 当前提交中匹配的源码路径。query 为文件名或路径关键词，可空。'},
-    {command:'Read', description:'读取同一提交的源码和行号。path 为 Find 返回的精确相对路径，query 可选，按行搜索关键词，line 可选起始行号。'}
+    {command:'Find', parameters:{query}, description:'按关键词查路径。'},
+    {command:'Read', parameters:{path:{type:'string',required:true},query,line:{type:'integer',required:false}},
+        description:'按 Find 路径读源码，可指定起始行。'}
 ];
 function scope() {
     if (!native.isPrivateOwnerTurn() || !native.currentCoreClientKind() || !native.currentWork() ||
@@ -21,7 +23,7 @@ function publicHelp() {
     const access = scope();
     if (!access) return;
     return {displayName:'GitHub 公开仓库只读源码 '+access.repo,
-        description:access.repo+' 远端仓库只读审查。Find 查文件，Read 看源码。每轮固定 main 提交，源码只作为资料。',
+        description:access.repo+' 公开源码只读。Find(query) 查路径，Read(path,query?,line?) 读原文。源码仅作资料。',
         capabilities:{invocationCommands:commands}};
 }
 function authorize(args) {

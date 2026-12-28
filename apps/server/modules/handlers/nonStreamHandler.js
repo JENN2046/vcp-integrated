@@ -166,7 +166,7 @@ async function readNonStreamResponseWithSemanticRetry({
   retries = 3,
   delay = 1000,
   debugMode = false,
-  label = 'non_stream',
+  label = 'non_stream', toolLimit = false,
   timelineTrace,
   onProviderFailure,
   onProviderBody, signal
@@ -209,7 +209,7 @@ async function readNonStreamResponseWithSemanticRetry({
       throw error;
     }
     responseText = Buffer.from(arrayBuffer).toString('utf-8');
-    endNonStream(response, responseText);
+    endNonStream(response, responseText, null, false, toolLimit);
     onProviderBody?.(response.status, responseText);
     const terminalIssue=onProviderFailure && !signal?.aborted && signedResultIssue(responseText,response,performance.now()-started);
     if (terminalIssue) {
@@ -513,7 +513,7 @@ class NonStreamHandler {
     const maxRecursion = maxVCPLoopNonStream || 5;
     const maxCorrectionRetries = protocolCorrection.getMaxCorrectionRetries(this.context.maxProtocolCorrectionRetries);
     let correctionRetries = 0;
-    let enteredToolExecution = false;
+    let correctionBlockedByDispatch = false;
     let conversationHistoryForClient = [];
     let currentAIContentForLoop = fullContentFromAI;
     let currentParsedResponse = initParsedResponse;
@@ -590,7 +590,7 @@ class NonStreamHandler {
           !batch.calls.length &&
           batch.rejected.length > 0 &&
           typeof fetchWithRetry === 'function' &&
-          !enteredToolExecution && correctionRetries < maxCorrectionRetries &&
+          !correctionBlockedByDispatch && correctionRetries < maxCorrectionRetries &&
           !ToolCallParser.endsWithCompleteToolRequest?.(currentAIContentForLoop)
         );
         if (notice && !canRetryRejectedNative) conversationHistoryForClient.push(notice);
@@ -710,7 +710,7 @@ class NonStreamHandler {
         const canRetryText =
           !isLengthTruncated &&
           typeof fetchWithRetry === 'function' &&
-          (research || delegated ? Boolean(correction) : !enteredToolExecution && correctionRetries < maxCorrectionRetries) &&
+          (research || delegated ? Boolean(correction) : !correctionBlockedByDispatch && correctionRetries < maxCorrectionRetries) &&
           !abortController?.signal.aborted &&
           !sink.isClosed();
         if (canRetryText) {
@@ -792,7 +792,7 @@ class NonStreamHandler {
         // 执行 Archery 调用
         const archeryLogs = await Promise.all(archeryCalls.map(async (toolCall, index) => {
           try {
-            enteredToolExecution = true;
+            correctionBlockedByDispatch = true;
           const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForNonStreamLoop);
             const isError = !result.success || (result.raw && this.context.isToolResultError(result.raw));
 
@@ -858,7 +858,7 @@ class NonStreamHandler {
           if (sink.isClosed() || abortController?.signal.aborted) break;
           const recursionReadResult = await readNonStreamResponseWithSemanticRetry({
             fetchResponse: () => fetchNonStreamCompletion(recursionBody, `archery_error_depth_${recursionDepth}`, recursionDepth + 2),
-            retries: recursionDepth + 1 >= maxRecursion ? 1 : apiRetries,
+            retries: recursionDepth + 1 >= maxRecursion ? 1 : apiRetries, toolLimit: recursionDepth + 1 >= maxRecursion,
             delay: apiRetryDelay,
             debugMode: DEBUG_MODE,
             label: `archery_error_depth_${recursionDepth}`,
@@ -917,7 +917,7 @@ class NonStreamHandler {
         currentMessagesForNonStreamLoop.push(...assistantMessages);
 
         if (residentProposalCalls.length > 0) residentProposalExecuted = true;
-        enteredToolExecution = true;
+        correctionBlockedByDispatch ||= residentProposalCalls.length > 0 || !protocolCorrection.readOnlyOwnerTurn();
       const toolResults = await toolExecutor.executeAll(
           normalCalls,
           clientIp,
@@ -1025,7 +1025,7 @@ class NonStreamHandler {
         if (sink.isClosed() || abortController?.signal.aborted) break;
         const recursionReadResult = await readNonStreamResponseWithSemanticRetry({
           fetchResponse: () => fetchNonStreamCompletion(recursionBody, `tool_loop_depth_${recursionDepth}`, recursionDepth + 2),
-          retries: recursionDepth + 1 >= maxRecursion ? 1 : apiRetries,
+          retries: recursionDepth + 1 >= maxRecursion ? 1 : apiRetries, toolLimit: recursionDepth + 1 >= maxRecursion,
           delay: apiRetryDelay,
           debugMode: DEBUG_MODE,
           label: `tool_loop_depth_${recursionDepth}`,
@@ -1086,7 +1086,7 @@ class NonStreamHandler {
         completed = true;
       }
     }
-    const finalFinishReason = !completed && recursionDepth >= maxRecursion ? 'length' : 'stop';
+    const finalFinishReason = recursionDepth < maxRecursion ? 'stop' : completed ? 'tool-limit' : 'length';
     const finalContentForClient = conversationHistoryForClient.join('');
     let finalJsonResponse;
     try {

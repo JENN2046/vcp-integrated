@@ -17,6 +17,10 @@ test('duration and labels follow the trajectory formatting', () => {
     assert.equal(formatDuration(12340), '12.3s');
     assert.equal(formatDuration(undefined), '—');
     assert.equal(finishReasonLabel('tool_calls'), '工具调用');
+    const capped = {finishReason:'stop', hostFinishReason:'tool-limit'};
+    assert.equal(finishReasonLabel(effectiveFinishReason(capped)), '工具轮数上限');
+    assert.equal(effectiveFinishReason({...capped,finishReason:'length'}),'length');
+    assert.equal(effectiveFinishReason({...capped,text:'[ERROR] unavailable'}),'error');
     assert.equal(finishReasonLabel('length'), '达到长度限制');
     assert.equal(finishReasonLabel('weird'), 'weird');
     assert.equal(sourceLabel({ kind: 'title' }), '标题生成');

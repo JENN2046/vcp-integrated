@@ -1532,6 +1532,7 @@ class CoreService {
         await this.cds.close();
         await this.attachments.close();
         this.commitments?.close();
+        await this.trajectory?.flush?.();
         this.store.db.close();
     }
 }

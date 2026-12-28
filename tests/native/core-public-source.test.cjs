@@ -86,6 +86,10 @@ test('read-only scoped catalog, batch and full help agree on the device and gran
     await turn(async()=>{
         const call=args=>{assert.equal(query.assertCoreAuthority(args).access,'read');return query.processToolCall(args)};
         assert.match(await call({mode:'list',keyword:'GitHub'}),/R3Source/);
+        const index=await call({targetTool:'R3Source',detail:'index'});
+        assert.match(index,/Find\(query\?:string\)/);
+        assert.match(index,/Read\(path:string, query\?:string, line\?:integer\)/);
+        assert.doesNotMatch(index,/Opportunity|调用示例/);
         const help=await call({targetTools:['R3Source','PTYShellExecutor'],detail:'full'});
         assert.match(help,/example\/public-project/);assert.match(help,/macOS/);assert.match(help,/仅说明/);
         assert.doesNotMatch(help,/Linux|云端|Opportunity/);

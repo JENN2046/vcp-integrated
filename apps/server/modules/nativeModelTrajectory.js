@@ -52,6 +52,7 @@ function openTrajectory(directory, storageId) {
     }
     const recorder = createModelTrajectoryRecorder({ rootDir, maxRecords: MAX_RECORDS, recordPending: true });
     return {
+        flush: recorder.flush,
         scope(topic, work, agent, replyMessageId) {
             const activity = topic.actor?.kind === 'activity';
             if (activity || topic.actor?.kind === 'commitment') {
@@ -153,10 +154,10 @@ function acceptResponse(attempt, response) {
     else responses.set(response, attempt);
 }
 
-function finish(attempt, code, aborted = false, response) {
+function finish(attempt, code, aborted = false, response, toolLimit = false) {
     if (!attempt || !attempt.pending.delete(attempt)) return;
     if (code && attempt.metadataOnly) code = 'PROVIDER_ATTEMPT_FAILED';
-    attempt.call.finish({ response, aborted, ...(code && { error: { name: 'ProviderError', message: code } }) });
+    attempt.call.finish({ response, aborted, toolLimit, ...(code && { error: { name: 'ProviderError', message: code } }) });
 }
 
 function safeCompletion(payload, attempt, field) {
@@ -188,13 +189,13 @@ function streamChunk(response, payload) {
     }
 }
 
-function endStream(response, code, aborted) {
+function endStream(response, code, aborted, toolLimit) {
     const attempt = responses.get(response);
     responses.delete(response);
-    finish(attempt, code, aborted);
+    finish(attempt, code, aborted, undefined, toolLimit);
 }
 
-function endNonStream(response, text, code, aborted) {
+function endNonStream(response, text, code, aborted, toolLimit) {
     const attempt = responses.get(response);
     responses.delete(response);
     if (!attempt) return;
@@ -206,7 +207,7 @@ function endNonStream(response, text, code, aborted) {
             else completion = safeCompletion(payload, attempt, 'message');
         } catch { code = 'UPSTREAM_RESPONSE_INVALID'; }
     }
-    finish(attempt, code, aborted, completion);
+    finish(attempt, code, aborted, completion, toolLimit);
 }
 
 module.exports = { openTrajectory, beginAttempt, acceptResponse, finish, streamChunk, endStream, endNonStream };

@@ -809,13 +809,22 @@ function buildNativeCorrectionPrompt(diagnostics) {
   ].join('\n');
 }
 
-// A terminal-only request must tell the model that the host cannot dispatch
-// another batch. Do not change the stored transcript or user-supplied tools.
+// A settled read must not disqualify a later, wholly unexecuted malformed
+// batch. Keep the original fence for writes and separately governed turns.
+// assertDispatch still checks unknown effects, cancellation and live grants.
+function readOnlyOwnerTurn() {
+  const turn = require('../requestExecutionContext');
+  return turn.readOnlyNow() && turn.isPrivateOwnerTurn() && !turn.isInlineAssistant() &&
+    !turn.currentResearch() && !turn.currentDelegation();
+}
+
+// Hosted FC already has a native stop control. Only the text protocol
+// needs an instruction at the actual batch ceiling.
 function terminalRequest(body, terminalOnly, ownsNativeTools) {
   if (!terminalOnly || !require('../requestExecutionContext').isCoreTurn()) return body;
+  if (ownsNativeTools && body.tools?.length) return { ...body, tool_choice: 'none' };
   const close = { role: 'user', content: '本轮工具调用已结束。请直接按原任务格式给出最终答复，不再调用工具。仅依据已收到的结果，明确说明未完成或无法核实的部分。' };
-  return { ...body, messages: [...body.messages, close],
-    ...(ownsNativeTools && body.tools?.length && { tool_choice: 'none' }) };
+  return { ...body, messages: [...body.messages, close] };
 }
 
 // A final response at the batch ceiling can only supply prose. Keep the
@@ -837,7 +846,7 @@ function terminalProse(content, ToolCallParser, pluginManager) {
 }
 
 module.exports = {
-  terminalRequest, terminalProse,
+  terminalRequest, terminalProse, readOnlyOwnerTurn,
   DEFAULT_MAX_CORRECTION_RETRIES,
   getMaxCorrectionRetries,
   isKnownAgentOrReservedRole,

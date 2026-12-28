@@ -300,10 +300,8 @@ class Investigation {
             p.pending.refs=[...this.refs.values()];
             this.engine.store.save(item);
         }
-        const guidance=this.usedBytes>70000 || this.refs.size>=8 ?
-            '请收束调查，给出有据可查的结论和局限。不要为覆盖全仓而继续检索。':undefined;
         return {path:clean(name),blob:sha,total:result.total,
-            ...(repeated && {alreadyRead:repeated}),...(guidance&&{guidance}),
+            ...(repeated && {alreadyRead:repeated}),
             ...(result.rangeError&&{hint:'行号超出原件范围'}),lines:linesOut};
     }
     async experiment(args){
@@ -383,9 +381,7 @@ class Investigation {
         // HTTP call, a partly executed batch or a lost receipt cannot.
         if(this.concluding||this.seen.has('unexecuted-protocol-error'))return null;
         this.seen.add('unexecuted-protocol-error');
-        return [...this.refs.values()].some(ref=>ref.lines.length) ?
-            '上一条工具请求格式有误，没有执行。现在只根据之前已返回的原文给出最稳妥的结论与局限，遗漏的部分注明未验证，不要再输出任何工具标记或虚构结果。':
-            '上一条工具请求格式有误，没有执行。请按原生 VCP 协议修正一个 R3Source 查询，所有值均需用「始」和「末」包裹。';
+        return '上一条工具请求格式有误，没有执行。已有回执的操作不要重复。若还缺证据，可按原生 VCP 协议修正未执行的 R3Source 查询，所有值均需用「始」和「末」包裹。证据足够时直接作答。';
     }
     record(content){
         ensure(typeof content==='string' && !this.unfinished(content),

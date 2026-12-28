@@ -181,7 +181,7 @@ class StreamHandler {
     const maxRecursion = maxVCPLoopStream || 5;
     const maxCorrectionRetries = protocolCorrection.getMaxCorrectionRetries(this.context.maxProtocolCorrectionRetries);
     let correctionRetries = 0;
-    let enteredToolExecution = false;
+    let correctionBlockedByDispatch = false;
     let currentAIContentForLoop = '';
     let chatLogs = [];
     let oneRingAssistantTurnParts = [];
@@ -563,7 +563,7 @@ class StreamHandler {
               batch.rejected.length > 0 &&
               !vcpToolUseForbidden &&
               typeof fetchWithRetry === 'function' &&
-              !enteredToolExecution && correctionRetries < maxCorrectionRetries &&
+              !correctionBlockedByDispatch && correctionRetries < maxCorrectionRetries &&
               !ToolCallParser.endsWithCompleteToolRequest?.(collectedContentThisTurn);
             if (notice && !canPotentiallyRetryAllRejected) sink.onProtocolFrame(`data: ${JSON.stringify({ object:'chat.completion.chunk', model:originalBody.model, choices:[{ index:0, delta:{content:notice}, finish_reason:null }] })}\n\n`);
             if (batch.rejected.length > 0) {
@@ -851,7 +851,7 @@ class StreamHandler {
           reject(streamError);
         });
       }).then(result => {
-        endStream(aiResponse, result.completed ? null : 'UPSTREAM_STREAM_INCOMPLETE', aborted());
+        endStream(aiResponse, result.completed ? null : 'UPSTREAM_STREAM_INCOMPLETE', aborted(), terminalOnly);
         return result;
       }, error => {
         endStream(aiResponse, 'UPSTREAM_STREAM_READ_FAILED', aborted());
@@ -1028,7 +1028,7 @@ class StreamHandler {
     while (!upstreamIdleTimedOut && recursionDepth < maxRecursion) {
       // A truncated/invalid provider turn is display data, never an execution
       // acceptance point. Do not dispatch even a syntactically complete prefix.
-      const rejectedBeforeExecution = !enteredToolExecution && lastAIResponseData.invalidOwnedNativeTurn &&
+      const rejectedBeforeExecution = !correctionBlockedByDispatch && lastAIResponseData.invalidOwnedNativeTurn &&
         lastAIResponseData.nativeRejection?.acceptedCount === 0 && !lastAIResponseData.hasPayloadError &&
         !lastAIResponseData.streamAborted && !lastAIResponseData.malformedFunctionCall;
       if (!validUpstreamTurns && !rejectedBeforeExecution) {
@@ -1059,7 +1059,7 @@ class StreamHandler {
         rejectedBeforeExecution &&
         !vcpToolUseForbidden &&
         typeof fetchWithRetry === 'function' &&
-        !enteredToolExecution && correctionRetries < maxCorrectionRetries &&
+        !correctionBlockedByDispatch && correctionRetries < maxCorrectionRetries &&
         !abortController?.signal.aborted &&
         !sink.isClosed()
       );
@@ -1184,7 +1184,7 @@ class StreamHandler {
         const canRetryText =
           !isLengthTruncated &&
           typeof fetchWithRetry === 'function' &&
-          !enteredToolExecution && correctionRetries < maxCorrectionRetries &&
+          !correctionBlockedByDispatch && correctionRetries < maxCorrectionRetries &&
           !abortController?.signal.aborted &&
           !sink.isClosed();
         if (canRetryText) {
@@ -1338,7 +1338,7 @@ class StreamHandler {
       // 执行 Archery 调用
       const archeryLogs = await Promise.all(archeryCalls.map(async (toolCall, index) => {
         try {
-          enteredToolExecution = true;
+          correctionBlockedByDispatch = true;
           const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForLoop);
           const isError = !result.success || (result.raw && this.context.isToolResultError(result.raw));
 
@@ -1468,7 +1468,7 @@ class StreamHandler {
       // 执行普通调用
       if (residentProposalCalls.length > 0) residentProposalExecuted = true;
       touchRequestActivity?.();
-      enteredToolExecution = true;
+      correctionBlockedByDispatch ||= residentProposalCalls.length > 0 || !protocolCorrection.readOnlyOwnerTurn();
       const toolResults = await toolExecutor.executeAll(
         normalCalls,
         clientIp,
@@ -1662,7 +1662,7 @@ class StreamHandler {
       } else {
         sink.disableReplay();
       }
-      const finishReason = completed ? 'stop' : 'length';
+      const finishReason = completed ? 'tool-limit' : 'length';
       try {
         sink.onProtocolFrame(`data: ${JSON.stringify({
           id: `chatcmpl-VCP-final-${finishReason}-${Date.now()}`,
