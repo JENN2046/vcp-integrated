@@ -531,7 +531,7 @@ function createMemoryBridge(contextBridge = null, bridgeOptions = {}) {
     };
   }
 
-  function scoreItemsDetailedForTurn(items, getFields, queryText = '', { stage = 'generic', collector = null } = {}) {
+  function scoreItemsDetailedForTurn(items, getFields, queryText = '', { stage = 'generic', collector = null, warm = true } = {}) {
     const scores = new Map();
     const details = new Map();
     if (!Array.isArray(items) || items.length === 0) {
@@ -635,7 +635,7 @@ function createMemoryBridge(contextBridge = null, bridgeOptions = {}) {
       if (!collector.stages) collector.stages = Object.create(null);
       collector.stages[stage] = stats;
     }
-    if (uncached.length > 0) {
+    if (warm && uncached.length > 0) {
       warmTextsAsync(uncached);
     }
     return { scores, details, stats };

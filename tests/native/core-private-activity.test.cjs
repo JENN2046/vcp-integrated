@@ -2636,3 +2636,130 @@ test('native wake: owner FC uses the admitted declaration across tool results, n
     assert.equal(provider.calls.at(-1).tools,undefined);
     assert.match(provider.calls.at(-1).messages[0].content,/VCP 文本协议/);
 });
+
+test('wake context: a recent correction outranks a stale summary and an oversized diary',()=>{
+    const {fitMemories}=require(BOX+'/modules/commitments/wakeContext');
+    const recentConversation=[{role:'assistant',text:'unpaired'},{role:'user',text:'先不要发'.repeat(20)},{role:'assistant',text:'好'}];
+    const inputs={recentConversation,recentSummary:'旧摘要'.repeat(15),recentDiary:'长日记'.repeat(3000),memory:'M1'};
+    const whole=recentConversation.slice(1);
+    const size=v=>JSON.stringify(v).length;
+    const fit=limit=>{const result={};fitMemories(result,inputs,v=>size(v)<=limit);return result;};
+    assert.deepEqual(fit(size({recentConversation:whole,memory:'M1'})),{recentConversation:whole,memory:'M1'});
+    assert.deepEqual(fit(size({recentConversation:[whole[0]]})),{recentConversation:[whole[0]]});
+    assert.deepEqual(fit(70),{memory:'M1'});
+    assert.deepEqual(fit(1e6).recentConversation,whole);
+});
+
+test('wake context: owner recall stays independent of a missing diary reader',async t=>{
+    const env=await personalProject(t,[quiet]);
+    await wakeSources(t,env);
+    env.pm.messagePreprocessors.delete('RAGDiaryPlugin');
+    await (await activitySwitch(env.f,env.a))(true,0);
+    await wait(()=>env.item().outcome,'wake without diary');
+    const text=env.provider.calls[0].messages[0].content;
+    const ctx=JSON.parse(text.split('\n').at(-1));
+    assert.equal(ctx.recentSummary,'OWNER_MEMO');
+    assert.equal(ctx.recentConversation[0].text,'OWNER_CHAT {{Date}}');
+    assert.match(ctx.monthlyTimeline,/OWNER_MONTH/);
+    assert.doesNotMatch(text,/FOREIGN_|TOO_OLD|recentDiary/);
+    assert.equal(ctx.memory,undefined);
+});
+
+test('wake context: ambient opportunity is stable for one event, never replaces an outstanding response',()=>{
+    const {offerWander}=require(BOX+'/modules/commitments/wakeContext');
+    const item={setting:true,policy:{nativeOwner:true},event:{cause:'rest',key:'0'.repeat(64)}};
+    const prev={status:'completed',tools:[]};
+    assert.ok(offerWander(item,prev,false));
+    assert.ok(offerWander(structuredClone(item),prev,false));
+    assert.equal(offerWander(item,prev,true),false);
+    assert.equal(offerWander(item,{...prev,tools:[{status:'unknown'}]},false),false);
+    assert.equal(offerWander({...item,setting:false},prev,false),false);
+    item.event.cause='protocol-review';
+    assert.equal(offerWander(item,prev,false),false);
+    item.event.cause='floor';
+    assert.ok(offerWander(item,prev,false));
+    item.event.key='f'.repeat(64);
+    assert.equal(offerWander(item,prev,false),false);
+});
+
+test('TimeGrain: original question, compact update reference, no early cue or reactivation',()=>{
+    const {renderSoulContext}=require(BOX+'/Plugin/TimeGrain/core/context');
+    const A={id:'a1',topic:'鸟鸣',question:'清晨的鸟会去哪里'};
+    const B={id:'b2',topic:'木棉',question:'花为什么先于叶片出现',progress_note:'甲'.repeat(600),next_step:'乙'.repeat(600)};
+    const now=Date.now();
+    const render=opts=>renderSoulContext({includeToolHint:false,now,...opts}).text;
+    const text=render({interests:[A,B],queryText:B.question});
+    assert.match(text,/id="b2".*木棉.*花为什么.*甲.*乙/);
+    assert.ok(Array.from(text).length<=1100);
+    assert.equal(B.progress_note.length,600);
+    const thread={id:'abc',kind:'curiosity',title:'观察花期',follow_up_after:now+1};
+    assert.equal(render({threads:[thread]}),'');
+    assert.match(render({threads:[thread],now:now+1}),/观察花期/);
+    for(const status of ['resolved','deferred','dismissed','no_follow_up'])
+        assert.equal(render({threads:[{...thread,status}],now:now+1}),'');
+    assert.equal(render({threads:[{...thread,expires_at:now+1}],now:now+1}),'');
+    assert.equal(render({pausedInterests:[A]}),'');
+    assert.match(render({pausedInterests:[A],queryText:A.question}),/未恢复活跃/);
+});
+
+test('TimeGrain: idle exploration preserves commitments and dated cues, without another timer',async t=>{
+    const env=await personalProject(t,[]);
+    const reopen=attachTimeGrain(t,env);
+    const exec=require(BOX+'/modules/requestExecutionContext');
+    const grain=require(BOX+'/Plugin/TimeGrain');
+    const auth={agentId:'nobao',personalFolder:()=> 'own',assertCurrent(){}};
+    const run=fn=>exec.runCoreTurn({workId:randomUUID(),workspace:'personal',privateOwnerTurn:true,
+        clientKind:'desktop',coreNativeAuthority:auth,fence(){}},()=>{
+        exec.bindCurrentOwnerInput(exec.currentWork(),'木棉');return fn();
+    });
+    const use=args=>run(()=>grain.processToolCall(args));
+    const now=Date.now(),view=at=>run(()=>grain.project('',at,{wander:true}));
+    await use({command:'thread',action:'open',title:'一起看花',kind:'agreement'});
+    await use({command:'thread',action:'open',title:'花期谜题',kind:'curiosity',followUpAfterHours:1});
+    const add=await use({command:'interest',action:'add',topic:'木棉'});
+    reopen();
+    assert.match(view(now),/一起看花.*\n[\s\S]*没留意/);
+    assert.doesNotMatch(view(now),/花期谜题|木棉/);
+    const due=view(now+7200000);
+    assert.match(due,/花期谜题/);
+    assert.doesNotMatch(due,/没留意/);
+    await use({command:'interest',action:'progress',id:add.result.interest.id,nextStep:'查原件'});
+    assert.match(view(now),/查原件/);
+    assert.doesNotMatch(view(now),/没留意/);
+    assert.equal(env.item(),undefined);
+});
+
+test('wake context: large diary yields to original messages and keeps M1 on demand',async t=>{
+    const env=await personalProject(t,[quiet]);
+    const {alias,replace,template}=await wakeSources(t,env);
+    replace('Synthetic '+template(alias)+' [['+alias+'日记本::Time]]');
+    const {f,a,notes,provider,item}=env;
+    const marker='LARGE_PRIVATE_'+randomUUID();
+    fs.writeFileSync(notes+'/'+alias+'/entry.md',marker+'花'.repeat(14500));
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'{{agent:'+alias+'}}',contextTokenLimit:6400},
+        version:f.core.local.ownerRecord('agent','nobao').version},()=>{});
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome,'large diary');
+    assert.equal(item().outcome,'quiet');
+    const packet=provider.calls[0].messages[0].content;
+    const cue=JSON.parse(packet.split('\n').at(-1));
+    assert.equal(cue.recentDiary,undefined);
+    assert.match(cue.memory,/M1/);
+    assert.equal(cue.recentConversation[0].text,'OWNER_CHAT {{Date}}');
+    assert.ok(!packet.includes(marker));
+});
+
+test('TimeGrain: off-line association uses original question without embedding new private text',async()=>{
+    const {createMemoryBridge}=require(BOX+'/Plugin/TimeGrain/services/memory-bridge');
+    const {renderSoulContext}=require(BOX+'/Plugin/TimeGrain/core/context');
+    let sent=0;
+    const bridge=createMemoryBridge({getEmbeddingFromCache(){throw Error('offline');},
+        cosineSimilarity:()=>0,embedBatch(){sent++;throw Error('unexpected');}});
+    const state=renderSoulContext({interests:[{topic:'鸟鸣'},{topic:'木棉',question:'花为什么先于叶片出现'}],
+        includeToolHint:false,queryText:'花为什么先于叶片出现',
+        scoreItemsDetailed:(items,fields,q,opts)=>bridge.scoreItemsDetailedForTurn(items,fields,q,{...opts,warm:false})});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.match(state.text,/木棉/);
+    assert.equal(sent,0);
+});

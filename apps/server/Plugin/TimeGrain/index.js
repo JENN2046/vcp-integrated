@@ -93,18 +93,27 @@ async function processToolCall(args) {
     return tools.processToolCall(input,{agentName:owner,conversationId:work});
 }
 
-function project(queryText = '', now = Date.now()) {
+function project(queryText = '', now = Date.now(), wake) {
     assertOwner();
-    const scene = detectScene(queryText);
+    const interests = store.listInterests(owner);
+    const threads = store.listThreads(owner,{statuses:['open'],now});
+    const due = threads.find(t => t.follow_up_after && t.follow_up_after <= now);
+    // The host supplies a stable sample from the already admitted event.
+    // Only optional, undated curiosity cues yield to an opportunity.
+    const open = wake?.wander && !due && !interests.some(i => i.next_step?.trim());
+    const query = queryText || (wake && due?.title) || '';
     return renderSoulContext({
-        scene, now, queryText, includeToolHint:false,
+        wander:open, scene:wake ? 'casual' : detectScene(queryText), now, queryText:query, includeToolHint:false,
         affects: store.listAffects(owner,{includeResolved:true}),
-        threads: store.listThreads(owner,{statuses:['open'],now}),
-        interests: store.listInterests(owner),
-        pausedInterests: queryText ? store.listInterests(owner,{statuses:['paused']}) : [],
+        threads:open ? threads.filter(t=>t.kind!=='curiosity') : threads,
+        interests:open ? [] : interests,
+        pausedInterests: !open && query ? store.listInterests(owner,{statuses:['paused']}) : [],
         experiences: store.listExperiences(owner),
         milestones: store.getUpcomingMilestones(owner,now),
-        scoreItems: bridge.scoreItemsForTurn, scoreItemsDetailed: bridge.scoreItemsDetailedForTurn
+        // A wake can use existing embeddings, but must not send private cues
+        // to a remote embedding endpoint or block waiting for a cold cache.
+        scoreItemsDetailed: (items, fields, text, opts) =>
+            bridge.scoreItemsDetailedForTurn(items, fields, text, {...opts,warm:!wake})
     }).text;
 }
 function processMessages(messages) {
