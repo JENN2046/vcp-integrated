@@ -56,6 +56,14 @@ function createNodeToolScope(manager, policy) {
                 plugins.set(name,view);
             }
         }
+        for (const [name, manifest] of plugins) {
+            if (manifest.isDistributed) continue;
+            const service = manager.getServiceModule?.(name);
+            if (!service?.ownerCommands) continue;
+            const invocationCommands=service.ownerCommands();
+            if (!invocationCommands.length) { plugins.delete(name); continue; }
+            plugins.set(name,{...manifest,capabilities:{...manifest.capabilities,invocationCommands}});
+        }
         const source = plugins.get('R3Source');
         if (source && !source.isDistributed) {
             const help = manager.getServiceModule?.('R3Source')?.publicHelp?.();

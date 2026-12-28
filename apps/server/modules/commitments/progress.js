@@ -39,6 +39,14 @@ class Progress {
     get recoveryEnabled(){
         return !!this.core.runner.advice && !this.closed;
     }
+    // Both entry points recheck the same owner, physical directory and outstanding Work.
+    ownerProject(owner,workId,identity){
+        try{
+            const space=this.activity?.projectOffer(owner);
+            if(space && identity && this.spaceIdentity()===identity && !this.projectBusy({space,spaceIdentity:identity},workId))
+                return space;
+        }catch{ /* A missing project must not suppress unrelated tools. */ }
+    }
     spaceIdentity(){
         let stat;
         try{

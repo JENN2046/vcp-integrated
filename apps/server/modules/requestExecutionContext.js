@@ -452,6 +452,14 @@ module.exports = {
         return true;
     },
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
+    ownerProject() {
+        const scope=local.getStore();
+        if(!scope?.core || scope.delegation || scope.textOnly || scope.inlineAssistant) return;
+        if(scope.research) return scope.research.ownerAuthority === scope.coreNativeAuthority
+            ? scope.research.projectSpace?.() : undefined;
+        if(scope.privateOwnerTurn && typeof scope.currentOwnerInput==='string' && !scope.readOnlyNow)
+            return scope.ownerProject?.();
+    },
     authorizeToolRecords(ids) {
         const authorize = local.getStore()?.authorizeToolRecords;
         const authorized = ids.length && authorize?.(ids);

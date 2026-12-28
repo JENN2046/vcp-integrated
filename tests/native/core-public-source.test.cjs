@@ -101,3 +101,19 @@ test('read-only scoped catalog, batch and full help agree on the device and gran
         assert.match(pm.plugins.get('PTYShellExecutor').displayName,/Linux/);
     });
 });
+
+test('owner continuity: an approved wake shares the repo grant and respects revocation',async t=>{
+    const requests=api(t);
+    let online=true;
+    const owner=createWorkAuthority(()=>({publicRepositories:[repo]}),'personal','owner',()=>{});
+    const research={ownerAuthority:owner,current:()=>({policy:{publicWeb:online}})};
+    await turn(async()=>{
+        assert.ok(source.describeScope({personal:true}).some(c=>c.command==='Find'));
+        const result=await invoke({command:'Read',path:'src/example.js'});
+        assert.equal(result.head,head);
+        online=false;
+        assert.equal(source.describeScope({personal:true}),null);
+        await assert.rejects(invoke({command:'Find'}),/DENIED/);
+    },{research,clientKind:undefined,privateOwnerTurn:false,coreNativeAuthority:owner});
+    assert.equal(requests.length,3);
+});

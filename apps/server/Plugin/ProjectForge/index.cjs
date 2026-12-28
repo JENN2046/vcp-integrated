@@ -5,6 +5,20 @@ const {denied}=require('../../core/nativeCapabilityGrants');
 const {snapshot}=require('../../modules/commitments/nativeWork');
 const commands=JSON.parse(require('node:fs').readFileSync(path.join(__dirname,'plugin-manifest.json'+(require('node:fs').existsSync(path.join(__dirname,'plugin-manifest.json'))?'':'.block')),'utf8')).capabilities.invocationCommands;
 const root=process.env.VCP_CORE_R3_NATIVE_SPACE;
+// Project id, directory, overwrite behavior and attribution come from the host.
+const ownerActions=[
+    {command:'CreateFile',description:'在本人独立工程新建文件，path 相对路径、content 全文。已存在请先读再 EditCode。'},
+    {command:'FindSymbol',description:'在本人独立工程按 name 查询符号。'},
+    {command:'Trace',description:'在工程中按 target 追踪关联，例如 file:src/app.js。'},
+    {command:'SearchHistory',description:'查询本人独立工程改动，可传 path。'},
+    {command:'GetNodeDiff',description:'按 batch 查看本人独立工程改动差异。'}
+];
+const writable=new Set(['EditCode','CreateFile','Develop']);
+function ownerCommands(){
+    if(!root || runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER ||
+        !runtime.isPrivateOwnerTurn() || runtime.isInlineAssistant() || !runtime.currentCoreClientKind())return [];
+    return describeScope({personal:true,space:root,project:runtime.ownerProject(),chat:true}) || [];
+}
 let active;
 const reads=new Map();
 const {runExperiment}=require('./experiment.cjs');
@@ -20,20 +34,19 @@ function assertCoreAuthority(args) {
     const grant=runtime.currentDelegation();
     const personal=runtime.currentResearch();
     const owner=personal?.ownerAuthority;
-    const creative=owner && !grant && owner===runtime.currentCoreNativeAuthority() &&
-        personal.projectSpace?.()===root && !!root;
+    const creative=!!root && runtime.ownerProject()===root;
     if(owner && !creative && (personal.current?.().policy.project || args.command==='RunTests'))throw denied();
     if(!root||!runtime.isCoreTurn()||!runtime.currentWork()||
         runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER||
-        (grant ? grant.space!==root : (runtime.currentCoreClientKind()!=='desktop' && !runtime.currentResearch()?.ownerAuthority) || runtime.isInlineAssistant()))throw denied();
+        (grant ? grant.space!==root : (!owner && (!runtime.currentCoreClientKind() || !runtime.isPrivateOwnerTurn())) || runtime.isInlineAssistant()))throw denied();
     if(!creative && args.command==='RunExperiment' && (grant?.lab!==lab || grant.access!=='read'))throw denied();
     if(!creative && args.command==='Develop' && (grant?.build!==build||grant.access!=='edit'))throw denied();
     if(args.command==='Develop' && args.operation!=='check' && !!grant?.group!==(args.operation==='group'))throw denied();
-    if(args.command==='EditCode' && (grant?.access!=='edit'||grant.build))throw denied();
-    if(!commands.some(c=>c.command===args.command))throw denied();
-    if(['ReadCode','EditCode','Outline','RunExperiment','Develop'].includes(args.command) && (typeof args.path!=='string'||!args.path ||
+    if(!creative && args.command==='EditCode' && (grant?.access!=='edit'||grant.build))throw denied();
+    if(!commands.some(c=>c.command===args.command) && !(creative && ownerActions.some(c=>c.command===args.command)))throw denied();
+    if(['ReadCode','CreateFile','EditCode','Outline','RunExperiment','Develop'].includes(args.command) && (typeof args.path!=='string'||!args.path ||
         args.path.split('/').some(x=>!x||x.startsWith('.')||/[:\\,\x00-\x1f]/.test(x))))throw denied();
-    return {space:root,access:['EditCode','Develop'].includes(args.command)?'edit':'read'};
+    return {space:root,access:writable.has(args.command)?'edit':'read'};
 }
 async function project() {
     if(!active)active=(async()=>{
@@ -74,6 +87,11 @@ async function processToolCall(args){
     const {forge,projectId}=await project();
     assertCoreAuthority(args);
     const {command,path:file}=args;
+    if(['RunTests','RunExperiment','Develop'].includes(command) && process.env.VCP_FORGE_ISOLATION_FD!=='3' &&
+        !require('node:fs').existsSync('/usr/bin/bwrap') &&
+        (command!=='RunTests'||snapshot(root).files.some(f=>/\.test\.[cm]?js$/.test(f.name))))
+        return result({unavailable:true,executed:false,applied:false,reason:'FORGE_SANDBOX_UNAVAILABLE',
+            message:'当前宿主的隔离运行器未就绪，未执行测试或写入。可使用已授权的普通文件命令。'});
     if(command==='ListWorkspaces'){
         const view=await forge.processToolCall({command});
         assertCoreAuthority(args);
@@ -94,7 +112,21 @@ async function processToolCall(args){
         if(src && reads.get(key)!==src.sha256)return result({requiresRead:true,file,version});
         return result(await require('./develop.cjs')({root,state,src,args,projectId,forge,
             hasRead:item=>reads.get(runtime.currentWork()+'|'+item.name)===item.sha256,
-            signal:runtime.currentSignal(),grant:runtime.currentDelegation(),personal:runtime.currentResearch()?.projectSpace?.()===root,check:()=>assertCoreAuthority(args)}));
+            signal:runtime.currentSignal(),grant:runtime.currentDelegation(),personal:runtime.ownerProject()===root,check:()=>assertCoreAuthority(args)}));
+    }
+    if(command==='CreateFile'){
+        if(src)return result({alreadyExists:true,file,version});
+        if(typeof args.content!=='string'||!args.content.trim() || state.files.length>=1000 ||
+            Buffer.byteLength(args.content)+state.files.reduce((n,f)=>n+require('node:fs').statSync(path.join(root,f.name)).size,0)>4194304)
+            return result({invalidContent:true,file,version});
+        return writeFile({forge,projectId,file,command,args,version});
+    }
+    if(ownerActions.some(c=>c.command===command)){
+        const {name,target,batch}=args;
+        const view=await forge.processToolCall({command,projectId,name,target,batch,path:file,maid:runtime.currentCoreNativeAuthority().agentId});
+        assertCoreAuthority(args);
+        if(snapshot(root).version!==version)return result({stale:true,version});
+        return result({projectId,version,text:view.content.filter(p=>p.type==='text').map(p=>p.text).join('\n')});
     }
     if(!src)return result({missing:true,file});
     if(command==='Outline'){
@@ -133,30 +165,36 @@ async function processToolCall(args){
     if(!args.target?.trim() || typeof args.content!=='string' || args.target===args.content)
         return result({invalidEdit:true});
     reads.delete(key);
+    return writeFile({forge,projectId,file,command,args,version,src});
+}
+async function writeFile({forge,projectId,file,command,args,version,src}){
     assertCoreAuthority(args);
-    const edit=await forge.processToolCall({command,projectId,path:file,expectedHash:src.sha256,target:args.target,content:args.content,
-        reason:'Signed isolated work',maid:'Nobao'},{
+    const edit=await forge.processToolCall({command,projectId,path:file,content:args.content,
+        ...(src?{expectedHash:src.sha256,target:args.target}:{overwrite:false}),
+        reason:'Independent project',maid:runtime.currentCoreNativeAuthority().agentId},{
         beforeFileDispatch(params,dir){
             assertCoreAuthority(args);
             return dir===root && params.projectId===projectId && params.filePath===file &&
-                params.expectedHash===src.sha256 && snapshot(root).version===version;
+                (src?params.expectedHash===src.sha256:params.overwrite===false) && snapshot(root).version===version;
         }
     });
     const after=snapshot(root);
-    return result({projectId,batch:edit.details.batchId,file,previous:src.sha256,
+    return result({projectId,batch:edit.details.batchId,file,previous:src?.sha256,
         sha256:after.files.find(x=>x.name===file)?.sha256,version:after.version});
 }
-module.exports={personalResource:'workspace',personalWorkspace:root,personalOwner:process.env.VCP_CORE_R3_NATIVE_OWNER,assertCoreAuthority,processToolCall,lab,build,
+module.exports={ownerCommands,personalResource:'workspace',personalWorkspace:root,personalOwner:process.env.VCP_CORE_R3_NATIVE_OWNER,assertCoreAuthority,processToolCall,lab,build,
     // A read after an observed edit is a new question. Never vary the idempotency
     // key of a write just because the target now looks different.
     readRevision:args=>['ListFiles','ReadCode','Outline','RunTests','RunExperiment'].includes(args.command) ?
         snapshot(assertCoreAuthority(args).space).version : undefined,
-    describeScope:policy=>policy.personal && (!root || policy.space!==root ||
+    describeScope,async shutdown(){if(active)await (await active)?.forge.cleanup();active=null;reads.clear();}};
+function describeScope(policy){
+    return policy.personal && (!root || policy.space!==root ||
         runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER) ? null :
-        commands.filter(c=>policy.personal && policy.project===root ? c.command!=='EditCode' :
-        c.command==='RunTests'?!policy.personal:c.command==='Develop'?policy.build===build:
-        c.command==='RunExperiment'?policy.lab===lab:c.command!=='EditCode'||policy.access==='edit'&&!policy.build)
+        (policy.personal && policy.project===root ? [...commands,...ownerActions] : commands.filter(c=>
+        c.command==='RunTests'?(!policy.personal||policy.chat===true):c.command==='Develop'?policy.build===build:
+        c.command==='RunExperiment'?policy.lab===lab:c.command!=='EditCode'||policy.access==='edit'&&!policy.build))
         .map(c=>policy.personal && c.command==='Develop'?{...c,description:c.description+
             ' 新建用 create，修改用 repair。design 调用 check(名称,输入,期望值) 至少两次，probe 用 return subject(input) 调用导出函数。先 ReadCode 再修改。'}:
-            c.command==='Develop' && policy.group?{...c,description:'多文件委托。operation 为 group 或 check。path 为已读取的公共入口。group 还要 changes（JSON 数组，2–8 项，每项含 path、operation(create/repair)、content，repair 另给唯一 target）。另给 hypothesis、design、probe。'}:c),
-    async shutdown(){if(active)await (await active)?.forge.cleanup();active=null;reads.clear();}};
+            c.command==='Develop' && policy.group?{...c,description:'多文件委托。operation 为 group 或 check。path 为已读取的公共入口。group 还要 changes（JSON 数组，2–8 项，每项含 path、operation(create/repair)、content，repair 另给唯一 target）。另给 hypothesis、design、probe。'}:c);
+}

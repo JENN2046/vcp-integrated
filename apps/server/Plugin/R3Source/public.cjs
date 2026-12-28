@@ -1,5 +1,5 @@
 'use strict';
-// Ordinary owner chat only. Signed investigations still use their own tree.
+// Private owner turns. Signed investigations still use their own tree.
 const native = require('../../modules/requestExecutionContext');
 const { denied } = require('../../core/nativeCapabilityGrants');
 const { allowed, find, excerpt } = require('../../modules/commitments/upstream');
@@ -13,9 +13,11 @@ const commands = [
         description:'按 Find 路径读源码，可指定起始行。'}
 ];
 function scope() {
-    if (!native.isPrivateOwnerTurn() || !native.currentCoreClientKind() || !native.currentWork() ||
-        native.currentResearch() || native.currentDelegation() || native.isInlineAssistant()) return;
     const owner = native.currentCoreNativeAuthority();
+    const session = native.currentResearch();
+    if (!owner || !native.currentWork() || native.currentDelegation() || native.isInlineAssistant()) return;
+    if (session ? (session.ownerAuthority!==owner || !session.current().policy.publicWeb)
+        : !native.isPrivateOwnerTurn() || !native.currentCoreClientKind()) return;
     const repos = owner?.publicRepositories?.();
     if (repos?.length === 1) return {owner, repo:repos[0]};
 }

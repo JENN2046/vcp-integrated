@@ -335,16 +335,6 @@ class CoreService {
             try {
                 const note=this.commitments.context(topic,work);
                 const current=messages.at(-1);
-                const progress=this.commitments.progress;
-                if(!note && topic.actor.kind==='desktop' && progress?.space && progress.spaceOwner===topic.ownerId &&
-                    current?.role==='user' && Array.isArray(current.content)) {
-                    const tools=this.runner.chat.config.pluginManager.describeCoreTools({
-                        space:progress.space,access:'read',model:config.model
-                    });
-                    const {protocol,clean}=require('../modules/commitments/nativeWork');
-                    if(tools.length)current.content.push({type:'text',text:'\n当前工作区专项工具及参数（补充普通工具清单，各项仍须按实际权限核验）。\n'+
-                        clean(JSON.stringify(tools))+'\n'+protocol});
-                }
                 if (note && current?.role==='user' && Array.isArray(current.content)) {
                     messages.unshift({role:'system',content:note.instruction});
                     if (note.excerpt) current.content.push({type:'text',text:note.excerpt});

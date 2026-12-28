@@ -488,6 +488,7 @@ class CoreRunner {
                     trajectory:this.trajectory?.scope(topic,work,{},temporary?undefined:'reply_'+id),
                     ...(temporary?{research,bridge,...(research.ownerAuthority && {
                         coreNativeAuthority:research.ownerAuthority,
+                        toolBindings:this.chat.config.pluginManager.captureToolBindings?.(),
                         ...(research.current().policy.contact==='owner-topic' && {
                             coreSponsor:(invocation,args)=>research.engine.activity.deliverNote(work,invocation,args),
                             ...(this.scheduleTimed && {scheduleTimed:(task,requestId)=>{
@@ -513,9 +514,18 @@ class CoreRunner {
                 // persona edits affect later Work, not this Work's stable authority.
                 const persona = { kind: 'owner', ...(agent.promptPolicy === 'native-alias-snapshot' &&
                     agent.agentAlias && { alias: agent.agentAlias }) };
+                const progress=this.followup?.();
+                let ownerProject;
+                if (!followup && !external && !group && !config.game && !config.sponsoredByWorkId &&
+                    ['desktop','mobile'].includes(topic.actor?.kind) && progress?.spaceOwner===topic.ownerId) {
+                    try {
+                        const identity=progress.spaceIdentity();
+                        ownerProject=()=>progress.ownerProject(topic.ownerId,id,identity);
+                    } catch { /* Loading chat remains independent of the workspace. */ }
+                }
                 fence();
                 return native.runCoreTurn({
-                    workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
+                    ownerProject, workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
                     toolBindings:config.toolBindings,
                     privateOwnerTurn: !followup && !external && !group,
                     // Use the same owner overrides frozen at admission as the native prompt.

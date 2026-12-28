@@ -2475,3 +2475,70 @@ for (const legacy of [false,true]) test('owner activity: real file fence stops a
     assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM work_invocations WHERE plugin_name='ProjectForge'").get().n,0);
     assert.equal(f.core.store.work('prior-work').status,'review_required');
 });
+
+test('owner continuity: chat creates a document, the same owner reads and revises it on wake',async t=>{
+    const path='draft.md',cmd=(command,extra={})=>nativeCall('ProjectForge',{command,path,...extra});
+    const {f,a,send,root,provider,creative,act,item}=await personalProject(t,[
+        cmd('CreateFile',{content:'first draft'}),cmd('ReadCode'),'done',
+        cmd('ReadCode'),cmd('EditCode',{target:'first draft',content:'second draft'}),cmd('ReadCode'),quiet]);
+    await send(a,'请在我的独立工程新建一份草稿。');
+    assert.equal(fs.readFileSync(root+'/'+path,'utf8').trim(),'first draft');
+    assert.doesNotMatch(JSON.stringify(provider.calls[0].messages),/当前工作区专项工具/);
+    await act(creative());
+    await wait(()=>item().outcome,'owner wake');
+    assert.equal(item().outcome,'quiet');
+    assert.equal(fs.readFileSync(root+'/'+path,'utf8').trim(),'second draft');
+    assert.match(JSON.stringify(provider.calls.at(-1).messages),/second draft/);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM work_invocations WHERE plugin_name='ProjectForge' AND status='returned'").get().n,5);
+});
+
+test('owner continuity: native file scope reads only its single bound workspace',async t=>{
+    const answers=[];
+    const {pm,f,root,provider,creative,act,item}=await personalProject(t,answers);
+    const dir=BOX+'/Plugin/FileOperator';
+    const manifest={...JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')),basePath:dir,
+        pluginSource:'core',pluginSpecificEnvConfig:{ALLOWED_DIRECTORIES:root}};
+    await pm._registerLocalPlugin(manifest,new Map(),[],[]);
+    t.after(()=>pm.plugins.delete(manifest.name));
+    const oldServer=pm.webSocketServer;
+    pm.setWebSocketServer({cancelVcpLogApprovalCache(){},broadcast(frame){
+        if(frame.type!=='tool_approval_request')return;
+        assert.equal(frame.data.toolName,manifest.name);
+        setImmediate(()=>pm.handleCoreDeviceApprovalResponse('personal',frame.data.requestId,true));
+    }});
+    t.after(()=>pm.setWebSocketServer(oldServer));
+    const file=root+'/note.txt',mark=randomUUID();
+    fs.writeFileSync(file,mark);
+    answers.push(nativeCall('ServerFileOperator',{command:'ReadFile',filePath:file}),quiet);
+    await act(creative());
+    await wait(()=>item().outcome,'native stdio');
+    const tools=JSON.parse(provider.calls[0].messages[0].content.split('\n').at(-1)).tools;
+    const catalog=tools.find(x=>x.name==='ServerFileOperator')?.info;
+    assert.ok(catalog?.some(x=>x.command==='ReadFile'));
+    assert.ok(!catalog.some(x=>x.command==='WebReadFile'||x.command==='DeleteFile'));
+    assert.match(JSON.stringify(provider.calls.at(-1).messages),new RegExp(mark));
+    assert.equal(item().outcome,'quiet');
+    const {personalFiles}=require(BOX+'/modules/fileOperationReceipt');
+    const mixed=personalFiles(manifest,()=>({ALLOWED_DIRECTORIES:root+','+f.root}));
+    assert.throws(()=>mixed.assertCoreAuthority({command:'ReadFile',filePath:file}),/DENIED/);
+});
+
+test('owner continuity: a switch follows the agent model on the original wake, once',async t=>{
+    const {a,f,item,provider,works}=await personalProject(t,['{"choice":"rest","minutes":17}',quiet]);
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome==='rest','initial rest');
+    const original=item(), engine=f.core.commitments.progress.activity;
+    const row=f.core.local.ownerRecord('agent','nobao');
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'next-model',systemPrompt:'Synthetic isolated owner.'},version:row.version},()=>{});
+    assert.deepEqual(item().event,original.event);
+    original.event.at=Date.now()-1;
+    engine.save(original);
+    engine.tick();
+    await wait(()=>{engine.tick();return item().last?.key===original.event.key || item().blockedReason;},'wake after model switch');
+    assert.equal(item().last?.key,original.event.key,item().blockedReason);
+    engine.tick();
+    assert.equal(item().outcome,'quiet');
+    assert.deepEqual(provider.calls.map(p=>p.model),['synthetic','next-model']);
+    assert.equal(works().length,2);
+    assert.deepEqual(item().policy,original.policy);
+});

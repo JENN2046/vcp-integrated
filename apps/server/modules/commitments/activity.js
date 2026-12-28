@@ -49,7 +49,7 @@ class Activity {
         try{
             const item=this.get(owner);
             if(!item || this.blocked.get(owner)!==item.version || item.outcome!=='blocked' ||
-                !item.event || item.pending || item.policy.model!==model || item.event.at>=item.policy.until)return;
+                !item.event || item.pending || (!item.setting && item.policy.model!==model) || item.event.at>=item.policy.until)return;
             // This is a hint, never an admission. Recheck the signer, grant, deadline,
             // endpoint and owner here and again in advance() with the original key.
             this.check(item);
@@ -197,10 +197,11 @@ class Activity {
     workPersona(item){
         return item.policy.persona?.snapshot ?? digest(this.owner(item.owner).systemPrompt);
     }
-    policy(owner,id,until,memory,nativeOwner,persona,shareTopic,project,spaceIdentity,publicWeb,shareGrant){
+    policy(owner,id,until,memory,nativeOwner,persona,shareTopic,project,spaceIdentity,publicWeb,shareGrant,frozenModel){
         requireValid(shareGrant===undefined || (nativeOwner && shareTopic && uuid.test(shareGrant)));
         requireValid(!publicWeb || (nativeOwner && publicWeb===publicSearchOrigin));
-        const {model,agentAlias}=this.owner(owner);
+        const agent=this.owner(owner);
+        const {agentAlias}=agent,model=frozenModel??agent.model;
         const host=this.core.runner.chat.config;
         const api=new URL(host.apiUrl+'/v1/chat/completions');
         requireValid(!api.username&&!api.password&&!api.search&&!api.hash&&
@@ -338,10 +339,14 @@ class Activity {
             digest(d.policy)===digest(item.policy));
         const p=item.policy;
         const current=this.policy(item.owner,item.id,p.until,p.memory,p.nativeOwner,p.persona,
-            p.contact==='owner-topic'?p.recipient:undefined,p.project,p.spaceIdentity,p.publicWeb,p.shareGrant);
+            p.contact==='owner-topic'?p.recipient:undefined,p.project,p.spaceIdentity,p.publicWeb,p.shareGrant,
+            item.setting && item.pending ? item.pending.model??p.model : undefined);
         requireValid(current.persona?.alias===p.persona?.alias,'ACTIVITY_PERSONA_CHANGED');
-        requireValid(digest(current)===digest(p),'ACTIVITY_CHANNEL_CHANGED');
+        // Only the switch follows the owner's validated model on a new wake.
+        // The endpoint, signed grants and in-flight requests remain pinned.
+        requireValid(digest(d.scope==='agent-setting'?{...current,model:p.model}:current)===digest(p),'ACTIVITY_CHANNEL_CHANGED');
         this.store.receipt(d);
+        return current.model;
     }
     // Bind delivery to the enabling chat. A later enable must not revive
     // a timer from a prior setting, even for the same recipient.
@@ -425,7 +430,7 @@ class Activity {
         return work.principal===topic.actor.principal && work.conversation_id===topic.key && work.user_message_id===null &&
             work.group_ordinal===null && work.request_id===item.pending?.key && config.activity===item.id &&
             config.owner===item.owner && config.version===item.pending.version && config.privateResult===true &&
-            config.model===item.policy.model && config.persona===item.pending.persona;
+            config.model===(item.pending.model??item.policy.model) && config.persona===item.pending.persona;
     }
     load(work){
         const item=this.get(JSON.parse(work.frozen_config_json).owner);
@@ -592,12 +597,12 @@ class Activity {
                 return;
             }
         }
-        this.check(item);
+        const model=this.check(item);
         if(!item.pending && item.event.cause==='floor' && this.deferForChat(item))return;
         delete item.outcome;
         delete item.blockedReason;
         if(!item.pending){
-            item.pending={key:item.event.key,version:item.version,persona:this.workPersona(item)};
+            item.pending={key:item.event.key,version:item.version,persona:this.workPersona(item),...(item.setting&&{model})};
             this.save(item);
         }
         const topic=this.topic(item),request=item.pending.key;
@@ -605,7 +610,7 @@ class Activity {
         try{
             result=store.admit(topic,topic.actor.principal,request,{event:request},()=>{
                 this.check(item);
-                return {config:{activity:item.id,owner:item.owner,version:item.pending.version,model:item.policy.model,
+                return {config:{activity:item.id,owner:item.owner,version:item.pending.version,model,
                     persona:item.pending.persona,privateResult:true},attachments:[]};
             });
         }catch(error){

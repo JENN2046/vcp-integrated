@@ -104,7 +104,25 @@ class CoreSingleClient {
             }
             const previousMessages = new Map((cached?.history || []).map(message => [message.id, message]));
             const previous = new Map((cached?.history || []).flatMap(m => m.attachments || []).map(item => [item.hash, item]));
-            let cachedStickerFilesChanged = false;
+            const localByHash = new Map();
+            let cacheChanged = false;
+            const resolveAttachment = async item => {
+                const old = previous.get(item.hash);
+                if (old?.src && r.attachments?.localFile) {
+                    try {
+                        const { stat } = await r.attachments.localFile(old);
+                        if (stat.size === item.size) return { src:old.src, _fileManagerData:old._fileManagerData };
+                    } catch (error) {
+                        if (error.code !== 'ENOENT') throw error;
+                    }
+                }
+                if (!r.download || !r.storeAttachment) return {};
+                const bytes = await r.download(this.route(mapping, 'blob/' + item.hash));
+                if (digest(bytes) !== item.hash) throw fail('ATTACHMENT_HASH_MISMATCH');
+                const local = await r.storeAttachment(bytes, item.name, mapping.local.itemId, mapping.local.topicId, item.type);
+                cacheChanged = true;
+                return {src:local.internalPath, _fileManagerData:local};
+            };
             for (const message of rows) {
                 if (message.nativeStickerReferences?.length && r.download && r.storeAttachment) {
                     const old = previousMessages.get(message.id);
@@ -123,21 +141,16 @@ class CoreSingleClient {
                         }
                     }));
                     message.nativeStickerFiles = files.filter(Boolean);
-                    if (message.nativeStickerFiles.length !== existing.size) cachedStickerFilesChanged = true;
+                    if (message.nativeStickerFiles.length !== existing.size) cacheChanged = true;
                 }
                 message.attachments = await Promise.all(message.attachments.map(async item => {
-                    const old = previous.get(item.hash);
-                    if (old?.src) return { ...item, src: old.src, _fileManagerData: old._fileManagerData };
-                    if (!r.download || !r.storeAttachment) return item;
-                    const bytes = await r.download(this.route(mapping, 'blob/' + item.hash));
-                    if (digest(bytes) !== item.hash) throw fail('ATTACHMENT_HASH_MISMATCH');
-                    const local = await r.storeAttachment(bytes, item.name, mapping.local.itemId, mapping.local.topicId, item.type);
-                    return { ...item, src: local.internalPath, _fileManagerData: local };
+                    if (!localByHash.has(item.hash)) localByHash.set(item.hash,resolveAttachment(item));
+                    return { ...item, ...await localByHash.get(item.hash) };
                 }));
             }
             const result = { history: rows, seq, noticeVersion: 1 };
             r.assertSharedAccess();
-            if (cached?.noticeVersion !== 1 || cached.seq !== seq || cached?.history?.length !== rows.length || cachedStickerFilesChanged) await durableJson(file, result);
+            if (cached?.noticeVersion !== 1 || cached.seq !== seq || cached?.history?.length !== rows.length || cacheChanged) await durableJson(file, result);
             return decorate(result);
         } catch (error) {
             if (error.code !== 'NETWORK_UNAVAILABLE' || error.status || !cached) throw error;

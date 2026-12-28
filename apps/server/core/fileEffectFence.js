@@ -50,12 +50,30 @@ function predatesPrivateProject(store, row, scope, progress, work, plugin) {
     } catch { return false; }
 }
 
+// A human can attest one historical invocation did not touch one physical
+// project. This receipt never changes the invocation or settles its Work.
+function projectExclusion(storageId, row, owner, identity) {
+    const evidence={storageId,owner,identity,work:row.work_id,invocation:row.invocation_id,
+        plugin:row.plugin_name,principal:row.principal,created:row.created_at};
+    return ['internal:project-exclusion-v1',require('../modules/approvalReceiptAuthority').digest(evidence),evidence];
+}
+function reviewedElsewhere(store,row,scope,progress,plugin) {
+    if(plugin!=='ProjectForge' || !progress?.spaceOwner || row.effect_scope_json!=null ||
+        row.work_status!=='review_required' || row.status!=='unknown' || !row.principal.startsWith('desktop:'))return false;
+    try{
+        const owner=progress.spaceOwner;
+        const root=progress.activity.projectOffer(owner);
+        if(!root || !require('node:util').isDeepStrictEqual(scope,projectEffect(root)))return false;
+        return store.replay(...projectExclusion(store.storageId,row,owner,progress.spaceIdentity()))?.disjoint===true;
+    }catch{return false;}
+}
+
 // Synchronous single-writer check immediately before the dispatch record.
 // Neither approval nor a new topic settles another invocation.
 function check(store, scope, progress, work, plugin) {
     if (!scope) return;
     for (const row of store.db.prepare(`
-        SELECT i.effect_scope_json,i.plugin_name,i.status,w.status AS work_status,w.frozen_config_json,w.principal,
+        SELECT i.id AS invocation_id,i.effect_scope_json,i.plugin_name,i.status,w.status AS work_status,w.frozen_config_json,w.principal,
             w.id AS work_id,w.created_at,(SELECT owner_id FROM conversations WHERE id=w.conversation_id) AS owner_id
         FROM work_invocations i JOIN works w ON w.id=i.work_id
         WHERE w.status!='review_released' AND (i.status='unknown'
@@ -68,6 +86,7 @@ function check(store, scope, progress, work, plugin) {
         // Work's status alone cannot settle a missing timer receipt.
         const unresolved = row.status === 'unknown' || row.work_status === 'completed';
         if (prior && conflicts(scope, prior, unresolved)) {
+            if (reviewedElsewhere(store,row,scope,progress,plugin)) continue;
             if (predatesPrivateProject(store,row,scope,progress,work,plugin)) continue;
             const code = 'FILE_WRITE_REVIEW_REQUIRED';
             throw Object.assign(new Error(code + ': 原文件操作仍在执行或结果待核，本次写入未派发。请先只读核对原工作和文件，勿重复提交。'), { code });
@@ -82,4 +101,4 @@ function record(store, work, event, progress) {
         event.recordId, event.effectScope === undefined ? null : JSON.stringify(event.effectScope));
 }
 
-module.exports = { check, record };
+module.exports = { check, record, projectExclusion };

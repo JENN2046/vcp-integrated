@@ -899,6 +899,11 @@ class PluginManager extends EventEmitter {
     }
 
     _bindPersonalStdio(manifest) {
+        const files=require('./modules/fileOperationReceipt').personalFiles(manifest,()=>this._getPluginConfig(manifest));
+        if(files && !manifest.requiresAdmin){
+            personalStdio.set(manifest,files);
+            return;
+        }
         if (manifest.pluginType==='synchronous' && manifest.communication?.protocol==='stdio' &&
             !manifest.isDistributed && !this._isExternalPluginManifest(manifest) &&
             /^[A-Za-z0-9_-]+$/.test(manifest.name) && manifest.basePath===path.join(PLUGIN_DIR,manifest.name)) {
