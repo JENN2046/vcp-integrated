@@ -3,6 +3,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {isIP}=require('node:net');
+const parser=require('./vcpLoop/toolCallParser');
 const {denied}=require('../core/nativeCapabilityGrants');
 
 // A legacy publicWeb grant identifies one recipient, never every public API.
@@ -23,26 +24,62 @@ function publicText(value){
     const text=value.normalize('NFKC');
     // Do not forward credentials, nested URLs, paths, contact details,
     // protocol blocks or encoded payloads as free-text search terms.
+    // A single lexical slash is common in HTTP/2, AC/DC or owner/repo.
+    // Keep URL, absolute, hidden, multi-component and file paths private.
+    if (/(?:^|[^\p{L}\p{N}_-])\/|\/(?:$|[^\p{L}\p{N}_-])|\/[\p{L}\p{N}_-]+(?:\/|\.\p{L})|\b[a-z\d-]+\.[a-z]{2,}\//iu.test(text)) return false;
     return !sensitive.test(text) &&
-        !/(?:[\\/]|<<<|>>>|%[a-f\d]{2}|\b(?:file|https?|ftp|data):|\b(?:localhost|[\w.-]+\.(?:local|internal|lan))\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[0-9a-f]{32,}\b|(?:^|\D)1[3-9]\d{9}(?:\D|$))/iu.test(text);
+        !/(?:\\|<<<|>>>|%[a-f\d]{2}|\b(?:file|https?|ftp|data):|\b(?:localhost|[\w.-]+\.(?:local|internal|lan))\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[0-9a-f]{32,}\b|(?:^|\D)1[3-9]\d{9}(?:\D|$))/iu.test(text);
 }
 
-function publicSearchResource({file,endpoint,commands,eligible,anonymous=true}){
+// Project the registered native card. Never publish an example that would
+// be denied at dispatch (including multi-route or authenticated examples).
+function approvedExamples(name,source,validateInput){
+    const examples=[];
+    if(typeof source==='string')for(let offset=0;offset<source.length;){
+        const block=parser.extractNextToolBlock(source,offset);
+        if(!block)break;
+        offset=block.nextOffset;
+        const parsed=parser.parseBlock(block.blockContent);
+        if(parsed?.name!==name || parsed.archery || parsed.river || parsed.vref)continue;
+        try { validateInput(parsed.args); } catch { continue; }
+        examples.push(source.slice(block.startIndex,offset));
+    }
+    return examples.join('\n');
+}
+
+function publicSearchResource({file,endpoint,action,fields,eligible,anonymous=true,notes={}}){
     const origin=new URL(endpoint).origin;
     const dir=path.dirname(file);
     const name=path.basename(dir);
     const command='node '+path.basename(file);
+    function validateInput(args){
+        if(!args || typeof args!=='object' || Array.isArray(args) ||
+            (action && args.command!==action) || !only(args,fields) || !eligible(args))throw denied();
+        return {access:'read',origin};
+    }
+    function describeScope(scope,declared){
+        if(!scope.personal || !allowsPublicOrigin(scope,origin) || !Array.isArray(declared))return null;
+        const cards=declared.filter(c=>c.commandIdentifier===(action||name));
+        if(cards.length!==1)return null;
+        const [card]=cards;
+        if(!Array.isArray(card?.parameters) || (action ?
+            card.command!==action || card.invocation?.command!==action || card.invocation.routeKey!=='command' ||
+            card.invocation.injectCommand!==true : card.invocation?.injectCommand!==false))return null;
+        const parameters=card.parameters.filter(p=>fields.includes(p.name)).map(p=>
+            Object.hasOwn(notes,p.name)?{...p,description:notes[p.name]}:p);
+        if(!parameters.length || card.parameters.some(p=>p.required && !fields.includes(p.name)))return null;
+        const {commandIdentifier,invocation,shortDescription}=card;
+        return [{commandIdentifier,invocation,shortDescription,parameters,...(action && {command:card.command}),
+            description:shortDescription+'（仅限公开资料，匿名）',
+            example:approvedExamples(name,card.example,validateInput)}];
+    }
     return {
         origin,
         matches:p=>p.name===name && p.basePath===dir && p.pluginSource==='core' && !p.isDistributed &&
             !p.requiresAdmin && p.enabled!==false && p.agentCallable!==false && p.pluginType==='synchronous' &&
             p.communication?.protocol==='stdio' && p.entryPoint?.command===command &&
             fs.existsSync(file) && fs.realpathSync(file)===file,
-        describeScope:scope=>scope.personal && allowsPublicOrigin(scope,origin) ? commands : null,
-        assertCoreAuthority(args){
-            if(!args || typeof args!=='object' || Array.isArray(args) || !eligible(args))throw denied();
-            return {access:'read',origin};
-        },
+        describeScope,validateInput,assertCoreAuthority:validateInput,
         environment:()=>({PATH:process.env.PATH,LANG:'C.UTF-8',...(anonymous && {VCP_PUBLIC_ANONYMOUS:'1'})})
     };
 }
@@ -52,4 +89,4 @@ function only(args,fields){
     return Object.keys(args).every(k=>envelope.has(k) ? typeof args[k]==='string' : fields.includes(k));
 }
 
-module.exports={allowsPublicOrigin,publicSearchResource,only,publicHost,publicText,sensitive};
+module.exports={allowsPublicOrigin,publicSearchResource,publicHost,publicText,sensitive};

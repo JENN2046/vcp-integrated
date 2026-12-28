@@ -28,19 +28,44 @@ test('a scheduled query does not inherit cancellation from an example', t => {
     const pending = path.join(tmp,'VCPTimedContacts','sample.json');
     fs.mkdirSync(path.dirname(pending));
     fs.writeFileSync(pending,'{}');
-    function invoke({route}) {
-        const args = {task_id:'sample'};
-        if (route.injectCommand) args[route.routeKey] = route.routeValue;
+    function invoke(card, args = {task_id:'sample'}) {
+        const route = card?.route;
+        if (route?.injectCommand) args[route.routeKey] = route.routeValue;
         const r = spawnSync(process.execPath,[box+'/Plugin/TimedTaskQuery/TimedTaskQuery.js'],{
             cwd:tmp,encoding:'utf8',input:JSON.stringify(args),env:{HOME:tmp,PROJECT_BASE_PATH:tmp}
         });
+        const body = JSON.parse(r.stdout);
+        if (body.status === 'error') {
+            assert.equal(r.status,1);
+            return 'rejected';
+        }
         assert.equal(r.status,0,r.stderr);
-        return JSON.parse(r.stdout).result.queryStatus;
+        return body.result.queryStatus;
     }
     assert.equal(invoke(read),'pending');
-    assert.equal(fs.readFileSync(pending,'utf8'),'{}');
+    assert.equal(invoke(null,{taskId:'sample',command:'QueryTimedTaskResult',action:'query'}),'pending');
+    for (const fields of [{id:'other',action:'cancel'},{command:'cancel',action:'query'},
+        {command:'CancelTimedTask',action:'query'},{action:'query',cancel:true},
+        {action:'cancel',cancel:false},{action:['cancel']},{operation:'remove',command:'query'}]) {
+        assert.equal(invoke(null,{task_id:'sample',...fields}),'rejected');
+        assert.equal(fs.readFileSync(pending,'utf8'),'{}');
+    }
     assert.equal(invoke(cancel),'cancelled');
     assert.equal(fs.existsSync(pending),false);
+    for (const fields of [{taskId:'sample',operation:'remove'},{id:'sample',cancel:true},
+        {task_id:'sample',command:'QueryTimedTaskResult',action:'cancel'}]) {
+        fs.writeFileSync(pending,'{}',{flag:'wx'});
+        assert.equal(invoke(null,fields),'cancelled');
+        assert.equal(fs.existsSync(pending),false);
+    }
+    // A result supersedes a stale pending record. Cancellation may not delete either.
+    const completed = path.join(tmp,'VCPTimedResults','sample.json');
+    fs.mkdirSync(path.dirname(completed));
+    fs.writeFileSync(completed,'{}');
+    fs.writeFileSync(pending,'{}',{flag:'wx'});
+    assert.equal(invoke(cancel),'completed');
+    assert.equal(fs.readFileSync(completed,'utf8'),'{}');
+    assert.equal(fs.readFileSync(pending,'utf8'),'{}');
 });
 
 test('deployed plugin dialects retain actual routes, parameters and desktop consent',()=>{

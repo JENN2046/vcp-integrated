@@ -334,7 +334,27 @@ class PersonalTurn {
             if(observation.scope===scope)observation.changedBy=input;
         }
     }
-    checkRoute(name,args,service,grant,dispatch=false){
+    // Reuse the live resource owner. Normalization can change arguments,
+    // so authorize a private copy, without claiming work or recording effects.
+    async preflightBatch(calls){
+        for(const {name,args} of calls){
+            if(name==='TopicSponsor'||!this.nativeTool(name,args))continue;
+            const route=this.toolScope.ownerRoute(name);
+            check(route);
+            if(route.history)continue;
+            const input=structuredClone(args||{});
+            const resource=route.actions || route.service;
+            const grant=await resource.assertCoreAuthority(input);
+            this.checkRoute(name,input,route.service,grant,false,true);
+        }
+    }
+    rejectBatch(calls){
+        // A proven refusal has no invocation to settle. Allow correction,
+        // but never credit the same rejected batch twice.
+        this.seen.add('unsent-batch:'+digest(calls.map(c=>[c.name,c.args])));
+        this.noteWriteRefusal();
+    }
+    checkRoute(name,args,service,grant,dispatch=false,preview=false){
         const {policy}=this.current();
         check(!this.decisionOnly);
         if(!this.nativeTool(name,args)){
@@ -351,12 +371,12 @@ class PersonalTurn {
         check(route);
         if(route.history)return;
         check(route.service===service && grant);
-        if(grant.access!=='read')this.possibleEffects.add(this.effectKey(name,args));
+        if(!preview && grant.access!=='read')this.possibleEffects.add(this.effectKey(name,args));
         // Only activity-specific restrictions belong here. A stale or
         // withdrawn project/recipient is never inferred from a tool result.
         if(route.stdio && service.origin){
             check(policy.publicWeb);
-            if(service.origin!==policy.publicWeb) this.ownerAuthority.assert('publicOrigins',service.origin);
+            if(service.origin!==policy.publicWeb) this.ownerAuthority.assert('publicOrigins',service.origin,{track:!preview});
         }
         if(grant.space!==undefined)
             check(!!grant.space && grant.space===this.engine.space &&

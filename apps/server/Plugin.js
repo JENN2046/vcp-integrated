@@ -29,20 +29,28 @@ const personalDispatch = Symbol('personal stdio dispatch');
 // An explicit empty permission list in a reviewed, bundled manifest means
 // input-only computation using the plugin's own assets. A missing declaration,
 // external registration or runtime metadata edit does not opt anything in.
-function localComputation(manifest) {
+function localComputation(manifest, saved) {
     const source=getCurrentNativeManifest(manifest);
-    if (!nativePluginState.inputOnly(source)) return;
+    const inherited=saved?.inputRelease && !nativePluginState.inputOnly(source);
+    if (!inherited && !nativePluginState.inputOnly(source)) return;
+    const verify=()=>nativePluginState.verifyInputRelease(manifest.basePath,source,saved);
+    if (inherited && !verify()) return;
     const command=source.entryPoint?.command;
     const [,fileName]=command.split(' ');
     const folder=path.join(PLUGIN_DIR,source.name),file=path.join(folder,fileName);
     const matches=p=>p===manifest && p.name===source.name && p.pluginSource==='core' && p.pluginRoot===PLUGIN_DIR &&
         p.basePath===folder && !p.isDistributed && !p.requiresAdmin && p.agentCallable!==false && !p.nativeConversation &&
         p.entryPoint?.command===command && p.pluginType===source.pluginType && p.communication?.protocol==='stdio' &&
-        p.permissions?.length===0 && Array.isArray(p.permissions);
+        (inherited ? !Object.hasOwn(p,'permissions') : p.permissions?.length===0 && Array.isArray(p.permissions));
     if(!matches(manifest))return;
     try { if(require('node:fs').realpathSync(file)!==file)return; } catch {return;}
     return {matches,inputOnly:true,assertCoreAuthority:()=>({access:'read'}),
-        environment:()=>({PATH:process.env.PATH,LANG:'C.UTF-8',PYTHONDONTWRITEBYTECODE:'1'})};
+        environment(){
+            // The entry and assets must still match after approvals. Never
+            // fall back to the ordinary host environment on a stale proof.
+            if(inherited && !verify())throw require('./core/nativeCapabilityGrants').denied();
+            return {PATH:process.env.PATH,LANG:'C.UTF-8',PYTHONDONTWRITEBYTECODE:'1'};
+        }};
 }
 function managedAuthDenied() {
     return nativePluginState.configured() && !nativeExecution.serverAuthAllowed();
@@ -887,6 +895,11 @@ class PluginManager extends EventEmitter {
                 : record.managedState?.configText !== undefined
                     ? nativePluginState.parseConfig(record.managedState.configText, nativeManifest)
                     : await this._loadPluginEnvConfig(record.pluginPath, manifest.name);
+            if (record.managedState?.inputRelease) {
+                const proven=localComputation(manifest,record.managedState);
+                if (!proven) continue;
+                resources.set(manifest,proven);
+            }
             configSources.set(manifest, record.source === 'external' ? 'host' :
                 record.managedState?.configText !== undefined ? 'managed' : 'plugin');
             manifests.push(manifest);
@@ -944,7 +957,7 @@ class PluginManager extends EventEmitter {
             return false;
         }
 
-        this._bindPersonalStdio(manifest);
+        if (!resources.has(manifest)) this._bindPersonalStdio(manifest);
         if (!resources.has(manifest)) {
             const actions=bindInputActions(manifest, PLUGIN_DIR);
             if (actions) resources.set(manifest,actions);

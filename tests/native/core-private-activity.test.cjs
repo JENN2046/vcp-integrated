@@ -3189,3 +3189,17 @@ for (const [name,command,result] of [
         if(name==='VTrade')await init[0].module.shutdown();
     }
 });
+
+test('owner batch validates all resource inputs before fan-out and allows a corrected public read',async t=>{
+    const read=nativeCall('AnySearch',{command:'search',query:'HTTP/2'});
+    const invalid=nativeCall('AnySearch',{command:'extract',url:'http://localhost/private'});
+    const {f,a,item,works,provider,received}=await publicScenario(t,[read+'\n'+invalid,read,quiet]);
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome,'batch correction');
+    assert.equal(item().outcome,'quiet',works().at(-1)?.error_code);
+    assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/本批请求均未派发/);
+    assert.match(JSON.stringify(provider.calls[2].messages.at(-1)),/SYNTHETIC_PUBLIC_RESULT/);
+    assert.equal(received.length,1);
+    assert.deepEqual(f.core.store.db.prepare('SELECT plugin_name,status FROM work_invocations').all()
+        .map(row=>[row.plugin_name,row.status]),[['AnySearch','returned']]);
+});

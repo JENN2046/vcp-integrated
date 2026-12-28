@@ -700,7 +700,7 @@ class NonStreamHandler {
         toolCalls = [];
         textProtocolErrors = [{errorCode:'R3_CORRECTION_TARGET_CHANGED',message:'纠错目标发生变化，未执行。'}];
       }
-      require('../requestExecutionContext').assertToolBatch(toolCalls);
+      require('../requestExecutionContext').assertToolEnvelope(toolCalls);
       const residentProposalCalls = toolCalls.filter(isResidentProposalToolCall);
 
       if (toolCalls.length === 0 && textProtocolErrors.length > 0) {
@@ -779,7 +779,7 @@ class NonStreamHandler {
         if (abortController?.signal.aborted || sink.isClosed()) break;
         // expandCalls returns the original array for direct calls. executeAll
         // still checks live authority at dispatch, including after any await.
-        if (expandedCalls !== toolCalls) require('../requestExecutionContext').assertToolBatch(expandedCalls);
+        if (expandedCalls !== toolCalls) require('../requestExecutionContext').assertToolEnvelope(expandedCalls);
         if (expandedCalls.some(hasResidentProposalIntent) && residentFrame.kind !== 'RESIDENT_PROPOSAL') {
           sink.disableReplay();
           conversationHistoryForClient.push('\n[AGENTSOSResident PROPOSAL_SEQUENCE_REJECTED]\n');

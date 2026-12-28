@@ -67,8 +67,8 @@
     "enabled": true,
     "category": "便利操作",
     "jevDescPrompt": "查询未来定时任务的执行结果与状态，或取消尚未触发的排队定时任务。",
-    "jevPrompt": "用户希望取消任务时裁决 action=cancel；希望查看结果或查询状态时裁决 action=query。未提及取消时默认 query。",
-    "agentPrompt": "当需要追踪已创建的未来定时任务结果或取消任务时，使用 {便利操作} 中的 `TimedTaskQuery`，将 taskId 放入【主要内容】，动作放入 []：\nJEV:「始」请使用 {便利操作} 中的 `TimedTaskQuery`，查询定时任务【task-1779106560000-650e398d】的执行结果。「末」",
+    "jevPrompt": "将任务编号写在【】中。查询省略动作或另加 [query]。只有用户明确要求撤销时才另加 [cancel]，不能从正文或编号推断取消。",
+    "agentPrompt": "使用 {便利操作} 中的 `TimedTaskQuery` 查询【任务 ID】。确认要撤销时另加 [cancel]，默认只查询。",
     "defaultCommand": "QueryTimedTaskResult",
     "commands": [
       {
@@ -89,26 +89,11 @@
             "description": "待查询或取消的定时任务唯一编号 ID"
           },
           "action": {
-            "type": "enum",
+            "type": "text",
+            "source": "constraints",
             "required": false,
-            "description": "定时任务操作动作（查询或取消）",
-            "values": {
-              "query": "查询定时任务的当前状态与执行回执",
-              "cancel": "取消尚未到点的排队定时任务"
-            },
-            "aliases": {
-              "query": [
-                "查询",
-                "查看",
-                "获取"
-              ],
-              "cancel": [
-                "取消",
-                "撤销",
-                "终止"
-              ]
-            },
-            "default": "query"
+            "maxLength": 24,
+            "description": "只在 [] 中显式指定一个操作。查询用 [query] 或省略，撤销用 [cancel]。"
           }
         }
       }

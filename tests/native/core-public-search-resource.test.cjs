@@ -20,11 +20,13 @@ for(const [name,origin,command,request] of roles)test('search origin and entry b
         {requiresAdmin:true},{agentCallable:false},{entryPoint:{command:'node replaced.js'}}])
         assert.equal(policy.matches({...manifest,...changes}),false);
     const scope={personal:true,publicWeb:any};
-    assert.equal(policy.describeScope(scope),null);
-    assert.equal(policy.describeScope({personal:true,publicOrigins:[origin]}),null);
-    assert.equal(policy.describeScope({...scope,publicOrigins:[origin+'/'] }),null);
-    assert.deepEqual(policy.describeScope({...scope,publicOrigins:[origin]}).map(c=>c.command),[command]);
-    assert.equal(policy.describeScope({personal:false,publicWeb:origin}),null);
+    const describe=policyScope=>policy.describeScope(policyScope,manifest.capabilities.invocationCommands);
+    assert.equal(describe(scope),null);
+    assert.equal(describe({personal:true,publicOrigins:[origin]}),null);
+    assert.equal(describe({...scope,publicOrigins:[origin+'/']}),null);
+    assert.deepEqual(describe({...scope,publicOrigins:[origin]}).map(c=>c.commandIdentifier),[command]);
+    assert.equal(describe({personal:false,publicWeb:origin}),null);
+    assert.equal(policy.validateInput,policy.assertCoreAuthority);
     assert.deepEqual(policy.assertCoreAuthority({command,...request}),{access:'read',origin});
     assert.deepEqual(Object.keys(policy.environment()).sort(),['LANG','PATH','VCP_PUBLIC_ANONYMOUS']);
     for(const injected of [{headers:{}},{token:'synthetic'},{session_id:'synthetic'},{endpoint:'https://example.org'},
@@ -51,7 +53,7 @@ test('public query validation covers the whole native request, including JSON li
     const legacy=binding('AnySearch');
     assert.equal(legacy.origin,any);
     assert.deepEqual(Object.keys(legacy.environment()).sort(),['LANG','PATH']);
-    assert.equal(legacy.describeScope({personal:true,publicWeb:any}).length,2);
+    assert.equal(legacy.validateInput,legacy.assertCoreAuthority);
     assert.throws(()=>legacy.assertCoreAuthority({query:'a',query2:'b'}));
     assert.throws(()=>legacy.assertCoreAuthority({query:'a',url:'http://localhost'}));
     assert.throws(()=>legacy.assertCoreAuthority({url:'https://example.com/go?url=http%3A%2F%2Flocalhost'}));
@@ -92,4 +94,65 @@ test('Parallel MCP transport pins anonymous requests and rejects changing destin
     for(const key of ['Authorization','Cookie','Proxy-Authorization'])
         assert.throws(()=>send(ENDPOINT,{headers:{[key]:'synthetic'}}));
     assert.equal(calls.length,1);
+});
+
+test('public terms with lexical slashes survive preflight; paths and nested destinations do not',()=>{
+    const any=binding('AnySearch'),parallel=binding('ParallelSearch'),keenable=binding('KeenableSearch');
+    for(const query of ['HTTP/2','AC/DC','nodejs/node','input/output','Node.js HTTP/2 支持','HTTP/2 和 HTTP/3']){
+        assert.equal(any.validateInput({query}).origin,any.origin);
+        assert.equal(any.assertCoreAuthority({action:'search',q:query}).origin,any.origin);
+        assert.equal(keenable.validateInput({query}).origin,keenable.origin);
+        assert.equal(parallel.validateInput({command:'web_search',objective:query,search_queries:[query]}).origin,parallel.origin);
+    }
+    for(const query of ['~/.config','../../private','/opt/work','file:///tmp/path','a/b/c','项目/私有/资料','目录/机密.txt','project/secrets.json',
+        'foo/.env','hello //server','abc\\folder','ftp://example.org','example.org/private','password=sample',
+        'file%3A%2F%2Fprivate','http://alice@example.org/','/etc/passwd','C:\\Private','public\nsecret']){
+        assert.throws(()=>any.validateInput({query}),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+        assert.throws(()=>parallel.validateInput({command:'web_search',objective:'public',search_queries:['HTTP/2',query]}));
+    }
+});
+
+test('ToolQuery uses projected native command routes, parameters and admissible examples only',()=>{
+    const query=require(plugin('ToolQuery'));
+    const parser=require(server+'/modules/vcpLoop/toolCallParser');
+    const plugins=new Map();
+    query.initialize({}, {pluginManager:{plugins}});
+    for(const [name,origin,command] of [...roles,['AnySearch',any,'AnySearch']]){
+        const resource=binding(name);
+        const {capabilities}=JSON.parse(fs.readFileSync(plugin(name)+'/plugin-manifest.json.block','utf8'));
+        const native=capabilities.invocationCommands;
+        const snapshot=JSON.stringify(native);
+        const actual=resource.describeScope({personal:true,publicWeb:origin},native);
+        assert.equal(actual.length,1);
+        const [card]=actual;
+        const original=native.find(c=>c.commandIdentifier===command);
+        assert.equal(card.commandIdentifier,command);
+        assert.deepEqual(card.invocation,original.invocation);
+        assert.ok(card.parameters.length && card.example);
+        const examples=parser.parse(card.example);
+        assert.equal(examples.length,name==='AnySearch'?2:1);
+        for(const example of examples){
+            assert.equal(example.name,name);
+            resource.validateInput(example.args);
+        }
+        assert.equal(JSON.stringify(native),snapshot);
+        plugins.set(name,{name,description:card.description,capabilities:{invocationCommands:actual}});
+        const detail=query.processToolCall({targetTool:name,targetCommand:command,detail:'full'});
+        assert.match(detail,/调用示例/);
+        assert.doesNotMatch(detail,/batch_search|get_sub_domains|query1|queries:「始」AI |web_fetch|session_id|wiki_ask|wiki_content|GitHub URL/);
+        for(const p of card.parameters)assert.ok(detail.includes(p.name));
+        if(name==='AnySearch')assert.deepEqual(card.parameters.map(p=>p.name),['action','query','sub_domain','zone','max_results','url']);
+        if(name==='ParallelSearch')assert.deepEqual(card.parameters.map(p=>p.name),['objective','search_queries']);
+        const compact=query.processToolCall({targetTool:name,mode:'inf'});
+        assert.doesNotMatch(compact,/session_id|wiki_ask|wiki_content|web_fetch|batch_search|queries\?:/);
+        for(const p of card.parameters)assert.ok(compact.includes(p.name));
+        const scope={personal:true,publicWeb:origin};
+        assert.equal(resource.describeScope(scope,[]),null);
+        assert.equal(resource.describeScope(scope,[original,original]),null);
+        assert.equal(resource.describeScope(scope,[{...original,invocation:{}}]),null);
+        assert.equal(resource.describeScope(scope,[{...original,parameters:[...original.parameters,
+            {name:'account',required:true}]}]),null);
+    }
+    const index=query.processToolCall({mode:'list',keyword:'公开资料'});
+    for(const name of plugins.keys())assert.ok(index.includes(name));
 });

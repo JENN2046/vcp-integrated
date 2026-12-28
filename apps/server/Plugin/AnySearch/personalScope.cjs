@@ -8,10 +8,6 @@ const {normalizeCommand,compileSearchTasks,buildExtractArguments}=require('./Any
 const common=['maid','valet','command','action','tool','mode'];
 const search=new Set([...common,'query','q','text','Query','zone','Zone','max_results','maxResults','sub_domain','subDomain','subdomain']);
 const extract=new Set([...common,'url','URL','link']);
-const commands=[
-    {command:'search',description:'搜索公开资料或新鲜见闻。query 只写公共关键词。可选 zone 为 cn 或 intl，max_results 为 1 到 10。'},
-    {command:'extract',description:'阅读公开网页正文。url 为公开网页的完整 HTTP(S) 地址，不含登录凭据。'}
-];
 // These checks run before approval and the stdio spawn. Never echo input
 // into the diagnostic or suggest retrying a rejected resource.
 function invalid(hint){
@@ -47,4 +43,6 @@ function eligible(args){
             ![...u.searchParams.keys()].some(k=>/key|token|auth|sign|session|code|secret|pass|credential/i.test(k));
     }catch{return false;}
 }
-module.exports=publicSearchResource({file:require.resolve('./AnySearch'),endpoint:origin,commands,eligible,anonymous:false});
+module.exports=publicSearchResource({file:require.resolve('./AnySearch'),endpoint:origin,
+    fields:[...search,...extract],eligible,anonymous:false,
+    notes:{query:'仅公开关键词，与 url 二选一。',url:'完整公开 HTTP(S) 网页地址，与 query 二选一。',action:'仅 search 或 extract，可省略。'}});

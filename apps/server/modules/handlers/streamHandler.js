@@ -1271,7 +1271,7 @@ class StreamHandler {
           choices: [{ index: 0, delta: { content: '\n[VCP 原生工具调用格式无效，本批未执行。]\n' }, finish_reason: null }]
         })}\n\n`);
       }
-      require('../requestExecutionContext').assertToolBatch(toolCalls);
+      require('../requestExecutionContext').assertToolEnvelope(toolCalls);
       const residentProposalCalls = toolCalls.filter(isResidentProposalToolCall);
       if (
         currentResidentFrame?.kind === 'RESIDENT_PROPOSAL'
@@ -1311,7 +1311,7 @@ class StreamHandler {
       }
 
       const expandedCalls = await (toolExecutor.expandCalls?.(toolCalls) ?? toolCalls);
-      require('../requestExecutionContext').assertToolBatch(expandedCalls);
+      require('../requestExecutionContext').assertToolEnvelope(expandedCalls);
       if (expandedCalls.some(hasResidentProposalIntent) && currentResidentFrame?.kind !== 'RESIDENT_PROPOSAL') {
         failResidentProposalStream('PROPOSAL_SEQUENCE_REJECTED');
         return;

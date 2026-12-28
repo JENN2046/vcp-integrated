@@ -581,7 +581,19 @@ class ToolExecutor {
    * 批量执行工具调用
    */
   async executeAll(toolCalls, clientIp, contextMessages = [], requestExecutionContext = {}) {
-    nativeExecution.assertToolBatch(toolCalls);
+    try {
+      await nativeExecution.assertToolBatch(toolCalls);
+    } catch (error) {
+      require('../toolQueryDiagnostics').count('batch_denied');
+      const session = nativeExecution.currentResearch();
+      if (toolCalls.length < 2 || !session?.ownerAuthority ||
+          !(require('../../core/nativeCapabilityGrants').isDeniedBeforeEffect(error) ||
+            error.code === 'ACTIVITY_SCOPE_DENIED' || error.status === 400)) throw error;
+      nativeExecution.assertWorkCurrent();
+      session.rejectBatch(toolCalls);
+      return toolCalls.map(call => this._createErrorResult(call.name,
+        '本批请求均未派发。请核对动作、参数与资源范围，可纠正后继续，不重复此前已完成的操作。'));
+    }
     return Promise.all(toolCalls.map(call => this.execute(call, clientIp, contextMessages, requestExecutionContext, checkedBatch)));
   }
 

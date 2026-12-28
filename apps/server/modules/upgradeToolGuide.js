@@ -43,8 +43,8 @@ async function upgradeToolGuide(server, tvs) {
     const query = await state.read('ToolQuery');
     const folder = path.join(server,'Plugin/ToolQuery');
     const manifest = JSON.parse(await fs.readFile(path.join(folder,'plugin-manifest.json.block'),'utf8'));
-    const contract = state.contract(manifest);
-    if (query && (query.name !== 'ToolQuery' || !query.enabled || query.contract !== contract))
+    const record = {name:'ToolQuery',folderName:'ToolQuery',source:'core',manifest};
+    if (query && (!query.enabled || state.apply(record,query).staleState))
         return 'preserved-plugin';
     if (manifest.name !== 'ToolQuery' || manifest.entryPoint?.script !== 'index.js')
         throw Error('Incomplete ToolQuery');
@@ -56,7 +56,7 @@ async function upgradeToolGuide(server, tvs) {
 
     // Publish the guide last. An interrupted preparation still serves full
     // help and can resume using the existing native state on the next start.
-    if (!query) await state.write('ToolQuery', { name:'ToolQuery', enabled:true, contract, configText:'' });
+    if (!query) await state.write('ToolQuery', state.updateSettings(record,{enabled:true,configText:''}));
     if (effective.maxExpandedPlugins === 4) {
         config.maxExpandedPlugins = 0;
         await replace(configFile, original, JSON.stringify(config,null,2) + '\n');

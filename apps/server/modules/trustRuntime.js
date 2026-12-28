@@ -2,6 +2,7 @@
 
 
 const path = require('node:path');
+const fs = require('node:fs');
 const { createHmac, randomBytes } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { scanDotenv } = require('./dotenvPatch');
@@ -12,6 +13,37 @@ const reserved = new Set(CORE_FIELDS.map(key => key.toLowerCase()));
 let vault;
 let vaultDirectory;
 let humanListener;
+let privateJevKey;
+
+// resolveLocalTrustDirectory has already checked the private parent. Read
+// from a single descriptor, never through dotenv.config() or process.env.
+function readJev(directory) {
+    const file = path.join(directory, 'jev.env');
+    let fd;
+    try {
+        try {
+            fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+        } catch (error) {
+            if (error.code === 'ENOENT') return;
+            throw error;
+        }
+        const st = fs.fstatSync(fd);
+        if (!st.isFile() || st.nlink !== 1 || st.size > 65536 || fs.realpathSync(file) !== file ||
+            (process.platform === 'win32'
+                ? !require('@vcp/core-rules/windows-private').ownerOnly(file)
+                : st.uid !== process.getuid() || (st.mode & 0o077))) throw Error();
+        const { entries } = scanDotenv(fs.readFileSync(fd, 'utf8'));
+        const fields = Object.fromEntries(entries.map(({key,value}) => [key,value]));
+        if (entries.length !== 4 || Object.keys(fields).length !== 4) throw Error();
+        require('./jevClient').bindPrivateJev(fields);
+        return fields.VCP_CORE_JEV_API_KEY;
+    } catch {
+        throw Object.assign(new Error('Invalid private JEV configuration'), {code:'INVALID_PRIVATE_JEV'});
+    } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+    }
+}
+
 
 function trustPaths(root) {
     const configPath = path.join(root, 'config.env');
@@ -26,8 +58,9 @@ function bootstrapTrust(root) {
     const paths = trustPaths(root);
     const trusted = migrateLocalTrust(paths);
     humanListener = readHumanListener(paths.configPath);
-    loadOrdinaryEnv(paths.configPath);
     vaultDirectory = resolveLocalTrustDirectory(paths);
+    privateJevKey = readJev(vaultDirectory);
+    loadOrdinaryEnv(paths.configPath);
     for (const key of Object.keys(process.env)) {
         if (isReservedEnv(key)) delete process.env[key];
     }
@@ -56,14 +89,15 @@ function loadOrdinaryEnv(configPath) {
     // No core values are loaded even during maintenance.
     for (const { key, value } of scanDotenv(readConfig(configPath)).entries) {
         if (reserved.has(key.toLowerCase())) throw new Error('Legacy core setting appeared after migration');
-        if (/^(?:HUMAN_TOOL_|VCP_LOCAL_TRUST_)/i.test(key)) continue;
+        if (isReservedEnv(key)) continue;
         if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
         if (!Object.hasOwn(process.env, key)) process.env[key] = value;
     }
 }
 
 function isReservedEnv(key) {
-    return reserved.has(key.toLowerCase()) || /^(?:HUMAN_TOOL_|VCP_LOCAL_TRUST_|VCP_PLUGIN_CALLBACK_TOKEN$)/i.test(key);
+    return (privateJevKey !== undefined && /^(?:VCP_CORE_)?JEV_(?:API_KEY|PROVIDER|URL|API_URL|MODEL|PROXY_URL)$/i.test(key)) ||
+        reserved.has(key.toLowerCase()) || /^(?:HUMAN_TOOL_|VCP_LOCAL_TRUST_|VCP_PLUGIN_CALLBACK_TOKEN$)/i.test(key);
 }
 
 function upstream() { return Object.freeze({ apiUrl: vault ? vault.API_URL : process.env.API_URL, apiKey: vault ? vault.API_Key : process.env.API_Key }); }
@@ -101,9 +135,12 @@ async function checkAdmin(username, password) {
 }
 
 function humanToolConfig() { return vault?.humanTool; }
-function containsVaultMarker(value) { return containsVaultCredentials(vault, value); }
+function containsVaultMarker(value) {
+    return containsVaultCredentials(vault, value) || (privateJevKey !== undefined &&
+        require('./toolResultPrivacyGuard').containsProtectedCredentials(value,[privateJevKey]));
+}
 function shellInputReferencesVaultDirectory(toolName, input) {
     return referencesVaultDirectory(toolName, input, vaultDirectory);
 }
 
-module.exports = { humanListenerConfig: () => humanListener, isReservedEnv, trustPaths, bootstrapTrust, loadTrustForMaintenance, upstream, apiKey, websocketKey, checkAdmin, humanToolConfig, containsVaultMarker, shellInputReferencesVaultDirectory };
+module.exports = { hasPrivateJev: () => privateJevKey !== undefined, humanListenerConfig: () => humanListener, isReservedEnv, trustPaths, bootstrapTrust, loadTrustForMaintenance, upstream, apiKey, websocketKey, checkAdmin, humanToolConfig, containsVaultMarker, shellInputReferencesVaultDirectory };

@@ -111,23 +111,25 @@ function assertToolsAllowed(pluginName, args, {claim=false,batchChecked=false}={
     else if (!batchChecked || !scope?.research?.ownerAuthority) scope?.research?.allowed(pluginName,args);
 }
 
-function assertToolBatch(calls) {
-    try { return checkToolBatch(calls); }
-    catch (error) {
-        require('./toolQueryDiagnostics').count('batch_denied');
-        throw error;
-    }
+// Before expansion, check the envelope only: JEV can itself cause I/O.
+// The executor checks all expanded inputs before fan-out.
+function assertToolEnvelope(calls) {
+    return checkToolBatch(calls,false);
 }
-
-function checkToolBatch(calls) {
+function assertToolBatch(calls) {
+    return checkToolBatch(calls,true);
+}
+function checkToolBatch(calls,inputs) {
     const delegation=local.getStore()?.delegation;
     if(delegation)for(const call of calls)delegation.allowed(call.name,call.args);
     const research=local.getStore()?.research;
-    if (research) for(const call of calls) {
+    if (calls.length && local.getStore()?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
+    if (!research) return;
+    for (const call of calls) {
         if (call.archeryNoReply || call.river || call.vref) throw toolError('RESEARCH_SCOPE_DENIED');
         research.allowed(call.name,call.args);
     }
-    if (calls.length && local.getStore()?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
+    if (inputs && calls.length>1 && research.ownerAuthority) return research.preflightBatch(calls);
 }
 
 function assertToolOutcomeKnown() {
@@ -428,7 +430,7 @@ module.exports = {
         return false;
     },
     currentSignal: () => local.getStore()?.signal, currentWork: () => local.getStore()?.workId || null,
-    assertToolsAllowed, assertToolBatch, trackToolInvocation, approvalOwner,
+    assertToolsAllowed, assertToolEnvelope, assertToolBatch, trackToolInvocation, approvalOwner,
     assertCoreAssistant(args, baseName) {
         const scope = local.getStore();
         if (!scope?.core) return;

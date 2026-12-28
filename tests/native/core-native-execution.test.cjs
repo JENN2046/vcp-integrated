@@ -522,7 +522,10 @@ test('native timed query uses the actor-bound durable queue and cancels only on 
     const {chat,pluginManager}=host(provider);
     const timedQueue=path.join(f.root,'timed');
     await fs.mkdir(timedQueue);
-    const {core,route}=await mountCore(f,chat,{timedQueue,pluginManager});
+    const {core,route}=await mountCore(f,chat,{timedQueue,pluginManager,config:{
+        name:'Fixture',model:'synthetic',systemPrompt:'Isolated timed fixture.',streamOutput:false,
+        executionPolicy:{enableVcpToolInjection:true}
+    }});
     const name='TimedTaskQuery',dir=BOX+'/Plugin/'+name;
     const m=JSON.parse(await fs.readFile(dir+'/plugin-manifest.json.block','utf8'));
     pluginManager.plugins.set(name,{...m,basePath:dir,pluginSource:'core',pluginSpecificEnvConfig:{}});
@@ -537,24 +540,61 @@ test('native timed query uses the actor-bound durable queue and cancels only on 
     const {coreRequest}=require(BOX+'/Plugin/TimedTaskQuery/TimedTaskQuery');
     const args={task_id:taskId};
     const binding={tasks:core.timedTasks,actor,topic};
+    const {JevToolCallExp}=require(BOX+'/modules/jevToolCallExp');
+    const {JevThirdPartyRegistry}=require(BOX+'/modules/jevThirdPartyRegistry');
+    const registry=new JevThirdPartyRegistry({policyPath:path.join(f.root,'synthetic-policy.json')});
+    registry.build([{manifest:m,enabled:true,origin:'local'}]);
+    const planner=new JevToolCallExp({
+        thirdPartyRegistry:registry,jevClient:{isConfigured:()=>false},
+        env:{JEV_THIRD_PARTY_EXP:'true',JEV_THIRD_PARTY_ALLOWLIST:name}
+    });
+    async function plan(words){
+        const [call]=await planner.plan('请使用 {便利操作} 中的 `TimedTaskQuery`，'+words+'【'+taskId+'】。');
+        assert.equal(call.name,name);
+        return call.args;
+    }
+    const envelope={command:'QueryTimedTaskResult',task_id:taskId};
+    const read=await plan('查询[query]'),cancelArgs=await plan('取消[cancel]');
+    assert.deepEqual(read,{...envelope,action:'query'});
+    assert.deepEqual(cancelArgs,{...envelope,action:'cancel'});
+    for(const lookup of [args,{...args,action:'query'},read,await plan('只查看状态，不要取消')]){
+        assert.equal((await coreRequest(lookup,binding)(()=>{})).result.queryStatus,'pending');
+    }
+    assert.equal(coreRequest(await plan('[query][cancel]'),binding),undefined);
+    for(const invalid of [{action:['cancel']},{action:'cancel',command:'query'},
+        {command:'CancelTimedTask',action:'query'},{command:'CancelTimedTask'},
+        {taskId:'other',action:'cancel'},{action:'cancel',operation:'query'},{task_id:'legacy-task'}]) {
+        assert.equal(coreRequest({...args,...invalid},binding),undefined);
+    }
     assert.equal(coreRequest({...args,command:'delete'},binding),undefined);
     assert.equal(coreRequest({...args,cancel:true},binding),undefined);
     for(const other of [{topic:{key:'other'}},{actor:{principal:'other'}}]){
-        const result=await coreRequest({...args,action:'cancel'},{...binding,...other})(()=>{});
+        const result=await coreRequest(cancelArgs,{...binding,...other})(()=>{});
         assert.equal(result.result.queryStatus,'not_found');
     }
-    for(const cancel of [false,true]){
+    assert.equal((await core.timedTasks.status(topic,actor,taskId)).state,'scheduled');
+    for(const mode of ['text','fc','planned-fc','text-cancel']){
+        const cancel=mode==='planned-fc'||mode==='text-cancel';
         const req=['<<<[TOOL_REQUEST]>>>','tool_name:「始」TimedTaskQuery「末」,',
             'task_id:「始」'+taskId+'「末」,',...(cancel?['action:「始」cancel「末」']:[]),'<<<[END_TOOL_REQUEST]>>>'].join('\n');
         let asked=false,receipt;
         provider.setReply((body,res)=>{
-            if(!asked){asked=true;return reply(res,req)}
+            if(!asked){
+                asked=true;
+                if(mode.startsWith('text'))return reply(res,req);
+                const fields=cancel?cancelArgs:read;
+                return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:null,tool_calls:[{
+                    id:'native-timer-'+mode,type:'function',function:{name:'vcptools',arguments:JSON.stringify({tool_name:name,...fields})}
+                }]},finish_reason:'tool_calls'}]}));
+            }
             receipt=JSON.stringify(body.messages.at(-1));reply(res,'Received.');
         });
-        const work=await f.call(route+'/send',{requestId:'timer-query-'+cancel,text:'Check fixture.'},202);
-        await wait(()=>core.store.work(work.workId)?.status==='completed','timed receipt');
+        const work=await f.call(route+'/send',{requestId:'timer-query-'+mode,text:'Check fixture.'},202);
+        await wait(()=>core.store.work(work.workId)?.status==='completed','timed receipt '+mode);
         assert.match(receipt,cancel?/cancelled/:/pending/);
         assert.equal((await core.timedTasks.status(topic,actor,taskId)).state,cancel?'cancelled':'scheduled');
         await fs.access(file);
+        assert.equal(core.store.db.prepare("SELECT status FROM work_invocations WHERE work_id=? AND plugin_name=?")
+            .get(work.workId,name).status,'returned');
     }
 });

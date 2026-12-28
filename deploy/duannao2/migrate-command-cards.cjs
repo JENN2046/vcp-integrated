@@ -18,24 +18,41 @@ async function main() {
     for (const [folder,hashes] of Object.entries(entries)) {
         assert(/^[\w-]+$/.test(folder));
         const [before,after]=[prior,next].map((root,i)=>{
-            const file=path.join(root,'Plugin',folder,'plugin-manifest.json.block');
+            const active=path.join(root,'Plugin',folder,'plugin-manifest.json');
+            const file=fs.existsSync(active)?active:active+'.block';
             assert.equal(fs.realpathSync(file),file);
             const bytes=fs.readFileSync(file);
             assert.equal(digest(bytes),hashes[i]);
-            return JSON.parse(bytes);
+            const manifest=JSON.parse(bytes);
+            return {manifest,name:manifest.name,source:'core',folderName:folder,pluginPath:path.dirname(file),enabled:file===active};
         });
         const saved=await state.read(folder);
         if (!saved) continue; // keep filename defaults on an unmanaged install
-        const record={name:before.name,source:'core',folderName:folder,enabled:false};
-        const nextState=state.migrateCommandCards(folder,before,after,saved);
-        const base=old.apply({...record,manifest:before},saved);
-        const trial=state.apply({...record,manifest:after},nextState);
-        const rollback=old.apply({...record,manifest:before},nextState);
+        // Establish equivalence once from a reviewed input-only release.
+        // Subsequent upgrades and rollbacks use the existing proof.
+        const nextState=saved.inputRelease ? saved : state.inputOnly(before.manifest)
+            ? state.attestInputRelease({priorDir:before.pluginPath,nextDir:after.pluginPath,
+                priorManifest:before.manifest,nextManifest:after.manifest,saved})
+            : state.migrateCommandCards(folder,before.manifest,after.manifest,saved);
+        const base=old.apply(before,saved);
+        const trial=state.apply(after,nextState);
+        const rollback=old.apply(before,nextState);
         assert(!base.staleState && !trial.staleState && !rollback.staleState);
         assert(base.enabled===trial.enabled && base.enabled===rollback.enabled);
-        const {cardUpdate:current,...contents}=nextState;
-        const {cardUpdate:previous,...original}=saved;
+        const {resourceContract:current,inputRelease:newProof,...contents}=nextState;
+        const {resourceContract:previous,inputRelease:oldProof,...original}=saved;
         assert.deepEqual(contents,original);
+        if (oldProof) assert.deepEqual(newProof,oldProof);
+        assert.equal(rollback.managedState?.contract,saved.contract);
+        assert.deepEqual(trial.managedState,nextState);
+        // Exercise a real admin save in memory, including rollback. No
+        // mutation or command execution is needed for this compatibility check.
+        const toggled=state.updateSettings(trial,{enabled:!trial.enabled});
+        for(const [host,record] of [[old,before],[state,after]]){
+            const view=host.apply(record,toggled);
+            assert(!view.staleState && view.enabled===!trial.enabled);
+            assert.deepEqual(view.managedState,toggled);
+        }
         if (nextState!==saved) queue.push({folder,saved,nextState});
     }
     if (mode==='verify') assert.equal(queue.length,0);

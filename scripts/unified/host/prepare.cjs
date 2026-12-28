@@ -87,7 +87,7 @@ async function prepare() {
         if (!record) throw Error('Missing native manifest: ' + folder);
         if (await state.read(folder)) continue;
         const configText = folder === 'FileOperator' ? 'ALLOWED_DIRECTORIES="' + files + '"\nDEFAULT_DOWNLOAD_DIR="' + files + '"\n' : '';
-        await state.write(folder, { enabled: true, name: record.name, contract: state.contract(record.manifest), configText });
+        await state.write(folder, state.updateSettings(record, {enabled:true,configText}));
     }
     if (!cloud || freshProfile) {
         const query = await state.read('ToolQuery');
