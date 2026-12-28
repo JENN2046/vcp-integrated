@@ -65,9 +65,9 @@ async function project() {
     }
     return ready;
 }
-function result(value){
+function result(value,receipt){
     if(value.version)runtime.currentDelegation()?.observed(value.version);
-    return {status:'success',result:JSON.stringify(value)};
+    return {status:'success',...(receipt&&{receipt}),result:JSON.stringify(value)};
 }
 async function processToolCall(args){
     assertCoreAuthority(args);
@@ -83,9 +83,10 @@ async function processToolCall(args){
     const version=state.version;
     if(command==='ListFiles')return result({projectId,version,files:state.files});
     if(command==='RunTests'){
-        const tests=await require('./tests.cjs')(root,state,runtime.currentSignal(),()=>assertCoreAuthority(args));
-        if(snapshot(root).version!==version)return result({stale:true,version});
-        return result({projectId,version,tests});
+        const runTests=require('./tests.cjs');
+        const tests=await runTests(root,state,runtime.currentSignal(),()=>assertCoreAuthority(args));
+        const stale=snapshot(root).version!==version;
+        return result(stale?{stale:true,version}:{projectId,version,tests},runTests.receipt(tests,stale));
     }
     const src=state.files.find(x=>x.name===file);
     const key=runtime.currentWork()+'|'+file;

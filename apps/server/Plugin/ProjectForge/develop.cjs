@@ -16,9 +16,12 @@ function eligible(file){
             !/(?:^|[._-])(?:test|spec|config)(?:[._-]|$)/i.test(s));
 }
 const ok=r=>r?.stage==='observed' && r.cases.every(c=>c.matched);
-const passing=r=>r?.verified===true||r?.reason==='NO_NODE_TEST_FILES';
+// Preserve the existing ordinary Develop regression gate; a normal runner
+// report is not independent certification, nor a new authorisation.
+const passing=r=>r?.reportedPass===true||r?.reason==='NO_NODE_TEST_FILES';
 function summary(t){
-    return t.available===false?t:{exit:t.exit,verified:t.verified,output:t.output.slice(-1800)};
+    return t.available===false?t:{exit:t.exit,verified:t.reportedPass,reportedPass:t.reportedPass,
+        verificationScope:'runner_report_only',independentVerified:false,reported:t.reported,output:t.output.slice(-1800)};
 }
 
 

@@ -1201,14 +1201,23 @@ test('native delegation runs real ProjectForge, reads before editing and verifie
     const messageId=await send(a,'修复测试并持续观察');
     const operationId=randomUUID(),native={access:'edit',watch:true,until:Date.now()+90000};
     scripted(provider,[cmd('ReadCode',{path:'answer.cjs'}),cmd('EditCode',{path:'answer.cjs',target:'module.exports=15;',content:'module.exports=16;'}),
-        '<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:RunTests',cmd('RunTests'),'验证通过 [E3]',JSON.stringify({decision:'pass',reason:'本版测试通过',basis:['E3'],issue:'none'})]);
+        '<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:RunTests',cmd('RunTests'),'运行器报告通过（未独立认证） [E3]',JSON.stringify({decision:'pass',reason:'本版运行器报告通过，非独立认证',basis:['E3'],issue:'none'})]);
     await control(a,{kind:'accept',expected:0,messageId,operationId,native});
     const item=()=>f.core.commitments.store.get('nobao',operationId);
     const until=async check=>{for(let i=0;i<120;++i){if(check())return;await new Promise(r=>setTimeout(r,75));}
         assert.fail(JSON.stringify([item().progress.state,item().progress.error,rows().map(r=>[r.status,r.result_json?.slice(0,120)])]));};
     await until(()=>item().progress.state==='delivered');
     assert.match(await fs.readFile(root+'/answer.cjs','utf8'),/module.exports=16/);
-    assert.equal(JSON.parse(JSON.parse(rows().at(-1).result_json).result).tests.verified,true);
+    const runReceipt=JSON.parse(rows().at(-1).result_json);
+    assert.equal(runReceipt.status,'success');
+    assert.equal(runReceipt.receipt.statusScope,'tool_call');
+    assert.equal(runReceipt.receipt.executionStatus,'completed');
+    assert.equal(runReceipt.receipt.verificationStatus,'unverified');
+    assert.equal(runReceipt.receipt.deliveryStatus,'not_applicable');
+    assert.equal(JSON.parse(runReceipt.result).tests.verified,false);
+    assert.equal(JSON.parse(runReceipt.result).tests.reportedPass,true);
+    assert.equal(JSON.parse(runReceipt.result).tests.reported.independent,false);
+    assert.match(runReceipt.receipt.summary,/未经独立验证/);
     const next=provider.calls.length;
     f.core.commitments.progress.hint(operationId);
     const checked=item().progress.checked;
@@ -2439,11 +2448,45 @@ test('I16: an ongoing check offers a signature, and an empty test inventory is k
     await send(a,'这份目录有没有自带的测试？');
     const row=f.core.store.db.prepare("SELECT status,result_json FROM work_invocations WHERE plugin_name='ProjectForge' ORDER BY rowid DESC LIMIT 1").get();
     assert.equal(row.status,'returned');
-    const {tests}=JSON.parse(JSON.parse(row.result_json).result);
+    const returned=JSON.parse(row.result_json);
+    assert.equal(returned.status,'success');
+    assert.deepEqual(returned.receipt,{
+        command:'RunTests',statusScope:'tool_call',executionStatus:'not_executed',
+        verificationStatus:'not_executed',deliveryStatus:'not_applicable',
+        summary:'工具调用已返回，但没有执行测试，不能认定测试通过。'
+    });
+    const {tests}=JSON.parse(returned.result);
     assert.equal(tests.reason,'NO_NODE_TEST_FILES');
     assert.equal(tests.verified,false);
     assert.equal(tests.available,false);
+    assert.equal(tests.executed,false);
+    const seen=JSON.stringify(provider.calls.at(-1).messages);
+    assert(seen.includes('verificationStatus')&&seen.includes('not_executed'));
+    assert(seen.includes('不能认定测试通过'));
     assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM works WHERE status='review_required'").get().n,0);
+});
+
+test('RunTests: failed assertion remains a returned call but the model receives failed verification',async t=>{
+    const {a,provider,send,f}=await setup(t);
+    const {root,cmd}=await forgeSpace(t,f);
+    await fs.writeFile(root+'/fail.test.cjs',"require('node:test')('fail',()=>require('node:assert/strict').equal(1,2));\n");
+    scripted(provider,[cmd('RunTests'),'测试未通过。']);
+    await send(a,'运行隔离工程测试，按实际回执告知结果。');
+    const row=f.core.store.db.prepare("SELECT status,result_json FROM work_invocations WHERE plugin_name='ProjectForge' ORDER BY rowid DESC LIMIT 1").get();
+    assert.equal(row.status,'returned');
+    const returned=JSON.parse(row.result_json);
+    assert.equal(returned.status,'success');
+    assert.equal(returned.receipt.statusScope,'tool_call');
+    assert.equal(returned.receipt.executionStatus,'completed');
+    assert.equal(returned.receipt.verificationStatus,'failed');
+    assert.equal(returned.receipt.deliveryStatus,'not_applicable');
+    const {tests}=JSON.parse(returned.result);
+    assert.equal(tests.executed,true);
+    assert.equal(tests.verified,false);
+    assert.equal(tests.exit,1);
+    const seen=JSON.stringify(provider.calls.at(-1).messages);
+    assert(seen.includes('verificationStatus')&&seen.includes('failed'));
+    assert(seen.includes('不能认定测试通过'));
 });
 
 async function buildFixture(t,create=false){
@@ -2472,6 +2515,9 @@ test('small',()=>assert.equal(fee(8),5));`);
 
 test('I17: failed candidates stay private, frozen counterexamples survive and the verified repair lands once',async t=>{
     const {a,root,control,provider,current,intent,read,submit}=await buildFixture(t);
+    // Legitimate project teardown may log after the runner's footer. The
+    // existing Develop regression gate must accept that ordinary report.
+    await fs.appendFile(root+'/fee.test.cjs',"\nprocess.once('exit',()=>console.log('cleanup complete'));\n");
     scripted(provider,[read,submit('x>11'),submit('x>=10',{design:'check("wrong",8,0);check("bad",10,5);'}),
         read,'核实后修复 [E1][E2][E3][E4]',decision('pass','已对照两次实验与落盘','none',['E1','E2','E3','E4'])]);
     await control(a,intent);
@@ -2484,6 +2530,9 @@ test('I17: failed candidates stay private, frozen counterexamples survive and th
     assert.equal(last.original,first.original);
     assert.equal(last.testsBefore.verified,false);
     assert.equal(last.testsAfter.verified,true);
+    assert.equal(last.testsAfter.independentVerified,false);
+    assert.equal(last.testsAfter.verificationScope,'runner_report_only');
+    assert.match(last.testsAfter.output,/ℹ duration_ms [^\n]+\ncleanup complete\s*$/);
     assert(last.applied&&last.verified&&last.batch);
     assert(last.after.cases.every(row=>row.matched));
     assert.equal(last.before.cases[1].matched,false);
