@@ -468,7 +468,7 @@ class Activity {
         const {store}=this.core;
         const pending={key:item.last.key,work:item.last.work,version:item.version,persona:this.workPersona(item)};
         const work=this.lookup({...item,pending});
-        if(!work || work.error_code!=='R3_INCOMPLETE_TOOL_TURN' || !work.dispatched ||
+        if(!work || !['R3_INCOMPLETE_TOOL_TURN','ACTIVITY_NO_PROGRESS'].includes(work.error_code) || !work.dispatched ||
             work.pending_final_json || work.reply_message_id || work.external_source_json ||
             !['review_required','review_released'].includes(work.status))return false;
         const calls=store.db.prepare('SELECT id,status,error_code,effect_scope_json FROM work_invocations WHERE work_id=?').all(work.id);

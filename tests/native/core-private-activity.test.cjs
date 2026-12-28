@@ -2440,3 +2440,38 @@ test('owner protocol: correct a second distinct unexecuted read with the native 
     assert.deepEqual(f.core.store.db.prepare('SELECT plugin_name FROM work_invocations WHERE work_id=? ORDER BY rowid')
         .all(works()[0].id).map(x=>x.plugin_name),['DailyNoteManager','TopicMemo']);
 });
+
+for (const legacy of [false,true]) test('owner activity: real file fence stops a repeated write and permits only a final choice '+(legacy?'after review':'in turn'),async t=>{
+    const write=nativeCall('ProjectForge',{command:'Develop',operation:'create',path:'test.js',
+        content:'module.exports=()=>1;',hypothesis:'constant',design:'check("a",1,1);check("b",2,1);',probe:'return subject(input);'});
+    const {item,works,root,provider,f,a,restart,ctx}=await personalProject(t,[
+        nativeCall('TopicMemo',{command:'ListTopics'}),write,write,restChoice]);
+    const db=f.core.store.db;
+    db.exec("INSERT INTO conversations VALUES('prior','personal','nobao')");
+    db.prepare("INSERT INTO works(id,conversation_id,principal,request_id,status,admitted_seq,frozen_config_json,created_at) VALUES ('prior-work','prior','desktop:legacy','old','review_required',1,?,?)")
+        .run(JSON.stringify({toolBindings:{PowerShellExecutor:randomUUID()}}),Date.now()-200);
+    db.exec("INSERT INTO work_invocations(id,work_id,plugin_name,status) VALUES ('denied-file','prior-work','PowerShellExecutor','unknown')");
+    const turn=require(BOX+'/modules/commitments/personalTurn').PersonalTurn;
+    const disabled=legacy && t.mock.method(turn.prototype,'noteWriteRefusal',()=>{});
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome,'end');
+    if(legacy){
+        disabled.mock.restore();
+        const [w]=works();
+        assert.equal(w.error_code,'ACTIVITY_NO_PROGRESS');
+        const activity=f.core.commitments.progress.activity;
+        assert.throws(()=>activity.resumeProtocol('0'.repeat(64)),/WORK_REVIEW_STALE/);
+        ctx.VCP_CORE_R3_REVIEWED_PROTOCOL=require(BOX+'/core/workRecovery').reviewVersion(f.core.store,w);
+        await restart();
+        await wait(()=>item().outcome==='rest','choice after review');
+        assert.equal(works()[0].status,'review_released');
+        assert.equal(works().length,2);
+    }
+    assert.equal(item().outcome,'rest');
+    assert.equal(item().event.at-item().last.at,37*60000);
+    assert.equal(provider.calls.length,4);
+    assert.match(JSON.stringify(provider.calls.at(-1).messages),/不再调用工具|不调用工具/);
+    assert.deepEqual(fs.readdirSync(root),[]);
+    assert.equal(f.core.store.db.prepare("SELECT count(*) n FROM work_invocations WHERE plugin_name='ProjectForge'").get().n,0);
+    assert.equal(f.core.store.work('prior-work').status,'review_required');
+});

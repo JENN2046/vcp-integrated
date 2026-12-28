@@ -318,7 +318,11 @@ class CoreRunner {
             onToolDispatch: event => {
                 fence();
                 const { invocationId, pluginName } = event;
-                require('./fileEffectFence').record(this.store, work, event, this.followup?.());
+                try { require('./fileEffectFence').record(this.store, work, event, this.followup?.()); }
+                catch(error){
+                    if(temporary && error.code==='FILE_WRITE_REVIEW_REQUIRED')research?.noteWriteRefusal();
+                    throw error;
+                }
                 observe('tool', { invocationId, pluginName, status: 'dispatched' });
             },
             onToolSettled: ({ invocationId, pluginName, outcome, value, errorCode, evidenceVersion, fileEffect }) => {
