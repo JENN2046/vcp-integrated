@@ -2724,7 +2724,13 @@ test('TimeGrain: idle exploration preserves commitments and dated cues, without 
     assert.match(due,/花期谜题/);
     assert.doesNotMatch(due,/没留意/);
     await use({command:'interest',action:'progress',id:add.result.interest.id,nextStep:'查原件'});
+    await new Promise(resolve=>setTimeout(resolve,5));
+    await use({command:'interest',action:'add',topic:'偶然看到的纸船'});
+    reopen();
+    assert.match(run(()=>grain.project('')),/偶然看到的纸船/);
     assert.match(view(now),/查原件/);
+    assert.match(run(()=>grain.project('晴',now,{wander:false})),/查原件/);
+    assert.match(run(()=>grain.project('偶然看到的纸船',now,{wander:false})),/偶然看到的纸船/);
     assert.doesNotMatch(view(now),/没留意/);
     assert.equal(env.item(),undefined);
 });
@@ -2762,4 +2768,23 @@ test('TimeGrain: off-line association uses original question without embedding n
     await new Promise(resolve=>setImmediate(resolve));
     assert.match(state.text,/木棉/);
     assert.equal(sent,0);
+});
+
+test('wake continuity: long replies keep final changes of mind within the original quote budget',async t=>{
+    const answers=[nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'要我发吗？'}),quiet];
+    const {a,item,grant,act,command,provider,send,restart}=await ownerScenario(t,answers);
+    await act({...grant(660),nativeOwner:true,share:true});
+    await wait(()=>item().outcome,'note');
+    answers.push('好。','知道了。',quiet);
+    await send(a,'先不发。'+'路'.repeat(155)+'🌸'+'甲'.repeat(600)+'改主意了，请发吧。');
+    const end='最终决定，先不要发。';
+    await send(a,'请发吧。'+'乙'.repeat(700)+'🌙'+'风'.repeat(319-'…【中间省略】…'.length-end.length)+end);
+    await restart();
+    await act(command('activityWindow',{at:Date.now()+660}));
+    await wait(()=>item().outcome,'next wake');
+    const cue=JSON.parse(provider.calls.at(-1).messages[0].content.split('\n').at(-1));
+    const texts=cue.myNotes[0].userAfter.map(q=>q.text);
+    assert.match(texts[0],/^先不发。.*【中间省略】.*改主意了，请发吧。$/u);
+    assert.match(texts[1],/^请发吧。.*【中间省略】.*最终决定，先不要发。$/u);
+    assert.ok(texts.every(s=>s.length<=480 && s.isWellFormed()));
 });

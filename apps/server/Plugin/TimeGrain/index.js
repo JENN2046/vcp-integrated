@@ -100,7 +100,12 @@ function project(queryText = '', now = Date.now(), wake) {
     const due = threads.find(t => t.follow_up_after && t.follow_up_after <= now);
     // The host supplies a stable sample from the already admitted event.
     // Only optional, undated curiosity cues yield to an opportunity.
-    const open = wake?.wander && !due && !interests.some(i => i.next_step?.trim());
+    // A concrete next step already takes precedence over wandering. Give
+    // it the same priority in the wake fallback. Native semantic matches
+    // still win and chat, paused items and stored timestamps are untouched.
+    const planned = i => Boolean(i.next_step?.trim());
+    if (wake) interests.sort((a,b) => Number(planned(b)) - Number(planned(a)));
+    const open = wake?.wander && !due && !interests.some(planned);
     const query = queryText || (wake && due?.title) || '';
     return renderSoulContext({
         wander:open, scene:wake ? 'casual' : detectScene(queryText), now, queryText:query, includeToolHint:false,

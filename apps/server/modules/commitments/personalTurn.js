@@ -196,7 +196,7 @@ class PersonalTurn {
             ...(item.policy.nativeOwner?[
                 ...(context.lastActivity?['lastActivity 是上次回执。returned 只代表已返回，schedule 只代表预约。进度以原件和后来的事实为准。']:[]),
                 ...(context.lastActivity?.reviewedActivity?['reviewedActivity 是上次休息决定之前已核对的活动记录，原有工具已返回。不要因为中断或缺少原文就重做旧操作。']:[]),
-                ...(context.myNotes?['myNotes 是你的留言，userAfter 是同话题随后用户的发言，未必在回复这件事。myReply 是你的回答。不要据沉默推断已读或态度，也无需催问。可用 TopicMemo 核实。']:[]),
+                ...(context.myNotes?['myNotes 是你的留言，userAfter 是同话题随后用户的发言，未必在回复这件事。myReply 是你的回答。不要据沉默推断已读或态度，也无需催问。遇到【中间省略】，若要据此判断用户意愿，先用 TopicMemo 核对同话题原文，不能仅凭摘录推断。']:[]),
                 require('./nativeWork').protocol(fc),
                 ...(this.toolScope.plugins.has('TimeGrain')?[
                     'timeGrain 是你的近况。想留给以后的问题或进展，可用 TimeGrain 更新原兴趣，想法也可以改变或放下。不必记录。'

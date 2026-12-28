@@ -53,7 +53,11 @@ function excerpt(content){
     const root=path.resolve(path.dirname(require.resolve('@vcp/native-history-window')),'../../..');
     const memo=require(path.join(root,'VCPDistributedServer/Plugin/TopicMemo/TopicMemo'));
     const text=memo.cleanHtmlContent(content);
-    return text.length>480?memo.safeSlice(text,0,480)+'…':text;
+    // Keep the close of a reply (including a change of mind). An excerpt
+    // is not the full turn. TopicMemo remains the source of the original.
+    if(text.length<=480)return text;
+    const gap='…【中间省略】…';
+    return memo.safeSlice(text,0,160)+gap+memo.safeSlice(text,160+gap.length-480);
 }
 
 // Topic IDs must come from the current owner's TopicMemo authority. A read
