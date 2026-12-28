@@ -84,6 +84,7 @@ function projectRiverSpeaker(message) {
 // Preparation is private to this registry and tool. The regular record and
 // approval path still runs after preparation, including when auditing is off.
 const preparations = new WeakMap();
+const checkedBatch = Symbol('checked batch');
 
 class ToolExecutor {
   static registerToolPreparation(registry, toolName, prepare) {
@@ -287,11 +288,11 @@ class ToolExecutor {
    * 执行单个工具调用
    * @returns {Promise<{success: boolean, content: Array, contentForAI?: Array, error?: string, raw?: any}>}
    */
-  async execute(toolCall, clientIp, contextMessages = [], requestExecutionContext = {}) {
+  async execute(toolCall, clientIp, contextMessages = [], requestExecutionContext = {}, batch) {
     const { name, args, river, vref, archeryNoReply } = toolCall;
     const diag = require('../toolQueryDiagnostics');
     diag.query(name, 'query_requested');
-    try { nativeExecution.assertToolsAllowed(name, args); }
+    try { nativeExecution.assertToolsAllowed(name, args, { batchChecked:batch===checkedBatch }); }
     catch (error) { diag.query(name, 'scope_denied'); throw error; }
     const residentProposalCall = isResidentProposalCall(toolCall);
 
@@ -581,7 +582,7 @@ class ToolExecutor {
    */
   async executeAll(toolCalls, clientIp, contextMessages = [], requestExecutionContext = {}) {
     nativeExecution.assertToolBatch(toolCalls);
-    return Promise.all(toolCalls.map(call => this.execute(call, clientIp, contextMessages, requestExecutionContext)));
+    return Promise.all(toolCalls.map(call => this.execute(call, clientIp, contextMessages, requestExecutionContext, checkedBatch)));
   }
 
   _attachRecordIdToResult(result, recordHandle) {

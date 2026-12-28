@@ -96,7 +96,7 @@ function agentPrompt(alias) {
 
 function toolError(code) { return Object.assign(Error(code), { code }); }
 
-function assertToolsAllowed(pluginName, args, {claim=false}={}) {
+function assertToolsAllowed(pluginName, args, {claim=false,batchChecked=false}={}) {
     assertToolOutcomeKnown();
     throwIfCancelled();
     const scope = local.getStore();
@@ -108,7 +108,7 @@ function assertToolsAllowed(pluginName, args, {claim=false}={}) {
     }
     // claim validates the same arguments and records progress exactly once.
     if (claim) scope?.research?.claim(pluginName,args);
-    else scope?.research?.allowed(pluginName,args);
+    else if (!batchChecked || !scope?.research?.ownerAuthority) scope?.research?.allowed(pluginName,args);
 }
 
 function assertToolBatch(calls) {
@@ -157,7 +157,7 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
     const reads = context.core && context.research && pluginName === 'R3Source'
         ? (context.toolRun.sourceCalls ??= new Set()) : null;
     let invocation, began = false, unconfirmed = false, deniedCode = null;
-    const dispatch = async (fn, effectScope) => {
+    const dispatch = async (fn, effectScope, args, grant) => {
         assertToolOutcomeKnown();
         throwIfCancelled();
         const identity = Object.freeze({
@@ -176,6 +176,9 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
             began = true;
             require('./toolQueryDiagnostics').query(pluginName,'dispatch');
             try {
+                // Resource identity stays local to this invocation. Direct
+                // services and stdio use the same fenced dispatch and receipt.
+                if (grant) context.research?.trackResource?.(invocation, args, grant);
                 return await fn(invocation, evidence => { receipt = evidence; });
             }
             catch (error) {
@@ -229,6 +232,8 @@ async function trackToolInvocation({ pluginName, recordId = null }, process, isU
                 await confirmToolSettlement(context.bridge, { ...invocation, outcome, errorCode,
                     ...(outcome === 'unknown' && receipt?.fileEffect && { fileEffect: receipt.fileEffect }),
                     ...((receipt || deniedCode || !began) && { evidenceVersion: 1 }), ...(context.core && { value }) });
+                context.research?.settleResource?.(invocation.invocationId, outcome, errorCode,
+                    receipt?.errorCode === 'TOOL_READ_RETURNED');
                 require('./toolQueryDiagnostics').query(pluginName,outcome);
             } catch (error) {
                 require('./toolQueryDiagnostics').query(pluginName,'settlement_failed');

@@ -85,15 +85,23 @@ async function write(folder, state) {
 
 // Classification uses the bundled source manifest, never the mutable display
 // card. The loader separately binds its actual file, root, and runtime entry.
+function debugOnly(schema = {}) {
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false;
+    return Object.entries(schema).every(([key, spec]) => key === 'DebugMode' &&
+        (spec === 'boolean' || (spec?.type === 'boolean' &&
+            (spec.default === undefined || typeof spec.default === 'boolean') &&
+            Object.keys(spec).every(k => ['type', 'default', 'description'].includes(k)))));
+}
+
 function inputOnly(source) {
     return Array.isArray(source?.permissions) && !source.permissions.length &&
         !source.requiresAdmin && !source.nativeConversation && !source.hasApiRoutes &&
         source.agentCallable!==false && source.pluginType==='synchronous' &&
-        source.communication?.protocol==='stdio' && !Object.keys(source.configSchema||{}).length &&
+        source.communication?.protocol==='stdio' && debugOnly(source.configSchema) &&
         /^[\w-]+$/.test(source.name) && /^(?:python3?|node) [\w-]+\.(?:py|c?js|mjs)$/.test(source.entryPoint?.command);
 }
 
-function contract(manifest, bindInput = inputOnly(manifest)) {
+function digest(data) {
     const stable = value => {
         if (Array.isArray(value)) return value.map(stable);
         if (value && typeof value === 'object') {
@@ -101,31 +109,80 @@ function contract(manifest, bindInput = inputOnly(manifest)) {
         }
         return value;
     };
+    return createHash('sha256').update(JSON.stringify(stable(data))).digest('hex');
+}
+
+function actionOf({ description, example, ...action }) { return action; }
+
+function legacyContract(manifest, bindInput = false) {
     const { name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
         schedule, scheduledTasks, refreshIntervalCron, capabilities } = manifest;
-    const invocationCommands = capabilities?.invocationCommands?.map(({ description, example, ...action }) => action);
-    return createHash('sha256').update(JSON.stringify(stable({
+    const invocationCommands = capabilities?.invocationCommands?.map(actionOf);
+    return digest({
         name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
         schedule, scheduledTasks, refreshIntervalCron, invocationCommands,
         ...(bindInput && {inputOnly:true})
-    }))).digest('hex');
+    });
 }
 
-function stateMatchesContract(manifest, previous, core) {
-    if (contract(manifest) === previous) return true;
+// Bind transport and actions separately. Inserting a command no longer
+// requires guessing an old ordering or enumerating subsets of the manifest.
+function inputContract(manifest) {
+    const cards = manifest.capabilities?.invocationCommands;
+    if (!inputOnly(manifest) || !Array.isArray(cards) || !cards.length) return;
+    const names = cards.map(c => c.commandIdentifier || c.command);
+    if (names.some(n => typeof n !== 'string' || !n.trim()) || new Set(names).size !== names.length) return;
+    const binding = legacyContract({ ...manifest, configSchema: {}, capabilities: {} }, true);
+    return ['input-v1', binding, ...cards.map(c => digest(actionOf(c))).sort()].join(':');
+}
+
+function contract(manifest) {
+    return inputContract(manifest) || legacyContract(manifest);
+}
+
+function acceptsInput(manifest, previous) {
+    const current = inputContract(manifest);
+    if (!current || typeof previous !== 'string') return false;
+    const [format, binding, ...actions] = previous.split(':');
+    const [version, expected, ...active] = current.split(':');
+    const available = new Set(active);
+    return format === version && binding === expected && actions.length > 0 &&
+        actions.every(hash => available.delete(hash));
+}
+
+// The caller verifies both bundled releases and supplies the original
+// manifests. Preserve the old digest for rollback. No disk writes here.
+function migrateInputState(folder, previousManifest, nextManifest, saved) {
+    const mismatch = () => { throw Object.assign(new Error('Native input plugin evidence mismatch.'),
+        {code:'NATIVE_PLUGIN_MIGRATION_MISMATCH'}); };
+    const oldProof = previousManifest && inputContract(previousManifest);
+    const proof = nextManifest && inputContract(nextManifest);
+    if (!saved || folder !== saved.name || previousManifest?.name !== folder ||
+        nextManifest?.name !== folder || !oldProof || !proof || !acceptsInput(nextManifest,oldProof)) mismatch();
+    // The same deployment can be resumed after a state write, including when
+    // the target has extra commands which the original did not have.
+    if (saved.inputContract?.original === saved.contract && saved.inputContract?.proof === proof)
+        return {changed:false,state:saved};
+    if (!stateMatchesContract(previousManifest,saved,true)) mismatch();
+    if (saved.contract === proof) return {changed:false,state:saved};
+    return {changed:true,state:{ ...saved, inputContract:{ original:saved.contract, proof } }};
+}
+
+function stateMatchesContract(manifest, saved, core) {
+    const previous = saved.contract;
+    if (saved.inputContract !== undefined) {
+        return core && saved.inputContract?.original === previous && acceptsInput(manifest,saved.inputContract.proof);
+    }
+    if (typeof previous === 'string' && previous.startsWith('input-v1:')) return core && acceptsInput(manifest, previous);
+    if (legacyContract(manifest) === previous) return true;
     if (inputOnly(manifest)) {
-        // Legacy digests did not attest permissions. Preserve an exact match
-        // but never use a legacy digest to infer permission for added actions.
-        if (contract(manifest,false) === previous) return true;
+        // R2 attested only plain input-only prefixes. Other older changes
+        // require evidence from the previous release.
         const cards = manifest.capabilities?.invocationCommands;
-        if (!core || !Array.isArray(cards)) return false;
-        const names = cards.map(c=>c.commandIdentifier || c.command);
-        if (names.some(n=>typeof n!=='string' || !n.trim()) || new Set(names).size!==names.length) return false;
-        // New pure-input commands may be appended. Changes to callable
-        // structure, old commands, entry, configuration or transport fail.
-        for (let i=cards.length-1; i>0; i--) {
-            if (contract({...manifest,capabilities:{...manifest.capabilities,
-                invocationCommands:cards.slice(0,i)}})===previous) return true;
+        if (!core || !inputContract(manifest) || Object.keys(manifest.configSchema || {}).length) return false;
+        for (let i=cards.length; i>0; i--) {
+            if (legacyContract({...manifest,capabilities:{...manifest.capabilities,
+                invocationCommands:cards.slice(0,i)}},true)===previous) return true;
         }
         return false;
     }
@@ -157,8 +214,14 @@ function stateMatchesContract(manifest, previous, core) {
 
 function apply(record, state) {
     if (!state) return record;
-    if (state.name !== record.name || !stateMatchesContract(record.manifest, state.contract, record.source==='core' && record.folderName===record.name)) {
-        return { ...record, staleState: true };
+    const core = record.source === 'core' && record.folderName === record.name && record.name === record.manifest.name;
+    if (state.name !== record.name || !stateMatchesContract(record.manifest, state, core)) {
+        // A new enabled filename cannot override a disabled choice. When a
+        // bound input proof fails, never fall back to running the changed
+        // plugin with unrestricted defaults. Other legacy states keep their
+        // original manifest behavior and remain marked for review.
+        const bound = state.inputContract !== undefined || state.contract?.startsWith('input-v1:');
+        return { ...record, enabled:record.enabled && state.enabled !== false && !bound, staleState:true };
     }
     const manifest = { ...record.manifest };
     if (typeof state.description === 'string') manifest.description = state.description;
@@ -226,4 +289,4 @@ async function dependencyStatus(pluginPath) {
     return { declared: true, missing };
 }
 
-module.exports = { configured, read, write, apply, contract, inputOnly, parseConfig, validConfig, dependencyStatus, isAgentDreamSetting };
+module.exports = { configured, read, write, apply, contract, inputOnly, migrateInputState, parseConfig, validConfig, dependencyStatus, isAgentDreamSetting };

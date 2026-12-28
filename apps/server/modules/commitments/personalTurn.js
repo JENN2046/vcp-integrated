@@ -264,14 +264,12 @@ class PersonalTurn {
         }
         check(!Object.hasOwn(args||{},'timely_contact'));
         if(policy.nativeOwner && this.nativeTool(name,args)){
-            const route=this.toolScope?.ownerRoute(name);
-            check(route);
-            if(route.stdio && route.service.origin)check(policy.publicWeb && policy.publicWeb===route.service.origin);
-            if(route.service?.personalResource==='diary'){
-                const folder=require('../nativeDiaryAuthority').resolveFolder(args);
-                check(this.ownerAuthority.ownsDiary(folder));
-                return {...route,folder};
-            }
+            // Batch admission only. The native route still checks the live
+            // registration and resource after any wait, before dispatch.
+            const route=this.toolScope?.routes.get(name);
+            check(route && this.toolScope.plugins.has(name));
+            if(route.service?.personalResource==='diary')
+                check(this.ownerAuthority.ownsDiary(require('../nativeDiaryAuthority').resolveFolder(args)));
             return route;
         }
         check(name==='R3Source' && args && Object.keys(args).sort().join()==='command,path' &&
@@ -309,21 +307,23 @@ class PersonalTurn {
     pendingResources=new Map();
     reads=new Map();
     trackResource({invocationId,pluginName},args,grant){
-        const scope=grant?.space ? 'space:'+grant.space : grant?.folder ? 'diary:'+grant.folder :
-            grant?.ownerAuthority===this.ownerAuthority && this.ownerAuthority ? 'self:'+pluginName : null;
+        // Use the admitted resource across transports. An opaque grant
+        // can invalidate only observations of its bound service.
+        const scope=grant.space ? 'space:'+grant.space : grant.folder ? 'diary:'+grant.folder :
+            this.toolScope?.routes.get(pluginName)?.service;
         if(!scope)return;
         const input=digest([pluginName,args]);
         if(!this.seen.has(input))return; // A native revision already covers this read.
-        const read=grant.access==='read';
-        if(this.reads.has(input) && !read)throw require('../../core/nativeCapabilityGrants').denied();
+        const read=grant.access==='read',prior=this.reads.get(input);
+        if(prior && (!read || prior.scope!==scope))throw require('../../core/nativeCapabilityGrants').denied();
         this.pendingResources.set(invocationId,{scope,input,read});
     }
-    settleResource(invocationId,outcome,errorCode){
+    settleResource(invocationId,outcome,errorCode,confirmedRead){
         const entry=this.pendingResources.get(invocationId);
         if(!entry)return;
         this.pendingResources.delete(invocationId);
-        if(outcome!=='returned'||errorCode)return;
         const {scope,input,read}=entry;
+        if(outcome!=='returned'||(errorCode && !(read && confirmedRead)))return;
         if(read){
             if(!this.reads.has(input))this.reads.set(input,{scope});
             return;
@@ -332,31 +332,31 @@ class PersonalTurn {
             if(observation.scope===scope)observation.changedBy=input;
         }
     }
-    checkRoute(name,args,service,grant){
-        const current=this.current(),route=this.allowed(name,args,current);
-        if(name==='TopicSponsor'||route?.history)return;
-        if(route){
-            check(service && route.service===service && grant);
-            if(grant.access!=='read')this.possibleEffects.add(this.effectKey(name,args));
-            if(route.stdio && service.origin)check(grant.access==='read' && grant.origin===service.origin);
-            else if(service.personalResource==='self')check(grant.ownerAuthority===this.ownerAuthority &&
-                (grant.access==='read'||grant.access==='edit'));
-            else if(grant.repo!==undefined){
-                check(grant.owner===this.ownerAuthority && typeof grant.repo==='string' &&
-                    grant.access==='read' && current.policy.publicWeb);
-                this.ownerAuthority.assert('publicRepositories',grant.repo);
-            }else if(route.folder!==undefined)check(grant.folder===route.folder);
-            else if(grant.folder!==undefined)check(this.ownerAuthority.ownsDiary(grant.folder));
-            else if(grant.space!==undefined){
-                check(grant.space===this.engine.space && !!grant.space && (grant.access==='read'||grant.access==='edit'));
-                if(current.policy.project || grant.access==='edit')check(this.projectSpace()===grant.space);
-            }else if(grant.catalog!==undefined)check(grant.catalog===this.toolScope.plugins && grant.access==='read');
-            else check(grant.access==='read' && Object.keys(grant).every(key=>key==='access'));
-            this.ownerAuthority.assertCurrent();
+    checkRoute(name,args,service,grant,dispatch=false){
+        const {policy}=this.current();
+        check(!this.decisionOnly);
+        if(!this.nativeTool(name,args)){
+            this.allowed(name,args,{policy});
+            const pm=this.engine.core.runner.chat.config.pluginManager;
+            check(service && service===pm.scopedRoute(name)?.service && grant?.session===this && grant.access==='read');
             return;
         }
-        const pm=this.engine.core.runner.chat.config.pluginManager;
-        check(service && service===pm.scopedRoute(name)?.service && grant?.session===this && grant.access==='read');
+        if(name==='TopicSponsor'){
+            this.allowed(name,args,{policy});
+            return;
+        }
+        const route=dispatch ? this.toolScope.ownerRoute(name) : this.toolScope.routes.get(name);
+        check(route);
+        if(route.history)return;
+        check(route.service===service && grant);
+        if(grant.access!=='read')this.possibleEffects.add(this.effectKey(name,args));
+        // Only activity-specific restrictions belong here. A stale or
+        // withdrawn project/recipient is never inferred from a tool result.
+        if(route.stdio && service.origin)check(policy.publicWeb && policy.publicWeb===service.origin);
+        if(grant.space!==undefined)
+            check(!!grant.space && grant.space===this.engine.space &&
+                (!policy.project && grant.access==='read' || this.projectSpace()===grant.space));
+        this.toolScope.assertOwnerBinding(service,grant);
     }
     async readMemory(inject=false){
         const {owner}=this.current();

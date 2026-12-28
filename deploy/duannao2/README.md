@@ -99,3 +99,9 @@ Core 在桌面观察流的首次连接、重连和 10 秒心跳附带可见话�
 更新包须包含本目录的 `CoreAvailableTools.txt`、`apps/server/modules/upgradeToolGuide.js` 和原生 ToolQuery 插件。Core 启动时在注册表和插件加载前检查 `VarToolList=CoreAvailableTools.txt`。仅当托管实例仍使用已知的旧版全量模板、动态工具已启用且 ToolQuery 没有被停用或排除时，才写入缺失的原生插件登记，把原默认展开数量 4 改为 0，最后发布简表。保留自定义模板、非默认展开数量、其余分类设置和现有角色。切换后修改的配置不会因重启再次重置。没有管理状态目录的独立 ToolBox 不执行此迁移。
 
 切换前备份 TVStxt 中的该模板、ToolConfigs 下的 `dynamic_tool_bridge.config.json` 及 ToolQuery 的原生登记状态（含原先不存在的情况）。核对启动日志中的迁移结果、ToolQuery 实际加载、按需精查和一轮模型用量。回退时先还原旧程序，再仅还原本次变更且仍匹配投放后版本的三项配置，避免覆盖后续编辑。不要回退对话、日记或执行账本。
+
+### 旧版内置纯计算插件配置升级
+
+首次更新时，用已核验的上一发行包与目标包中的原始内置清单调用目标版 nativePluginState.migrateInputState(folder, previousManifest, nextManifest, saved)。saved 取自 state.read。仅适用于同源、同目录、明确无外部资源且已有操作不变的插件。旧摘要本身不证明资源权限，不能用目标清单冒充旧发行包。先在内存核对旧版和新版 apply 均保留原选择、配置和说明，无法证明时保留旧状态并报告差异。
+
+沿用既有加密备份和空闲切换。停服后复读核对原记录，只在 changed 为真时通过原 state.write 保存并回读，保留原 contract 以兼容本次回退。新摘要可直接兼容同类指令插入和重排。管理端主动保存会按当前版重建摘要，此后回退前须重新检查兼容性，不能覆盖更新后的配置。

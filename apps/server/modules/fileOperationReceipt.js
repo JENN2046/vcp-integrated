@@ -14,14 +14,14 @@ function localScope(plugin, config) {
 // Authority comes from the caller's selected native adapter and exact command
 // projection, never from error strings or an "effect" supplied by a peer.
 // Share the native file adapter's real roots, aliases, command classifier
-// and child-process scope. A broader root set is never an owner's project.
+// and child-process scope. Pass only the exact bound root to this child.
 function personalFiles(plugin, config) {
     const current=()=>localScope(plugin,config);
     if(!current())return;
     const space=()=>{
         const root=require('./requestExecutionContext').ownerProject();
         const files=current();
-        if(root && files?.directories.length===1 && files.directories[0]===root && files.allows(root))
+        if(root && files?.directories.includes(root) && files.allows(root))
             return root;
     };
     return {
@@ -37,7 +37,7 @@ function personalFiles(plugin, config) {
         environment(){
             const root=space();
             if(!root)throw require('../core/nativeCapabilityGrants').denied();
-            return {LANG:'C.UTF-8',PATH:process.env.PATH,ALLOWED_DIRECTORIES:root,VCP_FILE_SCOPE:current().revision};
+            return {LANG:'C.UTF-8',PATH:process.env.PATH,ALLOWED_DIRECTORIES:root,VCP_FILE_SCOPE:fileScope(root).revision};
         }
     };
 }

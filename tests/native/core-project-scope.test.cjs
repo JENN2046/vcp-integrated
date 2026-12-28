@@ -72,3 +72,93 @@ test('ProjectForge binds desktop commands to a single owner project for chat and
         assert.throws(()=>forge.assertCoreAuthority(args),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
     });
 });
+
+test('input upgrades preserve signatures when new commands are inserted anywhere, with a boolean debug declaration',()=>{
+    const name='PaperFold';
+    const small={command:'Fold',parameters:{length:'integer'}},large={command:'Unfold'};
+    const make=(cards,extra={})=>({name,permissions:[],pluginType:'synchronous',
+        entryPoint:{command:'node measure.cjs'},communication:{protocol:'stdio'},
+        capabilities:{invocationCommands:cards},...extra});
+    const original=make([small,large]);
+    const saved={name,enabled:true,contract:state.contract(original),
+        configText:'DebugMode=true',commands:{Fold:{description:'local description'}}};
+    const record=manifest=>({name,folderName:name,source:'core',manifest,enabled:false});
+    const added=[{command:'New'},large,{command:'Another'},small];
+    for(const DebugMode of ['boolean',{type:'boolean',description:'local log',default:false}]){
+        const next=make(added,{configSchema:{DebugMode}});
+        assert.equal(state.inputOnly(next),true);
+        const current=state.apply(record(next),saved);
+        assert.equal(current.enabled,true);
+        assert.equal(current.manifest.capabilities.invocationCommands.at(-1).description,'local description');
+        assert.deepEqual(current.managedState,saved);
+    }
+    for(const manifest of [make([small]),make([large,{...small,parameters:{length:'string'}}]),
+        make(added,{configSchema:{DebugMode:'string'}}),make(added,{configSchema:{DebugMode:'boolean',key:'string'}}),
+        make(added,{configSchema:{DebugMode:{type:'boolean',url:'external'}}}),
+        make(added,{pluginType:'asynchronous'}),make(added,{communication:{protocol:'direct'}}),
+        make(added,{entryPoint:{command:'python3 measure.py'}}),make(added,{permissions:['network']})]){
+        assert.equal(state.apply(record(manifest),saved).staleState,true);
+        const stale=state.apply({...record(manifest),enabled:true},{...saved,enabled:false});
+        assert.ok(stale.staleState && !stale.enabled);
+    }
+});
+
+for(const name of ['ArtistMatcher','SciCalculator'])test('verified previous release carries legacy settings forward once for '+name,()=>{
+    const before=JSON.parse(fs.readFileSync(server+'/Plugin/'+name+'/plugin-manifest.json.block','utf8'));
+    const saved=Object.freeze({name,enabled:true,contract:state.contract({...before,permissions:undefined}),
+        configText:'DebugMode=false',description:'local help'});
+    const row=manifest=>({name,folderName:name,source:'core',manifest,enabled:false});
+    const added={...before,capabilities:{...before.capabilities,invocationCommands:[
+        {commandIdentifier:'SyntheticExtra'},...before.capabilities.invocationCommands]}};
+    assert.equal(state.apply(row(added),saved).staleState,true);
+    const migration=state.migrateInputState(name,before,before,saved);
+    assert.equal(migration.changed,true);
+    assert.equal(migration.state.contract,saved.contract);
+    assert.equal(state.migrateInputState(name,before,before,migration.state).changed,false);
+    assert.equal(state.apply(row(added),migration.state).enabled,true);
+    assert.equal(state.apply({...row(added),source:'external'},migration.state).staleState,true);
+    assert.equal(state.apply({...row(added),folderName:'other'},migration.state).staleState,true);
+    assert.equal(state.apply(row(added),{...migration.state,contract:'changed'}).staleState,true);
+    const disabled=state.migrateInputState(name,before,added,{...saved,enabled:false});
+    assert.equal(state.apply({...row(added),enabled:true},disabled.state).enabled,false);
+    assert.equal(state.migrateInputState(name,before,added,disabled.state).changed,false);
+    assert.equal(state.apply({...row({...before,permissions:['network']}),enabled:true},migration.state).enabled,false);
+    for(const delta of [{name:'other'},{permissions:undefined},{permissions:['network']},{requiresAdmin:true},
+        {entryPoint:{command:'node other.cjs'}},{capabilities:{invocationCommands:[{command:'Another'}]}}]){
+        for(const [prev,next] of [[{...before,...delta},added],[before,{...added,...delta}]]){
+            assert.throws(()=>state.migrateInputState(name,prev,next,saved),{code:'NATIVE_PLUGIN_MIGRATION_MISMATCH'});
+        }
+    }
+});
+
+test('admin saves a migrated setting against the current bundled manifest and keeps it on the next insertion',async t=>{
+    const name='SciCalculator',previous=process.env.VCP_NATIVE_PLUGIN_STATE_DIR;
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'pf-managed-'));
+    process.env.VCP_NATIVE_PLUGIN_STATE_DIR=root;
+    t.after(()=>{
+        if(previous===undefined)delete process.env.VCP_NATIVE_PLUGIN_STATE_DIR;else process.env.VCP_NATIVE_PLUGIN_STATE_DIR=previous;
+        fs.rmSync(root,{recursive:true,force:true});
+    });
+    const source=JSON.parse(fs.readFileSync(server+'/Plugin/'+name+'/plugin-manifest.json.block','utf8'));
+    const saved={name,enabled:true,contract:state.contract({...source,permissions:undefined}),configText:'DebugMode=false'};
+    await state.write(name,state.migrateInputState(name,source,source,saved).state);
+    const express=require(server+'/node_modules/express'),app=express();
+    let reloads=0;
+    app.use(express.json(),require(server+'/routes/admin/plugins')({pluginManager:{
+        async loadPlugins(){reloads++;return {ok:true};}
+    }}));
+    const socket=app.listen(0,'127.0.0.1');
+    t.after(()=>{socket.closeAllConnections();socket.close();});
+    await require('node:events').once(socket,'listening');
+    const response=await fetch('http://127.0.0.1:'+socket.address().port+'/plugins/'+name+'/description',{
+        method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({description:'saved in admin'})});
+    assert.equal(response.status,200);
+    assert.equal(reloads,1);
+    const current=await state.read(name);
+    const updated={...source,capabilities:{invocationCommands:[
+        {command:'SyntheticCount'},...source.capabilities.invocationCommands]}};
+    const record=state.apply({manifest:updated,source:'core',folderName:name,name,enabled:false},current);
+    assert.equal(record.enabled,true);
+    assert.equal(record.managedState.configText,saved.configText);
+    assert.equal(record.manifest.description,'saved in admin');
+});

@@ -2212,7 +2212,7 @@ class PluginManager extends EventEmitter {
             this._processToolCall(toolName, toolArgs, { requestIp, sourceNode, executionOptions, managedToolCallRecord, invokeDirect }));
     }
 
-    async _processToolCall(toolName, toolArgs, { requestIp, sourceNode, executionOptions, managedToolCallRecord, invokeDirect }) {
+    async _processToolCall(toolName, toolArgs, { requestIp, sourceNode, executionOptions, managedToolCallRecord, invokeDirect: dispatchInvocation }) {
         let authorizedRecordIds;
         if (nativeExecution.isCoreTurn() && toolName === 'ToolCallRecordQuery') {
             const aliases = ['id', 'recordId', 'record_id'].filter(key => Object.hasOwn(toolArgs || {}, key));
@@ -2314,6 +2314,7 @@ class PluginManager extends EventEmitter {
         const resourceAuthority = nativeExecution.isCoreTurn() && typeof directService?.assertCoreAuthority === 'function'
             ? await directService.assertCoreAuthority(pluginSpecificArgs) : null;
         research?.checkRoute(toolName,pluginSpecificArgs,directService,resourceAuthority);
+        const invokeDirect=(fn,effectScope)=>dispatchInvocation(fn,effectScope,toolArgs,resourceAuthority);
         const delegated = nativeExecution.currentDelegation();
         const readOnly = nativeExecution.readOnlyNow();
         const scoped = (readOnly || delegated) && this.scopedRoute(toolName);
@@ -2551,10 +2552,9 @@ class PluginManager extends EventEmitter {
                 },
                 getServiceModule: name => this.getServiceModule(name),
                 getDecryptedAuthCode: () => this._getDecryptedAuthCode(),
-                executeDirectWithTimeout: (...args) => invokeDirect(invocation => {
+                executeDirectWithTimeout: (...args) => invokeDirect(() => {
                     executionOptions?.assertTarget?.();
                     research?.checkRoute(args[1],args[3],args[2],resourceAuthority,true);
-                    research?.trackResource?.(invocation,toolArgs,resourceAuthority);
                     if (delegated) {
                         const route=this.scopedRoute(toolName);
                         if (!route || route.service!==directService || args[1]!==toolName ||
@@ -2587,7 +2587,7 @@ class PluginManager extends EventEmitter {
                         if(live!==plugin || name!==toolName || !personal.matches(live) ||
                             this.getPlugin(name)!==live || raw!==JSON.stringify(pluginSpecificArgs))
                             throw require('./core/nativeCapabilityGrants').denied();
-                        research?.checkRoute(name,pluginSpecificArgs,personal,resourceAuthority);
+                        research?.checkRoute(name,pluginSpecificArgs,personal,resourceAuthority,true);
                         nativeExecution.assertWorkCurrent();
                         return personal.environment();
                     }

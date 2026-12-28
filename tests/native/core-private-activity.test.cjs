@@ -1471,6 +1471,18 @@ if(process.env.R3_GUIDE_TEST_ADAPTER)test('live native discovery: find a new res
     assert.deepEqual(hits,[['nobao','plants']]);
     assert.ok(seen);
 });
+test('authorized collection details do not need an activity-specific return schema',async t=>{
+    const call=nativeCall('FieldGuide',{command:'Lookup',collection:'plants'});
+    const {pm,provider,start,item,hits}=await nativeReader(t,[call,quiet]);
+    const service=pm.getServiceModule('FieldGuide');
+    const original=service.assertCoreAuthority;
+    service.assertCoreAuthority=args=>({...original(args),collection:args.collection});
+    await start();
+    await wait(()=>item().outcome,'verified resource');
+    assert.deepEqual(hits,[['nobao','plants']]);
+    assert.match(JSON.stringify(provider.calls.at(-1).messages.at(-1)),/BOTANY_42/);
+});
+
 for(const change of ['replace','revoke','foreign'])test('native discovery: refuse '+change+' after listing',async t=>{
     const answers=[nativeCall('FieldGuide',{command:'Lookup',collection:change==='foreign'?'other':'plants'}),quiet];
     const {hits,start,item,provider,register,install}=await nativeReader(t,answers);
@@ -3052,4 +3064,93 @@ test('ordinary native chat pins the actual service before the first upstream res
     assert.equal(provider.calls.length,2);
     assert.match(JSON.stringify(provider.calls.at(-1).messages.at(-1)),/未执行|TOOL_NOT_SENT/);
     assert.equal(f.core.store.db.prepare("select count(*) n from work_invocations where plugin_name='FieldGuide'").get().n,0);
+});
+
+for(const wake of [false,true])for(const via of ['stdio','direct'])test('shared resource readback via '+via+' after one edit, wake='+wake,async t=>{
+    const answers=[];
+    const {pm,f,root,provider,send,item,a,works}=await personalProject(t,answers);
+    const dir=BOX+'/Plugin/FileOperator';
+    const manifest={...JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')),basePath:dir,
+        pluginSource:'core',pluginSpecificEnvConfig:{ALLOWED_DIRECTORIES:root}};
+    await pm._registerLocalPlugin(manifest,new Map(),[],[]);
+    t.after(()=>pm.plugins.delete(manifest.name));
+    const oldServer=pm.webSocketServer;
+    pm.setWebSocketServer({cancelVcpLogApprovalCache(){},broadcast(frame){
+        if(frame.type!=='tool_approval_request')return;
+        assert.equal(frame.data.toolName,manifest.name);
+        setImmediate(()=>pm.handleCoreDeviceApprovalResponse('personal',frame.data.requestId,true));
+    }});
+    t.after(()=>pm.setWebSocketServer(oldServer));
+    const file=root+'/note.txt',mark=randomUUID();
+    fs.writeFileSync(file,mark);
+
+    const cmd=(command,extra={})=>nativeCall('ProjectForge',{command,path:'note.txt',...extra});
+    const read=nativeCall('ServerFileOperator',{command:'ReadFile',filePath:file});
+    const next='NEXT_'+randomUUID();
+    answers.push(read,cmd('ReadCode'),cmd('EditCode',{target:mark,content:next}),via==='direct'?cmd('ReadCode'):read,quiet);
+
+    if(wake){
+        await (await activitySwitch(f,a))(true,0);
+        // Two real stdio workers, each with its own approval round trip.
+        for(let i=0;i<150 && !item().outcome;i++)await sleep(100);
+        assert.equal(item().outcome,'quiet',works().at(-1)?.error_code);
+    }else await send(a,'Update and verify my synthetic file');
+    const rows=f.core.store.db.prepare('SELECT plugin_name,status,error_code FROM work_invocations ORDER BY rowid').all();
+    assert.deepEqual(rows.map(r=>r.plugin_name),[manifest.name,'ProjectForge','ProjectForge',
+        via==='direct'?'ProjectForge':manifest.name]);
+    assert.ok(rows.every(r=>r.status==='returned'));
+    assert.equal(rows[0].error_code,'TOOL_READ_RETURNED');
+    assert.ok(JSON.stringify(provider.calls[1].messages.at(-1)).includes(mark));
+    assert.equal(fs.readFileSync(file,'utf8').trim(),next);
+    assert.ok(JSON.stringify(provider.calls.at(-1).messages.at(-1)).includes(next));
+});
+
+test('a refreshed read stays bound to its initial resource and cannot become a write',()=>{
+    const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+    const turn=new PersonalTurn({}, {},new AbortController().signal,()=>{});
+    turn.allowed=()=>{};
+    const read={command:'Inspect'},edit={command:'Edit'};
+    const first={pluginName:'Viewer',invocationId:randomUUID()};
+    const second={pluginName:'Editor',invocationId:randomUUID()};
+    turn.claim('Viewer',read);
+    turn.trackResource(first,read,{space:'A',access:'read'});
+    turn.settleResource(first.invocationId,'returned','TOOL_READ_RETURNED',true);
+    turn.claim('Editor',edit);
+    turn.trackResource(second,edit,{space:'A',access:'edit'});
+    turn.settleResource(second.invocationId,'returned');
+    turn.claim('Viewer',read);
+    for(const grant of [{space:'B',access:'read'},{space:'A',access:'edit'}]){
+        assert.throws(()=>turn.trackResource({...first,invocationId:randomUUID()},read,grant),
+            {code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    }
+});
+
+test('owner file adapter projects the exact project from several configured roots into the real child',async t=>{
+    const answers=[];
+    const {f,a,root,pm,provider,item,works}=await personalProject(t,answers);
+    const dir=BOX+'/Plugin/FileOperator';
+    const sibling=fs.mkdtempSync(f.root+'/other-space-');
+    const publicMark='OWNER_'+randomUUID(), privateMark='OTHER_'+randomUUID();
+    fs.writeFileSync(root+'/note.txt',publicMark);
+    fs.writeFileSync(sibling+'/note.txt',privateMark);
+    const manifest={...JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')),basePath:dir,
+        pluginSource:'core',pluginSpecificEnvConfig:{ALLOWED_DIRECTORIES:sibling+','+root}};
+    await pm._registerLocalPlugin(manifest,new Map(),[],[]);
+    t.after(()=>pm.plugins.delete(manifest.name));
+    const oldServer=pm.webSocketServer;
+    pm.setWebSocketServer({cancelVcpLogApprovalCache(){},broadcast(frame){
+        if(frame.type!=='tool_approval_request')return;
+        assert.equal(frame.data.toolName,manifest.name);
+        setImmediate(()=>pm.handleCoreDeviceApprovalResponse('personal',frame.data.requestId,true));
+    }});
+    t.after(()=>pm.setWebSocketServer(oldServer));
+    const read=folder=>nativeCall(manifest.name,{command:'ReadFile',filePath:folder+'/note.txt'});
+    answers.push(read(root),read(sibling),quiet);
+    await (await activitySwitch(f,a))(true,0);
+    for(let i=0;i<160&&!item().outcome;i++)await sleep(100);
+    const rows=f.core.store.db.prepare('SELECT error_code FROM work_invocations WHERE work_id=? ORDER BY rowid').all(works()[0].id);
+    assert.deepEqual(rows.map(r=>r.error_code),['TOOL_READ_RETURNED','TOOL_READ_FAILED']);
+    assert.ok(JSON.stringify(provider.calls[1].messages.at(-1)).includes(publicMark));
+    assert.ok(!JSON.stringify(provider.calls).includes(privateMark));
+    assert.equal(item().outcome,'quiet');
 });

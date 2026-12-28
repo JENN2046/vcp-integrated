@@ -133,6 +133,27 @@ function createNodeToolScope(manager, policy) {
                 live.plugin===original.plugin && live.service===original.service)) return live;
         };
     }
+    if (session?.ownerAuthority) {
+        // Only already bound native services reach this point. Access comes
+        // from the resource owner's real argument check. Returned descriptors
+        // cannot add rights, and descriptive fields need no R3 schema.
+        const owner=session.ownerAuthority;
+        scope.assertOwnerBinding = (service, grant) => {
+            const deny=()=>{ throw require('../core/nativeCapabilityGrants').denied(); };
+            if (execution.currentCoreNativeAuthority()!==owner) deny();
+            if (service.personalResource==='diary' || grant.folder!==undefined) {
+                if (!owner.ownsDiary(grant.folder)) deny();
+            } else if (service.personalResource==='self') {
+                if (grant.ownerAuthority!==owner || !['read','edit'].includes(grant.access)) deny();
+            } else if (grant.space!==undefined) {
+                if (!['read','edit'].includes(grant.access)) deny();
+            } else if (grant.access!=='read') deny();
+            if (grant.owner!==undefined && grant.owner!==owner ||
+                grant.catalog!==undefined && grant.catalog!==plugins ||
+                service.origin && grant.origin!==service.origin) deny();
+            owner.assertCurrent();
+        };
+    }
     if (!delegation && (session ? policy?.project : execution.ownerProject()) && plugins.has('ProjectForge')) {
         for(const [name,action,help] of [
             ['TopicSponsor','ReplyToTopic','本人当前单聊分享作品用 ReplyToTopic，传 message 和 project_file 工程相对路径，可选 project_sha256，省略 topic_id；即时附原件，静态 SVG 另有 PNG 预览。'],

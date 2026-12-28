@@ -67,7 +67,7 @@ module.exports = function(options) {
                         missing
                     });
                 }
-                await nativePluginState.write(record.folderName, { ...old, ...patch, name: pluginName, contract: nativePluginState.contract(record.manifest) });
+                await nativePluginState.write(record.folderName, { ...old, ...patch, inputContract: undefined, name: pluginName, contract: nativePluginState.contract(record.manifest) });
                 try {
                     if (record.enabled || patch.enabled === true) await reloadManagedPlugins();
                     if (patch.enabled !== undefined) {
