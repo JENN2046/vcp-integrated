@@ -243,7 +243,11 @@ class Progress {
                 return item.progress.pending.providerFailover?[chain[1]]:chain.slice();
             }
         });
-        return Object.freeze({...scope,
+        // One view per delegated turn. Hand only the signed resource
+        // fields to plugin descriptions, never the live control methods.
+        let catalog;
+        return Object.freeze({...scope,toolPolicy:Object.freeze({...scope,delegated:true}),
+            get toolScope(){return catalog??=manager.requestToolScope(this.toolPolicy);},
             ...(providerCheckpoint&&{providerCheckpoint:true}),...(modelFailover&&{modelFailover}),
             ...(policy.build&&{
                 mayEdit:service=>service===manager.getServiceModule('ProjectForge') && service?.build===policy.build,

@@ -270,8 +270,9 @@ class CoreService {
     async buildPacket(topic, work, config, previousTurn) {
         if (topic.actor.kind === 'studioCoordination') return this.studioCoordination.packet(work, config);
         const delegated=topic.actor.kind==='commitment' && config.nativeWorkspace===true;
+        const duty=delegated && this.commitments.progress.load(work);
         const rows = delegated ? [{id:work.user_message_id,role:'user',content:
-            require('../modules/commitments/nativeWork').context(this.commitments.progress,work)}] : this.store.modelHistory(work.conversation_id, work, {
+            require('../modules/commitments/nativeWork').context(this.commitments.progress,work,duty)}] : this.store.modelHistory(work.conversation_id, work, {
                 resumeResults: !config.regenerateReply && !config.game && !config.sponsoredByWorkId
             });
         if (['order', 'jsoDingTalk'].includes(topic.actor.kind)) {
@@ -352,9 +353,11 @@ class CoreService {
         // A queued turn keeps its real model even if the preset is disabled or edited.
         const usePreset = config.effortPreset && config.effortPreset ===
             this.runner.chat?.config?.semanticModelRouter?.effortPresetForAgent?.(topic.ownerId, config.model);
+        const effort=config.reasoningEffort || (duty && !duty.p.policy.providerChain &&
+            await require('../modules/chatReasoningEffort').ownerEffort(this.runner.chat.config,topic.ownerId,config.model,duty.goal));
         return nativePacket(prepared, { agentId: topic.ownerId, agentName: config.name, topicId: topic.key }, work.id, {
             model: usePreset ? config.effortPreset : config.model, stream: config.streamOutput,
-            ...(config.reasoningEffort && {reasoning_effort: config.reasoningEffort}),
+            ...(effort && {reasoning_effort: effort}),
             ...require('./executionConfiguration').tokenLimits(config),
             ...(config.temperature !== undefined && { temperature: config.temperature })
         });

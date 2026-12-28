@@ -610,7 +610,13 @@ class Activity {
         try{
             result=store.admit(topic,topic.actor.principal,request,{event:request},()=>{
                 this.check(item);
+                // A private wake has an owner, never a chat topic. Do not
+                // inherit topic-only overrides or upgrade an old read grant.
+                const rules=this.core.local.ruleAuthoring;
+                const fc=item.setting && item.policy.nativeOwner && item.event.cause!=='protocol-review'
+                    && rules.fcFor('agent',item.owner,rules.state());
                 return {config:{activity:item.id,owner:item.owner,version:item.pending.version,model,
+                    ...(fc && {executionPolicy:{hostedNativeFc:fc}}),
                     persona:item.pending.persona,privateResult:true},attachments:[]};
             });
         }catch(error){

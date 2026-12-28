@@ -1242,6 +1242,10 @@ test('native delegation runs real ProjectForge, reads before editing and verifie
     const {root,cmd}=await forgeSpace(t,f);
     await fs.writeFile(root+'/answer.cjs','module.exports=15;\n');
     await fs.writeFile(root+'/answer.test.cjs',"require('node:test')('result',()=>require('node:assert').equal(require('./answer.cjs'),16));\n");
+    // This isolated owner has no desktop environment reporter. Request
+    // the native scoped card explicitly instead of assuming it is auto-injected.
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'Fixture {{VCPProjectForge}}'}},()=>{});
     scripted(provider,[cmd('ReadCode',{path:'answer.cjs'}),'已读']);
     const before=provider.calls.length;
     const read=await send(a,'读取当前工程文件');
@@ -4459,4 +4463,37 @@ for(const limit of [0,2])test('signed research honors native correction allowanc
         assert.match(provider.calls.at(-2).messages.at(-1).content,/系统纠错提示/);
         assert.deepEqual(current().last.refs.map(r=>r.name),['alpha.js','beta.md']);
     }else assert.equal(current().last,undefined);
+});
+
+test('native delegation: FC and ToolQuery share a read-only catalog, help cannot count as evidence',async t=>{
+    const {provider,f,a,send,control}=await setup(t,true,'review-model');
+    const {root,cmd}=await forgeSpace(t,f);
+    const manager=f.core.runner.chat.config.pluginManager;
+    const query=require(BOX+'/Plugin/ToolQuery');
+    query.initialize({},{pluginManager:manager});
+    manager.plugins.set('ToolQuery',JSON.parse(await fs.readFile(BOX+'/Plugin/ToolQuery/plugin-manifest.json.block')));
+    manager.serviceModules.set('ToolQuery',{module:query});
+    t.after(()=>{manager.plugins.delete('ToolQuery');manager.serviceModules.delete('ToolQuery');});
+    await fs.writeFile(root+'/value.cjs','module.exports=836;');
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'{{InfCatalog}} {{VCPToolCallFormat}} {{VCPDynamicTools}}'}},()=>{});
+    const rules=f.core.local.ruleAuthoring;
+    rules.ensureDeployed();
+    rules.apply({action:'override',base:rules.snapshot(true).base,owner:{type:'agent',id:'nobao'},
+        key:'official:builtin_hosted_native_fc',value:true},()=>{});
+    const messageId=await send(a,'读取 value.cjs。'),operationId=randomUUID();
+    const before=provider.calls.length;
+    const help=requestTool('full',{targetTool:'ProjectForge'}).replace('R3Source','ToolQuery');
+    scripted(provider,[help,cmd('ReadCode',{path:'value.cjs'}),'读到 836 [E1]',decision('pass','已核实','none',['E1'])]);
+    await control(a,{kind:'accept',messageId,operationId,expected:0,native:{access:'read',watch:false,until:Date.now()+90000}});
+    const current=()=>f.core.commitments.store.get('nobao',operationId).progress;
+    await until(()=>['delivered','blocked','unknown','invalidReview'].includes(current().state));
+    const [first,next]=provider.calls.slice(before);
+    assert.equal(first.tools[0].function.name,'vcptools');
+    assert.doesNotMatch(JSON.stringify(first.messages),/只能使用 VCP 文本协议|EditCode|RunExperiment|CreateFile|\{\{InfCatalog/);
+    const answer=JSON.stringify(next.messages.slice(first.messages.length));
+    assert.match(answer,/ReadCode/);
+    assert.doesNotMatch(answer,/EditCode|RunExperiment|CreateFile/);
+    assert.equal(current().state,'delivered');
+    assert.deepEqual(current().last.refs.map(r=>r.name.split('#')[0]),['ProjectForge']);
 });

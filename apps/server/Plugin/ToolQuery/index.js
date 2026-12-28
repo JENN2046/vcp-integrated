@@ -12,10 +12,14 @@ let manager;
 exports.initialize = (_, { pluginManager }) => { manager = pluginManager; };
 
 // A document lookup only reads the request's existing device-scoped catalog.
-// Do not register this as a delegated resource or authorize target commands.
-exports.describeScope = scope => scope?.personal ? '工具和参数已明确时可直接调用。仅缺说明时查询，不执行目标。mode=list 按 keyword 找工具，targetTool + targetCommand 查单项，targetTool + detail=full 查全，detail=index 看目录，targetTools 用逗号分隔配 mode=inf 查简表。' : null;
+// The workspace catalog contains only descriptions already bound to this turn.
+exports.describeScope = scope => scope?.personal || scope?.delegated ? '工具和参数已明确时可直接调用。仅缺说明时查询，不执行目标。mode=list 按 keyword 找工具，targetTool + targetCommand 查单项，targetTool + detail=full 查全，detail=index 看目录，targetTools 用逗号分隔配 mode=inf 查简表。' : null;
 exports.assertCoreAuthority = args => {
     const execution = require('../../modules/requestExecutionContext');
+    const delegated=execution.currentDelegation();
+    if(delegated?.toolPolicy && !execution.isInlineAssistant() &&
+        delegated.toolScope.routes.get('ToolQuery')?.service===module.exports)
+        return {access:'read',space:delegated.space};
     const session=execution.currentResearch();
     if(session?.ownerAuthority && session.ownerAuthority===execution.currentCoreNativeAuthority() && session.toolScope?.plugins)
         return {access:'read',catalog:session.toolScope.plugins};

@@ -21,6 +21,9 @@ function pluginsForDevice(manager, target) {
 function createNodeToolScope(manager, policy) {
     if (!execution.isCoreTurn()) return manager;
     const session = execution.currentResearch();
+    const delegation = execution.currentDelegation();
+    if (delegation?.toolPolicy && !execution.isInlineAssistant() && policy!==delegation.toolPolicy)
+        return delegation.toolScope;
     if (session?.ownerAuthority) {
         if (session.ownerAuthority !== execution.currentCoreNativeAuthority())
             throw require('../core/nativeCapabilityGrants').denied();
@@ -39,7 +42,7 @@ function createNodeToolScope(manager, policy) {
 
     // Use the actual registration in all three views (brief, catalog, full).
     // Only transform the per-request presentation, never the dispatch manifest.
-    if (!session && !execution.currentDelegation()) {
+    if (!session && !delegation) {
         for (const [name, plugin] of plugins) {
             if (plugin.isDistributed && plugin.platform) {
                 const platform = ({darwin:'macOS',win32:'Windows',linux:'Linux'})[plugin.platform] || plugin.platform;
@@ -100,7 +103,7 @@ function createNodeToolScope(manager, policy) {
             return manager.processToolCall(name,args,...rest);
         }
     });
-    if (session?.ownerAuthority) {
+    if (session?.ownerAuthority || (delegation?.toolPolicy && policy===delegation.toolPolicy)) {
         // Narrow the native manifests once. Never expose commands omitted by
         // describeScope via the full-text lookup or a desktop registration.
         scope.routes = new Map();

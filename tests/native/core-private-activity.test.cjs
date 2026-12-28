@@ -2598,3 +2598,41 @@ test('owner registry: no CDS configuration returns a proven unsent search and al
     assert.equal(rows[1].status,'returned');
     assert.match(JSON.stringify(provider.calls[1].messages.at(-1)),/未搜索/);
 });
+
+test('native wake: owner FC uses the admitted declaration across tool results, next wake follows off',async t=>{
+    const {a,f,item,provider,works}=await personalProject(t,[]);
+    const rules=f.core.local.ruleAuthoring;
+    rules.ensureDeployed();
+    const enable=value=>rules.apply({action:'override',base:rules.snapshot(true).base,owner:{type:'agent',id:'nobao'},
+        key:'official:builtin_hosted_native_fc',value},()=>{});
+    enable(true);
+    let i=0;
+    provider.setReply((body,res)=>{
+        const ask=++i===1;
+        if(ask)enable(false);
+        const message=ask?{role:'assistant',content:null,tool_calls:[{type:'function',id:'f1',function:{
+            name:'vcptools',arguments:JSON.stringify({tool_name:'ProjectForge',command:'ListFiles'})}}]}:
+            {role:'assistant',content:i===2?'{"choice":"rest","minutes":17}':quiet};
+        res.end(JSON.stringify({choices:[{message,finish_reason:ask?'tool_calls':'stop'}]}));
+    });
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome,'owner FC');
+    assert.equal(item().outcome,'rest');
+    const [first,next]=provider.calls;
+    assert.equal(first.tools[0].function.name,'vcptools');
+    assert.deepEqual(first.tools,next.tools);
+    assert.equal(first.messages[0].content,next.messages[0].content);
+    assert.doesNotMatch(first.messages[0].content,/只能使用 VCP 文本协议/);
+    assert.ok(next.messages.some(m=>m.role==='tool'&&m.tool_call_id==='f1'));
+    const rows=f.core.store.db.prepare('SELECT status,result_json FROM work_invocations WHERE work_id=?').all(works()[0].id);
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].status,'returned');
+    assert.equal(rows[0].result_json,null);
+    const prior=item(),engine=f.core.commitments.progress.activity;
+    prior.event.at=Date.now()-1;
+    engine.save(prior);
+    await wait(()=>{engine.tick();return item().last?.key===prior.event.key;},'owner text');
+    assert.equal(provider.calls.length,3);
+    assert.equal(provider.calls.at(-1).tools,undefined);
+    assert.match(provider.calls.at(-1).messages[0].content,/VCP 文本协议/);
+});

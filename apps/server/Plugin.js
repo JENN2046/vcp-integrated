@@ -2049,7 +2049,10 @@ class PluginManager extends EventEmitter {
                 if(!manifest)continue;
                 if(route)view.routes.set(name,route);
                 if(info!==manifest.capabilities?.invocationCommands){
-                    const invocationCommands=Array.isArray(info)?info:[{commandIdentifier:name,description:info}];
+                    // Structured help (e.g. the authenticated AA peer list) is
+                    // preserved in tools. Native prompt cards require a string.
+                    const invocationCommands=Array.isArray(info)?info:[{commandIdentifier:name,
+                        description:typeof info==='string'?info:JSON.stringify(info)}];
                     manifests.set(name,{name,displayName:manifest.displayName||name,
                         description:invocationCommands.map(c=>c.description).join(' '),capabilities:{invocationCommands}});
                 }

@@ -1022,6 +1022,9 @@ function expandToolDescriptions(text, scope, context={}) {
     const local=context.expandedVcpTools || new Set();
     let inf, full;
     return text.replace(/\{\{((Inf|VCP)[^{}\r\n]+)\}\}/g,(match,key,kind)=>{
+        // Both R3 packets already include this exact catalog. Keep explicit
+        // single/full contracts but do not repeat the automatic directory.
+        if (scope.tools && key==='InfCatalog') return '';
         if (kind==='VCP' && context.compactOnly) return match;
         const all=key===kind+'AllTools', catalog=key==='InfCatalog';
         const seen=all||catalog?global:local;
@@ -1196,6 +1199,8 @@ async function replaceOtherVariables(text, model, role, context) {
         }
 
         const toolScope = pluginManager.requestToolScope?.() || pluginManager;
+        // The isolated workspace packet carries its own scoped tools and syntax.
+        if (toolScope.tools) processedText=processedText.replace(/\{\{VCP(?:ToolCallFormat|DynamicTools)\}\}/g,'');
         // Send exactly one syntax guide, selected from the actual request.
         if (processedText.includes('{{VCPToolCallFormat}}')) {
             const format = context.hostedNativeFc
