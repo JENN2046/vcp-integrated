@@ -87,6 +87,18 @@ function createNodeToolScope(manager, policy) {
             plugins.set(name, manifest);
         }
     }
+    if (!session && !delegation && execution.ownerProject() && plugins.has('ProjectForge')) {
+        for(const [name,help] of [
+            ['TopicSponsor','本人当前单聊分享作品用 ReplyToTopic，传 message 和 project_file 工程相对路径，省略 topic_id；即时附原件，静态 SVG 另有 PNG 预览。'],
+            ['DailyNote','本人日记 create 可传 project_file 工程图片相对路径，独立保存预览。']
+        ]){
+            const p=plugins.get(name);
+            if(!p || p.isDistributed)continue;
+            const commands=p.capabilities?.invocationCommands?.map(c=>name==='TopicSponsor' && c.command!=='ReplyToTopic' ?
+                c : {...c,description:help+(c.description||'')});
+            if(commands)plugins.set(name,{...p,capabilities:{...p.capabilities,invocationCommands:commands}});
+        }
+    }
     if (!session && execution.readOnlyNow()) {
         for (const [name, plugin] of plugins) {
             const route = manager.scopedRoute?.(name);

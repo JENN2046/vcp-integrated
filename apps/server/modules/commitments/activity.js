@@ -396,7 +396,8 @@ class Activity {
         requireValid(args?.command==='ReplyToTopic' && typeof args.message==='string' &&
             args.message.trim() && args.message.length<=12000 &&
             (args.topic_id===undefined || args.topic_id===target.key) &&
-            Object.keys(args).every(k=>['command','message','topic_id','timely_contact','maid','__vcp_timed_call'].includes(k)),
+            Object.keys(args).every(k=>['command','message','topic_id','timely_contact','maid','__vcp_timed_call','project_file','project_sha256'].includes(k)) &&
+            (args.project_file===undefined || !args.timely_contact && !args.__vcp_timed_call),
             'ACTIVITY_NOTE_INVALID');
         return args.message.trim();
     }
@@ -406,6 +407,18 @@ class Activity {
         if(!task)this.load(live);
         const target=task?this.timedTarget(live,task):this.shareTarget(live);
         const content=this.noteText(args,target);
+        if(args.project_file!==undefined){
+            const turn=require('../requestExecutionContext').currentResearch();
+            return require('../projectArtwork').post(this.core,work,invocation,args,target,()=>{
+                const current=store.work(work.id);
+                this.load(current);
+                requireValid(!runner.draining && current.status==='running' && !task && store.db.prepare(
+                    "SELECT 1 FROM work_invocations WHERE id=? AND work_id=? AND plugin_name='TopicSponsor' AND status='dispatched'"
+                ).get(invocation.invocationId,work.id));
+                turn.checkNoteHead(args);
+                return this.shareTarget(current);
+            });
+        }
         const {key,ownerId}=target;
         const id='note_'+digest([work.id,content,task?.taskId||'now']);
         const receipt=store.command(work.principal,id,{key,content},()=>{

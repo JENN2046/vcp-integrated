@@ -10,7 +10,7 @@ const check=(ok,code='R3_FENCED')=>{if(!ok)throw fail(code,403);};
 
 // Dedicated isolated workspace. Reject aliases and incomplete inventories;
 // never follow links, hidden paths or consult a desktop's default workspace.
-function snapshot(root) {
+function snapshot(root,visit) {
     check(fs.realpathSync(root)===root,'R3_SPACE_UNAVAILABLE');
     const files=[],directories=[];
     let size=0,entries=0;
@@ -29,7 +29,10 @@ function snapshot(root) {
                 check(actual.ino===meta.ino&&actual.dev===meta.dev&&actual.size===meta.size&&actual.nlink===1,'SOURCE_CHANGED');
                 const buf=Buffer.alloc(meta.size+1);
                 check(fs.readSync(fd,buf,0,buf.length,0)===meta.size,'SOURCE_CHANGED');
-                files.push({name:path.relative(root,name).split(path.sep).join('/'),sha256:createHash('sha256').update(buf.subarray(0,meta.size)).digest('hex')});
+                const relative=path.relative(root,name).split(path.sep).join('/');
+                const content=buf.subarray(0,meta.size);
+                files.push({name:relative,sha256:createHash('sha256').update(content).digest('hex')});
+                if(typeof visit==='function')visit(relative,content);
             }finally{fs.closeSync(fd);}
         }
     }

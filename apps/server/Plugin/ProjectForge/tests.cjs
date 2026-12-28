@@ -1,5 +1,5 @@
 'use strict';
-// No command string is accepted. A private mount namespace exposes only a
+// No command string is accepted. The isolated process can read only a
 // verified read-only snapshot, the Node executable and its runtime libraries.
 const fs=require('node:fs');
 const os=require('node:os');
@@ -48,7 +48,14 @@ module.exports=async(root,version,signal,check)=>{
         return {available:false,executed:false,verified:false,reason:'NO_NODE_TEST_FILES',output:'该项目没有自带的 Node 测试，未执行。'};
     }
     return withSnapshot(root,version,async dir=>{
-        const {exit,output}=await require('./isolatedNode.cjs')(dir,signal,check);
+        let execution;
+        try { execution=await require('./isolatedNode.cjs')(dir,signal,check); }
+        catch(error){
+            if(error.code!=='FORGE_SANDBOX_UNAVAILABLE')throw error;
+            check();
+            return {available:false,executed:false,verified:false,reason:error.code,output:'隔离运行器未就绪，未取得测试结果。'};
+        }
+        const {exit,output}=execution;
         const reported=reportedSummary(output);
         const reportedPass=exit===0 && !!reported && reported.tests>0 && reported.tests===reported.passed;
         return {available:true,executed:true,exit,verified:false,reportedPass,reported,

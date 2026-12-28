@@ -309,7 +309,10 @@ class CoreService {
             /^(desktop|mobile):/.test(work.principal) ? input?.content : null);
         const budget = { bytes: 0 };
         const messages = await effectiveRequest(history, config, latest, async message => {
-            const parts = message.attachments?.length
+            // A previous self-post is already in History. Do not repeatedly
+            // send the asset or its source to the model on every chat turn.
+            const posted=message.role==='assistant' && message.id?.startsWith('note_');
+            const parts = !posted && message.attachments?.length
                 ? await this.attachments.content(topic.key, message, budget)
                 : [{ type: 'text', text: message.content }];
             if (message.role === 'user' && message.externalSpeaker) {
@@ -565,6 +568,10 @@ class CoreService {
         const source = liveSource(), senderName = agent?.name || JSON.parse(work.frozen_config_json).name;
         const senderId = agent?.id || source.ownerId;
         const command = args.command || args.tool_name;
+        // A self-post is a final attachment, never a new sponsored user turn.
+        if (args.project_file!==undefined) {
+            return require('../modules/projectArtwork').post(this,work,invocation,args,source,liveSource);
+        }
         if (command === 'ListAgents' || command === 'ListGroups') {
             const kind = command === 'ListAgents' ? 'agent' : 'group';
             const found = this.local.allTopicRows().filter(row => row.owner_type === kind && !this.historyDeleted?.get(row.id));

@@ -7,13 +7,15 @@ const commands=JSON.parse(require('node:fs').readFileSync(path.join(__dirname,'p
 const root=process.env.VCP_CORE_R3_NATIVE_SPACE;
 // Project id, directory, overwrite behavior and attribution come from the host.
 const ownerActions=[
+    {command:'GetProject',description:'读取本人独立工程首页、待办、改动统计和最近开发脉络，无需传 projectId。'},
+    {command:'UpdateTodos',description:'更新本人项目待办。add 新增标题，doing、done、blocked、pending 使用已有序号，seq 配 title 或 note 修改。'},
     {command:'CreateFile',description:'在本人独立工程新建文件，path 相对路径、content 全文。已存在请先读再 EditCode。'},
     {command:'FindSymbol',description:'在本人独立工程按 name 查询符号。'},
     {command:'Trace',description:'在工程中按 target 追踪关联，例如 file:src/app.js。'},
     {command:'SearchHistory',description:'查询本人独立工程改动，可传 path。'},
     {command:'GetNodeDiff',description:'按 batch 查看本人独立工程改动差异。'}
 ];
-const writable=new Set(['EditCode','CreateFile','Develop']);
+const writable=new Set(['EditCode','CreateFile','Develop','UpdateTodos']);
 function ownerCommands(){
     if(!root || runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER ||
         !runtime.isPrivateOwnerTurn() || runtime.isInlineAssistant() || !runtime.currentCoreClientKind())return [];
@@ -23,7 +25,7 @@ let active;
 const reads=new Map();
 const {runExperiment}=require('./experiment.cjs');
 const lab=require('node:crypto').createHash('sha256').update(JSON.stringify([
-    process.versions.node,...['index.cjs','experiment.cjs','tests.cjs','isolatedNode.cjs','isolationHost.cjs'].map(name=>
+    process.versions.node,...['index.cjs','experiment.cjs','tests.cjs','isolatedNode.cjs','isolationHost.cjs','landlock.py'].map(name=>
         require('node:fs').readFileSync(path.join(__dirname,name),'utf8'))
 ])).digest('hex');
 
@@ -88,7 +90,7 @@ async function processToolCall(args){
     assertCoreAuthority(args);
     const {command,path:file}=args;
     if(['RunTests','RunExperiment','Develop'].includes(command) && process.env.VCP_FORGE_ISOLATION_FD!=='3' &&
-        !require('node:fs').existsSync('/usr/bin/bwrap') &&
+        !require('node:fs').existsSync('/usr/bin/bwrap') && !require('./isolationHost.cjs').useLandlock() &&
         (command!=='RunTests'||snapshot(root).files.some(f=>/\.test\.[cm]?js$/.test(f.name))))
         return result({unavailable:true,executed:false,applied:false,reason:'FORGE_SANDBOX_UNAVAILABLE',
             message:'当前宿主的隔离运行器未就绪，未执行测试或写入。可使用已授权的普通文件命令。'});
@@ -123,7 +125,10 @@ async function processToolCall(args){
     }
     if(ownerActions.some(c=>c.command===command)){
         const {name,target,batch}=args;
-        const view=await forge.processToolCall({command,projectId,name,target,batch,path:file,maid:runtime.currentCoreNativeAuthority().agentId});
+        const fields=command==='UpdateTodos'?Object.fromEntries(Object.entries(args).filter(([k])=>
+            ['add','doing','done','blocked','pending','seq','title','note'].includes(k))):{};
+        if(command==='UpdateTodos' && !Object.keys(fields).length)return result({invalidTodo:true});
+        const view=await forge.processToolCall({command,projectId,name,target,batch,...fields,path:file,maid:runtime.currentCoreNativeAuthority().agentId});
         assertCoreAuthority(args);
         if(snapshot(root).version!==version)return result({stale:true,version});
         return result({projectId,version,text:view.content.filter(p=>p.type==='text').map(p=>p.text).join('\n')});

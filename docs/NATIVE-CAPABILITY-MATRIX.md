@@ -1,5 +1,10 @@
 # NATIVE-PARITY 原生能力恢复矩阵
 
+## 2026-12-28 · 本人工程测试与作品恢复
+
+- 沿用原生 ProjectForge 的 GetProject、UpdateTodos 和同一工程数据库。只绑定本人独立工程。Node 快照测试优先走既有外部执行器或 Bubblewrap。没有 Bubblewrap 的 Linux x86-64 主机可在隔离 Python、Landlock ABI 3+、libseccomp 和资源限制就绪时执行。隔离失败不裸跑，区分未执行、失败、运行器自报通过。
+- 当前单聊或已授权的即时留言可用 TopicSponsor 的 ReplyToTopic 加 project_file 和可选 project_sha256，复用原附件上传、消息事务和按话题读取。静态 SVG 另附 PNG。本人 DailyNote 创建可用同一参数独立保存图片预览。日记正文只记相对引用，单篇查看时展开。不会自动发布工程、工具原文或已有作品。
+
 ## 2026-12-28 · 个人月份索引与自主活动中的当前话题
 
 - 自有别名与独立日记目录完全一致、原生时间线仅取该目录时，在个人聊天的 VCPTimeLine 检索期间按实际索引名继承只读能力。检查原生月份摘要的来源哈希和撤权，不给通用工具追加读写权限。warped_chunks 自带负距离排序和余弦相似度，月份相似度筛选用后者。

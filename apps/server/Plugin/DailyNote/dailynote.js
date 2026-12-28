@@ -677,6 +677,7 @@ function assertCoreAuthority(args) {
     if (typeof folder !== 'string' || !folder ||
         sanitizePathComponent(folder) !== folder || IGNORED_FOLDERS.includes(folder)) throw denied();
     diaryAuthority.assertWritePath(dailyNoteRootPath, path.join(dailyNoteRootPath, folder), folder);
+    if(args.project_file!==undefined && (command!=='create'||!diaryAuthority.ownsDiary(folder)))throw denied();
     args.folder = folder;
     if (diaryAuthority.ownsDiary(folder)) {
         if (args.command === 'create') diaryAuthority.bindAuthor(args);
@@ -788,15 +789,28 @@ async function handleCreateCommand(args) {
         let filePath = path.join(dirPath, finalFileName);
         let counter = 1;
 
+        let artwork;
+        if (coreFolder && args.project_file !== undefined) {
+            try {
+                artwork = await require('../../modules/diaryArtwork').prepare(coreFolder, args);
+            } catch (error) {
+                if (writeDenied(error)) throw error;
+                throw require('../../modules/requestExecutionContext').notSent('DailyNote',
+                    '日记未写入。请核对本人独立工程的图片路径、格式和版本。');
+            }
+        }
         diaryAuthority.assertWriteCurrent(dailyNoteRootPath, dirPath, coreFolder);
         createdDirectory = Boolean(await fs.mkdir(dirPath, { recursive: true }));
 
         const timeStringForContent = `${runtimeHours}:${runtimeMinutes}`;
-        const fileContent = explicitTime
+        let fileContent = explicitTime
             ? `[${datePart}] - ${actualMaidName}\n${processedContent}`
             : `[${datePart}] - ${actualMaidName}\n[${timeStringForContent}]\n${processedContent}`;
 
         // 使用 wx 原子排他创建，避免多个调用方在 access 与 writeFile 之间同时抢到同一路径。
+        if (artwork) {
+            fileContent+='\n\n'+require('../../modules/diaryArtwork').save(dailyNoteRootPath, coreFolder, artwork);
+        }
         const maxFileNameAttempts = 1000;
         while (counter <= maxFileNameAttempts) {
             try {
@@ -829,6 +843,7 @@ async function handleCreateCommand(args) {
             }
         };
     } catch (error) {
+        if (error.code === 'TOOL_NOT_SENT') throw error;
         if (coreFolder && createdDirectory) return { status: 'partial', error: error.code || 'DIARY_CREATE_INCOMPLETE',
             result: { folder: coreFolder, directoryCreated: true } };
         if (writeDenied(error)) throw error;

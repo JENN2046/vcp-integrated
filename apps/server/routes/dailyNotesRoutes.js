@@ -731,7 +731,7 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
                 return res.status(403).json({ error: 'Cannot read symbolic link files' });
             }
             const content = await fs.readFile(filePath, 'utf-8');
-            res.json({ content });
+            res.json({content:resourceLabel==='日记' ? require('../modules/diaryArtwork').expand(path.dirname(filePath),content) : content});
         } catch (error) {
             if (error.code === 'ENOENT') {
                 res.status(404).json({ error: 'File not found' });
@@ -764,6 +764,8 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
         }
 
         // 处理新文件名逻辑
+        if(resourceLabel==='日记' && typeof content==='string')
+            content=require('../modules/diaryArtwork').compact(targetFolderPath,content);
         let actualNewFileName = fileName;
         let isRename = false;
 

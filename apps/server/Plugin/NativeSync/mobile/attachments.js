@@ -53,6 +53,9 @@ function detect(bytes,name){
  else if(/\.mp4$/i.test(name)&&mp4Playback(bytes))type='video/mp4';
  else {try{new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{throw fail('ATTACHMENT_TYPE_REJECTED',415);}if(bytes.includes(0))throw fail('ATTACHMENT_TYPE_REJECTED',415);type='text/plain';}
  const extensions={'image/png':['.png'],'image/jpeg':['.jpg','.jpeg'],'image/webp':['.webp'],'image/gif':['.gif'],'application/pdf':['.pdf'],'audio/wav':['.wav'],'video/mp4':['.mp4'],'text/plain':['.txt','.md','.csv','.json']};
+ if(type==='text/plain' && /\.svg$/i.test(name)){
+  try{require('../../../modules/projectArtwork').staticSvg(bytes);return type;}catch{throw fail('ATTACHMENT_TYPE_REJECTED',415);}
+ }
  if(!extensions[type].includes(path.extname(name).toLowerCase()))throw fail('ATTACHMENT_TYPE_REJECTED',415);
  return type;
 }

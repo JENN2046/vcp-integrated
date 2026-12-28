@@ -2882,3 +2882,74 @@ for(const timed of [false,true]) test('wake reconsiders an unsent note without r
     assert.equal(db.prepare("select count(*) n from messages where id glob 'note_*'").get().n,0);
     assert.equal(db.prepare('select error_code from work_invocations where work_id=?').get(works()[0].id).error_code,'TOOL_NOT_SENT');
 });
+
+const sketch='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 90"><path fill="#243541" d="M0 0H140V90H0Z"/><circle cx="80" cy="47" r="18" fill="#ea8853"/></svg>';
+test('project art rejects active and external SVG content',()=>{
+    const {staticSvg}=require(BOX+'/modules/projectArtwork');
+    staticSvg(Buffer.from(sketch));
+    for(const element of ['<script>1</script>','<use href="file:///outside"/>','<image href="https://example.org/x"/>',
+        '<path onclick="run()"/>','<g id="cycle"><use href="#cycle"/></g>','<path fill="url(//example.org/)"/>'])
+        assert.throws(()=>staticSvg(Buffer.from(sketch.replace('</svg>',element+'</svg>'))));
+});
+
+test('owner wake shares a versioned project artwork with independent diary image and cold recipients',async t=>{
+    const args={project_file:'harbor.svg'};
+    const env=await personalProject(t,[nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'test picture',...args}),
+        nativeCall('DailyNote',{command:'create',content:'fixture picture',Tag:'synthetic',...args}),quiet]);
+    const {f,root,notes,act,item,creative,a,c,provider}=env;
+    fs.writeFileSync(root+'/harbor.svg',sketch);
+    await act({...creative(),share:true});
+    await wait(()=>item().outcome,'art');
+    assert.equal(item().outcome,'quiet',JSON.stringify(env.works().map(w=>w.error_code)));
+    const phone=await f.mobile(),notesDir=notes+'/own';
+    const snapshot=await phone.call(a.route+'/messages');
+    const post=snapshot.messages.find(m=>m.id.startsWith('note_'));
+    assert.ok(post,JSON.stringify(provider.calls.slice(-1)[0]?.messages.slice(1)).slice(-480));
+    assert.deepEqual(post.attachments.map(a=>a.name),['harbor.svg.png','harbor.svg']);
+    const [preview,source]=post.attachments;
+    assert.equal((await phone.observe(c.route+'/blob/'+source.hash)).status,404);
+    fs.unlinkSync(root+'/harbor.svg');
+    f.core.store.db.prepare('UPDATE attachment_uploads SET expires=0').run();
+    f.core.attachments.expire();
+    const note=fs.readdirSync(notesDir).find(n=>/\.(md|txt)$/.test(n));
+    assert.ok(note,JSON.stringify(provider.calls.at(-1)?.messages.slice(1)).slice(-460));
+    const file=notesDir+'/'+note,raw=fs.readFileSync(file,'utf8');
+    const media=require(BOX+'/modules/diaryArtwork');
+    const text=media.expand(notesDir,raw);
+    const image=await phone.download(a.route+'/blob/'+preview.hash);
+    assert.ok(text.includes(image.toString('base64')),raw.slice(0,200));
+    assert.equal(media.compact(notesDir,text),raw);
+    assert.equal(raw.includes('data:image/'),false);
+    await f.restart();
+    assert.deepEqual(await phone.download(a.route+'/blob/'+source.hash),Buffer.from(sketch));
+    const other=await f.desktop('B');
+    try{
+        const history=async()=> (await other.runtime.coreSingle.history(a.descriptor)).history.find(m=>m.id===post.id);
+        const actual=await history();
+        for(const file of actual.attachments)fs.unlinkSync(new URL(file.src));
+        const cold=await history();
+        assert.deepEqual(fs.readFileSync(new URL(cold.attachments[1].src)),Buffer.from(sketch));
+        assert.deepEqual(fs.readFileSync(new URL(cold.attachments[0].src)),image);
+    }finally{await other.close();}
+    f.core.store.db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(post.id);
+    assert.equal((await phone.observe(a.route+'/blob/'+source.hash)).status,404);
+    assert.equal(media.expand(notesDir,raw),text);
+});
+
+test('project art in ordinary chat never follows a path alias and survives removal of diary image',async t=>{
+    const {root,f,a,notes,send,provider}=await personalProject(t,[
+        nativeCall('DailyNote',{command:'create',content:'test invalid',Tag:'synthetic',project_file:'missing.png'}),
+        nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'outside',project_file:'../harbor.svg'}),
+        nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'inside',project_file:'harbor.svg'}),
+        nativeCall('DailyNote',{command:'create',content:'test copy',Tag:'synthetic',project_file:'harbor.svg'}),'done']);
+    fs.writeFileSync(root+'/harbor.svg',sketch);
+    await send(a,'show the test picture');
+    const phone=await f.mobile();
+    const list=(await phone.call(a.route+'/messages')).messages.filter(m=>m.id.startsWith('note_'));
+    assert.equal(list.length,1,JSON.stringify(provider.calls.at(-1)?.messages.slice(1)).slice(-450));
+    assert.equal(list[0].content,'inside');
+    const image=list[0].attachments[0];
+    assert.equal(fs.readdirSync(notes+'/own').filter(n=>/\.(md|txt)$/.test(n)).length,1);
+    fs.unlinkSync(notes+'/own/.artwork/'+image.hash+'.png');
+    assert.equal((await phone.download(a.route+'/blob/'+list[0].attachments[1].hash)).toString(),sketch);
+});

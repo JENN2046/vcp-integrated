@@ -1,6 +1,6 @@
 'use strict';
-// One sandbox per execution. Only the launcher (outside Core's own bwrap)
-// starts it. No paths, environment or command line from the caller are mounted.
+// One sandbox per execution. Prefer the original outer launcher. On Linux
+// hosts without bwrap, restrict the snapshot process itself before exec.
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFile} = require('node:child_process');
@@ -9,7 +9,7 @@ const {promisify} = require('node:util');
 // Classic BPF, Linux x86_64. Reject foreign ABIs, socket creation (including
 // IPv4 and abstract Unix sockets), io_uring and process creation. Let libc
 // fall back from clone3 to clone so we can inspect CLONE_THREAD for V8.
-function filter() {
+function filter(confined) {
     if (process.platform !== 'linux' || process.arch !== 'x64') throw Error('UNSUPPORTED_FORGE_SANDBOX');
     const program = [];
     function instruction(op, k, jt = 0, jf = 0) {
@@ -30,6 +30,22 @@ function filter() {
         instruction(0x15, nr, 0, 1);
         deny();
     }
+    if (confined) {
+        // Only allow libuv to set a pipe non-blocking or inspect its TTY.
+        instruction(0x15, 16, 0, 5);
+        load(24);
+        instruction(0x15, 0x5421, 3);
+        instruction(0x15, 0x5401, 2);
+        instruction(0x15, 0x5413, 1);
+        deny();
+        load(0);
+    }
+    // prlimit64 may only target the sandbox itself (pid 0).
+    instruction(0x15, 302, 0, 3);
+    load(16);
+    instruction(0x15, 0, 1);
+    deny();
+    load(0);
     instruction(0x15, 435, 0, 1);
     ret(0x50026); // ENOSYS
     instruction(0x15, 56, 0, 3);
@@ -40,23 +56,33 @@ function filter() {
     return Buffer.concat(program);
 }
 
+const helper=path.join(__dirname,'landlock.py');
+function useLandlock(){
+    return process.platform==='linux' && process.arch==='x64' && !fs.existsSync('/usr/bin/bwrap') &&
+        ['/usr/bin/prlimit','/usr/bin/python3',helper].every(file=>fs.existsSync(file));
+}
 async function run(dir, signal, mode) {
     const trial = mode === 'trial', generated = mode === 'generated';
     if (!trial && !generated && mode !== 'tests') throw Error('BAD_FORGE_MODE');
     const libs = ['libdl.so.2','libstdc++.so.6','libm.so.6','libgcc_s.so.1','libpthread.so.0','libc.so.6'];
-    const args = ['--cpu=10','--as=2147483648','--core=0','--fsize=4194304','--',
+    const confined = !trial && useLandlock();
+    const project = confined ? dir : '/project';
+    const limits = ['--cpu=10','--as=2147483648','--core=0','--fsize=4194304','--'];
+    const launch = confined ? ['/usr/bin/python3','-I','-S','-B',helper,process.execPath,
+        ...libs.map(name=>'/usr/lib/x86_64-linux-gnu/'+name),'/lib64/ld-linux-x86-64.so.2','--'] : [
         '/usr/bin/bwrap','--die-with-parent','--new-session','--unshare-all','--unshare-user','--disable-userns',
         '--cap-drop','ALL','--clearenv','--ro-bind',process.execPath,'/bin/node',
         ...libs.flatMap(name => ['--ro-bind','/usr/lib/x86_64-linux-gnu/'+name,'/lib/x86_64-linux-gnu/'+name]),
         '--ro-bind','/lib64/ld-linux-x86-64.so.2','/lib64/ld-linux-x86-64.so.2',
         '--ro-bind',dir,'/project','--chdir','/project','--dev','/dev','--proc','/proc',
         '--size','16777216','--tmpfs','/tmp','--setenv','PATH','/bin','--setenv','LANG','C.UTF-8',
-        '--seccomp','0','--','/bin/node','--max-old-space-size=128','--no-addons',
+        '--seccomp','0','--','/bin/node'];
+    const args = [...limits,...launch,'--max-old-space-size=128','--no-addons',
         ...(trial ? ['--disallow-code-generation-from-strings','/project/modules/commitments/aaProbe.cjs'] :
-            ['--permission','--allow-fs-read=/project',...(generated ?
-                ['--disallow-code-generation-from-strings','/project/.experiment.cjs'] :
+            ['--permission','--allow-fs-read='+project,...(generated ?
+                ['--disallow-code-generation-from-strings',project+'/.experiment.cjs'] :
                 ['--test','--test-isolation=none','--test-reporter=spec'])])];
-    const policy = filter();
+    const policy = filter(confined);
     signal?.throwIfAborted();
     const promise = promisify(execFile)('/usr/bin/prlimit', args, {env:{}, cwd:dir, signal,
         timeout:15000, killSignal:'SIGKILL', maxBuffer:32768});
@@ -64,6 +90,8 @@ async function run(dir, signal, mode) {
     try {
         return {exit:0, output:(await promise).stdout};
     } catch (error) {
+        if (confined && !error.stdout && !error.killed && error.code!=='ABORT_ERR')
+            throw Object.assign(Error('FORGE_SANDBOX_UNAVAILABLE'),{code:'FORGE_SANDBOX_UNAVAILABLE'});
         if (mode !== 'tests' || error.code !== 1 || error.killed || !error.stdout) throw error;
         return {exit:1, output:error.stdout+'\n'+error.stderr};
     }
@@ -128,4 +156,4 @@ function serve(stream, tmp) {
         });
     });
 }
-module.exports = Object.assign(serve, {run, receive});
+module.exports = Object.assign(serve, {run, receive, useLandlock});
