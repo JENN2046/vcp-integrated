@@ -297,6 +297,15 @@ async function controlNativeTask(pluginName, identity, request) {
 module.exports = {
     notSent,
     withTurnSignal, runCoreTurn, notifyCoreApproval, withTrustedToolApproval, assertTrustedToolApproval,
+    // runCoreTurn allocates a new toolRun for each speaker and inline agent.
+    // Retain the same catalog through prompt expansion, lookup and dispatch.
+    turnTools(manager, build) {
+        const scope=local.getStore();
+        if (!scope?.core || !scope.toolRun) return build();
+        const views=scope.toolRun.views ??= new WeakMap();
+        if (!views.has(manager)) views.set(manager,build());
+        return views.get(manager);
+    },
     toolBindings: () => local.getStore()?.toolBindings,
     rejectedToolAttempts: () => {
         const run = local.getStore()?.toolRun;

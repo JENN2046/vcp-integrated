@@ -30,14 +30,10 @@ const personalDispatch = Symbol('personal stdio dispatch');
 // external registration or runtime metadata edit does not opt anything in.
 function localComputation(manifest) {
     const source=getCurrentNativeManifest(manifest);
-    if (!Array.isArray(source?.permissions) || source.permissions.length || source.requiresAdmin ||
-        source.nativeConversation || source.hasApiRoutes || source.agentCallable===false ||
-        source.pluginType!=='synchronous' || source.communication?.protocol!=='stdio' ||
-        Object.keys(source.configSchema||{}).length) return;
+    if (!nativePluginState.inputOnly(source)) return;
     const command=source.entryPoint?.command;
-    const entry=/^(?:python3?|node) ([\w-]+\.(?:py|c?js|mjs))$/.exec(command);
-    if(!entry || !/^[\w-]+$/.test(source.name))return;
-    const folder=path.join(PLUGIN_DIR,source.name),file=path.join(folder,entry[1]);
+    const [,fileName]=command.split(' ');
+    const folder=path.join(PLUGIN_DIR,source.name),file=path.join(folder,fileName);
     const matches=p=>p===manifest && p.name===source.name && p.pluginSource==='core' && p.pluginRoot===PLUGIN_DIR &&
         p.basePath===folder && !p.isDistributed && !p.requiresAdmin && p.agentCallable!==false && !p.nativeConversation &&
         p.entryPoint?.command===command && p.pluginType===source.pluginType && p.communication?.protocol==='stdio' &&
@@ -1743,7 +1739,8 @@ class PluginManager extends EventEmitter {
     }
 
     requestToolScope(policy) {
-        return require('./modules/nodeToolScope').createNodeToolScope(this,policy);
+        const {createNodeToolScope}=require('./modules/nodeToolScope');
+        return nativeExecution.turnTools(this,()=>createNodeToolScope(this,policy));
     }
 
     toolAvailability(plugin) {
@@ -2482,6 +2479,7 @@ class PluginManager extends EventEmitter {
             }
         }
         nativeExecution.throwIfCancelled();
+        if (approvalDecision.requiresApproval) executionOptions?.assertTarget?.();
 
         // Manifest 驱动的工具生命周期 VCPInfo 由主进程统一发送。
         // 同步插件子进程退出、被杀或超时，都不会影响已发送的 WebSocket 通知。
@@ -2508,6 +2506,7 @@ class PluginManager extends EventEmitter {
                 executionOptions,
                 signal: nativeExecution.currentSignal(),
                 ...(nativeExecution.isCoreTurn() && { dispatchTransport: dispatch => invokeDirect((invocation, acknowledge) => {
+                    executionOptions?.assertTarget?.();
                     if (!sameTarget()) {
                         acknowledge({ errorCode: 'TOOL_NOT_SENT', value: { stage: 'target_changed' } });
                         throw new Error('TOOL_TARGET_CHANGED');
@@ -2552,8 +2551,10 @@ class PluginManager extends EventEmitter {
                 },
                 getServiceModule: name => this.getServiceModule(name),
                 getDecryptedAuthCode: () => this._getDecryptedAuthCode(),
-                executeDirectWithTimeout: (...args) => invokeDirect(() => {
+                executeDirectWithTimeout: (...args) => invokeDirect(invocation => {
+                    executionOptions?.assertTarget?.();
                     research?.checkRoute(args[1],args[3],args[2],resourceAuthority,true);
+                    research?.trackResource?.(invocation,toolArgs,resourceAuthority);
                     if (delegated) {
                         const route=this.scopedRoute(toolName);
                         if (!route || route.service!==directService || args[1]!==toolName ||

@@ -1,6 +1,6 @@
 'use strict';
 
-// Adapted from lioensky/VCPToolBox 2e751272 modules/nodeToolScope.js.
+// Adapted from lioensky/VCPToolBox 0b1cf7e4 modules/nodeToolScope.js.
 // Integrated binds the authenticated desktop at admission and rechecks its
 // registration at dispatch. No caller-supplied node header or second dispatcher.
 const path = require('node:path');
@@ -32,8 +32,11 @@ function createNodeToolScope(manager, policy) {
     }
     const target = execution.currentNotificationTarget();
     const bindings = execution.toolBindings();
-    const plugins = new Map(pluginsForDevice(manager, target));
+    const registrations = new Map(pluginsForDevice(manager, target));
+    const plugins = new Map(registrations);
+    const services = new Map();
     for (const [name, manifest] of plugins) {
+        if (!manifest.isDistributed) services.set(name,manager.getServiceModule?.(name));
         if (manifest.agentCallable===false || manifest.enabled===false) { plugins.delete(name); continue; }
         if (name==='TimeGrain' && (!manager.getServiceModule?.(name)?.available?.() || manifest.isDistributed))
             plugins.delete(name);
@@ -60,19 +63,20 @@ function createNodeToolScope(manager, policy) {
                 plugins.set(name,view);
             }
         }
-        for (const [name, manifest] of plugins) {
-            if (manifest.isDistributed) continue;
-            const service = manager.getServiceModule?.(name);
-            if (!service?.ownerCommands) continue;
-            const invocationCommands=service.ownerCommands();
-            if (!invocationCommands.length) { plugins.delete(name); continue; }
-            plugins.set(name,{...manifest,capabilities:{...manifest.capabilities,invocationCommands}});
-        }
-        const source = plugins.get('R3Source');
-        if (source && !source.isDistributed) {
-            const help = manager.getServiceModule?.('R3Source')?.publicHelp?.();
-            if (help) plugins.set('R3Source', {...source, ...help});
-            else plugins.delete('R3Source');
+        // Use the same project service as an autonomous owner turn.
+        for (const [name, service] of services) {
+            const manifest=plugins.get(name);
+            if (!manifest) continue;
+            if (service?.personalResource==='workspace' && service.describeScope) {
+                const invocationCommands=service.describeScope({personal:true,chat:true,space:service.personalWorkspace,
+                    project:execution.ownerProject()},manifest.capabilities?.invocationCommands);
+                if (!invocationCommands?.length) plugins.delete(name);
+                else plugins.set(name,{...manifest,capabilities:{...manifest.capabilities,invocationCommands}});
+            } else if (service?.publicHelp) {
+                const help=service.publicHelp();
+                if (help) plugins.set(name,{...manifest,...help});
+                else plugins.delete(name);
+            }
         }
     }
 
@@ -87,18 +91,6 @@ function createNodeToolScope(manager, policy) {
             plugins.set(name, manifest);
         }
     }
-    if (!session && !delegation && execution.ownerProject() && plugins.has('ProjectForge')) {
-        for(const [name,help] of [
-            ['TopicSponsor','本人当前单聊分享作品用 ReplyToTopic，传 message 和 project_file 工程相对路径，省略 topic_id；即时附原件，静态 SVG 另有 PNG 预览。'],
-            ['DailyNote','本人日记 create 可传 project_file 工程图片相对路径，独立保存预览。']
-        ]){
-            const p=plugins.get(name);
-            if(!p || p.isDistributed)continue;
-            const commands=p.capabilities?.invocationCommands?.map(c=>name==='TopicSponsor' && c.command!=='ReplyToTopic' ?
-                c : {...c,description:help+(c.description||'')});
-            if(commands)plugins.set(name,{...p,capabilities:{...p.capabilities,invocationCommands:commands}});
-        }
-    }
     if (!session && execution.readOnlyNow()) {
         for (const [name, plugin] of plugins) {
             const route = manager.scopedRoute?.(name);
@@ -107,12 +99,24 @@ function createNodeToolScope(manager, policy) {
             plugins.set(name,{...plugin,displayName:'[本轮只读，仅说明] '+(plugin.displayName||name),documentationOnly:true});
         }
     }
+    // Local presentation copies never authorize dispatch. A replacement
+    // registration cannot take over a previously offered action.
+    function assertTarget(name) {
+        if (!plugins.has(name)) throw require('../core/nativeCapabilityGrants').denied();
+        if (local.includes(name)) return;
+        const live=manager.getPlugin(name);
+        if (!live || live!==registrations.get(name) || live.enabled===false || live.agentCallable===false ||
+            (!live.isDistributed && manager.getServiceModule?.(name)!==services.get(name)) ||
+            (live.isDistributed && bindings && live.registrationId!==bindings[name]))
+            throw execution.notSent(name,'工具或设备已变化，本次未执行。请在新一轮重新确认目标。');
+    }
     const scope = Object.assign(Object.create(manager), {
         sourceServerId: target?.deviceId || 'local', plugins, individualPluginDescriptions: new Map(),
-        getPlugin:name=>plugins.get(name),
-        processToolCall(name,args,...rest) {
-            if(!plugins.has(name)) throw require('../core/nativeCapabilityGrants').denied();
-            return manager.processToolCall(name,args,...rest);
+        requestToolScope:()=>scope,
+        getPlugin:name=>plugins.get(name), assertTarget,
+        processToolCall(name,args,ip,source,options) {
+            assertTarget(name);
+            return manager.processToolCall(name,args,ip,source,{...options,assertTarget:()=>assertTarget(name)});
         }
     });
     if (session?.ownerAuthority || (delegation?.toolPolicy && policy===delegation.toolPolicy)) {
@@ -120,21 +124,43 @@ function createNodeToolScope(manager, policy) {
         // describeScope via the full-text lookup or a desktop registration.
         scope.routes = new Map();
         scope.tools = manager.describeCoreTools(policy, scope);
+        // Only a still-bound native service can act on this catalog.
+        scope.ownerRoute = name => {
+            const original=scope.routes.get(name);
+            if (!original || !plugins.has(name)) return;
+            const live=manager.ownerRoute(name);
+            if (live && (original.history ? live.history :
+                live.plugin===original.plugin && live.service===original.service)) return live;
+        };
+    }
+    if (!delegation && (session ? policy?.project : execution.ownerProject()) && plugins.has('ProjectForge')) {
+        for(const [name,action,help] of [
+            ['TopicSponsor','ReplyToTopic','本人当前单聊分享作品用 ReplyToTopic，传 message 和 project_file 工程相对路径，可选 project_sha256，省略 topic_id；即时附原件，静态 SVG 另有 PNG 预览。'],
+            ['DailyNote','create','本人日记 create 可传 project_file 工程图片相对路径，独立保存预览。']
+        ]){
+            const p=plugins.get(name);
+            if(!p || p.isDistributed && !local.includes(name))continue;
+            const commands=p.capabilities?.invocationCommands?.map(c=>(c.command||c.commandIdentifier)!==action && !(session && name==='TopicSponsor') ?
+                c : {...c,description:help+(c.description||'')});
+            const tool=scope.tools?.find(t=>t.name===name);
+            if(tool)tool.info=Array.isArray(tool.info)?commands:help+tool.info;
+            if(commands)plugins.set(name,{...p,capabilities:{...p.capabilities,invocationCommands:commands}});
+        }
+    }
+    if (scope.tools && plugins.has('ToolQuery')) {
         // The native compiler gives short, callable signatures for verbose cards.
         // Retain the original command objects for indexed and full ToolQuery.
-        if (plugins.has('ToolQuery')) {
-            const {compileInfCommand}=require('./manifestContractCompiler');
-            for (const tool of scope.tools) {
-                if (!Array.isArray(tool.info)) continue;
-                tool.info=tool.info.map(card=>{
-                    if (!card.example && !card.examples) return card;
-                    const cmd=compileInfCommand(plugins.get(tool.name),card);
-                    if (!cmd?.signatureLine || (!cmd.parameters.length && card.parameters)) return card;
-                    const {routeKey,routeValue,injectCommand,legacyHeaderLabel}=cmd.route;
-                    return injectCommand && routeKey ? {[routeKey]:routeValue,description:cmd.signatureLine} :
-                        {description:legacyHeaderLabel+' '+cmd.signatureLine};
-                });
-            }
+        const {compileInfCommand}=require('./manifestContractCompiler');
+        for (const tool of scope.tools) {
+            if (!Array.isArray(tool.info)) continue;
+            tool.info=tool.info.map(card=>{
+                if (!card.example && !card.examples) return card;
+                const cmd=compileInfCommand(plugins.get(tool.name),card);
+                if (!cmd?.signatureLine || (!cmd.parameters.length && card.parameters)) return card;
+                const {routeKey,routeValue,injectCommand,legacyHeaderLabel}=cmd.route;
+                return injectCommand && routeKey ? {[routeKey]:routeValue,description:cmd.signatureLine} :
+                    {description:legacyHeaderLabel+' '+cmd.signatureLine};
+            });
         }
     }
     scope.buildVCPDescription();

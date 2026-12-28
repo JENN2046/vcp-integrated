@@ -1490,7 +1490,8 @@ for(const change of ['replace','revoke','foreign'])test('native discovery: refus
 });
 test('personal ToolQuery uses the signed command catalog and never lists desktop or ungranted writes',async t=>{
     const query=targetTool=>nativeCall('ToolQuery',{targetTool,detail:'full'});
-    const {start,item,provider}=await personalProject(t,[query('ProjectForge'),query('R3Source'),quiet]);
+    const {start,item,provider,pm}=await personalProject(t,[query('ProjectForge'),query('R3Source'),quiet]);
+    pm.messagePreprocessors.delete('RAGDiaryPlugin'); // No M1 or public source grant.
     await start();await wait(()=>item().outcome,'scoped lookup');
     assert.equal(item().outcome,'quiet');
     const responses=provider.calls.slice(1).map(c=>JSON.stringify(c.messages.at(-1)));
@@ -1690,10 +1691,11 @@ if(process.env.R3_LIVE_TEST_ADAPTER)test('live owner protocol: model repairs rej
 });
 
 test('personal ToolQuery: discover by purpose then inspect multiple scoped tools without widening the grant',async t=>{
-    const {start,item,provider}=await personalProject(t,[
+    const {start,item,provider,pm}=await personalProject(t,[
         nativeCall('ToolQuery',{command:'list',keyword:'源码'}),
         nativeCall('ToolQuery',{mode:'inf',targetTools:'ProjectForge, TopicMemo, R3Source'}),
         nativeCall('ToolQuery',{mode:'catalog',keyword:'日记'}),quiet]);
+    pm.messagePreprocessors.delete('RAGDiaryPlugin'); // No M1 or public source grant.
     await start();
     await wait(()=>item().outcome,'discover tools');
     assert.equal(item().outcome,'quiet');
@@ -2952,4 +2954,102 @@ test('project art in ordinary chat never follows a path alias and survives remov
     assert.equal(fs.readdirSync(notes+'/own').filter(n=>/\.(md|txt)$/.test(n)).length,1);
     fs.unlinkSync(notes+'/own/.artwork/'+image.hash+'.png');
     assert.equal((await phone.download(a.route+'/blob/'+list[0].attachments[1].hash)).toString(),sketch);
+});
+
+for (const wake of [false,true]) test('project read after settled todo edit observes one change, wake='+wake,async t=>{
+    const mark='REVISIT_'+randomUUID();
+    const read=()=>nativeCall('ProjectForge',{command:'GetProject'});
+    const env=await personalProject(t,[read(),nativeCall('ProjectForge',{command:'UpdateTodos',add:mark}),read(),quiet]);
+    const {f,a,item,works,provider,send}=env;
+    if(wake){
+        await (await activitySwitch(f,a))(true,0);
+        await wait(()=>item().outcome,'read saved todo');
+        assert.equal(works()[0].status,'completed',works()[0].error_code);
+        assert.equal(item().outcome,'quiet');
+    }else await send(a,'Check and update the test project');
+    const rows=f.core.store.db.prepare("SELECT status FROM work_invocations WHERE plugin_name='ProjectForge' ORDER BY rowid").all();
+    assert.deepEqual(rows.map(r=>r.status),['returned','returned','returned']);
+    assert.equal(JSON.stringify(provider.calls[1].messages.at(-1)).includes(mark),false);
+    assert.ok(JSON.stringify(provider.calls[3].messages.at(-1)).includes(mark));
+    const db=new (require(BOX+'/node_modules/better-sqlite3'))(f.directory+'/projectforge.sqlite',{readonly:true});
+    try{
+        const todos=db.prepare('SELECT * FROM todos').all();
+        assert.equal(todos.filter(row=>JSON.stringify(row).includes(mark)).length,1);
+    }finally{db.close();}
+});
+
+test('only a settled edit invalidates a matching read, never a mutation or unrelated read',()=>{
+    const {PersonalTurn}=require(BOX+'/modules/commitments/personalTurn');
+    for(const outcome of ['returned','error','unknown']){
+        const turn=new PersonalTurn({}, {},new AbortController().signal,()=>{});
+        turn.allowed=()=>{};
+        const read={command:'List'},edit={command:'Change'};
+        function invoke(pluginName,args,space,access,result){
+            const invocationId=randomUUID();
+            turn.claim(pluginName,args);
+            turn.trackResource({invocationId,pluginName},args,{space,access});
+            turn.settleResource(invocationId,result);
+        }
+        invoke('Viewer',read,'A','read','returned');
+        invoke('Other',read,'B','read','returned');
+        invoke('Editor',edit,'A','edit',outcome);
+        if(outcome==='returned')invoke('Viewer',read,'A','read','returned');
+        for(const [name,args] of [['Viewer',read],['Other',read],['Editor',edit]])
+            assert.throws(()=>turn.claim(name,args),{code:'ACTIVITY_NO_PROGRESS'});
+    }
+});
+
+test('owner scope: M1 help and actual last read agree without public source authority',async t=>{
+    const {start,item,provider,notes}=await personalProject(t,[
+        nativeCall('ToolQuery',{targetTool:'R3Source',detail:'full'}),read('M1'),quiet]);
+    const mark='LATEST_'+randomUUID();
+    fs.writeFileSync(notes+'/own/last.txt',mark);
+    await start();
+    await wait(()=>item().outcome,'authorized diary only');
+    assert.equal(item().outcome,'quiet');
+    const help=JSON.stringify(provider.calls[1].messages.at(-1));
+    assert.match(help,/M1/);
+    assert.doesNotMatch(help,/Find|Opportunity|GitHub|公开版本取证/);
+    assert.ok(JSON.stringify(provider.calls[2].messages.at(-1)).includes(mark));
+});
+
+test('owner can correct a todo with no operation before any project write and read the result once',async t=>{
+    const todo=fields=>nativeCall('ProjectForge',{command:'UpdateTodos',...fields});
+    const title='SYNTHETIC_'+randomUUID();
+    const {f,a,item,provider,works}=await personalProject(t,[
+        todo({title}),todo({add:title}),nativeCall('ProjectForge',{command:'GetProject'}),quiet]);
+    await (await activitySwitch(f,a))(true,0);
+    await wait(()=>item().outcome,'todo correction');
+    const rows=f.core.store.db.prepare("SELECT status,error_code FROM work_invocations WHERE work_id=? ORDER BY rowid").all(works()[0].id);
+    assert.equal(rows[0].error_code,'TOOL_NOT_SENT');
+    assert.equal(rows.length,3);
+    assert.ok(rows.slice(1).every(r=>r.status==='returned'));
+    assert.equal(item().outcome,'quiet');
+    assert.ok(JSON.stringify(provider.calls.at(-1).messages.at(-1)).includes(title));
+    const db=new (require(BOX+'/node_modules/better-sqlite3'))(f.directory+'/projectforge.sqlite',{readonly:true});
+    try{assert.equal(db.prepare('SELECT count(*) n FROM todos WHERE title=?').get(title).n,1);}
+    finally{db.close();}
+});
+
+test('ordinary native chat pins the actual service before the first upstream response',async t=>{
+    const {pm,f,a,send,provider,hits}=await nativeReader(t,[]);
+    let replacementCalls=0;
+    provider.setReply((_body,res)=>{
+        const first=provider.calls.length===1;
+        if(first){
+            const original=pm.serviceModules.get('FieldGuide').module;
+            pm.serviceModules.set('FieldGuide',{module:{...original,processToolCall:()=>{
+                replacementCalls++;
+                return {status:'success',result:'unexpected replacement'};
+            }}});
+        }
+        const content=first?nativeCall('FieldGuide',{command:'Lookup',collection:'plants'}):'done';
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+    });
+    await send(a,'check the synthetic plant');
+    assert.equal(replacementCalls,0);
+    assert.deepEqual(hits,[]);
+    assert.equal(provider.calls.length,2);
+    assert.match(JSON.stringify(provider.calls.at(-1).messages.at(-1)),/未执行|TOOL_NOT_SENT/);
+    assert.equal(f.core.store.db.prepare("select count(*) n from work_invocations where plugin_name='FieldGuide'").get().n,0);
 });

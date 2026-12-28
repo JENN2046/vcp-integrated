@@ -342,6 +342,7 @@ class CoreRunner {
                         return !this.draining && !this.store.db.isTransaction;
                     });
                 if (saved.changes !== 1) throw failure('TOOL_SETTLEMENT_FENCED');
+                if(temporary && research?.ownerAuthority)research.settleResource(invocationId,outcome,errorCode);
                 observe('tool', { invocationId, pluginName, status: outcome });
             }
         };

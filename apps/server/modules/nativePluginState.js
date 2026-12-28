@@ -83,7 +83,17 @@ async function write(folder, state) {
     }
 }
 
-function contract(manifest) {
+// Classification uses the bundled source manifest, never the mutable display
+// card. The loader separately binds its actual file, root, and runtime entry.
+function inputOnly(source) {
+    return Array.isArray(source?.permissions) && !source.permissions.length &&
+        !source.requiresAdmin && !source.nativeConversation && !source.hasApiRoutes &&
+        source.agentCallable!==false && source.pluginType==='synchronous' &&
+        source.communication?.protocol==='stdio' && !Object.keys(source.configSchema||{}).length &&
+        /^[\w-]+$/.test(source.name) && /^(?:python3?|node) [\w-]+\.(?:py|c?js|mjs)$/.test(source.entryPoint?.command);
+}
+
+function contract(manifest, bindInput = inputOnly(manifest)) {
     const stable = value => {
         if (Array.isArray(value)) return value.map(stable);
         if (value && typeof value === 'object') {
@@ -96,12 +106,29 @@ function contract(manifest) {
     const invocationCommands = capabilities?.invocationCommands?.map(({ description, example, ...action }) => action);
     return createHash('sha256').update(JSON.stringify(stable({
         name, pluginType, entryPoint, communication, configSchema, hasApiRoutes, requiresAdmin,
-        schedule, scheduledTasks, refreshIntervalCron, invocationCommands
+        schedule, scheduledTasks, refreshIntervalCron, invocationCommands,
+        ...(bindInput && {inputOnly:true})
     }))).digest('hex');
 }
 
-function stateMatchesContract(manifest, previous) {
+function stateMatchesContract(manifest, previous, core) {
     if (contract(manifest) === previous) return true;
+    if (inputOnly(manifest)) {
+        // Legacy digests did not attest permissions. Preserve an exact match
+        // but never use a legacy digest to infer permission for added actions.
+        if (contract(manifest,false) === previous) return true;
+        const cards = manifest.capabilities?.invocationCommands;
+        if (!core || !Array.isArray(cards)) return false;
+        const names = cards.map(c=>c.commandIdentifier || c.command);
+        if (names.some(n=>typeof n!=='string' || !n.trim()) || new Set(names).size!==names.length) return false;
+        // New pure-input commands may be appended. Changes to callable
+        // structure, old commands, entry, configuration or transport fail.
+        for (let i=cards.length-1; i>0; i--) {
+            if (contract({...manifest,capabilities:{...manifest.capabilities,
+                invocationCommands:cards.slice(0,i)}})===previous) return true;
+        }
+        return false;
+    }
     // Only the scope help text changed. Re-evaluate old settings with the
     // stricter directory guard, without granting any additional roots.
     if (manifest.name === 'ServerFileOperator' && manifest.configSchema?.ALLOWED_DIRECTORIES) {
@@ -130,7 +157,7 @@ function stateMatchesContract(manifest, previous) {
 
 function apply(record, state) {
     if (!state) return record;
-    if (state.name !== record.name || !stateMatchesContract(record.manifest, state.contract)) {
+    if (state.name !== record.name || !stateMatchesContract(record.manifest, state.contract, record.source==='core' && record.folderName===record.name)) {
         return { ...record, staleState: true };
     }
     const manifest = { ...record.manifest };
@@ -199,4 +226,4 @@ async function dependencyStatus(pluginPath) {
     return { declared: true, missing };
 }
 
-module.exports = { configured, read, write, apply, contract, parseConfig, validConfig, dependencyStatus, isAgentDreamSetting };
+module.exports = { configured, read, write, apply, contract, inputOnly, parseConfig, validConfig, dependencyStatus, isAgentDreamSetting };

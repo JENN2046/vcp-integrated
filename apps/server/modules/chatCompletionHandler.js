@@ -1569,6 +1569,10 @@ class ChatCompletionHandler {
         })
         : presence?.wrapFetch(fetchForTurn) || fetchForTurn;
 
+      // Like the native node scope, bind the executor to this turn, not the
+      // global registry. Investigation and text-only turns have separate evidence.
+      const toolScope = nativeContext.isCoreTurn() && (!scopedText || research?.toolScope || nativeContext.currentDelegation()?.toolPolicy)
+        ? pluginManager.requestToolScope?.() : undefined;
       let firstAiAPIResponse = await requestFetchWithRetry(
         `${apiUrl}/v1/chat/completions`,
         {
@@ -1617,7 +1621,8 @@ class ChatCompletionHandler {
         studioCoordination: scopedText && studioCoordination,
         recoveryAdvice: scopedText && recoveryAdvice,
         touchRequestActivity, handoffGate, loopCompaction,
-        toolExecutor: this.toolExecutor,
+        ...(toolScope && {pluginManager:toolScope}),
+        toolExecutor: toolScope ? Object.assign(Object.create(this.toolExecutor), {pluginManager:toolScope}) : this.toolExecutor,
         ownsNativeVcpTools,
         ToolCallParser,
         abortController,

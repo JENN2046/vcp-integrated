@@ -809,6 +809,7 @@ class ToolExecutor {
       return this._createErrorResult(name, `未找到名为 "${name}" 的插件`);
     }
 
+    this.pluginManager.assertTarget?.(name);
     const scheduledArgs = JSON.parse(JSON.stringify(args || {}));
     delete scheduledArgs.tool_password;
     const requestedAt = this._formatToLocalDateTimeWithOffset(new Date());

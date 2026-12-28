@@ -2017,6 +2017,9 @@ test('I12: a quiet model may decline weak signals without manufacturing tool act
 test('I19: same Agent reads the same ProjectForge revision in chat and after a real workspace outage',async t=>{
     const {f,a,provider,send,control}=await setup(t,true,'review-model');
     const {root,cmd}=await forgeSpace(t,f);
+    // No desktop reporter in this fixture. Ask the native prompt renderer for both cards.
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'Fixture {{VCPToolCallFormat}} {{VCPProjectForge}}'}},()=>{});
     const id=randomUUID(),marker=randomUUID(),file='receipt.md';
     const read=cmd('ReadCode',{path:file});
     await fs.writeFile(root+'/'+file,marker);
@@ -2055,6 +2058,9 @@ test('I19: same Agent reads the same ProjectForge revision in chat and after a r
 test('I11: ordinary desktop reads a fresh original with the native protocol and no edit grant',async t=>{
     const {provider,f,a,send}=await setup(t,true,'review-model');
     const {root,cmd}=await forgeSpace(t,f);
+    // No desktop reporter in this fixture. Ask the native prompt renderer for both cards.
+    await f.core.local.defineAgent('nobao',{config:{name:'Nobao',model:'synthetic',
+        systemPrompt:'Fixture {{VCPToolCallFormat}} {{VCPProjectForge}}'}},()=>{});
     const marker=randomUUID();
     await fs.writeFile(root+'/facts.md',marker);
     scripted(provider,[cmd('ReadCode',{path:'facts.md'}),'已核对。']);

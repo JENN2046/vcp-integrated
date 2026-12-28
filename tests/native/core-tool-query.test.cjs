@@ -216,3 +216,35 @@ test('native Inf placeholders resolve against the same request catalog as ToolQu
         assert.equal(await render('{{InfCatalog}}{{InfAllTools}}{{InfLocalOne}}'),'');
     });
 });
+
+test('one native catalog per agent turn, no replacement or new device after admission',async()=>{
+    const pm=require(BOX+'/Plugin');
+    const name='FixtureGauge';
+    const original=demo(name,'first');
+    const manager=Object.assign(Object.create(pm),{
+        plugins:new Map([[name,original]]),serviceModules:new Map([[name,{module:{}}]]),
+        async processToolCall(key,args,ip,source,options){
+            this.serviceModules.set(key,{module:{}});
+            options.assertTarget();
+            assert.fail('a replacement service must not receive a pending approval');
+        }
+    });
+    let view;
+    await native.runCoreTurn({workId:'one'},async()=>{
+        view=manager.requestToolScope();
+        assert.equal(view,manager.requestToolScope());
+        assert.equal(view,view.requestToolScope());
+        await assert.rejects(view.processToolCall(name,{}),{code:'TOOL_NOT_SENT'});
+        manager.plugins.set('Late',demo('Late','late'));
+        manager.plugins.set(name,demo(name,'replacement'));
+        assert.equal(view.getPlugin('Late'),undefined);
+        assert.throws(()=>view.assertTarget(name),{code:'TOOL_NOT_SENT'});
+        assert.throws(()=>view.assertTarget('Late'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    });
+    await native.runCoreTurn({workId:'two'},async()=>{
+        const next=manager.requestToolScope();
+        assert.notEqual(next,view);
+        assert.ok(next.getPlugin('Late'));
+        next.assertTarget(name);
+    });
+});
