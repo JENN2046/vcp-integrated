@@ -66,6 +66,9 @@ class LRUCache {
 /**
  * 上下文净化器类
  */
+const { protectMarkdownCode } = require('./memoryCode.cjs');
+const { collectMarkdownCodeDomains } = require('./renderer/markdownCodeDomainScanner.js');
+
 class ContextSanitizer {
     constructor(loadDependency) {
         this.loadDependency = loadDependency;
@@ -316,10 +319,20 @@ class ContextSanitizer {
     containsRawVcpBlocks(content) {
         if (typeof content !== 'string') return false;
 
+        if (!content.includes('<<<')) return false;
+        const code = collectMarkdownCodeDomains(content).filter(range => range.closed);
+        const outsideCode = marker => {
+            let at = content.indexOf(marker);
+            while (at !== -1) {
+                if (!code.some(range => at >= range.start && at < range.end)) return true;
+                at = content.indexOf(marker, at + marker.length);
+            }
+            return false;
+        };
         return (
-            content.includes('<<<[VCP_TOOL_BATCH_START:') ||
-            (content.includes('<<<[TOOL_REQUEST]>>>') && content.includes('<<<[END_TOOL_REQUEST]>>>')) ||
-            (content.includes('<<<DailyNoteStart>>>') && content.includes('<<<DailyNoteEnd>>>'))
+            outsideCode('<<<[VCP_TOOL_BATCH_START:') ||
+            (outsideCode('<<<[TOOL_REQUEST]>>>') && content.includes('<<<[END_TOOL_REQUEST]>>>')) ||
+            (outsideCode('<<<DailyNoteStart>>>') && content.includes('<<<DailyNoteEnd>>>'))
         );
     }
 
@@ -358,7 +371,8 @@ class ContextSanitizer {
             // Turndown 随后会吞掉标签本身。先保护所有标签字面量；真正需要清理的完整
             // 思维链块应由 stripThoughtChains() 按“独占行”规则处理。
             const thoughtTagLiterals = [];
-            const contentWithProtectedThoughtTags = content.replace(/<\/?think(?:ing)?>/gi, (tag) => {
+            const code = protectMarkdownCode(content);
+            const contentWithProtectedThoughtTags = code.text.replace(/<\/?think(?:ing)?>/gi, (tag) => {
                 const placeholder = `VCPTHOUGHTTAGLITERAL${thoughtTagLiterals.length}TOKEN`;
                 thoughtTagLiterals.push(tag);
                 return placeholder;
@@ -367,6 +381,8 @@ class ContextSanitizer {
             // ✅ 使用 jsdom 解析
             const dom = new this.JSDOM(contentWithProtectedThoughtTags);
             const body = dom.window.document.body;
+            // Actual HTML scripts/styles are not conversational text; fenced literals were stashed above.
+            body.querySelectorAll('script,style').forEach(node => node.remove());
 
             // 设置 Turndown 服务的临时状态
             this.turndownService.keepThoughtChains = keepThoughtChains;
@@ -378,7 +394,7 @@ class ContextSanitizer {
             });
 
             // 清理多余的空行（保留最多2个连续空行）
-            markdown = markdown.replace(/\n{3,}/g, '\n\n').trim();
+            markdown = code.restore(markdown.replace(/\n{3,}/g, '\n\n').trim());
 
             // 存入缓存
             this.cache.set(cacheKey, markdown);

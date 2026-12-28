@@ -8,6 +8,15 @@ const { failure } = require('./store');
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 
+// Native CDS now attests the specific ingested history source, independently
+// of global repair status. For an older binary, a successful ingest with no
+// global repair pending is sufficient; never infer local readiness from a
+// global pending or missing status.
+function acceptedSource(result) {
+    return result?.accepted === true &&
+        (result.sourceReady === true || (result.sourceReady === undefined && result.historyRepairPending === false));
+}
+
 async function writeProjection(filename, value) {
     await fs.mkdir(path.dirname(filename), { recursive: true, mode: 0o700 });
     const staging = filename + '.' + randomUUID();
@@ -71,7 +80,7 @@ class CoreCdsIndex {
                         await writeProjection(filename, messages);
                         if (!layoutChanged) {
                             const result = await client.ingestHistoryPath(filename, 'core', { timeoutMs: 300000 });
-                            if (!result.accepted) throw failure('CORE_CDS_INGEST_INCOMPLETE', 503);
+                            if (!acceptedSource(result)) throw failure('CORE_CDS_INGEST_INCOMPLETE', 503);
                         }
                     }
                     if (layoutChanged) {
@@ -83,7 +92,15 @@ class CoreCdsIndex {
                         for (const item of entries) {
                             if (item.isDirectory() && !active.has(item.name)) await fs.rm(path.join(directory, item.name), { recursive: true });
                         }
+                        // Keep native layout reconciliation (including deletions),
+                        // but its aggregate status covers unrelated owners. Attest
+                        // every *authorized* source in this owner's current layout.
                         await client.reconcile({ timeoutMs: 300000 });
+                        for (const row of rows) {
+                            const filename = path.join(directory, row.id, 'history.json');
+                            const result = await client.ingestHistoryPath(filename, 'core', { timeoutMs: 300000 });
+                            if (!acceptedSource(result)) throw failure('CORE_CDS_RECONCILE_INCOMPLETE', 503);
+                        }
                     }
                     this.applied.set(owner, { ownerType: topic.ownerType, config, sequences: new Map(rows.map(row => [row.id, row.sequence])) });
                 } catch (error) {
@@ -92,7 +109,14 @@ class CoreCdsIndex {
                     throw error;
                 }
             }
-            return client.searchMemories({ ...request, ownerType: topic.ownerType, ownerId: owner, currentTopicId: topic.key });
+            const result = await client.searchMemories({ ...request, ownerType: topic.ownerType, ownerId: owner, currentTopicId: topic.key });
+            // Issued only after all readable topic projections are synchronized.
+            const coverage = {
+                readableTopics: rows.length,
+                searchedTopics: rows.filter(row => !request.excludeCurrentTopic || row.id !== topic.key).length,
+                version: hash(JSON.stringify(rows.map(row => [row.id, row.sequence, row.name]))).slice(0, 16)
+            };
+            return { ...result, coverage };
         });
         this.tail = task.catch(() => {});
         return task;
