@@ -168,13 +168,35 @@ function migrateInputState(folder, previousManifest, nextManifest, saved) {
     return {changed:true,state:{ ...saved, inputContract:{ original:saved.contract, proof } }};
 }
 
-function stateMatchesContract(manifest, saved, core) {
+// Deployment passes the previous and next verified bundled manifests.
+// Preserve the previous digest for rollback. Never migrate a transport,
+// administrator, configuration, timing or plugin-level permission change.
+function migrateCommandCards(folder, before, after, saved) {
+    const reject = () => { throw Object.assign(Error('Incompatible native cards'), {code:'NATIVE_PLUGIN_MIGRATION_MISMATCH'}); };
+    const binding = m => {
+        const { description, infDescription, jev, capabilities, ...identity } = m;
+        const { invocationCommands, ...other } = capabilities || {};
+        if (!Array.isArray(invocationCommands)) reject();
+        return digest({identity,other});
+    };
+    if (!saved || !folder || before.name !== saved.name || after.name !== saved.name ||
+        saved.inputContract || inputOnly(before) || inputOnly(after) ||
+        binding(before) !== binding(after) || !stateMatchesContract(before,saved,false,folder)) reject();
+    const next = contract(after);
+    if (saved.contract === next || saved.cardUpdate?.original === saved.contract &&
+        saved.cardUpdate.next === next && saved.cardUpdate.folder === folder) return saved;
+    return {...saved, cardUpdate:{folder,original:saved.contract,next}};
+}
+
+function stateMatchesContract(manifest, saved, core, folder) {
     const previous = saved.contract;
     if (saved.inputContract !== undefined) {
         return core && saved.inputContract?.original === previous && acceptsInput(manifest,saved.inputContract.proof);
     }
     if (typeof previous === 'string' && previous.startsWith('input-v1:')) return core && acceptsInput(manifest, previous);
     if (legacyContract(manifest) === previous) return true;
+    const update=saved.cardUpdate;
+    if (folder && update?.folder===folder && update.original===previous && update.next===contract(manifest)) return true;
     if (inputOnly(manifest)) {
         // R2 attested only plain input-only prefixes. Other older changes
         // require evidence from the previous release.
@@ -215,7 +237,8 @@ function stateMatchesContract(manifest, saved, core) {
 function apply(record, state) {
     if (!state) return record;
     const core = record.source === 'core' && record.folderName === record.name && record.name === record.manifest.name;
-    if (state.name !== record.name || !stateMatchesContract(record.manifest, state, core)) {
+    if (state.name !== record.name || !stateMatchesContract(record.manifest, state, core,
+        record.source==='core' && record.name===record.manifest.name ? record.folderName : undefined)) {
         // A new enabled filename cannot override a disabled choice. When a
         // bound input proof fails, never fall back to running the changed
         // plugin with unrestricted defaults. Other legacy states keep their
@@ -289,4 +312,4 @@ async function dependencyStatus(pluginPath) {
     return { declared: true, missing };
 }
 
-module.exports = { configured, read, write, apply, contract, inputOnly, migrateInputState, parseConfig, validConfig, dependencyStatus, isAgentDreamSetting };
+module.exports = { configured, read, write, apply, contract, inputOnly, migrateInputState, migrateCommandCards, parseConfig, validConfig, dependencyStatus, isAgentDreamSetting };

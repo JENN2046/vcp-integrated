@@ -400,6 +400,11 @@ module.exports = {
         const scope = local.getStore();
         try { scope?.assistantTransport?.(type, { status }); } catch { /* diagnostic only */ }
     },
+    currentTimedTasks() {
+        const scope = local.getStore();
+        if (!scope?.core || scope.inlineAssistant || scope.readOnlyNow || scope.delegation || scope.research) return;
+        return scope.timed;
+    },
     scheduleTimedTool(task, recordId) {
         const schedule = local.getStore()?.scheduleTimed;
         if (!schedule) throw toolError('CORE_TIMED_RUNTIME_REQUIRED');

@@ -5,7 +5,7 @@ const jev = require('../../modules/jevToolCallExp');
 const AUTO_INDEX_CHARS = 4096;
 // VCPToolBox fcf125177522e77ac72a1fc3656b6526583a8afa ToolQuery catalog and batch API.
 // Feed the compiler only the catalog resolved for the current turn.
-const {compileInfPlugin,compileInfCatalog}=require('../../modules/manifestContractCompiler');
+const {compileInfPlugin,compileInfCatalog,resolveRouteContract}=require('../../modules/manifestContractCompiler');
 const MAX_BATCH_TARGETS=25;
 let manager;
 
@@ -153,10 +153,13 @@ function renderSingle(plugins,input,targetCommand,detail,compact){
         const example = cmd.example || cmd.examples;
         if (example) lines.push('**调用示例**', block(example));
         if (cmd.shortDescription && cmd.shortDescription !== cmd.description) lines.push(cmd.shortDescription);
-        if (cmd.invocation?.injectCommand === false) {
-            lines.push('**结构化调用**：桥接端仅发送业务参数，省略 command。');
-        } else if (cmd.invocation?.command) {
-            lines.push(`**结构化调用**：桥接端自动填写 command=${cmd.invocation.command}，只需提供业务参数。`);
+        if (cmd.invocation) {
+            const route = resolveRouteContract(plugin, cmd);
+            if (route.injectCommand) {
+                lines.push(`**结构化调用**：使用 ${route.routeKey}=${route.routeValue} 和业务参数。`);
+            } else if (route.routeType === 'direct_no_command') {
+                lines.push('**结构化调用**：直接传业务参数，无需额外的路由字段。');
+            }
         }
         if (cmd.parameters) lines.push('**参数**', block(cmd.parameters));
     });

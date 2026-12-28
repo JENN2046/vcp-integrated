@@ -236,4 +236,27 @@ async function main() {
   }
 }
 
-main();
+// Core keeps receipts outside the replaceable release. Never fall through
+// to the legacy filesystem when the actor or conversation does not match.
+function coreRequest(args, binding) {
+  const id = sanitizeTaskId(args.task_id);
+  if (!binding || !/^core-timed-[a-f0-9]{64}$/.test(id) ||
+      !Object.keys(args).every(k => ['task_id','action','maid','valet'].includes(k)) ||
+      (args.action !== undefined && args.action !== 'cancel')) return;
+  const cancel = args.action === 'cancel';
+  const { tasks, topic, actor } = binding;
+  return async recheck => {
+    recheck();
+    try {
+      const result = cancel ? await tasks.cancel(topic,actor,id,recheck) : await tasks.status(topic,actor,id);
+      recheck();
+      const queryStatus = result.state === 'scheduled' ? 'pending' : result.state === 'returned' ? 'completed' : result.state;
+      return { status:'success', result:{...result, queryStatus} };
+    } catch(error) {
+      if (error.code !== 'CORE_TIMED_TASK_NOT_FOUND') throw error;
+      return { status:'success', result:{taskId:id,queryStatus:'not_found'} };
+    }
+  };
+}
+module.exports = {coreRequest};
+if (require.main === module) main();

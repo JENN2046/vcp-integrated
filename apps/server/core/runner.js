@@ -549,6 +549,9 @@ class CoreRunner {
                     }, config.game ? undefined : 'reply_' + id + (group ? '_' + step.group_step : '')),
                     coreNativeAuthority: createWorkAuthority(this.grantsForTopic(topic), topic.workspace, group ? agent.id : topic.ownerId, fence, persona),
                     ...(!followup && this.sponsor && !config.game && !config.sponsoredByWorkId && { coreSponsor: (invocation, args) => this.sponsor(work, invocation, args, agent) }),
+                    ...(!followup && !external && !group && !config.game && !config.sponsoredByWorkId &&
+                        this.timedTasks && { timed: {tasks:this.timedTasks,topic:{key:work.conversation_id},
+                            actor:{principal:work.principal}} }),
                     ...(!followup && this.scheduleTimed && { scheduleTimed: (task, requestId) => this.scheduleTimed(work, task, requestId) }),
                     coreMemory: (name, args, pluginConfig) => this.memoryTool(topic, name, args, pluginConfig),
                     ...(!external && !group && ['desktop','mobile'].includes(topic.actor?.kind) && {

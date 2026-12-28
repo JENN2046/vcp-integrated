@@ -38,6 +38,7 @@ function createNodeToolScope(manager, policy) {
     for (const [name, manifest] of plugins) {
         if (!manifest.isDistributed) services.set(name,manager.getServiceModule?.(name));
         if (manifest.agentCallable===false || manifest.enabled===false) { plugins.delete(name); continue; }
+        if (name==='TimedTaskQuery' && !manifest.isDistributed && !execution.currentTimedTasks()) plugins.delete(name);
         if (name==='TimeGrain' && (!manager.getServiceModule?.(name)?.available?.() || manifest.isDistributed))
             plugins.delete(name);
         if (manifest.isDistributed && bindings && bindings[name] !== manifest.registrationId) plugins.delete(name);
@@ -67,10 +68,14 @@ function createNodeToolScope(manager, policy) {
         for (const [name, service] of services) {
             const manifest=plugins.get(name);
             if (!manifest) continue;
-            if (service?.personalResource==='workspace' && service.describeScope) {
-                const invocationCommands=service.describeScope({personal:true,chat:true,space:service.personalWorkspace,
+            const bound=manager.scopedRoute?.(name);
+            const resource=bound?.service?.ownerProjectOnly ? bound.service : service;
+            if (resource?.personalResource==='workspace' && resource.describeScope) {
+                const invocationCommands=resource.describeScope({personal:true,chat:true,space:resource.personalWorkspace,
                     project:execution.ownerProject()},manifest.capabilities?.invocationCommands);
                 if (!invocationCommands?.length) plugins.delete(name);
+                else if(resource.ownerProjectOnly) plugins.set(name,{name,displayName:manifest.displayName,
+                    description:invocationCommands[0].shortDescription,capabilities:{invocationCommands}});
                 else plugins.set(name,{...manifest,capabilities:{...manifest.capabilities,invocationCommands}});
             } else if (service?.publicHelp) {
                 const help=service.publicHelp();

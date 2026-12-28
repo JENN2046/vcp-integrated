@@ -3154,3 +3154,38 @@ test('owner file adapter projects the exact project from several configured root
     assert.ok(!JSON.stringify(provider.calls).includes(privateMark));
     assert.equal(item().outcome,'quiet');
 });
+
+for (const [name,command,result] of [
+    ['BrowserSearch','status',/排队事务|cacheEntries/],
+    ['OpenHerPersona','explain',/measurement|architecture|OpenHerPersona is now/],
+    ['VTrade','GetDuelGuide',/对决|决策|席位/],
+    ['DigitalOracle','ListProviders',/信源标识|DigitalOracle 可用信源/]
+]) test('bundled input action inherits its native command without its privileged siblings: '+name,async t=>{
+    const {pm,f,a,provider,item,works}=await personalProject(t,[
+        nativeCall('ToolQuery',{targetTool:name,detail:'full'}),nativeCall(name,{command}),quiet]);
+    const dir=BOX+'/Plugin/'+name;
+    const manifest=JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block'));
+    const plugin=Object.assign(pm._createRuntimePluginEntryFromNativeManifest(manifest),
+        {basePath:dir,pluginRoot:BOX+'/Plugin',pluginSource:'core',pluginSpecificEnvConfig:{}});
+    const errors=[],init=[];
+    await pm._registerLocalPlugin(plugin,new Map(),init,errors);
+    t.after(()=>{pm.plugins.delete(name);pm.serviceModules.delete(name)});
+    assert.deepEqual(errors,[]);
+    const route=pm.scopedRoute(name);
+    const resource=route.actions || route.service;
+    assert.deepEqual(resource.describeScope({personal:true}).map(c=>c.command),[command]);
+    for(const args of [{},{command:'reset'},{command,command1:'reset'},{command,action:'clear_cache'},{command,url:'https://example.com'}])
+        assert.throws(()=>resource.assertCoreAuthority(args),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    try {
+        for(const r of init)if(name==='VTrade'||name==='BrowserSearch')
+            await r.module.initialize({VTRADE_DATA_DIR:f.root+'/trade'},{pluginManager:pm});
+        await(await activitySwitch(f,a))(true,0);
+        await wait(()=>item().outcome,'input action');
+        assert.equal(item().outcome,'quiet',works().at(-1)?.error_code);
+        assert.ok(JSON.stringify(provider.calls[1].messages.at(-1)).includes(command));
+        assert.match(JSON.stringify(provider.calls[2].messages.at(-1)),result);
+        assert.equal(f.core.store.db.prepare("select count(*) n from work_invocations where plugin_name=? and status='returned'").get(name).n,1);
+    }finally{
+        if(name==='VTrade')await init[0].module.shutdown();
+    }
+});

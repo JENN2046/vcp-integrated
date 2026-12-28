@@ -174,7 +174,8 @@ function createGrantReader(directory, activeOwner) {
 function targets(grants, capability) {
     if (capability === personalDomain) return grants[personalDomain] ? [grants[personalDomain]] : [];
     const list = grants && Object.hasOwn(grants, capability) ? grants[capability] : null;
-    const valid = capability === 'publicRepositories' ? /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/ :
+    const valid = capability === 'publicOrigins' ? /^https:\/\/[a-z0-9.-]+$/ :
+        capability === 'publicRepositories' ? /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/ :
         ['diaries', 'diaryWrites'].includes(capability) ? diaryId : identity;
     return Array.isArray(list) && list.every(name =>
         typeof name === 'string' && name === name.trim() && valid.test(name)) ? list : [];
@@ -198,6 +199,10 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
         workspace, agentId, blocks: new Set(),
         // The resource read shares one snapshot until an asynchronous handoff or dispatch.
         beginResourceRead() { snapshot = undefined; },
+        publicOrigins() {
+            fence();
+            return targets(read(), 'publicOrigins').slice();
+        },
         publicRepositories() {
             fence();
             return targets(read(), 'publicRepositories').slice();

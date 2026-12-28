@@ -1163,7 +1163,7 @@ class SnowBridge {
 			return {
 				status: 'running',
 				hooked: this.isHooked,
-				config: this.config,
+				bridgeEnabled: this.config.Bridge_Enabled !== false,
 				bridgeVersion: BRIDGE_VERSION,
 				capabilities: this.getBridgeCapabilities(),
 			};

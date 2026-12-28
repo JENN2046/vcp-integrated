@@ -4,7 +4,9 @@ const path = require('path');
 const axios = require('axios');
 const { randomInt } = require('crypto');
 const dotenv = require('dotenv');
-const manifest = require('./plugin-manifest.json');
+const fs = require('node:fs');
+const file = path.join(__dirname, 'plugin-manifest.json');
+const manifest = JSON.parse(fs.readFileSync(fs.existsSync(file) ? file : file + '.block', 'utf8'));
 
 const EFFORTS = new Set(['lite', 'standard', 'deep']);
 

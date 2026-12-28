@@ -25,6 +25,7 @@ function floorEvent(item) {
 }
 const principal=id=>'r3:activity:'+id;
 const keyFor=(storage,owner,id)=>'private_'+digest([storage,owner,id]);
+// Legacy setting pins one provider. Additional recipients require live grants.
 const publicSearchOrigin='https://api.anysearch.com';
 const operations={
     activityWeb:['enabled','paused'],activityShare:['enabled','paused'],
@@ -97,9 +98,11 @@ class Activity {
             service===require.cache[require.resolve('../../Plugin/ProjectForge/index.cjs')]?.exports)
             return this.engine.space;
     }
-    webOffer(){
+    webOffer(owner){
         const pm=this.core.runner.chat.config.pluginManager;
-        return pm.publicReadAvailable?.(publicSearchOrigin) ? publicSearchOrigin : undefined;
+        if(pm.publicReadAvailable?.(publicSearchOrigin)) return publicSearchOrigin;
+        const allowed=owner && this.core.readNativeGrants?.(this.core.workspace,owner)?.publicOrigins;
+        if(Array.isArray(allowed) && pm.publicReadOrigins?.().some(origin=>allowed.includes(origin))) return true;
     }
     // Use the same paired desktop authority as an Agent configuration edit.
     // No trusted-client session, prompt-supplied capability or recipient.
@@ -134,7 +137,7 @@ class Activity {
         const resume=old && old.state!=='revoked';
         const id=resume?old.id:operationId;
         const policy=this.policy(owner,id,8640000000000000,undefined,true,undefined,
-            topic.key,this.projectOffer(owner),undefined,this.webOffer(),operationId);
+            topic.key,this.projectOffer(owner),undefined,this.webOffer(owner),operationId);
         return this.apply({...base,id,controller:actor.principal,policy,share:true,
             // A future rest keeps its original key and time, including across restart.
             ...(!resume || !old.event ? {at:Date.now()+1000} : {})});
@@ -199,7 +202,7 @@ class Activity {
     }
     policy(owner,id,until,memory,nativeOwner,persona,shareTopic,project,spaceIdentity,publicWeb,shareGrant,frozenModel){
         requireValid(shareGrant===undefined || (nativeOwner && shareTopic && uuid.test(shareGrant)));
-        requireValid(!publicWeb || (nativeOwner && publicWeb===publicSearchOrigin));
+        requireValid(!publicWeb || (nativeOwner && (publicWeb===publicSearchOrigin || publicWeb===true)));
         const agent=this.owner(owner);
         const {agentAlias}=agent,model=frozenModel??agent.model;
         const host=this.core.runner.chat.config;

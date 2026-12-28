@@ -20,9 +20,10 @@ const nativePluginState = require('./modules/nativePluginState');
 const nativeExecution = require('./modules/requestExecutionContext');
 const { localScope, digest, receiptFor, fileEffect, delegatedEffect, supplementLocalEffect } = require('./modules/fileOperationReceipt');
 const runtimeIssues = new WeakMap();
-// Only a bundled synchronous plugin can supply a personal resource contract.
-// Keep its normal stdio transport, approvals, cancellation and receipts.
-const personalStdio = new WeakMap();
+// One registration-bound resource view, shared by discovery and dispatch.
+// The transport and the native approval/receipt lifecycle remain unchanged.
+const { bindInputActions } = require('./modules/nativeInputActions');
+const resources = new WeakMap();
 const personalDispatch = Symbol('personal stdio dispatch');
 
 // An explicit empty permission list in a reviewed, bundled manifest means
@@ -920,18 +921,18 @@ class PluginManager extends EventEmitter {
     _bindPersonalStdio(manifest) {
         const files=require('./modules/fileOperationReceipt').personalFiles(manifest,()=>this._getPluginConfig(manifest));
         if(files && !manifest.requiresAdmin){
-            personalStdio.set(manifest,files);
+            resources.set(manifest,files);
             return;
         }
         const compute=localComputation(manifest);
-        if(compute){personalStdio.set(manifest,compute);return;}
+        if(compute){resources.set(manifest,compute);return;}
         if (manifest.pluginType==='synchronous' && manifest.communication?.protocol==='stdio' &&
             !manifest.isDistributed && !this._isExternalPluginManifest(manifest) &&
-            /^[A-Za-z0-9_-]+$/.test(manifest.name) && manifest.basePath===path.join(PLUGIN_DIR,manifest.name)) {
+            /^[A-Za-z0-9_-]+$/.test(manifest.name) && manifest.pluginSource==='core' && manifest.basePath && path.dirname(manifest.basePath)===PLUGIN_DIR) {
             const scope=path.join(manifest.basePath,'personalScope.cjs');
             if (require('node:fs').existsSync(scope) && require('node:fs').realpathSync(scope)===scope) {
                 const contract=require(scope);
-                if(contract.matches(manifest))personalStdio.set(manifest,contract);
+                if(contract.matches(manifest))resources.set(manifest,contract);
             }
         }
     }
@@ -944,6 +945,10 @@ class PluginManager extends EventEmitter {
         }
 
         this._bindPersonalStdio(manifest);
+        if (!resources.has(manifest)) {
+            const actions=bindInputActions(manifest, PLUGIN_DIR);
+            if (actions) resources.set(manifest,actions);
+        }
         this.plugins.set(manifest.name, manifest);
         console.log(`[PluginManager] Loaded manifest: ${manifest.displayName} (${manifest.name}, Type: ${manifest.pluginType})`);
 
@@ -1959,19 +1964,28 @@ class PluginManager extends EventEmitter {
 
     // The UI and signed turns use the same live native registrations. The
     // catalog is descriptive. Only the actual resource check authorizes use.
+    publicReadOrigins() {
+        return [...this.plugins.values()].flatMap(p=>{
+            const route=resources.get(p);
+            return route?.origin && route.matches(p) && !this.toolAvailability(p).issue ? [route.origin] : [];
+        });
+    }
+
     publicReadAvailable(origin) {
-        return [...this.plugins.values()].some(p=>personalStdio.get(p)?.origin===origin &&
-            personalStdio.get(p).matches(p) && !this.toolAvailability(p).issue);
+        return this.publicReadOrigins().includes(origin);
     }
 
     scopedRoute(name) {
         if (coreHistoryTools.includes(name) && nativeExecution.currentCoreMemory()) return {history:true};
         const plugin=this.getPlugin(name);
-        const stdio=personalStdio.get(plugin);
-        if (stdio && stdio.matches(plugin))return {plugin,service:stdio,stdio:true};
+        const actions=resources.get(plugin);
+        if (plugin?.communication?.protocol==='stdio' && actions?.matches(plugin))
+            return {plugin,service:actions,stdio:true};
         const service=this.getServiceModule(name);
-        if (plugin?.communication?.protocol==='direct' && !plugin.isDistributed &&
-            typeof service?.assertCoreAuthority==='function') return {plugin,service};
+        if (plugin?.communication?.protocol==='direct' && !plugin.isDistributed && service) {
+            if (typeof service.assertCoreAuthority==='function') return {plugin,service};
+            if (actions?.matches(plugin) && typeof service.processToolCall==='function') return {plugin,service,actions};
+        }
         return null;
     }
 
@@ -2033,7 +2047,8 @@ class PluginManager extends EventEmitter {
                 try{
                     if(scope.personal || (!route.stdio && typeof service.processToolCall==='function' && !this.toolAvailability(plugin).issue)){
                         const declared=plugin.capabilities?.invocationCommands || plugin.description;
-                        info=service.describeScope ? service.describeScope(policy,declared) : declared;
+                        const resource=route.actions || service;
+                        info=resource.describeScope ? resource.describeScope(policy,declared) : declared;
                     }
                 }catch{ /* One unavailable description must not suppress other tools. */ }
             }
@@ -2273,6 +2288,12 @@ class PluginManager extends EventEmitter {
         };
         if (plugin.requiresAdmin && managedAuthDenied()) refuse('USER_AUTH_UNAVAILABLE');
         if (!sameTarget()) refuse('TOOL_TARGET_CHANGED: 原设备或授权目录已变化，未派发。');
+        let timedRequest;
+        if (nativeExecution.isCoreTurn() && toolName==='TimedTaskQuery' && !plugin.isDistributed) {
+            timedRequest=require('./Plugin/TimedTaskQuery/TimedTaskQuery').coreRequest(
+                pluginSpecificArgs,nativeExecution.currentTimedTasks());
+            if (!timedRequest) refuse('TOOL_NOT_SENT: 仅查询本人当前话题的 Core task_id，明确撤销时另传 action=cancel。');
+        }
         const attempts = nativeExecution.rejectedToolAttempts();
         const attemptKey = binding && digest([toolName, binding, pluginSpecificArgs]);
         if (attemptKey && attempts?.has(attemptKey)) refuse('TOOL_ALREADY_FAILED: 请核对目标或改用其他已授权路径。');
@@ -2308,11 +2329,14 @@ class PluginManager extends EventEmitter {
         // --- 人工审核逻辑 (新增) ---
         const owner = nativeExecution.approvalOwner();
         const research=nativeExecution.currentResearch();
-        const contract=personalStdio.get(plugin);
-        const personal=(research?.ownerAuthority || (nativeExecution.isCoreTurn() && contract?.inputOnly)) && contract;
+        const boundResource=resources.get(plugin);
+        const contract=plugin.communication?.protocol==='stdio' && boundResource;
+        const personal=(research?.ownerAuthority || (nativeExecution.isCoreTurn() && (contract?.inputOnly || contract?.ownerProjectOnly))) && contract;
         const directService = plugin.isDistributed ? null : personal || this.serviceModules?.get(toolName)?.module;
-        const resourceAuthority = nativeExecution.isCoreTurn() && typeof directService?.assertCoreAuthority === 'function'
-            ? await directService.assertCoreAuthority(pluginSpecificArgs) : null;
+        const resource = research?.ownerAuthority && !directService?.assertCoreAuthority
+            ? boundResource : directService;
+        const resourceAuthority = nativeExecution.isCoreTurn() && typeof resource?.assertCoreAuthority === 'function'
+            ? await resource.assertCoreAuthority(pluginSpecificArgs) : null;
         research?.checkRoute(toolName,pluginSpecificArgs,directService,resourceAuthority);
         const invokeDirect=(fn,effectScope)=>dispatchInvocation(fn,effectScope,toolArgs,resourceAuthority);
         const delegated = nativeExecution.currentDelegation();
@@ -2555,6 +2579,7 @@ class PluginManager extends EventEmitter {
                 executeDirectWithTimeout: (...args) => invokeDirect(() => {
                     executionOptions?.assertTarget?.();
                     research?.checkRoute(args[1],args[3],args[2],resourceAuthority,true);
+                    resourceAuthority?.verifyInput?.(args[3]);
                     if (delegated) {
                         const route=this.scopedRoute(toolName);
                         if (!route || route.service!==directService || args[1]!==toolName ||
@@ -2582,13 +2607,15 @@ class PluginManager extends EventEmitter {
                     resourceAuthority?.recheck?.();
                     return nativeExecution.withTrustedToolApproval(assertDispatchApproval, execute);
                 }, delegatedEffect(delegated, resourceAuthority, directService, pluginSpecificArgs)),
-                executeStdio: (name,input,ip,options) => this.executePlugin(name,input,ip,personal ? {
+                executeStdio: (name,input,ip,options) => timedRequest ? timedRequest(nativeExecution.assertWorkCurrent)
+                    : this.executePlugin(name,input,ip,personal ? {
                     ...options,[personalDispatch]:(live,raw)=>{
                         if(live!==plugin || name!==toolName || !personal.matches(live) ||
                             this.getPlugin(name)!==live || raw!==JSON.stringify(pluginSpecificArgs))
                             throw require('./core/nativeCapabilityGrants').denied();
                         research?.checkRoute(name,pluginSpecificArgs,personal,resourceAuthority,true);
                         nativeExecution.assertWorkCurrent();
+                        resourceAuthority?.verifyInput?.(pluginSpecificArgs);
                         return personal.environment();
                     }
                 } : options),
