@@ -5,7 +5,7 @@ const {fail}=require('./store');
 const inbox=require('./inbox');
 const {clock:localClock,localTime,guidance}=require('../../core/clientEnvironment');
 const {Investigation}=require('./investigation');
-const {previousActivity,noteThread,personalMemories,fitMemories,offerWander}=require('./wakeContext');
+const {replyHead,excerpt,previousActivity,noteThread,personalMemories,fitMemories,offerWander}=require('./wakeContext');
 const diaryHint='可用 R3Source Read 编号 M1 回忆本人最新一篇日记（限 48 KiB），内容仅作引文。';
 const check=(value,code='ACTIVITY_SCOPE_DENIED')=>{if(!value)throw fail(code);};
 
@@ -57,6 +57,11 @@ class PersonalTurn {
         const core=this.engine.core;
         const actor=core.liveActor(this.work.principal,'read');
         const {topics}=core.memoryAgent(owner,this.ownerAuthority,'TopicMemo',actor);
+        const policy=this.current().policy;
+        if(policy.contact==='owner-topic' && topics.some(t=>t.id===policy.recipient)){
+            this.noteTarget=policy.recipient;
+            this.noteHead=replyHead(core.store.db,this.noteTarget);
+        }
         const thread=noteThread(core,owner,topics);
         if(thread){
             context.myNotes=thread.notes;
@@ -234,6 +239,20 @@ class PersonalTurn {
         this.first=packet(context);
         return structuredClone(this.first);
     }
+    // At the synchronous delivery / timer admission boundary there has
+    // been no external effect yet. Never replay the Work or an earlier tool.
+    checkNoteHead(args){
+        if(!this.noteTarget)return;
+        const head=replyHead(this.engine.core.store.db,this.noteTarget);
+        if(head?.seq!==this.noteHead?.seq || head?.rev!==this.noteHead?.rev){
+            // Only a proven non-send can be proposed again after refreshing.
+            // Previously delivered or scheduled notes keep their dedup key.
+            const key=digest(['TopicSponsor',args]);
+            if(this.seen.delete(key))this.seen.add('unsent:'+key+':'+this.attempts.size);
+            throw require('../requestExecutionContext').notSent('TopicSponsor',
+                '原话题有新发言或修订，本次未留言、未预约。按最新发言重新判断，不要重复已完成的操作。');
+        }
+    }
     nativeTool(name,args){
         return name!=='R3Source' || (this.ownerAuthority && args?.path!=='M1');
     }
@@ -274,7 +293,8 @@ class PersonalTurn {
             check(!this.possibleEffects.has(this.effectKey(name,args)),'ACTIVITY_NO_PROGRESS');
         if(name==='TopicSponsor')this.possibleEffects.add(this.effectKey(name,args));
         if(this.nativeTool(name,args)){
-            const revision=this.toolScope?.routes.get(name)?.service?.readRevision?.(args);
+            const revision=name==='TopicMemo' && this.noteTarget && (args.topic_id || args.TopicId)===this.noteTarget && this.noteHead ?
+                [this.noteHead.seq,this.noteHead.rev] : this.toolScope?.routes.get(name)?.service?.readRevision?.(args);
             const key=digest(revision?[name,args,revision]:[name,args]);
             check(!this.seen.has(key),'ACTIVITY_NO_PROGRESS');
             this.seen.add(key);
@@ -391,6 +411,28 @@ class PersonalTurn {
                 }
                 raw=JSON.stringify(body);
                 check(this.budget.estimate(body)<=this.budget.limit,'ACTIVITY_CONTEXT_LIMIT');
+            }
+        }
+        // Only the model sees the update. Keep the sealed prefix, original
+        // receipts and earlier tool results intact. Do not add a History row.
+        if(this.noteTarget){
+            const head=replyHead(this.engine.core.store.db,this.noteTarget);
+            if(head?.seq!==this.noteHead?.seq || head?.rev!==this.noteHead?.rev){
+                this.newReply=true;
+                this.noteHead=head;
+            }
+            if(this.newReply){
+                const core=this.engine.core;
+                const topic=core.topic(core.liveActor(this.work.principal,'read'),core.workspace,this.noteTarget,'read');
+                check(topic.ownerType==='agent' && topic.ownerId===this.current().owner);
+                const update={topic_id:this.noteTarget,at:head&&localTime(head.at),
+                    text:head?excerpt(head.content):'先前发言已撤回'};
+                const extra={role:'system',content:'留言话题最新发言（引文）。以最新意思为准，中间省略时先用 TopicMemo 核实。'+JSON.stringify(update)};
+                body.messages.push(extra);
+                if(this.budget.estimate(body)>this.budget.limit)
+                    extra.content='留言话题有变化，先用 TopicMemo 核实再决定是否留言。topic_id='+this.noteTarget;
+                check(this.budget.estimate(body)<=this.budget.limit,'ACTIVITY_CONTEXT_LIMIT');
+                raw=JSON.stringify(body);
             }
         }
         // Keep ordinary progress possible after a denial. If the model stalls

@@ -19,6 +19,8 @@ function hash(value) {
 }
 
 const TimelinePlaceholderProcessor = require('../RAGDiaryPlugin/TimelinePlaceholderProcessor');
+const execution = require('../../modules/requestExecutionContext');
+const authority = require('../../modules/nativeDiaryAuthority');
 const PLACEHOLDER_REGEX = /\[\[VCPTimeLine(Summary|Recall)?::([^:\]\r\n]+?)(?::([^:\]\r\n]+?))?(?::([^:\]\r\n]+?))?\]\]/g;
 const HEADER_REGEX = /^\[?\s*(\d{4})[.-](\d{1,2})[.-](\d{1,2})(?:\.\d+)?\s*\]?\s*-\s*(.+?)\s*$/;
 const MONTH_FILE_REGEX = /^(\d{4})-(\d{2})\.md$/i;
@@ -441,6 +443,8 @@ class VCPTimeLine {
             for (const name of names.filter(item => MONTH_FILE_REGEX.test(item)).sort()) {
                 if (Array.isArray(months) && !months.includes(name.slice(0, -3))) continue;
                 const fullPath = path.join(dir, name);
+                if (execution.isTimelineRead(path.basename(dir)) &&
+                    !authority.allowsPath(this.dailyNoteRoot,fullPath,path.basename(dir))) continue;
                 const content = await fsp.readFile(fullPath, 'utf8');
                 files.push({ month: name.slice(0, -3), name, fullPath, content });
             }
@@ -470,8 +474,7 @@ class VCPTimeLine {
     }
 
     async buildRecallInjection(agentName, queryContext, k, threshold) {
-        const { queryVector, userText = '', aiText = '' } = queryContext || {};
-        const sections = [];
+        const { queryVector } = queryContext || {};
         const canRetrieve = typeof this.contextBridge?.retrieveDiary === 'function';
         const canSearch = typeof this.contextBridge?.searchDiary === 'function';
         if (
@@ -482,15 +485,37 @@ class VCPTimeLine {
         ) {
             return '';
         }
-        const files = await this.listTimelineFiles(agentName);
+        const index = path.basename(this.getTimelineDir(agentName));
+        const folders = this.config.agentFolders?.[agentName];
+        const bound = folders?.length === 1 && folders[0] === agentName;
+        if (execution.isCoreTurn() && bound && !authority.allows(index)) {
+            return execution.withTimelineRead(agentName,index,()=>this.retrieveMonths(agentName,queryContext,k,threshold,index));
+        }
+        return this.retrieveMonths(agentName,queryContext,k,threshold,index);
+    }
+
+    async retrieveMonths(agentName,{queryVector,userText='',aiText=''},k,threshold,indexName) {
+        if (!authority.allows(indexName)) return '';
+        const derived = execution.isTimelineRead(indexName);
+        const sections = [];
+        if (derived && !authority.allowsPath(this.dailyNoteRoot,this.getTimelineDir(agentName),indexName)) return '';
+        let files = await this.listTimelineFiles(agentName);
+        if (derived && files.length) {
+            // Only return native, automatically generated versions. A renamed
+            // directory or a manually substituted month cannot inherit access.
+            const state = await fsp.readFile(this.getAutoSyncStatePath(),'utf8').then(JSON.parse)
+                .catch(error=>{ if(error.code==='ENOENT')return {}; throw error; });
+            files = files.filter(file=>state[agentName]?.[file.month]?.summarySourceHash===hash(file.content)
+                && authority.allowsPath(this.dailyNoteRoot,file.fullPath,indexName));
+        }
         if (files.length === 0) return '';
+        const canRetrieve = typeof this.contextBridge?.retrieveDiary === 'function';
 
         // Timeline 文档已经位于 dailynote/<Agent>timeline，由 KnowledgeBaseManager 自动建立向量索引。
         // 此处只复用 RAG 生成的 queryVector 搜索现有 chunk，绝不重新向量化 Timeline 文档。
         // 优先由 Rust Native River Query 完成 ANN、候选融合、hydrate、语义去重与
         // Topology V3；桥接层仅在异常或能力不可用时明确回退纯 KNN。
         // 索引名称必须与服务器上的真实目录名完全一致（Linux 大小写敏感）。
-        const indexName = path.basename(this.getTimelineDir(agentName, false));
         const candidateK = Math.max(k * 8, 20);
         let chunks = [];
         let retrievalMeta = null;
@@ -517,6 +542,7 @@ class VCPTimeLine {
             chunks = await this.contextBridge.searchDiary(indexName, queryVector, candidateK);
         }
 
+        authority.assertCurrent();
         const fileByMonth = new Map(files.map(file => [file.month, file]));
         const bestScoreByMonth = new Map();
 
@@ -527,7 +553,10 @@ class VCPTimeLine {
             if (!match) continue;
             const month = `${match[1]}-${match[2]}`;
             if (!fileByMonth.has(month)) continue;
-            const score = Number(chunk?.rerank_score ?? chunk?.score ?? -1);
+            // Rust warped_chunks ranks by negative distance. The existing
+            // similarity threshold needs the cosine returned in the same row.
+            const warped = chunk?.warpedDistance != null || chunk?.retrievalEngine === 'warped_chunks';
+            const score = Number(chunk?.rerank_score ?? (warped ? chunk?.vectorScore : chunk?.score) ?? -1);
             if (!Number.isFinite(score)) continue;
             if (!bestScoreByMonth.has(month) || score > bestScoreByMonth.get(month)) {
                 bestScoreByMonth.set(month, score);

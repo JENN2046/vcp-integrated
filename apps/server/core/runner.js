@@ -490,9 +490,13 @@ class CoreRunner {
                         coreNativeAuthority:research.ownerAuthority,
                         toolBindings:this.chat.config.pluginManager.captureToolBindings?.(),
                         ...(research.current().policy.contact==='owner-topic' && {
-                            coreSponsor:(invocation,args)=>research.engine.activity.deliverNote(work,invocation,args),
+                            coreSponsor:(invocation,args)=>{
+                                research.checkNoteHead(args);
+                                return research.engine.activity.deliverNote(work,invocation,args);
+                            },
                             ...(this.scheduleTimed && {scheduleTimed:(task,requestId)=>{
                                 research.claim(task.tool_call.tool_name,task.tool_call.arguments);
+                                if(task.tool_call.tool_name==='TopicSponsor')research.checkNoteHead(task.tool_call.arguments);
                                 return this.scheduleTimed(work,task,requestId);
                             }})
                         }),

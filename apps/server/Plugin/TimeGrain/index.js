@@ -108,7 +108,7 @@ function project(queryText = '', now = Date.now(), wake) {
     const open = wake?.wander && !due && !interests.some(planned);
     const query = queryText || (wake && due?.title) || '';
     return renderSoulContext({
-        wander:open, scene:wake ? 'casual' : detectScene(queryText), now, queryText:query, includeToolHint:false,
+        wakePlan:wake && interests.find(planned), wander:open, scene:wake ? 'casual' : detectScene(queryText), now, queryText:query, includeToolHint:false,
         affects: store.listAffects(owner,{includeResolved:true}),
         threads:open ? threads.filter(t=>t.kind!=='curiosity') : threads,
         interests:open ? [] : interests,

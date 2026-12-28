@@ -98,6 +98,7 @@ function renderSoulContext({
   staleConflicts = [],
   experiences = [],
   interests = [],
+  wakePlan = null,
   pausedInterests = [],
   pendingContinuations = [],
   wander = false,
@@ -318,7 +319,7 @@ function renderSoulContext({
     });
   }
 
-  // 5. Personal interests (only in casual scene, max 1, semantic boost with baseline fallback)
+  // 5. Keep one semantic match. A distinct wake plan shares its existing budget.
   if (scene === 'casual' && interests.length > 0) {
     let rankedInterests = interests;
     if (queryText && interests.length > 1) {
@@ -413,7 +414,15 @@ function renderSoulContext({
     if (block.rankedInterests) {
       const remaining = budget > 0 ? budget - usedChars - sepCost : Infinity;
       for (const item of block.rankedInterests) {
-        const line = interestLine(item, remaining);
+        let line;
+        if (wakePlan && wakePlan !== item) {
+          // Keep a concrete plan visible even when weather matches a different
+          // interest. Short plans donate space, tight budgets prefer the plan.
+          const plan = interestLine(wakePlan, Math.floor(remaining / 2));
+          const match = plan && interestLine(item, remaining - charLength(plan) - 2);
+          line = match ? plan + '\n\n' + match : interestLine(wakePlan, remaining);
+        }
+        if (!line) line = interestLine(item, remaining);
         if (!line) continue;
         kept.push(line);
         includedKeys.push(block.key);

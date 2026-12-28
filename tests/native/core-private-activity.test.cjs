@@ -2788,3 +2788,97 @@ test('wake continuity: long replies keep final changes of mind within the origin
     assert.match(texts[1],/^请发吧。.*【中间省略】.*最终决定，先不要发。$/u);
     assert.ok(texts.every(s=>s.length<=480 && s.isWellFormed()));
 });
+
+test('wake plan and a weather association share the native interest budget',()=>{
+    const {renderSoulContext}=require(BOX+'/Plugin/TimeGrain/core/context');
+    const plan={id:'old',topic:'草稿',next_step:'继续画'};
+    const weather={id:'new',topic:'多云'};
+    const render=(budget,wakePlan)=>renderSoulContext({scene:'casual',budget,wakePlan,
+        interests:[plan,weather],queryText:'多云',includeToolHint:false}).text;
+    assert.match(render(180,plan),/继续画[\s\S]*多云/);
+    assert.doesNotMatch(render(180),/继续画/);
+    assert.match(render(42,plan),/继续画/);
+    for(const budget of [24,42,50,180])assert.ok(Array.from(render(budget,plan)).length<=budget);
+});
+
+test('native timeline recall is scoped to verified owner months, no generic read or write access',async t=>{
+    const env=await ownerScenario(t,[]);
+    const {alias}=await wakeSources(t,env);
+    const root=env.notes;
+    const dir=root+'/'+alias+'timeline',name='2026-09.md';
+    fs.mkdirSync(dir);
+    const body='TIDAL_REFERENCE_ONLY';
+    fs.writeFileSync(dir+'/'+name,body);
+    const tl=require(BOX+'/Plugin/VCPTimeLine/VCPTimeLine');
+    const subject=Object.create(tl);
+    subject.dailyNoteRoot=root;
+    subject.config={...tl.config,agentFolders:{[alias]:[alias]}};
+    const src=process.env.VCP_TIMELINE_NATIVE_STATE_DIR+'/auto_sync_state.json';
+    fs.writeFileSync(src,JSON.stringify({[alias]:{'2026-09':{summarySourceHash:require('node:crypto').createHash('sha256').update(body).digest('hex')}}}));
+    const native=require(BOX+'/modules/requestExecutionContext'),diary=require(BOX+'/modules/nativeDiaryAuthority');
+    const {createGrantReader,createWorkAuthority}=require(BOX+'/core/nativeCapabilityGrants');
+    const grants=createGrantReader(env.f.directory,()=>true);
+    const scope=()=>({workId:randomUUID(),privateOwnerTurn:true,agentAlias:alias,agentPrompt:'signed',
+        coreNativeAuthority:createWorkAuthority(grants,env.f.workspace,'nobao',()=>{},{kind:'owner',alias})});
+    let hit=0,revoke=false;
+    subject.contextBridge=require(BOX+'/Plugin/RAGDiaryPlugin/ContextBridge')({vectorDBManager:{
+        async executeNativeRiverQuery(_q,{diaryNames}){
+            assert.deepEqual(diaryNames,[alias+'timeline']);
+            assert.ok(!diary.allowsWrite(alias+'timeline')&&!diary.allows('unrelated'));
+            hit++;
+            if(revoke)env.grantMemory({nobao:null});
+            return {results:[{sourceFile:dir+'/'+name,score:-4.3,warpedDistance:4.3,vectorScore:0.78}]};
+        }
+    }});
+    const run=(threshold=0.4)=>native.runCoreTurn(scope(),async()=>{
+        assert.equal(diary.allows(alias+'timeline'),false);
+        const text=await subject.buildRecallInjection(alias,{queryVector:[1,0]},1,threshold);
+        assert.equal(diary.allows(alias+'timeline'),false);
+        return text;
+    });
+    assert.match(await run(),/TIDAL_REFERENCE_ONLY/);
+    assert.equal(await run(0.9),'');
+    fs.writeFileSync(dir+'/'+name,'REPLACED');
+    assert.equal(await run(),'');
+    fs.writeFileSync(dir+'/'+name,body);
+    env.grantMemory({nobao:alias,someoneElse:alias+'timeline'});
+    assert.equal(await run(),'');
+    env.grantMemory({nobao:alias});
+    subject.config.agentFolders[alias]=[alias,'shared'];
+    assert.equal(await run(),'');
+    subject.config.agentFolders[alias]=[alias];
+    revoke=true;
+    await assert.rejects(run(),{code:'CORE_NATIVE_CAPABILITY_REVOKED'});
+    assert.equal(hit,3);
+});
+
+for(const timed of [false,true]) test('wake reconsiders an unsent note without replay, timed='+timed,async t=>{
+    const {a,act,grant,item,provider,send,works,f,pm}=await ownerScenario(t,[]);
+    const timer=timed && mountNoteTimer(f,pm);
+    let release,arrived;
+    const started=new Promise(resolve=>arrived=resolve);
+    const pending=new Promise(resolve=>release=resolve);
+    let turn=0,updated=false;
+    provider.setReply(async(body,res)=>{
+        let content='收到';
+        if(body.messages.length===1 && turn===0){
+            turn++;arrived();await pending;
+            content=nativeCall('TopicSponsor',{command:'ReplyToTopic',message:'STALE_SEND',...(timed&&{timely_contact:new Date(Date.now()+30000).toISOString()})});
+        }else if(JSON.stringify(body).includes('自主时段')){
+            updated=JSON.stringify(body).includes('NEW_REPLY_7');
+            content=quiet;
+        }
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+    });
+    await act({...grant(700),nativeOwner:true,share:true});
+    await started;
+    try{await send(a,'先不要发了 NEW_REPLY_7');}finally{release();}
+    await wait(()=>item().outcome,'decision');
+    assert.equal(item().outcome,'quiet',JSON.stringify({work:works().map(w=>w.error_code),updated,calls:provider.calls.length,inv:f.core.store.db.prepare('select status,error_code from work_invocations where work_id=?').all(works()[0].id)}));
+    assert.equal(updated,true);
+    if(timer)assert.deepEqual(fs.readdirSync(timer.queue),[]);
+    assert.equal(works().length,1);
+    const db=f.core.store.db;
+    assert.equal(db.prepare("select count(*) n from messages where id glob 'note_*'").get().n,0);
+    assert.equal(db.prepare('select error_code from work_invocations where work_id=?').get(works()[0].id).error_code,'TOOL_NOT_SENT');
+});

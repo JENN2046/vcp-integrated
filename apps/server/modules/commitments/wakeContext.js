@@ -60,6 +60,26 @@ function excerpt(content){
     return memo.safeSlice(text,0,160)+gap+memo.safeSlice(text,160+gap.length-480);
 }
 
+// A new user message does not invalidate the revision of an earlier one.
+// Reuse the exact human-turn predicate for both projection and dispatch.
+function ownerReplies(db){
+    return db.prepare(`SELECT m.id,m.rev,m.created_at,m.content,m.conversation_id,m.created_seq
+        FROM messages m WHERE m.conversation_id=? AND m.created_seq>? AND m.created_seq<?
+        AND m.role='user' AND m.deleted=0 AND m.sender_name IS NULL AND m.checkpoint_json IS NULL
+        AND m.source_work_id IS NULL AND EXISTS (SELECT 1 FROM works w
+            WHERE w.conversation_id=m.conversation_id AND w.user_message_id=m.id AND w.admitted_seq=m.created_seq
+            AND (w.principal GLOB 'desktop:*' OR w.principal GLOB 'mobile:*')
+            AND w.group_ordinal IS NULL AND w.external_source_json IS NULL
+            AND json_extract(w.frozen_config_json,'$.sponsoredByWorkId') IS NULL
+            AND json_extract(w.frozen_config_json,'$.game') IS NULL)
+        ORDER BY m.created_seq DESC LIMIT 2`);
+}
+
+function replyHead(db,key){
+    const row=ownerReplies(db).get(key,0,Number.MAX_SAFE_INTEGER);
+    return row && {seq:row.created_seq,rev:row.rev,at:row.created_at,content:row.content};
+}
+
 // Topic IDs must come from the current owner's TopicMemo authority. A read
 // cursor, an imported row, an agent's answer or a notice is not a human reply.
 function noteThread(core,owner,topics){
@@ -73,16 +93,7 @@ function noteThread(core,owner,topics){
         AND json_extract(m.history_metadata_json,'$.sponsorId')=?
         ORDER BY m.created_seq DESC LIMIT 3`).all(JSON.stringify(topics.map(t=>t.id)),owner);
     if(!posts.length)return;
-    const later=db.prepare(`SELECT m.id,m.rev,m.created_at,m.content,m.conversation_id,m.created_seq
-        FROM messages m WHERE m.conversation_id=? AND m.created_seq>? AND m.created_seq<?
-        AND m.role='user' AND m.deleted=0 AND m.sender_name IS NULL AND m.checkpoint_json IS NULL
-        AND m.source_work_id IS NULL AND EXISTS (SELECT 1 FROM works w
-            WHERE w.conversation_id=m.conversation_id AND w.user_message_id=m.id AND w.admitted_seq=m.created_seq
-            AND (w.principal GLOB 'desktop:*' OR w.principal GLOB 'mobile:*')
-            AND w.group_ordinal IS NULL AND w.external_source_json IS NULL
-            AND json_extract(w.frozen_config_json,'$.sponsoredByWorkId') IS NULL
-            AND json_extract(w.frozen_config_json,'$.game') IS NULL)
-        ORDER BY m.created_seq DESC LIMIT 2`);
+    const later=ownerReplies(db);
     const answered=db.prepare(`SELECT m.id,m.rev,m.created_at,m.content,m.conversation_id FROM works w
         JOIN messages m ON m.conversation_id=w.conversation_id AND w.reply_message_id=m.id
         WHERE w.user_message_id=? AND w.conversation_id=? AND m.created_seq<?
@@ -184,4 +195,4 @@ function fitMemories(context, memories, fits) {
     }
 }
 
-module.exports={previousActivity,noteThread,personalMemories,fitMemories,offerWander};
+module.exports={replyHead,excerpt,previousActivity,noteThread,personalMemories,fitMemories,offerWander};

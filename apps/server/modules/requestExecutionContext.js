@@ -303,6 +303,13 @@ module.exports = {
         if (run) return run.rejectedAttempts ??= new Set();
     },
     isCoreTurn: () => local.getStore()?.core === true,
+    withTimelineRead(alias,index,run) {
+        const scope=local.getStore();
+        if (!scope?.core || !scope.privateOwnerTurn || agentPrompt(alias)===undefined ||
+            !scope.coreNativeAuthority?.ownsTimeline?.(alias,index)) return run();
+        return local.run({...scope,timelineRead:index},run);
+    },
+    isTimelineRead: name => typeof name==='string' && local.getStore()?.timelineRead===name,
     serverAuthAllowed: () => {
         const turn = local.getStore();
         if (!turn?.core || turn.inlineAssistant || turn.delegation || turn.textOnly) return false;
