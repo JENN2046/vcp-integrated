@@ -25,6 +25,7 @@
 - **人工可接管**：手动编辑 `plugin-manifest.json` 同样被服务器热重载；删除「目录(域: 子域(必填参数)):」或「调用格式:」锚行即可让 `sync.js` 永久停写。
 - **文档权威边界**：`plugin-manifest.json` 是 `sync.js` 维护的机器领域目录；`SearchToolBox.txt` 只保留稳定调用语义与领域选择指引；本 README 面向开发者。动态上游参数不在三处重复维护。
 - **返回形态**：成功时输出 `{status:"success", result:{content:[{type:"text", text:<Markdown>}]}}`，走 VCP 富内容路径，AI 直接收到干净的 Markdown 结果文本。
+- **检索回执**：单路失败或批量全部失败时，插件输出 `status: "error"` 和各路失败原因。批量部分成功时，正文同时保留结果和失败说明。检索完成但没有匹配项仍算成功。
 
 ### 配置
 

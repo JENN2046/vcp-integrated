@@ -207,3 +207,47 @@ test('Node https and fetch connect only to the selected local proxy',async t=>{
     }
     assert.deepEqual(requests,Array(2).fill(['egress-check.invalid:443',undefined]));
 });
+
+test('AnySearch reports complete failure without discarding mixed results or treating zero hits as errors',async t=>{
+    const hits=[];
+    const service=require('node:http').createServer(async(req,res)=>{
+        let body='';
+        for await(const chunk of req)body+=chunk;
+        const {query}=JSON.parse(body);
+        hits.push(query);
+        const status={quota:402,slow:429}[query]||200;
+        res.writeHead(status,{'Content-Type':'application/json'});
+        res.end(JSON.stringify(status!==200 ? {message:'unavailable'} :
+            query==='rejected' ? {code:7,message:'not available'} :
+            {code:0,data:{results:query==='empty'?[]:[{title:'Example',url:'https://example.org/docs'}]}}));
+    });
+    t.after(()=>service.close());
+    await new Promise((ok,fail)=>service.once('error',fail).listen(0,'127.0.0.1',ok));
+    async function search(payload){
+        const child=require('node:child_process').spawn(process.execPath,['AnySearch.js'],{
+            cwd:plugin('AnySearch'),timeout:5000,
+            env:{...binding('AnySearch').environment(),ANYSEARCH_SEARCH_ENDPOINT:'http://127.0.0.1:'+service.address().port}
+        });
+        let result='';
+        child.stdout.on('data',chunk=>{result+=chunk});
+        child.stdin.end(JSON.stringify(payload));
+        const [exit]=await require('node:events').once(child,'close');
+        assert.equal(exit,0);
+        return JSON.parse(result);
+    }
+    const denied=await search({query:'quota'});
+    assert.equal(denied.status,'error');
+    assert.match(denied.error,/HTTP 402/);
+    const failed=await search({command:'batch_search',queries:'slow|rejected'});
+    assert.equal(failed.status,'error');
+    assert.match(failed.error,/HTTP 429/);
+    assert.match(failed.error,/not available/);
+    const mixed=await search({query1:'quota',query2:'found'});
+    assert.equal(mixed.status,'success');
+    assert.match(mixed.result.content[0].text,/HTTP 402/);
+    assert.match(mixed.result.content[0].text,/example\.org\/docs/);
+    const empty=await search({query:'empty'});
+    assert.equal(empty.status,'success');
+    assert.match(empty.result.content[0].text,/未找到结果/);
+    assert.deepEqual(hits.sort(),['empty','found','quota','quota','rejected','slow']);
+});

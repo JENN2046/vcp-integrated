@@ -1782,6 +1782,37 @@ test('personal public access: native ToolQuery, search and article reading use o
     assert.deepEqual(rows.map(r=>[r.plugin_name,r.status]),[['ToolQuery','returned'],['AnySearch','returned'],['AnySearch','returned']]);
     assert.doesNotMatch(JSON.stringify([rows,works(),item()]),/SYNTHETIC_PUBLIC_RESULT|木棉开花/);
 });
+test('personal public access: an exhausted search reaches the model as an error and the turn can continue',async t=>{
+    const {pm,f,item,works,grant,act,provider}=await publicScenario(t,[
+        nativeCall('AnySearch',{command:'search',query:'public'}),
+        nativeCall('ToolQuery',{mode:'list',keyword:'公开资料'}),restChoice],true);
+    let requests=0;
+    const service=require('node:http').createServer((req,res)=>{
+        requests++;
+        req.resume();
+        res.writeHead(402,{'Content-Type':'application/json'});
+        res.end(JSON.stringify({message:'quota exhausted'}));
+    });
+    t.after(()=>service.close());
+    await new Promise((ok,fail)=>service.once('error',fail).listen(0,'127.0.0.1',ok));
+    const spawn=pm._spawnPluginProcess.bind(pm);
+    t.mock.method(pm,'_spawnPluginProcess',(cmd,args,opts)=>{
+        assert.equal(opts.cwd,BOX+'/Plugin/AnySearch');
+        return spawn(cmd,args,{...opts,env:{...opts.env,
+            ANYSEARCH_SEARCH_ENDPOINT:'http://127.0.0.1:'+service.address().port}});
+    });
+    await act({...grant(400),nativeOwner:true,publicWeb:anyOrigin});
+    await wait(()=>item().outcome,'search quota feedback');
+    assert.equal(requests,1);
+    const feedback=JSON.stringify(provider.calls[1].messages.at(-1));
+    assert.match(feedback,/HTTP 402/);
+    assert.doesNotMatch(feedback,/UNCONFIRMED/);
+    assert.equal(item().outcome,'rest');
+    assert.equal(works()[0].status,'completed');
+    const rows=f.core.store.db.prepare('select plugin_name,status from work_invocations where work_id=? order by rowid').all(works()[0].id);
+    assert.deepEqual(rows.map(r=>[r.plugin_name,r.status]),[['AnySearch','error'],['ToolQuery','returned']]);
+});
+
 test('personal public access: local and authenticated links, unexpected arguments, changed route and stale approvals stay private',async t=>{
     const {plugin,grant,act,pm,received}=await publicScenario(t,[]);
     const service=require(BOX+'/Plugin/AnySearch/personalScope.cjs');
