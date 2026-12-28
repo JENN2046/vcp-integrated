@@ -9,8 +9,8 @@
   {"command":"Outline","description":"查看源码符号与行号，path 为相对路径。"},
   {"command":"ReadCode","description":"读取一个文件，path 指定相对路径。"},
   {"command":"EditCode","description":"替换已读取文件中的一个唯一片段。path 相对文件名，target 精确旧文本，content 新文本。"},
-  {"command":"Develop","description":"在临时快照上创造或修复单个 JS 模块，运行现有测试和自写用例，全部符合后才写回。operation 取 create、repair 或 check。参数 path、hypothesis、design、probe、content，repair 另给唯一 target。"},
+  {"command":"Develop","description":"在临时快照上创造或修复单个 JS 模块，运行现有测试和自写用例，按既有普通测试回归门禁全部符合后才写回；testsBefore/testsAfter 的 verificationScope=runner_report_only 表示运行器自报，不是独立认证。operation 取 create、repair 或 check。参数 path、hypothesis、design、probe、content，repair 另给唯一 target。"},
   {"command":"RunExperiment","description":"独立编写并运行实验。参数 path、hypothesis、design、probe，先用 ReadCode 读入口文件。design 写 check(名称,输入,预期) 代码，probe 写 return 实测值的函数体。"},
-  {"command":"RunTests","description":"在只读隔离快照运行项目自带的 Node 测试，无参数。"}
+  {"command":"RunTests","description":"在只读隔离快照运行项目自带的 Node 测试，无参数。外层 status:success 仅表示工具调用返回；tests.reportedPass 仅表示运行器自报全部通过且进程正常退出；此隔离模式的统计非独立认证，receipt.verificationStatus 为 unverified。仅当 receipt.verificationStatus=passed 且 tests.verified=true、版本仍有效，才可报告已验证通过。未执行、失败、未证实或快照过期不得报告通过；测试回执不代表文件交付或生产验收。"}
  ]}
 }
