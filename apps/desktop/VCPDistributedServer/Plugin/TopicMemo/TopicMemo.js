@@ -2,6 +2,7 @@ const fs = require('fs').promises;
 const path = require('path');
 const cheerio = require('cheerio');
 const { projectMemoryProtocols } = require('../../shared/memoryProtocolProjection');
+const { protectMarkdownCode } = require('@vcp/core-rules/memory-code');
 
 const DEFAULT_LIST_LIMIT = 30;
 const MAX_LIST_LIMIT = 200;
@@ -15,7 +16,6 @@ const DEFAULT_TAIL_COUNT = 20;
 const DEFAULT_MAX_CHARS_PER_TURN = 12000;
 const EXPLICIT_SLICE_MAX_CHARS_PER_TURN = 48000;
 const TOOL_RESULT_START_MARKER = '[[' + 'VCP调用结果信息汇总:';
-const TOOL_RESULT_END_MARKER = 'VCP调用结果结束]' + ']';
 const HTML_TAG_NAMES = new Set([
     'a', 'abbr', 'address', 'article', 'aside', 'audio', 'b', 'bdi', 'bdo', 'blockquote', 'body', 'br', 'button',
     'canvas', 'caption', 'cite', 'code', 'col', 'colgroup', 'data', 'datalist', 'dd', 'del', 'details', 'dfn',
@@ -99,21 +99,6 @@ function extractMediaMarkers(html) {
     });
 }
 
-function protectCodeRegions(text) {
-    const tokens = [];
-    const stash = match => {
-        const token = `\uE000VCP_CODE_${tokens.length}\uE001`;
-        tokens.push(match);
-        return token;
-    };
-    let protectedText = text.replace(/(^|\n)[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]{0,3}\2[ \t]*(?=\n|$)|$)/g, stash);
-    protectedText = protectedText.replace(/`[^`\r\n]+`/g, stash);
-    return {
-        protectedText,
-        restore: value => value.replace(/\uE000VCP_CODE_(\d+)\uE001/g, (_, idx) => tokens[Number(idx)] ?? ''),
-    };
-}
-
 function protectNonHtmlAngles(text) {
     let hasRealHtml = false;
     const htmlTokens = [];
@@ -142,35 +127,10 @@ function protectNonHtmlAngles(text) {
     return { escaped, hasRealHtml };
 }
 
-function findBalancedToolResultEnd(text, start) {
-    let depth = 1;
-    let cursor = start + TOOL_RESULT_START_MARKER.length;
-    while (cursor < text.length) {
-        const nextOpen = text.indexOf(TOOL_RESULT_START_MARKER, cursor);
-        const nextClose = text.indexOf(TOOL_RESULT_END_MARKER, cursor);
-        if (nextClose < 0) return -1;
-        if (nextOpen >= 0 && nextOpen < nextClose) {
-            depth += 1;
-            cursor = nextOpen + TOOL_RESULT_START_MARKER.length;
-        } else {
-            cursor = nextClose + TOOL_RESULT_END_MARKER.length;
-            depth -= 1;
-            if (depth === 0) return cursor;
-        }
-    }
-    return -1;
-}
-
 function extractVisibleToolSnippets(rawText, maxChars = 600) {
     if (typeof rawText !== 'string' || !rawText.includes(TOOL_RESULT_START_MARKER)) return [];
     const snippets = [];
-    let cursor = 0;
-    while (cursor < rawText.length) {
-        const start = rawText.indexOf(TOOL_RESULT_START_MARKER, cursor);
-        if (start < 0) break;
-        const end = findBalancedToolResultEnd(rawText, start);
-        if (end < 0) break;
-        const block = rawText.slice(start + TOOL_RESULT_START_MARKER.length, end - TOOL_RESULT_END_MARKER.length);
+    projectMemoryProtocols(rawText, { onResult(block) {
         const firstLine = block.split(/\r?\n/, 1)[0] || '';
         const hidden = /\[HIDDEN\]/i.test(firstLine) || /\n\s*-\s*注入上下文:\s*隐藏/.test(block);
         if (!hidden) {
@@ -183,8 +143,7 @@ function extractVisibleToolSnippets(rawText, maxChars = 600) {
                 if (name && body) snippets.push({ name, status, body });
             }
         }
-        cursor = end;
-    }
+    } });
     return snippets;
 }
 
@@ -336,10 +295,10 @@ function initialize(options = {}) {
 
 async function processToolCall(args, scope, core) {
     const topicId = args.topic_id || args.topicId || args.TopicId;
-    return executeTopicMemo({ ...args, topic_id: topicId }, { vchatDataDir: coreMemory?.root, core, desktopMemory: coreMemory });
+    return executeTopicMemo({ ...args, topic_id: topicId }, { vchatDataDir: coreMemory?.root, core, desktopMemory: coreMemory, currentTopicId: scope?.vcpContext?.topicId });
 }
 
-async function executeTopicMemo(args = {}, { vchatDataDir, core, desktopMemory } = {}) {
+async function executeTopicMemo(args = {}, { vchatDataDir, core, desktopMemory, currentTopicId } = {}) {
     const VchatDataURL = vchatDataDir || path.join(__dirname, '..', '..', '..', 'AppData');
     const command = args.command || (args.topic_id ? 'GetTopicContent' : 'ListTopics');
     const hasExplicitOwner = Boolean(args.maid || args.group);
@@ -369,7 +328,7 @@ async function executeTopicMemo(args = {}, { vchatDataDir, core, desktopMemory }
 
     if (command === 'ListTopics') {
         const listArgs = hasExplicitOwner ? args : { ...args, query: undefined };
-        return listTopics(agentInfo, listArgs);
+        return listTopics(agentInfo, listArgs, currentTopicId);
     }
 
     if (!topicId) throw new Error("请求中缺少 'topic_id' 参数。");
@@ -512,7 +471,7 @@ async function loadTopicHistory(vchatPath, agentInfo, topicId, readHistory) {
 }
 
 // --- 指令1: 列出所有话题（支持关键词过滤、未读筛选与分页） ---
-async function listTopics(agentInfo, options = {}) {
+async function listTopics(agentInfo, options = {}, currentTopicId) {
     const allTopics = (Array.isArray(agentInfo.topics) ? agentInfo.topics : []).filter(t => t && t.id);
     if (allTopics.length === 0) {
         return `[TopicMemo] ${agentInfo.name} 暂无任何话题记录。`;
@@ -541,6 +500,8 @@ async function listTopics(agentInfo, options = {}) {
     const page = items.slice(offset, offset + limit);
 
     let result = `## ${agentInfo.name} 的话题列表\n\n`;
+    const current = allTopics.find(topic => topic.id === currentTopicId);
+    if (current) result += `当前话题（可信会话）：${current.name || '(未命名话题)'}，ID: ${JSON.stringify(current.id)}\n\n`;
     result += `共 ${allTopics.length} 个话题`;
     if (queryText || unreadOnly) result += `，筛选命中 ${totalMatched} 个`;
     if (page.length < totalMatched || offset > 0) {
@@ -554,7 +515,7 @@ async function listTopics(agentInfo, options = {}) {
 
     page.forEach((topic, idx) => {
         const createdDate = turnTime(topic.createdAt);
-        const unreadTag = topic.unread === true ? ' [未读]' : '';
+        const unreadTag = (topic.unread === true ? ' [未读]' : '') + (topic.id === currentTopicId ? ' [当前话题]' : '');
         result += `${offset + idx + 1}. **${topic.name || '(未命名话题)'}**${unreadTag}\n`;
         result += `   - ID: \`${topic.id}\`\n`;
         result += `   - 创建时间: ${createdDate}\n\n`;
@@ -618,7 +579,7 @@ async function searchTopic(vchatPath, agentInfo, topicId, userName, options = {}
     const prepared = prepareTurns(history, agentInfo, userName);
     const isRegex = toBooleanFlag(options.isRegex ?? options.is_regex, false);
     const caseSensitive = toBooleanFlag(options.caseSensitive ?? options.case_sensitive, false);
-    const maxResults = clampInt(options.maxResults ?? options.max_results, DEFAULT_SEARCH_LIMIT, 1, MAX_SEARCH_LIMIT);
+    const maxResults = clampInt(options.maxResults ?? options.max_results ?? options.limit, DEFAULT_SEARCH_LIMIT, 1, MAX_SEARCH_LIMIT);
 
     let matcher = null;
     let fallbackLiteral = false;
@@ -666,9 +627,10 @@ async function searchTopic(vchatPath, agentInfo, topicId, userName, options = {}
         }
     }
 
+    const reachedLimit = hits.length >= maxResults && hits.at(-1)?.seq < prepared.length;
     const header = [
         `## 话题内检索：${topicInfo.name}`,
-        `查询：\`${query}\`（共 ${prepared.length} 楼，命中 ${hits.length} 处${fallbackLiteral ? '，正则无效或存在回溯风险已回退字面匹配' : ''}）`,
+        `查询：\`${query}\`（共 ${prepared.length} 楼，命中 ${hits.length} 处${reachedLimit ? `，已达到返回上限 maxResults=${maxResults}，尚有楼层未扫描` : ''}${fallbackLiteral ? '，正则无效或存在回溯风险已回退字面匹配' : ''}）`,
         '',
     ];
     if (hits.length === 0) return `${header.join('\n')}未找到匹配楼层。`;
@@ -697,8 +659,13 @@ async function getTopicContent(vchatPath, agentInfo, topicId, userName, options 
     let startSeq = 1;
     let endSeq = total;
     let windowMode = 'full';
-
-    if (hasExplicitRange) {
+    if (options.messageId !== undefined) {
+        if (typeof options.messageId !== 'string' || !options.messageId.trim()) throw new Error('无效的 messageId。');
+        const turn = prepared.find(item => item.entry.id === options.messageId);
+        if (!turn) return `## 话题：${topicInfo.name}\n\n未找到指定 messageId 的可读消息（可能已删除或不在本话题）。`;
+        startSeq = endSeq = turn.seq;
+        windowMode = 'range';
+    } else if (hasExplicitRange) {
         windowMode = 'range';
         startSeq = clampInt(options.startSeq ?? options.start_seq, 1, 1, total);
         endSeq = clampInt(options.endSeq ?? options.end_seq, total, startSeq, total);
@@ -729,7 +696,7 @@ async function getTopicContent(vchatPath, agentInfo, topicId, userName, options 
     if (windowMode === 'auto_tail') {
         result += `；长话题已自动截取尾部窗口，前文可用 OutlineTopic / SearchTopic 或 GetTopicContent(startSeq, endSeq) 翻阅`;
     }
-    result += `）\n\n---\n\n`;
+    result += `）\n\n正文为清洗后的历史展示；显式代码围栏保留，工具/媒体折叠按现有规则处理。\n\n---\n\n`;
 
     const selected = prepared.slice(startSeq - 1, endSeq).map(item => hydrateTurn(item, includeTools));
     for (const turn of selected) {
@@ -739,7 +706,10 @@ async function getTopicContent(vchatPath, agentInfo, topicId, userName, options 
             const tailLen = Math.max(100, maxCharsPerTurn - headLen);
             body = `${safeSlice(body, 0, headLen)}\n\n…［第 #${turn.seq} 楼单条内容共 ${body.length} 字，中段已按 maxCharsPerTurn=${maxCharsPerTurn} 折叠，可传更大 maxCharsPerTurn 查看全文］…\n\n${safeSlice(body, body.length - tailLen, body.length)}`;
         }
-        result += `### [#${turn.seq}] ${turn.speaker} · ${turnTime(turn.timestamp)}\n${body}\n\n`;
+        const original = prepared[turn.seq - 1]?.entry;
+        const messageId = original?.id;
+        const revision = Number.isInteger(original?.revision) ? `, revision: ${original.revision}` : '';
+        result += `### [#${turn.seq}] ${turn.speaker} · ${turnTime(turn.timestamp)}\n${messageId ? 'messageId: ' + JSON.stringify(messageId) + revision + '\n' : ''}${body}\n\n`;
     }
 
     return result;
@@ -755,7 +725,7 @@ function cleanHtmlContent(htmlContent) {
     let text = projectMemoryProtocols(htmlContent);
     if (!text) return '';
 
-    const { protectedText, restore } = protectCodeRegions(text);
+    const { text: protectedText, restore } = protectMarkdownCode(text);
     let working = extractMediaMarkers(protectedText);
     const { escaped, hasRealHtml } = protectNonHtmlAngles(working);
     working = escaped;
