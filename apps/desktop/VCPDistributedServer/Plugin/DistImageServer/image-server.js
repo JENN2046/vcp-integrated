@@ -1,9 +1,8 @@
-const express = require('express');
+const { isPathInside } = require('../../shared/fileKit/paths');
 const path = require('path');
 const fs = require('fs');
 
 function registerRoutes(app, pluginConfig, projectBasePath) {
-    const debugMode = pluginConfig.DebugMode || false;
     const imageKey = pluginConfig.DIST_IMAGE_KEY;
     const imagePath = pluginConfig.DIST_IMAGE_PATH;
 
@@ -12,13 +11,15 @@ function registerRoutes(app, pluginConfig, projectBasePath) {
         return;
     }
 
-    if (!fs.existsSync(imagePath)) {
+    if (!fs.statSync(imagePath, { throwIfNoEntry: false })?.isDirectory()) {
         console.error(`[DistImageServer] 错误: 配置的路径不存在: ${imagePath}`);
         return;
     }
 
+    const root = fs.realpathSync(imagePath);
+
     // 使用正则表达式以兼容旧版 path-to-regexp
-    app.get(/\/pw=([^\/]+)\/files\/(.*)/, (req, res) => {
+    app.get(/\/pw=([^\/]+)\/files\/(.*)/, async (req, res) => {
         const requestKey = req.params[0];
         const requestedFile = req.params[1];
 
@@ -32,15 +33,19 @@ function registerRoutes(app, pluginConfig, projectBasePath) {
             return res.status(400).send('Bad Request: Missing filename.');
         }
 
-        // 3. 构建并验证文件路径
-        const resolvedBasePath = path.resolve(imagePath);
-        const fullFilePath = path.resolve(path.join(resolvedBasePath, requestedFile));
-
-        // 安全检查，防止路径遍历
-        if (!fullFilePath.startsWith(resolvedBasePath)) {
-             return res.status(403).send('Forbidden');
+        // Use the same directory boundary as FileOperator, before and after
+        // resolving links. A sibling with the same path prefix is outside.
+        const candidate = path.resolve(root, requestedFile);
+        if (!isPathInside(candidate, root)) return res.status(403).send('Forbidden');
+        let fullFilePath;
+        try {
+            fullFilePath = await fs.promises.realpath(candidate);
+            if (!isPathInside(fullFilePath, root)) return res.status(403).send('Forbidden');
+            if (!(await fs.promises.stat(fullFilePath)).isFile()) return res.status(404).send('File not found');
+        } catch {
+            return res.status(404).send('File not found');
         }
-        
+
         // 4. 使用 res.sendFile 发送文件
         res.sendFile(fullFilePath, (err) => {
             if (err) {

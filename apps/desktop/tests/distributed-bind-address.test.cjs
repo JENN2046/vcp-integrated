@@ -150,6 +150,7 @@ for (const packaged of [true, false]) for (const present of [true, false]) {
             mainWindow:{isDestroyed:()=>false,webContents:{}},appSettingsManager:{readSettings:async()=>({enableDistributedServer:true})},
             musicHandlers:noop,diceHandlers:noop,desktopRemoteHandlers:noop,chatDataService:noop,loomManager:noop,scriptoriumAgentControl:noop,pluginAgentOperationService:noop,chartService:noop,gameService:noop,workspaceHandlers:noop,
             require(id) {
+                if (id === './modules/services/restorePairedChannels.cjs') return require('../modules/services/restorePairedChannels.cjs');
                 if (id.endsWith('topicSponsorDelivery')) return {};
                 if (id.endsWith('nativeSync/coreMemory')) return { createCoreMemory: () => ({}) };
                 if (id.endsWith('nativeConversationHandlers')) return {bindingFromEnvironment:()=>null};
