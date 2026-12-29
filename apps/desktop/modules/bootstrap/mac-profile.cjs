@@ -79,10 +79,10 @@ function resolveDesktopProfile(options) {
 }
 
 // Only the timing of this process's update handshake may reach the ready record.
-let lastAccess;
+let access;
 function keychainTiming(env = process.env) {
     const id = env.VCPCHAT_BOOTSTRAP_OPERATION_ID;
-    return id && lastAccess?.id === id ? {keychainAccessMs:lastAccess.ms} : {};
+    return id && access?.id === id ? {keychainAccessMs:Math.round(access.ms), keychainAccessCount:access.count} : {};
 }
 
 // Keep the synchronous safeStorage prompt distinct from a lost pairing.
@@ -103,7 +103,10 @@ function duringKeychainAccess(read, env = process.env, platform = process.platfo
     const start = performance.now();
     try { return read(); }
     finally {
-        lastAccess = {id, ms:Math.round(performance.now() - start)};
+        // A later fast access must not hide a wait on the original device key.
+        if (access?.id !== id) access = {id, ms:0, count:0};
+        access.ms += performance.now() - start;
+        access.count++;
         if (published) {
             try { fs.unlinkSync(file); } catch { /* The launch receipt takes precedence. */ }
         }

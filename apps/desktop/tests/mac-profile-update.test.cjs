@@ -128,10 +128,17 @@ test('Mac update reports only live, matching keychain access and clears progress
     assert.equal(duringKeychainAccess(read,env,'darwin'),42);
     assert.equal(keychainPending(home,id,build),false);
     const timing=keychainTiming(env);
-    assert.deepEqual(Object.keys(timing),['keychainAccessMs']);
+    assert.deepEqual(Object.keys(timing),['keychainAccessMs','keychainAccessCount']);
+    assert.equal(timing.keychainAccessCount,1);
     assert.ok(Number.isSafeInteger(timing.keychainAccessMs) && timing.keychainAccessMs>=0);
     assert.deepEqual(keychainTiming({...env,VCPCHAT_BOOTSTRAP_OPERATION_ID:'mac-upgrade-another'}),{});
     assert.throws(()=>duringKeychainAccess(()=>{read();throw Error('cancelled');},env,'darwin'),/cancelled/);
+    assert.equal(keychainTiming(env).keychainAccessCount,2);
+    assert.ok(keychainTiming(env).keychainAccessMs >= timing.keychainAccessMs);
+    const next={...env,VCPCHAT_BOOTSTRAP_OPERATION_ID:'mac-upgrade-next'};
+    duringKeychainAccess(()=>42,next,'darwin');
+    assert.equal(keychainTiming(next).keychainAccessCount,1);
+    assert.deepEqual(keychainTiming(env),{});
     assert.deepEqual(fs.readdirSync(home),[]);
     for(const platform of ['linux','win32'])duringKeychainAccess(()=>assert.deepEqual(fs.readdirSync(home),[]),env,platform);
 });
