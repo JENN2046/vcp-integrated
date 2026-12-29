@@ -29,6 +29,21 @@ async function sha256(file) {
     return hash.digest('hex');
 }
 
+// Mirror Electron's macOS main-process helper lookup. A correctly signed
+// renamed bundle can still trap before JS and the keychain handshake start.
+function checkElectronHelper(contents, bundleName) {
+    const found = ['Electron', bundleName].some(name => {
+        if (!name || name.includes('/')) return false;
+        const helper = name + ' Helper';
+        const file = path.join(contents, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);
+        try {
+            fs.accessSync(file, fs.constants.X_OK);
+            return fs.statSync(file).isFile();
+        } catch { return false; }
+    });
+    check(found, '找不到与应用名称匹配的 Electron Helper，不能启动此版本。');
+}
+
 async function verifyApp(bundle, expectedId, arch) {
     const contents = path.join(bundle, 'Contents');
     const resourcesDirectory = path.join(contents, 'Resources');
@@ -40,6 +55,8 @@ async function verifyApp(bundle, expectedId, arch) {
     await run('/usr/bin/codesign', ['--verify', '--strict', '--deep', bundle]);
     const { stdout } = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', path.join(contents, 'Info.plist')]);
     check(stdout.trim() === expectedId, '应用标识不一致。');
+    const name = await run('/usr/bin/plutil', ['-extract', 'CFBundleName', 'raw', path.join(contents, 'Info.plist')]);
+    checkElectronHelper(contents, name.stdout.trim());
     const manifest = JSON.parse(fs.readFileSync(path.join(resourcesDirectory, 'vcp-runtime-closure.json'), 'utf8'));
     check(manifest.platform === 'darwin' && manifest.arch === arch && /^[a-f0-9]{40}$/.test(manifest.buildId), '平台、架构或构建编号不匹配。');
     check(validateRuntimePolicy(manifest).ok, '运行闭包策略不匹配。');
@@ -192,4 +209,4 @@ async function checkStartup({ profile, nativeSyncLifecycle, chatDataService, bui
     }
     return {};
 }
-module.exports = { localUpdateMenu, verifyApp, verifyUpdatePair, parseDigest, stage, sha256, checkStartup };
+module.exports = { localUpdateMenu, checkElectronHelper, verifyApp, verifyUpdatePair, parseDigest, stage, sha256, checkStartup };

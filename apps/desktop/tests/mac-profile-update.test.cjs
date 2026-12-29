@@ -182,3 +182,19 @@ test('Mac menu and installed worker pin both signed versions across normal quit'
     await assert.rejects(verifyUpdatePair({...plan,next:'C'},verify),/Build changed/);
     await assert.rejects(verifyUpdatePair(plan,async ()=>'A'),/已经/);
 });
+
+test('Mac update catches a renamed bundle with a missing Electron helper before quit', t => {
+    const {checkElectronHelper} = require('../modules/bootstrap/mac-update.cjs');
+    const {home} = fixture(t);
+    function install(name) {
+        const helper = name + ' Helper';
+        const dir = path.join(home, 'Frameworks', helper + '.app', 'Contents', 'MacOS');
+        fs.mkdirSync(dir, {recursive:true});
+        fs.writeFileSync(path.join(dir, helper), '', {mode:0o755});
+    }
+    install('Original');
+    checkElectronHelper(home, 'Original');
+    assert.throws(() => checkElectronHelper(home, 'Renamed'), /Electron Helper/);
+    install('Electron');
+    checkElectronHelper(home, 'Renamed');
+});
