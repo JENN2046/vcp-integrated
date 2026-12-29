@@ -98,7 +98,7 @@ class CoreSingleClient {
         }
     }
 
-    async checkOpenedAttachment(descriptor, {messageId, hash, sticker}) {
+    async checkOpenedAttachment(descriptor, {messageId, hash, name, sticker}) {
         const r = this.runtime, mapping = this.mapping(descriptor);
         r.assertSharedAccess();
         if (typeof messageId !== 'string' || !messageId || !/^[a-f0-9]{64}$/.test(hash))
@@ -110,7 +110,11 @@ class CoreSingleClient {
                 const entry = message?.nativeStickerFiles?.find(x => x.src === sticker && x.hash === hash);
                 return entry && {src:entry.file};
             }
-            return message?.attachments?.find(a => a.hash === hash);
+            // The same bytes may be cached under different extensions.
+            // A name is only a selector within this message, never a path.
+            const matches = message?.attachments?.filter(a => a.hash === hash) || [];
+            if (name === undefined) return matches.length === 1 ? matches[0] : undefined;
+            return matches.find(a => a.name === name);
         };
         const entry = locate(await ownedJson(r.root,projectionFile(r.dir,mapping.sharedId),{optional:true}));
         if (!entry) throw fail('CORE_ATTACHMENT_NOT_FOUND');

@@ -19,7 +19,7 @@ export function createAttachmentInteraction(win) {
             try {
                 const result = await api.checkOpenedAttachment({
                     itemType: scope.itemType, itemId: scope.itemId, topicId: scope.topicId,
-                    messageId, hash, ...(sticker && {sticker})
+                    messageId, hash, ...(sticker ? {sticker} : {name:attachment.name ?? data.name})
                 });
                 if (!current()) return true;
                 if (result?.handled === false) return false;

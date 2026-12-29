@@ -14,12 +14,12 @@ const sticker = '/images/合成表情包/1.gif';
 const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
 const original = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="5" height="5"></svg>');
 const art = {name:'draft.svg',hash:hash(original),size:original.length,type:'image/svg+xml'};
-async function setup(t) {
+async function setup(t,attachments=[art]) {
     const root = await fs.realpath(await fs.mkdtemp(path.join(require('node:os').tmpdir(),'media-test-')));
     t.after(()=>fs.rm(root,{recursive:true,force:true}));
     fm.initializeFileManager(path.join(root,'UserData'),path.join(root,'Agents'));
     const downloads = [];
-    const message = {id:'test',revision:1,ordinal:1,attachments:[art],
+    const message = {id:'test',revision:1,ordinal:1,attachments,
         nativeStickerReferences:[{src:sticker,index:0,file:'1.gif',type:'image/gif'}]};
     const runtime = {root,dir:path.join(root,'.vcp-core'),queue:{revision:()=>1},assertSharedAccess(){},
         async send(route) {
@@ -141,4 +141,30 @@ test('a missing local file cannot open offline, but an intact one needs no conne
     assert.equal((await open()).repaired,false);
     await fs.unlink(source);
     await assert.rejects(open(),/ATTACHMENT_BLOB_MISSING/);
+});
+
+test('same bytes under two extensions open and repair the selected file only',async t=>{
+    const {createAttachmentInteraction}=await import('../modules/services/nativeSync/attachmentPresentation.mjs');
+    const files=['sample.py','sample.txt'].map(name=>({...art,name,type:'text/plain'}));
+    const {client,read,downloads}=await setup(t,files);
+    const [first,second]=(await read()).attachments;
+    assert.notEqual(first.src,second.src);
+    const refreshed=[];
+    const open=createAttachmentInteraction({VCPStateChannels:{get:()=>({get:()=>topic})},
+        chatAPI:{checkOpenedAttachment:input=>client.checkOpenedAttachment(topic,input)}});
+    const click=()=>open({reason:'open',wrapper:{isConnected:true},messageId:'test',
+        attachment:second,refresh:src=>refreshed.push(src)});
+    assert.equal(await click(),false);
+    assert.deepEqual(refreshed,[]);
+    await fs.unlink(fileURLToPath(second.src));
+    const count=downloads.length;
+    assert.equal(await click(),false);
+    assert.deepEqual(refreshed,[second.src]);
+    assert.equal(downloads.length,count+1);
+    assert.deepEqual(await fs.readFile(fileURLToPath(second.src)),original);
+    assert.deepEqual(await fs.readFile(fileURLToPath(first.src)),original);
+    for(const name of ['unknown.txt',undefined]){
+        await assert.rejects(client.checkOpenedAttachment(topic,{messageId:'test',hash:art.hash,name}),
+            /CORE_ATTACHMENT_NOT_FOUND/);
+    }
 });
