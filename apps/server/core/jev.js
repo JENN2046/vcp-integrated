@@ -16,8 +16,13 @@ function configuredJev() {
     }
     const key = process.env.VCP_CORE_JEV_API_KEY;
     if (!key) return null;
+    // Keep the legacy group's settings and key separate from tool decisions.
+    // An implicit TypeSafe URL must never receive a Gemini Decision payload.
+    const { JevClient, isDecisionModel } = require('../modules/jevClient');
+    if (isDecisionModel((process.env.VCP_CORE_JEV_MODEL || '').trim()) &&
+        !process.env.VCP_CORE_JEV_URL?.trim()) return null;
     const { GlobalJevService } = require(path.join(desktop(), 'modules/services/globalJevService'));
-    return new GlobalJevService({ settingsManager: { readSettings: async () => ({
+    return new GlobalJevService({ client: new JevClient(), settingsManager: { readSettings: async () => ({
         jevEnabled: true, jevApiKey: key, jevProvider: process.env.VCP_CORE_JEV_PROVIDER,
         jevApiUrl: process.env.VCP_CORE_JEV_URL, jevModel: process.env.VCP_CORE_JEV_MODEL
     }) } });

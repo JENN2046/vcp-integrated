@@ -19,7 +19,7 @@ else
     cp -a "$stage" "$out/linux-unpacked"
     install -m700 scripts/unified/product.sh "$out/product.sh"
 fi
-git archive HEAD apps/server apps/desktop/scripts/build-shared-renderer-rules.cjs apps/desktop/modules apps/desktop/VCPDistributedServer apps/desktop/package.json apps/desktop/package-lock.json packages scripts/unified scripts/cloud deploy/duannao2/CoreAvailableTools.txt |tar xf - -C "$out/vcp-integrated"
+git archive HEAD apps/server apps/desktop/scripts/build-shared-renderer-rules.cjs apps/desktop/modules apps/desktop/Groupmodules/jevGroupSessionOrchestrator.js apps/desktop/Groupmodules/modes/jevDecisionMode.js apps/desktop/VCPDistributedServer apps/desktop/package.json apps/desktop/package-lock.json packages scripts/unified scripts/cloud deploy/duannao2/CoreAvailableTools.txt |tar xf - -C "$out/vcp-integrated"
 dest=$out/vcp-integrated
 # Fresh unified releases ship the same brief as duannao2. Existing operator
 # templates and ToolConfigs are carried forward by the host switcher.
@@ -51,5 +51,11 @@ for dep in axios cheerio turndown ignore eslint globals diff-match-patch glob; d
     ln -s "../../server/node_modules/$dep" "$dest/apps/desktop/node_modules/$dep"
 done
 (cd "$dest"; "$out/bin/node" apps/desktop/scripts/build-shared-renderer-rules.cjs)
+# Exercise the same group entry points that headless Core loads on first use.
+(cd "$dest/apps/server"; VCP_CORE_JEV_API_KEY=fixture "$out/bin/node" -e '
+ const {CoreJev,configuredJev}=require("./core/jev");
+ const service=configuredJev();
+ if (!service || !new CoreJev({},service).native) process.exit(1);
+')
 git rev-parse HEAD > "$out/VERSION"
 (cd "$out"; find . -type f ! -path ./FILES.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > FILES.sha256)

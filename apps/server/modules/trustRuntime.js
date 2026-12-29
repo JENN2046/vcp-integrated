@@ -17,7 +17,7 @@ let privateJevKey;
 
 // resolveLocalTrustDirectory has already checked the private parent. Read
 // from a single descriptor, never through dotenv.config() or process.env.
-function readJev(directory) {
+function readJev(directory, proxyUrl) {
     const file = path.join(directory, 'jev.env');
     let fd;
     try {
@@ -35,7 +35,7 @@ function readJev(directory) {
         const { entries } = scanDotenv(fs.readFileSync(fd, 'utf8'));
         const fields = Object.fromEntries(entries.map(({key,value}) => [key,value]));
         if (entries.length !== 4 || Object.keys(fields).length !== 4) throw Error();
-        require('./jevClient').bindPrivateJev(fields);
+        require('./jevClient').bindPrivateJev(fields, proxyUrl);
         return fields.VCP_CORE_JEV_API_KEY;
     } catch {
         throw Object.assign(new Error('Invalid private JEV configuration'), {code:'INVALID_PRIVATE_JEV'});
@@ -57,10 +57,12 @@ function bootstrapTrust(root) {
     if (vault) throw new Error('Local trust runtime already initialized');
     const paths = trustPaths(root);
     const trusted = migrateLocalTrust(paths);
-    humanListener = readHumanListener(paths.configPath);
+    const settings = scanDotenv(readConfig(paths.configPath)).entries;
+    humanListener = readHumanListener(settings);
     vaultDirectory = resolveLocalTrustDirectory(paths);
-    privateJevKey = readJev(vaultDirectory);
-    loadOrdinaryEnv(paths.configPath);
+    privateJevKey = readJev(vaultDirectory, process.env.JEV_PROXY_URL ??
+        settings.find(e => e.key === 'JEV_PROXY_URL')?.value);
+    loadOrdinaryEnv(settings);
     for (const key of Object.keys(process.env)) {
         if (isReservedEnv(key)) delete process.env[key];
     }
@@ -71,7 +73,7 @@ function loadTrustForMaintenance(root) {
     if (vault) return;
     const paths = trustPaths(root);
     const trusted = readLocalTrust(paths);
-    loadOrdinaryEnv(paths.configPath);
+    loadOrdinaryEnv(scanDotenv(readConfig(paths.configPath)).entries);
     vaultDirectory = resolveLocalTrustDirectory(paths);
     for (const key of Object.keys(process.env)) {
         if (isReservedEnv(key)) delete process.env[key];
@@ -79,15 +81,15 @@ function loadTrustForMaintenance(root) {
     vault = trusted;
 }
 
-function readHumanListener(configPath) {
+function readHumanListener(entries) {
     const keys = ['HUMAN_TOOL_PORT', 'HUMAN_TOOL_TLS_KEY_PATH', 'HUMAN_TOOL_TLS_CERT_PATH'];
-    const configured = new Map(scanDotenv(readConfig(configPath)).entries.map(({ key, value }) => [key, value]));
+    const configured = new Map(entries.map(({ key, value }) => [key, value]));
     return Object.freeze(Object.fromEntries(keys.map(key => [key, process.env[key] ?? configured.get(key)])));
 }
 
-function loadOrdinaryEnv(configPath) {
+function loadOrdinaryEnv(entries) {
     // No core values are loaded even during maintenance.
-    for (const { key, value } of scanDotenv(readConfig(configPath)).entries) {
+    for (const { key, value } of entries) {
         if (reserved.has(key.toLowerCase())) throw new Error('Legacy core setting appeared after migration');
         if (isReservedEnv(key)) continue;
         if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;

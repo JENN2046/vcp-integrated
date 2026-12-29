@@ -1,7 +1,5 @@
 'use strict';
 
-const defaultClient = require('./jevClient');
-
 const PROVIDER_DEFAULTS = Object.freeze({
     typesafe: Object.freeze({
         url: 'https://api.typesafe.ai/v1/systemone',
@@ -25,7 +23,7 @@ function parseInteger(value, fallback, min, max) {
 }
 
 class GlobalJevService {
-    constructor({ settingsManager, client = defaultClient, logger = console } = {}) {
+    constructor({ settingsManager, client = require('./jevClient'), logger = console } = {}) {
         if (!settingsManager || typeof settingsManager.readSettings !== 'function') {
             throw new TypeError('GlobalJevService requires a settingsManager.');
         }
