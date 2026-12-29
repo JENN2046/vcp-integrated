@@ -6,9 +6,12 @@ const { randomUUID, createHash } = require('node:crypto');
 const { fail, stable } = require('./protocol');
 const { ownedJson } = require('./sharedLocal');
 const { fieldsFrom, projectDesktopReferences } = require('./metadata');
+const { DesktopAttachments } = require('./attachments');
 const { durableJson } = require('./durableJson');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+// The native store addresses bytes by SHA-256 and original extension.
+const attachmentKey = item => item.hash + path.extname(item.name || '');
 const projectionFile = (directory, sharedId) => path.join(directory, 'core-single', digest(sharedId) + '-projection.json');
 const active = new Set(['queued', 'running', 'waiting_approval', 'cancelling']);
 
@@ -52,6 +55,7 @@ class CoreSingleClient {
         this.runtime = runtime;
         this.previews = new Map();
         this.histories = new Map();
+        this.verifiedFiles = new Map();
     }
 
     file(mapping, name) {
@@ -59,13 +63,68 @@ class CoreSingleClient {
     }
 
     async history(descriptor) {
-        const mapping = this.mapping(descriptor);
+        return this.refreshProjection(this.mapping(descriptor));
+    }
+
+    async refreshProjection(mapping) {
         const existing = this.histories.get(mapping.sharedId);
         if (existing) return existing;
         const task = this.readHistory(mapping);
         this.histories.set(mapping.sharedId, task);
         try { return await task; }
         finally { this.histories.delete(mapping.sharedId); }
+    }
+
+    // Keep only in-process verification stamps. Recheck bytes on first use,
+    // on metadata changes and on explicit opens, including while offline.
+    async verified(src, hash, size, force = false) {
+        if (!src || !/^[a-f0-9]{64}$/.test(hash)) return false;
+        const r = this.runtime;
+        try {
+            const { file, stat } = await (r.attachments?.localFile
+                ? r.attachments.localFile({ src })
+                : DesktopAttachments.prototype.localFile.call({root:r.root}, { src }));
+            if (size != null && stat.size !== size) return false;
+            const stamp = [hash, stat.dev, stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs].join(':');
+            if (!force && this.verifiedFiles.get(file) === stamp) return true;
+            this.verifiedFiles.delete(file);
+            if (digest(await fs.readFile(file)) !== hash) return false;
+            if (this.verifiedFiles.size >= 1024) this.verifiedFiles.clear();
+            this.verifiedFiles.set(file, stamp);
+            return true;
+        } catch (error) {
+            if (['ENOENT','ATTACHMENT_FILE_TOO_LARGE'].includes(error.code)) return false;
+            throw error;
+        }
+    }
+
+    async checkOpenedAttachment(descriptor, {messageId, hash, sticker}) {
+        const r = this.runtime, mapping = this.mapping(descriptor);
+        r.assertSharedAccess();
+        if (typeof messageId !== 'string' || !messageId || !/^[a-f0-9]{64}$/.test(hash))
+            throw fail('INVALID_ATTACHMENT');
+        // Resolve from the owned projection only. Never download an IPC-supplied URL or path.
+        const locate = projection => {
+            const message = projection?.history.find(m => m.id === messageId);
+            if (sticker !== undefined) {
+                const entry = message?.nativeStickerFiles?.find(x => x.src === sticker && x.hash === hash);
+                return entry && {src:entry.file};
+            }
+            return message?.attachments?.find(a => a.hash === hash);
+        };
+        const entry = locate(await ownedJson(r.root,projectionFile(r.dir,mapping.sharedId),{optional:true}));
+        if (!entry) throw fail('CORE_ATTACHMENT_NOT_FOUND');
+        if (await this.verified(entry.src,hash,entry.size,true)) {
+            r.assertSharedAccess();
+            return {success:true,src:entry.src,repaired:false};
+        }
+        // Reuse the same serialized history refresh and current Core permissions.
+        const refreshed = await this.refreshProjection(mapping);
+        const current = locate(refreshed);
+        if (!current || !await this.verified(current.src,hash,current.size,true))
+            throw fail('ATTACHMENT_BLOB_MISSING');
+        r.assertSharedAccess();
+        return {success:true,src:current.src,repaired:true};
     }
 
     async readHistory(mapping) {
@@ -103,22 +162,16 @@ class CoreSingleClient {
                 }
             }
             const previousMessages = new Map((cached?.history || []).map(message => [message.id, message]));
-            const previous = new Map((cached?.history || []).flatMap(m => m.attachments || []).map(item => [item.hash, item]));
+            const previous = new Map((cached?.history || []).flatMap(m => m.attachments || []).map(item => [attachmentKey(item), item]));
             const localByHash = new Map();
             let cacheChanged = false;
             const resolveAttachment = async item => {
-                const old = previous.get(item.hash);
-                if (old?.src && r.attachments?.localFile) {
-                    try {
-                        const { stat } = await r.attachments.localFile(old);
-                        if (stat.size === item.size) return { src:old.src, _fileManagerData:old._fileManagerData };
-                    } catch (error) {
-                        if (error.code !== 'ENOENT') throw error;
-                    }
-                }
+                const old = previous.get(attachmentKey(item));
+                if (await this.verified(old?.src,item.hash,item.size))
+                    return { src:old.src, _fileManagerData:old._fileManagerData };
                 if (!r.download || !r.storeAttachment) return {};
                 const bytes = await r.download(this.route(mapping, 'blob/' + item.hash));
-                if (digest(bytes) !== item.hash) throw fail('ATTACHMENT_HASH_MISMATCH');
+                if (digest(bytes) !== item.hash || (item.size != null && item.size !== bytes.length)) throw fail('ATTACHMENT_HASH_MISMATCH');
                 const local = await r.storeAttachment(bytes, item.name, mapping.local.itemId, mapping.local.topicId, item.type);
                 cacheChanged = true;
                 return {src:local.internalPath, _fileManagerData:local};
@@ -128,13 +181,16 @@ class CoreSingleClient {
                     const old = previousMessages.get(message.id);
                     const existing = new Map((old?.revision === message.revision ? old.nativeStickerFiles || [] : [])
                         .map(file => [file.src, file]));
-                    const files = await Promise.all(message.nativeStickerReferences.map(async ref => {
-                        if (existing.has(ref.src)) return existing.get(ref.src);
+                    const references = new Map(message.nativeStickerReferences.map(ref => [ref.src,ref]));
+                    const files = await Promise.all(Array.from(references.values(),async ref => {
+                        const previousFile = existing.get(ref.src);
+                        if (previousFile && await this.verified(previousFile.file,previousFile.hash)) return previousFile;
                         try {
                             const route = this.route(mapping, 'stickers/' + encodeURIComponent(message.id) + '/' + ref.index);
                             const bytes = await r.download(route);
                             const local = await r.storeAttachment(bytes, ref.file, mapping.local.itemId, mapping.local.topicId, ref.type);
-                            return { src: ref.src, file: local.internalPath };
+                            cacheChanged = true;
+                            return { src: ref.src, file: local.internalPath, hash: digest(bytes) };
                         } catch (error) {
                             if (error.code === 'STICKER_UNAVAILABLE' || error.status === 404) return null;
                             throw error;
@@ -144,8 +200,9 @@ class CoreSingleClient {
                     if (message.nativeStickerFiles.length !== existing.size) cacheChanged = true;
                 }
                 message.attachments = await Promise.all(message.attachments.map(async item => {
-                    if (!localByHash.has(item.hash)) localByHash.set(item.hash,resolveAttachment(item));
-                    return { ...item, ...await localByHash.get(item.hash) };
+                    const key = attachmentKey(item);
+                    if (!localByHash.has(key)) localByHash.set(key,resolveAttachment(item));
+                    return { ...item, ...await localByHash.get(key) };
                 }));
             }
             const result = { history: rows, seq, noticeVersion: 1 };

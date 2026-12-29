@@ -3802,7 +3802,15 @@ async function renderAttachments(message, contentDiv) {
             wrapper.classList.add('message-attachment-wrapper');
 
             const interaction = reason => attachmentInteractions.get(ownerDocument)?.({
-                reason, wrapper, messageId: message.id, attachment: att
+                reason, wrapper, messageId: message.id, attachment: att,
+                refresh(src) {
+                    att = {...att, src};
+                    if (attachmentElement.tagName === 'A') attachmentElement.href = src;
+                    else {
+                        attachmentElement.src = src;
+                        attachmentElement.load?.();
+                    }
+                }
             });
             let attachmentElement;
             if (att.type.startsWith('image/')) {
@@ -3974,7 +3982,8 @@ async function renderPostProcessedHtml(contentDiv, rawHtml, options = {}) {
         cleanupToolResultFullContentForRoot(contentDiv);
         contentProcessor.cleanupPreviewsInContent(contentDiv);
         cleanupAnimationsInContent(contentDiv);
-        imageHandler.setContentAndProcessImages(contentDiv, rawHtml, messageId, message?.nativeStickerFiles);
+        imageHandler.setContentAndProcessImages(contentDiv, rawHtml, messageId, message?.nativeStickerFiles,
+            attachmentInteractions.get(contentDiv.ownerDocument));
         if (message?.role === 'assistant' && typeof mainRendererReferences.electronAPI?.getNativeTaskResult === 'function') {
             renderNativeAssistantReportLinks(contentDiv, messageId);
         }

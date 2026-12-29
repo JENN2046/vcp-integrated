@@ -61,13 +61,18 @@ async function storeFile(sourcePathOrBuffer, originalName, agentId, topicId, fil
     const internalFileName = `${hash}${fileExtension}`;
     const internalFilePath = path.join(ATTACHMENTS_DIR, internalFileName);
 
-    // 3. Store file if it doesn't exist
-    if (!await fs.pathExists(internalFilePath)) {
-        console.log(`[FileManager] Storing new unique file: ${internalFileName}`);
-        await fs.writeFile(internalFilePath, fileBuffer);
-    } else {
-        console.log(`[FileManager] File already exists, reusing: ${internalFileName}`);
+    // The hash in a cache filename describes the expected bytes, not their current state.
+    const directory = await fs.lstat(ATTACHMENTS_DIR);
+    if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('Invalid attachment directory');
+    let matches = false;
+    try {
+        const stat = await fs.lstat(internalFilePath);
+        if (!stat.isFile() || stat.nlink !== 1) throw new Error('Invalid attachment target');
+        matches = stat.size === fileBuffer.length && (await fs.readFile(internalFilePath)).equals(fileBuffer);
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
     }
+    if (!matches) await require('./utils/durableJson').durableWrite(internalFilePath, fileBuffer);
 
     const fileSize = fileBuffer.length;
 

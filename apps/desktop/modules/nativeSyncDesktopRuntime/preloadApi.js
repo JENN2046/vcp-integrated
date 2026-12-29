@@ -4,6 +4,7 @@ module.exports = {
     handlers: ['modules/nativeSyncDesktopRuntime/profileStatus.js', 'modules/services/nativeSync/queries.js'],
     roles: ['chat'],
     api: {
+        checkOpenedAttachment: invoke('native-sync-setup:check-opened-attachment', 'payload'),
         getNativeSyncDesktopStatus: invoke('native-sync:desktop-status'),
         onCoreConnectionStatus: on('native-sync:core-connection-status'),
         configureCoreConnection: invoke('native-sync:configure-core-connection', 'options'),
