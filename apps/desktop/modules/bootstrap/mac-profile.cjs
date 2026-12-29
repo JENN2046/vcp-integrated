@@ -78,6 +78,13 @@ function resolveDesktopProfile(options) {
     return profile;
 }
 
+// Only the timing of this process's update handshake may reach the ready record.
+let lastAccess;
+function keychainTiming(env = process.env) {
+    const id = env.VCPCHAT_BOOTSTRAP_OPERATION_ID;
+    return id && lastAccess?.id === id ? {keychainAccessMs:lastAccess.ms} : {};
+}
+
 // Keep the synchronous safeStorage prompt distinct from a lost pairing.
 // This transient progress signal is never evidence of a successful launch.
 function duringKeychainAccess(read, env = process.env, platform = process.platform) {
@@ -93,12 +100,14 @@ function duringKeychainAccess(read, env = process.env, platform = process.platfo
         });
         published = true;
     } catch { /* Failure to report progress cannot prevent authentication. */ }
+    const start = performance.now();
     try { return read(); }
     finally {
+        lastAccess = {id, ms:Math.round(performance.now() - start)};
         if (published) {
             try { fs.unlinkSync(file); } catch { /* The launch receipt takes precedence. */ }
         }
     }
 }
 
-module.exports = { desktopProfile, resolveDesktopProfile, profileProof, duringKeychainAccess };
+module.exports = { desktopProfile, resolveDesktopProfile, profileProof, duringKeychainAccess, keychainTiming };

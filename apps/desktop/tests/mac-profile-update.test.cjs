@@ -112,7 +112,7 @@ test('quit-to-launch handoff rejects device loss, silent rebinding or credential
 });
 
 test('Mac update reports only live, matching keychain access and clears progress even on failure', t => {
-    const {duringKeychainAccess}=require('../modules/bootstrap/mac-profile.cjs');
+    const {duringKeychainAccess,keychainTiming}=require('../modules/bootstrap/mac-profile.cjs');
     const {keychainPending}=require('../modules/bootstrap/mac-update-worker.cjs');
     const {home}=fixture(t);
     const id='mac-upgrade-test', build='1'.repeat(40);
@@ -127,6 +127,10 @@ test('Mac update reports only live, matching keychain access and clears progress
     };
     assert.equal(duringKeychainAccess(read,env,'darwin'),42);
     assert.equal(keychainPending(home,id,build),false);
+    const timing=keychainTiming(env);
+    assert.deepEqual(Object.keys(timing),['keychainAccessMs']);
+    assert.ok(Number.isSafeInteger(timing.keychainAccessMs) && timing.keychainAccessMs>=0);
+    assert.deepEqual(keychainTiming({...env,VCPCHAT_BOOTSTRAP_OPERATION_ID:'mac-upgrade-another'}),{});
     assert.throws(()=>duringKeychainAccess(()=>{read();throw Error('cancelled');},env,'darwin'),/cancelled/);
     assert.deepEqual(fs.readdirSync(home),[]);
     for(const platform of ['linux','win32'])duringKeychainAccess(()=>assert.deepEqual(fs.readdirSync(home),[]),env,platform);

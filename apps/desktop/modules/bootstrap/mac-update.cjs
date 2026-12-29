@@ -8,7 +8,7 @@ const { spawn, execFile } = require('node:child_process');
 const run = require('node:util').promisify(execFile);
 const { acquireUpdateLock, checkStagingCapacity } = require('./update-manager');
 const { resolveStateRoot } = require('./launch-protocol');
-const { profileProof } = require('./mac-profile.cjs');
+const { profileProof, keychainTiming } = require('./mac-profile.cjs');
 const { resolveContainedPath, validateRuntimePolicy, NATIVE_MODULES } = require('./runtime-closure');
 const { verifyPackagedCdsAuthority, verifyPackagedRuntime } = require('./packed-runtime');
 
@@ -178,7 +178,7 @@ async function checkStartup({ profile, nativeSyncLifecycle, chatDataService, bui
         const session = await runtime?.getSessionStatus?.();
         check(session?.authenticated && session.read, '原有设备尚未恢复认证。');
         const signer = runtime.dailySigner?.();
-        return { pairedCore: 'authenticated', ...(signer && {
+        return { pairedCore: 'authenticated', ...keychainTiming(), ...(signer && {
             dailySigner: signer.revokeOnly ? 'revoke-only' : signer.fingerprint ? 'enrolled' : 'unregistered'
         }) };
     }
