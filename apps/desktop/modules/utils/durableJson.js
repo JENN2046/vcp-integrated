@@ -3,13 +3,17 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
-async function durableJson(file, value, { exclusive = false } = {}) {
+async function durableJson(file, value, options) {
+    return durableWrite(file, JSON.stringify(value), options);
+}
+
+async function durableWrite(file, bytes, { exclusive = false } = {}) {
     await fs.mkdir(path.dirname(file), { recursive: true });
     const temporary = `${file}.${randomUUID()}.tmp`;
     let handle;
     try {
         handle = await fs.open(temporary, 'wx', 0o600);
-        await handle.writeFile(JSON.stringify(value));
+        await handle.writeFile(bytes);
         await handle.sync();
         await handle.close(); handle = null;
         // Windows readers/AV can briefly hold a destination without delete
@@ -41,4 +45,4 @@ async function durableJson(file, value, { exclusive = false } = {}) {
         await fs.rm(temporary, { force: true });
     }
 }
-module.exports = { durableJson };
+module.exports = { durableJson, durableWrite };

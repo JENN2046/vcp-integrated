@@ -13,14 +13,15 @@ const safeBlocks=new Set(['ACTIVITY_PERSONA_UNAVAILABLE','ACTIVITY_PERSONA_CHANG
     'WRITE_AUTHORITY_RECEIPT_INVALID']);
 const blockCode=code=>safeBlocks.has(code)?code:'ACTIVITY_PREFLIGHT_FAILED';
 const day=86400000;
-// TimeGrain leisure floor. Only a natural end without an explicit plan
-// becomes a future opportunity. No second timer, queue or AgentAssistant.
+// TimeGrain leisure floor. On the continuous switch, quiet ends this turn,
+// not the setting. A signed opening keeps its original stop semantics.
 const floorInterval=48*3600000;
 const busyChat=15*60000;
 function floorEvent(item) {
     if(!item.policy.nativeOwner || item.policy.until!==8640000000000000 ||
-        item.state!=='enabled' || item.pending || item.event || item.outcome!=='done' ||
-        item.last?.choice!=='done' || !item.last.work || !Number.isSafeInteger(item.last.at))return;
+        item.state!=='enabled' || item.pending || item.event ||
+        !(item.outcome==='done' || (item.setting===true && item.outcome==='quiet')) ||
+        item.last?.choice!==item.outcome || !item.last.work || !Number.isSafeInteger(item.last.at))return;
     return {key:digest(['floor',item.id,item.last.work]),at:item.last.at+floorInterval,cause:'floor'};
 }
 const principal=id=>'r3:activity:'+id;
@@ -520,7 +521,7 @@ class Activity {
         const work=this.lookup({...item,pending});
         if(work?.status!=='completed')return;
         const choice=JSON.parse(this.core.store.privateOutput(work).content);
-        if(choice.choice!=='done' || choice.next || choice.at!==item.last.at)return;
+        if(choice.choice!==item.last.choice || choice.next || choice.at!==item.last.at)return;
         item.event=next;
         this.save(item);
     }

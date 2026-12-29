@@ -6,7 +6,7 @@ function fixture({missingWindowProvider=false}={}){
  const frame={url},contents={mainFrame:frame},win={webContents:contents,isDestroyed:()=>false};let current=win;
  const ipcMain={handle:(name,fn)=>handlers.set(name,fn),removeHandler:name=>handlers.delete(name)};
  const operation=async()=>({success:true,guarded:true});
- const coreSingle={owns:()=>true,acknowledgeDisplayedHistory:operation,compact:operation,setFlowlock:operation,timedTool:operation};
+ const coreSingle={owns:()=>true,checkOpenedAttachment:operation,acknowledgeDisplayedHistory:operation,compact:operation,setFlowlock:operation,timedTool:operation};
  const runtime=new Proxy({},{get:(_,name)=>name==='coreSingle'?coreSingle:operation});
  const service=registerNativeSyncQueries({ipcMain,getRuntime:()=>{calls++;return runtime;},...(!missingWindowProvider?{getMainWindow:()=>current}:{})});
  const args=(name,event)=>{

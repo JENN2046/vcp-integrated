@@ -59,7 +59,7 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
  * @param {string} rawHtml - 经过marked.parse()处理的原始HTML。
  * @param {string} messageId - 消息ID。
  */
-    function setContentAndProcessImages(contentDiv, rawHtml, messageId, nativeStickerFiles) {
+    function setContentAndProcessImages(contentDiv, rawHtml, messageId, nativeStickerFiles, interact) {
     if (!imageHandlerRefs) throw new Error('ImageHandler is not initialized');
     cleanupContent(contentDiv);
     cleanupChatMedia(contentDiv);
@@ -86,9 +86,22 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
         img.style.cursor = 'pointer';
         img.title = `点击在新窗口预览\n右键可复制图片`;
         
-        const onClick = (e) => {
+        const sticker = nativeStickerFiles?.find(entry => entry.file === img.getAttribute('src'));
+        const verify = reason => sticker && interact?.({
+            reason, wrapper:img, messageId, sticker:sticker.src,
+            attachment:{hash:sticker.hash,src:sticker.file},
+            refresh(file) { src = img.src = file; }
+        });
+        if (sticker && interact) {
+            const retry = () => { void verify('resource-error'); };
+            img.addEventListener('error', retry, {once:true});
+            listenerDisposers.push(() => img.removeEventListener('error', retry));
+        }
+        const onClick = async (e) => {
             e.preventDefault(); // The viewer handles this click, including images inside anchors.
             e.stopPropagation();
+            const pending = verify('open');
+            if (pending && await pending) return;
             const currentTheme = contentDiv.ownerDocument.body.classList.contains('light-theme') ? 'light' : 'dark';
             transport.openImageViewer({
                 ...describeImage(img, img.currentSrc || img.src || src),

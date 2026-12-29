@@ -1907,7 +1907,9 @@ test('TimeGrain: ordinary chat and owner wake share native interests across rest
         engine.tick();
         await wait(()=>works().length===2 && item().outcome==='quiet','one floor');
     }finally{clock.mock.restore();}
-    assert.equal(item().event,undefined);
+    assert.equal(item().event.cause,'floor');
+    assert.notEqual(item().event.key,event.key);
+    assert.equal(item().event.at-item().last.at,48*3600000);
     assert.equal(works().length,2);
     const context=JSON.parse(provider.calls[6].messages[0].content.split('\n').at(-1));
     assert.equal(context.trigger,'floor');
@@ -1916,23 +1918,39 @@ test('TimeGrain: ordinary chat and owner wake share native interests across rest
     assert.doesNotMatch(context.timeGrain,/记录速查/);
     assert.equal(context.interests,undefined);
 });
-test('TimeGrain: startup recovers a missing floor only from an exact settled natural end',async t=>{
-    const env=await personalProject(t,['本次结束']);
+for(const [choice,reply] of [['done','本次结束'],['quiet',quiet]]){
+test('TimeGrain: recover one missing floor only from an exact settled switch receipt / '+choice,async t=>{
+    const env=await personalProject(t,[reply]);
     const toggle=await activitySwitch(env.f,env.a);
     await toggle(true,0);
-    await wait(()=>env.item().outcome,'done');
-    const activity=env.f.core.commitments.progress.activity;
+    await wait(()=>env.item().outcome,'settled');
     const {event,...legacy}=env.item();
+    assert.equal(legacy.outcome,choice);
     assert.equal(event.cause,'floor');
-    // Older releases kept the completion but did not yet schedule a floor.
+    assert.equal(event.at,legacy.last.at+48*3600000);
+    assert.notEqual(event.key,legacy.last.key);
+    assert.match(env.provider.calls[0].messages[0].content,/安静结束本次活动/);
+    const activity=env.f.core.commitments.progress.activity;
+    // An inconsistent activity record must never turn an old Work into a wake.
+    for(const wrong of [{...legacy,last:{...legacy.last,at:legacy.last.at+1}},
+        {...legacy,outcome:'unknown'},{...legacy,state:'paused'}]){
+        activity.save(wrong);
+        activity.restoreFloor();
+        assert.equal(env.item().event,undefined);
+    }
     activity.save(legacy);
     await env.restart();
-    assert.deepEqual(env.item().event,event);
+    assert.deepEqual(env.item(),{...legacy,event});
     await env.restart();
-    assert.deepEqual(env.item().event,event);
+    assert.deepEqual(env.item(),{...legacy,event});
+    await toggle(false,legacy.version);
+    await env.restart();
+    assert.equal(env.item().state,'paused');
+    assert.equal(env.f.core.commitments.progress.activity.next(),Infinity);
     assert.equal(env.works().length,1);
     assert.equal(env.provider.calls.length,1);
 });
+}
 test('TimeGrain: inspect before and after a write in one autonomous turn',async t=>{
     const list=nativeCall('TimeGrain',{command:'interest',action:'list'});
     const env=await personalProject(t,[list,nativeCall('TimeGrain',{command:'interest',action:'add',topic:'木棉'}),list,quiet]);
