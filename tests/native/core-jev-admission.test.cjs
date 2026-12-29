@@ -207,6 +207,14 @@ test('Core group decision credential and actual native client transport are inde
     assert.equal(calls.length,1);
     assert(calls[0].groupCredential);
     assert.equal(calls[0].body.model,'group-fixture');
+    process.env.VCP_CORE_JEV_MODEL='gemini-decision-2';
+    await configuredJev().decide('Synthetic group state',{vote:{type:'noul',instructions:'Continue?'}},{maxRetries:0});
+    assert.equal(calls[1].body.input,'Synthetic group state');
+    assert.equal(calls[1].body.state,undefined);
+    assert(calls[1].groupCredential);
+    delete process.env.VCP_CORE_JEV_URL;
+    assert.equal(configuredJev(),null,'no implicit decision endpoint');
+    assert.equal(calls.length,2);
     const admit=coreJevToolAdmission({planner,pluginManager:{plugins:new Map()},assertCurrent(){}});
     assert.throws(()=>admit([name]),{code:'CORE_JEV_TOOL_NOT_ADMITTED'});
 });

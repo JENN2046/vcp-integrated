@@ -122,6 +122,12 @@ VCP_NATIVE_PLUGIN_STATE_DIR 使用原来的私有状态目录。预演核对通�
 
 已有私有信任目录可单独放置仅属主可读写的 jev.env。仅接受官方 TypeSafe 的 VCP_CORE_JEV_PROVIDER、VCP_CORE_JEV_URL、VCP_CORE_JEV_MODEL 和 VCP_CORE_JEV_API_KEY 四项。不要放进发布包或插件环境。配置后从部署机器做一次实际判断验证，不能用加载成功代替服务可用。该配置不改变第三方实验开关、工具清单和执行权限。
 
+私有凭据模式沿用原生 JEV_PROXY_URL。启动时优先采用进程中的同名设置，否则读取服务端 config.env，留空保持直连。只作用于 JEV 的单独连接，不继承全局 HTTP_PROXY 或 HTTPS_PROXY。私有模式下调用方不能覆盖目的地、代理或密钥。配置无效时启动检查失败，代理不可达时不会自动换路重发。状态仅显示是否启用了代理。按服务商支持的访问范围使用。
+
+群聊沿用独立设置和原生编排，服务端统一由 modules/jevClient.js 处理决策协议。使用 Gemini Decision 模型时须提供完整的决策接口地址，不能使用默认的 TypeSafe 地址代替。此项不会自动启用群聊、工具或图片采集。无桌面包需要携带 Groupmodules/jevGroupSessionOrchestrator.js 及 modes/jevDecisionMode.js，统一装配时会核验这条路径。
+
+本次定向继承 [VCPToolBox 03c5697d](https://github.com/lioensky/VCPToolBox/blob/03c5697d84ba9655f975fc79e6f9247f6ac3e3f2/modules/jevClient.js) 的决策协议、显式图片参数、上下文估算及对应离线用例。保留私有凭据、错误脱敏和审批边界。未推进整仓继承基准。
+
 ### 匿名公开检索出口
 
 默认直连。需要代理时在 Core 的进程环境设置 VCP_PUBLIC_SEARCH_PROXY（例如 http://127.0.0.1:7890），并在 VCP_PUBLIC_SEARCH_PROXY_ORIGINS 中填写需代理的检索服务 HTTPS 来源，多个来源用英文逗号隔开。按完整来源精确匹配，不带路径、末尾斜杠或通配符。空列表保持全部直连。不向整个 Core 设置 HTTPS_PROXY。
