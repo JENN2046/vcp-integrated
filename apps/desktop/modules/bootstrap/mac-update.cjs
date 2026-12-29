@@ -8,7 +8,7 @@ const { spawn, execFile } = require('node:child_process');
 const run = require('node:util').promisify(execFile);
 const { acquireUpdateLock, checkStagingCapacity } = require('./update-manager');
 const { resolveStateRoot } = require('./launch-protocol');
-const { profileProof } = require('./mac-profile.cjs');
+const { profileProof, keychainTiming } = require('./mac-profile.cjs');
 const { resolveContainedPath, validateRuntimePolicy, NATIVE_MODULES } = require('./runtime-closure');
 const { verifyPackagedCdsAuthority, verifyPackagedRuntime } = require('./packed-runtime');
 
@@ -29,6 +29,21 @@ async function sha256(file) {
     return hash.digest('hex');
 }
 
+// Mirror Electron's macOS main-process helper lookup. A correctly signed
+// renamed bundle can still trap before JS and the keychain handshake start.
+function checkElectronHelper(contents, bundleName) {
+    const found = ['Electron', bundleName].some(name => {
+        if (!name || name.includes('/')) return false;
+        const helper = name + ' Helper';
+        const file = path.join(contents, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);
+        try {
+            fs.accessSync(file, fs.constants.X_OK);
+            return fs.statSync(file).isFile();
+        } catch { return false; }
+    });
+    check(found, '找不到与应用名称匹配的 Electron Helper，不能启动此版本。');
+}
+
 async function verifyApp(bundle, expectedId, arch) {
     const contents = path.join(bundle, 'Contents');
     const resourcesDirectory = path.join(contents, 'Resources');
@@ -40,6 +55,8 @@ async function verifyApp(bundle, expectedId, arch) {
     await run('/usr/bin/codesign', ['--verify', '--strict', '--deep', bundle]);
     const { stdout } = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', path.join(contents, 'Info.plist')]);
     check(stdout.trim() === expectedId, '应用标识不一致。');
+    const name = await run('/usr/bin/plutil', ['-extract', 'CFBundleName', 'raw', path.join(contents, 'Info.plist')]);
+    checkElectronHelper(contents, name.stdout.trim());
     const manifest = JSON.parse(fs.readFileSync(path.join(resourcesDirectory, 'vcp-runtime-closure.json'), 'utf8'));
     check(manifest.platform === 'darwin' && manifest.arch === arch && /^[a-f0-9]{40}$/.test(manifest.buildId), '平台、架构或构建编号不匹配。');
     check(validateRuntimePolicy(manifest).ok, '运行闭包策略不匹配。');
@@ -70,6 +87,16 @@ async function verifyApp(bundle, expectedId, arch) {
     return manifest.buildId;
 }
 
+// Both the menu and the worker check the same pair. The worker also pins
+// the two revisions selected before quit against changes during handoff.
+async function verifyUpdatePair({ installed, candidate, expectedId, arch = process.arch, current, next }, verify = verifyApp) {
+    const target = await verify(candidate, expectedId, arch);
+    const source = await verify(installed, expectedId, arch);
+    check(target !== source, '当前已经是这个版本。');
+    check((current === undefined && next === undefined) || (current === source && next === target), 'Build changed');
+    return { current: source, next: target };
+}
+
 async function stage({ installed, archive, digest, expectedId, arch, unpack, verify = verifyApp }) {
     const parent = path.dirname(installed);
     const stat = fs.lstatSync(archive);
@@ -89,9 +116,7 @@ async function stage({ installed, archive, digest, expectedId, arch, unpack, ver
         const apps = fs.readdirSync(dir).filter(file => file.endsWith('.app'));
         check(apps.length === 1, '归档必须包含一个应用。');
         const candidate = path.join(dir, apps[0]);
-        const next = await verify(candidate, expectedId, arch);
-        const current = await verify(installed, expectedId, arch);
-        check(next !== current, '当前已经是这个版本。');
+        const { current, next } = await verifyUpdatePair({ installed, candidate, expectedId, arch }, verify);
         fs.unlinkSync(copy);
         return { installed, candidate, temp, current, next, expectedId };
     } catch (error) {
@@ -178,10 +203,10 @@ async function checkStartup({ profile, nativeSyncLifecycle, chatDataService, bui
         const session = await runtime?.getSessionStatus?.();
         check(session?.authenticated && session.read, '原有设备尚未恢复认证。');
         const signer = runtime.dailySigner?.();
-        return { pairedCore: 'authenticated', ...(signer && {
+        return { pairedCore: 'authenticated', ...keychainTiming(), ...(signer && {
             dailySigner: signer.revokeOnly ? 'revoke-only' : signer.fingerprint ? 'enrolled' : 'unregistered'
         }) };
     }
     return {};
 }
-module.exports = { localUpdateMenu, verifyApp, parseDigest, stage, sha256, checkStartup };
+module.exports = { localUpdateMenu, checkElectronHelper, verifyApp, verifyUpdatePair, parseDigest, stage, sha256, checkStartup };

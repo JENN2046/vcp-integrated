@@ -112,7 +112,7 @@ test('quit-to-launch handoff rejects device loss, silent rebinding or credential
 });
 
 test('Mac update reports only live, matching keychain access and clears progress even on failure', t => {
-    const {duringKeychainAccess}=require('../modules/bootstrap/mac-profile.cjs');
+    const {duringKeychainAccess,keychainTiming}=require('../modules/bootstrap/mac-profile.cjs');
     const {keychainPending}=require('../modules/bootstrap/mac-update-worker.cjs');
     const {home}=fixture(t);
     const id='mac-upgrade-test', build='1'.repeat(40);
@@ -127,7 +127,18 @@ test('Mac update reports only live, matching keychain access and clears progress
     };
     assert.equal(duringKeychainAccess(read,env,'darwin'),42);
     assert.equal(keychainPending(home,id,build),false);
+    const timing=keychainTiming(env);
+    assert.deepEqual(Object.keys(timing),['keychainAccessMs','keychainAccessCount']);
+    assert.equal(timing.keychainAccessCount,1);
+    assert.ok(Number.isSafeInteger(timing.keychainAccessMs) && timing.keychainAccessMs>=0);
+    assert.deepEqual(keychainTiming({...env,VCPCHAT_BOOTSTRAP_OPERATION_ID:'mac-upgrade-another'}),{});
     assert.throws(()=>duringKeychainAccess(()=>{read();throw Error('cancelled');},env,'darwin'),/cancelled/);
+    assert.equal(keychainTiming(env).keychainAccessCount,2);
+    assert.ok(keychainTiming(env).keychainAccessMs >= timing.keychainAccessMs);
+    const next={...env,VCPCHAT_BOOTSTRAP_OPERATION_ID:'mac-upgrade-next'};
+    duringKeychainAccess(()=>42,next,'darwin');
+    assert.equal(keychainTiming(next).keychainAccessCount,1);
+    assert.deepEqual(keychainTiming(env),{});
     assert.deepEqual(fs.readdirSync(home),[]);
     for(const platform of ['linux','win32'])duringKeychainAccess(()=>assert.deepEqual(fs.readdirSync(home),[]),env,platform);
 });
@@ -156,4 +167,34 @@ test('Mac readiness reports live session and enrollment status without identifie
     assert.deepEqual(await check(session,null),{pairedCore:'authenticated'});
     assert.deepEqual(await check(session,{revokeOnly:true}),{pairedCore:'authenticated',dailySigner:'revoke-only'});
     await assert.rejects(check({authenticated:false},{}),/尚未恢复认证/);
+});
+
+test('Mac menu and installed worker pin both signed versions across normal quit', async ()=>{
+    const {verifyUpdatePair}=require('../modules/bootstrap/mac-update.cjs');
+    const plan={installed:'live',candidate:'staged',expectedId:'daily',current:'A',next:'B'};
+    const verify=async (dir,id,arch)=>{
+        assert.equal(id,'daily');
+        assert.equal(arch,process.arch);
+        return dir==='live'?'A':'B';
+    };
+    assert.deepEqual(await verifyUpdatePair(plan,verify),{current:'A',next:'B'});
+    await assert.rejects(verifyUpdatePair({...plan,current:'C'},verify),/Build changed/);
+    await assert.rejects(verifyUpdatePair({...plan,next:'C'},verify),/Build changed/);
+    await assert.rejects(verifyUpdatePair(plan,async ()=>'A'),/已经/);
+});
+
+test('Mac update catches a renamed bundle with a missing Electron helper before quit', t => {
+    const {checkElectronHelper} = require('../modules/bootstrap/mac-update.cjs');
+    const {home} = fixture(t);
+    function install(name) {
+        const helper = name + ' Helper';
+        const dir = path.join(home, 'Frameworks', helper + '.app', 'Contents', 'MacOS');
+        fs.mkdirSync(dir, {recursive:true});
+        fs.writeFileSync(path.join(dir, helper), '', {mode:0o755});
+    }
+    install('Original');
+    checkElectronHelper(home, 'Original');
+    assert.throws(() => checkElectronHelper(home, 'Renamed'), /Electron Helper/);
+    install('Electron');
+    checkElectronHelper(home, 'Renamed');
 });

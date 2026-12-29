@@ -51,7 +51,7 @@ for row in rows:
 asar = repo/'apps/desktop/node_modules/@electron/asar'
 shutil.copy(asar/'lib/pickle.js', out/'pickle.cjs')
 shutil.copy(asar/'LICENSE.md', out/'asar-LICENSE.md')
-for name in ['stage.cjs', 'verify.cjs', 'signing.cjs']:
+for name in ['stage.cjs', 'apply.cjs', 'verify.cjs', 'signing.cjs']:
     (out/name).write_bytes(git('show', target + ':scripts/daily-mac/' + name))
 (out/'abi.cjs').write_bytes(git('show', target + ':scripts/verify-packed-desktop-abi.cjs'))
 print(target, len(patch), 'desktop changes')
