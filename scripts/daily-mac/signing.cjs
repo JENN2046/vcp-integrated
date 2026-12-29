@@ -64,6 +64,14 @@ function signingPlan(source, {fingerprint, rehearsal = false, execute = run} = {
     return {mode:adhoc?'first-signature':'continuity',signer};
 }
 
+// Apple development builds must satisfy the Mac development chain as
+// well as the installed leaf. A common team alone cannot replace the signer.
+const macDevelopment = 'anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.1] and certificate leaf[field.1.2.840.113635.100.6.1.12]';
+function verifyAppleDevelopment(bundle, signer, execute=run) {
+    if (!/^[A-F0-9]{40}$/.test(signer) || !matches(bundle, macDevelopment+' and '+leaf(signer), execute))
+        throw Error('MAC_DEVELOPMENT_SIGNER_MISMATCH');
+}
+
 function signCandidate(source, candidate, plan, execute=run) {
     if (fs.realpathSync(source)===fs.realpathSync(candidate)) throw Error('Never sign the installed application in place');
     execute('codesign', ['--force','--sign',plan.signer,candidate]);
@@ -76,9 +84,10 @@ function verifyCandidateSigner(source, candidate, plan, execute=run) {
     if (!matches(candidate, 'identifier "' + id + '" and ' + leaf(plan.signer), execute))
         throw Error('Unexpected candidate signer');
     if (plan.mode==='continuity') {
+        if (matches(source, macDevelopment, execute)) verifyAppleDevelopment(candidate, plan.signer, execute);
         // Check the actual prior designated requirement, not just the bundle ID.
         const dr=execute('codesign',['-d','-r-',source]).match(/^#?\s*designated => (.+)$/m)?.[1];
         if (!dr || !matches(candidate,dr,execute)) throw Error('MAC_SIGNER_CONTINUITY_FAILED');
     }
 }
-module.exports={signingPlan,signCandidate,verifyCandidateSigner};
+module.exports={signingPlan,signCandidate,verifyCandidateSigner,verifyAppleDevelopment};

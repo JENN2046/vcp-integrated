@@ -42,3 +42,11 @@ test('matching an untrusted identity by name alone cannot authorize a build',()=
     };
     assert.throws(()=>signingPlan('installed',{execute,fingerprint:fp}),/MAC_SIGNER_REQUIRED/);
 });
+test('Mac Apple Development checks the pinned leaf and the issuing chain together',()=>{
+    const {verifyAppleDevelopment}=require('./signing.cjs');
+    verifyAppleDevelopment('probe',fp,host());
+    assert.throws(()=>verifyAppleDevelopment('probe',other,host()),/SIGNER_MISMATCH/);
+    assert.throws(()=>verifyAppleDevelopment('probe',fp,(tool,args)=>{
+        if(args.some(a=>a.includes('anchor apple generic') && a.includes('100.6.1.12') && a.includes(fp)))throw Error('bad chain');
+    }),/SIGNER_MISMATCH/);
+});
