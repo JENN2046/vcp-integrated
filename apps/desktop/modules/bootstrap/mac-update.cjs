@@ -70,6 +70,16 @@ async function verifyApp(bundle, expectedId, arch) {
     return manifest.buildId;
 }
 
+// Both the menu and the worker check the same pair. The worker also pins
+// the two revisions selected before quit against changes during handoff.
+async function verifyUpdatePair({ installed, candidate, expectedId, arch = process.arch, current, next }, verify = verifyApp) {
+    const target = await verify(candidate, expectedId, arch);
+    const source = await verify(installed, expectedId, arch);
+    check(target !== source, '当前已经是这个版本。');
+    check((current === undefined && next === undefined) || (current === source && next === target), 'Build changed');
+    return { current: source, next: target };
+}
+
 async function stage({ installed, archive, digest, expectedId, arch, unpack, verify = verifyApp }) {
     const parent = path.dirname(installed);
     const stat = fs.lstatSync(archive);
@@ -89,9 +99,7 @@ async function stage({ installed, archive, digest, expectedId, arch, unpack, ver
         const apps = fs.readdirSync(dir).filter(file => file.endsWith('.app'));
         check(apps.length === 1, '归档必须包含一个应用。');
         const candidate = path.join(dir, apps[0]);
-        const next = await verify(candidate, expectedId, arch);
-        const current = await verify(installed, expectedId, arch);
-        check(next !== current, '当前已经是这个版本。');
+        const { current, next } = await verifyUpdatePair({ installed, candidate, expectedId, arch }, verify);
         fs.unlinkSync(copy);
         return { installed, candidate, temp, current, next, expectedId };
     } catch (error) {
@@ -184,4 +192,4 @@ async function checkStartup({ profile, nativeSyncLifecycle, chatDataService, bui
     }
     return {};
 }
-module.exports = { localUpdateMenu, verifyApp, parseDigest, stage, sha256, checkStartup };
+module.exports = { localUpdateMenu, verifyApp, verifyUpdatePair, parseDigest, stage, sha256, checkStartup };

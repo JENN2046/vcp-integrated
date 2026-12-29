@@ -161,3 +161,17 @@ test('Mac readiness reports live session and enrollment status without identifie
     assert.deepEqual(await check(session,{revokeOnly:true}),{pairedCore:'authenticated',dailySigner:'revoke-only'});
     await assert.rejects(check({authenticated:false},{}),/尚未恢复认证/);
 });
+
+test('Mac menu and installed worker pin both signed versions across normal quit', async ()=>{
+    const {verifyUpdatePair}=require('../modules/bootstrap/mac-update.cjs');
+    const plan={installed:'live',candidate:'staged',expectedId:'daily',current:'A',next:'B'};
+    const verify=async (dir,id,arch)=>{
+        assert.equal(id,'daily');
+        assert.equal(arch,process.arch);
+        return dir==='live'?'A':'B';
+    };
+    assert.deepEqual(await verifyUpdatePair(plan,verify),{current:'A',next:'B'});
+    await assert.rejects(verifyUpdatePair({...plan,current:'C'},verify),/Build changed/);
+    await assert.rejects(verifyUpdatePair({...plan,next:'C'},verify),/Build changed/);
+    await assert.rejects(verifyUpdatePair(plan,async ()=>'A'),/已经/);
+});

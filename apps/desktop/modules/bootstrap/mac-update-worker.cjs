@@ -9,7 +9,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { acquireUpdateLock, checkPromotedVersion } = require('./update-manager');
 const { createOperationId, readReadyRecord, writeJsonAtomic } = require('./launch-protocol');
 const { profileProof } = require('./mac-profile.cjs');
-const { verifyApp } = require('./mac-update.cjs');
+const { verifyUpdatePair } = require('./mac-update.cjs');
 
 function alive(pid) {
     try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
@@ -103,9 +103,7 @@ async function runWorker(plan) {
         while (alive(plan.parent) && Date.now() < end) await delay(250);
         if (alive(plan.parent)) throw new Error('Parent still running');
         lock = acquireUpdateLock(plan.stateRoot);
-        for (const [dir, expected] of [[plan.installed, plan.current], [plan.candidate, plan.next]]) {
-            if (await verifyApp(dir, plan.expectedId, process.arch) !== expected) throw new Error('Build changed');
-        }
+        await verifyUpdatePair({ ...plan, arch: process.arch });
         if (profileProof(plan.profile) !== plan.proof) throw new Error('Profile changed');
         const promoted = await promote(plan);
         result.health = promoted.health;

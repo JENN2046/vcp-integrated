@@ -69,6 +69,10 @@ function signCandidate(source, candidate, plan, execute=run) {
     execute('codesign', ['--force','--sign',plan.signer,candidate]);
     execute('codesign', ['--verify','--deep','--strict',candidate]);
     if (plan.mode==='rehearsal') return;
+    verifyCandidateSigner(source, candidate, plan, execute);
+}
+
+function verifyCandidateSigner(source, candidate, plan, execute=run) {
     if (!matches(candidate, 'identifier "' + id + '" and ' + leaf(plan.signer), execute))
         throw Error('Unexpected candidate signer');
     if (plan.mode==='continuity') {
@@ -77,4 +81,4 @@ function signCandidate(source, candidate, plan, execute=run) {
         if (!dr || !matches(candidate,dr,execute)) throw Error('MAC_SIGNER_CONTINUITY_FAILED');
     }
 }
-module.exports={signingPlan,signCandidate};
+module.exports={signingPlan,signCandidate,verifyCandidateSigner};
