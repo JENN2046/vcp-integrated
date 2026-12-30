@@ -113,8 +113,18 @@ test('001 compare real and linked image roots through admin, paired client and p
     const canvas=createCanvas(4,4);
     canvas.getContext('2d').fillRect(0,0,4,4);
     for(const ext of ['png','jpeg']) fs.writeFileSync(images+'/sample/x.'+ext,canvas.toBuffer('image/'+ext));
-    app.get('/admin_api/emojis/list',(_,res)=>res.json({success:true,data:{sample:['x.png','x.jpeg']}}));
-    app.use('/admin_api',require(admin+'/emojis')({}));
+    process.env.VCP_EMOJI_LIST_DIR=root+'/lists';
+    fs.mkdirSync(root+'/lists');
+    fs.writeFileSync(root+'/lists/sample.txt','x.png|x.jpeg');
+    const router=require(admin+'/emojis');
+    delete process.env.VCP_EMOJI_IMAGE_ROOT;
+
+    const ordinary=router({});
+    process.env.VCP_EMOJI_IMAGE_ROOT=root+'/assets';
+    let handler=ordinary;
+    const approved=router({});
+    app.use('/admin_api',(req,res,next)=>handler(req,res,next));
+    delete process.env.VCP_EMOJI_IMAGE_ROOT;
     const origin=await listen(t,app);
     const runtime={beginPairedAdmin:async()=>({origin,expiresAt:Date.now()+60000,assertCurrent(){},cookie:'synthetic'})};
     const pairedApps=require(D+'/modules/services/pairedDesktopApps.cjs').createPairedApps({
@@ -141,15 +151,29 @@ test('001 compare real and linked image roots through admin, paired client and p
         if(linked) {
             fs.renameSync(images,root+'/assets');
             fs.symlinkSync(root+'/assets',images,'dir');
+            const denied=await pairedApps.request('/emojis/file?path=sample/x.png');
+            assert.equal(denied.ok,false);
+            await denied.body.cancel();
+            handler=approved;
         }
         for(const entry of entries) {
             for(const variant of ['','&variant=thumb&size=64']) {
                 const route='/emojis/file?path='+encodeURIComponent('sample/'+entry.filename)+variant;
                 const label=[linked,entry.filename,variant].join('/');
-                await observe(await fetch(origin+'/admin_api'+route),'admin/'+label,linked?500:200);
-                await observe(await pairedApps.request(route),'paired/'+label,linked?500:200);
+                await observe(await fetch(origin+'/admin_api'+route),'admin/'+label,200);
+                await observe(await pairedApps.request(route),'paired/'+label,200);
             }
-            await observe(await protocol({url:entry.url}),'protocol/'+linked+'/'+entry.filename,linked?404:200);
+            await observe(await protocol({url:entry.url}),'protocol/'+linked+'/'+entry.filename,200);
         }
     }
+    fs.symlinkSync(images+'/sample/x.png',images+'/sample/linked.png');
+    const nested=await pairedApps.request('/emojis/file?path=sample/linked.png');
+    assert.equal(nested.ok,false);
+    await nested.body.cancel();
+    fs.unlinkSync(images);
+    fs.mkdirSync(root+'/other');
+    fs.symlinkSync(root+'/other',images,'dir');
+    const changed=await pairedApps.request('/emojis/file?path=sample/x.png');
+    assert.equal(changed.status,404);
+    await changed.body.cancel();
 });
