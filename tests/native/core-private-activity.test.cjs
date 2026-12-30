@@ -208,6 +208,7 @@ test('a temporary read losing filesystem access cannot expose its title in nativ
     await act(grant(650));
     const src=item().policy.directory+'/'+marker+'.md';
     fs.writeFileSync(src,'ephemeral-'+marker,{mode:0o600});
+    const sourceCall=t.mock.method(require(BOX+'/Plugin/R3Source/index.cjs'),'processToolCall');
     const log=[];
     for(const level of ['error','log','warn'])t.mock.method(console,level,(...args)=>log.push(require('node:util').format(...args)));
     provider.setReply((body,res)=>{
@@ -216,7 +217,11 @@ test('a temporary read losing filesystem access cannot expose its title in nativ
     });
     try{await wait(()=>item().outcome,'lookup failure');}
     finally{fs.chmodSync(src,0o600);}
-    assert.ok(log.some(line=>line.includes('ACTIVITY_SOURCE_UNAVAILABLE')));
+    // The native caller gets the precise reason. Ordinary logs get only safe execution metadata.
+    assert.equal(sourceCall.mock.callCount(),1);
+    await assert.rejects(sourceCall.mock.calls[0].result,{code:'ACTIVITY_SOURCE_UNAVAILABLE',message:'ACTIVITY_SOURCE_UNAVAILABLE'});
+    assert.ok(log.some(line=>line.includes('tool=R3Source stage=execute code=TOOL_EXECUTION_FAILED')));
+    assert.ok(!log.some(line=>line.includes('ACTIVITY_SOURCE_UNAVAILABLE')));
     assert.ok(!log.some(line=>line.includes(marker)));
     assert.ok(!JSON.stringify([events,works(),item()]).includes(marker));
     assert.notEqual(item().outcome,'quiet');
