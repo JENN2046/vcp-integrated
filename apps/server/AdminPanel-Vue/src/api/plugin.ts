@@ -81,7 +81,7 @@ export const pluginApi = {
   // a reopened editor after a write, or populate either cache with this read.
   async readConfigSnapshot(): Promise<PluginInfo[]> {
     return normalizePluginList(await requestWithUi<PluginListResponse | PluginInfo[]>(
-      { url: "/admin_api/plugins", retry: { maxRetries: 0 } },
+      { url: "/admin_api/plugins", query: { settled: 1 }, retry: { maxRetries: 0 } },
       { showLoader: false, suppressErrorMessage: true }
     ));
   },

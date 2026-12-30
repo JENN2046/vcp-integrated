@@ -57,6 +57,9 @@ for (const scenario of ['switch','unconfirmed','draft','reopen']) {
     else await store.loadPluginConfig('Alpha')
     expect(store.statusMessage).toBe('')
     expect(store.configEntries[0].value).toBe('committed')
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({
+      url: '/admin_api/plugins', query: {settled: 1}, retry: {maxRetries: 0}
+    })
     expect(request.mock.calls.filter(([r]) => r.method === 'POST')).toHaveLength(1)
   })
 }

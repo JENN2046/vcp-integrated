@@ -218,3 +218,49 @@ test('001 compare real and linked image roots through admin, paired client and p
     assert.equal(changed.status,404);
     await changed.body.cancel();
 });
+
+test('002 reopened list waits for a queued save even after disconnect', {timeout:10000}, async t=>{
+    const root=temp(t);
+    process.env.VCP_NATIVE_PLUGIN_STATE_DIR=root;
+    const state=require(S+'/modules/nativePluginState');
+    const mf=JSON.parse(fs.readFileSync(S+'/Plugin/FileOperator/plugin-manifest.json.block'));
+    await state.write('FileOperator',{name:mf.name,enabled:false,contract:state.contract(mf),configText:'ALLOWED_DIRECTORIES='});
+    const express=require('express'), app=express();
+    const entered=Promise.withResolvers(), release=Promise.withResolvers();
+    const original=state.write;
+    let complete=false, writes=0, disconnect;
+    t.mock.method(state,'write',async (...args)=>{
+        writes++;
+        disconnect();
+        await release.promise;
+        await original(...args);
+        complete=true;
+    });
+    app.use(express.json(),(req,res,next)=>{
+        if(req.method==='POST') disconnect=()=>res.destroy();
+        if(req.query.settled==='1') entered.resolve();
+        next();
+    });
+    app.use(require(S+'/routes/admin/plugins')({pluginManager:{plugins:new Map()}}));
+    const origin=await listen(t,app);
+    const content='ALLOWED_DIRECTORIES='+root;
+    try {
+        await assert.rejects(fetch(origin+'/plugins/'+mf.name+'/config',{method:'POST',
+            headers:{'content-type':'application/json'},body:JSON.stringify({content})}));
+        const result=fetch(origin+'/plugins?settled=1');
+        await entered.promise;
+        // Ordinary navigation remains usable while the editor waits.
+        const nav=await fetch(origin+'/plugins');
+        await nav.arrayBuffer();
+        assert.equal(nav.status,200);
+        assert.equal(complete,false);
+        release.resolve();
+        const res=await result;
+        assert.equal(res.headers.get('cache-control'),'no-store');
+        const rows=await res.json();
+        const item=(rows.plugins||rows).find(row=>row.manifest.name===mf.name);
+        assert.equal(item.configEnvContent,content);
+        assert.equal(complete,true);
+        assert.equal(writes,1);
+    } finally { release.resolve(); }
+});

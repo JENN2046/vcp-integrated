@@ -166,6 +166,12 @@ module.exports = function(options) {
     // GET plugin list
     router.get('/plugins', async (req, res) => {
         try {
+            // A disconnected writer may still be saving or restoring the old state.
+            // Only reopened editors need this barrier. Keep navigation independent.
+            if (req.query.settled === '1') {
+                res.set('Cache-Control', 'no-store');
+                await pendingMutation;
+            }
             const pluginDataMap = new Map();
             const PLUGIN_DIR = path.join(__dirname, '..', '..', 'Plugin');
 
