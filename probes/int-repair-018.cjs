@@ -31,3 +31,26 @@ test('018 verified delegation keeps the reported blocker visible',async()=>{
     assert.match(lines,/ReadCode 未发起/);
     assert.match(lines,/目标.*待核对/);
 });
+
+test('018 real Linux producer returns numeric 0 and 127, legacy ambiguous results remain unknown',t=>{
+    const fs=require('node:fs'),path=require('node:path');
+    const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'receipt018-'));
+    const previous=process.env.VCP_PLUGIN_DATA_DIR;
+    process.env.VCP_PLUGIN_DATA_DIR=root;
+    t.after(()=>{
+        if(previous===undefined) delete process.env.VCP_PLUGIN_DATA_DIR;
+        else process.env.VCP_PLUGIN_DATA_DIR=previous;
+        fs.rmSync(root,{recursive:true,force:true});
+    });
+    const {taskStore}=require('../apps/server/Plugin/LinuxShellExecutor/core/TaskStore');
+    for(const code of [0,127]) {
+        const runId=require('node:crypto').randomUUID();
+        const script=taskStore.buildScript({runId,command:'exit '+code}).replaceAll('/tmp/vcp_',root+'/vcp_');
+        const result=require('node:child_process').spawnSync('/bin/bash',['-c',script],{cwd:root});
+        assert.equal(result.status,code);
+        const receipt=JSON.parse(fs.readFileSync(path.join(root,'vcp_'+runId+'.json'),'utf8'));
+        assert.equal(receipt.exit,code);
+        console.log('018 producer',typeof receipt.exit,receipt.exit);
+    }
+    for(const exitCodes of [[null,0],['0'],['127']]) assert.equal(linux.commandOutcome({exitCodes}),'unknown');
+});

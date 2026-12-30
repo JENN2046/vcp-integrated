@@ -48,3 +48,24 @@ test('packaged POSIX terminal includes its local module and GUI closure without 
  }
  for(const file of ['config.env','.env','reports/private.json'])assert.equal(packaged(prefix+file),false,file);
 });
+
+test('018 packaged terminal entries resolve the included receipt at their relative path', t=>{
+ const temp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'receipt-package-'));
+ t.after(()=>fs.rmSync(temp,{force:true,recursive:true}));
+ const shared='VCPDistributedServer/shared/commandReceipt.cjs';
+ const entries=['PowerShellExecutor/PowerShellExecutor.js','PTYShellExecutor/PTYShellExecutor.impl.js']
+    .map(name=>'VCPDistributedServer/Plugin/'+name);
+ for(const file of [shared,...entries]){
+   assert.ok(packaged(file),file);
+   assert.ok(pkg.build.asarUnpack.some(pattern=>minimatch(file,pattern)),file);
+   fs.mkdirSync(path.dirname(path.join(temp,file)),{recursive:true});
+   fs.copyFileSync(path.join(root,file),path.join(temp,file));
+   console.log('018 staged',file);
+ }
+ for(const entry of entries){
+   const source=fs.readFileSync(path.join(temp,entry),'utf8');
+   const spec=source.match(/require\(['"]([^'"]+commandReceipt\.cjs)['"]\)/)[1];
+   const render=require('node:module').createRequire(path.join(temp,entry))(spec);
+   assert.match(render('completed',{nativeExitCode:127}),/command=failed/);
+ }
+});
