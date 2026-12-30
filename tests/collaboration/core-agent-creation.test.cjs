@@ -44,7 +44,14 @@ test('Core Agent creation from mobile PWA preserves device scopes and a single c
     const repository = core.store.db;
     let loseReceipt = false, loseTopicReceipt = false, browser;
     const creations = [], topicCreations = [];
+    let failDirectoryAt = null;
+    const branchRequests = [], branchKeys = [];
     app.use((req, res, next) => {
+        if (req.path === '/mobile/api/session' && branchKeys.length === failDirectoryAt) {
+            failDirectoryAt = null;
+            // A follow-up error after a successful POST must not be treated as a rejected creation.
+            return res.status(404).json({ error: { code: 'CORE_TOPIC_NOT_FOUND' } });
+        }
         if (req.method === 'POST' && req.path.endsWith('/agent-creation')) {
             const original = res.json.bind(res);
             res.json = result => {
@@ -61,7 +68,10 @@ test('Core Agent creation from mobile PWA preserves device scopes and a single c
         if (req.method === 'POST' && req.path.endsWith('/topic-creation')) {
             const original = res.json.bind(res);
             res.json = result => {
-                if (result.key) topicCreations.push(result.key);
+                if (req.body?.branchFrom) {
+                    branchRequests.push(req.body);
+                    if (result.key) branchKeys.push(result.key);
+                } else if (result.key) topicCreations.push(result.key);
                 if (!result.key || !loseTopicReceipt) return original(result);
                 loseTopicReceipt = false;
                 res.set('Content-Type', 'application/json').set('Content-Length', '100');
@@ -209,13 +219,73 @@ test('Core Agent creation from mobile PWA preserves device scopes and a single c
             name: 'Injected', config: { model: 'other' } })).status, 400);
         assert.equal((await attempt(topicEndpoint, 'POST', { requestId: randomUUID(), sourceKey: createdKey,
             name: 'Stale session' }, true)).body.error.code, 'SUBMISSION_CONTEXT_CHANGED');
+        // Seed the real Core, never the browser's projection.
+        const write = (id, content) => core.store.insertMessage({ id, key: createdKey, role: 'user', content });
+        write('early', 'before the summary');
+        core.store.insertMessage({ key: createdKey, id: 'cp', role: 'user', content: 'Summary',
+            checkpoint: { kind: 'vchat-context-checkpoint', version: 1, checkpoint: 'Summary', diaries: [] } });
+        for (let i = 0; i < 11; i++) write('floor' + i, 'bounded-floor-' + i);
+        write('large', 'x'.repeat(50000));
+        // The other agent created above may otherwise be the default after a reload.
+        assert.equal((await attempt('/mobile/api/selection', 'POST', {key: createdKey})).status, 200);
+        await page.reload();
+        const anchor = id => '[data-message-id="' + id + '"] .message-branch-action';
+        const topicDialog = '[aria-labelledby="topic-creation-title"]';
+        const submit = () => page.click(topicDialog + ' button[type=submit]');
+        const openBranch = async id => {
+            await page.waitForSelector(anchor(id), { visible: true }).catch(async error => {
+                throw Error(JSON.stringify(await page.evaluate(() => ({
+                    agent: document.querySelector('.context-name')?.textContent,
+                    ids: [...document.querySelectorAll('#history article')].map(a => a.dataset.messageId),
+                    busy: document.querySelector('#message-text')?.disabled
+                }))), { cause: error });
+            });
+            await page.$eval(anchor(id), button => button.click());
+            await page.waitForSelector(topicDialog + '[open]');
+        };
+        const pending = () => page.evaluate(() => Object.keys(sessionStorage)
+            .filter(k => k.startsWith('vcp.mobile.topic-creation.v1:'))
+            .map(k => JSON.parse(sessionStorage.getItem(k))));
+        const count = () => repository.prepare('SELECT count(*) n FROM core_topics').get().n;
+        const before = count();
+        await openBranch('large');
+        const description = await page.$eval(topicDialog + ' p', el => el.textContent);
+        const refusal = page.waitForResponse(r => r.url().endsWith(topicEndpoint) && r.status() === 409);
+        await submit();
+        const response = await refusal;
+        const code = (await response.json()).error.code;
+        assert.equal(code, 'CORE_BRANCH_SOURCE_TOO_LARGE');
+        await page.waitForSelector(topicDialog + ' [role=alert]');
+        const alert = await page.$eval(topicDialog + ' [role=alert]', el => el.textContent);
+        t.diagnostic(JSON.stringify({ status: response.status(), code, description, alert, pending: (await pending()).length, created: count() - before }));
+        assert.equal(count(), before);
+        assert.deepEqual(await pending(), []);
+        assert.match(alert, /过大.*重新选择/);
+        assert.match(description, /截至.*有限.*压缩摘要/);
+        await page.click(topicDialog + ' button[type=button]');
+        // The same dialog must now accept another anchor even without a reload.
+        const firstMessage = repository.prepare('SELECT id FROM messages WHERE conversation_id=? ORDER BY ordinal LIMIT 1').get(createdKey);
+        await openBranch(firstMessage.id);
+        assert.equal(await page.$eval('#topic-creation-name', el => el.readOnly), false);
+        await submit();
+        await page.waitForFunction(() => document.querySelector('#history .history-progress')?.textContent.includes('继承'));
+        const short = await page.$eval('#history', el => el.textContent);
+        t.diagnostic((await page.$eval('#history .history-progress', el => el.textContent)).trim());
+        assert.match(short, /继承.*1 条/);
+        assert.match(short, /First manual message/);
+        assert.doesNotMatch(short, /未逐条|含压缩摘要|隔离模型回复/);
+        assert.equal(branchRequests[1].branchFrom.messageId, firstMessage.id);
+        assert.notEqual(branchRequests[0].requestId, branchRequests[1].requestId);
+        assert.equal(count(), before + 1);
+        await openList();
+        await page.click('[data-topic-key="' + createdKey + '"]');
+        await page.waitForSelector(anchor('large'));
         await page.type('#message-text', 'Draft for the original topic');
         await openList();
         await page.click('#new-topic');
         await page.type('#topic-creation-name', 'Follow-up topic');
         loseTopicReceipt = true;
-        const topicDialog = '[aria-labelledby="topic-creation-title"]';
-        await page.click(topicDialog + ' button[type=submit]');
+        await submit();
         await page.waitForFunction(selector => document.querySelector(selector + ' [role=alert]')?.textContent.includes('待确认'), {}, topicDialog);
         await page.reload();
         await page.waitForSelector('#conversation-navigation');
@@ -223,7 +293,7 @@ test('Core Agent creation from mobile PWA preserves device scopes and a single c
         await page.waitForFunction(() => document.querySelector('#new-topic')?.textContent.includes('核对'));
         assert.equal(topicCreations.length, 1);
         await page.click('#new-topic');
-        await page.click(topicDialog + ' button[type=submit]');
+        await submit();
         await page.waitForFunction(() => document.querySelector('.conversation-title strong')?.textContent === 'Follow-up topic');
         assert.deepEqual(topicCreations, [topicCreations[0], topicCreations[0]]);
         const [newKey] = topicCreations;
@@ -239,14 +309,42 @@ test('Core Agent creation from mobile PWA preserves device scopes and a single c
         await openList();
         await page.click('[data-topic-key="' + createdKey + '"]');
         await page.waitForFunction(() => document.querySelector('#message-text')?.value === 'Draft for the original topic');
-        await page.waitForSelector('article.user .message-branch-action', { visible: true });
-        await page.$eval('article.user .message-branch-action', button => button.click());
+        await openBranch('floor10');
         await page.waitForFunction(() => document.querySelector('#topic-creation-title')?.textContent === '创建分支');
         await page.$eval('#topic-creation-name', el => { el.value = 'Phone branch'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-        await page.click(topicDialog + ' button[type=submit]');
+        loseTopicReceipt = true;
+        await submit();
+        await page.waitForSelector(topicDialog + ' [role=alert]');
+        const [original] = await pending();
+        assert.equal(original.branchFrom.messageId, 'floor10');
+        assert.notEqual(original.requestId, branchRequests[0].requestId);
+        assert.equal(count(), before + 3);
+        await page.reload();
+        await page.waitForSelector(anchor('floor10'));
+        await openList();
+        await page.click('#new-topic');
+        assert.equal(await page.$eval('#topic-creation-name', el => el.readOnly), true);
+        failDirectoryAt = branchKeys.length + 1;
+        await submit();
+        await page.waitForSelector(topicDialog + ' [role=alert]');
+        assert.equal(failDirectoryAt, null);
+        assert.deepEqual(await pending(), [original]);
+        assert.match(await page.$eval(topicDialog + ' [role=alert]', el => el.textContent), /待确认/);
+        await submit();
         await page.waitForFunction(() => document.querySelector('.conversation-title strong')?.textContent === 'Phone branch' &&
-            document.querySelector('#history')?.textContent.includes('First manual message'));
+            document.querySelector('#history')?.textContent.includes('bounded-floor-10'));
+        assert.deepEqual(branchRequests.slice(2), [original, original, original]);
+        assert.deepEqual(branchKeys.slice(1), [branchKeys[1], branchKeys[1], branchKeys[1]]);
+        assert.deepEqual(await pending(), []);
+        assert.equal(count(), before + 3);
+        const history = await page.$eval('#history', el => el.textContent);
+        assert.doesNotMatch(history, /before the summary|First manual message/);
+        assert.equal(await page.$$eval('#history article', rows => rows.length), 12);
+        assert.match(history, /继承.*12 条.*含压缩摘要.*未逐条/);
         assert.equal(await page.$$eval('#history article.assistant', rows => rows.length), 0);
+        t.diagnostic(JSON.stringify({ bounded: (await page.$eval('#history .history-progress', el => el.textContent)).trim(),
+            branchAttempts: branchRequests.length - 2, distinctResults: new Set(branchKeys.slice(1)).size,
+            pending: (await pending()).length, created: count() - before }));
         assert.equal(provider.calls.length, 1);
 
 
