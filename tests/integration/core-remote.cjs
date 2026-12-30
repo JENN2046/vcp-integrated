@@ -99,6 +99,16 @@ exports.create = async (out, cert) => {
         context.env = { VCP_CORE_DATA_DIR: path.join(out, 'core'), VCP_CORE_REMOTE_ORIGIN: service.origin };
         await pair('A', 'desktop');
         await pair('B', 'desktop-reader');
+        // Hardware observers select the official topic before the first send.
+        // Provision only their synthetic definition, without reading a desktop profile.
+        if (interactive) {
+            const { itemType: ownerType, itemId: ownerId, topicId } = service.descriptors.A.preSubmit;
+            const created = await call('/core/api/personal/' + service.topics.preSubmit.id + '/definition', {
+                token: tokens.A, method: 'PUT', body: { ownerType, ownerId, topicId, name: 'Local topic', version: 0,
+                    config: { name: 'Synthetic local', model, systemPrompt: 'Reply in one short sentence.', streamOutput: true } }
+            });
+            assert.equal(created.status, 200);
+        }
     };
     context.run = async ({ clients: { A }, service, result, click, evalJs, waitUntil, start, stop, picture }) => {
         const descriptor = service.descriptors.A.preSubmit;
@@ -107,16 +117,9 @@ exports.create = async (out, cert) => {
         const mobile = '/mobile/api/core/personal/' + key;
         await click(A, '#agentList > li .agent-name', 'Synthetic local');
         await waitUntil(() => evalJs(A, "window.VCPStateChannels.get('conversation.current').get()?.topicId === 'local-topic'"), 'desktop configured native topic');
-        await waitUntil(async () => (await call(desktop + '/works', { token: tokens.A })).status === 200, 'official Core topic');
+        // A paired read must not publish local topics. In the ordinary flow, first send defines it.
+        assert.equal((await call(desktop + '/works', { token: tokens.A })).status, interactive ? 200 : 404);
         const checkPage = await service.checkMobile();
-        const missing = [await call(desktop + '/messages'), await call(mobile + '/messages'),
-            await call(desktop + '/messages', { token: 'synthetic-only' })];
-        assert.deepEqual(missing.map(value => value.status), [401, 401, 401]);
-        const reader = await pair(null, 'mobile-reader');
-        assert.equal((await call(mobile + '/send', { cookie: reader.cookie, origin: context.origin, body: { requestId: randomUUID(), text: 'must fail' } })).status, 403);
-        assert.equal((await call(mobile + '/send', { cookie: reader.cookie, origin: 'https://other.invalid', body: { requestId: randomUUID(), text: 'must fail' } })).status, 403);
-        assert.equal((await call('/core/api/other/' + key + '/messages', { token: tokens.B })).status, 403);
-        assert.equal((await call(desktop + '/definition', { token: tokens.B, method: 'PUT', body: {} })).status, 403);
         let phone;
         if (interactive) {
             armed = () => administer(context.env, ['pair', 'mobile']).pairingCode;
@@ -133,8 +136,18 @@ exports.create = async (out, cert) => {
         })()`);
         await click(A, '#sendMessageBtn');
         await waitUntil(() => service.calls.length === 1, 'ToolBox dispatched remote Core Work');
-        const work = (await call(desktop + '/works', { token: tokens.A })).data.works[0];
+        const official = await call(desktop + '/works', { token: tokens.A });
+        assert.equal(official.status, 200);
+        const work = official.data.works[0];
         assert.equal(work.status, 'running');
+        const missing = [await call(desktop + '/messages'), await call(mobile + '/messages'),
+            await call(desktop + '/messages', { token: 'synthetic-only' })];
+        assert.deepEqual(missing.map(value => value.status), [401, 401, 401]);
+        const reader = await pair(null, 'mobile-reader');
+        assert.equal((await call(mobile + '/send', { cookie: reader.cookie, origin: context.origin, body: { requestId: randomUUID(), text: 'must fail' } })).status, 403);
+        assert.equal((await call(mobile + '/send', { cookie: reader.cookie, origin: 'https://other.invalid', body: { requestId: randomUUID(), text: 'must fail' } })).status, 403);
+        assert.equal((await call('/core/api/other/' + key + '/messages', { token: tokens.B })).status, 403);
+        assert.equal((await call(desktop + '/definition', { token: tokens.B, method: 'PUT', body: {} })).status, 403);
         await waitUntil(() => A.events.some(({ event, data }) => event === 'ipc-result' &&
             data?.channel === 'native-sync:prepare-send' && data.success === true),
             'desktop admission receipt returned');
