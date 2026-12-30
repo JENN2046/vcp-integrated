@@ -48,6 +48,11 @@ test('019 read summary does not infer missing items or include internal receipt 
     }));
     assert.match(result.error, /#1 ReadFile=success.*#2 FileInfo=unknown/);
     assert.doesNotMatch(result.error, /internal-only|private-read-body/);
+    const missingError = await fileRequest(args, async () => ({
+        success:false, items:[{index:1,command:'ReadFile',status:'success'}, {index:2,command:'FileInfo',status:'error'}],
+        data:{content:[{type:'text',text:'private-read-body'}]}
+    }));
+    assert.doesNotMatch(missingError.error, /private-read-body/);
     const legacy = await fileRequest(args, async () => ({success:false,error:'ENOENT'}));
     assert.match(legacy.error, /#1 ReadFile=unknown.*#2 FileInfo=unknown/);
 });
@@ -223,11 +228,12 @@ test('authenticated Core WS reaches the Linux desktop file service, preserving t
         assert.equal(executions, before + 1);
         assert.equal((await sendCoreApproval(approver, decision)).accepted, false);
 
+        fs.writeFileSync(path.join(dir,'private-note'),'SYNTHETIC-BODY-019');
         // 019: an error-only tool transport must still tell the next model turn
         // which FileInfo calls finished. Use a new input, not a replay.
         const batch = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」FileOperator「末」,',
-            ...['note', 'batch-missing', 'note'].flatMap((file, i) => [
-                `command${i+1}:「始」FileInfo「末」,`, `path${i+1}:「始」${path.join(dir,file)}「末」,`
+            ...['private-note', 'batch-missing', 'private-note'].flatMap((file, i) => [
+                `command${i+1}:「始」ReadFile「末」,`, `path${i+1}:「始」${path.join(dir,file)}「末」,`
             ]), '<<<[END_TOOL_REQUEST]>>>'].join('\n');
         let feedback;
         provider.setReply((body, res) => {
@@ -241,7 +247,9 @@ test('authenticated Core WS reaches the Linux desktop file service, preserving t
         const approval = { type: 'tool_approval_response', data: { requestId: challenge.requestId, approved: true } };
         assert.equal((await sendCoreApproval(approver, approval)).accepted, true);
         await wait(() => f.core.store.work(mixed.id || mixed.workId)?.status === 'completed', 'batch reaches model');
-        assert.match(JSON.stringify(feedback), /#1 FileInfo=success.*#2 FileInfo=error.*#3 FileInfo=success/);
+        assert.match(JSON.stringify(feedback), /#1 ReadFile=success.*#2 ReadFile=error.*#3 ReadFile=success/);
+        assert.match(JSON.stringify(feedback), /ENOENT/);
+        assert.doesNotMatch(JSON.stringify(feedback), /SYNTHETIC-BODY-019/);
         assert.equal(executions, before + 2);
         ws.off('message', handler);
         const other = await connect();

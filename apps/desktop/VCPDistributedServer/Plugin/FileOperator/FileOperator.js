@@ -30,7 +30,7 @@ function getConfigValue(key) {
 
 // Configuration
 const CANVAS_DIRECTORY = path.join(__dirname, '..', '..', '..', 'AppData', 'Canvas');
-const { fileScope, fileRequest, itemResult } = require('@vcp/core-rules/file-operations');
+const { fileScope, fileRequest, itemResult, isRead } = require('@vcp/core-rules/file-operations');
 // Preserve the previous fallback chain until a profile/config.env exists.
 // A defined host grant (including empty) remains a ceiling across upgrades.
 function desktopScope() {
@@ -1739,6 +1739,9 @@ async function processBatchRequest(request) {
 
   return {
     success: failureCount === 0,
+    // Only the explicit failure summary may cross a read batch's error channel.
+    ...(failureCount && items.length > 1 && items.every(item => isRead(item.command))
+      ? { error: 'Batch Operations Summary:\n- ' + summaryMessages.join('\n- ') } : {}),
     items,
     data: {
       message: `Batch processing complete. Succeeded: ${successCount}, Failed: ${failureCount}.`,

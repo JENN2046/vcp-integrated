@@ -15,7 +15,7 @@ if (!process.env.VCP_FILE_SCOPE) require('dotenv').config({ path: path.join(__di
 
 // Configuration
 const CANVAS_DIRECTORY = process.env.CANVAS_DIRECTORY || path.join(__dirname, '..', '..', 'AppData', 'Canvas');
-const { fileScope, fileRequest, itemResult } = require('@vcp/core-rules/file-operations');
+const { fileScope, fileRequest, itemResult, isRead } = require('@vcp/core-rules/file-operations');
 const scope = fileScope(process.env.ALLOWED_DIRECTORIES);
 const ALLOWED_DIRECTORIES = scope.directories;
 const captureIdentity = !!process.env.VCP_FILE_SCOPE && process.env.VCP_CAPTURE_FILE_IDENTITY === '1';
@@ -1743,6 +1743,9 @@ async function processBatchRequest(request) {
 
   return {
     success: failureCount === 0,
+    // Only the explicit failure summary may cross a read batch's error channel.
+    ...(failureCount && items.length > 1 && items.every(item => isRead(item.command))
+      ? { error: 'Batch Operations Summary:\n- ' + summaryMessages.join('\n- ') } : {}),
     items,
     data: {
       message: `Batch processing complete. Succeeded: ${successCount}, Failed: ${failureCount}.`,

@@ -44,6 +44,16 @@ test('019 FileInfo: capture both side channel and caller receipt', async t => {
         const {fileItems,status,...rest}=JSON.parse(Buffer.concat(output).toString().trim());
         return {items:fileItems,ok:status==='success',...rest};
     }
+    fs.writeFileSync(path.join(root,'body'),'SYNTHETIC-BODY-019');
+    for (const host of ['desktop','server']) for (const missing of [1,2,3]) {
+        const out=await invoke(host,Object.fromEntries([1,2,3].flatMap(i=>
+            [['command'+i,'ReadFile'],['path'+i,path.join(root,i===missing?'absent':'body')]])));
+        assert.equal(out.ok,false);
+        assert.match(out.error,/ENOENT/);
+        assert.doesNotMatch(out.error,/SYNTHETIC-BODY-019/);
+        for(const i of [1,2,3]) assert.ok(out.error.includes('#'+i+' ReadFile='+(i===missing?'error':'success')));
+        console.log('019',host,out.error.split('\n')[0],'ENOENT, marker absent');
+    }
     for (const host of ['desktop','server']) for (let missing=0;missing<=3;missing++) {
         const args=[1,2,3].map(i=>({command:'FileInfo',path:path.join(root,i===missing?'missing':'ok')}));
         const batch=Object.fromEntries(args.flatMap((a,i)=>[['command'+(i+1),a.command],['path'+(i+1),a.path]]));
