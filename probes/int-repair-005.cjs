@@ -99,3 +99,33 @@ test('005 managed route, actual manifest loader and server stdio read after each
     assert.equal(final.scope.activeState,'empty');
     assert.equal(final.scope.matches,true);
 });
+
+test('005 fresh desktop processes enforce both configured scopes on synthetic directories',async t=>{
+    const {root,a,b}=fixture(t);
+    const state=require(D+'/pluginState.cjs').createPluginState({profileRoot:root});
+    const ab=a+','+b;
+    const child=`
+      const [base,root,a,b]=process.argv.slice(1);
+      require(base+'/pluginState.cjs').bindPackagedProfile(root);
+      const plugin=require(base+'/Plugin/FileOperator/FileOperator');
+      const probe=async dir=>plugin.processToolCall({command:'FileInfo',path:dir+'/note'}).then(()=>true,()=>false);
+      Promise.all([probe(a),probe(b)]).then(result=>console.log(JSON.stringify(result)));
+    `;
+    for(const [label,host,config,want] of [
+        ['unconfigured',a,undefined,[true,false]],
+        ['host wider',ab,a,[true,false]],['host narrower',a,ab,[true,false]],
+        ['disjoint',a,b,[false,false]],['empty host','',a,[false,false]],
+        ['invalid host','relative',a,[false,false]],['no host',undefined,b,[false,true]],
+        ['nested host',a,root,[true,false]],['nested profile',root,b,[false,true]],
+        ['explicit empty',ab,'',[false,false]],['deleted key',ab,null,[false,false]],
+        ['restart after revocation',ab,null,[false,false]]
+    ]) {
+        if(config!==undefined) await state.update('FileOperator',{configText:config===null?'':'ALLOWED_DIRECTORIES='+config});
+        const env={...process.env};
+        if(host===undefined) delete env.ALLOWED_DIRECTORIES; else env.ALLOWED_DIRECTORIES=host;
+        const out=require('node:child_process').execFileSync(process.execPath,['-e',child,D,root,a,b],{env,encoding:'utf8'});
+        const got=JSON.parse(out.trim().split('\n').at(-1));
+        console.log('005 fresh',label,got);
+        assert.deepEqual(got,want,label);
+    }
+});

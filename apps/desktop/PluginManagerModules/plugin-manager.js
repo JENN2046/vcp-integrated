@@ -520,8 +520,8 @@ function showFileScope(plugin) {
     const saved = {ready: `已保存 ${scope?.savedCount} 个目录`, invalid: '已保存的目录无效',
         empty: '已保存空范围', unconfigured: '尚未配置目录'}[scope?.savedState] || '保存范围待核对';
     const active = scope?.matches === true ? '本机加载范围与保存值一致'
-        : scope?.matches === false ? '本机仍加载其他范围，旧目录可能仍可用' : '当前加载范围待核对';
-    note.textContent = `${saved}。${active}。保存后须完全退出并重启 VCPChat，再核对生效范围。留空不授权。`;
+        : scope?.matches === false ? '范围不一致，可能受宿主上限限制或旧授权仍有效' : '当前加载范围待核对';
+    note.textContent = `${saved}。${active}。保存后须完全退出并重启 VCPChat，再核对生效范围。留空不授权。宿主已设上限时仅允许两者交集。`;
 }
 
 function openPluginModal(folderName) {

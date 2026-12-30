@@ -12,7 +12,7 @@ const fileKit = require('../../shared/fileKit');
 // Load environment variables with fallback chain: config.env → .env → defaults
 // 本插件以 direct 方式运行在宿主进程内，与其他插件共用 process.env，
 // 因此配置只解析给本插件读取，不写入 process.env。
-// 目录授权遵循显式配置，其余设置保留进程环境优先级。
+// 目录授权不得超过宿主显式上限，其余设置保留进程环境优先级。
 const dotenv = require('dotenv');
 const configEnv = require('../../pluginState.cjs').readPluginConfigSync(__dirname);
 const dotEnvPath = path.join(__dirname, '.env');
@@ -31,10 +31,22 @@ function getConfigValue(key) {
 // Configuration
 const CANVAS_DIRECTORY = path.join(__dirname, '..', '..', '..', 'AppData', 'Canvas');
 const { fileScope, fileRequest, itemResult } = require('@vcp/core-rules/file-operations');
-// A saved profile is authoritative even when the operator clears the grant.
-// Inherited directories are a fallback only before this plugin is configured.
-const scope = fileScope(configEnv === undefined
-  ? getConfigValue('ALLOWED_DIRECTORIES') : (fileConfig.ALLOWED_DIRECTORIES ?? ''));
+// Preserve the previous fallback chain until a profile/config.env exists.
+// A defined host grant (including empty) remains a ceiling across upgrades.
+function desktopScope() {
+  if (configEnv === undefined) return fileScope(getConfigValue('ALLOWED_DIRECTORIES'));
+  const requested = fileScope(fileConfig.ALLOWED_DIRECTORIES ?? '');
+  if (requested.state !== 'ready' || process.env.ALLOWED_DIRECTORIES === undefined) return requested;
+  const host = fileScope(process.env.ALLOWED_DIRECTORIES);
+  if (host.state !== 'ready') return host;
+  // For nested roots keep the narrower path. Recheck both root identities at use.
+  const roots = [...new Set([...requested.directories, ...host.directories])]
+    .filter(dir => requested.allows(dir) && host.allows(dir));
+  const effective = fileScope(roots.join(','));
+  return { ...effective, allows: target =>
+    effective.allows(target) && requested.allows(target) && host.allows(target) };
+}
+const scope = desktopScope();
 const ALLOWED_DIRECTORIES = scope.directories;
 const MAX_FILE_SIZE = parseInt(getConfigValue('MAX_FILE_SIZE')) || 20971520; // 20MB default
 const MAX_DIRECTORY_ITEMS = parseInt(getConfigValue('MAX_DIRECTORY_ITEMS')) || 1000;
