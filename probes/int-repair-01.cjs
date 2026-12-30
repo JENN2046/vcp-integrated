@@ -75,24 +75,35 @@ for (const drop of [false,true]) test('002 managed save, drop response='+drop,as
     const content='ALLOWED_DIRECTORIES='+root;
     let saves=0,loads=0,active;
     app.use(express.json(),(req,res,next)=>{
+        if(req.method!=='POST') return next();
         saves++;
         if(drop) res.json=()=>res.destroy();
         next();
     });
-    app.use(require(S+'/routes/admin/plugins')({pluginManager:{async loadPlugins(){
+    const plugins=new Map();
+    app.use(require(S+'/routes/admin/plugins')({pluginManager:{plugins,loadedConfigRevision:p=>p.revision,async loadPlugins(){
         loads++;
-        active=(await state.read('FileOperator')).configText;
+        const saved=await state.read('FileOperator');
+        active=saved.configText;
+        plugins.set(manifest.name,{basePath:S+'/Plugin/FileOperator',revision:saved.configRevision});
         return {ok:true};
     }}}));
     const origin=await listen(t,app);
+    const configRevision=require('node:crypto').randomUUID();
     let received;
     try {
         const res=await fetch(origin+'/plugins/'+manifest.name+'/config',{method:'POST',
-            headers:{'content-type':'application/json'},body:JSON.stringify({content})});
+            headers:{'content-type':'application/json'},body:JSON.stringify({content,configRevision})});
         received=res.status;
     } catch(err) { if (!drop) throw err; }
     const stored=(await state.read('FileOperator')).configText;
     console.log('002', {saves,loads,received,stored:stored===content,simulatedActive:active===content});
+    const readback=await fetch(origin+'/plugins/'+manifest.name+'/config-status');
+    assert.equal(readback.status,200);
+    const status=await readback.json();
+    assert.equal(status.savedRevision,configRevision);
+    assert.equal(status.loadedRevision,configRevision);
+    assert.ok(!JSON.stringify(status).includes(root));
     assert.equal(saves,1);
     assert.equal(loads,1);
     assert.equal(stored,content);

@@ -17,6 +17,7 @@
           v-if="pluginData && !isDistributedPlugin"
           type="button"
           variant="secondary"
+          :disabled="savingConfig"
           @click="savePluginConfig"
         >
           <template #leading>
@@ -476,6 +477,7 @@ const pluginName = computed(() => route.params.pluginName as string)
 const pluginConfigStore = usePluginConfigStore()
 const {
   pluginData,
+  savingConfig,
   statusMessage,
   statusType,
   sensitiveFields,

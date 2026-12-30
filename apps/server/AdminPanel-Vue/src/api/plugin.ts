@@ -83,19 +83,32 @@ export const pluginApi = {
     pluginName: string,
     content: string,
     uiOptions: RequestUiOptions = {}
-  ): Promise<void> {
+  ): Promise<{state: 'loaded' | 'pending' | 'unknown' | 'rejected'}> {
+    const url = `/admin_api/plugins/${encodeURIComponent(pluginName)}`;
+    const configRevision = crypto.randomUUID();
     try {
       await requestWithUi(
-        {
-          url: `/admin_api/plugins/${encodeURIComponent(pluginName)}/config`,
-          method: "POST",
-          body: { content },
-        },
-        uiOptions
+        { url: url + "/config", method: "POST", body: { content, configRevision }, retry: {maxRetries: 0} },
+        { ...uiOptions, suppressErrorMessage: true }
       );
+    } catch (error) {
+      const status = (error as {status?: number})?.status;
+      if (status && [400, 401, 403, 404, 409, 422].includes(status)) return {state: 'rejected'};
     } finally {
       invalidatePluginListCache();
     }
+    try {
+      const current = await requestWithUi<{savedRevision?: string; loadedRevision?: string}>(
+        { url: url + "/config-status", retry: {maxRetries: 0} },
+        { showLoader: false, suppressErrorMessage: true }
+      );
+      if (current.savedRevision === configRevision) {
+        return {state: current.loadedRevision === configRevision ? 'loaded' : 'pending'};
+      }
+    } catch {
+      // The original request may have committed. Never issue a second POST.
+    }
+    return {state: 'unknown'};
   },
 
   async togglePlugin(

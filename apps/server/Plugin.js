@@ -56,6 +56,7 @@ function managedAuthDenied() {
     return nativePluginState.configured() && !nativeExecution.serverAuthAllowed();
 }
 const configSources = new WeakMap();
+const configRevisions = new WeakMap();
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult, containsProtectedCredentials, redactDiagnosticText } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
@@ -899,6 +900,9 @@ class PluginManager extends EventEmitter {
                 const proven=localComputation(manifest,record.managedState);
                 if (!proven) continue;
                 resources.set(manifest,proven);
+            }
+            if (record.allowConfigEnv !== false && record.managedState?.configRevision) {
+                configRevisions.set(manifest, record.managedState.configRevision);
             }
             configSources.set(manifest, record.source === 'external' ? 'host' :
                 record.managedState?.configText !== undefined ? 'managed' : 'plugin');
@@ -1765,6 +1769,10 @@ class PluginManager extends EventEmitter {
         });
         if (!created) scope.refreshDevices?.();
         return scope;
+    }
+
+    loadedConfigRevision(plugin) {
+        return configRevisions.get(plugin) || null;
     }
 
     toolAvailability(plugin) {

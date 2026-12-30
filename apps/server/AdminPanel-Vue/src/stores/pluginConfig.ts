@@ -29,6 +29,7 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
   const appStore = useAppStore()
   const pluginData = ref<PluginInfo | null>(null)
   const configEntries = ref<ConfigEntry[]>([])
+  const savingConfig = ref(false)
   const statusMessage = ref('')
   const statusType = ref<'info' | 'success' | 'error'>('info')
   const sensitiveFields = reactive<Record<string, boolean>>({})
@@ -225,6 +226,7 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
   }
 
   async function loadPluginConfig(pluginName: string, options: { forceRefresh?: boolean } = {}) {
+    statusMessage.value = ''
     clearTransientUiState()
     pluginData.value = null
     configEntries.value = []
@@ -451,23 +453,37 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
 
     const configString = finalLines.join('\n')
 
+    if (savingConfig.value) return
+    savingConfig.value = true
+    statusType.value = 'info'
+    statusMessage.value = '正在保存并核对配置版本…'
+    const current = pluginData.value
     try {
-      await pluginApi.savePluginConfig(pluginName, configString, {
+      const result = await pluginApi.savePluginConfig(pluginName, configString, {
         loadingKey: 'plugin-config.save'
-      })
-      statusMessage.value = '插件配置已保存！'
-      statusType.value = 'success'
-      showMessage('插件配置已保存！', 'success')
-      await loadPluginConfig(pluginName, { forceRefresh: true })
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
-      statusMessage.value = `保存失败：${errorMessage}`
-      statusType.value = 'error'
-      showMessage(`保存失败：${errorMessage}`, 'error')
+      }).catch(() => ({ state: 'unknown' as const }))
+      if (pluginData.value !== current) return
+      const state = result?.state ?? 'unknown'
+      const message = {
+        loaded: '配置已保存，Core 已加载该版本。',
+        pending: '配置已保存，尚未确认加载。请先核对插件状态。',
+        rejected: '配置未获受理，请检查配置和插件状态。',
+        unknown: '未能确认本次保存结果，请先回读配置，勿重复提交。'
+      }[state]
+      statusType.value = state === 'loaded' ? 'success' : state === 'rejected' ? 'error' : 'info'
+      statusMessage.value = message
+      showMessage(message, statusType.value === 'info' ? 'warning' : statusType.value)
+      // Refresh the list only. Never discard a draft on a broken readback.
+      if (state === 'loaded' || state === 'pending') {
+        await appStore.refreshPlugins(true).catch(() => undefined)
+      }
+    } finally {
+      savingConfig.value = false
     }
   }
 
   return {
+    savingConfig,
     pluginData,
     configEntries,
     statusMessage,

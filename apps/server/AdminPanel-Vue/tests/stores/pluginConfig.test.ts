@@ -12,7 +12,7 @@ type EnvEntry = {
 const { mockGetPlugins, mockSavePluginConfig, mockParseEnvToList, mockShowMessage } =
   vi.hoisted(() => ({
     mockGetPlugins: vi.fn(async () => []),
-    mockSavePluginConfig: vi.fn(async () => undefined),
+    mockSavePluginConfig: vi.fn<() => Promise<{state:string} | undefined>>(),
     mockParseEnvToList: vi.fn<(content: string) => EnvEntry[]>(),
     mockShowMessage: vi.fn<(message: string, type: string) => void>(),
   }));
@@ -148,7 +148,7 @@ describe("plugin config store", () => {
     ];
 
     mockGetPlugins.mockResolvedValue(pluginList);
-    mockSavePluginConfig.mockResolvedValueOnce(undefined);
+    mockSavePluginConfig.mockResolvedValueOnce({state:"loaded"});
 
     mockParseEnvToList.mockReturnValue([
       {
@@ -205,7 +205,7 @@ describe("plugin config store", () => {
     expect(saveCall[1]).toContain("TITLE=DefaultTitle");
     const { parseEnvToList } = await vi.importActual<typeof UtilsModule>("@/utils");
     expect(parseEnvToList(saveCall[1]).find(entry => entry.key === "CUSTOM_KEY")?.value).toBe(customEntry.value);
-    expect(mockShowMessage).toHaveBeenCalledWith("插件配置已保存！", "success");
+    expect(mockShowMessage).toHaveBeenCalledWith("配置已保存，Core 已加载该版本。", "success");
   });
 
   it("omits unset optional schema keys without defaults when saving so global env values are inherited", async () => {
@@ -252,5 +252,6 @@ describe("plugin config store", () => {
     expect(saveCall[1]).not.toContain("USE_PUBLIC_URL=");
     expect(saveCall[1]).not.toContain("HTTP_PROXY=");
     expect(saveCall[1]).not.toContain("DebugMode=");
+    expect(mockShowMessage).toHaveBeenCalledWith(expect.stringContaining("未能确认"), "warning");
   });
 });
