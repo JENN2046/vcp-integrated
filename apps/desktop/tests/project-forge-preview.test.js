@@ -9,6 +9,8 @@ const { renderFileResult } = require('../VCPDistributedServer/Plugin/ProjectForg
 const binary = process.env.PF_SERVICE_BINARY || path.resolve(__dirname, '../rust_projectforge_indexer/target/debug/projectforge_indexer');
 
 async function fixture(t) {
+    const native = require('../VCPDistributedServer/Plugin/ProjectForge/nativeFiles');
+    const render = t.mock.method(native, 'renderFileResult');
     const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'pf-preview-'));
     const dbPath = path.join(root, 'pf.db');
     const workspace = { id: 'test', alias: 'test', path: root, enabled: true };
@@ -35,7 +37,9 @@ async function fixture(t) {
         const before = snapshot();
         const result = await call('Rollback', { batch: 'b' + id, dryRun: true });
         assert.deepEqual(snapshot(), before);
-        console.log(JSON.stringify(result));
+        const [command,raw]=render.mock.calls.at(-1).arguments;
+        assert.equal(command,'Rollback');
+        console.log('PF_SAMPLE',JSON.stringify({raw,display:result.content[0].text}));
         return result;
     }
     return { call, preview, root };
@@ -98,4 +102,13 @@ test('026 legacy strings and nested conflict objects', () => {
     assert.match(text, /changed/);
     assert.match(text, /later/);
     assert.doesNotMatch(text, /object Object/);
+});
+
+test('025 nested conflicts override an empty or absent top-level summary', () => {
+    for (const conflicts of [[],undefined]) {
+        const {text}=renderFileResult('Rollback',{status:'dryRun',conflicts,
+            items:[{filePath:'a.txt',conflicts:[{message:'changed'}]}]});
+        assert.match(text,/有冲突/);
+        assert.doesNotMatch(text,/无冲突|冲突状态未知/);
+    }
 });

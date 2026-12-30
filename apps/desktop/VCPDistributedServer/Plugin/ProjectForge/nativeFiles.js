@@ -330,11 +330,14 @@ function renderFileResult(command, result, context = {}) {
     if (result?.message) lines.push(`- ${result.message}`);
     if (status === 'dryRun' || status === 'conflict') {
         if (!files.length && !result.items?.length) lines.push('- 影响文件：未知');
-        lines.push('- 行级差分未提供，未写入。');
+        lines.push('- 本摘要未展示行级差分，未写入。');
     }
     if (status === 'dryRun') {
         const conflicts = result.conflicts;
-        const verdict = !Array.isArray(conflicts) ? '冲突状态未知' : conflicts.length ? '有冲突' : '无冲突';
+        const nested = Array.isArray(result.items) &&
+            result.items.some(item => Array.isArray(item?.conflicts) && item.conflicts.length);
+        const verdict = nested || (Array.isArray(conflicts) && conflicts.length) ? '有冲突'
+            : Array.isArray(conflicts) ? '无冲突' : '冲突状态未知';
         lines.push(`- ${verdict}，预演不代表已通过代码审查。`);
     }
     const review = status === 'dryRun' ? '' : renderReview(result?.review);
