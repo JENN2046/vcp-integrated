@@ -65,3 +65,37 @@ test('025 legacy files and missing metadata', () => {
     assert.match(view.text, /冲突.*未知/);
     assert.doesNotMatch(view.text, /新增问题：0/);
 });
+
+test('026 native conflict with later edits and after undo', {skip: !fs.existsSync(binary)}, async t => {
+    const { call, preview, root } = await fixture(t);
+    const file = 'pair.txt';
+    await call('CreateFile', { path: file, content: 'left=10\nright=10\n' });
+    const edit = (a,b) => call('EditCode', { path: file, target: 'right=' + a, content: 'right=' + b });
+    const first = await edit(10,11);
+    const next = await edit(11,12);
+    const results = [];
+    for (const value of [12,11]) {
+        if (value === 11) assert.equal((await call('Rollback', { batch: 'b' + next.details.batchId })).details.status, 'ok');
+        assert.equal(fs.readFileSync(path.join(root,file),'utf8'), 'left=10\nright=' + value + '\n');
+        results.push(await preview(first.details.batchId));
+    }
+    for (const result of results) {
+        const text = result.content[0].text;
+        assert.equal(result.details.status, 'conflict');
+        assert.match(text, /pair\.txt/);
+        assert.match(text, /later node/);
+        assert.match(text, /未写入/);
+        assert.match(text, /预期版本.*未知/);
+        assert.match(text, /关联.*未知/);
+        assert.doesNotMatch(text, /object Object|force=true/);
+    }
+});
+
+test('026 legacy strings and nested conflict objects', () => {
+    const {text} = renderFileResult('Rollback', {status:'conflict', conflicts:['legacy'],
+        items:[{rel:'x', conflicts:[{reasons:['changed']}, {message:'later'}]}]});
+    assert.match(text, /legacy/);
+    assert.match(text, /changed/);
+    assert.match(text, /later/);
+    assert.doesNotMatch(text, /object Object/);
+});

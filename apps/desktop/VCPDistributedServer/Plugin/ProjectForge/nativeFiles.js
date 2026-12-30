@@ -219,6 +219,14 @@ function filesOf(result) {
     return Array.isArray(result?.files) ? result.files : [];
 }
 
+function conflictLabel(item) {
+    if (typeof item === 'string') return item;
+    const reasons = Array.isArray(item?.reasons) ? item.reasons.filter(r => typeof r === 'string') : [];
+    const reason = reasons.join('；') || (typeof item?.message === 'string' && item.message) || '原因未知';
+    const path = item?.filePath || item?.file_path;
+    return (path ? path + ' · ' : '') + reason;
+}
+
 function filePathLabel(params) {
     const value = params?.filePath;
     if (Array.isArray(value)) return value.map(item => `\`${item}\``).join('、');
@@ -306,12 +314,12 @@ function renderFileResult(command, result, context = {}) {
         for (const item of result.items) {
             const filePath = item.rel || item.file || item.filePath || item.file_path || '（未回传路径）';
             const action = item.action || '（未回传动作）';
-            const conflicts = Array.isArray(item.conflicts) && item.conflicts.length ? ` · 冲突：${item.conflicts.join('；')}` : '';
+            const conflicts = Array.isArray(item.conflicts) && item.conflicts.length ? ` · 冲突：${item.conflicts.map(conflictLabel).join('；')}` : '';
             lines.push(`- \`${filePath}\` · ${action}${conflicts}`);
         }
     }
     if (Array.isArray(result?.conflicts) && result.conflicts.length) {
-        lines.push(`### 冲突\n${result.conflicts.map(item => `- ${item}`).join('\n')}`);
+        lines.push(`### 冲突\n${result.conflicts.map(item => `- ${conflictLabel(item)}`).join('\n')}`);
     }
     if (Array.isArray(result?.failed) && result.failed.length) {
         lines.push(`### 失败\n${result.failed.map(item => `- ${item}`).join('\n')}`);
@@ -331,7 +339,11 @@ function renderFileResult(command, result, context = {}) {
     }
     const review = status === 'dryRun' ? '' : renderReview(result?.review);
     if (review) lines.push(review);
-    if (status === 'conflict') lines.push('- 确认覆盖请加 force=true；文件当前内容会先进入快照，仍可再回退。');
+    if (status === 'conflict') {
+        const batch = params.batch;
+        if (Number.isInteger(batch)) lines.push(`- 请求撤销批次：b${batch}`);
+        lines.push('- 预期版本：未知，关联后续节点 ID：未知。请核对历史后再决定。');
+    }
     return { text: lines.join('\n'), details: detailsFor(command, result, context) };
 }
 
