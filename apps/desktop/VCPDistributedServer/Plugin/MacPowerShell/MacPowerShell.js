@@ -1,3 +1,4 @@
+const commandReceipt = require('../../shared/commandReceipt.cjs');
 // node-pty 是原生模块：只读命令记录、不开终端时不加载它，真正创建会话时才 require
 let ptyModule = null;
 function loadPty() {
@@ -1605,8 +1606,7 @@ function executeSingleCommandInPty(targetPty, singleCommand) {
                 release();
                 if (!callerSettled) {
                     callerSettled = true;
-                    const integrity = receipt.truncated ? 'truncated' : 'complete';
-                    resolve(`[execution=${state}; output=${integrity}; errors=${receipt.errorCount}; terminatingError=${receipt.terminatingError}; nativeExit=${receipt.nativeExitCode ?? 'n/a'}; durationMs=${receipt.durationMs}]\n`
+                    resolve(commandReceipt(state, receipt)
                         + (receipt.truncated ? '[输出超过容量限制，仅保留开头内容]\n' : '')
                         + output);
                 }

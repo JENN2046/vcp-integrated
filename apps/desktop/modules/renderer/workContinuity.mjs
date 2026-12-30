@@ -28,9 +28,10 @@ export function continuityLines(job, current = true) {
             (d.parentInterrupted ? '主请求状态保持不变。' : ''));
         if (d.unverified) lines.push('部分委托报告暂时无法核验，请勿重复委托。');
         for (const task of job.nativeTasks || []) {
-            if (task.archive === 'verified' && task.state === 'completed' && task.summary)
-                lines.push(task.highlight ? `${task.agentBaseName} · 原 Agent 选摘　${task.highlight}` :
-                    `${task.agentBaseName} · 报告摘录　${task.summary}`);
+            if (task.archive === 'verified' && task.state === 'completed' && task.summary) {
+                if (task.highlight) lines.push(`${task.agentBaseName} · 原 Agent 选摘　${task.highlight}`);
+                lines.push(`${task.agentBaseName} · 报告摘录（目标执行待核对）　${task.summary}`);
+            }
         }
     }
     if (lines.length && !current) lines.unshift('上次核对记录，联网后请刷新。');

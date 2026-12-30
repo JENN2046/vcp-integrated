@@ -36,7 +36,7 @@ const inputFailureText = new Map(Object.entries({
     SHARED_CONTEXT_SERVER_UPGRADE_REQUIRED: '当前共享服务缺少上下文支持，请核对版本。',
     NETWORK_UNAVAILABLE: '连接中断，请恢复连接后重试。',
 }));
-const taskLabels = { accepted: 'AA 已登记，启动待核对', running: 'AA 运行中', waiting: 'AA 等待下一步', cancelling: 'AA 正在取消', completed: 'AA 已完成', failed: 'AA 失败', cancelled: 'AA 已取消', stopped: 'AA 已停止（未成功完成）', unknown: 'AA 状态未知，待核对' };
+const taskLabels = { accepted: 'AA 已登记，启动待核对', running: 'AA 运行中', waiting: 'AA 等待下一步', cancelling: 'AA 正在取消', completed: 'AA 已回报，目标执行待核对', failed: 'AA 失败', cancelled: 'AA 已取消', stopped: 'AA 已停止（未成功完成）', unknown: 'AA 状态未知，待核对' };
 const toolLabels = { unknown: '结果未知', dispatched: '已派发，等待回执', started: '工具已开始，结果待核对', returned: '工具调用已返回', error: '工具调用返回错误' };
 
 function observedTime(value) {
@@ -460,7 +460,7 @@ export function createNativeExecutionStatus({ container, api, viewId, notify, ge
                 item.className = 'native-sync-aa-task'; item.dataset.taskId = task.nativeTaskId; item.dataset.state = task.state;
                 heading.textContent = `${taskLabels[task.state] || 'AA 状态待核对'} · ${task.agentBaseName}`; item.append(heading);
                 const identity = document.createElement('p'); identity.textContent = `任务 ${task.nativeTaskId} · 调用 ${task.invocationId}${task.stepId && task.stepId !== job.id ? ` · 群聊步骤 ${task.stepId}` : ''}`; item.append(identity);
-                if (task.summary && (task.highlight || task.archive !== 'verified')) { const preview = document.createElement('p'); preview.textContent = task.summary; item.append(preview); }
+                if (task.summary && task.archive !== 'verified') { const preview = document.createElement('p'); preview.textContent = task.summary; item.append(preview); }
                 if (task.reviewRequired) { const review = document.createElement('p'); review.textContent = task.reviewResolved ? '已人工核对；原生任务状态仍按上方记录显示。' : '需要在原生宿主核对任务与可能的工具副作用。'; item.append(review); }
                 if (job.shared && !value.readOnly && value.connection === 'online' && task.stopAllowed === true && typeof api.stopNativeTask === 'function') {
                     const stop = document.createElement('button');
