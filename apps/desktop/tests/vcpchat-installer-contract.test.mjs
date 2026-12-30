@@ -97,7 +97,11 @@ test('Electron startup progress is presentation-only and final success follows m
     const launcher = fs.readFileSync(path.join(root, 'scripts', 'vcpchat-dev-launcher.mjs'), 'utf8');
     assert.match(main, /VCP_STARTUP:/);
     assert.match(main, /reportLauncherProgress\('renderer-ready', 1/);
-    assert.match(main, /await loadStartupSurface\([^\n]+\n\s+if \(historyRequired\) historyAuthority\.assertNativeAdmission\(\);\n\s+finishStartup\(\{ mainWindow: 'visible', preload: 'ready', renderer: 'ready' \}\)/);
+    assert.match(main, /await loadStartupSurface\([^\n]+\n\s+if \(historyRequired\) historyAuthority\.assertNativeAdmission\(\);\n\s+if \(!finishStartup\(\{ mainWindow: 'visible', preload: 'ready', renderer: 'ready' \}\)\) return;\n\s+markMainRendererStable\(\);/);
+    // A quit during startup drains admitted operations without publishing ready.
+    const finish = main.slice(main.indexOf('function finishStartup(checks)'), main.indexOf('async function loadStartupSurface'));
+    assert.match(finish, /if \(startupQuitRequested\) \{[^}]+quitAdmission\.whenIdle\(\)\.then\(\(\) => app\.quit\(\)\);\s+return false;\s+\}/);
+    assert.ok(finish.indexOf('return false;') < finish.indexOf('writeReadyRecord('));
     assert.match(main, /function finishStartup\(checks\)[\s\S]+?writeReadyRecord\([\s\S]+?reportLauncherProgress\('renderer-ready', 1/);
     assert.match(launcher, /VCP_LAUNCHER_PROTOCOL: '1'/);
 });
