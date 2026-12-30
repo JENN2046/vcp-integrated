@@ -1,3 +1,4 @@
+import { sideChatQueue } from './helpers/side-chat-history.mjs';
 import trustedSenderFixture from './helpers/trusted-main-sender.cjs';
 const trusted = trustedSenderFixture.createTrustedMainSender();
 import test from 'node:test';
@@ -72,7 +73,7 @@ test('sideChatHandlers handles metadata lifecycle and snapshot creation with iso
     // Wire fake ipcMain in place of electron's ipcMain by re-running initialization in mock scope
     const agentId = 'agent_test_1';
     const parentTopicId = 'topic_parent_1';
-    const childTopicId = 'topic_child_1';
+
 
     // Create fake parent history on disk
     const parentDir = path.join(tmpDir, agentId, 'topics', parentTopicId);
@@ -86,14 +87,14 @@ test('sideChatHandlers handles metadata lifecycle and snapshot creation with iso
     );
 
     // Wire fake ipcMain in place of electron's ipcMain by running real initialize
-    initialize({ USER_DATA_DIR: tmpDir, mainWindow: trusted.mainWindow, ipcMain: fakeIpcMain });
+    const historyMutationQueue = await sideChatQueue(t, tmpDir, { [agentId]: [parentTopicId], 智能助手小艾: ['主对话_2026'] });
+    initialize({ USER_DATA_DIR: tmpDir, historyMutationQueue, mainWindow: trusted.mainWindow, ipcMain: fakeIpcMain });
 
     const saveMetadataHandler = (metadata) => handlers.get('side-chat:save-metadata')(trusted.event, metadata);
     const listMetadataHandler = (aId, pTopicId) => handlers.get('side-chat:list-metadata')(trusted.event, aId, pTopicId);
     const createSnapshotHandler = (aId, pTopicId, cTopicId) => handlers.get('side-chat:create-snapshot')(trusted.event, aId, pTopicId, cTopicId);
 
-    await fs.mkdir(path.join(tmpDir, agentId, 'topics', childTopicId), { recursive: true });
-    await fs.writeFile(path.join(tmpDir, agentId, 'topics', childTopicId, 'sidechat-child.json'), JSON.stringify({schemaVersion:1,ephemeral:true}));
+    const { topicId: childTopicId } = await handlers.get('side-chat:create-child')(trusted.event, agentId);
 
     // 1. Create snapshot
     const snapRes = await createSnapshotHandler(agentId, parentTopicId, childTopicId);
@@ -139,7 +140,6 @@ test('sideChatHandlers handles metadata lifecycle and snapshot creation with iso
     // 5. Adversarial: Unicode/Chinese agent and topic IDs must be preserved cleanly
     const unicodeAgentId = '智能助手小艾';
     const unicodeParentTopicId = '主对话_2026';
-    const unicodeChildTopicId = '侧聊_分支1';
     const unicodeParentDir = path.join(tmpDir, unicodeAgentId, 'topics', unicodeParentTopicId);
     await fs.mkdir(unicodeParentDir, { recursive: true });
     await fs.writeFile(path.join(unicodeParentDir, 'history.json'), JSON.stringify([
@@ -147,8 +147,7 @@ test('sideChatHandlers handles metadata lifecycle and snapshot creation with iso
         { id: 'u2', role: 'assistant', content: '我可以帮你分析代码。', timestamp: 6000 }
     ]), 'utf8');
 
-    await fs.mkdir(path.join(tmpDir, unicodeAgentId, 'topics', unicodeChildTopicId), { recursive:true });
-    await fs.writeFile(path.join(tmpDir, unicodeAgentId, 'topics', unicodeChildTopicId, 'sidechat-child.json'), JSON.stringify({schemaVersion:1,ephemeral:true}));
+    const { topicId: unicodeChildTopicId } = await handlers.get('side-chat:create-child')(trusted.event, unicodeAgentId);
     const unicodeSnap = await createSnapshotHandler(unicodeAgentId, unicodeParentTopicId, unicodeChildTopicId);
     assert.equal(unicodeSnap.success, true);
     assert.equal(unicodeSnap.messages.length, 2);
@@ -166,7 +165,8 @@ test('side-chat create-child/delete-child keep the child out of the topic list a
 
     const handlers = new Map();
     const { initialize } = await import('../modules/ipc/sideChatHandlers.js');
-    initialize({ USER_DATA_DIR: tmpDir, mainWindow: trusted.mainWindow, ipcMain: { handle: (c, h) => handlers.set(c, h) } });
+    const historyMutationQueue = await sideChatQueue(t, tmpDir, { agent_child_1: ['topic_real'] });
+    initialize({ USER_DATA_DIR: tmpDir, historyMutationQueue, mainWindow: trusted.mainWindow, ipcMain: { handle: (c, h) => handlers.set(c, h) } });
     const createChild = (a) => handlers.get('side-chat:create-child')(trusted.event, a);
     const deleteChild = (a, c) => handlers.get('side-chat:delete-child')(trusted.event, a, c);
 
@@ -218,7 +218,8 @@ test('deleting a parent topic removes only the side chats marked as its children
     await makeDir('topic_real', null);
     await makeDir('topic_fake', { ...marker('topic_fake', 'parent'), ephemeral: false });
 
-    const removed = await removeSideChatChildrenOfParent({ USER_DATA_DIR: tmpDir, agentId: 'agent', parentTopicId: 'parent' });
+    const historyMutationQueue = await sideChatQueue(t, tmpDir);
+    const removed = await removeSideChatChildrenOfParent({ USER_DATA_DIR: tmpDir, historyMutationQueue, agentId: 'agent', parentTopicId: 'parent' });
     assert.equal(removed, 1);
     assert.deepEqual((await fs.readdir(topics)).sort(), ['sidechat_b', 'sidechat_c', 'topic_fake', 'topic_real']);
     assert.equal(await removeSideChatChildrenOfParent({ USER_DATA_DIR: tmpDir, agentId: '../x', parentTopicId: 'parent' }), 0);

@@ -160,7 +160,14 @@ test('brief preserves source and names across classification changes, only expli
     Object.assign(r.config,{maxExpandedPlugins:0,maxInjectionChars:10000});
     const render=text=>r.buildInjection({pluginManager:pm,messages:[{role:'user',content:text}]});
     const brief=await render('继续');
-    assert.match(brief,/- Alpha: short\n- \[云端\] FileOperator: short/);
+    assert.match(brief,/\nAlpha short\n\[云端\] FileOperator short$/);
+    for (const [platform, label] of [['win32','Windows'], ['darwin','Mac'], ['linux','Linux']]) {
+        a.platform=platform;
+        const scoped=await render('继续');
+        assert.ok(scoped.endsWith('\nAlpha short\n'+label+'本机 FileOperator short'));
+        assert.doesNotMatch(scoped,/FILE_DETAIL|OTHER_DETAIL/);
+    }
+    delete a.platform;
     assert.doesNotMatch(brief,/别名|文件操作|_DETAIL/);
     r.categories.set('local:Alpha',{categories:['zzz','ccc'],brief:'short'});
     r.categories.set('distributed:mac:FileOperator',{categories:['aaa'],brief:'short'});

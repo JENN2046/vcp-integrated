@@ -14,11 +14,13 @@ async function mount(read) {
     const dom = new JSDOM('<section id="tabContentTopics"><ul id="topicList"></ul></section>', { runScripts: 'outside-only' });
     const { window } = dom;
     window.requestAnimationFrame = callback => callback();
+    window.cancelAnimationFrame = () => {};
     window.IntersectionObserver = class {
         constructor(callback) { this.callback = callback; }
         observe(li) { queueMicrotask(() => this.callback([{ target: li, isIntersecting: true }])); }
         unobserve() {} disconnect() {}
     };
+    window.eval(fs.readFileSync(path.join(__dirname, '../modules/shared/topicOrder.js'), 'utf8'));
     window.eval(source);
     window.chatManager = { onSharedProjectionSettled() {} };
     window.nativeHistoryRefresh = { consume() {} };

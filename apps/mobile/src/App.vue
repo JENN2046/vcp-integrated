@@ -245,7 +245,7 @@ async function refreshCore(topic, readApi, context, current) {
  await displayHistory(rows,current);
  if(!current())return;
  cursor=seq;historyKey=topic.key;baselineReady=true;
- responsibilities.value=commitments||responsibilityUnavailable?{key:topic.key,items:commitments?.items,authority:commitments?.authority}:null;
+ responsibilities.value=commitments||responsibilityUnavailable?{key:topic.key,items:commitments?.items,authority:commitments?.authority,activity:commitments?.activity}:null;
  topicFlowlock.value={...(flowlock||{active:false}),otherReviews};
  if(Number.isSafeInteger(seq)&&!works.some(work=>work.persistence))void api(base+'/read-marker',{seq},{},undefined,true).catch(()=>{});
  attachmentStates.value=Object.fromEntries(rows.flatMap(message=>message.attachments.map(item=>[
@@ -2346,6 +2346,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
   <main v-if="settingsOpen||!paired" class="pairing settings">
    <h1 class="intro">{{paired?'设置':'连接你的会话'}}</h1>
    <p v-if="!paired">{{!server?'正在核对连接方式。':server?.mode==='core'||server?.credentialExchangeAllowed===false?'在电脑上生成手机配对码，即可在这里继续同一个话题。':'使用 VCPToolBox API Key 或一次性配对码连接。'}}</p>
+   <p v-if="server?.mode==='core'" class="pair-help">主聊和正式分叉的消息由 Core 保存，可同步到已授权的设备。使用远程 Core 时，消息会发送到服务器。即使使用本机 Core，调用云端模型时也会将请求发送到设备外，可能包含消息、相关记忆和工具结果。</p>
    <form v-if="server && server.mode!=='core' && server.credentialExchangeAllowed!==false" @submit.prevent="connect">
     <details class="connection-choice" :open="settingsOpen"><summary>连接设置</summary><label for="server-address">后端地址</label><input id="server-address" v-model="serverUrl" type="url" required @input="tested=false;accessKey=''" :disabled="busy">
     <button id="test-connection" type="button" @click="testConnection" :disabled="busy">测试连接</button>
@@ -2474,6 +2475,13 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
     <h3>长期责任</h3>
     <p v-if="!responsibilities.items || jobsError || coreDisconnected">暂时无法核实，请重新连接。</p>
     <template v-else>
+     <article v-if="responsibilities.activity?.toggle" aria-label="自主活动">
+      <strong>自主活动 · {{responsibilities.activity.next}}</strong>
+      <p v-if="responsibilities.activity.lastAt">上次活动 {{new Date(responsibilities.activity.lastAt).toLocaleString('zh-CN')}}</p>
+      <p v-if="responsibilities.activity.receipt?.decision">上次选择 · {{responsibilities.activity.receipt.decision}}</p>
+      <p v-for="(action,index) in responsibilities.activity.receipt?.actions" :key="index">{{action.name}} · {{action.target}} · {{action.label}}</p>
+      <p v-if="responsibilities.activity.at">{{responsibilities.activity.waiting?'下次唤醒':'保留安排'}} {{new Date(responsibilities.activity.at).toLocaleString('zh-CN')}}</p>
+     </article>
      <p v-if="responsibilities.authority && responsibilities.authority!=='enrolled'">签署身份无法核实。请在原宿主检查登记和信任锚。</p>
      <p v-else>同一 Agent 跨话题可见。请在可信桌面端签署或调整。</p>
      <p v-if="!responsibilities.items.length">尚未接纳长期责任</p>
@@ -2604,7 +2612,7 @@ onUnmounted(()=>{window.visualViewport?.removeEventListener('resize',fitViewport
       <small>任务 {{task.nativeTaskId}}<br>调用 {{task.invocationId}}<template v-if="task.stepId && task.stepId!==j.id"><br>群聊步骤 {{task.stepId}}</template></small>
       <p v-if="task.summary&&(task.highlight||task.archive!=='verified')">{{task.summary}}</p>
       <p v-if="task.reviewRequired">{{task.reviewResolved?'已记录人工核对；原生任务状态仍按上方记录显示。':'请在原生宿主核对任务与可能的工具副作用。'}}</p>
-      <button v-if="task.resultRef" class="native-result-read" @click="showNativeResult(j,task)">查看已核对报告</button>
+      <button v-if="task.resultRef || (task.archive==='on-demand' && task.state==='unknown')" class="native-result-read" @click="showNativeResult(j,task,!task.resultRef)">{{task.archive==='on-demand'?'核验并查看报告':'查看已核对报告'}}</button>
      </details>
      <p v-if="agentAdvice(j)" class="work-meta recovery-advice" role="status">{{agentAdvice(j)}}</p>
      <p v-if="j.recovery?.canDiscuss" class="work-meta">可以继续文字对话。请勿重复提交原操作。讨论不会调用工具或重发请求。</p>

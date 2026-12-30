@@ -1,4 +1,4 @@
-import { effectiveContextHistory, isContextCheckpoint, prepareCompactionState } from './contextCompactionState.js';
+import { COMPACTION_TIMEOUT_MS, effectiveContextHistory, compactionPrefix, serializeCompactionState, canRetryCompaction, isContextCheckpoint, prepareCompactionState } from './contextCompactionState.js';
 import { assembleRequestMessages, buildDefaultMessageContent, normalizeAgentContextWindowSize } from './chatContextPipeline.js';
 import { readCompactionResponse } from './contextCompactionStream.js';
 import { compactionSettings, buildCompactionMessages, createCheckpointMessage } from './contextCompactionPrompts.js';
@@ -239,6 +239,7 @@ export async function requestContextCompaction({ settings, state, signal, reques
         body: JSON.stringify({
             model: config.model,
             messages: buildCompactionMessages(state, settings),
+            tool_choice: 'none',
             stream: true,
             ...(requestId ? { requestId } : {}),
         }),
@@ -258,7 +259,7 @@ export function createContextCompactionService({
     historyMutationAuthority,
     request = requestContextCompaction,
     onBusyChanged = () => {},
-    timeoutMs = 600000,
+    timeoutMs = COMPACTION_TIMEOUT_MS,
     flowlock = null,
     interruptRequest = null,
     sharedCompaction = globalThis.electronAPI,
@@ -290,7 +291,7 @@ export function createContextCompactionService({
         return true;
     }
 
-    async function compact({ scope, history, settings, onCommitted = () => {} }) {
+    async function compact({ scope, history, settings, throughMessageId = null, onCommitted = () => {} }) {
         if (disposed) throw new Error('压缩服务已关闭');
         if (scope?.itemType !== 'agent') throw new Error('上下文压缩仅支持单聊');
         if (!historyMutationAuthority?.mutate) throw new Error('上下文压缩缺少历史写入权限');
@@ -299,7 +300,8 @@ export function createContextCompactionService({
         if (history.some(message => message?.isThinking)) throw new Error('请等待当前回复结束后再压缩');
         let authority;
         let snapshot = structuredClone(history);
-        let state = prepareCompactionState(snapshot);
+        const prefixThrough = entries => compactionPrefix(entries, throughMessageId);
+        let state = prepareCompactionState(prefixThrough(snapshot));
         if (!state.sourceCount) throw new Error('当前没有可压缩的上下文');
         const controller = new AbortController();
         controller.requestId = `compaction_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
@@ -311,9 +313,8 @@ export function createContextCompactionService({
         };
         let timer;
         let flowlockLease = null;
-        let responseDiagnostic = null;
-        let returnedContent;
-        let attemptSettings = settings;
+        const attempts = [];
+        let checkpoint;
         let shared;
         let committed = false;
         let recovered;
@@ -326,8 +327,9 @@ export function createContextCompactionService({
             notifyBusy(true);
             const deadline = new Promise((_, reject) => {
                 timer = setTimeout(() => {
-                    controller.abort();
-                    reject(new Error('上下文压缩超时，请重试'));
+                    // Reject first so synchronous abort listeners cannot mask a timeout.
+                    reject(new Error('上下文压缩超时，请先核对原请求结果'));
+                    cancel(scope);
                 }, timeoutMs);
                 controller.signal.addEventListener('abort', () => reject(new Error('上下文压缩已取消')), { once: true });
             });
@@ -338,7 +340,8 @@ export function createContextCompactionService({
                         'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt']
                         .filter(key => typeof settings[key] === 'string').map(key => [key, settings[key]]));
                     const result = await sharedCompaction?.coreCompact?.({
-                        descriptor: scope, action: 'execute', settings: configuration, requestId: controller.requestId
+                        descriptor: scope, action: 'execute', settings: configuration, requestId: controller.requestId,
+                        ...(throughMessageId !== null && { throughMessageId })
                     });
                     if (!result?.success || !result.message?.contextCompaction || !Array.isArray(result.history)) {
                         throw Object.assign(Error(result?.error || 'CORE_COMPACTION_UNAVAILABLE'),
@@ -346,6 +349,9 @@ export function createContextCompactionService({
                     }
                     recovered = result;
                     return;
+                }
+                if (authority.kind === 'shared' && throughMessageId !== null) {
+                    throw new Error('此旧版共享连接仅支持整段压缩，请使用话题压缩入口');
                 }
                 const preparation = authority.kind === 'shared' && typeof sharedCompaction?.prepareSharedCompaction === 'function'
                     ? await sharedCompaction.prepareSharedCompaction({descriptor:scope, ...(retryPublications.has(key) && {retryId:retryPublications.get(key)})}) : null;
@@ -366,31 +372,42 @@ export function createContextCompactionService({
                     snapshot = structuredClone(shared.history);
                     state = prepareCompactionState(snapshot);
                 }
-                const attempt = () => request({
-                    settings: attemptSettings, state, signal: controller.signal, requestId: controller.requestId,
-                    onResponse: diagnostic => { responseDiagnostic = diagnostic; },
-                });
-                try {
-                    return await attempt();
-                } catch (error) {
-                    const { model, fallbackModel } = compactionSettings(settings);
-                    if (controller.signal.aborted || !fallbackModel || fallbackModel === model ||
-                        ![400, 404, 422, 429].includes(error.rejectionStatus)) throw error;
-                    attemptSettings = { ...settings, contextCompactionModel: fallbackModel };
-                    controller.requestId += '_fallback';
-                    responseDiagnostic = null;
-                    return attempt();
+                const { model, fallbackModel } = compactionSettings(settings);
+                const models = fallbackModel && model !== fallbackModel ? [model, fallbackModel] : [model];
+                for (const attemptedModel of models) {
+                    controller.signal.throwIfAborted();
+                    const record = { model: attemptedModel };
+                    attempts.push(record);
+                    const attemptSettings = { ...settings, contextCompactionModel: attemptedModel };
+                    try {
+                        record.content = await request({
+                            settings: attemptSettings, state, signal: controller.signal, requestId: controller.requestId,
+                            onResponse: diagnostic => { record.diagnostic = diagnostic; },
+                        });
+                        controller.signal.throwIfAborted();
+                        checkpoint = createCheckpointMessage(state, record.content, attemptSettings, shared ? { id: shared.messageId } : {});
+                        return;
+                    } catch (error) {
+                        record.error = error;
+                        if (controller.signal.aborted) throw new Error('上下文压缩已取消');
+                        if (!canRetryCompaction(error, record.diagnostic?.content === record.content && record.diagnostic != null)
+                            || attempts.length === models.length) {
+                            if (attempts.length === 1) throw error;
+                            throw new AggregateError(attempts.map(entry => entry.error),
+                                '主备模型压缩均失败：' + attempts.map(entry => entry.model + '：' + entry.error.message).join('；'));
+                        }
+                        controller.requestId += '_fallback';
+                    }
                 }
             };
-            const response = await Promise.race([
+            await Promise.race([
                 runRequest(),
                 deadline,
             ]);
             clearTimeout(timer); // The request deadline must not abort durable history persistence.
             if (disposed || controller.signal.aborted) throw new Error('上下文压缩已取消');
-            returnedContent = response;
-            const message = recovered?.message ?? createCheckpointMessage(state, response, attemptSettings, shared ? {id:shared.messageId} : {});
-            const original = JSON.stringify(snapshot);
+            const message = recovered?.message ?? checkpoint;
+            const original = serializeCompactionState(state);
             const outcome = recovered ?? (shared ? await (async () => {
                 controller.committing = true;
                 retryPublications.set(key,shared.id);
@@ -401,11 +418,17 @@ export function createContextCompactionService({
                 ...scope, category: 'context-compaction', requireUnchangedHistory:true,
             }, current => {
                 if (disposed || controller.signal.aborted) throw new Error('上下文压缩已取消');
-                if (JSON.stringify(current) !== original) throw new Error('压缩期间历史已变化，请重新压缩');
+                const prefix = prefixThrough(current);
+                if (current.some(message => message?.isThinking)
+                    || serializeCompactionState(prepareCompactionState(prefix)) !== original) {
+                    throw new Error('压缩期间历史已变化，请重新压缩');
+                }
                 // Once the mutation has handed off to durable storage it cannot
                 // safely be rolled back by aborting the network request.
                 controller.committing = true;
-                return [...current, message];
+                // Keep durable source messages and every later checkpoint intact.
+                // Effective context is owned by the last checkpoint in floor order.
+                return [...prefix, message, ...current.slice(prefix.length)];
             }));
             committed = true;
             retryPublications.delete(key);
@@ -415,18 +438,26 @@ export function createContextCompactionService({
             catch (error) { console.error('[ContextCompaction] Committed checkpoint projection failed:', error); }
             return { message, history: outcome.history, warnings: state.warnings };
         } catch (error) {
-            if (responseDiagnostic || returnedContent !== undefined) {
-                const content = responseDiagnostic?.content ?? returnedContent;
-                const raw = typeof content === 'string' ? content : JSON.stringify(content, null, 2);
+            if (attempts.length > 1 || attempts.some(record => record.diagnostic || record.content !== undefined)) {
+                const details = attempts.map(record => {
+                    const diagnostic = record.diagnostic;
+                    const content = diagnostic?.content ?? record.content;
+                    const raw = typeof content === 'string' ? content : JSON.stringify(content, null, 2);
+                    const responseModel = diagnostic?.model && diagnostic.model !== record.model
+                        ? `（响应模型：${diagnostic.model}）` : '';
+                    return [
+                        `模型：${record.model || '未配置'}${responseModel}`,
+                        `服务端结束原因：${diagnostic?.finishReason ?? '未提供'}`,
+                        `尝试结果：${record.error?.message ?? (record.content === undefined ? '未返回正文' : '已返回正文')}`,
+                        '模型返回正文（非请求历史）：',
+                        raw ?? '（无正文）',
+                    ].join('\n');
+                });
                 error.compactionDiagnostic = [
-                    shared && controller.committing ? '共享检查点提交结果待核对，请重试「压缩前文」' : '上下文压缩失败诊断（原历史未修改）',
-                    `模型：${responseDiagnostic?.model || compactionSettings(attemptSettings).model}`,
-                    `服务端结束原因：${responseDiagnostic?.finishReason ?? '未提供'}`,
+                    shared && controller.committing ? '共享检查点提交结果待核对，请重试「压缩前文」' : '上下文压缩失败诊断',
                     `失败原因：${error.message}`,
-                    '',
-                    '以下为模型返回正文原文，不是待压缩历史；不包含请求密钥：',
-                    raw ?? '（无正文）',
-                ].join('\n');
+                    ...details,
+                ].join('\n\n');
             }
             throw error;
         } finally {

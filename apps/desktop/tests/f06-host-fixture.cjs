@@ -52,7 +52,7 @@ function openFixture(root, { commitFault } = {}) {
     const modelTrajectory = { clearTrajectoryOf: async () => {}, clearTrajectoriesOfOwner: async () => {} };
     const shared = new Map([
         ['electron', { ipcMain, dialog: {}, BrowserWindow: {} }], ['fs-extra', fse], ['path', path], ['crypto', crypto],
-        ['url', require('node:url')], ['../services/historyMutationQueue', { HistoryMutationQueue, conversationKey: require('../modules/services/historyMutationQueue').conversationKey }],
+        ['url', require('node:url')], ['../services/historyMutationQueue', require('../modules/services/historyMutationQueue')],
         ['../utils/agentConfigManager', AgentConfigManager],
         ['../utils/atomicReplace', require('../modules/utils/atomicReplace')],
         ['../services/syncWriterBoundary', require('../modules/services/syncWriterBoundary')],

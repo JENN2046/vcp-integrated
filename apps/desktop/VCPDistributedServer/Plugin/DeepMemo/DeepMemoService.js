@@ -297,7 +297,7 @@ function formatWindowDocument(window, includeSource = false) {
             })
             .filter(Boolean)
         : [];
-    const source = includeSource && window?.topicId ? `来源: topic_id=${JSON.stringify(window.topicId)}` : '';
+    const source = includeSource && window?.topicId ? `来源: topic_id=${JSON.stringify(window.nativeTopicId || window.topicId)}` : '';
     return [topic ? `主题: ${topic}` : '', source, ...messages].filter(Boolean).join('\n');
 }
 

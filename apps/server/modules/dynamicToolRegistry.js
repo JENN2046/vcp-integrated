@@ -519,11 +519,7 @@ class DynamicToolRegistry {
             if (Array.from(expandedKeys).filter((key) => !this._isForcedKey(key, directives, available)).length >= this.config.maxExpandedPlugins) break;
         }
 
-        const lines = [];
-        lines.push('Dynamic VCP Tools');
-        lines.push('Light list: names and short descriptions are always shown; full usage is expanded only for matched or explicitly requested tools.');
-        lines.push('');
-        lines.push('Brief tool list:');
+        const lines = ['工具简表（名称 用途，按需查详情）'];
 
         // Classifications may arrive asynchronously. Preserve pins but keep the
         // advertised prefix independent of classification, ranking and aliases.
@@ -532,11 +528,11 @@ class DynamicToolRegistry {
             Number(pinned.has(b.originKey)) - Number(pinned.has(a.originKey)) ||
             a.pluginName.localeCompare(b.pluginName) || a.originKey.localeCompare(b.originKey)
         ).slice(0, this.config.maxBriefListItems);
+        // Keep the device on each row, even if the model reads only a fragment.
         for (const record of briefRecords) {
             const source = record.originKind === 'distributed'
-                ? (scope && record.platform ? '[' + record.platform + '本机] ' : '[云端] ') : '';
-            const brief = this._briefForLightList(record);
-            lines.push(`- ${source}${record.pluginName}: ${brief}`);
+                ? (scope && record.platform ? record.platform + '本机 ' : '[云端] ') : '';
+            lines.push(`${source}${record.pluginName} ${this._briefForLightList(record)}`);
         }
         if (available.length > briefRecords.length) {
             lines.push(`- ... ${available.length - briefRecords.length} more tools hidden by maxBriefListItems.`);

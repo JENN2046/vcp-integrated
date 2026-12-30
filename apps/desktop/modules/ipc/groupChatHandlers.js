@@ -226,6 +226,8 @@ function initialize(mainWindow, context) {
         const core = historyMutationQueue?.coreClient;
         try {
             core?.assertCanConfigure();
+            const descriptor = { itemType: 'group', itemId: groupId, topicId };
+            if (core?.renameTopic && core.owns(descriptor)) return await core.renameTopic(descriptor, newTitle);
             const result = await groupChat.saveGroupTopicTitle(groupId, topicId, newTitle);
             if (result.success) await core?.defineTopic({ itemType: 'group', itemId: groupId, topicId });
             return result;

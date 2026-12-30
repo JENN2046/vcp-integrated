@@ -1203,8 +1203,14 @@ async function replaceOtherVariables(text, model, role, context) {
         if (toolScope.tools) processedText=processedText.replace(/\{\{VCP(?:ToolCallFormat|DynamicTools)\}\}/g,'');
         // Send exactly one syntax guide, selected from the actual request.
         if (processedText.includes('{{VCPToolCallFormat}}')) {
+            // The stock FC declaration already specifies the JSON contract. A
+            // custom declaration may omit it; keep explicit help in that case.
+            const example = 'vcptools JSON 目录示例 {"tool_name":"ToolQuery","targetTool":"DailyNote","detail":"index"}。';
             const format = context.hostedNativeFc
-                ? '使用 vcptools 函数，每次传一个 JSON 对象，tool_name、command 和业务参数同级。查询指令目录时实际调用 {"tool_name":"ToolQuery","targetTool":"DailyNote","detail":"index"}，查全文将 detail 改为 full，查单项则用 targetCommand 替换 detail。查询不执行目标工具，按回执回答。说明中的文本协议示例仅供参考，参数值直接用 JSON 原值，不复制任何包裹标记。'
+                ? (context.defaultFcDescription ? example + (processedText.includes('targetCommand') && processedText.includes('detail=full')
+                    ? '' : '单项用 targetCommand 替换 detail，全文用 detail=full。')
+                    : '每次调用传一个 JSON 对象，tool_name、command 和业务参数同级，不复制文本协议包裹标记。' +
+                        example + '单项用 targetCommand 替换 detail，全文用 detail=full。查询不执行目标。')
                 : '查询目录用 detail=index，查全文用 detail=full，查单项用 targetCommand。文本调用示例：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ToolQuery「末」,\ntargetTool:「始」FileOperator「末」,\ntargetCommand:「始」ReadFile「末」\n<<<[END_TOOL_REQUEST]>>>\n每个工具单独一块，参数逐行用「始」「末」包裹，复杂正文可用「始ESCAPE」「末ESCAPE」。';
             processedText = processedText.replaceAll('{{VCPToolCallFormat}}', format);
         }

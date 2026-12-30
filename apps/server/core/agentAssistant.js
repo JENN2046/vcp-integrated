@@ -82,8 +82,8 @@ function roundDiagnostics() {
 }
 
 class CoreAgentAssistant {
-    constructor({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic, resolveAgentAlias, trajectory }) {
-        Object.assign(this, { store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic, resolveAgentAlias, trajectory });
+    constructor({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic, resolveAgentAlias, trajectory, memoryTool }) {
+        Object.assign(this, { store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic, resolveAgentAlias, trajectory, memoryTool });
         store.independentHandoff = (id,invocationId) => {
             const row=store.db.prepare('SELECT * FROM core_aa_tasks WHERE work_id=? AND invocation_id=?').get(id,invocationId);
             if (!row || !(active.has(row.state) || terminal.has(row.state))) return false;
@@ -109,6 +109,20 @@ class CoreAgentAssistant {
     assertAllowed(args, baseName) {
         if (!args || args.timely_contact !== undefined || !baseName ||
             !native.hasNativeTaskProvider(plugin)) throw failure('CORE_AA_DELEGATION_REQUIRED');
+    }
+
+    // Freeze the child's own registrations once. A nested call has no implicit
+    // desktop. Re-read granted devices on discovery and dispatch, never on behalf
+    // of the originating Agent. R3 review/research retains its text-only scope.
+    resources(topic, authority) {
+        const paired = ['desktop','mobile'].includes(topic.actor?.kind);
+        const toolTarget = { workspace:topic.workspace, storageId:this.store.storageId, deviceId:null,
+            devices:paired ? authority.desktopTargets() ?? [] : [] };
+        const toolBindings = this.chat.config?.pluginManager?.captureToolBindings?.(toolTarget,authority.agentId);
+        return { toolBindings, toolTarget, readOnlyNow:native.readOnlyNow(),
+            ...(this.memoryTool && topic.ownerType==='agent' && {
+                coreMemory:(name,args,config)=>this.memoryTool(topic,name,args,config)
+            }) };
     }
 
     async contact(work, identity, packet, agent, signal, parentFence) {
@@ -137,6 +151,7 @@ class CoreAgentAssistant {
         return native.runInlineAssistant({
             workId: work.id, requestId: identity.invocationId, workspace: topic.workspace,
             clientKind: topic.actor?.kind, signal, fence, coreNativeAuthority: config,
+            ...(!research && !native.currentDelegation() && this.resources(topic,config)),
             trajectory: this.trajectory?.scope(topic, work, {
                 kind: 'agentAssistant', agentId: 'aa:' + agent.baseName, agentName: agent.name, invocationId: identity.invocationId
             })
@@ -162,10 +177,14 @@ class CoreAgentAssistant {
     ownedTask(work, taskId) {
         const row = this.row(taskId);
         const source = row && this.store.work(row.work_id);
-        if (!source || source.principal !== work.principal ||
-            !this.resolveAcceptedTopic(work) ||
-            (source.id !== work.id && !this.resolveAcceptedTopic(source))) return null;
-        return { work: source, identity: JSON.parse(row.identity_json) };
+        if (!source || source.principal !== work.principal) return null;
+        const current = this.resolveAcceptedTopic(work);
+        const origin = source.id === work.id ? current : this.resolveAcceptedTopic(source);
+        if (!current || !origin || current.workspace !== origin.workspace ||
+            current.ownerType !== origin.ownerType || !current.ownerId || current.ownerId !== origin.ownerId ||
+            (current.ownerType !== 'agent' && current.key !== origin.key)) return null;
+        const identity = JSON.parse(row.identity_json);
+        return this.validLink(source, row, identity) ? { work: source, identity } : null;
     }
 
     async controlOwnedTask(work, taskId, action) {
@@ -178,7 +197,8 @@ class CoreAgentAssistant {
         return result;
     }
 
-    async accept(work, identity, alias) {
+    async accept(work, identity, alias, collaboration) {
+        const invitation=collaboration?.invitation;
         if (this.closed || identity.pluginName !== plugin || identity.requestId !== work.id && !/^core-timed-[a-f0-9]{64}$/.test(identity.requestId) ||
             typeof identity.nativeTaskId !== 'string' || typeof identity.agentBaseName !== 'string' ||
             typeof identity.agentName !== 'string') {
@@ -202,15 +222,24 @@ class CoreAgentAssistant {
         const scoped = this.grantsForTopic?.(topic) || this.readNativeGrants;
         const grantReader = scoped?.forExecution?.(topic.workspace,
             'aa:' + identity.agentBaseName, persona) || scoped;
+        if (invitation) {
+            if (topic.actor?.kind!=='activity' || invitation.owner!==topic.ownerId ||
+                invitation.agentId!=='aa:'+identity.agentBaseName || invitation.taskId!==identity.nativeTaskId)
+                throw failure('CORE_AA_REQUEST_FENCED');
+            invitation.check();
+        }
+        const delegation=native.currentDelegation();
+        const resources = delegation ? {delegation,textOnly:true} :
+            this.resources(topic,createWorkAuthority(grantReader,topic.workspace,
+                'aa:' + identity.agentBaseName,native.assertWorkCurrent,persona));
         const invocation = this.store.db.prepare("SELECT 1 FROM work_invocations WHERE id=? AND work_id=? AND plugin_name=? AND status='dispatched'")
             .get(identity.invocationId, work.id, plugin);
         if (!invocation) throw failure('CORE_AA_INVOCATION_REQUIRED');
         this.store.db.prepare("INSERT INTO core_aa_tasks(id,work_id,invocation_id,identity_json,state) VALUES(?,?,?,?,'accepted')")
             .run(identity.nativeTaskId, work.id, identity.invocationId, JSON.stringify(identity));
         this.update(work, identity, { state: 'accepted' });
-        const delegation=native.currentDelegation();
         const reports = new WeakMap();
-        const control = { cancelled: false };
+        const control = { cancelled: false, resources, invitation, parent:collaboration?.bridge };
         return {
             identity, core: true,
             cancel: () => {
@@ -269,6 +298,7 @@ class CoreAgentAssistant {
             }
             // Once accepted, the native task has its own lifecycle and stop command.
             topic = this.resolveAcceptedTopic(work);
+            control?.invitation?.check();
             if (this.closed || control?.cancelled || !topic || this.row(taskId)?.state !== 'running') {
                 throw failure('CORE_AA_REQUEST_FENCED');
             }
@@ -319,8 +349,7 @@ class CoreAgentAssistant {
             }
             const body = structuredClone(packet);
             const outcome = await native.runCoreTurn({
-                toolBindings: JSON.parse(work.frozen_config_json || '{}').toolBindings,
-                ...(delegation&&{delegation,textOnly:true}),
+                ...control.resources, projectInvitation:control.invitation,
                 coreNativeAuthority: createWorkAuthority(grantReader, topic.workspace,
                     'aa:' + identity.agentBaseName, fence, persona),
                 ...(persona?.prompt !== undefined && { agentAlias: persona.alias, agentPrompt: persona.prompt }),
@@ -330,20 +359,42 @@ class CoreAgentAssistant {
                     invocationId: identity.invocationId, nativeTaskId: taskId
                 }),
                 bridge: {
-                    onToolDispatch: ({ invocationId, effectScope }) => {
+                    onToolDispatch: event => {
                         fence();
-                        if (effectScope) require('./fileEffectFence').check(this.store, effectScope);
-                        const saved = this.store.db.prepare("INSERT INTO core_aa_attempts VALUES(?,?,'dispatched')")
-                            .run(invocationId, taskId);
-                        if (saved.changes !== 1) throw failure('CORE_AA_REQUEST_UNCONFIRMED');
+                        const { invocationId, effectScope }=event;
+                        const record=()=>{
+                            const saved = this.store.db.prepare("INSERT INTO core_aa_attempts VALUES(?,?,'dispatched')")
+                                .run(invocationId, taskId);
+                            if (saved.changes !== 1) throw failure('CORE_AA_REQUEST_UNCONFIRMED');
+                        };
+                        if (control.invitation && event.pluginName==='ProjectForge') {
+                            // Same invocation ID in the AA attempt and the ordinary
+                            // file fence. Neither can be committed without the other.
+                            this.store.transaction(()=>{
+                                control.parent.onToolDispatch(event);
+                                record();
+                            });
+                        } else {
+                            if (effectScope) require('./fileEffectFence').check(this.store, effectScope);
+                            record();
+                        }
                         observe('tool_execution');
                     },
-                    onToolSettled: ({ invocationId, outcome }) => {
+                    onToolSettled: event => {
+                        const { invocationId, outcome, pluginName }=event;
                         if (outcome === 'unknown') return; // retain the task's original dispatched attempt
-                        const saved = this.store.db.prepare(
-                            "UPDATE core_aa_attempts SET state='settled' WHERE id=? AND task_id=? AND state='dispatched'"
-                        ).run(invocationId, taskId);
-                        if (saved.changes !== 1) throw failure('CORE_AA_REQUEST_UNCONFIRMED');
+                        const settle=()=>{
+                            const saved = this.store.db.prepare(
+                                "UPDATE core_aa_attempts SET state='settled' WHERE id=? AND task_id=? AND state='dispatched'"
+                            ).run(invocationId, taskId);
+                            if (saved.changes !== 1) throw failure('CORE_AA_REQUEST_UNCONFIRMED');
+                        };
+                        if (control.invitation && pluginName==='ProjectForge') {
+                            this.store.transaction(()=>{
+                                settle();
+                                control.parent.onToolSettled(event);
+                            });
+                        } else settle();
                     }
                 },
                 phase: phase => {
@@ -389,25 +440,44 @@ class CoreAgentAssistant {
     }
 
     async list(work,{verify=false}={}) {
-        const rows = this.store.db.prepare('SELECT * FROM core_aa_tasks WHERE work_id=? ORDER BY rowid').all(work.id);
-        return Promise.all(rows.map(async row => {
-            const identity = JSON.parse(row.identity_json);
-            const link = { id:row.id, invocationId:row.invocation_id, agent:identity.agentBaseName };
-            const unverified = { ...link, state:'unknown', revision:0, archive:'unverified' };
-            if (verify && !this.validLink(work,row,identity)) return unverified;
-            if (!terminal.has(row.state)) {
-                let projection;
-                try { projection = await native.queryNativeTask(plugin, identity); }
-                catch { projection = { state: 'unknown' }; }
-                if (this.closed) return unverified;
-                try { this.update(work, identity, projection); }
-                catch (error) {
-                    if (!verify || !(error.code?.startsWith('NATIVE_RESULT_') || error.code==='ENOENT')) throw error;
-                    return unverified;
-                }
-                row = this.row(row.id);
+        const failed=await this.refreshTasks(work,{verify});
+        return this.taskSnapshot(work,{verify,failed});
+    }
+
+    // Only live tasks need a provider lookup on a directory refresh. Older
+    // unknowns retain their original identity for explicit receipt lookup.
+    async refreshTasks(work,{verify,indexOnly=false}) {
+        const rows=this.store.db.prepare('SELECT * FROM core_aa_tasks WHERE work_id=? AND revision=0').all(work.id);
+        const failed=new Set();
+        await Promise.all(rows.map(async row=>{
+            if (terminal.has(row.state) || (indexOnly && !active.has(row.state))) return;
+            const identity=JSON.parse(row.identity_json);
+            if ((verify || indexOnly) && !this.validLink(work,row,identity)) return;
+            let projection;
+            try { projection=await native.queryNativeTask(plugin,identity); }
+            catch { projection={state:'unknown'}; }
+            if (this.closed) return;
+            try { this.update(work,identity,projection); }
+            catch (error) {
+                if (!(verify || indexOnly) || !(error.code?.startsWith('NATIVE_RESULT_') || error.code==='ENOENT')) throw error;
+                failed.add(row.id);
             }
-            const task = { ...link, state:row.state, revision:row.revision };
+        }));
+        return failed;
+    }
+
+    // Read after the last await, together with the matching parent and tool
+    // receipts. A task can arrive or finish while another lookup is pending.
+    taskSnapshot(work,{verify,indexOnly=false,failed}) {
+        const rows=this.store.db.prepare('SELECT * FROM core_aa_tasks WHERE work_id=? ORDER BY rowid').all(work.id);
+        return rows.map(row=>{
+            const identity=JSON.parse(row.identity_json);
+            const link={id:row.id, invocationId:row.invocation_id, agent:identity.agentBaseName};
+            const unverified={...link,state:'unknown',revision:0,archive:'unverified'};
+            if (this.closed || (failed?.has(row.id) && !terminal.has(row.state)) ||
+                ((verify || indexOnly) && !this.validLink(work,row,identity))) return unverified;
+            const task={...link,state:row.state,revision:row.revision};
+            if (indexOnly) return {...task,archive:'on-demand'};
             if (!verify || !terminal.has(row.state)) return task;
             // A prior terminal projection is not proof that the archive is
             // still readable. Never replace the durable state on a bad read.
@@ -421,7 +491,7 @@ class CoreAgentAssistant {
             return { ...task, archive:'verified', ...(highlight&&{highlight}), ...(row.state==='completed'&&text&&{
                 summary:text.length>240?text.slice(0,240)+'…':text
             }) };
-        }));
+        });
     }
 
     checkedArchive(work,row) {

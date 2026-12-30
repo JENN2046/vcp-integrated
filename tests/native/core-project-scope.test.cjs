@@ -71,6 +71,29 @@ test('ProjectForge binds desktop commands to a single owner project for chat and
         assert.ok(!forge.describeScope({space:root,access:'read'}).some(c=>c.command==='ListProjects'));
         assert.throws(()=>forge.assertCoreAuthority(args),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
     });
+    // Interleave two task-local invitations to the same project. Identity
+    // checks above the adapter are exercised separately by the Core wake tests.
+    fs.writeFileSync(root+'/shared.txt','base');
+    const peer=async taskId=>{
+        const invitation=await forge.invite({owner:'owner',space:root,agentId:'aa:'+taskId,
+            projectId:id,access:'edit',taskId,check(){}});
+        const call=(command,args={})=>runtime.runCoreTurn({...turn,assistantTransport(){},
+            coreNativeAuthority:{agentId:'aa:'+taskId,assertCurrent(){}},projectInvitation:invitation},
+            async()=>JSON.parse((await forge.processToolCall({command,path:'shared.txt',...args})).result));
+        await call('AcceptInvitation');
+        return {call,invitation};
+    };
+    const [a,b]=await Promise.all([peer('A'),peer('B')]);
+    const replace={target:'base',content:'first'};
+    await a.call('ReadCode');
+    assert.equal((await b.call('EditCode',replace)).requiresRead,true);
+    await b.call('ReadCode');
+    await a.call('EditCode',replace);
+    assert.equal((await b.call('EditCode',{target:'first',content:'stale'})).requiresRead,true);
+    assert.equal(fs.readFileSync(root+'/shared.txt','utf8').trim(),'first');
+    a.invitation.close();b.invitation.close();
+    await assert.rejects(a.call('ReadCode'),{code:'CORE_NATIVE_CAPABILITY_DENIED'});
+    t.diagnostic('two live invitations, no shared read proof, stale writer refused and expired handle refused');
 });
 
 test('input upgrades preserve signatures when new commands are inserted anywhere, with a boolean debug declaration',()=>{

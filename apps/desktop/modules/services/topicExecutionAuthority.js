@@ -3,7 +3,7 @@
 // create mappings, contact the server, or implement local chat scheduling.
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { conversationKey } = require('./historyMutationQueue');
+const { conversationKey, SIDE_CHAT_CHILD_ID } = require('./historyMutationQueue');
 const failure = code => Object.assign(new Error(code), { code });
 function createTopicExecutionAuthority({ appDataRoot, getQueue }) {
     const root = path.resolve(appDataRoot);
@@ -31,7 +31,14 @@ function createTopicExecutionAuthority({ appDataRoot, getQueue }) {
             const forRedo = scope?.forRedo === true && !ownerOnly;
             const coreAtEntry = forRedo ? getQueue()?.coreClient : undefined;
             const redoAuthority = coreAtEntry?.runtime.captureRedoAuthority();
-            const config = await nativeOwner(normalized, !ownerOnly);
+            const side = !ownerOnly && kind==='agent' && SIDE_CHAT_CHILD_ID.test(normalized.topicId);
+            const config = await nativeOwner(normalized, !ownerOnly && !side);
+            if (side) {
+                const owner=getQueue();
+                if (!owner || owner.disposed) throw failure('TOPIC_AUTHORITY_NOT_READY');
+                await owner.assertSideChat(normalized);
+                if (owner!==getQueue()) throw failure('TOPIC_AUTHORITY_NOT_READY');
+            }
             redoAuthority?.assertCurrent();
             const localClassification = async () => {
                 if (!ownerOnly) await fs.access(path.join(root, 'UserData', scope.itemId, 'topics', scope.topicId, 'history.json'));
@@ -43,15 +50,17 @@ function createTopicExecutionAuthority({ appDataRoot, getQueue }) {
                 throw failure('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
             }
             if (queue.coreClient) {
+                if (side) throw failure('LEGACY_SIDE_CHAT_LOCAL_ONLY');
                 if (ownerOnly) return { success: true, kind: 'shared', core: true };
                 return { success: true, kind: 'shared', core: true, sharedId: queue.coreClient.mapping(normalized).sharedId,
+                    ...(scope.forSubmission && {submissionScope:queue.coreClient.runtime.captureRedoAuthority().submissionScope}),
                     ...(redoAuthority && { redoAuthorityStamp: redoAuthority.stamp }) };
             }
             if (queue.coreIdentityError) throw failure(queue.coreIdentityError);
             if (process.env.VCPCHAT_LOCAL_CORE_WORKSPACE || process.env.VCPCHAT_CORE_REMOTE_ORIGIN || await fs.access(path.join(root, '.vcp-core/profile.json')).then(
                 () => true, error => { if (error.code === 'ENOENT') return false; throw error; }
             )) throw failure('CORE_LOCAL_AUTHORITY_UNAVAILABLE');
-            if (await configured() || config.__nativeSyncSharedBase) throw failure('SHARED_AUTHORITY_UNAVAILABLE');
+            if (await configured() || config.__nativeSyncSharedBase || (side && queue.syncPolicy?.isRecoveryFence)) throw failure('SHARED_AUTHORITY_UNAVAILABLE');
             const local = await localClassification();
             if (forRedo && getQueue()?.coreClient) throw failure('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
             return local;

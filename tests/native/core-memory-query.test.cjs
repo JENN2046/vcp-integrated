@@ -51,7 +51,9 @@ test('a desktop turn corrects a read argument and consumes the native history re
     assert.match(JSON.stringify(calls[0].messages),/ListTopics/);
     assert.match(JSON.stringify(calls[0].messages),/Peek Read a sample.*path\*/);
     assert.match(JSON.stringify(calls[1].messages.at(-1)),/topic_id/);
-    assert.ok(JSON.stringify(calls[2].messages.at(-1)).includes(key));
+    const listed=JSON.stringify(calls[2].messages.at(-1));
+    assert.match(listed,/default/);
+    assert.ok(!listed.includes(key));
     assert.doesNotMatch(JSON.stringify(calls),/PRIVATE_FIXTURE/);
     answers.push(block('TopicMemo',{command:'ListTopics',maid:'not-granted'}),'denied');
     const refused=await run();
@@ -113,15 +115,40 @@ test('TopicMemo carries Core creation and message times through list, outline, s
     core.store.insertMessage({id:'notice',key,role:'assistant',content:'status',historyMetadata:{missingReplyNotice:true}});
     const when=core.store.compactionHistory(key)[0].timestamp;
     const authority=require(BOX+'/core/nativeCapabilityGrants').createWorkAuthority(core.readNativeGrants,workspace,'nobao',()=>{},{kind:'owner'});
-    const read=command=>native.runCoreTurn({workId:'time-test',coreNativeAuthority:authority,
+    const read=(command,id=key)=>native.runCoreTurn({workId:'time-test',coreNativeAuthority:authority,
         signal:new AbortController().signal,fence(){}},()=>core.memoryTool(topic,'TopicMemo',
-        command==='ListTopics'?{command}:{command,topic_id:key,query:'marker'}));
+        command==='ListTopics'?{command}:{command,topic_id:id,query:'marker'}));
     for (const cmd of ['ListTopics','GetTopicContent','OutlineTopic','SearchTopic']){
         const result=await read(cmd);
+        assert.equal(await read(cmd,topicId), result);
+        assert.ok(!result.includes(key));
+        if(cmd==='ListTopics') assert.ok(result.includes(topicId) && result.includes('当前话题'));
         if(cmd!=='SearchTopic')assert.match(result,/2026年01月02日星期五.*GMT\+08:00.*下午0?3:04:05\.000/,cmd);
         if(cmd!=='ListTopics')assert.ok(result.includes(new Date(when).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',
             year:'numeric',month:'2-digit',day:'2-digit',weekday:'long',hour:'numeric',minute:'2-digit',
             second:'2-digit',fractionalSecondDigits:3,hour12:true,dayPeriod:'long',timeZoneName:'longOffset'})),cmd);
         if(cmd==='GetTopicContent')assert.match(result,/系统任务提醒/);
     }
+});
+
+test('a native ID cannot select another owner, a deleted topic, or an ambiguous legacy key',async t=>{
+    const provider=await localProvider(t);
+    const {chat}=host(provider);
+    const {core,workspace,define}=await coreFixture(t,chat,{jevService:null});
+    const actor=core.local.actor;
+    const {key}=await define({ownerId:'nobao',topicId:'default'});
+    const foreign=await define({ownerId:'foreign',topicId:'default'});
+    const topic={...core.topic(actor,workspace,key,'execute'),actor};
+    core.store.ensureConversation(topic);
+    core.store.insertMessage({id:'local-marker',key,role:'user',content:'OWN_MARKER'});
+    const authority=require(BOX+'/core/nativeCapabilityGrants').createWorkAuthority(core.readNativeGrants,workspace,'nobao',()=>{},{kind:'owner'});
+    const read=id=>native.runCoreTurn({workId:'aliases',coreNativeAuthority:authority,
+        signal:new AbortController().signal,fence(){}},()=>core.memoryTool(topic,'TopicMemo',{command:'GetTopicContent',topic_id:id}));
+    assert.match(await read('default'),/OWN_MARKER/);
+    await assert.rejects(read(foreign.key),{code:'CORE_MEMORY_TOPIC_UNAVAILABLE'});
+    const collision=await define({ownerId:'nobao',topicId:key});
+    await assert.rejects(read(key),{code:'CORE_MEMORY_TOPIC_UNAVAILABLE'});
+    core.store.db.prepare('UPDATE core_topics SET deleted=1 WHERE id=?').run(collision.key);
+    await assert.rejects(read(collision.key),{code:'CORE_MEMORY_TOPIC_UNAVAILABLE'});
+    assert.match(await read(key),/OWN_MARKER/);
 });

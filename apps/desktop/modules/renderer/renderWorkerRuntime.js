@@ -1,4 +1,4 @@
-import '../chat/historyWindow/flowlockProtocol.js';
+import * as flowlock from '../chat/historyWindow/flowlockProtocol.js';
 import { Marked } from '../../node_modules/marked/lib/marked.esm.js';
 import { applyMarkdownPolicy } from './markdownPolicy.js';
 import { createRenderTemplateCompiler, extractTopicRiverQuote, renderTopicRiverQuote } from './renderTemplateCompiler.js';
@@ -18,7 +18,7 @@ export async function compileRenderJob(job) {
         mainRendererReferences: {
             markedInstance: applyMarkdownPolicy(new Marked(job.markdown)),
             globalSettingsRef: { get: () => job.settings || {} },
-            flowlockProtocol: job.flowlock ? globalThis.flowlockProtocol : null,
+            flowlockProtocol: job.flowlock ? (globalThis.flowlockProtocol ?? flowlock.default) : null,
         },
         contentProcessor: processor,
         registerLazyTool(entry) {

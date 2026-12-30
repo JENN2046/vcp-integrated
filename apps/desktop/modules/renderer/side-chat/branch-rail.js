@@ -262,6 +262,7 @@ export function createSideChatBranchRail({
                         if (subCount > 0) cascadeNote = `\n其下还有 ${subCount} 个子分支，将被一并删除。`;
                     }
                 } catch (err) { void err; }
+                if (descriptor.formal) cascadeNote = '会同步到已授权设备，其他分支保留。';
                 if (confirm(`确定要删除分支「${text}」吗？${cascadeNote || '该分支的对话记录将永久消失。'}`)) {
                     await onDelete(node.topicId);
                     await refresh();

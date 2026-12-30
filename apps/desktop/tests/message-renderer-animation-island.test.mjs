@@ -133,6 +133,11 @@ async function createRendererFixture(messageContent, appearanceProfile = null, e
             ...(executeScripts ? { runScripts: 'dangerously' } : {}),
         },
     );
+    // JSDOM has no atomic move. Exercise logical ownership here, and the
+    // real browsing-context transfer in Chromium.
+    if (!dom.window.Element.prototype.moveBefore) dom.window.Element.prototype.moveBefore = function(node, anchor) {
+        this.insertBefore(node, anchor);
+    };
     const previousGlobals = {
         window: globalThis.window,
         document: globalThis.document,
@@ -253,6 +258,30 @@ async function createRendererFixture(messageContent, appearanceProfile = null, e
             globalThis.MutationObserver = previousGlobals.MutationObserver;
         },
     };
+}
+
+const inert = item => item.querySelector('template[data-vcp-isolated-source]').content;
+function frames(item) {
+    assert.equal(item.querySelector('script'), null);
+    const live = [...item.querySelectorAll('iframe[data-vcp-opaque-html]')];
+    for (const frame of live) assert.equal(frame.getAttribute('sandbox'), 'allow-scripts');
+    return live;
+}
+
+// JSDOM does not load srcdoc. Run only these fixed synthetic samples in a
+// separate test document. No model output is evaluated by this fixture.
+function openSample(frame) {
+    assert.ok(frame.srcdoc.includes('Content-Security-Policy'));
+    return new JSDOM(frame.srcdoc, { runScripts: 'dangerously', pretendToBeVisual: true,
+        beforeParse(win) { win.ResizeObserver = class { observe() {} }; }
+    }).window;
+}
+
+function reportFailure(frame) {
+    const win = frame.ownerDocument.defaultView;
+    win.dispatchEvent(new win.MessageEvent('message', { source:frame.contentWindow, origin:'null',
+        data:{ channel:'vcp-isolated-html', nonce:frame.name.slice('vcp-opaque-'.length), kind:'error', error:'fixture' } }));
+    assert.equal(frame.isConnected, false);
 }
 
 async function disposeFixture(fixture) {
@@ -637,7 +666,7 @@ test('canvas island script remains valid JavaScript across blank lines and compa
   <script>${script}</script>
 </div>`);
     try {
-        const rendered = fixture.messageItem.querySelector('script')?.textContent;
+        const rendered = inert(fixture.messageItem).querySelector('script')?.textContent;
         assert.ok(rendered);
         assert.doesNotThrow(() => new Function('container', rendered), rendered);
         assert.equal(rendered.trim(), script.trim(), 'render pipeline must not rewrite script source');
@@ -723,17 +752,17 @@ test('script template literals are restored inside sealed payloads before delaye
     const fixture = await createRendererFixture(
         '<div><span class="template-probe"></span><script>' + script + '</script></div>');
     try {
-        const rendered = fixture.messageItem.querySelector('script')?.textContent;
+        const rendered = inert(fixture.messageItem).querySelector('script')?.textContent;
         assert.equal(rendered, script, 'sealed executable source must not retain Markdown code tokens');
         assert.doesNotMatch(rendered, /__VCP_CODE_BLOCK_PLACEHOLDER_\d+__/);
         const callbacks = [];
         new Function('container', 'requestAnimationFrame', rendered)(
-            fixture.messageItem, callback => callbacks.push(callback));
+            inert(fixture.messageItem), callback => callbacks.push(callback));
         for (const timestamp of [16, 500, 1000, 1100]) {
             assert.equal(callbacks.length, 1);
             assert.doesNotThrow(() => callbacks.shift()(timestamp));
         }
-        const node = fixture.messageItem.querySelector('.template-probe');
+        const node = inert(fixture.messageItem).querySelector('.template-probe');
         assert.equal(node.textContent, '动画 3: 仍在运行 1100');
         assert.equal(node.dataset.color, 'rgb(110, 23, 4)');
         assert.equal(callbacks.length, 0);
@@ -759,8 +788,11 @@ test('rendered animation executes template literals after one second without los
         const errors = [];
         fixture.dom.window.addEventListener('error', event => errors.push(event.error || event.message));
         await fixture.messageItem._vcp_activateHeavy();
-        await new Promise(resolve => setTimeout(resolve, 1200));
-        assert.equal(fixture.messageItem.querySelector('.late-template').textContent, '延迟动画 3');
+        const child = openSample(frames(fixture.messageItem)[0]);
+        try {
+            await new Promise(resolve => setTimeout(resolve, 1250));
+            assert.equal(child.document.querySelector('.late-template').textContent, '延迟动画 3');
+        } finally { child.close(); }
         assert.deepEqual(errors, []);
         assert.doesNotMatch(fixture.messageItem.innerHTML, /__VCP_CODE_BLOCK_PLACEHOLDER_\d+__/);
     } finally { await disposeFixture(fixture); }
@@ -797,18 +829,23 @@ test('cached script templates remount fresh DOM and execute through normal postp
     const fixture = await createRendererFixture(source, null, true);
     try {
         await fixture.messageItem._vcp_activateHeavy();
-        const oldNode = fixture.messageItem.querySelector('.cache-script');
-        assert.equal(oldNode.textContent, 'mounted 3');
+        const [oldNode] = frames(fixture.messageItem);
+        const child = openSample(oldNode);
+        try { assert.equal(child.document.querySelector('.cache-script').textContent,'mounted 3'); }
+        finally { child.close(); }
         const message = { ...fixture.historyRef.get()[0] };
         fixture.renderer.clearChat();
         fixture.historyRef.set([message]);
         const restored = await fixture.renderer.renderMessage(message);
         assert.equal(fixture.renderer.getRenderHtmlCacheStats().hits, 1);
-        const newNode = restored.querySelector('.cache-script');
-        assert.notEqual(newNode, oldNode);
-        assert.equal(newNode.textContent, 'pending', 'cache stores pre-execution HTML, not mutated DOM');
+        assert.equal(oldNode.isConnected, false);
+        assert.equal(inert(restored).querySelector('.cache-script').textContent, 'pending');
         await restored._vcp_activateHeavy();
-        assert.equal(newNode.textContent, 'mounted 3');
+        const [fresh] = frames(restored);
+        assert.notEqual(fresh, oldNode);
+        const next = openSample(fresh);
+        try { assert.equal(next.document.querySelector('.cache-script').textContent,'mounted 3'); }
+        finally { next.close(); }
     } finally { await disposeFixture(fixture); }
 });
 
@@ -1107,26 +1144,27 @@ test('closed stable JS island starts early and retains node, timer and initializ
             + 'setInterval(() => { node.dataset.ticks = String(Number(node.dataset.ticks || 0) + 1); }, 10);'
             + '</script></div>';
         await appendIslandChunk(fixture, message, source.slice(0, -6));
-        assert.equal(fixture.dom.window.earlyRuns, undefined, 'outer DIV is still open');
+        assert.equal(frames(fixture.messageItem).length, 0);
         await appendIslandChunk(fixture, message, source.slice(-6));
-        const node = fixture.messageItem.querySelector('.vcp-stream-stable-root .early-card');
-        assert.ok(node);
-        assert.equal(node.textContent, 'running');
-        assert.equal(fixture.dom.window.earlyRuns, 1);
-        assert.equal(fixture.dom.window.getComputedStyle(node).width, '117px');
-        await appendIslandChunk(fixture, message, '\n\nfollowing prose');
-        assert.equal(fixture.messageItem.querySelector('.early-card'), node);
-        const ticks = Number(node.querySelector('span').dataset.ticks);
-        await finishIslandStream(fixture, message, source + '\n\nfollowing prose');
-        assert.equal(fixture.messageItem.querySelector('.early-card'), node, 'canonical terminal must adopt the live island');
-        assert.equal(fixture.dom.window.earlyRuns, 1, 'no second initialization');
-        assert.equal(fixture.messageItem.querySelector('.vcp-stream-stable-root'), null);
-        await new Promise(resolve => fixture.dom.window.setTimeout(resolve, 35));
-        assert.ok(Number(node.querySelector('span').dataset.ticks) > ticks, 'same mount remains alive');
-        fixture.renderer.updateMessageContent(message.id, 'replacement');
-        const snapshot = node.querySelector('span').dataset.ticks;
-        await new Promise(resolve => fixture.dom.window.setTimeout(resolve, 35));
-        assert.equal(node.querySelector('span').dataset.ticks, snapshot, 'body replacement revokes descendant mount');
+        const [frame] = frames(fixture.messageItem);
+        const child = openSample(frame);
+        try {
+            const node = child.document.querySelector('.early-card span');
+            assert.equal(node.textContent, 'running');
+            assert.equal(child.earlyRuns, 1);
+            assert.equal(fixture.dom.window.earlyRuns, undefined);
+            assert.match(frame.srcdoc, /117px/);
+            await appendIslandChunk(fixture, message, '\n\nfollowing prose');
+            const ticks = Number(node.dataset.ticks);
+            assert.equal(frames(fixture.messageItem)[0],frame);
+            await finishIslandStream(fixture, message, source + '\n\nfollowing prose');
+            assert.equal(frames(fixture.messageItem)[0],frame);
+            assert.equal(fixture.messageItem.querySelector('.vcp-stream-stable-root'), null);
+            await new Promise(resolve => setTimeout(resolve, 40));
+            assert.ok(Number(node.dataset.ticks) > ticks);
+            fixture.renderer.updateMessageContent(message.id, 'replacement');
+            assert.equal(frame.isConnected,false);
+        } finally { child.close(); }
     } finally { await disposeFixture(fixture); }
 });
 
@@ -1139,9 +1177,10 @@ test('malformed and unsupported islands wait for terminal compatibility executio
         try {
             const message = await startIslandStream(fixture);
             await appendIslandChunk(fixture, message, source);
-            assert.equal(fixture.dom.window.fallbackRuns, undefined);
+            assert.equal(frames(fixture.messageItem).length, 0);
             await finishIslandStream(fixture, message, source);
-            assert.equal(fixture.dom.window.fallbackRuns, 1);
+            const child = openSample(frames(fixture.messageItem)[0]);
+            try { assert.equal(child.fallbackRuns, 1); } finally { child.close(); }
         } finally { await disposeFixture(fixture); }
     }
 });
@@ -1158,13 +1197,16 @@ test('failed early initialization revokes partial work and retries once at termi
             + 'container.querySelector("span").textContent = "recovered";'
             + '</script></div>';
         await appendIslandChunk(fixture, message, source);
-        assert.equal(fixture.dom.window.initAttempts, 1);
-        assert.equal(fixture.dom.window.failedMountLeaked, undefined);
-        const old = fixture.messageItem.querySelector('[data-vcp-animation-island]');
+        const [old] = frames(fixture.messageItem);
+        reportFailure(old);
+        assert.equal(frames(fixture.messageItem).length,0);
+        assert.ok(fixture.messageItem.querySelector('[data-vcp-isolated-error]'));
         await finishIslandStream(fixture, message, source);
-        assert.equal(fixture.dom.window.initAttempts, 2);
-        assert.equal(old.isConnected, false);
-        assert.match(fixture.messageItem.textContent, /recovered/);
+        const retry = frames(fixture.messageItem);
+        assert.equal(retry.length,1);
+        assert.notEqual(retry[0],old);
+        reportFailure(retry[0]);
+        assert.equal(frames(fixture.messageItem).length,0);
     } finally { await disposeFixture(fixture); }
 });
 
@@ -1177,15 +1219,12 @@ test('canonical source changes retire early mounts instead of retaining stale is
             + 'setInterval(() => { window.oldTicks = (window.oldTicks || 0) + 1; }, 10);'
             + '</script></div>';
         await appendIslandChunk(fixture, message, source);
-        assert.equal(fixture.dom.window.oldRuns, 1);
-        const old = fixture.messageItem.querySelector('.old-island');
+        const [old] = frames(fixture.messageItem);
+        assert.match(old.srcdoc,/oldRuns/);
         await finishIslandStream(fixture, message,
             '<div class="new-island"><script>window.newRuns = (window.newRuns || 0) + 1;</script></div>');
-        const ticks = fixture.dom.window.oldTicks;
-        await new Promise(resolve => fixture.dom.window.setTimeout(resolve, 35));
-        assert.equal(fixture.dom.window.oldTicks, ticks);
         assert.equal(old.isConnected, false);
-        assert.equal(fixture.dom.window.newRuns, 1);
+        assert.match(frames(fixture.messageItem)[0].srcdoc,/newRuns/);
     } finally { await disposeFixture(fixture); }
 });
 
@@ -1198,11 +1237,13 @@ test('identical sibling islands mount separately and each survives terminal with
             + 'container.querySelector("span").textContent = String(window.siblingRuns);'
             + '</script></div>';
         await appendIslandChunk(fixture, message, island + '\n\n' + island);
-        const nodes = [...fixture.messageItem.querySelectorAll('.sibling-island')];
-        assert.deepEqual(nodes.map(node => node.textContent), ['1', '2']);
+        const nodes = frames(fixture.messageItem);
+        assert.equal(nodes.length,2);
+        assert.notEqual(nodes[0].name,nodes[1].name);
         await finishIslandStream(fixture, message, island + '\n\n' + island);
-        assert.deepEqual([...fixture.messageItem.querySelectorAll('.sibling-island')], nodes);
-        assert.equal(fixture.dom.window.siblingRuns, 2);
+        const after = frames(fixture.messageItem);
+        assert.equal(after.length,2);
+        nodes.forEach((node,i)=>assert.equal(after[i],node));
     } finally { await disposeFixture(fixture); }
 });
 
@@ -1216,19 +1257,18 @@ test('active stream navigation revokes old island mount and restores a fresh ins
             + 'setInterval(() => { node.textContent += "."; }, 10);'
             + '</script></div>';
         await appendIslandChunk(fixture, message, source);
-        const old = fixture.messageItem.querySelector('.nav-island');
+        const [old] = frames(fixture.messageItem);
         fixture.renderer.clearChat();
-        const snapshot = old.textContent;
-        await new Promise(resolve => fixture.dom.window.setTimeout(resolve, 30));
-        assert.equal(old.textContent, snapshot);
+        assert.equal(old.isConnected,false);
         await fixture.streamProjection.reconcileConversation({
             itemType: 'agent', itemId: 'animation-agent', topicId: 'animation-topic',
         });
         await new Promise(resolve => fixture.dom.window.setTimeout(resolve, 100));
-        assert.equal(fixture.dom.window.navRuns, 2);
-        assert.notEqual(fixture.root.querySelector('.nav-island'), old);
+        const [fresh] = frames(fixture.root);
+        assert.match(fresh.srcdoc,/navRuns/);
+        assert.notEqual(fresh, old);
         await finishIslandStream(fixture, message, source);
-        assert.equal(fixture.dom.window.navRuns, 2);
+        assert.equal(frames(fixture.root)[0], fresh);
     } finally { await disposeFixture(fixture); }
 });
 
@@ -1249,22 +1289,15 @@ test('one failed sibling retries at terminal without refreshing successful sibli
             + '</script></div>';
         const source = [a, makeIsland('b'), makeIsland('c')].join('\n\n');
         await appendIslandChunk(fixture, message, source);
-        const b = fixture.messageItem.querySelector('.island-b');
-        const c = fixture.messageItem.querySelector('.island-c');
-        assert.equal(fixture.dom.window.aRuns, 1);
-        assert.equal(fixture.dom.window.bRuns, 1);
-        assert.equal(fixture.dom.window.cRuns, 1);
-        const bTicks = Number(b.querySelector('span').dataset.ticks || 0);
-        const cTicks = Number(c.querySelector('span').dataset.ticks || 0);
+        const [first,b,c] = frames(fixture.messageItem);
+        reportFailure(first);
+        assert.equal(frames(fixture.messageItem).length,2);
         await finishIslandStream(fixture, message, source);
-        assert.equal(fixture.dom.window.aRuns, 2, 'only failed A retries');
-        assert.equal(fixture.dom.window.bRuns, 1, 'B never initializes twice');
-        assert.equal(fixture.dom.window.cRuns, 1, 'C never initializes twice');
-        assert.equal(fixture.messageItem.querySelector('.island-b'), b);
-        assert.equal(fixture.messageItem.querySelector('.island-c'), c);
-        await new Promise(resolve => fixture.dom.window.setTimeout(resolve, 35));
-        assert.ok(Number(b.querySelector('span').dataset.ticks) > bTicks);
-        assert.ok(Number(c.querySelector('span').dataset.ticks) > cTicks);
+        const after = frames(fixture.messageItem);
+        assert.equal(after.length,3);
+        assert.notEqual(after[0],first);
+        assert.equal(after[1],b);
+        assert.equal(after[2],c);
     } finally { await disposeFixture(fixture); }
 });
 
@@ -1347,17 +1380,21 @@ test('Nova canvas island can find its own outer card and draw while the stream i
             + 'if (root.isConnected) requestAnimationFrame(draw); } requestAnimationFrame(draw);'
             + '</script></div>';
         await appendIslandChunk(fixture, message, source.slice(0, -6));
-        assert.equal(fixture.dom.window.novaStarts, undefined);
+        assert.equal(frames(fixture.messageItem).length,0);
         await appendIslandChunk(fixture, message, source.slice(-6));
-        const card = fixture.messageItem.querySelector('.nova-island-stage1');
-        const tick = () => Number(card.querySelector('.nova-fps').textContent);
-        assert.ok(tick() > 0, 'first managed draw must occur before terminal');
-        const before = tick();
-        await appendIslandChunk(fixture, message, '\n\n```typescript\nlet x = 1;\n');
-        assert.equal(fixture.streamProjection.getDiagnostics().renderTimers, 0);
-        assert.ok(tick() > before);
-        await finishIslandStream(fixture, message, source + '\n\n```typescript\nlet x = 1;\n```');
-        assert.equal(fixture.messageItem.querySelector('.nova-island-stage1'), card);
-        assert.equal(fixture.dom.window.novaStarts, 1);
+        const [frame] = frames(fixture.messageItem);
+        const child = openSample(frame);
+        try {
+            const tick = () => Number(child.document.querySelector('.nova-fps').textContent);
+            await new Promise(r=>setTimeout(r,65));
+            assert.ok(tick()>0);
+            const before = tick();
+            await appendIslandChunk(fixture, message, '\n\n' + '```typescript\nlet x = 1;\n');
+            assert.equal(fixture.streamProjection.getDiagnostics().renderTimers, 0);
+            assert.ok(tick() > before);
+            await finishIslandStream(fixture, message, source + '\n\n' + '```typescript\nlet x = 1;\n```');
+            assert.equal(frames(fixture.messageItem)[0],frame);
+            assert.equal(child.novaStarts,1);
+        } finally { child.close(); }
     } finally { await disposeFixture(fixture); }
 });

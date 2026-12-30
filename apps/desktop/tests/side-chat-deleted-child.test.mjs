@@ -27,6 +27,8 @@ function setup() {
     const module = { exports: {} };
     const dependencies = new Map([
         ['electron', { ipcMain, dialog: {}, BrowserWindow: {} }],
+        ['../utils/atomicReplace', require('../modules/utils/atomicReplace.js')],
+        ['@vcp/core-rules/request-envelope', require('@vcp/core-rules/request-envelope')],
         ['fs-extra', fse], ['path', path], ['crypto', require('node:crypto')],
         ['../services/senderTaskRegistry', require('../modules/services/senderTaskRegistry.js')],
         ['../services/toolLoopHandoff', require('../modules/services/toolLoopHandoff.js')],
@@ -35,7 +37,7 @@ function setup() {
         ['../modelTrajectory', require('../modules/modelTrajectory.js')],
         ['../agentMood', require('../modules/agentMood.js')],
         ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}],
-        ['../services/historyMutationQueue', { HistoryMutationQueue }], ['./workspaceHandlers', {}], ['./sideChatHandlers', sideChatHandlers],
+        ['../services/historyMutationQueue', require('../modules/services/historyMutationQueue.js')], ['./workspaceHandlers', {}], ['./sideChatHandlers', sideChatHandlers],
         // 桌宠没打开时这些钩子全是空操作，用真实模块。
         ['../hostHooks', require('../modules/hostHooks.js')],
         ['../chatRequestError', require('../modules/chatRequestError.js')],
@@ -56,7 +58,7 @@ test('a side chat reply that finishes after its child was deleted leaves no orph
         const childDir = path.join(userDataDir, 'agent_a', 'topics', created.topicId);
         assert.deepEqual((await call('side-chat:delete-child', 'agent_a', created.topicId)).removed, true);
 
-        assert.equal(JSON.stringify(await call('get-chat-history', 'agent_a', created.topicId)), '[]');
+        assert.equal((await call('get-chat-history', 'agent_a', created.topicId)).error, 'HISTORY_DELETION_FENCED');
         const saved = await call('save-chat-history', 'agent_a', created.topicId, [{ id: 'late', role: 'assistant', content: 'late reply' }]);
         assert.equal(saved.success, false);
         assert.equal(fs.existsSync(childDir), false);

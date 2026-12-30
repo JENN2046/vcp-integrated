@@ -1438,6 +1438,45 @@ async function activitySwitch(f,a){
         assert.equal(receipt.state,enabled?'enabled':'paused');
     };
 }
+test('S5 activity receipts share only verified work facts across desktop and mobile',async t=>{
+    const marker='NO_BODY_'+randomUUID();
+    const {f,a,c,state,item,works,restart,provider}=await personalProject(t,[
+        nativeCall('ProjectForge',{command:'ListFiles',path:'.'}),marker]);
+    const toggle=await activitySwitch(f,a);
+    await toggle(true,0);
+    await wait(()=>item().outcome,'end of wake');
+    const phone=await f.mobile();
+    const observe=async()=> (await phone.call(a.route+'/works')).responsibilities.activity;
+    const desktop=(await state(a)).activity;
+    const mobile=await observe();
+    assert.ok(mobile,'mobile is missing the matching activity');
+    assert.equal(mobile.canConfigure,false);
+    await phone.call(a.route+'/activity',{enabled:false,expected:1,operationId:randomUUID()},403);
+    assert.equal((await phone.call(c.route+'/works')).responsibilities?.activity,undefined);
+    assert.equal((await (await f.mobile(['read'])).call(a.route+'/works')).responsibilities?.activity,undefined);
+    assert.deepEqual(mobile.receipt,desktop.receipt);
+    const [work]=works();
+    assert.equal(work.id,item().last.work);
+    assert.equal(mobile.receipt.status,work.status);
+    assert.equal(mobile.receipt.actions[0].name,'ProjectForge');
+    assert.equal(mobile.receipt.actions[0].status,'returned');
+    assert.equal(mobile.receipt.actions[0].target,'Core');
+    assert.equal(mobile.receipt.decision,'本轮结束');
+    assert.equal(mobile.next,'等待唤醒');
+    assert.equal(mobile.web,undefined);
+    assert.equal(mobile.contact,undefined);
+    const activity=f.core.commitments.progress.activity;
+    assert.equal(activity.receipt({...item(),last:{...item().last,key:'unrelated'}}),undefined);
+    assert.equal(mobile.outcome,'done');
+    assert.equal(mobile.at,item().event.at);
+    assert.ok(!JSON.stringify(mobile).includes(marker));
+    assert.doesNotMatch(JSON.stringify(mobile),/persona|arguments|result_json|privateResult|policy|directory|creative-/);
+    const count=provider.calls.length;
+    await restart();
+    assert.deepEqual(await observe(),mobile);
+    assert.equal(works().length,1);
+    assert.equal(provider.calls.length,count);
+});
 test('activity switch: preserve an existing rest, pause across restart and resume only once',async t=>{
     const {f,a,start,provider,item,restart,works}=await personalProject(t,[restChoice,quiet]);
     await start();
@@ -3252,3 +3291,368 @@ test('owner batch validates all resource inputs before fan-out and allows a corr
     assert.deepEqual(f.core.store.db.prepare('SELECT plugin_name,status FROM work_invocations').all()
         .map(row=>[row.plugin_name,row.status]),[['AnySearch','returned']]);
 });
+
+// Uses the real Core activity switch, native AA archive and Rust ProjectForge.
+// Only the HTTP model responses, actors and data are synthetic.
+async function inviteScenario(t,mode){
+    assert.ok(process.env.VCP_TEST_SERVER,'Use isolated native fixture');
+    const env=await personalProject(t,[]);
+    const {pm,provider,f,a,item,root,works}=env;
+    const grants=f.directory+'/native-capability-grants.json';
+    const setGrants=patch=>{
+        const doc=JSON.parse(fs.readFileSync(grants));
+        Object.assign(doc.agents.nobao,patch);
+        fs.writeFileSync(grants,JSON.stringify(doc));
+    };
+    const baseName=mode==='chinese'?'星舟':'PEER';
+    const peerId='aa:'+baseName;
+    if(mode==='choose')setGrants({projectDelegation:'edit'});
+    else if(mode==='chinese')setGrants({projectInviteEdit:['aa:PEER',peerId]});
+    else if(mode==='cap')setGrants({projectDelegation:'read',projectInviteEdit:[peerId]});
+    else if(mode==='named')setGrants({projectDelegation:'edit',projectInviteRead:[]});
+    else if(mode!=='noGrant')setGrants(['read','readOnly'].includes(mode)
+        ? {projectInviteRead:['aa:PEER']} : {projectInviteEdit:['aa:PEER']});
+    const aaDir=fs.mkdtempSync(f.root+'/invite-');
+    const previous=process.env.AA_NATIVE_STATE_DIR;
+    process.env.AA_NATIVE_STATE_DIR=aaDir;
+    const config={delegationMaxRounds:2,delegationTimeout:60000,
+        agents:[{baseName,chineseName:'Partner',modelId:'synthetic',systemPrompt:'PARTNER_TEST_PERSONA'}]};
+    const file=aaDir+'/config.json';
+    fs.writeFileSync(file,JSON.stringify(config));
+    const dir=BOX+'/Plugin/AgentAssistant';
+    const id=require.resolve(dir+'/AgentAssistant');
+    delete require.cache[id];
+    const aa=require(id);
+    pm.plugins.set('AgentAssistant',JSON.parse(fs.readFileSync(dir+'/plugin-manifest.json.block')));
+    pm.serviceModules.set('AgentAssistant',{module:aa});
+    aa.initialize({PORT:new URL(f.endpoint).port,Key:'fixture-only'},{});
+    t.after(async()=>{
+        await aa.shutdown();pm.plugins.delete('AgentAssistant');pm.serviceModules.delete('AgentAssistant');delete require.cache[id];
+        if(previous===undefined)delete process.env.AA_NATIVE_STATE_DIR;else process.env.AA_NATIVE_STATE_DIR=previous;
+    });
+    const toggle=await activitySwitch(f,a);
+    const path='idea.txt',cmd=(command,params={})=>nativeCall('ProjectForge',{command,...params});
+    let owner=0,child=0,project,seen=false,ownerReceipt='',discovered=false;
+    const db=()=>f.core.store.db;
+    const filePath=root+'/'+path;
+    const read=cmd('ReadCode',{path});
+    const edit=cmd('EditCode',{path,target:'INITIAL',content:'CORRECTED'});
+    const accept=cmd('AcceptInvitation'),decline=cmd('DeclineInvitation');
+    const report='[[Flowlock::Complete]]\nREPORT_ONLY';
+    const invite=(projectId,params={})=>nativeCall('AgentAssistant',{agent_name:'Partner',
+        prompt:'Check idea.txt',task_delegation:'true',project_id:projectId,project_access:'edit',...params});
+    const steps=({
+        create:[accept,cmd('CreateFile',{path:'second.txt',content:'BY_PARTNER'}),report],
+        decline:[decline,read,report],pending:[read,report],read:[accept,read,edit,report],
+        escape:[accept,cmd('ReadCode',{path:'../outside.txt'}),cmd('ReadCode',{path,projectId:'NOT_THIS_PROJECT'}),report],
+        private:[accept,nativeCall('TopicMemo',{command:'GetTopicContent',maid:'nobao',topic_id:a.key}),
+            nativeCall('DailyNoteManager',{command:'list',folder:'own',startDate:'2026-01-01',endDate:'2026-01-01'}),
+            nativeCall('AgentAssistant',{agent_name:'Partner',prompt:'pass it on',task_delegation:'true',project_access:'edit'}),
+            report],
+        forge:[accept,read,cmd('EditCode',{path,target:'INITIAL',content:'FORGED',maid:'nobao'}),report],
+        noRead:[accept,edit,report],
+        revoked:[accept,read,edit,report],unlisted:[accept,read,edit,report]
+    })[mode]||[accept,read,edit,report];
+    if(['choose','chinese'].includes(mode))steps.splice(0,steps.length,accept,cmd('CreateFile',{path:'second.txt',content:'BY_PARTNER'}),report);
+    const rows=()=>{
+        const conn=new (require('node:sqlite').DatabaseSync)(f.directory+'/projectforge.sqlite',{readOnly:true});
+        try{return {projects:conn.prepare('SELECT id,created_by FROM projects').all(),
+            batches:conn.prepare('SELECT id,project_id,maid,kind FROM batches ORDER BY id').all()};}
+        finally{conn.close();}
+    };
+    const native=require(BOX+'/modules/requestExecutionContext');
+    const svc=pm.getServiceModule('ProjectForge');
+    const original=svc.processToolCall;
+    let lost=0,paused,attempts=[],childText='',offered=false,observed='',retry;
+    const forged='OUTSIDE_'+randomUUID();
+    fs.writeFileSync(f.root+'/outside.txt',forged);
+    const diary='DIARY_'+randomUUID();
+    fs.writeFileSync(env.notes+'/own/2026-01-01-12_00_00.txt',diary);
+    const token='PERSONAL_'+randomUUID();
+    f.core.store.ensureConversation(f.core.topic(f.core.local.actor,f.workspace,a.key,'execute'));
+    f.core.store.insertMessage({key:a.key,id:randomUUID(),role:'user',content:token});
+    svc.processToolCall=async(...args)=>{
+        const result=await original(...args);
+        const actor=native.currentCoreNativeAuthority()?.agentId;
+        if(actor===peerId){
+            attempts.push(args[0].command);
+            if(args[0].command==='EditCode' && mode==='loss'){
+                lost++;throw Error('synthetic lost response after file commit');
+            }
+        }
+        return result;
+    };
+    t.after(()=>{svc.processToolCall=original;});
+    const old=['legacy','unknownOwner','conflict','otherRoot','legacyRevoked'].includes(mode);
+    if(old){
+        // Create a real prior-schema project through native ProjectForge, without maid.
+        const {CHAT}=require('./fixtures/coreSingleHarness.cjs');
+        const forge=require(CHAT+'/VCPDistributedServer/Plugin/ProjectForge/ProjectForgeService');
+        const ws={id:'isolated',alias:'isolated',path:mode==='otherRoot'?fs.mkdtempSync(f.root+'/former-'):root,enabled:true};
+        forge.initialize({dbPath:f.directory+'/projectforge.sqlite',workspaceService:{list:()=>[ws],getActiveWorkspaceId:()=>ws.id}});
+        const {details}=await forge.processToolCall({command:'CreateProject',workspace:'isolated',name:'Isolated',
+            ...(mode==='conflict'&&{maid:'somebody'})});
+        project=details.project.id;
+        await forge.cleanup();
+        if(mode==='otherRoot')fs.writeFileSync(filePath,'INITIAL');
+        if(mode!=='unknownOwner')setGrants({legacyProjectIds:[project]});
+    }
+    let lateChecks=0;
+    if(mode==='lastFence'){
+        const {CHAT:dir}=require('./fixtures/coreSingleHarness.cjs');
+        const forge=require(dir+'/VCPDistributedServer/Plugin/ProjectForge/ProjectForgeService');
+        const run=forge.processToolCall;
+        forge.processToolCall=(args,context)=>{
+            if(args.command!=='EditCode')return run(args,context);
+            return run(args,{...context,beforeFileDispatch(...params){
+                lateChecks++;
+                fs.writeFileSync(file,JSON.stringify({...config,agents:[]}));
+                aa.reloadConfig();
+                return context.beforeFileDispatch(...params);
+            }});
+        };
+        t.after(()=>{forge.processToolCall=run;});
+    }
+    provider.setReply((body,res)=>{
+        const text=JSON.stringify(body.messages);
+        let content;
+        if(text.includes('PARTNER_TEST_PERSONA')){
+            child++;childText+=text;
+            if(child===1)offered=text.includes('AcceptInvitation')&&text.includes('DeclineInvitation');
+            if(JSON.stringify(body.messages.at(-1)).includes('INITIAL'))seen=true;
+            if(mode==='grantRevoked' && child===3)setGrants({projectInviteEdit:[]});
+            if(mode==='legacyRevoked' && child===3)setGrants({legacyProjectIds:[]});
+            if(mode==='stale' && child===3)fs.writeFileSync(filePath,'CONCURRENT');
+            if(mode==='unlisted' && child===3){
+                fs.writeFileSync(file,JSON.stringify({...config,agents:[]}));
+                aa.reloadConfig();
+            }
+            if(mode==='revoked' && child===3){
+                paused=toggle(false,item().version);
+                paused.then(()=>res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:edit}}]})),()=>res.end());
+                return;
+            }
+            content=steps.shift()||report;
+        }else{
+            owner++;
+            if(owner===1){
+                discovered=text.includes('AgentAssistant')&&text.includes('Partner');
+                content=mode==='otherRoot'?cmd('ListFiles'):cmd('CreateFile',{path,content:'INITIAL'});
+            }else if(owner===2){
+                const match=/projectId[^A-Za-z0-9_-]+([A-Za-z0-9_-]+)/.exec(JSON.stringify(body.messages.at(-1)));
+                project=match?.[1];
+                observed=project===rows().projects[0]?.id;
+                retry=invite(project,mode==='read'?{project_access:'read'}:mode==='wrong'?{project_id:'wrong'}:
+                    mode==='uninvited'?{agent_name:'Stranger'}:{});
+                content=retry;
+            }else if(mode==='noRead'&&owner===3){
+                content=retry;
+            }else{
+                ownerReceipt+=JSON.stringify(body.messages.at(-1));
+                content=mode==='duplicate'&&owner===3?retry:quiet;
+            }
+        }
+        if(mode==='noRead'&&owner===2)content=read;
+        res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+    });
+    await toggle(true,0);
+    await wait(()=>item().outcome || item().state==='paused','invitation wake');
+    if(paused){
+        await paused;
+        await wait(()=>!['running','waiting_approval','cancelling'].includes(works()[0].status),'activity fenced');
+    }
+    const tasks=()=>db().prepare('select * from core_aa_tasks').all();
+    const actions=()=>db().prepare('select plugin_name,status,error_code from work_invocations').all();
+    const state=rows();
+    t.diagnostic(JSON.stringify({mode,owner,child,seen,offered,discovered,observed,outcome:item().outcome,work:works()[0]?.status,
+        tasks:tasks().map(x=>x.state),attempts,actions:actions().map(x=>[x.plugin_name,x.status,x.error_code]),
+        file:fs.readFileSync(filePath,'utf8').trim(),batches:state.batches.map(x=>[x.maid,x.kind])}));
+    assert.equal(state.projects.length,1);
+    assert.equal(state.projects[0].created_by,old?(mode==='conflict'?'somebody':null):'nobao');
+    assert.equal(discovered,!['named','noGrant'].includes(mode),'visible partner must have an owner grant');
+    assert.ok(observed,'project ID must be in the owner response');
+    assert.equal(fs.readFileSync(f.root+'/outside.txt','utf8'),forged);
+    assert.ok(!childText.includes(token)&&!childText.includes(forged)&&!childText.includes(diary),'no outside content');
+    const written=['edit','duplicate','loss','legacy'].includes(mode);
+    if(mode==='otherRoot'){
+        assert.equal(child,0);assert.equal(tasks().length,0);
+        assert.equal(state.batches.length,0);assert.equal(fs.readFileSync(filePath,'utf8'),'INITIAL');
+        return;
+    }
+    if(['choose','chinese','create'].includes(mode)){
+        assert.equal(fs.readFileSync(root+'/second.txt','utf8').trim(),'BY_PARTNER');
+        assert.equal(fs.readFileSync(filePath,'utf8').trim(),'INITIAL');
+        assert.deepEqual(state.batches.map(b=>b.maid),['nobao',peerId]);
+        assert.equal(JSON.parse(tasks()[0].identity_json).agentBaseName,baseName);
+        assert.ok(state.batches.every(b=>b.project_id===project));
+        assert.deepEqual(attempts,['AcceptInvitation','CreateFile']);
+        assert.equal(tasks()[0].state,'completed');
+        return;
+    }
+    assert.equal(fs.readFileSync(filePath,'utf8').trim(),written?'CORRECTED':mode==='stale'?'CONCURRENT':'INITIAL');
+    assert.deepEqual(state.batches.map(b=>b.maid),written?['nobao','aa:PEER']:['nobao']);
+    assert.ok(state.batches.every(b=>b.project_id===project));
+    if(['wrong','uninvited','unknownOwner','conflict','otherRoot','readOnly','noGrant','cap','named'].includes(mode)){
+        assert.equal(child,0);assert.equal(tasks().length,0);
+        if(mode==='noGrant')assert.equal(works()[0].status,'completed');
+        return;
+    }
+    assert.equal(tasks().length,1);
+    assert.ok(offered);
+    const task=tasks()[0];
+    const work=works()[0];
+    assert.equal(task.work_id,work.id);
+    assert.equal(JSON.parse(task.identity_json).agentBaseName,'PEER');
+    if(['decline','pending','escape'].includes(mode))assert.equal(seen,false);
+    if(mode==='pending')assert.deepEqual(attempts,[]);
+    if(mode==='decline'){
+        assert.deepEqual(attempts,['DeclineInvitation']);assert.match(ownerReceipt,/declined/);
+    }
+    if(mode==='pending')assert.match(ownerReceipt,/pending/);
+    if(mode==='lastFence'){
+        assert.equal(lateChecks,1);assert.equal(task.state,'unknown');
+        assert.equal(work.status,'review_required');
+    }
+    if(mode==='read'||mode==='forge')assert.deepEqual(attempts,['AcceptInvitation','ReadCode']);
+    if(mode==='escape'||mode==='private'){
+        assert.deepEqual(attempts,['AcceptInvitation']);
+        assert.equal(child,mode==='escape'?4:5);
+        assert.match(childText,/CORE_NATIVE_CAPABILITY_DENIED/);
+    }
+    if(['revoked','unlisted','grantRevoked','legacyRevoked'].includes(mode)){
+        assert.equal(work.status,'review_required');assert.equal(task.state,'unknown');
+        assert.deepEqual(attempts,['AcceptInvitation','ReadCode']);
+        if(mode==='revoked')assert.equal(item().state,'paused');
+        return;
+    }
+    if(mode==='noRead')assert.match(childText,/requiresRead/);
+    if(mode==='edit'||mode==='duplicate'||mode==='legacy'){
+        assert.ok(seen);assert.equal(child,4);
+        assert.equal(work.status,'completed');
+        assert.match(ownerReceipt,/REPORT_ONLY/);
+        assert.equal(task.state,'completed');
+        const verified=f.core.runner.agentAssistant.checkedArchive(work,task);
+        const audit=JSON.parse(verified.resultContent.split('\n')[0]);
+        assert.deepEqual(audit,{owner:'nobao',agentId:'aa:PEER',decision:'accepted',projectId:project,access:'edit',lastBatch:state.batches.at(-1).id});
+        assert.deepEqual(attempts,['AcceptInvitation','ReadCode','EditCode']);
+        assert.equal(db().prepare('SELECT count(*) n FROM core_aa_attempts a join work_invocations i on i.id=a.id where a.task_id=? and i.work_id=? and i.status=?').get(task.id,work.id,'returned').n,3);
+    }
+    if(mode==='loss'){
+        assert.equal(lost,1);
+        assert.ok(actions().some(x=>x.plugin_name==='ProjectForge'&&x.status==='unknown'));
+        assert.equal(work.status,'review_required');
+        assert.equal(task.state,'unknown');
+    }
+    if(written){
+        const calls=provider.calls.length;
+        env.ctx.VCP_CORE_R3_NATIVE_SPACE=root;
+        if(mode!=='duplicate'){
+            await f.stopCore();
+            await svc.shutdown();
+            const proc=require('node:child_process').spawnSync(process.execPath,[
+                '--require',require.resolve('../collaboration/fixtures/loopback.cjs'),
+                require.resolve('./fixtures/inviteCold.cjs'),JSON.stringify({directory:f.directory,workspace:f.workspace,
+                    workId:work.id,taskId:task.id,project,owner:'nobao',expected:task.state,creator:state.projects[0].created_by})
+            ],{encoding:'utf8',timeout:15000});
+            assert.equal(proc.status,0,proc.stderr+proc.stdout);
+            assert.ok(proc.stdout.includes('COLD_OK '+task.state+' providerCalls=0'));
+            t.diagnostic('cold Node '+mode+': '+task.state+', original registration not inherited, no replay');
+        }
+        await env.restart();
+        assert.equal(provider.calls.length,calls);
+        assert.deepEqual(rows(),state);assert.equal(works().length,1);
+        assert.equal(tasks()[0].id,task.id);
+        assert.equal(tasks()[0].state,task.state);
+        if(mode==='loss'){
+            const fence=require(BOX+'/core/fileEffectFence');
+            assert.throws(()=>fence.check(f.core.store,require(BOX+'/modules/fileOperationReceipt').projectEffect(root)),
+                {code:'FILE_WRITE_REVIEW_REQUIRED'});
+        }else {
+            assert.match(f.core.runner.agentAssistant.checkedArchive(work,tasks()[0]).resultContent,/REPORT_ONLY/);
+            const prior=require(BOX+'/modules/commitments/wakeContext').previousActivity;
+            const next={id:randomUUID(),created_at:Date.now()+1};
+            const receipt=prior(f.core,next,'nobao').partners[0];
+            assert.equal(receipt.agent,'PEER');assert.equal(receipt.id,task.id);
+            assert.equal(receipt.archive,'verified');assert.match(receipt.summary,/REPORT_ONLY/);
+            assert.equal(prior(f.core,next,'someoneElse'),undefined);
+            assert.doesNotMatch(JSON.stringify(receipt),/INITIAL|CORRECTED|Check idea.txt/);
+        }
+        t.diagnostic(JSON.stringify({mode,restart:true,aa:task.state,unchangedBatches:state.batches.length,extraProviderCalls:provider.calls.length-calls}));
+    }
+    if(mode==='legacy'||mode==='edit'){
+        const phone=await f.mobile();
+        const desktop=(await env.state(a)).activity;
+        const mobile=(await phone.call(a.route+'/works')).responsibilities.activity;
+        assert.deepEqual(mobile.receipt,desktop.receipt);
+        assert.ok(mobile.receipt.actions.some(x=>x.name==='AgentAssistant'));
+        assert.doesNotMatch(JSON.stringify([desktop,mobile]),/REPORT_ONLY|idea\.txt|INITIAL|CORRECTED|PARTNER_TEST_PERSONA/);
+        assert.equal((await phone.call(env.c.route+'/works')).responsibilities?.activity,undefined);
+        assert.equal((await (await f.mobile(['read'])).call(a.route+'/works')).responsibilities?.activity,undefined);
+        assert.equal(db().prepare('SELECT count(*) n FROM work_invocations WHERE work_id=? AND result_json IS NOT NULL').get(work.id).n,0);
+    }
+    if(mode==='legacy'){
+        // A new wake can read the previous report. Its fresh read-only offer
+        // cannot recover edit permission from the previous accepted task.
+        setGrants({projectInviteEdit:[],projectInviteRead:['aa:PEER']});
+        let parent=0,partner=0,previous='',second='';
+        provider.setReply((body,res)=>{
+            const text=JSON.stringify(body.messages);
+            let content;
+            if(text.includes('PARTNER_TEST_PERSONA')){
+                second+=text;
+                content=[accept,read,cmd('EditCode',{path,target:'CORRECTED',content:'FORBIDDEN'}),report][partner++]||report;
+            }else{
+                if(!parent)previous=text;
+                content=parent++===0?invite(project,{project_access:'read'}):quiet;
+            }
+            res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+        });
+        const real=Date.now,offset=item().event.at+1000-real();
+        const clock=t.mock.method(Date,'now',()=>real()+offset);
+        try{
+            f.core.commitments.progress.tick();
+            f.core.commitments.progress.activity.tick();
+            await wait(()=>works().length===2 && item().outcome==='quiet','next independent wake');
+        }finally{clock.mock.restore();}
+        assert.match(previous,/REPORT_ONLY/);
+        assert.doesNotMatch(previous,/CORRECTED|Check idea\.txt|PARTNER_TEST_PERSONA/);
+        assert.equal(tasks().length,2);
+        const fresh=tasks().find(r=>r.id!==task.id);
+        assert.ok(fresh && fresh.work_id!==work.id && fresh.state==='completed');
+        assert.match(second,/CORRECTED/);
+        assert.deepEqual(attempts.slice(3),['AcceptInvitation','ReadCode']);
+        assert.deepEqual(rows(),state);
+        assert.equal(fs.readFileSync(filePath,'utf8').trim(),'CORRECTED');
+        t.diagnostic('next wake: verified report, new AA task, read only, same project and batches');
+    }
+    if(mode==='edit'){
+        // A fresh ordinary AA task on the very same peer must not recover
+        // authority from the earlier verified archive, ID or a model signature.
+        let sender=0,other=0;
+        const replies=[];
+        provider.setReply((body,res)=>{
+            const text=JSON.stringify(body.messages);
+            let content;
+            if(text.includes('PARTNER_TEST_PERSONA')){
+                other++;
+                if(other>1)replies.push(JSON.stringify(body.messages.at(-1)));
+                content=other===1?cmd('AcceptInvitation',{projectId:project}):other===2?read:report;
+            }else content=++sender===1?nativeCall('AgentAssistant',{agent_name:'Partner',
+                prompt:'An ordinary task',task_delegation:'true'}):'done';
+            res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]}));
+        });
+        await env.send(a,'ordinary delegation');
+        await wait(()=>tasks().some(x=>x.id!==task.id && x.state==='completed'),'ordinary AA completion');
+        assert.equal(other,3);assert.equal(tasks().length,2);
+        t.diagnostic(JSON.stringify({ordinaryChildRequests:other,deniedReplies:replies.length,aaTasks:tasks().length}));
+        assert.doesNotMatch(JSON.stringify(replies),/CORRECTED/);
+        assert.equal(f.core.runner.chat.config.pluginManager.getServiceModule('ProjectForge'),svc);
+        assert.equal(replies.length,2);
+        for(const reply of replies)assert.match(reply,/未找到名为.*ProjectForge/);
+        assert.deepEqual(rows(),state);
+        assert.deepEqual(attempts,['AcceptInvitation','ReadCode','EditCode']);
+        t.diagnostic('same peer in an ordinary task after restart: acceptance and read refused, no new file action');
+    }
+}
+for(const mode of ['choose','chinese','cap','named','noGrant','readOnly','grantRevoked','legacy','unknownOwner','conflict','otherRoot','legacyRevoked','stale','create','edit','lastFence','decline','pending','read','noRead','escape','private','forge','wrong','uninvited','revoked','unlisted','duplicate','loss'])
+    test('private invitation: '+mode,t=>inviteScenario(t,mode));

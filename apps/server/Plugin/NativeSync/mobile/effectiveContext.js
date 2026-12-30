@@ -48,10 +48,11 @@ function admissionHistory(store,topic,head){
 
 // IO is supplied by the CAS adapter; context selection and Tavern semantics
 // remain the author's locally deployed pure rules.
-async function effectiveRequest(history,config,currentId,buildContent=async m=>[{type:'text',text:stripHiddenToolResults(m.content)}],journalHistory){
+async function effectiveRequest(history,config,currentId,buildContent=async m=>[{type:'text',text:stripHiddenToolResults(m.content)}],journalHistory,onCheckpoint){
     const rules=config.tavernRules||[],messages=[];
     const selected=selectHistory(history,currentId,journalHistory);
     if(journalHistory)assertPortableHistory(selected);
+    else if(onCheckpoint && isContextCheckpoint(selected[0]))onCheckpoint(selected[0]);
     const transform=require('../sync/contracts.generated.cjs').sharedContextTransform(selected,config.stripRegexes,currentId);
     for(const message of selected){
         const checkpoint=isContextCheckpoint(message);

@@ -25,8 +25,14 @@ function initialize({ ipcMain, historyMutationQueue: queue }) {
             const d = { itemId, itemType, topicId };
             const client = core(d);
             if (client) return await client.history(d);
+            if (itemType==='agent' && require('../services/historyMutationQueue').SIDE_CHAT_CHILD_ID.test(topicId))
+                await queue.assertSideChat(d);
             if (!queue.isSyncEnabled(d)) return { syncEnabled: false };
             const read = async () => {
+                // Activation can replace the recovery fence with Core while
+                // readAfterTransition waits. Never fall back to a local shadow.
+                const current = core(d);
+                if (current) return current.history(d);
                 if (!queue.isSyncEnabled(d)) return { syncEnabled: false };
                 return queue.readSnapshot(d);
             };

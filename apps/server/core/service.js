@@ -10,7 +10,7 @@ const { CoreJev, configuredJev } = require('./jev');
 const { CoreCdsIndex } = require('./cdsIndex');
 const { CoreRunner } = require('./runner');
 const { describeRecovery, canDiscuss } = require('./workRecovery');
-const { createGrantReader, denied } = require('./nativeCapabilityGrants');
+const { createGrantReader, desktopTargets, denied } = require('./nativeCapabilityGrants');
 const native = require('../modules/requestExecutionContext');
 const memoryQuery = require('./memoryQuery');
 const { isCoreGroupMode } = require('./group');
@@ -69,9 +69,17 @@ class CoreService {
         this.defaultAgentModel = defaultAgentModel?.trim() || null;
         this.observers = new Set();
         this.store = new CoreStore(filename, workspace);
-        this.store.captureToolBindings = principal => chat?.config?.pluginManager?.captureToolBindings?.(
-            remoteConfig && principal?.startsWith('desktop:')
-                ? { deviceId: principal.slice(8), workspace, storageId: this.store.storageId } : undefined);
+        this.store.captureToolBindings = (principal, agentId, frozen) => {
+            const paired = remoteConfig && /^(desktop|mobile):/.test(principal);
+            const devices = paired && agentId ? desktopTargets(this.readNativeGrants(workspace,agentId)) : undefined;
+            // Capture the requirement from the very same read as the bindings.
+            // Never persist the whole grant or let a retry refresh it.
+            if (frozen && devices !== undefined) frozen.deviceScopeRequired = true;
+            return chat?.config?.pluginManager?.captureToolBindings?.(paired ? {
+                deviceId: principal.startsWith('desktop:') ? principal.slice(8) : null,
+                workspace, storageId: this.store.storageId, devices
+            } : undefined, agentId);
+        };
         try {
             this.local = new (require('./localWorkspace').LocalWorkspace)(this.store, workspace, agentManager);
             if (remoteConfig) {
@@ -251,6 +259,7 @@ class CoreService {
             if (speaker && this.local.ownerRecord('agent', speaker)?.deleted) return null;
             const actor = work.principal.startsWith('dws:') ? this.dws?.acceptedActor(work) : this.liveActor(work.principal);
             if (!actor) return null;
+            if (work.conversation_id.startsWith('side_')) return null; // Legacy connection-bound Work cannot resume.
             if (actor.kind === 'studioCoordination') {
                 const target = this.studioCoordination.topic();
                 return target.key === work.conversation_id ? target : null;
@@ -305,10 +314,16 @@ class CoreService {
         }
         const latest = history.filter(message => message.sourceWorkId === work.id && !message.contextCompaction).at(-1)?.id || work.user_message_id;
         const input = history.find(m => m.id === latest && m.role === 'user' && !m.contextCompaction);
-        native.bindCurrentOwnerInput(work.id, !regeneration && !config.sponsoredByWorkId && !config.game &&
-            /^(desktop|mobile):/.test(work.principal) ? input?.content : null);
+        const ownerChat = !config.sponsoredByWorkId && !config.game && /^(desktop|mobile):/.test(work.principal);
+        const origin = ownerChat && !delegated && native.isPrivateOwnerTurn()
+            ? { topic: work.conversation_id, user: input?.id, assistant: work.id,
+                inherited: history.some(m => m.inheritedFrom) } : null;
+        // Bind identity before any guide can cache this turn's resource view.
+        // The checkpoint callback below fills the same admitted origin object.
+        native.bindCurrentOwnerInput(work.id, ownerChat && !regeneration ? input?.content : null, origin);
         const budget = { bytes: 0 };
-        const messages = await effectiveRequest(history, config, latest, async message => {
+        const view = require('../modules/nodeToolScope').withToolGuides(config, this.runner.chat.config?.pluginManager);
+        const messages = await effectiveRequest(history, view, latest, async message => {
             // A previous self-post is already in History. Do not repeatedly
             // send the asset or its source to the model on every chat turn.
             const posted=message.role==='assistant' && message.id?.startsWith('note_');
@@ -324,6 +339,14 @@ class CoreService {
                 else parts.unshift({ type: 'text', text: attribution });
             }
             return this.desktopContext.appendReferences(message, parts);
+        }, undefined, checkpoint => {
+            // Reuse the exact admission snapshot and boundary chosen for this packet.
+            if (!origin) return;
+            const prefix = history.slice(0, history.indexOf(checkpoint) + 1);
+            origin.inheritedCoverage = new Set(prefix.flatMap(m => m.inheritedOrigins || []));
+            origin.covered = prefix.filter(m => !m.contextCompaction && !m.isThinking)
+                .map(({ role, id, sourceWorkId, timestamp, content }) =>
+                    ({ role, id, sourceWorkId, timestamp, sameText: text => text === content }));
         });
         if (this.clientEnvironment && topic.actor.kind==='desktop' && topic.ownerType==='agent' &&
             !config.proposalOnly && !config.sponsoredByWorkId && !config.game) {
@@ -587,8 +610,12 @@ class CoreService {
             const query = args.query || args.maid;
             if (typeof query !== 'string' || !query.trim() || query.length > 200 ||
                 ![undefined,'agent','group'].includes(args.target_type)) throw failure('INVALID_TOPIC_SPONSOR_TARGET', 400);
+            // An exact ID is never a name search, even when its only match
+            // is hidden, retired or of a different type. Empty results stay opaque.
+            const byId = this.local.hasOwnerId(query);
             const owners = new Map();
             for (const row of this.local.allTopicRows()) {
+                if (byId && row.owner_id !== query) continue;
                 if (args.target_type && row.owner_type !== args.target_type) continue;
                 try { this.topic(source.actor, source.workspace, row.id, 'read'); }
                 catch (error) { if ([403, 404].includes(error.status)) continue; throw error; }
@@ -605,9 +632,8 @@ class CoreService {
                 owners.set(key, owner);
             }
             const found = [...owners.values()];
-            const exact = found.filter(owner => owner.id === query);
             const name = found.filter(owner => owner.name === query);
-            const matches = exact.length ? exact : name.length ? name :
+            const matches = byId ? found : name.length ? name :
                 found.filter(owner => owner.name.toLowerCase().includes(query.toLowerCase()));
             if (matches.length !== 1) return { status: 'success', result: {
                 candidates: matches.map(({ id, name, type }) => ({ id, name, type })), total: matches.length
@@ -625,17 +651,9 @@ class CoreService {
         }
         if (command === 'CheckTopicOwnership') {
             if (typeof args.topic_id !== 'string' || !args.topic_id) throw failure('INVALID_TOPIC_SPONSOR_TARGET', 400);
-            const targets = this.store.db.prepare(
-                "SELECT id FROM core_topics WHERE deleted=0 AND origin_source NOT LIKE 'order:%' AND origin_source NOT LIKE 'dws:%' AND origin_source NOT LIKE 'jso-dingtalk:%' AND (id=? OR native_topic=?) ORDER BY id"
-            ).all(args.topic_id, args.topic_id).flatMap(({ id }) => {
-                try {
-                    const item = this.topic(source.actor, source.workspace, id, 'read');
-                    const name = this.local.definition(this.local.row(source.workspace, id)).config.name;
-                    return args.maid === undefined || [item.ownerId, name].includes(args.maid) ? [item] : [];
-                } catch (error) { if ([403, 404].includes(error.status)) return []; throw error; }
-            });
-            if (targets.length !== 1) throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
-            const [row] = targets;
+            const [target] = this.local.publicTopicMatches(args.topic_id, args);
+            if (!target) throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
+            const row = this.topic(source.actor, source.workspace, target.id, 'read');
             const creator = this.store.db.prepare(`SELECT sender_name, history_metadata_json FROM messages
                 WHERE conversation_id=? AND deleted=0 AND role='assistant' ORDER BY ordinal LIMIT 1`).get(row.key);
             const sponsorId = creator?.history_metadata_json && JSON.parse(creator.history_metadata_json).sponsorId;
@@ -644,11 +662,18 @@ class CoreService {
                 topic_name: this.local.definition(this.local.row(source.workspace, row.key)).name } };
         }
         if (command === 'CreateTopic' || command === 'CreateFlowlockTopic' || command === 'ReplyToTopic' && args.mode === 'new_topic') {
-            const selector = args.target_agent || args.maid;
             const dispatch = command === 'ReplyToTopic';
+            // For new_topic, maid/valet are trace signatures, never recipients.
+            // For CreateTopic (including Flowlock), maid names the destination.
+            const recipients = [args.target_agent, args.target_maid];
+            if (!dispatch) recipients.push(args.maid);
             const title = args.topic_name ?? (dispatch ? senderName + '的留言' : undefined);
             const body = args.initial_message || args.message;
-            if (typeof selector !== 'string' || !selector.trim() || selector.length > 200 ||
+            if (args.target_agent === undefined && (dispatch || args.maid === undefined) ||
+                recipients.some(id => id !== undefined && (typeof id !== 'string' || !id.trim() || id.length > 200)) ||
+                args.group !== undefined || args.target_group !== undefined || args.topic_id !== undefined ||
+                ![undefined,'agent'].includes(args.target_type) ||
+                args.source_topic_id !== undefined && ![source.key, this.local.row(source.workspace, source.key).native_topic].includes(args.source_topic_id) ||
                 typeof title !== 'string' || !title.trim() || title.length > 100 ||
                 typeof body !== 'string' || !body.trim() || body.length > 12000 ||
                 args.sender_id !== undefined && args.sender_id !== senderId ||
@@ -663,10 +688,14 @@ class CoreService {
             } : undefined;
             const requestId = 'sponsor_' + invocation.invocationId.replaceAll('-', '');
             const select = actor => {
-                const found = this.local.findAgents(selector, this.historyDeleted);
-                const exact = found.find(agent => agent.uuid === selector);
-                const match = exact || (found.length === 1 ? found[0] : null);
-                if (!match?.topics.length) throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
+                const [match, ...others] = recipients.filter(id => id !== undefined).map(id => {
+                    const owner = this.local.findAgent(id, this.historyDeleted);
+                    if (owner && owner.uuid !== id && this.local.hasOwnerId(id, 'group')) return null;
+                    return owner;
+                });
+                if (!match?.topics.length || others.some(other => other?.uuid !== match.uuid) ||
+                    args.target_id !== undefined && args.target_id !== match.uuid)
+                    throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
                 const prior = this.store.commandReceipt(work.principal, requestId + '_topic');
                 const createdKey = prior && JSON.parse(prior.result_json).key;
                 const baseTopic = match.topics.find(item => item.id !== createdKey);
@@ -693,7 +722,7 @@ class CoreService {
             if (sponsoredFlowlock && this.store.work(work.id)?.status === 'completed') this.runner.activateSponsored(work);
             this.runner.publish(result.key, 'change_seq', { seq: result.seq });
             this.runner.wake();
-            return { status: 'success', result };
+            return { status: 'success', result: { ...result, topic_id: result.key } };
         }
         const resolve = topic => this.local.resolveSponsor(topic, senderName, args, senderId);
         const initial = resolve(source);
@@ -702,14 +731,16 @@ class CoreService {
         const prefix = '[' + senderName + '的发言]';
         const message = quote ? args.message.trimEnd() : args.message;
         const text = [message.startsWith(prefix) ? message : prefix + ':\n' + message, quote,
-            args.source_topic_id && '[该发言发送自' + args.source_topic_id + '话题]'].filter(Boolean).join('\n\n');
+            args.source_topic_id && '[该发言发送自' + source.key + '话题]'].filter(Boolean).join('\n\n');
         const operationId = 'sponsor_' + invocation.invocationId.replaceAll('-', '');
         const input = { text, source: work.id };
         let result = this.store.replay(work.principal, operationId, { key: target.key, op: 'send', input });
         if (!result) {
             const prepared = await this.prepareAdmissionConfiguration(target);
-            const verified = resolve(liveSource());
+            const current = liveSource();
+            const verified = resolve(current);
             if (target.key !== verified.target.id) throw failure('TOPIC_SPONSOR_TARGET_CHANGED');
+            this.topic(current.actor, current.workspace, target.key, 'execute');
             result = this.store.admit(target, work.principal, operationId, input, () => {
                 prepared.assertCurrent();
                 return { config: { ...prepared.config, sponsoredByWorkId: work.id }, attachments: [], senderName, senderRole: 'assistant' };
@@ -717,7 +748,7 @@ class CoreService {
         }
         this.runner.publish(target.key, 'change_seq', { seq: result.seq });
         this.runner.wake();
-        return { status: 'success', result: { ...result, operationId, targetSharedId: target.key, sourceSharedId: source.key } };
+        return { status: 'success', result: { ...result, operationId, topic_id: target.key, targetSharedId: target.key, sourceSharedId: source.key } };
     }
 
     receipt(topic, principal, requestId) {
@@ -731,8 +762,7 @@ class CoreService {
         return { ...result, id: work.id, topicKey: topic.key, requestId, state: work.status, ...(message && { message }), ...(recovery && { recovery }) };
     }
 
-    compactionSource(topic, principal, id) {
-        const head = this.store.head(topic.key);
+    compactionSource(topic, principal, id, head = this.store.head(topic.key)) {
         const { hash } = this.local.freeze(this.local.row(topic.workspace, topic.key));
         return createHash('sha256').update(JSON.stringify([principal, topic.workspace, topic.key, id, head, hash])).digest('hex');
     }
@@ -747,13 +777,10 @@ class CoreService {
             return { uuid: topic.ownerId, name, topics: [{ id: topic.key, name: this.local.definition(this.local.row(topic.workspace, topic.key)).name }] };
         }
         const agents = this.local.findAgents(query, this.historyDeleted);
-        const matches = agents.filter(agent => authority.allows(capability, agent.uuid, { track: false }));
-        const exact = matches.find(agent => agent.uuid === query);
-        if (!exact && matches.length !== 1) {
-            if (matches.length) memoryQuery.reject(capability,'名称对应多个主体，请使用准确 ID。','CORE_MEMORY_TARGET_AMBIGUOUS');
-            throw denied();
-        }
-        const agent = exact || matches[0];
+        if (agents.length > 1 && !agents.some(agent => authority.allows(capability, agent.uuid, {track:false}))) throw denied();
+        if (agents.length > 1) memoryQuery.reject(capability,'名称对应多个主体，请使用准确 ID。','CORE_MEMORY_TARGET_AMBIGUOUS');
+        const [agent] = agents;
+        if (!agent) throw denied();
         authority.assert(capability, agent.uuid);
         return { ...agent, topics: agent.topics.filter(({ id }) => {
             try { this.topic(actor, authority.workspace, id, 'read'); return true; }
@@ -773,6 +800,8 @@ class CoreService {
         if (name === 'DeepMemo') {
             const { processToolCall } = require(path.join(plugins, 'DeepMemo/DeepMemoService'));
             const query = memoryQuery.deepRequest(args,config);
+            if (query === undefined && (native.isInlineAssistant() || native.isAssistantRound()))
+                memoryQuery.reject(name,'委派查询请明确指定已授权的 maid。');
             const selected = query === undefined ? authorized : {
                 ...authorized, ownerType: 'agent', ownerId: this.memoryAgent(query, authority, name, actor).uuid
             };
@@ -795,18 +824,14 @@ class CoreService {
         }
         const { processToolCall } = require(path.join(plugins, 'TopicMemo/TopicMemo'));
         args = memoryQuery.topicRequest(args, authorized, authority);
-        const result = await processToolCall(args, { vcpContext: { topicId: authorized.key } }, {
+        const result = await processToolCall(args, { vcpContext: { topicId: authorized.key, agentId: authorized.ownerId } }, {
             userName: '用户',
-            findAgent: query => {
-                const selected=this.memoryAgent(query,authority,name,caller());
-                if (args.command!=='ListTopics' && !selected.topics.some(t=>t.id===args.topic_id))
-                    memoryQuery.reject(name,'话题不可用，请先用 ListTopics 核对可读 ID。','CORE_MEMORY_TOPIC_UNAVAILABLE');
-                return selected;
-            },
+            findAgent: query => this.memoryAgent(query,authority,name,caller()),
+            unavailable: () => memoryQuery.reject(name,'话题不可用，请先用 ListTopics 核对可读 ID。','CORE_MEMORY_TOPIC_UNAVAILABLE'),
             history: ({ agentId, topicId }) => {
                 authority.assert(name, agentId);
                 const owner = this.topic(caller(), topic.workspace, topicId, 'read');
-                if (owner.ownerId !== agentId) throw failure('CORE_TOPIC_OWNER_MISMATCH', 403);
+                if (owner.ownerType !== 'agent' || owner.ownerId !== agentId) throw failure('CORE_TOPIC_OWNER_MISMATCH', 403);
                 return this.store.compactionHistory(topicId);
             }
         });
@@ -849,6 +874,10 @@ class CoreService {
             if (owner.ownerId !== topic.ownerId || owner.ownerType !== topic.ownerType) {
                 throw failure('CORE_TOPIC_OWNER_MISMATCH', 403);
             }
+            // DeepMemo links to the native topic on every paired surface. The
+            // mobile HTTP projection below still returns only shared addresses.
+            if (actor.kind !== 'dws')
+                window.nativeTopicId = this.local.row(topic.workspace, window.topicId).native_topic;
         }
         return result;
     }
@@ -897,8 +926,8 @@ class CoreService {
     }
 
     createMobileTopic(actor, workspace, body) {
-        const { requestId, name, sourceKey, branchFrom } = body || {};
-        if (!body || Object.keys(body).some(key => !['requestId', 'name', 'sourceKey', 'branchFrom'].includes(key)) ||
+        const { requestId, name, sourceKey, branchFrom, resumeFrom } = body || {};
+        if (!body || Object.keys(body).some(key => !['requestId', 'name', 'sourceKey', 'branchFrom', 'resumeFrom'].includes(key)) ||
             typeof name !== 'string' || !name.trim() || name.length > 100 ||
             typeof sourceKey !== 'string' || !/^local_[a-f0-9]{64}$/.test(sourceKey)) {
             throw failure('INVALID_CORE_TOPIC_CREATION', 400);
@@ -909,14 +938,36 @@ class CoreService {
             throw failure('INVALID_CORE_TOPIC_CREATION', 400);
         }
         const input = { name: name.trim(), sourceKey, ...(branchFrom && { branchFrom }) };
-        return this.local.createMobileTopic(actor, requestId, input, () => {
+        if (resumeFrom !== undefined && (!branchFrom || typeof resumeFrom !== 'string' ||
+            !/^(desktop|mobile):[a-zA-Z0-9_-]{1,100}$/.test(resumeFrom) || resumeFrom === 'desktop:personal'))
+            throw failure('INVALID_CORE_TOPIC_CREATION', 400);
+        // A handoff reads the exact original operation. Never retry creation as
+        // another principal, even if the receipt is lost or the author revoked.
+        const principal = resumeFrom ?? actor.principal;
+        if (branchFrom) {
+            const original = resumeFrom === undefined ? actor : this.liveActor(principal, 'execute');
+            const prior = this.store.replay(principal, requestId, { op: 'createTopic', ...input });
+            if (prior) {
+                for (const caller of new Set([actor, original])) {
+                    this.topic(caller, workspace, prior.key, 'read');
+                    this.topic(caller, workspace, prior.key, 'execute');
+                }
+                return { ...prior, resumeFrom: principal };
+            }
+            if (resumeFrom !== undefined) throw failure('CORE_BRANCH_RECEIPT_UNAVAILABLE', 404);
+            this.topic(actor, workspace, sourceKey, 'read');
+        }
+        const created = this.local.createMobileTopic(actor, requestId, input, () => {
             this.topic(actor, workspace, sourceKey, 'execute');
             const source = this.local.row(workspace, sourceKey);
+            if (branchFrom && this.groupMode(source) === 'game')
+                throw failure('CORE_BRANCH_SOURCE_NOT_PORTABLE');
             if (source.owner_type === 'group' && !this.supportsGroup(this.local.definition(source).config.group)) {
                 throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
             }
             return source;
         }, (sourceId, target, targetId, files) => this.attachments.copyMessageLinks(sourceKey, sourceId, target, targetId, files));
+        return branchFrom ? { ...created, resumeFrom: principal } : created;
     }
 
     async agentCreationModels() {
@@ -974,6 +1025,10 @@ class CoreService {
         }));
         router.put('/:workspace/:key/definition', route(async (req, res) => {
             const actor = mutationActor(req);
+            if (req.body && Object.keys(req.body).every(k => k === 'name' || k === 'version')) {
+                this.topic(actor, req.params.workspace, req.params.key, 'read');
+                return res.json(this.local.rename(req.params.key, req.body.name, req.body.version));
+            }
             res.json(await this.local.define(req.params.key, req.body, config => this.supportsGroup(config), actor, () => mutationActor(req)));
         }));
         router.get('/:workspace/rule-authoring', route((req, res) => {
@@ -1027,6 +1082,8 @@ class CoreService {
                 canConfigure = false;
             }
             res.set('Cache-Control', 'no-store');
+            if (req.query.activity === '1')
+                return res.json(this.local.desktopActivity(this.historyDeleted,req.query.activitySince));
             if (req.query.since && req.query.since === this.local.desktopTopicRevision(this.historyDeleted))
                 return res.json({ unchanged: true, topicRevision: req.query.since });
             res.json(this.local.desktopDirectory(this.historyDeleted, canConfigure));
@@ -1050,9 +1107,10 @@ class CoreService {
             compactionScope(req);
             throw failure('CORE_COMPACTION_EXECUTION_MOVED');
         }));
-        router.post('/:workspace/:key/compact', route(async (req, res) => {
+        router.post(['/:workspace/:key/compact', '/:workspace/:key/compact/through'], route(async (req, res) => {
             const { actor, topic } = compactionScope(req);
             if (this.runner.draining) throw failure('HOST_DRAINING', 503);
+            if (req.path.endsWith('/through') && !req.body?.throughMessageId) throw failure('COMPACTION_FLOOR_MISSING', 400);
             res.json(await this.compaction.manual(topic, actor, req.body || {}, () => compactionScope(req)));
         }));
         router.post('/:workspace/:key/compact/cancel', route((req, res) => {
@@ -1194,18 +1252,26 @@ class CoreService {
         }));
         router.get('/:workspace/:key/works', route(async (req, res) => {
             const { actor, topic } = scope(req, 'read');
-            const list = () => this.store.db.prepare(`SELECT id, principal, status, user_message_id AS messageId,
-                reply_message_id AS replyId, error_code AS errorCode, created_at AS createdAt,
+            const aa=this.runner.agentAssistant,verify=!!this.runner.continuity;
+            // The ordinary page is bounded by parent admission, not by the
+            // lifetime of an independent delegate. Outside it return links only.
+            const list = (refresh=false) => this.store.db.prepare(`WITH recent AS (
+                SELECT id FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100
+            ) SELECT id,principal,status,reply_message_id AS replyId,created_at AS createdAt,
+                user_message_id AS messageId,error_code AS errorCode,
                 json_extract(frozen_config_json,'$.model') AS model,
                 CASE WHEN principal GLOB 'r3:*' AND json_extract(frozen_config_json,'$.privateResult')=1
-                    THEN json_extract(frozen_config_json,'$.phase') END AS internalPhase
-                FROM works WHERE conversation_id=? AND (status IN ('review_required','running','waiting_approval','cancelling') OR id IN (
-                    SELECT id FROM works WHERE conversation_id=? ORDER BY admitted_seq DESC,rowid DESC LIMIT 100
-                )) ORDER BY admitted_seq DESC,rowid DESC`).all(topic.key,topic.key);
-            const tasks = new Map(await Promise.all(list().map(async work =>
-                [work.id, await this.runner.agentAssistant.list(this.store.work(work.id),{verify:!!this.runner.continuity})])));
+                    THEN json_extract(frozen_config_json,'$.phase') END AS internalPhase,
+                (status IN ('review_required','running','waiting_approval','cancelling') OR id IN recent) AS fullPage
+                FROM works WHERE conversation_id=? AND (
+                    (NOT ? AND fullPage) OR EXISTS (
+                        SELECT 1 FROM core_aa_tasks a WHERE a.work_id=works.id
+                        AND (NOT ? OR a.revision=0)
+                    )
+                ) ORDER BY admitted_seq DESC,rowid DESC`).all(topic.key,topic.key,+refresh,+refresh);
+            const failed=new Map(await Promise.all(list(true).map(async work=>
+                [work.id,await aa.refreshTasks({id:work.id,conversation_id:topic.key},{verify,indexOnly:!work.fullPage})])));
             scope(req, 'read');
-            // An async task lookup can race with release or a new tool receipt.
             let otherReviews=0;
             if (canDiscuss(topic,actor)) {
                 // Project only counts for readable sibling topics of this agent.
@@ -1220,15 +1286,20 @@ class CoreService {
             const responsibilities=this.commitments?.visible(actor,topic);
             res.json({ ...(otherReviews && {otherReviews}), ...(responsibilities && { responsibilities }),
                 ...(this.commitmentUnavailable && (!this.dailyResponsibilityOwner || topic.ownerId===this.dailyResponsibilityOwner) && { responsibilityUnavailable:true }),
-                works: list().map(({ principal,internalPhase, ...work }) => ({
-                ...work, ...(principal.startsWith('r3:') && { responsibilityWork:true }),
-                ...(internalPhase && { responsibilityPhase:internalPhase }),
-                owner: principal === actor.principal, tasks: tasks.get(work.id) || [],
-                persistence:this.runner.persistenceStatus(topic.key,work),
-                continuity:this.runner.continuity?.describe(work,tasks.get(work.id)||[]),
-                recovery: describeRecovery(this, { ...work, principal }, actor, tasks.get(work.id)||[],topic),
-                tools: this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id)
-            })),
+                works: list().map(({principal,internalPhase,fullPage,...work})=>{
+                    const tasks=aa.taskSnapshot({...work,principal},{verify,indexOnly:!fullPage,failed:failed.get(work.id)});
+                    const owner=principal===actor.principal;
+                    if (!fullPage) return {id:work.id,status:work.status,createdAt:work.createdAt,
+                        replyId:work.replyId,owner,tasks,tools:[]};
+                    return {
+                        ...work, ...(principal.startsWith('r3:') && { responsibilityWork:true }),
+                        ...(internalPhase && { responsibilityPhase:internalPhase }),
+                        owner,tasks,persistence:this.runner.persistenceStatus(topic.key,work),
+                        continuity:this.runner.continuity?.describe(work,tasks),
+                        recovery:describeRecovery(this,{...work,principal},actor,tasks,topic),
+                        tools:this.store.db.prepare('SELECT id, plugin_name AS name, status, error_code AS errorCode FROM work_invocations WHERE work_id=?').all(work.id)
+                    };
+                }),
                 flowlock: this.runner.flowlock.state(topic.key, actor.principal) });
         }));
         router.post('/:workspace/:key/flowlock', route((req, res) => {

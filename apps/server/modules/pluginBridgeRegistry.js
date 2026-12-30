@@ -260,7 +260,7 @@ function createDefaultExecutionBridgeRegistry() {
             const dispatch = async (invocation, report) => {
                 const options = invocation ? [undefined,
                     server => !!server && server.tools.includes(context.toolName), context.signal,
-                    { invocationId: invocation.invocationId, plugin, scope: context.fileScope, report }
+                    { invocationId: invocation.invocationId, plugin, routeName:context.routeName, scope: context.fileScope, report }
                 ] : context.signal ? [undefined, undefined, context.signal] : [];
                 const result = await context.webSocketServer.executeDistributedTool(
                     plugin.serverId, context.toolName, toolArgs, ...options);

@@ -11,12 +11,17 @@ test('failed config publication preserves the readable previous version', async 
     const { configPath } = manager.getAgentPaths('fixture');
     try {
         await manager.writeAgentConfig('fixture', { version: 1 });
-        const rename = t.mock.method(fs, 'rename', async (from, to) => {
+        // atomicReplace publishes the backup before replacing the primary.
+        const fsp = require('node:fs/promises');
+        const publish = fsp.rename;
+        const rename = t.mock.method(fsp, 'rename', async (from, to) => {
+            if (to !== configPath) return publish(from, to);
             assert.equal(to, configPath);
             assert.deepEqual(await fs.readJson(to), { version: 1 });
             throw Object.assign(new Error('injected write failure'), { code: 'EIO' });
         });
         await assert.rejects(manager.writeAgentConfig('fixture', { version: 2 }), /injected write failure/);
+        assert.equal(rename.mock.calls.filter(call=>call.arguments[1]===configPath).length,1);
         rename.mock.restore();
         assert.deepEqual(await fs.readJson(configPath), { version: 1 });
         await manager.writeAgentConfig('fixture', { version: 2 });

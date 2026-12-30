@@ -1,6 +1,6 @@
 'use strict';
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const local = new AsyncLocalStorage();
 // Record only that the current turn expanded UserAuth, never the value.
 const authTurns = new WeakSet();
@@ -260,7 +260,7 @@ async function confirmToolSettlement(bridge, event) {
     }
 }
 
-async function acceptNativeTask({ pluginName, nativeTaskId, agentBaseName, agentName, configuredPersonaAlias }) {
+async function acceptNativeTask({ pluginName, nativeTaskId, agentBaseName, agentName, configuredPersonaAlias, invitation }) {
     const context = local.getStore();
     if (context?.textOnly) throw toolError('CONTROLLED_TEXT_TOOLS_FORBIDDEN');
     if (!context?.bridge) return null;
@@ -269,7 +269,7 @@ async function acceptNativeTask({ pluginName, nativeTaskId, agentBaseName, agent
     }
     throwIfCancelled();
     const identity = Object.freeze({ ...context.invocation, pluginName, nativeTaskId, agentBaseName });
-    return context.coreAA?.accept(Object.freeze({ ...identity, agentName }), configuredPersonaAlias);
+    return context.coreAA?.accept(Object.freeze({ ...identity, agentName }), configuredPersonaAlias, invitation && {invitation, bridge:context.bridge});
 }
 
 function registerNativeTaskProvider(pluginName, provider) {
@@ -348,6 +348,17 @@ module.exports = {
         for (let current=local.getStore()?.resultDelivery; current; current=current.parent)
             current.statusOnly=true;
     },
+    currentToolTarget() {
+        const scope = local.getStore();
+        // Nested assistants do not own the caller's paired or global socket.
+        if (scope?.inlineAssistant || scope?.assistantTransport) {
+            const target=scope.toolTarget;
+            if (!target?.devices?.length) return { devices: [] };
+            const allowed=scope.coreNativeAuthority?.desktopTargets?.() ?? [];
+            return {...target,devices:target.devices.filter(id=>allowed.includes(id))};
+        }
+        return scope?.toolTarget || scope?.notificationTarget;
+    },
     currentNotificationTarget: () => local.getStore()?.notificationTarget,
     markAuthExpansion() {
         const run = local.getStore()?.toolRun;
@@ -376,7 +387,7 @@ module.exports = {
         // has its own bounded tool loop and its own native identity.
         const parent = local.getStore();
         return runCoreTurn({ ...scope, bridge: parent?.bridge, observe: parent?.observe,
-            phase: parent?.phase, toolBindings: parent?.toolBindings, coreMemory: parent?.coreMemory,
+            phase: parent?.phase,
             ...(parent?.delegation && {delegation:parent.delegation,textOnly:true,coreMemory:undefined}),
             ...(parent?.research && {textOnly:true,coreMemory:undefined}),
             inlineAssistant: true }, async () => {
@@ -444,11 +455,20 @@ module.exports = {
     withResource: (folder, execute) => local.run({ ...local.getStore(), resourceFolder: folder }, execute),
     isCurrentResource: folder => typeof folder === 'string' && local.getStore()?.resourceFolder === folder,
     // Keep original input out of provider metadata and separate from the expanded model view.
-    bindCurrentOwnerInput(workId, text) {
+    bindCurrentOwnerInput(workId, text, origin = null) {
         const scope = local.getStore();
-        if (scope?.core && scope.privateOwnerTurn && scope.workId === workId)
+        if (scope?.core && scope.privateOwnerTurn && scope.workId === workId) {
             scope.currentOwnerInput = typeof text === 'string' ? text : null;
+            scope.ownerOrigin = origin;
+        }
     },
+    // Same one-way Core event reference used by Live memory and branch
+    // snapshots. No link back to an executable Work crosses a fork.
+    originHash(origin, role, id = origin?.[role]) {
+        if (!origin?.topic || !id) return null;
+        return 'core:' + createHash('sha256').update(JSON.stringify([origin.topic, role, id])).digest('hex');
+    },
+    currentOwnerOrigin: alias => agentPrompt(alias) !== undefined ? local.getStore()?.ownerOrigin : null,
     currentOwnerInput: () => local.getStore()?.currentOwnerInput ?? null,
     isPrivateOwnerTurn: () => local.getStore()?.core === true && local.getStore()?.privateOwnerTurn === true,
     listWorkImageAttachments() {
@@ -482,6 +502,7 @@ module.exports = {
         return true;
     },
     currentCoreNativeAuthority: () => local.getStore()?.coreNativeAuthority,
+    projectInvitation: () => local.getStore()?.projectInvitation,
     ownerProject() {
         const scope=local.getStore();
         if(!scope?.core || scope.delegation || scope.textOnly || scope.inlineAssistant) return;

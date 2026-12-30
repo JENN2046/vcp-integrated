@@ -109,7 +109,21 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
 
 function renderSingle(plugins,input,targetCommand,detail,compact){
     const names = jev.queryToolNames(input.trim(), plugins);
-    if (!names.length) return '未找到已注册的插件。';
+    if (!names.length) {
+        // An unqualified name can have visible, device-specific routes. Suggest
+        // only those names, never select one or look outside the current view.
+        const prefix = input.trim().toLowerCase() + '__node_';
+        const peers = [];
+        for (const [key, plugin] of plugins) {
+            if (plugin.isDistributed && plugin.name === key && plugin.agentCallable !== false &&
+                plugin.enabled !== false && key.toLowerCase().startsWith(prefix) &&
+                /^[a-f0-9]{16}$/.test(key.slice(prefix.length))) {
+                peers.push(key + (plugin.displayName ? ' · ' + plugin.displayName : ''));
+            }
+        }
+        if (peers.length) return '请按目标设备选择完整名称，再用 targetTool 查询指令。\n' + peers.join('\n');
+        return '本轮工具目录未找到该名称，原因尚未确认。可用 mode=list 核对当前可见的正式名称。';
+    }
     if (names.length > 1) return `别名有歧义，请指定正式插件名：${names.join('、')}`;
     const plugin = plugins.get(names[0]);
     const lines = [`# ${plugin.name}${plugin.displayName ? ` · ${plugin.displayName}` : ''}`];

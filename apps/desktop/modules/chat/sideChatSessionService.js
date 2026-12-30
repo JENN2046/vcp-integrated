@@ -220,11 +220,51 @@ export async function saveSideChatMetadata({ electronAPI, metadata }) {
 /**
  * Lists side chats belonging to parent.
  */
+export async function usesCoreTopics(api, itemId, topicId) {
+    if (!api?.getTopicExecutionAuthority) return false;
+    const owner = await api.getTopicExecutionAuthority({ itemType:'agent', itemId, topicId });
+    if (!owner?.success || !['shared','local'].includes(owner.kind))
+        throw Error(owner?.error || 'TOPIC_AUTHORITY_UNAVAILABLE');
+    if (owner.kind === 'shared' && !owner.core) throw Error('CORE_ROUTE_REQUIRED');
+    return owner.core === true;
+}
+
+// The native rail consumes descriptors. Its topology is a projection of the
+// existing Agent directory; neither inherited messages nor drafts go here.
+function formalBranches(rows, agentId, parentTopicId) {
+    if (!Array.isArray(rows)) throw Error('CORE_DIRECTORY_UNAVAILABLE');
+    const children = new Map(), items = [];
+    for (const row of rows) {
+        if (!row.branchParentId || !row.branch?.messageId) continue;
+        if (!children.has(row.branchParentId)) children.set(row.branchParentId, []);
+        children.get(row.branchParentId).push(row);
+    }
+    const seen = new Set([parentTopicId]);
+    const queue = [{id:parentTopicId, depth:0}];
+    for (const parent of queue) for (const row of children.get(parent.id) || []) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        const rootTopicId = parent.root || row.id;
+        const descriptor = createSideChatDescriptor({
+            parent:{itemId:agentId, topicId:parentTopicId}, childTopicId:row.id,
+            title:row.name, branchTitle:row.name, rootTopicId, depth:parent.depth,
+            forkFromTopicId:parent.depth ? parent.id : null, forkMessageId:row.branch.messageId
+        });
+        items.push({...descriptor, id:'branch-'+row.id, ephemeral:false, formal:true,
+            branch:row.branch, createdAt:row.createdAt, composerStorage:'local'});
+        queue.push({id:row.id, depth:parent.depth+1, root:rootTopicId});
+    }
+    return items;
+}
+
 export async function listSideChatsForParent({ electronAPI, agentId, parentTopicId = null }) {
     if (!agentId) {
         return { ok: false, code: 'INVALID_AGENT', message: 'agentId is required' };
     }
     try {
+        if (parentTopicId && await usesCoreTopics(electronAPI, agentId, parentTopicId)) {
+            return {ok:true, formal:true, items:formalBranches(await electronAPI.getAgentTopics(agentId), agentId, parentTopicId)};
+        }
         if (typeof electronAPI?.listSideChatMetadata === 'function') {
             const res = await electronAPI.listSideChatMetadata(agentId, parentTopicId);
             return res?.success ? { ok: true, items: res.items || [] } : { ok: false, code: 'LIST_FAILED', message: res?.error || 'Failed to list' };
@@ -239,7 +279,7 @@ export async function listSideChatsForParent({ electronAPI, agentId, parentTopic
  * Deletes the ephemeral child conversation (history, snapshot, metadata) of a side chat.
  * The main process refuses to remove directories that were not created as side chat children.
  */
-export async function deleteSideChatChild({ electronAPI, agentId, childTopicId }) {
+export async function deleteSideChatChild({ electronAPI, agentId, childTopicId, mode }) {
     if (!agentId || !childTopicId) {
         return { ok: false, code: 'INVALID_PARAMS', message: 'agentId and childTopicId are required' };
     }
@@ -247,7 +287,8 @@ export async function deleteSideChatChild({ electronAPI, agentId, childTopicId }
         return { ok: false, code: 'IPC_UNAVAILABLE', message: 'electronAPI.deleteSideChatChild is unavailable' };
     }
     try {
-        const res = await electronAPI.deleteSideChatChild(agentId, childTopicId);
+        const res = await electronAPI.deleteSideChatChild(agentId, childTopicId, mode);
+        if (res?.success && res.removed === false) return { ok: true, removed: false };
         return res?.success ? { ok: true } : { ok: false, code: 'DELETE_FAILED', message: res?.error || 'Failed to delete' };
     } catch (err) {
         return { ok: false, code: 'DELETE_ERROR', message: err.message || String(err) };

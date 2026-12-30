@@ -12,11 +12,14 @@ const HASH = /^[a-f0-9]{64}$/;
 const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
 
 function failure(code) { return Object.assign(new Error(code), { code }); }
+function validBaseName(base) {
+    return typeof base === 'string' && base.length > 0 && base.length <= 160 &&
+        !/[\\/\0\r\n]/.test(base) && base !== '.' && base !== '..';
+}
 function identityOf(value) {
     const identity = Object.fromEntries(FIELDS.map(key => [key, value?.[key] ?? null]));
     if (identity.pluginName !== 'AgentAssistant' || !/^aa-delegation-\d+-[a-f0-9]{8}$/.test(identity.nativeTaskId || '') ||
-        typeof identity.agentBaseName !== 'string' || !identity.agentBaseName || identity.agentBaseName.length > 160 ||
-        /[\\/\0\r\n]/.test(identity.agentBaseName) || identity.agentBaseName === '.' || identity.agentBaseName === '..' ||
+        !validBaseName(identity.agentBaseName) ||
         !['nativeRequestId', 'invocationId'].every(key => typeof identity[key] === 'string' && identity[key] && identity[key].length <= 256) ||
         !(identity.recordId === null || (typeof identity.recordId === 'string' && identity.recordId.length <= 256))) {
         throw failure('NATIVE_TASK_IDENTITY_INVALID');
@@ -120,4 +123,4 @@ function createDelegationContinuity(projectRoot, directory = path.join(projectRo
     return { persist, read };
 }
 
-module.exports = { publishOnce, createDelegationContinuity, identityOf, sameIdentity, STATES };
+module.exports = { publishOnce, createDelegationContinuity, identityOf, sameIdentity, validBaseName, STATES };

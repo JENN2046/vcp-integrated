@@ -20,6 +20,7 @@ function setupTestEnvironment({ topics = [], activeTopicId = 'topic-1', activity
     </body></html>`, { url: 'https://vcpchat.local/main.html', runScripts: 'outside-only' });
     const { window } = dom;
     window.requestAnimationFrame = callback => setTimeout(callback, 0);
+    window.cancelAnimationFrame = clearTimeout;
     window.IntersectionObserver = class {
         constructor(callback) {
             this.callback = callback;
@@ -34,6 +35,7 @@ function setupTestEnvironment({ topics = [], activeTopicId = 'topic-1', activity
         disconnect() {}
     };
 
+    window.eval(fs.readFileSync(path.join(__dirname, '../modules/shared/topicOrder.js'), 'utf8'));
     window.eval(source);
 
     const savedHistories = new Map();

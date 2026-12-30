@@ -19,6 +19,7 @@ function mountTopicList({ item, electronAPI }) {
     window.requestAnimationFrame = callback => setTimeout(callback, 0);
     window.cancelAnimationFrame = clearTimeout;
     window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+    window.eval(fs.readFileSync(path.join(__dirname, '../modules/shared/topicOrder.js'), 'utf8'));
     window.eval(source);
     const configUpdates = [];
     window.topicListManager.init({

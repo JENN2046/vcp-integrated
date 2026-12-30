@@ -17,6 +17,7 @@ test('压缩只截取发送上下文，预览收集已渲染历史，重新打�
         }
     } });
     const service = createContextCompactionService({
+        getExecutionAuthority: async () => ({ success: true, kind: 'local' }),
         historyMutationAuthority: authority,
         request: async () => '<context_checkpoint>\n图片已讨论\n</context_checkpoint>'
     });

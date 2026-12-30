@@ -57,7 +57,7 @@ function managedAuthDenied() {
 }
 const configSources = new WeakMap();
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
-const { sanitizeToolResult, containsProtectedCredentials } = require('./modules/toolResultPrivacyGuard');
+const { sanitizeToolResult, containsProtectedCredentials, redactDiagnosticText } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
 const {
     attachNativeManifestAuthority,
@@ -1750,15 +1750,21 @@ class PluginManager extends EventEmitter {
         return localScope(plugin, () => this._getPluginConfig(plugin))?.revision;
     }
 
-    captureToolBindings(target) {
-        const plugins = require('./modules/nodeToolScope').pluginsForDevice(this, target);
+    captureToolBindings(target, agentId) {
+        const plugins = require('./modules/nodeToolScope').pluginsForDevice(this, target, agentId);
         return Object.fromEntries([...plugins].map(([name, plugin]) => [name, this._toolBinding(plugin)])
             .filter(([, binding]) => binding));
     }
 
     requestToolScope(policy) {
         const {createNodeToolScope}=require('./modules/nodeToolScope');
-        return nativeExecution.turnTools(this,()=>createNodeToolScope(this,policy));
+        let created = false;
+        const scope=nativeExecution.turnTools(this,()=>{
+            created=true;
+            return createNodeToolScope(this,policy);
+        });
+        if (!created) scope.refreshDevices?.();
+        return scope;
     }
 
     toolAvailability(plugin) {
@@ -2095,7 +2101,7 @@ class PluginManager extends EventEmitter {
 
     getPlugin(name) {
         const coreMemory = coreHistoryTools.includes(name) && nativeExecution.currentCoreMemory();
-        const target = nativeExecution.currentNotificationTarget();
+        const target = nativeExecution.currentToolTarget();
         const registered = target && !coreMemory && !(name === 'TopicSponsor' && nativeExecution.currentCoreSponsor())
             ? require('./modules/nodeToolScope').pluginsForDevice(this, target).get(name)
             : this.plugins.get(name);
@@ -2226,10 +2232,14 @@ class PluginManager extends EventEmitter {
     }
 
     async processToolCall(toolName, toolArgs, requestIp = null, sourceNode = null, executionOptions = {}) {
-        if (referencesVault(toolArgs) || trust.containsVaultMarker(toolArgs) || trust.shellInputReferencesVaultDirectory(toolName, toolArgs)) {
+        // The ledger keeps the selected route. Canonical tool policy (including
+        // shell guards and approvals) must also apply to device-qualified calls.
+        const alias = nativeExecution.currentToolTarget() && /__node_[a-f0-9]{16}$/.test(toolName);
+        const canonical = alias ? this.getPlugin(toolName)?.name : toolName;
+        if (!canonical || referencesVault(toolArgs) || trust.containsVaultMarker(toolArgs) || trust.shellInputReferencesVaultDirectory(canonical, toolArgs)) {
             throw require('./core/nativeCapabilityGrants').denied();
         }
-        nativeExecution.assertToolsAllowed(toolName, toolArgs, { claim:true });
+        nativeExecution.assertToolsAllowed(canonical, toolArgs, { claim:true });
         const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
         const managedToolCallRecord = shouldManageToolCallRecord
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
@@ -2237,10 +2247,10 @@ class PluginManager extends EventEmitter {
 
         const recordId = (executionOptions.toolCallRecordHandle || managedToolCallRecord)?.id;
         return nativeExecution.trackToolInvocation({ pluginName: toolName, recordId }, invokeDirect =>
-            this._processToolCall(toolName, toolArgs, { requestIp, sourceNode, executionOptions, managedToolCallRecord, invokeDirect }));
+            this._processToolCall(canonical, toolArgs, { routeName:toolName, requestIp, sourceNode, executionOptions, managedToolCallRecord, invokeDirect }));
     }
 
-    async _processToolCall(toolName, toolArgs, { requestIp, sourceNode, executionOptions, managedToolCallRecord, invokeDirect: dispatchInvocation }) {
+    async _processToolCall(toolName, toolArgs, { routeName=toolName, requestIp, sourceNode, executionOptions, managedToolCallRecord, invokeDirect: dispatchInvocation }) {
         let authorizedRecordIds;
         if (nativeExecution.isCoreTurn() && toolName === 'ToolCallRecordQuery') {
             const aliases = ['id', 'recordId', 'record_id'].filter(key => Object.hasOwn(toolArgs || {}, key));
@@ -2254,7 +2264,7 @@ class PluginManager extends EventEmitter {
             && typeof toolArgs?.operation === 'string'
             && toolArgs.operation.startsWith('PROPOSE_');
 
-        const plugin = this.getPlugin(toolName);
+        const plugin = this.getPlugin(routeName);
         if (!plugin) {
             if (residentProposalCall) {
                 const fixedCode = 'RESIDENT_PROPOSAL_DISPATCH_FAILED';
@@ -2288,8 +2298,8 @@ class PluginManager extends EventEmitter {
         const localRoute = nativeExecution.isCoreTurn() && (
             (['DeepMemo', 'TopicMemo'].includes(toolName) && nativeExecution.currentCoreMemory()) ||
             (toolName === 'TopicSponsor' && nativeExecution.currentCoreSponsor()));
-        const sameTarget = () => !!localRoute || (!binding || (this.getPlugin(toolName) === plugin && this._toolBinding(plugin) === binding)) &&
-            (bindings ? (Object.hasOwn(bindings, toolName) ? bindings[toolName] : undefined) === binding
+        const sameTarget = () => !!localRoute || (!binding || (this.getPlugin(routeName) === plugin && this._toolBinding(plugin) === binding)) &&
+            (bindings ? (Object.hasOwn(bindings, routeName) ? bindings[routeName] : undefined) === binding
                 : !binding || !nativeExecution.isCoreTurn());
         const diag = require('./modules/toolQueryDiagnostics');
         diag.query(toolName, 'manager');
@@ -2452,7 +2462,7 @@ class PluginManager extends EventEmitter {
                         requestId,
                         ...(owner && { workId: owner.workId }),
                         ...(owner?.workspace && { workspace: owner.workspace }),
-                        toolName,
+                        toolName:routeName,
                         maid: maidNameFromArgs,
                         args: jevReview && !approvalDecision.requiresTrustedHumanAuthorization
                             ? jevToolReview.approvalArgs(pluginSpecificArgs) : pluginSpecificArgs,
@@ -2475,10 +2485,10 @@ class PluginManager extends EventEmitter {
             try {
                 if (nativeExecution.isCoreTurn()) nativeExecution.notifyCoreApproval('approval_requested', {
                     hostApprovalRequestId: requestId,
-                    toolName,
+                    toolName:routeName,
                     command: typeof pluginSpecificArgs.command === 'string' ? pluginSpecificArgs.command.slice(0, 80) : null,
                     argsPreview: Object.keys(pluginSpecificArgs).filter(key => key !== 'tool_password').slice(0, 16),
-                    targetDigest: require('node:crypto').createHash('sha256').update(JSON.stringify([toolName, pluginSpecificArgs])).digest('hex'),
+                    targetDigest: require('node:crypto').createHash('sha256').update(JSON.stringify([routeName, pluginSpecificArgs])).digest('hex'),
                     expiresAt,
                     requiresTrustedHumanAuthorization: approvalDecision.requiresTrustedHumanAuthorization === true
                 });
@@ -2537,7 +2547,7 @@ class PluginManager extends EventEmitter {
                 ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin)));
             const transportEffect = fileEffect(fileScope, pluginSpecificArgs);
             const executionContext = {
-                toolName,
+                toolName, routeName,
                 requestIp,
                 sourceNode,
                 pluginName: toolName,
@@ -2803,7 +2813,12 @@ class PluginManager extends EventEmitter {
                 fixedError.code = fixedCode;
                 throw fixedError;
             }
-            console.error(`[PluginManager processToolCall] Error during execution for plugin ${toolName}:`, e.message);
+            // An exception can echo the full request. Only log bounded host metadata.
+            const label = typeof plugin.name === 'string' && /^[\p{L}\p{N}_.-]{1,96}$/u.test(plugin.name)
+                ? redactDiagnosticText(plugin.name) : 'unknown';
+            const ref = (executionOptions?.toolCallRecordHandle || managedToolCallRecord)?.id;
+            const link = typeof ref === 'string' && /^tcr-\d{13}-[0-9a-f-]{36}$/.test(ref) ? ' record=' + ref : '';
+            console.error('[PluginManager] tool=' + label + ' stage=execute code=TOOL_EXECUTION_FAILED' + link);
             let errorObject;
             try {
                 errorObject = JSON.parse(e.message);
@@ -3478,11 +3493,7 @@ class PluginManager extends EventEmitter {
                 continue;
             }
             const existing = this.plugins.get(toolManifest.name);
-            if (existing && existing.isDistributed !== true) {
-                if (this.debugMode) console.warn(`[PluginManager] Distributed tool '${toolManifest.name}' from ${serverId} conflicts with an existing local tool. Skipping.`);
-                continue;
-            }
-            if (existing && existing.serverId !== serverId) {
+            if (existing?.isDistributed && existing.serverId !== serverId) {
                 console.log(`[PluginManager] Reassigning distributed tool '${toolManifest.name}' from ${existing.serverId} to ${serverId}.`);
             }
 
@@ -3500,7 +3511,9 @@ class PluginManager extends EventEmitter {
                 ? rawDisplayName
                 : `[云端] ${rawDisplayName}`;
 
+            // As upstream: keep the socket's own catalog even when the host owns this name.
             registrations.set(normalizedManifest.name, normalizedManifest);
+            if (existing && !existing.isDistributed) continue;
             this.plugins.set(normalizedManifest.name, normalizedManifest);
             console.log(`[PluginManager] Registered distributed tool: ${normalizedManifest.displayName} (${normalizedManifest.name}) from ${serverId}`);
         }

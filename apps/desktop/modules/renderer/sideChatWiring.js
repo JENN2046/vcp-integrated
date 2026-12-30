@@ -1,7 +1,7 @@
 import { captureSelectionReference } from '../ui-system/side-pane/selection-reference.js';
 import { createSideChatSurfaceOwner } from './sideChatSurfaceOwner.js';
 import {
-    createSideChatDescriptor,
+    createSideChatDescriptor, usesCoreTopics,
     createChildTopicForAgent,
     deleteSideChatChild,
     dedupeSideChatCreation,
@@ -65,6 +65,7 @@ export async function listSideChatModels(api, { timeoutMs = MODEL_REFRESH_TIMEOU
 // 重开参数转换：list-metadata 的 meta → openSideChat 重开 descriptor。
 // 祖先快照与边界必须完整透传（P1#2），否则从拓扑轨重开会丢祖先上下文。提为模块级纯函数以便测试。
 export function branchMetaToReopenArgs(meta) {
+    if (meta.formal) return {...meta};
     return {
         id: typeof meta.id === 'string' && meta.id ? meta.id : undefined,
         parent: meta.parent,
@@ -122,7 +123,7 @@ export function createSideChatWiring({
         }
         const controller = getController();
         const tab = controller.getSnapshot().tabs.find(t => t.kind === 'chat'
-            && t.descriptor?.child?.topicId === branch);
+            && t.descriptor?.child?.itemId === agent && t.descriptor.child.topicId === branch);
         if (tab) {
             controller.setVisible(true);
             controller.activateTab(tab.id);
@@ -153,7 +154,49 @@ export function createSideChatWiring({
     };
     doc.addEventListener('click', onDeepLinkClick, true);
 
-    // ── 分形分支树：列出同族 / 分叉 / 切换 / 结晶，全部经现有 child-topic 管线 ──
+    // Core owns shared branches. Standalone local sessions keep their original file paths.
+    async function createFormal(item, parentTopicId, sourceId, anchor, title, reference, ordinal) {
+        if (!anchor?.id || !Number.isSafeInteger(anchor.revision) || anchor.isStreaming || anchor.isThinking || anchor.pending)
+            throw Error('请从已保存的消息开启辅助对话');
+        const descriptor = {itemId:item.id, itemType:'agent', topicId:sourceId};
+        const targetMessage = {id:anchor.id, revision:anchor.revision};
+        // Freeze only generated parameters. A user title can contain a selection:
+        // apply it via normal rename after confirming the original creation.
+        const owner = await chatAPI.getTopicExecutionAuthority({...descriptor,forSubmission:true});
+        if (!owner?.success || !owner.core || !owner.submissionScope) throw Error('无法确认原 Core 配对');
+        const slot = 'vcp.branch.request:' + JSON.stringify([item.id, sourceId, anchor.id, anchor.revision]);
+        const storage = win.localStorage;
+        const saved = storage.getItem(slot);
+        let op;
+        if (saved !== null) {
+            try { op = JSON.parse(saved); } catch { /* legacy requestId has no verifiable owner */ }
+            if (!op?.id || op.submissionScope !== owner.submissionScope)
+                throw Error('原分叉的配对无法确认，请使用原设备核对话题目录');
+        } else {
+            op = {id:'branch_' + crypto.randomUUID(), submissionScope:owner.submissionScope, ordinal};
+            storage.setItem(slot, JSON.stringify(op));
+        }
+        const name = Number.isSafeInteger(op.ordinal) ? '辅助对话 ' + op.ordinal : '分支';
+        const receipt = await chatAPI.prepareSharedSend({
+            descriptor, kind:'branch', name, targetMessage, message:{id:op.id, submissionScope:op.submissionScope}
+        });
+        if (!receipt?.handled || !receipt.branch || !receipt.topicId) throw Error(receipt?.error || 'CORE_BRANCH_UNCONFIRMED');
+        const family = await listSideChatsForParent({electronAPI:chatAPI, agentId:item.id, parentTopicId});
+        const child = family.items?.find(m => m.formal && m.child.topicId === receipt.topicId);
+        if (!child) throw Error('分支已创建，请刷新话题目录');
+        const requested = title?.trim().slice(0,100);
+        if (requested && requested !== name && child.title === name) {
+            const renamed = await chatAPI.saveAgentTopicTitle(item.id,child.child.topicId,requested);
+            if (renamed?.success) child.title = child.branchTitle = requested;
+            else notify('分支已创建，名称未更新，请在话题目录中核对。','warning');
+        }
+        storage.removeItem(slot);
+        if (selectedItemRef.get()?.id !== item.id || topicIdRef.get() !== parentTopicId) return null;
+        const handle = await getController().openTab({kind:'chat',descriptor:child});
+        if (reference) handle?.addReference?.(reference);
+        return handle;
+    }
+
     const branchApi = {
         async listSiblingMeta(descriptor) {
             const agentId = descriptor?.parent?.itemId;
@@ -168,9 +211,16 @@ export function createSideChatWiring({
             const agentId = descriptor.parent.itemId;
             const parentTopicId = descriptor.parent.topicId;
             const currentItem = selectedItemRef.get();
+            if (descriptor.formal) {
+                const sourceId = descriptor.child.topicId;
+                const anchor = forkMessageId ? ancestorMessages.find(m => m.id === forkMessageId) : ancestorMessages.at(-1);
+                return dedupeSideChatCreation(JSON.stringify([agentId,sourceId,anchor?.id]), () =>
+                    createFormal({id:agentId}, parentTopicId, sourceId, anchor,
+                        branchLabelFallback(branchTitle, forkLabel), reference));
+            }
             const createResult = await createChildTopicForAgent({ electronAPI: chatAPI, agentId });
             if (!createResult.ok) throw new Error(createResult.message || '创建分支失败');
-            const discardChild = () => deleteSideChatChild({ electronAPI: chatAPI, agentId, childTopicId: createResult.topicId });
+            const discardChild = () => deleteSideChatChild({ electronAPI: chatAPI, agentId, childTopicId: createResult.topicId, mode: 'rollback' });
 
             // 祖先链完整上下文写入新分支快照：沿血缘递归传递，孙分支也不丢根上下文
             const snapshotRes = await createParentSnapshot({
@@ -259,13 +309,18 @@ export function createSideChatWiring({
 
             const snap = Array.isArray(meta.parentSnapshot) ? [...meta.parentSnapshot] : [];
             let own = [];
+            if (meta.formal) {
+                const messages = await chatRepository.getHistory(agentId,'agent',childTopicId);
+                if (targetHandles().some(handle => handle.isBusy?.())) return {busy:true};
+                return {descriptor:meta, messages};
+            }
             if (typeof chatAPI?.getChatHistory === 'function') {
                 const history = await chatAPI.getChatHistory(meta.child?.itemId || agentId, childTopicId);
                 own = (Array.isArray(history) ? history : [])
                     .filter(m => m && !m.transient && !m.isStreaming && !m.pending && !m.isThinking && !m.isPendingStream
                         && (m.role === 'user' || m.role === 'assistant'))
                     .map(m => ({
-                        id: m.id || null,
+                        id: m.id || null, revision:m.revision,
                         sourceMessageId: m.id || null,
                         role: m.role,
                         content: typeof m.content === 'object' && m.content !== null
@@ -303,7 +358,8 @@ export function createSideChatWiring({
             if (!childTopicId) return null;
             const controller = getController();
             const state = controller.getSnapshot();
-            const tab = state.tabs.find(t => t.kind === 'chat' && t.descriptor?.child?.topicId === childTopicId);
+            const tab = state.tabs.find(t => t.kind === 'chat' && t.descriptor?.child?.topicId === childTopicId
+                && t.descriptor?.child?.itemId === (currentDescriptor?.parent?.itemId || selectedItemRef.get()?.id));
             if (tab) {
                 controller.setVisible(true);
                 if (state.activeTabId !== tab.id) controller.activateTab(tab.id);
@@ -344,18 +400,17 @@ export function createSideChatWiring({
             const agentId = currentDescriptor?.parent?.itemId || currentDescriptor?.child?.itemId || currentItem?.id;
             if (!agentId) throw new Error('缺少 agentId');
 
-            const res = await updateSideChatBranch({
-                electronAPI: chatAPI,
-                agentId,
-                childTopicId,
-                patch: { branchTitle: trimmed, title: trimmed }
-            });
+            const res = currentDescriptor?.formal
+                ? await chatAPI.saveAgentTopicTitle(agentId, childTopicId, trimmed).then(r => ({ok:r?.success, message:r?.error}))
+                : await updateSideChatBranch({electronAPI:chatAPI, agentId, childTopicId,
+                    patch:{branchTitle:trimmed, title:trimmed}});
             if (!res?.ok) throw new Error(res.message || '重命名失败');
 
             // 如果当前 Tab 存在，同步更新 Tab 标题
             const controller = getController();
             const state = controller.getSnapshot();
-            const tab = state.tabs.find(t => t.kind === 'chat' && t.descriptor?.child?.topicId === childTopicId);
+            const tab = state.tabs.find(t => t.kind === 'chat' && t.descriptor?.child?.topicId === childTopicId
+                && t.descriptor?.child?.itemId === (currentDescriptor?.parent?.itemId || selectedItemRef.get()?.id));
             if (tab && typeof controller.updateTab === 'function') {
                 const updatedDesc = {
                     ...tab.descriptor,
@@ -389,6 +444,15 @@ export function createSideChatWiring({
                     .map(tab => tab.descriptor);
                 const items = [...(Array.isArray(listRes.items) ? listRes.items : []), ...controllerTabs];
                 const meta = items.find(m => m?.child?.topicId === childTopicId);
+                if (meta?.formal) {
+                    const result = await chatAPI.deleteTopic(agentId,childTopicId);
+                    if (!result?.success) throw Error(result?.error || '删除失败');
+                    for (const tab of getController().getSnapshot().tabs) {
+                        if (tab.descriptor?.child?.itemId === agentId && tab.descriptor.child.topicId === childTopicId)
+                            await getController().closeTab(tab.id);
+                    }
+                    return result;
+                }
                 deletedParentTopicId = meta?.forkFromTopicId || null;
                 // 不动点扩张收集子树（doomed 天然防环），口径与主进程 collectDescendants 一致
                 let changed = true;
@@ -476,11 +540,12 @@ export function createSideChatWiring({
         document: doc,
         chatCapabilities: {
             repository: chatRepository,
+            requestTabClose,
             createRenderer,
             manager: chatManager,
             uiHelper,
             electronAPI: chatAPI,
-            saveSideChatMetadata: (metadata) => saveSideChatMetadata({ electronAPI: chatAPI, metadata }),
+            saveSideChatMetadata: (metadata) => metadata.formal ? {ok:true} : saveSideChatMetadata({ electronAPI: chatAPI, metadata }),
             resolveAgentConfig: async (agentId) => {
                 const current = selectedItemRef.get();
                 let rawConfig = null;
@@ -546,12 +611,18 @@ export function createSideChatWiring({
         let ordinal = 1;
         while (usedOrdinals.has(ordinal)) ordinal += 1;
         const topicTitle = options?.title || `辅助对话 ${ordinal}`;
+        const messages = historyRef?.get?.() || [];
+        const source = options.reference?.sourceMessageId || options.sourceMessageId;
+        const anchor = source ? messages.find(m => m.id === source)
+            : messages.findLast(m => m?.id && ['user','assistant'].includes(m.role) && !m.isThinking && !m.isStreaming && !m.pending);
+        if (await usesCoreTopics(chatAPI,currentItem.id,currentTopicId))
+            return createFormal(currentItem,currentTopicId,currentTopicId,anchor,options?.title,null,ordinal);
         const createResult = await createChildTopicForAgent({ electronAPI: chatAPI, agentId: currentItem.id, topicTitle });
         if (!createResult.ok) {
             notify(`创建辅助对话失败：${createResult.message}`, 'error');
             return null;
         }
-        const discardChild = () => deleteSideChatChild({ electronAPI: chatAPI, agentId: currentItem.id, childTopicId: createResult.topicId });
+        const discardChild = () => deleteSideChatChild({ electronAPI: chatAPI, agentId: currentItem.id, childTopicId: createResult.topicId, mode: 'rollback' });
 
         let snapshotRes = { ok: true, snapshotId: null, messages: [] };
         const isReferencesOnly = options?.contextMode === 'references-only';
@@ -602,8 +673,14 @@ export function createSideChatWiring({
     async function openSideChat(options = {}) {
         // 按描述符重新打开一个已有的侧聊
         if (options?.child?.topicId || (options?.id && options?.parent)) {
+            if (options.formal) {
+                const family = await listSideChatsForParent({electronAPI:chatAPI, agentId:options.parent.itemId,
+                    parentTopicId:options.parent.topicId});
+                options = family.items?.find(row => row.formal && row.child.topicId === options.child.topicId);
+                if (!options || selectedItemRef.get()?.id !== options.parent.itemId || topicIdRef.get() !== options.parent.topicId) return null;
+            }
             const reopenDesc = { ...options, open: true, status: 'ready' };
-            saveSideChatMetadata({ electronAPI: chatAPI, metadata: reopenDesc })
+            if (!options.formal) saveSideChatMetadata({ electronAPI: chatAPI, metadata: reopenDesc })
                 .catch(err => console.warn('[SideChat] Failed to persist reopened metadata:', err));
             const existingHandle = await getController().openTab({ kind: 'chat', descriptor: reopenDesc });
             if (existingHandle) {
@@ -611,6 +688,7 @@ export function createSideChatWiring({
                 existingHandle.focus?.();
                 return existingHandle;
             }
+            return null;
         }
 
         const currentItem = selectedItemRef.get();
@@ -640,10 +718,32 @@ export function createSideChatWiring({
 
         // 同一父会话下并发的创建请求合并为一次，避免连点产生多个子会话。
         // 引用由每个调用方在创建完成后各自加上：合并进来的第二次「在侧栏提问」不能把自己的引用丢掉
-        const handle = await dedupeSideChatCreation(`${currentItem.id}:${currentTopicId}`,
-            () => createSideChat(options, currentItem, currentTopicId));
+        const key = JSON.stringify([currentItem.id,currentTopicId,options.reference?.sourceMessageId || options.sourceMessageId]);
+        const handle = await dedupeSideChatCreation(key,
+            () => createSideChat(options, currentItem, currentTopicId)).catch(error => {
+                notify('创建辅助对话失败：' + error.message, 'error');
+                return null;
+            });
         if (options?.reference && handle?.addReference) handle.addReference(options.reference);
         return handle;
+    }
+
+    // delete-child cascades through the entire subtree, including closed tabs.
+    // Only an isolated root can be discarded by empty-chat cleanup or tab close.
+    function hasBranchLinks(item, siblings = []) {
+        const id = item.child.topicId;
+        return item.forkFromTopicId || (item.rootTopicId && item.rootTopicId !== id)
+            || siblings.some(other => other.forkFromTopicId === id
+                || (other.child?.topicId !== id && other.rootTopicId === id));
+    }
+
+    async function readChildHistory(agentId, childTopicId) {
+        try {
+            const history = await chatAPI.getChatHistory(agentId, childTopicId);
+            return Array.isArray(history) ? history : null;
+        } catch {
+            return null; // An unavailable snapshot never establishes emptiness.
+        }
     }
 
     async function restoreSessions(agentId, parentTopicId) {
@@ -661,6 +761,10 @@ export function createSideChatWiring({
                 if (getController().getSnapshot().tabs.some(t => t.descriptor?.child?.topicId === childTopicId)) continue;
                 if (restored.some(t => t.descriptor.child?.topicId === childTopicId)) continue;
 
+                if (item.formal) {
+                    restored.push({kind:'chat', descriptor:item});
+                    continue;
+                }
                 // 从未发过消息、也没有草稿和引用的空侧聊不再恢复，直接清理
                 const childAgentId = item.child.itemId || agentId;
                 const storedDraft = sideChatOwner.readDraft(item);
@@ -671,16 +775,12 @@ export function createSideChatWiring({
                     notify(`辅助对话「${item.title || '未命名'}」保存的草稿读不出来，已按空白恢复`, 'warning');
                 }
                 const hasPendingInput = !!input.draft || (Array.isArray(input.references) && input.references.length > 0);
-                if (storedDraft.ok && !hasPendingInput && typeof chatAPI?.getChatHistory === 'function') {
-                    const childHistory = await chatAPI.getChatHistory(childAgentId, childTopicId);
-                    // 读历史期间这个子话题可能刚被新建或打开（来回切话题时并发的恢复），那就不是"空的旧侧聊"
-                    const openedMeanwhile = getController().getSnapshot().tabs.some(t => t.descriptor?.child?.topicId === childTopicId);
-                    if (!openedMeanwhile && Array.isArray(childHistory) && childHistory.length === 0) {
-                        const removed = await deleteSideChatChild({ electronAPI: chatAPI, agentId: childAgentId, childTopicId });
-                        if (removed.ok) sideChatOwner.forgetDraft(item);
-                        else console.warn('[SideChat] Failed to clean up empty side chat:', removed.message);
-                        continue;
-                    }
+                if (storedDraft.ok && !hasPendingInput && !hasBranchLinks(item, listRes.items)) {
+                    const childHistory = await readChildHistory(childAgentId, childTopicId);
+                    const { parent, tabs } = getController().getSnapshot();
+                    if (!isSameParent(parent, agentId, parentTopicId)) break;
+                    if (tabs.some(t => t.descriptor?.child?.topicId === childTopicId)) continue;
+                    if (childHistory?.length === 0 && await discardIsolatedRoot(item, true)) continue;
                 }
 
                 restored.push({ kind: 'chat', descriptor: { ...createSideChatDescriptor({
@@ -751,51 +851,59 @@ export function createSideChatWiring({
             const selRes = captureSelectionReference(win);
             if (selRes.ok) reference = selRes.reference;
         }
-        await openSideChat(reference ? { reference } : {});
+        return openSideChat({reference,sourceMessageId:contextParams?.message?.id});
     };
 
 
     const selectionEntry = win.openSideChatWithSelection;
     // 还没显示过的辅助对话（恢复出来、没挂载）关闭前同样确认：有记录或草稿就问一句，和挂载后的 requestClose 一致
     async function requestTabClose(descriptor) {
-        // 分形树子分支：仅关闭视图 Tab，不物理销毁子话题，随时可从脉络图重开。
-        // 判别只认 forkFromTopicId：rootTopicId 对根侧聊也指向自己，不能作为分支依据
-        if (descriptor?.forkFromTopicId) {
-            return { closed: true };
-        }
-        if (typeof uiHelper?.showConfirmDialog !== 'function') return { closed: true };
+        if (descriptor?.formal || (descriptor?.child && hasBranchLinks(descriptor))) return { closed: true };
         const agentId = descriptor?.child?.itemId || descriptor?.parent?.itemId;
         const childTopicId = descriptor?.child?.topicId;
         if (!agentId || !childTopicId) return { closed: true };
         const stored = sideChatOwner.readDraft(descriptor);
-        const input = stored?.input || {};
-        let hasContent = !!input.draft || (Array.isArray(input.references) && input.references.length > 0);
-        if (!hasContent && typeof chatAPI?.getChatHistory === 'function') {
-            try {
-                const history = await chatAPI.getChatHistory(agentId, childTopicId);
-                // 读不出来时按有记录处理：宁可多问一句
-                hasContent = !Array.isArray(history) || history.length > 0;
-            } catch {
-                hasContent = true;
-            }
-        }
-        if (!hasContent) return { closed: true };
+        const input = stored.input || descriptor;
+        const hasDraft = !stored.ok || !!input.draft || input.references?.length;
+        if (!hasDraft && (await readChildHistory(agentId, childTopicId))?.length === 0) return { closed: true };
+        if (typeof uiHelper?.showConfirmDialog !== 'function') return { closed: false, reason: 'CLOSE_UNCONFIRMED' };
         const confirmed = await uiHelper.showConfirmDialog(
             `关闭「${descriptor.title || '辅助对话'}」会删除这段辅助对话的全部记录，无法恢复。`,
             '关闭辅助对话', '关闭并删除', '取消', true);
         return confirmed ? { closed: true } : { closed: false, reason: 'USER_CANCELED' };
     }
     async function onTabClosed(descriptor) {
+        if (descriptor?.formal) return;
         const agentId = descriptor?.child?.itemId || descriptor?.parent?.itemId;
         const childTopicId = descriptor?.child?.topicId;
         if (!agentId || !childTopicId) return;
-        // 分形树子分支：关闭 Tab 不物理删除子话题，保留在脉络图中随时可重新激活
-        if (descriptor?.forkFromTopicId) {
-            return;
-        }
-        const result = await deleteSideChatChild({ electronAPI: chatAPI, agentId, childTopicId });
+        if (hasBranchLinks(descriptor)) return;
+        if (!await readChildHistory(agentId, childTopicId)) return;
+        await discardIsolatedRoot(descriptor, false);
+    }
+
+    async function discardIsolatedRoot(descriptor, automatic) {
+        const agentId = descriptor.child.itemId || descriptor.parent.itemId;
+        const childTopicId = descriptor.child.topicId;
+        // A child may have been forked, reopened or edited while reading history.
+        const list = await listSideChatsForParent({ electronAPI: chatAPI, agentId, parentTopicId: descriptor.parent.topicId });
+        if (!list.ok || !Array.isArray(list.items)) return false;
+        const current = list.items.find(item => item.child?.topicId === childTopicId);
+        if (!current || hasBranchLinks(current, list.items)) return false;
+        const { parent, tabs } = getController().getSnapshot();
+        if (tabs.some(tab => tab.descriptor?.child?.topicId === childTopicId)) return false;
+        const stored = sideChatOwner.readDraft(current);
+        if (!stored.ok) return false;
+        const input = stored.input || current;
+        if (automatic && (!isSameParent(parent, agentId, descriptor.parent.topicId)
+            || input.draft || input.references?.length)) return false;
+        const result = await deleteSideChatChild({
+            electronAPI: chatAPI, agentId, childTopicId, mode: automatic ? 'empty' : 'close',
+        });
+        if (result.removed === false) return false;
         if (result.ok) sideChatOwner.forgetDraft(descriptor);
-        else console.warn('[SideChat] Failed to delete closed side chat:', result.message);
+        else console.warn('[SideChat] Failed to remove side chat:', result.message);
+        return result.ok;
     }
     return Object.freeze({
         provider: sideChatOwner, openSideChat, restoreSessions, onTabClosed, requestTabClose,

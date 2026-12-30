@@ -1110,8 +1110,8 @@
     },
     {
       "path": "TopicLibrarymodules/index.html",
-      "size": 17096,
-      "sha256": "f69b47f7b1ca8c60dcf6260b9c2f8dfef70d85264deb0a104b635e53b6be682c"
+      "size": 17175,
+      "sha256": "c35b07ded17562bd04f23b0cfc8e089ba8034e283bd4eea081bd2527756f0e5d"
     },
     {
       "path": "TopicLibrarymodules/library.css",
@@ -1120,8 +1120,8 @@
     },
     {
       "path": "TopicLibrarymodules/library.js",
-      "size": 35555,
-      "sha256": "3c40d367f2ae34d70481c0a0d6aa460023ee1df22b8a8f0bd5225b24873e6724"
+      "size": 35725,
+      "sha256": "a288380960b27b9987b2ff951d38c8ea3194a1cb0e74d5a0389c90e8087db2a0"
     },
     {
       "path": "TopicLibrarymodules/calendar.js",

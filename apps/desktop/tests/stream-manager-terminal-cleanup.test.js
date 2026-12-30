@@ -1081,3 +1081,119 @@ test('a delayed reconcile cannot admit a finished stream or displace its retry',
         dom.window.close();
     }
 });
+
+test('shared Agent waits in the native thinking frame across tools and hands off once to History', async t => {
+    const create = await loadFactory();
+    const { createSharedSessionView } = await import('../modules/services/nativeSync/sharedSessionView.mjs');
+    const dom = new JSDOM('<main><div id="chat"><div id="chatMessages"></div></div></main>', { pretendToBeVisual:true });
+    const projection = create();
+    projection.attachStreamProjection(createDependencies(dom, {parseTail: text => '<p>'+text+'</p>'}));
+    const main = dom.window.document.querySelector('main');
+    const messages = main.querySelector('#chatMessages');
+    const view = createSharedSessionView(main, projection.createObservedFrame);
+    t.after(async () => { view.dispose(); await projection.dispose(); dom.window.close(); });
+    const topic = {ownerType:'agent',ownerId:'visible-agent',topicId:'visible-topic'};
+    view.select(topic);
+    const tick = () => new Promise(resolve => dom.window.requestAnimationFrame(resolve));
+    const send = (state, extra={}) => view.update({topic, serverSession:{
+        executionId:'work', native:{kind:'shared_session',state}, connection:'online', text:'', ...extra
+    }});
+    const dots = () => main.querySelector('#chatMessages .message-item.thinking .md-content .thinking-indicator-dots');
+    send('queued');
+    await tick();
+    const first = dots();
+    assert.equal(first.parentElement.textContent,'思考中...');
+    for (const state of ['started','settled','started','settled']) {
+        send('running',{activity:{type:'tool',state}});
+        await tick();
+        assert.equal(dots(),first);
+        assert.equal(main.textContent,'思考中...');
+    }
+    send('waiting_approval',{activity:{type:'tool',state:'settled'}});
+    assert.match(main.textContent,/等待原生审批/);
+    assert.equal(dots(),null);
+    send('running',{activity:{type:'approval',state:'running'}});
+    await tick();
+    assert.ok(dots());
+    send('running',{connection:'offline'});
+    assert.match(main.textContent,/连接中断/);
+    send('running');
+    await tick();
+    const frame = messages.firstElementChild;
+    send('running',{text:'hello'});
+    await tick();
+    assert.equal(frame,messages.firstElementChild);
+    assert.equal(main.querySelector('.thinking-indicator'),null);
+    assert.equal(main.textContent.trim(),'hello');
+    view.update({topic,executions:[{id:'work',state:'completed'}]});
+    assert.equal(frame.isConnected,true);
+    messages.insertAdjacentHTML('beforeend','<article class="message-item" data-message-id="reply_work">hello</article>');
+    await tick();
+    assert.equal(frame.isConnected,false);
+    assert.equal(messages.children.length,1);
+    for (const state of ['completed','failed','cancelled','abandoned','review_required']) {
+        const id = 'terminal-'+state;
+        view.update({topic,serverSession:{executionId:id,native:{kind:'shared_session',state:'running'},text:''}});
+        view.update({topic,executions:[{id,state}]});
+        await tick();
+        assert.equal(main.querySelector('.native-sync-live-message'),null);
+    }
+    view.update({topic,serverSession:{executionId:'leave',native:{kind:'shared_session',state:'running'}}});
+    view.select({...topic,topicId:'other'});
+    await tick();
+    assert.equal(main.querySelector('.native-sync-live-message'),null);
+});
+
+test('shared T2 paints independently per native surface until its own History handoff', async t => {
+    const create = await loadFactory();
+    const {createSharedSessionView}=await import('../modules/services/nativeSync/sharedSessionView.mjs');
+    const dom=new JSDOM('<main><div id="chat"><div id="chatMessages"></div></div></main><aside><div class="side-chat-messages-container"></div></aside>',{pretendToBeVisual:true});
+    const {document}=dom.window;
+    const tick=()=>new Promise(resolve=>dom.window.requestAnimationFrame(resolve));
+    const projection=create();
+    const releases=[],observed=[];
+    projection.attachStreamProjection(createDependencies(dom,{
+        parseTail:text=>'<p>'+text+'</p>',
+        observePreview:item=>observed.push(item),
+        releasePreview:(item,source,target)=>releases.push({item,target})
+    }));
+    const [main,side]=['main','aside'].map(tag=>createSharedSessionView(document.querySelector(tag),projection.createObservedFrame));
+    t.after(async()=>{main.dispose();side.dispose();await projection.dispose();dom.window.close();});
+    const topic={ownerType:'agent',ownerId:'a',topicId:'t2'};
+    const update=(view,text,extra={})=>view.update({topic,serverSession:{executionId:'shared',native:{kind:'shared_session',state:'running'},text,...extra}});
+    const roots=['#chatMessages','.side-chat-messages-container'].map(s=>document.querySelector(s));
+    for(const view of [main,side]){view.select(topic);update(view,' ');}
+    await tick();
+    for(const root of roots)assert.ok(root.querySelector('.thinking-indicator'));
+    const [first,second]=roots.map(root=>root.firstElementChild);
+    for(const view of [main,side])update(view,'body');
+    await tick();
+    assert.equal(releases.length,0,'whitespace in the thinking frame is not a rendered answer');
+    assert.equal(document.querySelectorAll('.thinking-indicator').length,0);
+    update(side,'replacement');
+    await tick();
+    assert.deepEqual(releases.map(r=>r.item),[second]);
+    assert.equal(first.textContent,'body');
+    assert.equal(second.textContent,'replacement');
+    for(const view of [main,side]){
+        view.update({topic,executions:[{id:'shared',state:'completed'}]});
+        update(view,'',{projectionSynced:true});
+    }
+    await tick();
+    assert.equal(first.isConnected&&second.isConnected,true);
+    roots[1].insertAdjacentHTML('beforeend','<article class="message-item" data-message-id="reply_shared"><div class="md-content">final</div></article>');
+    await tick();
+    assert.equal(releases[1].target,roots[1].querySelector('.md-content'));
+    assert.equal(first.isConnected,true);
+    assert.equal(second.isConnected,false);
+    update(side,'late snapshot');
+    main.select({...topic,topicId:'t1'});
+    update(main,'late snapshot');
+    await tick();
+    assert.equal(roots[1].children.length,1);
+    assert.equal(roots[1].textContent,'final');
+    assert.equal(roots[0].children.length,0);
+    side.dispose();main.dispose();
+    assert.deepEqual(releases.map(r=>r.item),[second,second,first]);
+    assert.equal(observed.length,releases.length);
+});

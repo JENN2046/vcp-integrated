@@ -6,13 +6,25 @@ const { BrowserWindow, ipcMain, nativeTheme } = require('electron');
 const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
 const { createTopicLibraryQuery } = require('../services/topicLibraryQuery');
 
+let window;
+const libraryContents = () => resolveWindowWebContents(() => window);
+const fromLibrary = createApplicationSenderGuard({
+    pages: ['TopicLibrarymodules/index.html'], getWebContents: libraryContents,
+});
+
+function notifyLibrary(channel, payload) {
+    const sender = libraryContents();
+    if (sender && fromLibrary({ sender, senderFrame: sender.mainFrame })) sender.send(channel, payload);
+}
+
+function publishTopicActivity({ itemId, itemType }) {
+    notifyLibrary('topic-library:owner-changed', { itemId, itemType, kind: 'activity' });
+}
+
 function initializeTopicLibrary({ getMainWindow, historyQueue, topicAuthority, openChildWindows }) {
     const service = createTopicLibraryQuery({ historyQueue, topicAuthority });
     const fromMain = createApplicationSenderGuard({ getWebContents: () => resolveWindowWebContents(getMainWindow) });
-    const fromLibrary = createApplicationSenderGuard({
-        pages: ['TopicLibrarymodules/index.html'], getWebContents: () => resolveWindowWebContents(() => window),
-    });
-    let window;
+    let sortPreferences;
     let initialScope;
 
     async function owners() {
@@ -30,11 +42,19 @@ function initializeTopicLibrary({ getMainWindow, historyQueue, topicAuthority, o
                 result.push({ ...scope, name: typeof config.name === 'string' ? config.name : entry.name });
             }
         }
-        return { owners: result, initialScope, themeMode: nativeTheme.shouldUseDarkColors ? 'dark' : 'light' };
+        return { owners: result, initialScope, sortPreferences, themeMode: nativeTheme.shouldUseDarkColors ? 'dark' : 'light' };
     }
 
-    ipcMain.on('open-topic-library', (event, scope) => {
+    function updateSort(preferences) {
+        sortPreferences = preferences;
+        notifyLibrary('topic-library:sort-changed', sortPreferences);
+    }
+    ipcMain.on('topic-library:sort-source-changed', (event, preferences) => {
+        if (fromMain(event)) updateSort(preferences);
+    });
+    ipcMain.on('open-topic-library', (event, scope, preferences) => {
         if (!fromMain(event)) return;
+        updateSort(preferences);
         if (window && !window.isDestroyed()) { window.show(); window.focus(); return; }
         initialScope = { itemType: scope?.itemType, itemId: scope?.itemId };
         const win = new BrowserWindow({
@@ -73,4 +93,4 @@ function initializeTopicLibrary({ getMainWindow, historyQueue, topicAuthority, o
     }
 }
 
-module.exports = { initializeTopicLibrary };
+module.exports = { initializeTopicLibrary, publishTopicActivity };

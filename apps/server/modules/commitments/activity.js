@@ -143,21 +143,47 @@ class Activity {
             // A future rest keeps its original key and time, including across restart.
             ...(!resume || !old.event ? {at:Date.now()+1000} : {})});
     }
+    // Read only the latest matching wake. Never project its prompt, tool
+    // arguments/results, grant, private conversation, or an unverified goal.
+    receipt(item){
+        const ref=item?.pending || item?.last;
+        if(!ref?.work)return;
+        const db=this.core.store.db, topic=this.topic(item);
+        const work=db.prepare(`SELECT status FROM works WHERE id=? AND principal=? AND conversation_id=?
+            AND request_id=? AND json_extract(frozen_config_json,'$.activity')=?
+            AND json_extract(frozen_config_json,'$.owner')=? AND json_extract(frozen_config_json,'$.privateResult')=1`)
+            .get(ref.work,topic.actor.principal,topic.key,ref.key,item.id,item.owner);
+        if(!work)return;
+        const actions=db.prepare('SELECT plugin_name AS name,status FROM work_invocations WHERE work_id=? ORDER BY rowid')
+            .all(ref.work).map(({name,status})=>{
+                const device=/__node_([a-f0-9]{16})$/.exec(name);
+                const target=device?'设备 '+device[1]:'Core';
+                const label=({returned:'已返回',error:'出错',dispatched:'已派发',unknown:'结果待核'})[status]||'待核';
+                return {name,status,target,label};
+            });
+        const decision=!item.pending && ({quiet:'保持安静',rest:'选择休息',done:'本轮结束',invalid:'未确认结束方式'})[ref.choice];
+        return {status:work.status,actions,...(decision && {decision})};
+    }
     view(actor,topic){
-        if(actor.kind!=='desktop'||this.engine.spaceOwner!==topic.ownerId)return;
+        if(!['desktop','mobile'].includes(actor.kind)||this.engine.spaceOwner!==topic.ownerId)return;
         const item=this.get(topic.ownerId);
         if(this.domain.daily || item?.setting){
             const enabled=item?.state==='enabled' && item.policy.until>Date.now();
             const stopped=item?.outcome==='blocked';
             const unknown=item?.outcome==='unknown';
+            const next=unknown?'等待核对，不自动重做':!enabled?(item?.pending?'正在结束本轮活动':'已关闭'):
+                stopped?'派工前检查受阻':item?.pending?'正在活动':item?.event?'等待唤醒':
+                item?.outcome==='failed'?'上次失败，暂无安排':'暂无唤醒安排';
             return {toggle:true,version:item?.version??0,enabled,canConfigure:this.canConfigure(actor,topic),
+                next,receipt:this.receipt(item),
                 waiting:!!item?.event && enabled && !stopped && !unknown && !item.pending,
                 at:item?.event?.at,running:!!item?.pending && !unknown,
                 ...(stopped && {blockedReason:blockCode(item.blockedReason)}),
                 blocked:stopped || unknown,unknown,
-                outcome:item?.outcome,lastAt:item?.last?.at,contact:item?.policy.contact==='owner-topic',
-                web:!!item?.policy.publicWeb};
+                outcome:item?.outcome,lastAt:item?.last?.at,
+                ...(actor.kind==='desktop' && {contact:item?.policy.contact==='owner-topic',web:!!item?.policy.publicWeb})};
         }
+        if(actor.kind!=='desktop')return;
         const memoryOffer=this.memoryOffer(topic.ownerId);
         const projectOffer=this.projectOffer(topic.ownerId);
         const webOffer=this.webOffer();

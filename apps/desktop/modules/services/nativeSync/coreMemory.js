@@ -13,15 +13,27 @@ function createCoreMemory(root, getLocalCore) {
         if (connection) throw fail('SHARED_AUTHORITY_UNAVAILABLE');
     }
 
-    async function resolve(ownerType, ownerId, topicId) {
+    async function resolve(ownerType, ownerId, topicId, nativeTopicId) {
         if (!topicId) return null;
         const local = getLocalCore?.()?.runtime;
         if (local?.enabled) {
             const client = local.coreSingle;
+            // A fresh authorized directory entry can precede desktop sync.
+            // Verify its route without defining or publishing a topic on read.
+            if (nativeTopicId) {
+                const mapping = client.mapping({ itemType: ownerType, itemId: ownerId, topicId: nativeTopicId });
+                if (mapping.sharedId !== topicId) throw fail('CORE_TOPIC_OWNER_MISMATCH');
+                return { client, runtime: local, mapping };
+            }
             const known = local.localTopics.get(topicId);
-            if (known) return { client, runtime: local, mapping: known };
+            if (known) {
+                if (known.local.itemType !== ownerType || known.local.itemId !== ownerId) throw fail('CORE_TOPIC_OWNER_MISMATCH');
+                return { client, runtime: local, mapping: known };
+            }
             const descriptor = { itemType: ownerType, itemId: ownerId, topicId };
-            await local.define(descriptor);
+            // A history read must not publish a definition. Old Core responses
+            // without native IDs still need an already verified directory mapping.
+            if (/^local_[a-f0-9]{64}$/.test(topicId)) throw fail('CORE_HISTORY_OFFLINE_UNAVAILABLE');
             return { client, runtime: local, mapping: client.mapping(descriptor) };
         }
         await checkOfflineAuthority();
@@ -47,8 +59,8 @@ function createCoreMemory(root, getLocalCore) {
             return runtime.send(client.route(mapping, 'memories'), { body: request });
         },
 
-        async history({ agentId, topicId }) {
-            const target = await resolve('agent', agentId, topicId);
+        async history({ agentId, topicId, nativeTopicId }) {
+            const target = await resolve('agent', agentId, topicId, nativeTopicId);
             if (!target) return null;
             const { client, runtime, mapping } = target;
             const rows = [];

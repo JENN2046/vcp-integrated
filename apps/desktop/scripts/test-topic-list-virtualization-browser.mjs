@@ -26,6 +26,7 @@ try {
             <section id="tabContentSettings" class="sidebar-tab-content"><div>Settings</div></section>
         </aside>`);
     await page.addScriptTag({ content: fs.readFileSync('vendor/Sortable.min.js', 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync('modules/shared/topicOrder.js', 'utf8') });
     await page.addScriptTag({ content: fs.readFileSync('modules/topicListManager.js', 'utf8') });
     const result = await page.evaluate(async () => {
         let configCalls = 0;

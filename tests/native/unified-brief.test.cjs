@@ -43,6 +43,18 @@ for (const hostedNativeFc of [false,true]) test('scoped compact role preserves d
     assert.doesNotMatch(text,/forbidden|other-device|only-current-device|VCPAllTools|VCPDynamicTools/);
     assert.equal(text.includes('<<<[TOOL_REQUEST]>>>'),!hostedNativeFc);
     assert.equal(text.includes('vcptools'),hostedNativeFc);
+    if (hostedNativeFc) {
+        const stock=await replaceOtherVariables(template,'fixture','system',
+            {...context,defaultFcDescription:true,expandedGlobalPlaceholders:new Set()});
+        assert.equal(stock.split('targetCommand').length,2);
+        assert.equal(stock.split('detail=full').length,2);
+        assert.match(stock,/vcptools JSON.*"detail":"index"/);
+        assert.doesNotMatch(stock,/业务参数同级|TOOL_REQUEST/);
+        assert.match(text,/业务参数同级/);
+        const standalone=await replaceOtherVariables('{{VCPToolCallFormat}}','fixture','system',
+            {...context,defaultFcDescription:true});
+        assert.match(standalone,/targetCommand.*detail=full/);
+    }
     const second=await replaceOtherVariables('{{VCPDynamicTools}}','fixture','system',context);
     assert.doesNotMatch(second,/ScopedExample/);
     query.initialize({},{pluginManager});

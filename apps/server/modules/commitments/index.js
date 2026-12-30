@@ -43,7 +43,7 @@ function isProposal(text){
         // of the object that the user just deferred.
         const before=request.slice(0,bound.index);
         if(!immediate.test(before)||!/[。；;](?:[^。；;]{0,10})$/u.test(before)||
-            /(?:查|看|读取|核对|检索|分析|处理|执行)/u.test(request.slice(bound.index+bound[0].length)))return true;
+            /(?:查|看|读|核对|搜|检索|了解|分析|处理)/u.test(request.slice(bound.index+bound[0].length)))return true;
     }
     return noTools.test(request)||!immediate.test(request)&&positive(request)&&
         /(?:请|帮我|替我|交给你|委托|等.+(?:到齐|到了|到达|恢复)|暂不|先不|先别)/u.test(request);

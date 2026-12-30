@@ -21,6 +21,7 @@ export function freezeSideChatDescriptor(descriptor) {
 
     return Object.freeze({
         schemaVersion: SIDE_CHAT_DESCRIPTOR_VERSION,
+        ...(descriptor.formal === true && {formal:true, branch:descriptor.branch}),
         id: descriptor.id,
         parent: Object.freeze({
             itemType: descriptor.parent.itemType || 'agent',
@@ -59,13 +60,13 @@ export function freezeSideChatDescriptor(descriptor) {
 export function sideChatTab(rawDescriptor, tabs = []) {
     const descriptor = freezeSideChatDescriptor(rawDescriptor);
     const existing = tabs.find(tab => tab.id === descriptor.id || (
-        tab.kind === 'chat' && tab.descriptor?.child?.topicId === descriptor.child.topicId
+        tab.kind === 'chat' && tab.descriptor?.child?.itemId === descriptor.child.itemId && tab.descriptor.child.topicId === descriptor.child.topicId
     ));
     return {
         id: existing ? existing.id : descriptor.id,
         kind: 'chat',
         type: 'selection-side-chat',
-        // 临时标签：关掉就删子话题，不进"最近关闭"，也不随布局持久化（由会话服务恢复）
+        // Only the tab is transient. Formal topics are restored from the directory.
         ephemeral: true,
         title: descriptor.title,
         icon: 'chat_bubble',

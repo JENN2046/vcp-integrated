@@ -45,14 +45,30 @@ test('authorized Core memory reads project inserts, edits and deletes into the n
     memo.initialize({ services: { coreMemory: adapter } });
     const input = { maid: 'Fixture Agent', command: 'GetTopicContent', topic_id: key };
     assert.match(await memo.processToolCall(input), /红外光谱/);
-    assert.match(await memo.processToolCall({ ...input, command: 'ListTopics' }), new RegExp(key));
+    const list=await memo.processToolCall({ ...input, command: 'ListTopics' });
+    assert.ok(list.includes(descriptor.topicId) && !list.includes(key));
+    assert.match(await memo.processToolCall({...input,topic_id:descriptor.topicId}),/红外光谱/);
     assert.match(await memo.processToolCall({ ...input, command: 'OutlineTopic' }), /红外光谱/);
     assert.match(await memo.processToolCall({ ...input, command: 'SearchTopic', query: '红外光谱' }), /红外光谱/);
+    const mappings = desktop.runtime.localTopics;
+    const existing = mappings.get(key);
+    mappings.delete(key);
+    const define = t.mock.method(desktop.runtime, 'define', () => { throw Error('unexpected publication on read'); });
+    try {
+        assert.match(await memo.processToolCall({...input,topic_id:descriptor.topicId}), /红外光谱/);
+        await assert.rejects(adapter.history({agentId:descriptor.itemId, topicId:sibling.key, nativeTopicId:descriptor.topicId}),
+            {code:'CORE_TOPIC_OWNER_MISMATCH'});
+        assert.equal(define.mock.callCount(),0);
+    } finally {
+        define.mock.restore();
+        if (existing) mappings.set(key,existing);
+    }
     const deep = require(CHAT + '/VCPDistributedServer/Plugin/DeepMemo/DeepMemoService');
     deep.initialize({ config: { DeepMemoExcludeCurrentTopic: false }, services: { coreMemory: adapter } });
     const context = { vcpContext: { agentId: descriptor.itemId, topicId: descriptor.topicId } };
     const recalled = await deep.processToolCall({ keyword: '红外光谱' }, context);
     assert.match(recalled,/桥/);
+    assert.ok(recalled.includes('topic_id='+JSON.stringify(descriptor.topicId)) && !recalled.includes(key));
     assert.match(recalled,/投影版本 [a-f0-9]{16}/);
     assert.match(recalled,/messageId="bridge_target"/);
     const source = await memo.processToolCall({...input, messageId:'bridge_target'});

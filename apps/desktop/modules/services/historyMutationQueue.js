@@ -5,7 +5,36 @@ const path = require('path');
 const { randomUUID, createHash } = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
 
-const SIDE_CHAT_CHILD_ID = /^sidechat_\d+_[0-9a-f]+$/;
+const { SIDE_CHAT_CHILD_ID } = require('../chat/historyWindow/topicIdentity.cjs');
+const ACTIVITY_CACHE_MAX_ENTRIES = 4096;
+const ACTIVITY_READ_CONCURRENCY = 4;
+const SIDE_CHAT_SCAN_CONCURRENCY = 8;
+
+async function runWithConcurrency(items, limit, worker) {
+    if (items.length === 0) return;
+    let next = 0;
+    const workerCount = Math.min(limit, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (next < items.length) {
+            const index = next++;
+            await worker(items[index], index);
+        }
+    }));
+}
+
+function lastConversationTime(history) {
+    if (!Array.isArray(history)) return 0;
+    let latest = 0;
+    for (const message of history) {
+        if (!message || message.isThinking || !['user', 'assistant'].includes(message.role)) continue;
+        const raw = message.timestamp;
+        const time = Number.isFinite(Number(raw)) ? Number(raw) : Date.parse(raw);
+        // Undated legacy messages still rank above empty topics.
+        latest = Math.max(latest, Number.isFinite(time) && time > 0 ? time : 1);
+    }
+    return latest;
+}
+
 function failure(code, status = 'denied', cause) {
     return Object.assign(new Error(code, cause ? { cause } : undefined), { code, status, initializationStatus: status });
 }
@@ -30,13 +59,16 @@ class HistoryMutationQueue {
     #context = new AsyncLocalStorage();
     #fences = new Map();
     constructor({ userDataDir, agentDir, groupDir, fileWatcher = null, logger = console,
-        commitObserver = null, commitFault = () => {}, deletionDrainTimeoutMs = 5000 } = {}) {
+        onActivity = null, commitObserver = null, commitFault = () => {}, deletionDrainTimeoutMs = 5000 } = {}) {
         if (!userDataDir) throw new TypeError('HistoryMutationQueue requires userDataDir');
         this.userDataDir = path.resolve(userDataDir);
         this.ownerDirectories = { agent: path.resolve(agentDir || path.join(path.dirname(this.userDataDir), 'Agents')),
             group: path.resolve(groupDir || path.join(path.dirname(this.userDataDir), 'AgentGroups')) };
         this.fileWatcher = fileWatcher; this.logger = logger;
         this.queues = new Map(); this.disposed = false;
+        this.activityCache = new Map();
+        this.activityPublishChains = new Map();
+        this.onActivity = onActivity;
         // Optional host integration hooks. NativeSync owns their implementation.
         this.syncPolicy = null; this.commitObserver = commitObserver; this.commitFault = commitFault;
         if (!Number.isFinite(deletionDrainTimeoutMs) || deletionDrainTimeoutMs <= 0 || deletionDrainTimeoutMs > 60000) throw new TypeError('Invalid deletion drain timeout');
@@ -164,6 +196,163 @@ class HistoryMutationQueue {
         const parts = topic ? [d.itemId, 'topics', d.topicId] : [d.itemId];
         if (await this.#safeAncestors(this.userDataDir, parts)) await fs.remove(path.join(this.userDataDir, ...parts));
     }
+    async sideChatDirectories(itemId) {
+        validateSegment(itemId);
+        if (!await this.#safeAncestors(this.userDataDir, [itemId, 'topics'])) return [];
+        const entries = await fs.readdir(path.join(this.userDataDir, itemId, 'topics'), { withFileTypes: true });
+        return entries.filter(e => e.isDirectory() && e.name.startsWith('sidechat_')).map(e => e.name);
+    }
+    // 只识别磁盘归属。清理中也要能定位目录，实际读写另须 #authorize 检查围栏与当前父话题。
+    async readSideChatMarker(d) {
+        const file = this.getHistoryPath(d.itemId, d.topicId);
+        if (!d.topicId.startsWith('sidechat_') || (d.itemType || 'agent') !== 'agent') throw failure('SIDE_CHAT_CHILD_UNVERIFIED');
+        if (!await this.#safeAncestors(this.userDataDir, [d.itemId, 'topics', d.topicId])) throw failure('SIDE_CHAT_CHILD_DELETED');
+        const dir = path.dirname(file);
+        const marker = await this.#strictJson(path.join(dir, 'sidechat-child.json'));
+        if (marker?.schemaVersion !== 1 || marker.ephemeral !== true || marker.agentId !== d.itemId || marker.topicId !== d.topicId) {
+            throw failure('SIDE_CHAT_CHILD_UNVERIFIED');
+        }
+        if (marker.parentTopicId == null) {
+            // 旧版可仅在 metadata 记录父级。只在有效独立标记上回读，不以分支血缘替代删除授权。
+            let meta;
+            try { meta = await this.#strictJson(path.join(dir, 'sidechat-metadata.json')); }
+            catch (error) { if (error.code !== 'ENOENT') throw error; }
+            if (meta !== undefined) {
+                if (meta?.schemaVersion !== 1 || meta.parent?.itemId !== d.itemId ||
+                    (meta.parent.itemType && meta.parent.itemType !== 'agent') ||
+                    (meta.child && (meta.child.itemId !== d.itemId || meta.child.topicId !== d.topicId))) {
+                    throw failure('SIDE_CHAT_CHILD_UNVERIFIED');
+                }
+                marker.parentTopicId = validateSegment(meta.parent.topicId);
+            }
+        }
+        if (marker.parentTopicId != null && validateSegment(marker.parentTopicId) === d.topicId) throw failure('SIDE_CHAT_CHILD_UNVERIFIED');
+        return marker;
+    }
+    async assertSideChat(descriptor) {
+        const d = { ...descriptor };
+        if ((d.itemType || 'agent') !== 'agent' || !SIDE_CHAT_CHILD_ID.test(d.topicId)) throw failure('SIDE_CHAT_CHILD_UNVERIFIED');
+        const marker = await this.#authorize(d);
+        if (!marker?.parentTopicId) throw failure('SIDE_CHAT_CHILD_UNVERIFIED');
+        return marker;
+    }
+    // bbe342e5 的原生活动投影。只缓存文件指纹与时间，不缓存正文或 Core 正式事实。
+    invalidateCache(d) {
+        if (d.topicId) {
+            const key = this.#key(d);
+            this.activityPublishChains.delete(key);
+            return Number(this.activityCache.delete(key));
+        }
+        const prefix = this.#ownerKey(d);
+        for (const key of this.activityPublishChains.keys()) if (key.startsWith(prefix)) this.activityPublishChains.delete(key);
+        const before = this.activityCache.size;
+        for (const key of this.activityCache.keys()) if (key.startsWith(prefix)) this.activityCache.delete(key);
+        return before - this.activityCache.size;
+    }
+    async #readActivity(d) {
+        const file = this.getHistoryPath(d.itemId, d.topicId), key = canonical(file);
+        try {
+            this.#assertFence(d);
+            if (!await this.#safeAncestors(this.userDataDir, [d.itemId, 'topics', d.topicId])) {
+                this.activityCache.delete(key);
+                return 0;
+            }
+            const stat = await fs.lstat(file);
+            if (!stat.isFile() || stat.nlink !== 1) throw failure('UNSAFE_HISTORY_FILE');
+            const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+            const cached = this.activityCache.get(key);
+            if (cached?.stamp === stamp) return cached.time;
+            const history = await this.#strictJson(file);
+            if (!Array.isArray(history)) throw failure('INVALID_HISTORY');
+            const time = lastConversationTime(history);
+            this.#assertFence(d);
+            if (!this.disposed) this.activityCache.set(key, { stamp, time });
+            if (this.activityCache.size > ACTIVITY_CACHE_MAX_ENTRIES) this.activityCache.delete(this.activityCache.keys().next().value);
+            return time;
+        } catch (error) {
+            this.activityCache.delete(key);
+            if (!['ENOENT', 'HISTORY_DELETION_FENCED'].includes(error.code)) this.logger?.warn?.('Cannot read topic activity:', error.code || error.name);
+            return 0;
+        }
+    }
+    getActivityTimes(itemId, topicIds, itemType = 'agent') {
+        return this.#aggregateActivity(itemId, topicIds, itemType);
+    }
+    async #aggregateActivity(itemId, topicIds, itemType, coreTime) {
+        if (!Array.isArray(topicIds)) throw new TypeError('Expected topic identifiers');
+        validateSegment(itemId);
+        const descriptor = topicId => ({ itemId, itemType, topicId });
+        const requested = new Set(topicIds);
+        const local = [], formal = [];
+        for (const id of requested) {
+            const d = descriptor(id);
+            conversationKey(d);
+            if (this.#fences.has(this.#key(d)) || this.#fences.has(this.#ownerKey(d))) continue;
+            // 子话题通过已验证的标记归并到父级，不单独向列表暴露本地活动。
+            if (itemType === 'agent' && SIDE_CHAT_CHILD_ID.test(id)) continue;
+            (this.coreClient?.owns(d) ? formal : local).push(id);
+        }
+        // Core 缺席的 ID（已删或未获授权）不能靠旧本机文件或残留分支复活。
+        const times = new Map();
+        if (formal.length) {
+            const entries = Number.isFinite(coreTime) ? [[formal[0], coreTime]]
+                : await this.coreClient.getActivityTimes(itemId, formal, itemType);
+            for (const [id, time] of entries) times.set(id, time);
+        }
+        await runWithConcurrency(local, ACTIVITY_READ_CONCURRENCY, async id => {
+            times.set(id, await this.#readActivity(descriptor(id)));
+        });
+        if (times.size && itemType === 'agent') {
+            const entries = await this.sideChatDirectories(itemId);
+            const branches = [];
+            await runWithConcurrency(entries, SIDE_CHAT_SCAN_CONCURRENCY, async id => {
+                const d = descriptor(id);
+                try {
+                    const marker = await this.readSideChatMarker(d);
+                    if (!marker.historyDeleting && times.has(marker.parentTopicId)) branches.push(marker);
+                } catch { /* 单个错误标记不影响其余话题。 */ }
+            });
+            await runWithConcurrency(branches, ACTIVITY_READ_CONCURRENCY, async marker => {
+                const time = await this.#readActivity(descriptor(marker.topicId));
+                times.set(marker.parentTopicId, Math.max(times.get(marker.parentTopicId), time));
+            });
+        }
+        return topicIds.filter(id => times.has(id)).map(id => [id, times.get(id)]);
+    }
+    refreshTopicActivity(itemId, topicId, { itemType = 'agent', coreTime } = {}) {
+        if (this.disposed || typeof this.onActivity !== 'function') return Promise.resolve();
+        const d = { itemId, itemType, topicId };
+        const key = this.#key(d);
+        const previous = this.activityPublishChains.get(key) || Promise.resolve();
+        // 同一父话题的刷新按顺序重算，链内只读，不重新获取写锁。
+        const current = previous.then(async () => {
+            if (this.disposed || this.#fences.has(key)) return;
+            const [entry] = await this.#aggregateActivity(itemId, [topicId], itemType, coreTime);
+            if (this.activityPublishChains.get(key) !== current || !entry || this.disposed || this.#fences.has(key) || this.#fences.has(this.#ownerKey(d))) return;
+            await this.onActivity?.({ ...d, time: entry[1] });
+        }).catch(error => {
+            this.logger?.warn?.('Cannot notify topic activity:', error.code || error.name);
+        });
+        this.activityPublishChains.set(key, current);
+        current.finally(() => {
+            if (this.activityPublishChains.get(key) === current) this.activityPublishChains.delete(key);
+        }).catch(() => {});
+        return current;
+    }
+    async #publishActivityAfterWrite(d, marker) {
+        const key = this.#key(d);
+        this.activityCache.delete(key);
+        if (this.disposed || typeof this.onActivity !== 'function' || this.#fences.has(key)) return;
+        const topicId = marker ? marker.parentTopicId : d.topicId;
+        if (!topicId) return;
+        try {
+            const task = this.refreshTopicActivity(d.itemId, topicId, { itemType: d.itemType });
+            // 不在 History 写锁内等待远端查询。
+            if (!this.coreClient) await task;
+        } catch (error) {
+            this.logger?.warn?.('Cannot notify topic activity:', error.code || error.name);
+        }
+    }
     async #authorize(d) {
         conversationKey(d); this.#assertFence(d);
         const type = d.itemType || 'agent';
@@ -171,10 +360,15 @@ class HistoryMutationQueue {
         if ((config._historyDeletedTopics || []).some(id => canonical(id) === canonical(d.topicId))) throw failure('HISTORY_TOPIC_DELETED');
         const ids = config.topics.map(t => t.id);
         if (SIDE_CHAT_CHILD_ID.test(d.topicId) && type === 'agent') {
-            if (!await this.#safeAncestors(this.userDataDir, [d.itemId, 'topics', d.topicId])) throw failure('SIDE_CHAT_CHILD_DELETED');
-            const marker = await this.#strictJson(path.join(path.dirname(this.getHistoryPath(d.itemId, d.topicId)), 'sidechat-child.json'));
-            if (marker?.historyDeleting || marker?.schemaVersion !== 1 || marker.ephemeral !== true || marker.agentId !== d.itemId || marker.topicId !== d.topicId ||
+            const marker = await this.readSideChatMarker(d);
+            if (marker.historyDeleting || ids.includes(d.topicId) ||
                 (marker.parentTopicId !== null && !ids.includes(marker.parentTopicId))) throw failure('SIDE_CHAT_CHILD_UNVERIFIED');
+            if (marker.parentTopicId) {
+                this.#assertFence({ ...d, topicId: marker.parentTopicId });
+                if (config._historyDeletedTopics?.includes(marker.parentTopicId)) throw failure('HISTORY_TOPIC_DELETED');
+            }
+            this.#assertFence(d);
+            return marker;
         } else if (ids.filter(id => canonical(id) === canonical(d.topicId)).length !== 1) throw failure('HISTORY_TOPIC_DELETED');
         this.#assertFence(d);
     }
@@ -240,7 +434,7 @@ class HistoryMutationQueue {
         if (!Array.isArray(snapshot)) throw new TypeError('History must be an array');
         return this.run(d, async () => {
             try {
-                await this.#authorize(d);
+                const marker = await this.#authorize(d);
                 if (this.syncPolicy?.beforeInitialize) await this.syncPolicy.beforeInitialize(d, {history:snapshot});
                 else { await this.syncPolicy?.beforeMutation?.(d); await this.syncPolicy?.beforeWrite?.(d,{initialize:true}); }
                 await this.commitFault('initialize-authorized',{descriptor:clone(d)});
@@ -273,6 +467,7 @@ class HistoryMutationQueue {
                         result.sync={state:'degraded',delivery:'pending',code:error.code||'SYNC_CAPTURE_FAILED',recoverable:true,...(localCommit?{commitId:localCommit.id}:{})};
                     }
                 }
+                if (snapshot.length) await this.#publishActivityAfterWrite(d, marker);
                 return result;
             } catch (error) {
                 // An exited publisher may leave its temporary hard link. Keep both full
@@ -306,10 +501,11 @@ class HistoryMutationQueue {
         scope.writes = next; return next;
     }
     async #write(d, history, options) {
-        await this.#authorize(d);
+        const marker = await this.#authorize(d);
         await this.syncPolicy?.beforeMutation?.(d);
         await this.syncPolicy?.beforeWrite?.(d, options);
-        await this.inspect(d);
+        const state = await this.inspect(d);
+        if (options.requireExisting && !state.exists) throw failure('HISTORY_DELETED');
         let localCommit = null;
         if (this.isSyncEnabled(d) && d.syncSource !== 'remote') {
             if (!this.syncPolicy.prepareLocalCommit) throw failure('HISTORY_INTENT_PROTOCOL_REQUIRED');
@@ -351,6 +547,7 @@ class HistoryMutationQueue {
                 this.logger?.warn?.('[HistoryMutationQueue] sync capture degraded:',result.sync.code);
             }
         }
+        await this.#publishActivityAfterWrite(d, marker);
         return result;
     }
     commitMessages(descriptor, intent) {
@@ -385,6 +582,7 @@ class HistoryMutationQueue {
         return this.run(d, async () => {
             await this.#authorize(d);
             await this.syncPolicy?.beforeMutation?.(d);
+            if (options.requireExisting && !await fs.pathExists(this.getHistoryPath(d.itemId, d.topicId))) throw failure('HISTORY_DELETED');
             const current = await this.read(d);
             if (options.expectedRevision !== undefined && options.expectedRevision !== this.revision(current)) throw failure('HISTORY_REVISION_CONFLICT');
             return this.write(d, clone(await transform(clone(current))), { ...options, beforeHistory: current });
@@ -429,9 +627,16 @@ class HistoryMutationQueue {
             this.#fences.set(key, 'unknown');
             try { await ticket?.failed?.(error); } catch (e) { throw failure('HISTORY_DELETE_OUTCOME_UNKNOWN', 'unknown', e); }
             if (!error.status) error.status = 'unknown'; throw error;
-        }
+        } finally { this.invalidateCache(d); }
     }
     diagnostics() { return { disposed: this.disposed, pendingConversations: this.queues.size, fencedTargets: this.#fences.size }; }
-    async dispose() { this.disposed = true; await Promise.allSettled([...this.queues.values()]); this.queues.clear(); authorityForQueue(this)?.releaseAfterQueueDispose(); }
+    async dispose() {
+        this.disposed = true;
+        await Promise.allSettled([...this.queues.values()]);
+        this.queues.clear();
+        this.activityCache.clear();
+        this.activityPublishChains.clear();
+        authorityForQueue(this)?.releaseAfterQueueDispose();
+    }
 }
-module.exports = { HistoryMutationQueue, conversationKey };
+module.exports = { HistoryMutationQueue, conversationKey, SIDE_CHAT_CHILD_ID };

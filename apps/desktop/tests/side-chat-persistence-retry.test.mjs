@@ -4,16 +4,16 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { JSDOM } from 'jsdom';
-import queueModule from '../modules/services/historyMutationQueue.js';
+import { sideChatQueue } from './helpers/side-chat-history.mjs';
 import { mountSideChatSurface } from '../modules/renderer/sideChatSurfaceOwner.js';
 
 import { waitFor } from './helpers/wait-for.mjs';
 
 async function fixture(t) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-side-retry-'));
-    const queue = new queueModule.HistoryMutationQueue({ userDataDir: root });
+    const queue = await sideChatQueue(t,root,{agent:['child']});
     const target = { itemId: 'agent', itemType: 'agent', topicId: 'child' };
-    const dom = new JSDOM('<div id="mount"></div>');
+    const dom = new JSDOM('<div id="mount"></div>',{url:'https://fixture.invalid/'});
     const doc = dom.window.document;
     let history = [], renderer, failNextSave = false, writeStarted = false, holdNext = null;
     const repository = {

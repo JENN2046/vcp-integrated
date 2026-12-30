@@ -1,4 +1,5 @@
 import { createChatDomRenderer } from './chatDomRenderer.js';
+import { normalizeChatRepositoryError } from './chatRepository.js';
 
 /**
  * Lifecycle owner for a chat presentation surface. The first consumer is the
@@ -23,6 +24,7 @@ export function createChatSurface({ root, renderer, repository, focusTarget = nu
             const token = ++operationToken;
             const history = await repository.getHistory(itemId, itemType, topicId);
             if (disposed || token !== operationToken) return { stale: true };
+            if (!Array.isArray(history)) throw normalizeChatRepositoryError(history, '读取聊天历史失败');
             conversation?.replaceHistory?.(history);
             await domRenderer.renderHistory(history, options);
             return { history, stale: false };

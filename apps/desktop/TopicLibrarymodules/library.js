@@ -694,6 +694,9 @@ $('next').addEventListener('click', () => { page++; void load(); });
                 void readDistribution();
             }
             if (change.kind === 'order' && !moveBusy) void load(true);
+            if (change.kind === 'activity' && $('location').value === 'active' && order().sortMode === 'activity') {
+                void load(true, true);
+            }
         });
         for (const [index, owner] of owners.entries()) {
             const option = node('option', `${owner.name} · ${owner.itemType === 'agent' ? 'Agent' : '群聊'}`);

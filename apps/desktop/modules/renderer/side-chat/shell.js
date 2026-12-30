@@ -24,7 +24,7 @@ export function createSideChatShell({
             <span class="vcp-ui-icon side-chat-empty-icon">chat_bubble</span>
             <div class="side-chat-empty-title">辅助对话</div>
             <div class="side-chat-empty-desc">
-              ${isSnapshot
+              ${descriptor.formal ? '独立话题，消息与已授权设备同步。' : isSnapshot
                 ? '带着来源话题的快照提问，也可划选主聊文字追问。'
                 : '仅引用模式：选区引用会随问题一同发送。'}
             </div>
@@ -50,6 +50,7 @@ export function createSideChatShell({
               </button>
               <div class="side-chat-status-bar" role="status" aria-live="polite">
                 <span class="side-chat-status-text"></span>
+                <button type="button" data-action="resume-original" class="side-chat-resume-original" hidden>用原请求号继续发送</button>
                 <button type="button" class="side-chat-persistence-badge side-chat-status-unsaved" hidden title="历史保存失败。左键重试保存，右键放弃未保存状态">未保存 ↻</button>
               </div>
               <div class="side-chat-model-picker-wrapper">

@@ -14,6 +14,7 @@ function fixture(history, onRequest = () => {}) {
     let durable = structuredClone(history);
     const states = [];
     const service = createContextCompactionService({
+        getExecutionAuthority: () => ({ success: true, kind: 'local' }),
         historyMutationAuthority: createChatHistoryMutationAuthority({
             repository: {
                 getHistory: async () => structuredClone(durable),

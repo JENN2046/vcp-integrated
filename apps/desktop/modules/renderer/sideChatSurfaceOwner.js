@@ -19,6 +19,7 @@ import { createSideChatDraftCache } from './side-chat/draft-cache.js';
 import { createSideChatDraftStore } from './side-chat/draft-store.js';
 import { createSideChatBranchRail } from './side-chat/branch-rail.js';
 import { buildBranchNote } from './side-chat/note-exporter.js';
+import { createNativeExecutionStatus } from './nativeExecutionStatus.js';
 import { createChatSurface } from '../chat/chatSurface.js';
 import { createChatOperations } from '../chat/chatOperation.js';
 import { validateReferenceList } from '../ui-system/side-pane/selection-reference.js';
@@ -79,6 +80,8 @@ export async function mountSideChatSurface(container, {
             : null)
         || { streamOutput: true };
 
+    const formal = descriptor.formal === true;
+    const defaultModel = agentConfig?.model;
     const clonedConfig = agentConfig ? structuredClone(agentConfig) : {};
     let currentModel = descriptor.model || clonedConfig?.model || '';
     clonedConfig.model = currentModel;
@@ -319,7 +322,9 @@ export async function mountSideChatSurface(container, {
         return {
             descriptor,
             focus() {},
-            async requestClose() { return { closed: true }; },
+            async requestClose() {
+                return chatCapabilities?.requestTabClose?.(descriptor) ?? { closed: false, reason: 'HISTORY_NOT_LOADED' };
+            },
             dispose: unavailableDispose,
             addReference() {},
             removeReference() {},
@@ -355,6 +360,7 @@ export async function mountSideChatSurface(container, {
                 return await chatManager.sendMessage({
                     ...request,
                     conversation: enhancedConversation,
+                    ...(formal && {formal, modelOverride:currentModel !== defaultModel ? currentModel : undefined}),
                     awaitTerminal: true,
                     onOperation(operation) {
                         activeOperation = operation;
@@ -364,7 +370,7 @@ export async function mountSideChatSurface(container, {
                 activeOperation = null;
             }
         },
-        cancel: async () => {
+        cancel: formal ? null : async () => {
             activeSendController?.abort('side-chat-user-cancel');
             const operation = activeOperation;
             if (operation && typeof operation.cancel === 'function') {
@@ -413,12 +419,16 @@ export async function mountSideChatSurface(container, {
     const onSubmit = async (event) => {
         event?.preventDefault?.();
         // 还在生成时不再起第二次发送：它失败后的清理会清掉正在进行的那次，停止按钮随之消失
-        if (isDisposed || !isHistoryLoaded || isDeletingMessage || isSavingMessageEdit || isRegenerating || activeSendController || form.hasAttribute('aria-busy')) return;
+        if (isDisposed || !isHistoryLoaded || isDeletingMessage || isSavingMessageEdit || isRegenerating || activeSendController || stopTarget || form.hasAttribute('aria-busy')) return;
         if (!currentModel) {
             updateStatus('请先选择模型', 'error');
             return;
         }
 
+        if (formal && currentDescriptor.pendingSubmission) {
+            await refreshHistory();
+            return;
+        }
         const rawText = textarea.value.trim();
         if (!rawText && references.length === 0 && attachmentsOwner.count === 0) return;
 
@@ -447,6 +457,9 @@ export async function mountSideChatSurface(container, {
         }
         renderReferences();
         scheduleInputSave();
+        // Drop the old draft immediately, before an accepted request could
+        // outlive this tab. Further typing remains a separate draft.
+        if (formal) flushInputSave();
 
         // 用户消息被撤回（未发出/发送失败）时才把草稿和引用放回输入框
         await runSend(payload, submittedAttachments, () => {
@@ -502,6 +515,22 @@ export async function mountSideChatSurface(container, {
                 propagateError: true
             });
 
+            if (formal) {
+                if (result?.pending) {
+                    currentDescriptor = {...currentDescriptor,pendingSubmission:result.pending};
+                    await persistenceOwner.saveComposerInput();
+                    chatCapabilities.uiHelper?.showToastNotification?.('提交结果待核对，已停止重发。恢复连接后将查询原回执。','warning');
+                    return;
+                }
+                if (!result?.serverSession) throw Error('CORE_SUBMISSION_UNCONFIRMED');
+                if (sendController.signal.aborted) {
+                    const stop = await api.cancelSharedSession({descriptor:child, executionId:result.serverSession.executionId})
+                        .catch(() => null);
+                    if (!stop?.success) chatCapabilities.uiHelper?.showToastNotification?.('已接纳，停止尚未确认，请核对任务状态。','warning');
+                }
+                if (!isDisposed) void workStatus.refresh();
+                return;
+            }
             const terminalType = result?.terminal?.event?.type;
             if (terminalType === 'cancelled' || terminalType === 'discarded') {
                 restoreDraftIfRetracted();
@@ -536,10 +565,11 @@ export async function mountSideChatSurface(container, {
             updateStatus(`发送失败：${error.message}`, 'error');
         } finally {
             if (activeSendController === sendController) activeSendController = null;
+            if (formal && !isDisposed) void refreshHistory();
             if (!isDisposed) {
                 form.removeAttribute('aria-busy');
-                sendBtn.hidden = false;
-                stopBtn.hidden = true;
+                sendBtn.hidden = Boolean(stopTarget);
+                stopBtn.hidden = !stopTarget;
                 updateComposerState();
                 updateEmptyState();
                 pinToBottomIfSticky();
@@ -549,10 +579,13 @@ export async function mountSideChatSurface(container, {
 
     // 重新回复：截掉这条回答对应的提问及其后的所有消息，再用侧栏自己的模型和上下文把提问重新发出
     async function regenerate(assistantId) {
-        if (isDisposed || !isHistoryLoaded || isDeletingMessage || isSavingMessageEdit || isRegenerating || activeSendController || form.hasAttribute('aria-busy')) return;
+        if (isDisposed || !isHistoryLoaded || isDeletingMessage || isSavingMessageEdit || isRegenerating || activeSendController || stopTarget || form.hasAttribute('aria-busy')) return;
         isRegenerating = true;
         try {
-            await regenerateNow(assistantId);
+            if (formal) {
+                const original = enhancedConversation.historyRef.get().find(m => m.id === assistantId);
+                if (original) await chatManager.regenerateSharedReply(descriptor.child, original, undefined, enhancedConversation);
+            } else await regenerateNow(assistantId);
         } finally {
             isRegenerating = false;
         }
@@ -629,6 +662,7 @@ export async function mountSideChatSurface(container, {
     const onStop = async () => {
         // 点停止后按钮会藏起来，焦点不能丢在 body 上
         if (doc.activeElement === stopBtn) textarea.focus();
+        if (stopTarget) return stopTarget.interrupt(chatCapabilities.uiHelper?.showToastNotification);
         activeSendController?.abort('side-chat-user-cancel');
         updateStatus('正在停止...');
         await surface.cancelMessage();
@@ -650,7 +684,101 @@ export async function mountSideChatSurface(container, {
         });
     }
 
-    const loadPromise = loadHistoryFn().catch(() => {});
+    const api = chatCapabilities.electronAPI;
+    const child = descriptor.child;
+    const resume = form.querySelector('[data-action="resume-original"]');
+    let stopTarget, workStatus, offHistory, offDirectory;
+    let refreshPending = false, loading;
+    async function settleSubmission(pending) {
+        if (isDisposed || !pending || pending !== currentDescriptor.pendingSubmission) return;
+        currentDescriptor = {...currentDescriptor,pendingSubmission:undefined};
+        resume.hidden = true;
+        await persistenceOwner.saveComposerInput();
+    }
+    // Coalesce overlapping history invalidations, including a final change_seq
+    // arriving while the initial projection or IPC admission is in flight.
+    function refreshHistory() {
+        if (isDisposed || activeSendController) return;
+        refreshPending = true;
+        if (!loading) loading = (async () => {
+            try {
+                while (refreshPending && !isDisposed && !activeSendController) {
+                    refreshPending = false;
+                    resume.hidden = true;
+                    const pending = currentDescriptor.pendingSubmission;
+                    const receipt = pending && await api.prepareSharedSend({kind:'receipt',descriptor:child,message:pending})
+                        .catch(() => null);
+                    await loadHistoryFn();
+                    if (isDisposed || !pending || pending !== currentDescriptor.pendingSubmission) continue;
+                    if (receipt?.serverSession) {
+                        await settleSubmission(pending);
+                    } else {
+                        resume.hidden = !receipt?.canResume;
+                        updateStatus(receipt?.canResume ? '暂未查到回执，原请求可能仍在途中。点击核对'
+                            : '上次提交待核对，点击查询原回执','error','pending-receipt');
+                        statusText.tabIndex = 0;
+                        statusText.setAttribute('role','button');
+                    }
+                }
+            } catch { /* native load surface keeps its retry button */ }
+            finally { loading = null; }
+        })();
+        return loading;
+    }
+    const loadPromise = formal ? refreshHistory() : loadHistoryFn().catch(() => {});
+    if (formal) {
+        resume.addEventListener('click',async () => {
+            const pending = currentDescriptor.pendingSubmission;
+            if (!pending || resume.hidden || resume.disabled || isDisposed) return;
+            resume.disabled = true;
+            try {
+                // A distinct click, never a reconnect or composer submit.
+                const result = await api.prepareSharedSend({kind:'resume',descriptor:child,message:{
+                    requestId:pending.id,submissionScope:pending.submissionScope,viewOwned:true
+                }});
+                if (result?.serverSession) await settleSubmission(pending);
+                else if (result?.success === false)
+                    chatCapabilities.uiHelper?.showToastNotification?.('暂时无法确认原请求，仍保留待核状态。','warning');
+            } catch { /* only an authoritative receipt can clear the original */ }
+            finally {
+                if (!isDisposed) await refreshHistory();
+                resume.disabled = false;
+            }
+        });
+        const retryReceipt = event => {
+            if (!currentDescriptor.pendingSubmission || isDisposed) return;
+            if (event.type === 'keydown' && !['Enter',' '].includes(event.key)) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void refreshHistory();
+        };
+        statusText.addEventListener('click',retryReceipt,true);
+        statusText.addEventListener('keydown',retryReceipt,true);
+        offHistory = api.onHistoryFileUpdated(event => {
+            if ((event?.ownerId || event?.agentId) === child.itemId && event.topicId === child.topicId &&
+                (!event.ownerType || event.ownerType === 'agent') && !activeSendController) {
+                void refreshHistory();
+                void workStatus?.refresh();
+            }
+        });
+        offDirectory = api.onSharedDirectoryChanged?.(() => {
+            if (!isDisposed) void branchRailOwner?.refresh().catch(() => {});
+        });
+        workStatus = createNativeExecutionStatus({
+            container:root.parentElement, api, viewId:'view_'+crypto.randomUUID(), ownerWindow:doc.defaultView,
+            getSelection:() => selectedItem, getTopicId:() => child.topicId,
+            createObservedFrame:rendererOwner.createObservedFrame,
+            notify:chatCapabilities.uiHelper?.showToastNotification,
+            onSharedRuntimeRecovered:refreshHistory,
+            setInterruptTarget(target) {
+                stopTarget = target;
+                if (!activeSendController && !isDisposed) {
+                    sendBtn.hidden = Boolean(target);
+                    stopBtn.hidden = !target;
+                }
+            }
+        });
+    }
 
     // ── 分形分支轨：历史加载后挂载，连接分叉 / 切换 / 结晶 ──
     let branchRailOwner = null;
@@ -663,7 +791,7 @@ export async function mountSideChatSurface(container, {
             .filter(m => m && !m.transient && !m.isStreaming && !m.pending && !m.isThinking && !m.isPendingStream
                 && (m.role === 'user' || m.role === 'assistant'))
             .map(m => ({
-                id: m.id || null,
+                id: m.id || null, revision:m.revision,
                 sourceMessageId: m.id || null,
                 role: m.role,
                 content: typeof m.content === 'object' && m.content !== null
@@ -870,6 +998,8 @@ export async function mountSideChatSurface(container, {
         },
         addReference(ref) {
             if (!ref || !ref.text || isDisposed) return;
+            if (formal && ref.sourceMessageId && references.some(existing =>
+                existing.sourceMessageId === ref.sourceMessageId && existing.text === ref.text)) return;
             const validation = validateReferenceList(references, ref);
             if (!validation.ok) {
                 chatCapabilities?.uiHelper?.showToastNotification?.(validation.message, 'warning');
@@ -932,10 +1062,17 @@ export async function mountSideChatSurface(container, {
                 chatCapabilities?.uiHelper?.showToastNotification?.('无法关闭标签页：存在未保存的历史记录。请点击保存徽标重试，或右键点击徽标放弃更改。', 'warning');
                 return { closed: false, reason: 'UNSAVED_CHANGES' };
             }
+            if (formal) return {closed:true};
             // 分形子分支关闭 Tab 时不删除子话题（随时可在脉络图中重开）；
             // 根侧聊（forkFromTopicId 为空）保留原关闭确认与删除语义
             const isBranch = Boolean(currentDescriptor?.forkFromTopicId);
             if (!isBranch) {
+                // An unmounted or failed history has no trustworthy in-memory count.
+                // Reuse the same durable check as a restored, never-shown tab.
+                if (!isHistoryLoaded) await loadPromise;
+                if (!isHistoryLoaded || !Array.isArray(liveConversation?.historyRef?.get?.())) {
+                    return chatCapabilities?.requestTabClose?.(descriptor) ?? { closed: false, reason: 'HISTORY_NOT_LOADED' };
+                }
                 const uiHelper = chatCapabilities?.uiHelper;
                 const history = liveConversation?.historyRef?.get?.() || [];
                 const hasInput = Boolean(textarea.value.trim()) || references.length > 0 || attachmentsOwner.count > 0;
@@ -963,7 +1100,10 @@ export async function mountSideChatSurface(container, {
         const draftFlush = flushInputSave();
         isDisposed = true;
         let cancelPromise = Promise.resolve();
-        if (activeSendController) {
+        offHistory?.();
+        offDirectory?.();
+        workStatus?.dispose();
+        if (!formal && activeSendController) {
             activeSendController.abort('side-chat-unmounted');
             cancelPromise = Promise.resolve(surface.cancelMessage()).catch(() => {});
         }

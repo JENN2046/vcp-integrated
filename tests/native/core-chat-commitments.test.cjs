@@ -4503,3 +4503,30 @@ test('native delegation: FC and ToolQuery share a read-only catalog, help cannot
     assert.equal(current().state,'delivered');
     assert.deepEqual(current().last.refs.map(r=>r.name.split('#')[0]),['ProjectForge']);
 });
+
+for(const field of ['lab','build'])test('integrated reference: '+field+' change fences an admitted responsibility without replacing it',async t=>{
+    const {a,control,f,intent,provider,service,id,root,code,read}=await (field==='lab'?labFixture(t):buildFixture(t));
+    let answer;
+    provider.setReply((body,res)=>{
+        answer=()=>res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:read}}]}));
+    });
+    await control(a,intent);
+    await wait(()=>!!answer,'signed turn in flight');
+    const engine=f.core.commitments.progress;
+    const record=()=>f.core.commitments.store.get('nobao',id);
+    const before=record().progress;
+    const hash=service[field];
+    try{
+        assert.equal(before.policy[field],hash);
+        assert.ok(engine.check(record()).topic);
+        service[field]=createHash('sha256').update('changed fixture '+field).digest('hex');
+        assert.throws(()=>engine.check(record()),{code:'R3_REFERENCE_CHANGED'});
+        answer();
+        await wait(()=>['blocked','unknown'].includes(record().progress.state),'changed signed scope held');
+        const after=record().progress;
+        assert.equal(after.grant,before.grant);
+        assert.equal(after.policy[field],hash);
+        assert.equal(await fs.readFile(root+'/fee.cjs','utf8'),code);
+        assert.ok(!after.last);
+    }finally{service[field]=hash;}
+});

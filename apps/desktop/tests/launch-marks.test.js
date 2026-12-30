@@ -71,8 +71,8 @@ test('main.js marks every launcher stage regardless of the launcher protocol and
 
     const loadStart = mainSource.indexOf('function loadMainWindow');
     assert.ok(loadStart >= 0);
-    const loadBlock = mainSource.slice(loadStart, loadStart + 2000);
-    assert.match(loadBlock, /once\('did-finish-load',\s*\(\)\s*=>\s*\{\s*launchMarks\.mark\('main-window-loaded'\)/);
+    const loadBlock = mainSource.slice(loadStart, mainSource.indexOf('\n}',loadStart));
+    assert.match(loadBlock, /await window\.loadFile\('main\.html'\);\s*launchMarks\.mark\('main-window-loaded'\)/);
 
     assert.match(mainSource, /createLaunchMarks\(\{\s*processStartedAt:\s*Date\.now\(\)\s*-\s*Math\.round\(process\.uptime\(\)\s*\*\s*1000\)/, 'the origin is the real process start, not the moment main.js was evaluated');
 });

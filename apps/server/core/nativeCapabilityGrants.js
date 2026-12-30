@@ -85,12 +85,13 @@ function matchesIdentity(binding, id, subject) {
 
 function createGrantReader(directory, activeOwner) {
     const file = path.join(directory, 'native-capability-grants.json');
-    let legacyReported = false;
+    let legacyReported = false, fileObserved = false;
     // This file is governed by the Core operator, outside all Agent and device configuration APIs.
     const document = workspace => {
         let fd;
         try {
             fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+            fileObserved = true;
             const stat = fs.fstatSync(fd);
             const windowsPrivate=process.platform==='win32' && require('@vcp/core-rules/windows-private').ownerOnly(file);
             if (!stat.isFile() || stat.nlink !== 1 || (process.platform==='win32' ? !windowsPrivate : (stat.mode & 0o022) !== 0) || stat.size > 65536) return null;
@@ -103,15 +104,24 @@ function createGrantReader(directory, activeOwner) {
             grant[privateGrantFile] = windowsPrivate || (stat.mode & 0o7777) === 0o600;
             return grant;
         } catch (error) {
-            // An absent file is the historical empty-grant configuration.
-            return error?.code === 'ENOENT' ? { agents: {} } : null;
+            // A never-configured installation has no file. Losing an observed
+            // file is not evidence that the operator opted into legacy routing.
+            if (error?.code === 'ENOENT' && !fileObserved) return { agents: {} };
+            fileObserved = true;
+            return null;
         } finally {
             if (fd !== undefined) fs.closeSync(fd);
         }
     };
-    const own = (doc, id) => typeof id === 'string' && identity.test(id) &&
-        doc && Object.hasOwn(doc.agents, id) && doc.agents[id] &&
-        typeof doc.agents[id] === 'object' && !Array.isArray(doc.agents[id]) ? doc.agents[id] : {};
+    const own = (doc, id) => {
+        // Only a valid old document may omit the optional device restriction.
+        // Other grant consumers still see no positive permissions on failure.
+        if (!doc || typeof id !== 'string' || !identity.test(id)) return { 'distributed-node': [] };
+        if (!Object.hasOwn(doc.agents,id)) return {};
+        const grant = doc.agents[id];
+        return grant && typeof grant === 'object' && !Array.isArray(grant)
+            ? grant : { 'distributed-node': [] };
+    };
     const read = (workspace, id) => own(document(workspace), id);
     const nativePublicDiary = (doc, name) => {
         if (!doc || !diaryId.test(name) || !isPublicDiaryName(name)) return false;
@@ -131,10 +141,15 @@ function createGrantReader(directory, activeOwner) {
     read.forExecution = (workspace, id, subject) => {
         const initialDocument = document(workspace);
         const initial = diaryBinding(initialDocument, id);
+        let requireDevices = subject?.deviceScopeRequired === true ||
+            Object.hasOwn(own(initialDocument,id),'distributed-node');
         const verified = initial.state === 'bound' && matchesIdentity(initial.binding, id, subject);
         const admitted = personalFolder(initialDocument, workspace, id, subject, activeOwner);
         return () => {
             const doc = document(workspace), routeGrant = own(doc, id);
+            // This execution may observe a restriction after admission too.
+            // Losing that evidence must not reopen the implicit paired routes.
+            requireDevices ||= Object.hasOwn(routeGrant,'distributed-node');
             const current = diaryBinding(doc, id);
             if ((initial.state === 'legacy' || current.state === 'legacy') && !legacyReported) {
                 legacyReported = true;
@@ -157,7 +172,8 @@ function createGrantReader(directory, activeOwner) {
                         initial.state === 'none' && current.state === 'none')) &&
                 !['invalid','legacy'].includes(initial.state) &&
                 !['invalid','legacy'].includes(current.state);
-            return { ...routeGrant, diaries: folder ? [...new Set([...diaries, folder])] : diaries,
+            return { ...(requireDevices && { 'distributed-node': [] }), ...routeGrant,
+                diaries: folder ? [...new Set([...diaries, folder])] : diaries,
                 [personalDomain]: folder,
                 // A derived month index is never a general diary grant. Refuse
                 // collisions even if another owner's directory differs by case.
@@ -194,11 +210,36 @@ function createWorkAuthority(readGrants, workspace, agentId, fence, persona) {
         return ownsHistory(capability) && grants[workspaceHistory]?.(capability) &&
             !Object.hasOwn(grants, capability) && stableId.test(name);
     };
+    // A wake may lose its ceiling or named scope. Never fall back to the
+    // wider mode if a restriction disappears during the same execution.
+    let namedInvites = false, cappedInvites = false;
     const used = new Map();
     return {
         workspace, agentId, blocks: new Set(),
         // The resource read shares one snapshot until an asynchronous handoff or dispatch.
         beginResourceRead() { snapshot = undefined; },
+        desktopTargets() {
+            fence();
+            return desktopTargets(read());
+        },
+        projectInviteAccess(baseName) {
+            fence();
+            if (!require('../Plugin/AgentAssistant/delegationContinuity').validBaseName(baseName)) return;
+            const grants = read();
+            const named = Object.hasOwn(grants, 'projectInviteRead') || Object.hasOwn(grants, 'projectInviteEdit');
+            const capped = Object.hasOwn(grants, 'projectDelegation');
+            namedInvites ||= named;
+            cappedInvites ||= capped;
+            const cap = grants.projectDelegation;
+            if (cappedInvites && (!capped || (cap !== 'edit' && cap !== 'read'))) return;
+            if (!namedInvites) return capped ? cap : undefined;
+            // Match the exact AA route admitted by the native catalog. Do not
+            // reuse desktop ID validation or widen diary or device permissions.
+            const target = 'aa:' + baseName;
+            const contains = key => Object.hasOwn(grants,key) && Array.isArray(grants[key]) && grants[key].includes(target);
+            if (contains('projectInviteEdit')) return cap === 'read' ? 'read' : 'edit';
+            if (contains('projectInviteRead')) return 'read';
+        },
         publicOrigins() {
             fence();
             return targets(read(), 'publicOrigins').slice();
@@ -283,7 +324,13 @@ function denied() {
     return error;
 }
 
-module.exports = { personalReader, createGrantReader, createWorkAuthority, denied,
+// Same resource list as the other per-Agent grants. An absent entry retains
+// the paired origin / paired phone routes. An empty list is a denial.
+function desktopTargets(grant) {
+    return grant && Object.hasOwn(grant,'distributed-node') ? targets(grant,'distributed-node') : undefined;
+}
+
+module.exports = { desktopTargets, personalReader, createGrantReader, createWorkAuthority, denied,
     isDeniedBeforeEffect: error => rejectedBeforeEffect.has(error) };
 
 // External execution retains the native grant authority and intersects it

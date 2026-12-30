@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { JSDOM } from 'jsdom';
+import { createRendererFixture, disposeFixture } from './message-renderer-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const { marked } = require('marked');
@@ -20,185 +20,6 @@ const TRANSCRIPT = [
     RESULT('PowerShellExecutor', 'ok'),
     '都完成了。',
 ].join('\n\n');
-
-function createRef(initialValue) {
-    let value = initialValue;
-    return {
-        get: () => value,
-        set: nextValue => { value = nextValue; },
-    };
-}
-
-function createVisibilityStub() {
-    return {
-        initializeVisibilityOptimizer() {},
-        observeMessage() {},
-        unobserveMessage() {},
-        destroyVisibilityOptimizer() {},
-        isMessageInHotZone: () => true,
-        recheckVisibility() {},
-        registerAnimeInstance() {},
-        registerThreeContext() {},
-        registerCanvasAnimation() {},
-        isMessagePaused: () => false,
-        createPausableRAF: () => callback => setTimeout(() => callback(Date.now()), 0),
-        createPausableTimerAPI: () => ({
-            setTimeout,
-            clearTimeout,
-            setInterval,
-            clearInterval,
-        }),
-    };
-}
-
-async function createRendererFixture(messageContent, appearanceProfile, markdown = marked, rendererOptions = {}) {
-    const dom = new JSDOM(
-        '<!doctype html><html><head></head><body><div class="chat-messages-container"><div id="chat"></div></div></body></html>',
-        {
-            url: 'https://vcpchat.local/',
-            pretendToBeVisual: true,
-        },
-    );
-    const previousGlobals = {
-        window: globalThis.window,
-        document: globalThis.document,
-        Node: globalThis.Node,
-        NodeFilter: globalThis.NodeFilter,
-        HTMLElement: globalThis.HTMLElement,
-        MutationObserver: globalThis.MutationObserver,
-    };
-    if (appearanceProfile) {
-        dom.window.document.documentElement.dataset.uiMode = 'next';
-        dom.window.VCPAppearance = { getCurrent: () => appearanceProfile };
-    }
-    globalThis.window = dom.window;
-    globalThis.document = dom.window.document;
-    globalThis.Node = dom.window.Node;
-    globalThis.NodeFilter = dom.window.NodeFilter;
-    globalThis.HTMLElement = dom.window.HTMLElement;
-    globalThis.MutationObserver = dom.window.MutationObserver;
-
-    const [{ createStreamProjection }, { createStreamTransientHistory }, { createMessageRenderer }] = await Promise.all([
-        import('../modules/renderer/streamManager.js'),
-        import('../modules/chat/streamTransientHistory.js'),
-        import('../modules/messageRenderer.js'),
-    ]);
-
-    const historyRef = createRef([]);
-    const selectedRef = createRef({
-        id: 'tool-card-agent',
-        type: 'agent',
-        name: 'Tool Card Agent',
-        avatarUrl: 'assets/default_avatar.png',
-        config: {},
-    });
-    const topicRef = createRef('tool-card-topic');
-    const settingsRef = createRef({
-        enableSmoothStreaming: false,
-        enableAiMessageButtons: false,
-        userAvatarUrl: 'assets/default_user_avatar.png',
-    });
-    const repository = {
-        async getHistory() { return historyRef.get(); },
-        async saveHistory() { return { success: true }; },
-    };
-    const transientStreamHistory = createStreamTransientHistory({
-        repository,
-        currentHistory: {
-            get: historyRef.get,
-            replace: historyRef.set,
-        },
-    });
-    const streamProjection = createStreamProjection();
-    const renderer = createMessageRenderer({
-        streamManager: streamProjection,
-        visibilityOptimizer: createVisibilityStub(),
-        enableContextMenu: false,
-        enableMiddleClick: false,
-        exposeGlobalCommands: false,
-        ...rendererOptions,
-    });
-    const root = dom.window.document.getElementById('chat');
-    const electronAPI = {
-        async getEmoticonLibrary() { return []; },
-        onDesktopStatus() { return () => {}; },
-        openImageViewer() {},
-        showImageContextMenu() {},
-        sovitsStop() {},
-        async saveAvatarColor() { return { success: true }; },
-    };
-    renderer.initializeMessageRenderer({
-        chatMessagesDiv: root,
-        electronAPI,
-        chatRepository: repository,
-        historyMutationAuthority: {
-            async mutate(_context, mutator) {
-                const history = mutator([...historyRef.get()]);
-                historyRef.set(history);
-                return history;
-            },
-            async replace(_context, history) {
-                historyRef.set([...history]);
-                return history;
-            },
-        },
-        transientStreamHistory,
-        markedInstance: markdown,
-        morphdom: require('morphdom'),
-        uiHelper: {
-            scrollToBottom() {},
-            showToastNotification() {},
-        },
-        currentChatHistoryRef: historyRef,
-        currentSelectedItemRef: selectedRef,
-        currentTopicIdRef: topicRef,
-        globalSettingsRef: settingsRef,
-        summarizeTopicFromMessages: async () => null,
-        handleCreateBranch: async () => null,
-        messageCommands: {
-            updateSendButtonState() {},
-            syncNextUiEmptyStateWithMessages() {},
-            handleSendMessage: async () => {},
-        },
-    });
-
-    const message = {
-        id: 'tool-card-message',
-        role: 'assistant',
-        content: messageContent,
-        timestamp: Date.now(),
-    };
-    historyRef.set([message]);
-    const messageItem = await renderer.renderMessage(message, false, true);
-
-    return {
-        dom,
-        renderer,
-        streamProjection,
-        messageItem,
-        historyRef,
-        settingsRef,
-        selectedRef,
-        restoreGlobals() {
-            globalThis.window = previousGlobals.window;
-            globalThis.document = previousGlobals.document;
-            globalThis.Node = previousGlobals.Node;
-            globalThis.NodeFilter = previousGlobals.NodeFilter;
-            globalThis.HTMLElement = previousGlobals.HTMLElement;
-            globalThis.MutationObserver = previousGlobals.MutationObserver;
-        },
-    };
-}
-
-async function disposeFixture(fixture) {
-    try {
-        fixture.renderer.disposeRendererResources();
-        await fixture.streamProjection.dispose();
-    } finally {
-        fixture.restoreGlobals();
-        fixture.dom.window.close();
-    }
-}
 
 test('lazy renderer labels malformed declared JEV without promoting payload literals', async () => {
     for (const [fields, isJev, malformed] of [
@@ -997,7 +818,10 @@ test('cold content is destroyed and restored with fresh tool leases on the same 
         const oldId = content.querySelector('[data-vcp-lazy-tool-id]').dataset.vcpLazyToolId;
         content.querySelector('.vcp-tool-row-toggle').click();
         scroll.dispatchEvent(new fixture.dom.window.Event('scroll'));
-        await new Promise(resolve => setTimeout(resolve, 60));
+        // Unknown-height shells are measured after the native scroll idle period.
+        for (let i = 0; i < 80 && !item.dataset.vcpDomEvicted; ++i) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
         assert.equal(item.dataset.vcpDomEvicted, 'true');
         assert.equal(content.childNodes.length, 0);
         assert.equal(fixture.renderer.getLazyToolStats().entries, 0);
@@ -1025,7 +849,10 @@ test('editing cold content revokes the tombstone and cannot restore its stale so
         item.getBoundingClientRect = () => ({ top: -6000, bottom: -5500, height: 500 });
         content.getBoundingClientRect = () => ({ height: 400 });
         scroll.dispatchEvent(new fixture.dom.window.Event('scroll'));
-        await new Promise(resolve => setTimeout(resolve, 50));
+        // Unknown-height shells are measured after the native scroll idle period.
+        for (let i = 0; i < 80 && !item.dataset.vcpDomEvicted; ++i) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
         assert.equal(item.dataset.vcpDomEvicted, 'true');
         fixture.historyRef.get()[0].content = 'new body';
         fixture.renderer.updateMessageContent(item.dataset.messageId, 'new body');
@@ -1105,7 +932,10 @@ test('cold message with an active text selection remains mounted until selection
         assert.match(content.textContent, /selected body/);
         fixture.dom.window.getSelection().removeAllRanges();
         scroll.dispatchEvent(new fixture.dom.window.Event('scroll'));
-        await new Promise(resolve => setTimeout(resolve, 40));
+        // Unknown-height shells are measured after the native scroll idle period.
+        for (let i = 0; i < 80 && !item.dataset.vcpDomEvicted; ++i) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
         assert.equal(item.dataset.vcpDomEvicted, 'true');
     } finally { await disposeFixture(fixture); }
 });
@@ -1129,6 +959,7 @@ test('toggling tool result visibility updates the bubble in place without replac
 
         // 第一次点击：隐藏
         toggleBtn.dispatchEvent(new fixture.dom.window.MouseEvent('click', { bubbles: true }));
+        await new Promise(resolve => setImmediate(resolve));
         assert.equal(firstBubble.isConnected, true, 'bubble node must stay connected in place');
         assert.equal(firstBubble.classList.contains('vcp-tool-result-bubble--hidden'), true);
         assert.equal(toggleBtn.dataset.vcpHidden, 'true');
@@ -1138,6 +969,7 @@ test('toggling tool result visibility updates the bubble in place without replac
 
         // 第二次点击：恢复显示（验证更新后的 FNV-1a 哈希能连续命中）
         toggleBtn.dispatchEvent(new fixture.dom.window.MouseEvent('click', { bubbles: true }));
+        await new Promise(resolve => setImmediate(resolve));
         assert.equal(firstBubble.isConnected, true);
         assert.equal(firstBubble.classList.contains('vcp-tool-result-bubble--hidden'), false);
         assert.equal(toggleBtn.dataset.vcpHidden, 'false');
@@ -1149,6 +981,7 @@ test('toggling tool result visibility updates the bubble in place without replac
             detail: { profile: { toolPresentation: 'compact', toolExpansion: 'none' } }
         }));
         toggleBtn.dispatchEvent(new fixture.dom.window.MouseEvent('click', { bubbles: true }));
+        await new Promise(resolve => setImmediate(resolve));
         assert.equal(firstBubble.classList.contains('vcp-tool-result-bubble--hidden'), true);
         fixture.dom.window.dispatchEvent(new fixture.dom.window.CustomEvent('vcp-appearance-changed', {
             detail: { profile: { toolPresentation: 'legacy', toolExpansion: 'none' } }
@@ -1249,6 +1082,35 @@ test('hosted FC cards appear before receipts and keep the same order after reope
         assert.equal(turn.querySelectorAll('.vcp-tool-result-bubble').length, 2);
         assert.ok(!turn.contains([...reopened.querySelectorAll('h2')].find(node => node.textContent === 'C')));
     } finally {
+        await disposeFixture(fixture);
+    }
+});
+
+test('history and text render before a pending emoji catalog, late repair is local to the mounted image', async () => {
+    const pending = Promise.withResolvers();
+    let ready = false;
+    const emoticonUrlFixer = {
+        initialize: () => pending.promise,
+        fixEmoticonUrl: url => ready && url.includes('happy.png') ? 'vcp-emoji://paired/a/happy.png' : url,
+        snapshot: () => []
+    };
+    const fixture = await createRendererFixture('', {toolPresentation:'legacy',toolExpansion:'none'}, marked, {emoticonUrlFixer});
+    try {
+        const history = [{ id:'late-library', role:'assistant', timestamp:Date.now(),
+            content:'ready-first ![happy](https://fixture.invalid/表情包/happy.png)' }];
+        const render = fixture.renderer.renderHistory(history);
+        const rendered = await Promise.race([render.then(()=>true),new Promise(r=>setTimeout(()=>r(false),800))]);
+        assert.equal(rendered,true,'catalog stalled history');
+        const root=fixture.dom.window.document.querySelector('#chat');
+        assert.match(root.textContent,/ready-first/);
+        const image=root.querySelector('.md-content img');
+        assert.ok(image);
+        ready=true;
+        pending.resolve();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(image.getAttribute('src'),'vcp-emoji://paired/a/happy.png');
+    } finally {
+        pending.resolve();
         await disposeFixture(fixture);
     }
 });

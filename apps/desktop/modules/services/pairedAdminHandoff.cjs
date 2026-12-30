@@ -31,20 +31,43 @@ function checkedIdentity(identity,profile) {
 
 // Observe a leaf through normal Node TLS verification and the already
 // authorized isolated CA if one was explicitly embedded in the app.
-function verifyLeaf(origin,ca) {
-    const endpoint=new URL(origin);
+// A new TLS socket may be dropped before the handshake. Only retry that
+// unauthenticated probe, never a certificate refusal or a handoff request.
+const transient = new Set(['ECONNRESET','ETIMEDOUT','EPIPE','EAI_AGAIN','ERR_TLS_HANDSHAKE_TIMEOUT']);
+function observeLeaf(endpoint, ca) {
     return new Promise((resolve,reject)=>{
-        const socket=connect({host:endpoint.hostname,...(require("node:net").isIP(endpoint.hostname)?{}:{servername:endpoint.hostname}),port:Number(endpoint.port||443),rejectUnauthorized:true,...(ca&&{ca})});
-        const stop=()=>{socket.destroy();reject(fail("R3_ADMIN_TLS_UNVERIFIED"));};
-        socket.once("error",stop);
-        socket.setTimeout(5000,stop);
-        socket.once("secureConnect",()=>{
+        const socket=connect({
+            host:endpoint.hostname, port:Number(endpoint.port||443),
+            ...(require('node:net').isIP(endpoint.hostname)?{}:{servername:endpoint.hostname}),
+            rejectUnauthorized:true, ...(ca && {ca})
+        });
+        const timer=setTimeout(()=>socket.destroy(fail('ETIMEDOUT')),5000);
+        socket.once('error',reject);
+        socket.once('close',()=>{
+            clearTimeout(timer);
+            reject(fail('ECONNRESET'));
+        });
+        socket.once('secureConnect',()=>{
             const leaf=socket.getPeerCertificate()?.fingerprint256;
-            if(!socket.authorized||!LEAF.test(leaf||""))return stop();
+            if(socket.authorized && LEAF.test(leaf||'')) resolve(leaf);
+            else reject(fail('R3_ADMIN_TLS_UNVERIFIED'));
             socket.destroy();
-            resolve(leaf);
         });
     });
+}
+async function verifyLeaf(origin,ca) {
+    const endpoint=new URL(origin);
+    for(let attempt=0;;attempt++){
+        try { return await observeLeaf(endpoint,ca); }
+        catch(error) {
+            const code=error?.code;
+            if(!attempt && transient.has(code)) continue;
+            if(code==='ETIMEDOUT' || code==='ERR_TLS_HANDSHAKE_TIMEOUT') throw fail('R3_ADMIN_TLS_TIMEOUT');
+            if(transient.has(code) || ['ECONNREFUSED','ENOTFOUND','ENETUNREACH','EHOSTUNREACH'].includes(code))
+                throw fail('R3_ADMIN_TLS_CONNECTION_FAILED');
+            throw fail('R3_ADMIN_TLS_UNVERIFIED');
+        }
+    }
 }
 function parseCookie(response,at){
     const values=response.headers.getSetCookie?.()??[];
@@ -111,7 +134,8 @@ async function beginPairedAdmin({identity,profile,assertCurrent,request,certific
             cookie:cookie.value,csrf:exchange.csrf,expiresAt});
     } catch(error) {
         // Never propagate callbacks' messages/request bodies to IPC or stdout.
-        if(error?.code==="R3_ADMIN_TLS_UNVERIFIED"||error?.code==="R3_ADMIN_INVALID_SESSION"||
+        if(['R3_ADMIN_TLS_UNVERIFIED','R3_ADMIN_TLS_TIMEOUT','R3_ADMIN_TLS_CONNECTION_FAILED'].includes(error?.code) ||
+            error?.code==="R3_ADMIN_INVALID_SESSION"||
             error?.code==="R3_ADMIN_PAIR_REQUIRED"||error?.code==="R3_ADMIN_CONNECTION_CHANGED")throw fail(error.code);
         throw fail(error?.status===401||error?.status===403 ? "R3_ADMIN_OWNER_REQUIRED" : "R3_ADMIN_UNAVAILABLE");
     }

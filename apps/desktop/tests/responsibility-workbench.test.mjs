@@ -68,6 +68,50 @@ test('native task app and responsibility workbench use separate launcher entries
     assert.deepEqual(u.opened,['open-task-window']);
 });
 
+test('S5b task status keeps old AA outside the latest five even without a parent reply',async t=>{
+    const u=await fixture(t,{responsibilities:null,executions:[]});
+    const jobs=Array.from({length:7},(_,index)=>({id:'parent-'+index,state:'completed',shared:true,owner:false}));
+    const task={nativeTaskId:'real-task',invocationId:'inv-1',agentBaseName:'delegate',state:'running'};
+    const old={...jobs[6],nativeTasks:[task]};
+    jobs[6]=old;
+    u.publish({executions:jobs});
+    const selector='.native-sync-aa-task[data-task-id="real-task"]';
+    assert.equal(u.all(selector).length,1);
+    assert.equal(u.q(selector).dataset.state,'running');
+    assert.equal(u.q(selector+' button'),null);
+    u.publish({executions:[...jobs.slice(0,6),{...old,continuity:{delegation:{total:1,verified:1}},
+        nativeTasks:[{...task,state:'completed',archive:'verified',summary:'NOT-AUTO-SHOWN',highlight:'NOT-AUTO-SHOWN',resultRef:'real-task'}]}]});
+    assert.doesNotMatch(u.doc.body.textContent,/NOT-AUTO-SHOWN/);
+    const calls=[];
+    u.api.getNativeTaskResult=async(...args)=>{
+        calls.push(args);
+        return {topic:scope,executionId:old.id,task,content:'RECEIPT-ONLY'};
+    };
+    for(const state of ['failed','cancelled','completed']){
+        const resolved={...old,state,nativeTasks:[{...task,state:'completed',archive:'on-demand',resultRef:'real-task'}]};
+        u.publish({executions:[...jobs.slice(0,6),resolved],readOnly:true});
+        assert.equal(u.all(selector).length,1);
+        assert.equal(u.all(selector+' button').length,1);
+    }
+    u.q(selector+' button').click();
+    await tick();
+    assert.deepEqual(calls,[[scope.ownerId,'agent',scope.topicId,old.id,task.nativeTaskId]]);
+    assert.match(u.doc.body.textContent,/RECEIPT-ONLY/);
+    u.publish({executions:[old]});
+    assert.equal(u.all(selector).length,1);
+});
+
+test('S5 renders activity evidence as text and no authority for an observer',async t=>{
+    const activity={toggle:true,enabled:true,canConfigure:false,next:'等待唤醒',receipt:{decision:'保持安静',
+        actions:[{name:'DemoTool',label:'已返回',target:'Core'}]}};
+    const u=await fixture(t,{responsibilities:{...tasks,activity}});
+    await u.open();
+    assert.match(u.active().textContent,/保持安静/);
+    assert.match(u.active().textContent,/DemoTool · Core · 已返回/);
+    assert.match(u.active().textContent,/下一步 · 等待唤醒/);
+    assert.ok(u.active().querySelector('[data-action=activityToggle]').disabled);
+});
+
 test('first paint, refresh, manual offers, expired grants and evidence stay in separate panels',async t=>{
     const u=await fixture(t);
     await u.open();

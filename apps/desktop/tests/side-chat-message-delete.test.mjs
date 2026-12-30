@@ -4,19 +4,26 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { JSDOM } from 'jsdom';
-import queueModule from '../modules/services/historyMutationQueue.js';
+import { sideChatQueue } from './helpers/side-chat-history.mjs';
 import { mountSideChatSurface } from '../modules/renderer/sideChatSurfaceOwner.js';
 
 import { waitFor } from './helpers/wait-for.mjs';
 
+const childId = 'sidechat_1_abcd';
+
 async function fixture(t) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-side-delete-'));
-    const queue = new queueModule.HistoryMutationQueue({ userDataDir: directory });
-    const child = { itemId: 'agent', itemType: 'agent', topicId: 'child' };
+    const queue = await sideChatQueue(t, directory);
+    const child = { itemId: 'agent', itemType: 'agent', topicId: childId };
     const parent = { ...child, topicId: 'parent' };
     const initial = [{ id: 'question', role: 'user', content: 'question' },
         { id: 'answer', role: 'assistant', content: 'saved answer' }];
     const parentHistory = [{ id: 'parent', role: 'user', content: 'parent stays unchanged' }];
+    const childDir = path.dirname(queue.getHistoryPath(child.itemId, child.topicId));
+    await fs.mkdir(childDir, { recursive: true });
+    await fs.writeFile(path.join(childDir, 'sidechat-child.json'), JSON.stringify({
+        schemaVersion: 1, ephemeral: true, agentId: child.itemId, topicId: childId, parentTopicId: parent.topicId,
+    }));
     await queue.replace(child, initial);
     await queue.replace(parent, parentHistory);
     const historyPath = queue.getHistoryPath(child.itemId, child.topicId);
@@ -37,7 +44,7 @@ async function fixture(t) {
     };
     const handle = await mountSideChatSurface(doc.getElementById('mount'), {
         descriptor: { id: 'side', model: 'model', contextMode: 'references-only',
-            parent: { itemId: 'agent', topicId: 'parent' }, child: { itemId: 'agent', topicId: 'child' } },
+            parent: { itemId: 'agent', topicId: 'parent' }, child: { itemId: 'agent', topicId: childId } },
         chatCapabilities: {
             repository,
             uiHelper: { showConfirmDialog: async message => { confirms.push(message); return confirmAnswer; },
@@ -62,7 +69,7 @@ async function fixture(t) {
                         history = history.filter(message => message.id !== id);
                         list.querySelector(`[data-message-id="${id}"]`)?.remove();
                         removals.push(id);
-                        if (persist) void repository.saveHistory('agent', 'agent', 'child', history).catch(() => {});
+                        if (persist) void repository.saveHistory('agent', 'agent', childId, history).catch(() => {});
                     },
                 }, conversation: {
                     selectedItemRef: { get: () => conversation.selectedItem },
@@ -80,7 +87,7 @@ async function fixture(t) {
         blocked = false;
     }
     t.after(async () => {
-        await repair(); await handle.dispose(); dom.window.close(); await queue.dispose();
+        await repair(); await handle.dispose(); dom.window.close();
         assert.deepEqual(await queue.read(parent), parentHistory);
         assert.ok(directory.startsWith(os.tmpdir() + path.sep));
         await fs.rm(directory, { recursive: true, force: true });
@@ -119,7 +126,7 @@ test('side delete retains the message on a real disk-write failure, shows the er
     await waitFor(() => !f.doc.querySelector('[data-message-id="answer"]'));
     assert.deepEqual((await f.read()).map(item => item.id), ['question']);
     assert.equal(f.writes.length, 2, 'one save for the failed attempt and one for the retry, no hidden renderer write');
-    assert.ok(f.writes.every(write => write.itemId === 'agent' && write.topicId === 'child' && write.itemType === 'agent'));
+    assert.ok(f.writes.every(write => write.itemId === 'agent' && write.topicId === childId && write.itemType === 'agent'));
 });
 
 test('side delete treats a rejected save result as failure without removing live or persisted content', async t => {
@@ -206,7 +213,7 @@ test('view trajectory from a side reply asks for the child topic, not the main c
     assert.equal(id, 'sidepane.open-trajectory');
     assert.equal(options.requestId, 'answer');
     assert.equal(options.conversation.item.id, 'agent');
-    assert.equal(options.conversation.topicId, 'child');
+    assert.equal(options.conversation.topicId, childId);
 });
 
 test('editing a message marks the mounted branch context busy', async t => {

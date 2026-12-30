@@ -41,13 +41,9 @@ test('a shared topic opened during authority recovery reads its projection after
     const { authority, queue, events } = fixture(async () => { entered.resolve(); await hold.promise; return {}; });
     const handlers = new Map();
     const history = [{ id: 'checkpoint-A' }, { id: 'input-B' }, { id: 'reply-B' }];
-    queue.isSyncEnabled = () => true;
-    queue.syncPolicy = { sharedExecution: { waitProjection: () => events.push('projection') } };
-    queue.readSnapshot = () => {
-        authority.assertNativeAdmission();
-        events.push('snapshot');
-        return { history };
-    };
+    queue.syncPolicy = {isRecoveryFence:true};
+    queue.isSyncEnabled = () => queue.syncPolicy.isRecoveryFence === true;
+    queue.readSnapshot = () => assert.fail('legacy queue must not replace a Core projection');
     require('../modules/ipc/nativeHistoryHandlers').initialize({
         ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, historyMutationQueue: queue,
     });
@@ -57,10 +53,25 @@ test('a shared topic opened during authority recovery reads its projection after
     const opening = snapshot();
     assert.throws(() => authority.assertNativeAdmission(), { code: 'HISTORY_AUTHORITY_PENDING' });
     assert.deepEqual(events, ['protect-all']);
+    // Core replaces the recovery fence while the original IPC read is waiting.
+    const {CoreSingleClient}=require('../modules/services/nativeSync/coreSingleClient');
+    const client=new CoreSingleClient({});
+    client.owns=d=>d.itemId==='agent' && d.topicId==='topic';
+    client.mapping=d=>({local:d,sharedId:'fixture'});
+    client.readHistory=async m=>{
+        authority.assertNativeAdmission();
+        assert.equal(m.sharedId,'fixture');
+        events.push('projection');
+        return {core:true,syncEnabled:true,history};
+    };
+    queue.coreClient=client;
+    queue.syncPolicy={isEnabled:()=>false};
     hold.resolve();
     await refresh;
-    assert.deepEqual(await opening, { history });
-    assert.deepEqual(events, ['protect-all', 'activate', 'projection', 'snapshot']);
+    assert.deepEqual(await opening, {core:true,syncEnabled:true,history});
+    assert.deepEqual(events, ['protect-all', 'activate', 'projection']);
+    queue.coreClient=null;
+    queue.syncPolicy={isRecoveryFence:true};
     await authority.close();
     assert.deepEqual(await snapshot(), { success: false, error: 'HISTORY_AUTHORITY_PENDING' });
 });

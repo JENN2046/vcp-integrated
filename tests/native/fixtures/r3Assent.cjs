@@ -145,7 +145,7 @@ module.exports=({setup,scripted,forgeSpace})=>{
         assert.equal(isProposal('“签署后”是什么意思？'),false);
         for(const text of [
             '同意你提出的范围和缺依据处理。已核实 ProjectForge 启用、exhibit.md 在隔离工作区，主模型和复核通道标识不同。请按这版接手，双方签署生效后即可执行。只读这一个文件，场馆名和公众开放日期附原件依据，独立上下文和不同模型标识复核后简短交回原话题。一次交付就结束。',
-            '只查这次。等待双方签署以后才查资料。','签字后再读取 exhibit.md。'
+            '只查这次。等待双方签署以后才查资料。','签字后再读取 exhibit.md。','现在查资料。签署后再查原件。','现在查资料。禁止调用任何工具。'
         ]){
             scripted(provider,[cmd('ReadCode',{path:'exhibit.md'})]);
             const id=await send(a,text);
@@ -161,7 +161,7 @@ module.exports=({setup,scripted,forgeSpace})=>{
         const {root,cmd}=await forgeSpace(t,f);
         const marker='ISOLATED-'+randomUUID();
         await fs.writeFile(root+'/info.md',marker);
-        for(const text of ['只查资料，不要安装','不用长期跟进，只查这次','“长期跟进”是引文，先查资料，别修改']){
+        for(const text of ['现在查资料。签署后再执行修改。','只查资料，不要安装','不用长期跟进，只查这次','“长期跟进”是引文，先查资料，别修改']){
             scripted(provider,[cmd('ReadCode',{path:'info.md'}),'已查完。']);
             const id=await send(a,text);
             const work=f.core.store.db.prepare("SELECT * FROM works WHERE user_message_id=?").get(id);
@@ -180,8 +180,10 @@ module.exports=({setup,scripted,forgeSpace})=>{
             processToolCall(){dispatched++;return {status:'success',result:'installed'};}
         }});
         t.after(()=>{manager.plugins.delete(name);manager.serviceModules.delete(name);});
-        scripted(provider,[cmd('Install',{}).replace('ProjectForge',name),'已停止。']);
-        await send(a,'只查资料，不要安装');
+        for(const text of ['只查资料，不要安装','现在查资料。签署后再执行修改。']){
+            scripted(provider,[cmd('Install',{}).replace('ProjectForge',name),'已停止。']);
+            await send(a,text);
+        }
         assert.equal(dispatched,0);
         assert.equal(provider.assentCalls.length,0);
         assert.deepEqual((await state(a)).items,[]);

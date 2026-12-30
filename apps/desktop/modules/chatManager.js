@@ -337,12 +337,14 @@ export const chatManager = (() => {
         const result = await contextCompactionService.compact({
             scope,
             history: historyRef.get(),
+            throughMessageId: options.throughMessageId ?? null,
             settings: globalSettingsRef.get(),
             onCommitted: async (history, message) => {
                 if (!isCurrent()) return;
                 historyRef.set([...history]);
-                await target?.renderMessage?.(message);
+                const node = await target?.renderMessage?.(message, options.throughMessageId != null);
                 if (isCurrent()) {
+                    if (options.throughMessageId != null) orderRenderedHistory(node?.parentNode || elements.chatMessagesDiv, history);
                     const fidelity = message?.contextCompaction?.fidelity;
                     const continuity = message?.contextCompaction?.continuity;
                     const missing = Number.isFinite(fidelity?.total) ? fidelity.total - fidelity.preserved : 0;
@@ -1389,10 +1391,24 @@ export const chatManager = (() => {
         return true;
     }
 
+    // A projection read cannot supersede a newer edit to the same conversation.
+    // Navigation and competing reads are fenced separately by their existing tokens.
+    function guardProjection(itemId, itemType, topicId) {
+        const visible = currentChatHistoryRef.get();
+        const count = visible.length;
+        let committed = false;
+        const off = historyMutationAuthority?.subscribe?.({ itemId, itemType, topicId }, () => { committed = true; });
+        return {
+            valid: () => !committed && currentChatHistoryRef.get() === visible && visible.length === count,
+            release: () => off?.()
+        };
+    }
+
     async function loadChatHistory(itemId, itemType, topicId, ownershipGuard = null, watcherLeaseToken = null) {
         const loadToken = ++activeHistoryLoadToken;
         offlineHistoryNotice = null;
         pendingHistoryLoadToken = loadToken;
+        let projection;
         try {
         setNextUiEmptyStateActive(false);
 
@@ -1452,7 +1468,12 @@ export const chatManager = (() => {
         }
     
         const repository = requireHistoryRepository();
+        projection = guardProjection(itemId, itemType, topicId);
         const historySnapshot = await repository.getHistory(itemId, itemType, topicId);
+        if (!projection.valid()) {
+            if (isLoadStillActive()) messageRenderer?.removeMessageById('loading_history');
+            return;
+        }
         const displaySequence = repository.displaySequenceOf?.(historySnapshot);
         const historyResult = orderSharedHistory(historySnapshot);
 
@@ -1489,6 +1510,7 @@ export const chatManager = (() => {
             itemId,
             topicId,
         }) || [];
+        if (!projection.valid()) return;
         const historyForProjection = Array.isArray(historyResult)
             ? [...historyResult]
             : historyResult;
@@ -1568,6 +1590,7 @@ export const chatManager = (() => {
             localStorage.setItem(`lastActiveTopic_${itemId}_${itemType}`, topicId);
         }
         } finally {
+            projection?.release();
             if (pendingHistoryLoadToken === loadToken) pendingHistoryLoadToken = null;
         }
     }
@@ -1892,13 +1915,16 @@ export const chatManager = (() => {
         return sharedRegenerations.get(regenerationKey(currentCompactionScope()))?.interruptTarget || null;
     }
 
-    async function regenerateSharedReply(descriptor, original, preflight) {
+    async function regenerateSharedReply(descriptor, original, preflight, conversation) {
+        const visibleRef = conversation?.historyRef || currentChatHistoryRef;
         const { itemId, itemType, topicId } = descriptor;
         const targetMessage = structuredClone(original);
         const itemGeneration = itemSelectionGeneration;
         const topicGeneration = topicSelectionGeneration;
         const selectedItem = currentSelectedItemRef.get();
-        const isCurrent = () => !disposed && itemSelectionGeneration === itemGeneration
+        const isCurrent = () => conversation ? !disposed && conversation.isActive?.() !== false &&
+            conversation.selectedItemRef.get()?.id === itemId && conversation.topicIdRef.get() === topicId :
+            !disposed && itemSelectionGeneration === itemGeneration
             && topicSelectionGeneration === topicGeneration
             && currentSelectedItemRef.get()?.id === itemId && currentSelectedItemRef.get()?.type === itemType
             && currentTopicIdRef.get() === topicId;
@@ -1915,7 +1941,7 @@ export const chatManager = (() => {
             if (authority.core === true && !authority.redoAuthorityStamp) {
                 throw failure('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
             }
-            const visibleTarget = currentChatHistoryRef.get().find(message => message.id === targetMessage.id);
+            const visibleTarget = visibleRef.get().find(message => message.id === targetMessage.id);
             if (!visibleTarget || messagePreconditionValue(visibleTarget) !== messagePreconditionValue(targetMessage)) {
                 throw failure('SHARED_REGENERATION_TARGET_CHANGED');
             }
@@ -1924,11 +1950,11 @@ export const chatManager = (() => {
                 throw failure('SHARED_REGENERATION_TARGET_UNAVAILABLE');
             if (authority.kind === 'local') return { handled: false };
             if (visibleTarget.isThinking || visibleTarget.isPendingStream || visibleTarget.contextCompaction
-                || !effectiveContextHistory(currentChatHistoryRef.get()).includes(visibleTarget)) {
+                || !effectiveContextHistory(visibleRef.get()).includes(visibleTarget)) {
                 throw failure('SHARED_REGENERATION_TARGET_UNAVAILABLE');
             }
             if (isContextCompacting(descriptor)) throw failure('SHARED_REGENERATION_COMPACTING');
-            const visibleHistory = currentChatHistoryRef.get();
+            const visibleHistory = visibleRef.get();
             const suffix = visibleHistory.slice(visibleHistory.indexOf(visibleTarget) + 1);
             if (answering && (!suffix.length || suffix.some(row => !row.missingReplyNotice)))
                 throw failure('CORE_REGENERATION_HISTORY_CHANGED');
@@ -1944,7 +1970,7 @@ export const chatManager = (() => {
                     `新回复保存后，将替换所选回复并删除其后的 ${suffix.length} 条消息。是否继续？`,
                     answering ? '重新回答' : '重新回复', '继续', '取消', !answering);
                 if (!confirmed || !isCurrent()) return { handled: true };
-                if (currentChatHistoryRef.get() !== visibleHistory) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+                if (visibleRef.get() !== visibleHistory) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
             }
             const settings = globalSettingsRef.get();
             if (authority.core !== true && !settings.vcpServerUrl) throw failure('VCP_SERVER_URL_REQUIRED');
@@ -1952,9 +1978,9 @@ export const chatManager = (() => {
             const modelSaveRef = window.ComposerModelSaveBarrier?.capture(itemId);
             if (modelSaveRef) await window.ComposerModelSaveBarrier.wait(modelSaveRef);
             if (!isCurrent()) return { handled: true };
-            if (expectedTail && currentChatHistoryRef.get() !== visibleHistory) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
+            if (expectedTail && visibleRef.get() !== visibleHistory) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
             const prepared = await electronAPI.prepareSharedSend({
-                descriptor, kind: 'regenerate', targetId: targetMessage.id, targetMessage,
+                descriptor, kind: 'regenerate', viewOwned: Boolean(conversation), targetId: targetMessage.id, targetMessage,
                 ...(authority.core === true && { redoAuthorityStamp: authority.redoAuthorityStamp }),
                 ...(expectedTail && { expectedTail }),
                 message: { id: `regenerate_${crypto.randomUUID()}`, role: 'user', content: '' },
@@ -2100,7 +2126,9 @@ export const chatManager = (() => {
 
         let sendAuthority;
         try {
-            sendAuthority = await executionAuthority({ itemId: sendContext.agentId, itemType: sendContext.itemType, topicId: sendContext.topicId });
+            sendAuthority = await executionAuthority({ itemId: sendContext.agentId, itemType: sendContext.itemType,
+                topicId: sendContext.topicId, ...(request?.formal && {forSubmission:true}) });
+            if (request?.formal && !sendAuthority.core) throw Error('CORE_ROUTE_REQUIRED');
             if (sendAuthority.kind === 'shared' && typeof electronAPI.prepareSharedSend !== 'function') throw new Error('共享受理能力不可用');
             if (sendAuthority.kind === 'shared' && (request?.checkpointMessageId || (sendContext.itemType !== 'agent' && !(sendContext.itemType === 'group' && !request)))) {
                 throw Object.assign(new Error('此共享话题暂不支持该本地推进入口'), { code: 'SHARED_LOCAL_ADVANCE_UNSUPPORTED' });
@@ -2436,7 +2464,36 @@ export const chatManager = (() => {
             const projectionLease = !request && sendContext.itemType === 'agent' && !userMessage.attachments?.length
                 ? beginSharedProjection(sendContext.agentId, sendContext.topicId, userMessage.id) : null;
             try {
-                const result = await electronAPI.prepareSharedSend({serverSession:true,descriptor:{itemId:sendContext.agentId,itemType:sendContext.itemType||'agent',topicId:sendContext.topicId},message:userMessage,...(modelSaveRef?{modelSaveRef}:{})});
+                if (request?.formal && request.signal?.aborted) throw Error('提交已取消');
+                const descriptor = {itemId:sendContext.agentId,itemType:sendContext.itemType||'agent',topicId:sendContext.topicId};
+                const message = request?.formal ? {...userMessage,viewOwned:true,requestId:crypto.randomUUID(),
+                    submissionScope:sendAuthority.submissionScope,
+                    modelOverride:request.modelOverride} : userMessage;
+                if (request?.formal) {
+                    const prepared = await electronAPI.prepareSharedSend({kind:'prepare',descriptor,message});
+                    if (!prepared?.prepared) throw Object.assign(Error(prepared?.error || 'CORE_DRAFT_UNAVAILABLE'),
+                        {code:prepared?.error || 'CORE_DRAFT_UNAVAILABLE'});
+                    if (request.signal?.aborted) throw Error('提交已取消');
+                }
+                let result;
+                try {
+                    // The host has frozen the original input. The dispatch IPC
+                    // carries only its identity, never another editable copy.
+                    result = await electronAPI.prepareSharedSend({serverSession:true,descriptor,
+                        message:request?.formal ? {viewOwned:true,requestId:message.requestId,
+                            submissionScope:message.submissionScope} : message,
+                        ...(modelSaveRef?{modelSaveRef}:{})});
+                } catch (error) {
+                    if (!request?.formal) throw error;
+                    // IPC did not answer. Never infer rejection from a missing response.
+                }
+                if (request?.formal && (!result || result.error === 'CORE_SUBMISSION_UNCONFIRMED')) {
+                    const pending = {id:message.requestId,submissionScope:message.submissionScope};
+                    const check = await electronAPI.prepareSharedSend({kind:'receipt',descriptor,message:pending})
+                        .catch(() => null);
+                    if (check?.serverSession) return check;
+                    return {pending};
+                }
                 if (result?.success === false) throw Object.assign(new Error(result.error),{code:result.error});
                 if (!result?.handled) throw Object.assign(new Error('共享受理能力不可用'), {code:'SHARED_SEND_UNAVAILABLE'});
                 if (result?.handled) { sharedSubmission={...result,history:result.core?result.history:orderSharedHistory(result.history)};userMessage=result.userMessage;if(result.projectionPending){sharedPendingUserIds.add(userMessage.id);historySyncGeneration++;} }
@@ -2466,6 +2523,10 @@ export const chatManager = (() => {
             }
         }
         if (sendAuthority.kind === 'shared' && !sharedSubmission) throw Object.assign(new Error('共享受理能力不可用'), {code:'SHARED_SEND_UNAVAILABLE'});
+        // A mounted secondary view renders only the authoritative History, never
+        // an optimistic user bubble alongside the same row from change_seq.
+        if (request?.formal && sharedSubmission?.core && sharedSubmission.serverSession)
+            return {handled:true,serverSession:sharedSubmission.serverSession};
         if(sharedSubmission?.userMessage)userMessage=sharedSubmission.userMessage;
         if(await stopPendingSend(sharedSubmission))return;
         if (locallySaved) window.dispatchEvent(new Event('native-sync:local-input-changed'));
@@ -3252,6 +3313,21 @@ export const chatManager = (() => {
     }
 
 
+    // VCPChat bbe342e5: reuse mounted bubbles. Integrated also mounts live
+    // previews and pre-admission sends outside History, after the last floor.
+    function orderRenderedHistory(root, history) {
+        const nodes = new Map(Array.from(root?.querySelectorAll?.('.message-item[data-message-id]') || [])
+            .filter(node => node.parentNode === root)
+            .map(node => [node.dataset.messageId, node]));
+        let next = root?.querySelector?.(':scope > .native-sync-live-message, :scope > .message-item[data-pending-send="true"]') || null;
+        for (let index = history.length - 1; index >= 0; index--) {
+            const node = nodes.get(history[index]?.id);
+            if (!node) continue;
+            if (node.nextSibling !== next) root.insertBefore(node, next);
+            next = node;
+        }
+    }
+
     async function syncHistoryFromFile(itemId, itemType, topicId, ownershipGuard = () => true) {
         const syncGeneration = ++historySyncGeneration;
         const loadGeneration = activeHistoryLoadToken;
@@ -3283,13 +3359,12 @@ export const chatManager = (() => {
         // be mistaken for a file-side deletion when the active id disappears.
         const activeStreamingIdAtRead = streamProjection?.getActiveStreamingMessageId?.() || null;
 
-        // 1. Fetch the latest history from the file
+        const projection = guardProjection(itemId, itemType, topicId);
         let newHistory;
-        if (itemType === 'agent') {
+        try {
             newHistory = await getHistory(itemId, itemType, topicId);
-        } else if (itemType === 'group') {
-            newHistory = await getHistory(itemId, itemType, topicId);
-        }
+            if (!projection.valid()) return;
+        } finally { projection.release(); }
 
         // A file notification may resolve after navigation, a newer sync, or
         // teardown. Only the still-selected conversation may update its view.
@@ -3308,9 +3383,9 @@ export const chatManager = (() => {
         }
 
         const oldHistory = currentChatHistoryRef.get();
-        let historyInMem = [...oldHistory]; // Create a mutable copy to work with
+        const historyInMem = [...oldHistory]; // Create a mutable copy to work with
 
-        const oldHistoryMap = new Map(oldHistory.map(msg => [msg.id, msg]));
+        const oldHistoryIds = new Set(oldHistory.map(msg => msg.id));
         const newHistoryMap = new Map(newHistory.map(msg => [msg.id, msg]));
         const activeStreamingId = streamProjection?.getActiveStreamingMessageId?.() || null;
         const protectedStreamingIds = new Set(
@@ -3320,7 +3395,8 @@ export const chatManager = (() => {
         // --- Perform UI and Memory updates ---
 
         // 2. Handle DELETED and MODIFIED messages
-        for (const oldMsg of oldHistory) {
+        for (let index = 0; index < oldHistory.length; index++) {
+            const oldMsg = oldHistory[index];
             if (protectedStreamingIds.has(oldMsg.id)
                 || (oldMsg.isThinking && oldMsg.admissionToken && !newHistoryMap.has(oldMsg.id))) {
                 continue; // Active local placeholders are not file-side deletions.
@@ -3344,69 +3420,52 @@ export const chatManager = (() => {
             if (!newMsgData) {
                 // Message was DELETED from the file
                 messageRenderer.removeMessageById(oldMsg.id, false); // Update UI
-                const indexToRemove = historyInMem.findIndex(m => m.id === oldMsg.id);
-                if (indexToRemove > -1) {
-                    historyInMem.splice(indexToRemove, 1); // Update Memory
-                }
+                historyInMem[index] = null;
             } else {
                 if (isPendingGroupUserMessage) {
                     groupRenderer?.acknowledgePendingUserMessage?.(oldMsg.id);
                 }
                 // Message exists, check for MODIFICATION
                 if (!equalHistoryJson(oldMsg.content, newMsgData.content)) {
-                    if (typeof messageRenderer.updateMessageContent === 'function') {
-                        messageRenderer.updateMessageContent(oldMsg.id, newMsgData.content); // Update UI
-                    }
-                    }
+                    messageRenderer.updateMessageContent?.(oldMsg.id, newMsgData.content);
+                }
                 if (oldMsg.attachments?.length || newMsgData.attachments?.length) {
                     const refreshed = messageRenderer.refreshMessageAttachments?.(newMsgData);
                     if (refreshed) {
                         await refreshed;
-                        if (!isSyncCurrent()) return;
+                        if (!isSyncCurrent() || deferWhileEditing()) return;
                     }
                 }
                 // Durable metadata can change without changing rendered text.
-                const indexToUpdate = historyInMem.findIndex(m => m.id === oldMsg.id);
-                if (indexToUpdate > -1) historyInMem[indexToUpdate] = newMsgData;
+                historyInMem[index] = newMsgData;
             }
         }
 
         // 3. Handle ADDED messages
-        let messagesWereAdded = false;
         for (const newMsg of newHistory) {
-            if (!oldHistoryMap.has(newMsg.id)) {
+            if (!oldHistoryIds.has(newMsg.id)) {
                 // Hand over the owned temporary bubble before rendering the
                 // same accepted identity delivered by the history watcher.
                 const pending = pendingUserProjections.get(newMsg.id);
                 if (pending?.agentId === itemId && pending.itemType === itemType && pending.topicId === topicId) pending.promote(newMsg);
                 if (itemType === 'group') groupRenderer?.acknowledgePendingProjection?.(newMsg.id, itemId, topicId);
-                // Message was ADDED
-                messageRenderer.renderMessage(newMsg, true); // Update UI (true = don't modify history ref inside)
-                historyInMem.push(newMsg); // Update Memory
-                messagesWereAdded = true;
+                // Initial rendering mounts synchronously. Publish the same batch
+                // before yielding so a newer snapshot can retract these rows.
+                messageRenderer.renderMessage(newMsg, true);
+                historyInMem.push(newMsg);
             }
         }
 
-        // 4. If messages were added or removed, the order might be wrong. Re-sort.
-        // Also ensures the streaming message (if any) is at the very end.
-        historyInMem.sort((a, b) => {
-            if (protectedStreamingIds.has(a.id)) return 1;
-            if (protectedStreamingIds.has(b.id)) return -1;
-            return a.timestamp - b.timestamp;
-        });
+        // The repository delivers Core ordinal order or native durable array
+        // order. An active stream owns its body, not its committed position.
+        const durableOrder = new Map(newHistory.map((message, index) => [message.id, index]));
+        const orderedHistory = historyInMem.filter(message => message !== null);
+        const floor = id => durableOrder.get(id) ?? (newHistory.length + Number(protectedStreamingIds.has(id)));
+        orderedHistory.sort((a, b) => floor(a.id) - floor(b.id));
 
-        // 5. Commit the fully merged and sorted history back to the ref. This is the new source of truth.
-        currentChatHistoryRef.set(historyInMem);
-
-        // If messages were added, the DOM order might be incorrect. A full re-render is safest
-        // but can cause flicker. For now, we accept this as the individual DOM operations
-        // are faster. A subsequent topic load will fix any visual misordering.
-        if (messagesWereAdded) {
-             console.log('[Sync] New messages were added. DOM might require a refresh to be perfectly ordered.');
-        }
+        currentChatHistoryRef.set(orderedHistory);
+        orderRenderedHistory(elements.chatMessagesDiv, orderedHistory);
     }
-
-
 
     async function dispose() {
         if (disposed) return;

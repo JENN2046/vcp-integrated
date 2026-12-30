@@ -396,3 +396,10 @@ test('paired settings hide obsolete HTTP fields and preserve their stored values
     assert.equal(f.calls.save.length,1);
     assert.equal(f.owner.get().vcpServerUrl,'https://old.invalid');
 });
+
+test('F10 Core connection card explains history and the two independent transfers',async t=>{
+    const f=await fixture(t);
+    const copy=f.get('section-server-connection').querySelector('[data-vcp-settings-card="core-connection"] .vcp-settings-card-description').textContent;
+    t.diagnostic(copy);
+    for(const fact of ['主聊','正式分叉','保存','授权','同步','远程 Core','本机 Core','云端模型','发送'])assert.ok(copy.includes(fact),fact);
+});

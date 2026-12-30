@@ -295,15 +295,16 @@ function initialize(options = {}) {
 
 async function processToolCall(args, scope, core) {
     const topicId = args.topic_id || args.topicId || args.TopicId;
-    return executeTopicMemo({ ...args, topic_id: topicId }, { vchatDataDir: coreMemory?.root, core, desktopMemory: coreMemory, currentTopicId: scope?.vcpContext?.topicId });
+    return executeTopicMemo({ ...args, topic_id: topicId }, { vchatDataDir: coreMemory?.root, core, desktopMemory: coreMemory, currentTopicId: scope?.vcpContext?.topicId, currentOwner: scope?.vcpContext?.agentId });
 }
 
-async function executeTopicMemo(args = {}, { vchatDataDir, core, desktopMemory, currentTopicId } = {}) {
+async function executeTopicMemo(args = {}, { vchatDataDir, core, desktopMemory, currentTopicId, currentOwner } = {}) {
     const VchatDataURL = vchatDataDir || path.join(__dirname, '..', '..', '..', 'AppData');
     const command = args.command || (args.topic_id ? 'GetTopicContent' : 'ListTopics');
-    const hasExplicitOwner = Boolean(args.maid || args.group);
-    const maidName = args.maid || args.group || args.query;
-    const topicId = args.topic_id;
+    const hasExplicitOwner = Boolean(args.target_maid || args.maid || args.group);
+    if (args.group && (args.maid || args.target_maid)) throw new Error('请只指定一个查询主体。');
+    const maidName = args.target_maid || args.maid || args.group || args.query;
+    let topicId = args.topic_id;
 
     if (!['ListTopics', 'OutlineTopic', 'SearchTopic', 'GetTopicContent'].includes(command)) {
         throw new Error(`未知的指令: ${command}，支持的指令: ListTopics, OutlineTopic, SearchTopic, GetTopicContent`);
@@ -316,14 +317,42 @@ async function executeTopicMemo(args = {}, { vchatDataDir, core, desktopMemory, 
     const formal = Boolean(authority) && (Boolean(core) || formalAgent !== undefined);
     let agentInfo = formal ? formalAgent : null;
     if (!formal && maidName && !(command !== 'ListTopics' && topicId && !hasExplicitOwner)) {
-        agentInfo = await findAgentInfo(VchatDataURL, maidName);
+        agentInfo = await findAgentInfo(VchatDataURL, maidName,
+            args.group ? 'group' : hasExplicitOwner ? 'agent' : undefined);
     }
-    if (!formal && !agentInfo && command !== 'ListTopics' && topicId) {
+    if (formal && args.group !== undefined) throw new Error('群组不能通过个人话题地址读取。');
+    if (!formal && !hasExplicitOwner && !agentInfo && command !== 'ListTopics' && topicId) {
         agentInfo = await findOwnerByTopicId(VchatDataURL, topicId);
     }
     if (!agentInfo) {
         if (!maidName) throw new Error("请求中缺少 'maid' 参数。");
         throw new Error(`未找到名为 "${maidName}" 的Agent或群组。`);
+    }
+
+    if (formal) {
+        // Resolve only inside the already authorized owner. Old Core servers
+        // only send id, while current servers also supply the native topicId.
+        const topics = agentInfo.topics.map(t => t.topicId ? { ...t, sharedId: t.id, id: t.topicId } : t);
+        agentInfo = { ...agentInfo, topics };
+        const unique = id => {
+            if (!id) return null;
+            const hits = topics.filter(t => t.id === id || t.sharedId === id);
+            if (hits.length !== 1) return null;
+            if (/^local_[a-f0-9]{64}$/.test(id) && hits[0].sharedId && hits[0].sharedId !== id) return null;
+            return hits[0];
+        };
+        if (command === 'ListTopics') {
+            const active = unique(currentTopicId);
+            currentTopicId = active && (active.sharedId === currentTopicId || currentOwner === agentInfo.uuid)
+                ? active.id : undefined;
+        } else {
+            const target = unique(topicId);
+            if (!target) {
+                core?.unavailable?.();
+                throw new Error('话题不可用，请先用 ListTopics 核对可读 ID。');
+            }
+            topicId = target.id;
+        }
     }
 
     if (command === 'ListTopics') {
@@ -332,10 +361,8 @@ async function executeTopicMemo(args = {}, { vchatDataDir, core, desktopMemory, 
     }
 
     if (!topicId) throw new Error("请求中缺少 'topic_id' 参数。");
-    if (!formal && !agentInfo.topics.some(t => t && t.id === topicId)) {
-        const resolvedOwner = await findOwnerByTopicId(VchatDataURL, topicId);
-        if (resolvedOwner) agentInfo = resolvedOwner;
-    }
+    // An explicit owner must never be replaced with another local directory.
+    if (!formal && !agentInfo.topics.some(t => t?.id === topicId)) throw new Error('话题不属于指定归属');
 
     const userName = core?.userName || await findUserName(VchatDataURL);
     const readHistory = formal ? authority.history : null;
@@ -408,26 +435,24 @@ async function loadAllOwners(vchatPath) {
     return owners;
 }
 
-async function findAgentInfo(vchatPath, maidName) {
+async function findAgentInfo(vchatPath, maidName, type) {
     const requested = String(maidName || '').trim();
     const requestedLower = requested.toLowerCase();
-    const owners = await loadAllOwners(vchatPath);
+    const owners = (await loadAllOwners(vchatPath)).filter(o => !type || o.type === type);
 
-    const exactId = owners.find(o => o.uuid === requested);
-    if (exactId) return exactId;
-
-    const exactName = owners.find(o => o.name.toLowerCase() === requestedLower);
-    if (exactName) return exactName;
-
-    const partial = owners.find(o =>
-        o.name.toLowerCase().includes(requestedLower) || requestedLower.includes(o.name.toLowerCase())
-    );
-    return partial || null;
+    const exactId = owners.filter(o => o.uuid === requested);
+    const exactName = owners.filter(o => o.name.toLowerCase() === requestedLower);
+    const matches = exactId.length ? exactId : exactName.length ? exactName :
+        owners.filter(o => o.name.toLowerCase().includes(requestedLower));
+    if (matches.length > 1) throw new Error('名称对应多个主体，请使用准确 ID。');
+    return matches[0] || null;
 }
 
 async function findOwnerByTopicId(vchatPath, topicId) {
     const owners = await loadAllOwners(vchatPath);
-    return owners.find(o => o.topics.some(t => t && t.id === topicId)) || null;
+    const matches = owners.filter(o => o.topics.some(t => t && t.id === topicId));
+    if (matches.length > 1) throw new Error('话题 ID 归属不唯一，请指定 Agent 或群组');
+    return matches[0] || null;
 }
 
 async function findUserName(vchatPath) {
@@ -446,7 +471,8 @@ async function loadTopicHistory(vchatPath, agentInfo, topicId, readHistory) {
         throw new Error(`未找到 ID 为 "${topicId}" 的话题。可用的话题ID请先使用 ListTopics 指令查询。`);
     }
     if (readHistory) {
-        const history = await readHistory({ agentId: agentInfo.uuid, topicId });
+        const history = await readHistory({ agentId: agentInfo.uuid, topicId: topicInfo.sharedId || topicId,
+            ...(topicInfo.sharedId && { nativeTopicId: topicId }) });
         if (!Array.isArray(history)) throw new Error('CORE_HISTORY_OFFLINE_UNAVAILABLE');
         return { topicInfo, history };
     }
@@ -488,7 +514,8 @@ async function listTopics(agentInfo, options = {}, currentTopicId) {
     if (queryText) {
         items = items.filter(t =>
             String(t.name || '').toLowerCase().includes(queryText) ||
-            String(t.id || '').toLowerCase().includes(queryText)
+            String(t.id || '').toLowerCase().includes(queryText) ||
+            String(t.sharedId || '').toLowerCase().includes(queryText)
         );
     }
 

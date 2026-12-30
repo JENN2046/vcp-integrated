@@ -97,8 +97,12 @@ function inventory(pm, target, bindings, owner) {
         const plugin = pm.getPlugin(name);
         if (!plugin || pm.toolAvailability(plugin).issue) continue;
         if (!history && name!=='TopicSponsor' && pm._toolBinding(plugin)!==bindings?.[name]) continue;
-        if (plugin.isDistributed && !history && name!=='TopicSponsor' && (!plugin.registrationId ||
-            !pm.webSocketServer?.matchesCoreDesktop?.(plugin.serverId,target))) continue;
+        if (plugin.isDistributed && !history && name!=='TopicSponsor') {
+            if (!plugin.registrationId) continue;
+            if (pm.assertTarget) {
+                try { pm.assertTarget(name); } catch { continue; }
+            } else if (!pm.webSocketServer?.matchesCoreDesktop?.(plugin.serverId,target)) continue;
+        }
         if (name==='TopicSponsor' && !execution.currentCoreSponsor()) continue;
         tools.push(name);
         const guide=usage(plugin);
@@ -133,7 +137,7 @@ function forOwner(core, owner) {
         } : null;
         // FC supplies its own ToolQuery catalog and on-demand command help.
         if (!config.executionPolicy?.hostedNativeFc) {
-            try { data.resources=inventory(pm,target,config.toolBindings,owner); } catch { data.resources=null; }
+            try { data.resources=inventory(pm.requestToolScope?.() || pm,target,config.toolBindings,owner); } catch { data.resources=null; }
         }
         return data;
     };

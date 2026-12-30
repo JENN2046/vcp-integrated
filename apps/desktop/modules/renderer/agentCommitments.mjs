@@ -298,6 +298,10 @@ export function agentCommitments(container,api,refresh) {
             box.append(element('p',!activity.enabled?'开启后按本人权限自主活动，可查公开资料并给当前单聊留言。':
                 '沿用本人权限。公开资料'+(activity.web?'可用':'未启用')+'，主动留言'+(activity.contact?'已启用':'未启用')+'。'));
             if(activity.lastAt)box.append(element('p','上次活动 '+fmt(activity.lastAt)));
+            if(activity.receipt?.decision)box.append(element('p','上次选择 · '+activity.receipt.decision));
+            for(const action of activity.receipt?.actions||[])
+                box.append(element('p',[action.name,action.target,action.label].join(' · ')));
+            if(activity.next)box.append(element('p','下一步 · '+activity.next));
             panel.append(box);
         }
         if(data.observerOnly)panel.append(element('p','本机可查看长期责任进度。请在已绑定的签署设备上管理长期责任。'));

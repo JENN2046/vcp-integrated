@@ -40,6 +40,22 @@ async function readCoreContext(input, { workspace, selection, canvas, chartServi
     }
     for (const selector of workspaces) {
         if (typeof selector !== 'string' || !/^\{\{VCPChatWorkSpace(?::[^{}\r\n]{1,200})?\}\}$/.test(selector)) throw unavailable();
+        // Only the unnamed selector is optional. Report bounded facts without
+        // exposing paths, aliases, raw errors or automatically selecting a root.
+        if (selector === '{{VCPChatWorkSpace}}' && workspace.getActiveWorkspaceId) {
+            let hint;
+            if (workspace.getPromptSettings?.().enabled === false) hint = '桌面已关闭工作区上下文';
+            else if (!workspace.getActiveWorkspaceId()) {
+                const roots = workspace.list();
+                hint = !roots.length ? '桌面没有登记工作区' : roots.some(r => r.enabled)
+                    ? '已启用工作区，当前未选择。可在输入框工作区菜单选择；未选择不表示工程不可用'
+                    : '已登记的工作区均未启用';
+            }
+            if (hint) {
+                result.workspaces.push('[VCPChat ' + hint + ']');
+                continue;
+            }
+        }
         const value = await workspace.expandPlaceholders(selector);
         if (typeof value !== 'string' || !value.startsWith('[VCPChat 工作区: ')) throw unavailable();
         result.workspaces.push(value);
