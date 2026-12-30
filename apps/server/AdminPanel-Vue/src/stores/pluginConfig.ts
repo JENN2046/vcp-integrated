@@ -464,12 +464,18 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
       }).catch(() => ({ state: 'unknown' as const }))
       if (pluginData.value !== current) return
       const state = result?.state ?? 'unknown'
-      const message = {
+      let message = {
         loaded: '配置已保存，Core 已加载该版本。',
         pending: '配置已保存，尚未确认加载。请先核对插件状态。',
         rejected: '配置未获受理，请检查配置和插件状态。',
         unknown: '未能确认本次保存结果，请先回读配置，勿重复提交。'
       }[state]
+      if (result && 'scope' in result && result.scope) {
+        const { savedCount, activeCount, matches } = result.scope
+        const active = activeCount == null ? '当前加载范围待核对' :
+          `当前加载 ${activeCount} 个目录，${matches ? '范围一致' : '范围不一致，旧授权可能仍在使用'}`
+        message = `已保存 ${savedCount} 个目录。${active}。${state === 'pending' ? '配置版本加载待核对。' : ''}`
+      }
       statusType.value = state === 'loaded' ? 'success' : state === 'rejected' ? 'error' : 'info'
       statusMessage.value = message
       showMessage(message, statusType.value === 'info' ? 'warning' : statusType.value)

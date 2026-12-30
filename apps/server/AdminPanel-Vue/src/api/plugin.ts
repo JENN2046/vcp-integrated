@@ -31,6 +31,16 @@ function invalidatePluginListCache(): void {
   pluginListInflight = null;
 }
 
+type ScopeStatus = {
+  savedCount: number;
+  activeCount: number | null;
+  matches: boolean | null;
+};
+type ConfigReceipt = {
+  state: 'loaded' | 'pending' | 'unknown' | 'rejected';
+  scope?: ScopeStatus;
+};
+
 export const pluginApi = {
   async getPlugins(
     uiOptions: RequestUiOptions = DEFAULT_READ_UI_OPTIONS,
@@ -83,7 +93,7 @@ export const pluginApi = {
     pluginName: string,
     content: string,
     uiOptions: RequestUiOptions = {}
-  ): Promise<{state: 'loaded' | 'pending' | 'unknown' | 'rejected'}> {
+  ): Promise<ConfigReceipt> {
     const url = `/admin_api/plugins/${encodeURIComponent(pluginName)}`;
     const configRevision = crypto.randomUUID();
     try {
@@ -98,12 +108,14 @@ export const pluginApi = {
       invalidatePluginListCache();
     }
     try {
-      const current = await requestWithUi<{savedRevision?: string; loadedRevision?: string}>(
+      const current = await requestWithUi<{savedRevision?: string; loadedRevision?: string; scope?: ScopeStatus}>(
         { url: url + "/config-status", retry: {maxRetries: 0} },
         { showLoader: false, suppressErrorMessage: true }
       );
       if (current.savedRevision === configRevision) {
-        return {state: current.loadedRevision === configRevision ? 'loaded' : 'pending'};
+        const loaded = current.loadedRevision === configRevision &&
+          (!current.scope || current.scope.matches === true);
+        return {state: loaded ? 'loaded' : 'pending', scope: current.scope};
       }
     } catch {
       // The original request may have committed. Never issue a second POST.

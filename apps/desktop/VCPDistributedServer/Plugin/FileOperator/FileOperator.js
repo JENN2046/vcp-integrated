@@ -12,7 +12,7 @@ const fileKit = require('../../shared/fileKit');
 // Load environment variables with fallback chain: config.env → .env → defaults
 // 本插件以 direct 方式运行在宿主进程内，与其他插件共用 process.env，
 // 因此配置只解析给本插件读取，不写入 process.env。
-// 与原 dotenv.config() 一致，进程环境中已有的同名变量优先于文件中的值。
+// 目录授权遵循显式配置，其余设置保留进程环境优先级。
 const dotenv = require('dotenv');
 const configEnv = require('../../pluginState.cjs').readPluginConfigSync(__dirname);
 const dotEnvPath = path.join(__dirname, '.env');
@@ -31,7 +31,10 @@ function getConfigValue(key) {
 // Configuration
 const CANVAS_DIRECTORY = path.join(__dirname, '..', '..', '..', 'AppData', 'Canvas');
 const { fileScope, fileRequest, itemResult } = require('@vcp/core-rules/file-operations');
-const scope = fileScope(getConfigValue('ALLOWED_DIRECTORIES'));
+// A saved profile is authoritative even when the operator clears the grant.
+// Inherited directories are a fallback only before this plugin is configured.
+const scope = fileScope(configEnv === undefined
+  ? getConfigValue('ALLOWED_DIRECTORIES') : (fileConfig.ALLOWED_DIRECTORIES ?? ''));
 const ALLOWED_DIRECTORIES = scope.directories;
 const MAX_FILE_SIZE = parseInt(getConfigValue('MAX_FILE_SIZE')) || 20971520; // 20MB default
 const MAX_DIRECTORY_ITEMS = parseInt(getConfigValue('MAX_DIRECTORY_ITEMS')) || 1000;

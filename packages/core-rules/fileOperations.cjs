@@ -83,4 +83,14 @@ async function fileRequest(request, processRequest) {
     result.items = items;
     return result;
 }
-module.exports = { fileScope, commands, itemResult, fileRequest, isRead: command => reads.has(command) };
+// Report only the comparison to administrators, never directory paths.
+function compareFileScopes(saved, active) {
+    return {
+        savedCount: saved.directories.length,
+        savedState: saved.state,
+        activeState: active?.state ?? 'unknown',
+        activeCount: active?.directories?.length ?? null,
+        matches: active ? saved.revision === active.revision : null
+    };
+}
+module.exports = { fileScope, compareFileScopes, commands, itemResult, fileRequest, isRead: command => reads.has(command) };

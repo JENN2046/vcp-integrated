@@ -210,6 +210,7 @@ async function refreshPlugins() {
         setNotice('');
         renderPlugins();
         showToast(`已扫描 ${allPlugins.length} 个插件`, 'success');
+        return allPlugins;
     } catch (error) {
         setNotice(`扫描插件失败：${error.message}`, true);
         els.pluginGroups.innerHTML = `<div class="empty-state">扫描插件失败：${escapeHtml(error.message)}</div>`;
@@ -510,6 +511,19 @@ function handlePluginListClick(event) {
     }
 }
 
+function showFileScope(plugin) {
+    const note = document.getElementById('file-scope-note');
+    if (!note) return;
+    note.hidden = plugin?.folderName !== 'FileOperator';
+    if (note.hidden) return;
+    const scope = plugin.scopeStatus;
+    const saved = {ready: `已保存 ${scope?.savedCount} 个目录`, invalid: '已保存的目录无效',
+        empty: '已保存空范围', unconfigured: '尚未配置目录'}[scope?.savedState] || '保存范围待核对';
+    const active = scope?.matches === true ? '本机加载范围与保存值一致'
+        : scope?.matches === false ? '本机仍加载其他范围，旧目录可能仍可用' : '当前加载范围待核对';
+    note.textContent = `${saved}。${active}。保存后须完全退出并重启 VCPChat，再核对生效范围。留空不授权。`;
+}
+
 function openPluginModal(folderName) {
     const plugin = allPlugins.find(item => item.folderName === folderName);
     if (!plugin) return;
@@ -524,6 +538,7 @@ function openPluginModal(folderName) {
     els.modalSubtitle.textContent = `${plugin.relativePath} · ${plugin.enabled ? '已启用' : '已禁用'}${pendingRestart ? ' · 重启后生效' : ''}`;
     els.manifestEditor.value = JSON.stringify(manifest, null, 2);
     els.envEditor.value = plugin.configEnvContent || '';
+    showFileScope(plugin);
     els.togglePluginBtn.textContent = plugin.enabled ? '禁用插件' : '启用插件';
     // 应用功能模块的清单随应用发布，只能启停
     const isFeature = plugin.source === 'feature';
@@ -610,7 +625,9 @@ async function saveCurrentManifest() {
 }
 
 async function saveCurrentEnv() {
-    if (!currentEditingPlugin) return;
+    if (!currentEditingPlugin || els.saveEnvBtn?.disabled) return;
+    const editing = currentEditingPlugin;
+    if (els.saveEnvBtn) els.saveEnvBtn.disabled = true;
 
     try {
         if (!api?.pluginManagerSaveConfigEnv) {
@@ -626,10 +643,18 @@ async function saveCurrentEnv() {
             throw new Error(result?.error || '保存失败');
         }
 
-        showToast(result.restartRequired ? '插件配置已保存，重启后生效' : 'config.env 已保存', 'success');
-        await refreshPlugins();
+        const refreshed = await refreshPlugins();
+        if (editing !== currentEditingPlugin) return;
+        if (editing.folderName === 'FileOperator') {
+            showFileScope(refreshed?.find(item => item.folderName === 'FileOperator') || {folderName:'FileOperator'});
+            showToast('目录配置已保存。请完全退出并重启 VCPChat，再核对加载范围。', 'success');
+        } else {
+            showToast(result.restartRequired ? '插件配置已保存，重启后生效' : 'config.env 已保存', 'success');
+        }
     } catch (error) {
-        showToast(`保存 config.env 失败：${error.message}`, 'error');
+        showToast('未确认配置保存结果，请先刷新核对，勿重复提交。', 'error');
+    } finally {
+        if (els.saveEnvBtn && editing === currentEditingPlugin) els.saveEnvBtn.disabled = false;
     }
 }
 

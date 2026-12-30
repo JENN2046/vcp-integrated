@@ -164,4 +164,11 @@ function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profil
     return { read, update, profileRoot };
 }
 
-module.exports = { createPluginState, bindPackagedProfile, readPluginConfigSync, readReleaseManifestSync, packagedPluginReports };
+function fileScopeStatus(record, active) {
+    if (record.folderName !== 'FileOperator' || record.manifest?.name !== 'FileOperator') return;
+    const {fileScope, compareFileScopes} = require('@vcp/core-rules/file-operations');
+    const saved = require('dotenv').parse(record.configEnvContent).ALLOWED_DIRECTORIES;
+    return compareFileScopes(fileScope(saved ?? (record.hasConfigEnv ? '' : undefined)), active);
+}
+
+module.exports = { fileScopeStatus, createPluginState, bindPackagedProfile, readPluginConfigSync, readReleaseManifestSync, packagedPluginReports };

@@ -115,7 +115,12 @@ module.exports = function(options) {
             const local = active && !active.isDistributed && active.basePath === record.pluginPath;
             const savedRevision = record.managedState?.configRevision ?? null;
             const loadedRevision = local ? pluginManager.loadedConfigRevision?.(active) ?? null : null;
-            res.json({ savedRevision, loadedRevision });
+            const saved = localScope({ ...record.manifest, basePath: record.pluginPath }, () =>
+                nativePluginState.parseConfig(record.managedState?.configText ?? '', record.manifest));
+            const current = saved && local && pluginManager._getPluginConfig
+                ? localScope(active, () => pluginManager._getPluginConfig(active)) : undefined;
+            const scope = saved && require('@vcp/core-rules/file-operations').compareFileScopes(saved, current);
+            res.json({ savedRevision, loadedRevision, scope });
         } catch {
             res.status(503).end();
         }
@@ -128,10 +133,12 @@ module.exports = function(options) {
         const scope = localScope({ ...record.manifest, basePath: record.pluginPath },
             () => nativePluginState.parseConfig(body.content, record.manifest));
         if (scope?.state === 'invalid') return null;
+        // Removing the directory key in a managed save is an explicit revocation.
+        const content = scope?.state === 'unconfigured' ? body.content + '\nALLOWED_DIRECTORIES=' : body.content;
         const configRevision = body.configRevision ?? require('node:crypto').randomUUID();
         if (typeof configRevision !== 'string' ||
             !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(configRevision)) return null;
-        return { configText: body.content, configRevision };
+        return { configText: content, configRevision };
     }));
     router.post('/plugins/:pluginName/description', manage(body =>
         typeof body.description === 'string' ? { description: body.description } : null));

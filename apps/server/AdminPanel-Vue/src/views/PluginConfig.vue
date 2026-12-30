@@ -56,6 +56,9 @@
 
         <PluginJevDeclaration :declaration="pluginData.manifest.jev" />
 
+        <p v-if="!isDistributedPlugin && pluginData.manifest.configSchema?.ALLOWED_DIRECTORIES" class="config-warning">
+          目录留空不授权。保存后请核对实际加载的范围。加载前，旧目录仍可能可用。
+        </p>
         <div v-if="isDistributedPlugin" class="config-warning">
           <div class="warning-content">
             <h3>在提供工具的设备上管理此插件</h3>
