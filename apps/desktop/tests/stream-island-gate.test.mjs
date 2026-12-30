@@ -283,7 +283,11 @@ test('projection never mounts partial island styles or scripts, then flushes eac
             assert.equal(f.state().islandGateTimer, null);
             f.append(`</${tag}>`);
             f.frame();
-            assert.ok(f.root.querySelector(tag), `closed ${tag} flushes without cooldown`);
+            if (tag === 'style') assert.ok(f.root.querySelector(tag));
+            else {
+                assert.equal(f.root.querySelector('script'),null);
+                assert.equal(f.root.querySelector('template[data-vcp-isolated-source]').content.querySelector('script').textContent,'unfinished more');
+            }
         }
     } finally { await f.dispose(); }
 });

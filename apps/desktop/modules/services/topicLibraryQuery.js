@@ -6,7 +6,7 @@ const outline = require('./topicOutline');
 const { getTopicCategories, getTopicCategoryInventory } = require('./topicCategories');
 
 const pageSizes = new Set([25, 50, 100]);
-const modes = new Set(['created', 'manual']);
+const modes = new Set(['created', 'manual', 'activity']);
 const states = new Set(['missing', 'invalid', 'stale', 'empty', 'ready', 'history-missing', 'read-error']);
 const ordinary = row => typeof row?.id === 'string' && !row.id.startsWith('sidechat_');
 
@@ -119,7 +119,9 @@ function createTopicLibraryQuery({ historyQueue, topicAuthority }) {
         const pinMap = new Map(pins.filter(entry => Array.isArray(entry) && typeof entry[0] === 'string'
             && Number.isSafeInteger(entry[1]) && entry[1] >= 0));
         const needle = search.trim().toLocaleLowerCase();
-        const ordered = sortTopics(topics, { mode: sortMode, pins: pinMap });
+        const activity = sortMode === 'activity'
+            ? new Map(await historyQueue.getActivityTimes(itemId, topics.map(row => row.id), itemType)) : undefined;
+        const ordered = sortTopics(topics, { mode: sortMode, pins: pinMap, activity });
         const candidates = ordered.filter(row => {
             if (filterSet.size && !filterSet.has(row.categoryId ?? null)) return false;
             if (fromTime == null && untilTime == null) return true;

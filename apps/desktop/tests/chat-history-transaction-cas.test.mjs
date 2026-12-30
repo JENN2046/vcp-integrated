@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -35,10 +35,16 @@ async function loadSaveHandler(itemType, queue) {
     return handler;
 }
 
+async function createQueue(root,itemType) {
+    const dir=path.join(root,itemType==='group'?'AgentGroups':'Agents','owner');
+    await mkdir(dir,{recursive:true});
+    await writeFile(path.join(dir,'config.json'),JSON.stringify({id:'owner',topics:[{id:'topic'},{id:'new-topic'}]}));
+    return new HistoryMutationQueue({userDataDir:path.join(root,'UserData')});
+}
 for (const itemType of ['agent', 'group']) {
     test(`跨权威异步变更保留 CAS 和 IPC 冲突码，不重放、不降级：${itemType}`, async t => {
         const root = await mkdtemp(path.join(os.tmpdir(), 'vcp-transaction-cas-'));
-        const queue = new HistoryMutationQueue({ userDataDir: root });
+        const queue = await createQueue(root,itemType);
         const scope = { itemId: 'owner', itemType, topicId: 'topic' };
         await queue.replace(scope, [{ id: 'original', content: { text: '原始' } }]);
         const handler = await loadSaveHandler(itemType, queue);
@@ -64,7 +70,7 @@ for (const itemType of ['agent', 'group']) {
         const release = deferred();
         let callbackRuns = 0;
         let staleNotifications = 0;
-        second.subscribe(scope, () => { staleNotifications++; });
+        repository.onDidSaveHistory(() => { staleNotifications++; });
         const stale = second.mutate(scope, async history => {
             callbackRuns++;
             entered.resolve();
@@ -74,14 +80,16 @@ for (const itemType of ['agent', 'group']) {
         });
         await entered.promise;
         const winner = await first.mutate(scope, history => [...history, { id: 'new', content: '新消息' }]);
-        assert.equal(winner.localCommitVersion, 1);
+        assert.equal(winner.result.success, true);
+        assert.equal(staleNotifications,1);
+        staleNotifications=0;
         const rejected = assert.rejects(stale, { code: 'HISTORY_CONFLICT' });
         release.resolve();
         await rejected;
         assert.equal(callbackRuns, 1);
         assert.equal(saves, 2, '冲突后不能额外无基线保存或重试');
         assert.equal(staleNotifications, 0);
-        assert.equal(second.getLocalCommitVersion(), 0);
+        assert.equal(second.diagnostics().pendingConversations, 0);
         assert.deepEqual(await read(), [
             { id: 'original', content: { text: '原始' } }, { id: 'new', content: '新消息' },
         ]);
@@ -89,15 +97,15 @@ for (const itemType of ['agent', 'group']) {
             history[0].content.text = '重新确认后的编辑';
             return history;
         });
-        assert.equal(retry.localCommitVersion, 1);
-        assert.notEqual(retry.authorityId, winner.authorityId);
+        assert.equal(retry.result.success,true);
+        assert.equal(retry.history[0].content.text,'重新确认后的编辑');
         assert.equal(staleNotifications, 1);
         assert.deepEqual((await read()).map(message => message.id), ['original', 'new']);
     });
 
     test(`受控填充已创建话题，删除后保存仍拒绝且不复活目录：${itemType}`, async t => {
         const root = await mkdtemp(path.join(os.tmpdir(), 'vcp-transaction-create-'));
-        const queue = new HistoryMutationQueue({ userDataDir: root });
+        const queue = await createQueue(root,itemType);
         const scope = { itemId: 'owner', itemType, topicId: 'new-topic' };
         const handler = await loadSaveHandler(itemType, queue);
         const save = (id, topic, history, options) => handler(null, id, topic, history, options);
@@ -105,6 +113,8 @@ for (const itemType of ['agent', 'group']) {
             getChatHistory: () => queue.read(scope), getGroupChatHistory: () => queue.read(scope),
             saveChatHistory: save, saveGroupChatHistory: save,
         });
+        let notifications=0;
+        repository.onDidSaveHistory(()=>{notifications++;});
         const authority = createChatHistoryMutationAuthority({ repository });
         t.after(async () => {
             await authority.dispose();
@@ -117,7 +127,7 @@ for (const itemType of ['agent', 'group']) {
         assert.deepEqual(await queue.read(scope), [{ id: 'session' }]);
         await queue.run(scope, () => rm(path.dirname(queue.getHistoryPath(scope.itemId, scope.topicId)), { recursive: true }));
         await assert.rejects(authority.replace(scope, [{ id: 'late' }]), /HISTORY_DELETED/);
-        assert.equal(authority.getLocalCommitVersion(), 1);
+        assert.equal(notifications, 1);
         assert.deepEqual(await queue.read(scope), []);
     });
 }

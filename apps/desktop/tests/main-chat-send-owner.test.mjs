@@ -192,9 +192,8 @@ test('active reply with a draft sends to admission instead of interrupting; empt
     assert.deepEqual(calls, ['send', ['interrupt', 'active']]);
 });
 
-test('user Stop freezes the active scope and never waits for cancellation disk ACK before local fallback', async () => {
+test('local Stop freezes the active reply across navigation without clearing queued messages', async () => {
     const events = [];
-    let finishCancellation;
     const selected = ref({ id: 'a', type: 'agent' });
     const topic = ref('t');
     const message = { id: 'active', role: 'assistant', isThinking: true,
@@ -206,7 +205,7 @@ test('user Stop freezes the active scope and never waits for cancellation disk A
         streamProjection: {},
         chatAPI: { topicAdmissionCancelPending(scope) {
             events.push(['cancel-pending', scope]);
-            return new Promise(resolve => { finishCancellation = resolve; });
+            throw new Error('must not cancel unrelated work');
         } },
         getChatManager: () => ({ cancelStreamAdmissionRelay: id => events.push(['cancel-relay', id]) }),
         interruptHandler: { async interrupt(id) {
@@ -220,11 +219,10 @@ test('user Stop freezes the active scope and never waits for cancellation disk A
     assert.equal(await owner.interrupt(), true);
     assert.deepEqual(events, [
         ['cancel-relay', 'active'],
-        ['cancel-pending', { itemType: 'agent', itemId: 'a', topicId: 't' }],
         ['interrupt', 'active'],
         ['local', 'active'],
     ]);
-    finishCancellation({ success: true });
+    assert.equal(owner.getInterruptibleMessage()?.id === 'other', false);
     await Promise.resolve();
     owner.dispose();
 });
@@ -288,4 +286,29 @@ test('composer rail follows the visible stream, not drafts, stale bubbles or bac
     topic.set('B'); check(true);
     owner.dispose();
     assert.equal(classes.size, 0);
+});
+
+test('stale DOM cannot preempt a live reply, paired Stop keeps its exact scope and is coalesced', async () => {
+    const {createSharedStopTarget} = await import('../modules/services/nativeSync/sharedStopTarget.mjs');
+    const topic = ref('one'), calls = [];
+    const owner = createMainChatSendOwner({
+        button: button(), historyRef: ref([{ id:'stale',role:'assistant',isThinking:true }]),
+        selectedItemRef: ref({id:'a',type:'agent'}), topicIdRef:topic,
+        messagesRoot:{querySelector(){throw Error('unexpected DOM fallback');}},
+        streamProjection:{getActiveStreamingMessageId:()=> 'active',
+            getActiveStreamingContext:()=>({agentId:'a',topicId:topic.get()})},
+        getChatManager:()=> null
+    });
+    assert.equal(owner.getInterruptibleMessage().id,'active');
+    const target = createSharedStopTarget({cancelSharedSession:async body=>{
+        calls.push(body); return {success:true};
+    }},owner.setInterruptTarget);
+    const current = {ownerId:'a',ownerType:'agent',topicId:'one'};
+    target.select(current);
+    target.update({topic:current, serverSessions:[{executionId:'running',canCancel:true}]});
+    const stops=[owner.handleAction(),owner.handleAction()];
+    topic.set('two');
+    await Promise.all(stops);
+    assert.deepEqual(calls,[{descriptor:{itemId:'a',itemType:'agent',topicId:'one'},executionId:'running'}]);
+    owner.dispose();
 });

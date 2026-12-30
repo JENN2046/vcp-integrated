@@ -1223,12 +1223,17 @@ async function handleDistributedServerMessage(serverId, message) {
 
             if (pending.server !== distributedServers.get(serverId) || !checkCoreSocket(pending.server.ws)) break;
             const binding = pending.binding;
+            if (binding?.plugin && pending.server.toolManifests &&
+                pending.server.toolManifests.get(binding.plugin.name) !== binding.plugin) {
+                clearTimeout(pending.timeout);
+                pendingToolRequests.delete(message.data.requestId);
+                pending.reject(new Error('DISTRIBUTED_REGISTRATION_CHANGED_AFTER_DISPATCH'));
+                break;
+            }
             if (binding?.scope) {
                 const receipt = message.data.fileReceipt;
                 if (receipt?.invocationId !== binding.invocationId || receipt.revision !== binding.scope.revision ||
-                    (pending.server.toolManifests
-                        ? pending.server.toolManifests.get(binding.plugin.name)
-                        : pluginManager.getPlugin(binding.plugin.name)) !== binding.plugin) break;
+                    (!pending.server.toolManifests && pluginManager.getPlugin(binding.plugin.name) !== binding.plugin)) break;
                 try { binding.report('desktop', receipt.items, message.data.status); }
                 catch { break; } // Invalid or stale frames cannot consume the pending call.
             }
@@ -1288,25 +1293,26 @@ function toolRegistrationHash({ toolRouteId, nativeSyncRouteId }) {
     return createHash('sha256').update(id).digest('hex');
 }
 
-function bindDistributedTool(toolName, routeHash) {
+function bindDistributedTool(toolName, routeHash, target) {
     if (typeof toolName !== 'string' || !toolName || typeof routeHash !== 'string' || !/^[a-f0-9]{64}$/.test(routeHash)) return null;
     function currentRecipient() {
         const matches = [...distributedServers].filter(([, server]) =>
-            server.ws.readyState === WebSocket.OPEN && server.toolRouteHash === routeHash);
+            server.ws.readyState === WebSocket.OPEN && server.toolRouteHash === routeHash &&
+            (!target || !serverConfig.coreWsAccess || matchesCoreDesktop(server.ws.serverId,target)));
         return matches.length === 1 && (toolName === 'internal_core_context' ? matches[0][1].coreContext : matches[0][1].tools?.includes(toolName)) ? matches[0] : null;
     }
     const recipient = currentRecipient();
     if (!recipient) return null;
     const [id, registered] = recipient;
-    const socket = registered.ws;
+    const socket = registered.ws, manifests = registered.toolManifests;
     return (args, timeout) => executeDistributedTool(id, toolName, args, timeout, server =>
-        server === registered && server.ws === socket && currentRecipient()?.[0] === id);
+        server === registered && server.ws === socket && server.toolManifests === manifests && currentRecipient()?.[0] === id);
 }
 
 async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, acceptsServer, signal, binding) {
     signal?.throwIfAborted();
     // 优先从插件 manifest 获取超时设置
-    const plugin = pluginManager.getPlugin(toolName);
+    const plugin = pluginManager.getPlugin(binding?.routeName || toolName);
     const defaultTimeout = plugin?.communication?.timeout || 180000;
     const effectiveTimeout = timeout ?? defaultTimeout;
 
@@ -1461,6 +1467,18 @@ function findServersByConnectionIp(ip) {
 }
 
 // Use the authenticated Core binding, never a device id from the model.
+// A snapshot of live native registrations, scoped to this Core. Never
+// choose between overlapping connections of one device during reconnect.
+function getCoreDesktopCatalogs(target) {
+    const catalogs = new Map();
+    for (const [id, server] of distributedServers) {
+        const deviceId = server.ws.coreWsBinding?.deviceId;
+        if (deviceId && matchesCoreDesktop(id,{...target,deviceId}))
+            catalogs.set(deviceId,catalogs.has(deviceId) ? null : server.toolManifests);
+    }
+    return catalogs;
+}
+
 function getCoreDesktopManifests(target) {
     const connected = [...distributedServers].filter(([id]) => matchesCoreDesktop(id, target));
     return connected.length === 1 ? connected[0][1].toolManifests : undefined;
@@ -1569,6 +1587,7 @@ module.exports = {
     findServersByReportedIp,
     findServersByConnectionIp,
     getDistributedServerSnapshot,
+    getCoreDesktopCatalogs,
     getCoreDesktopManifests,
     matchesCoreDesktop,
     formatDistributedServerListForPrompt,

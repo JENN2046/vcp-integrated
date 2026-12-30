@@ -109,18 +109,26 @@ function reviewAdvice(value, job) {
     return '请先核实实际结果。解除暂停不会重试请求，也不会撤销已发生的操作。';
 }
 
-// Keep every review in the returned page reachable, even when newer Work
-// (e.g. an independent coordination task) has pushed it below the fold.
+// A delegate may outlive its parent. Keep the report link reachable outside
+// the recent window without automatically exposing additional excerpts.
 function visibleJobs(value, reviews) {
     const recent = value.displayJobs ?? (value.executions || []).slice(0, 5);
     const priority = [...reviews,...(value.executions || []).filter(job=>job.persistence && job.state!=='review_required')];
     const ids = new Set(priority.map(job => job.id));
-    return [...priority, ...recent.filter(job => !ids.has(job.id))];
+    const displayed=[...priority,...recent.filter(job=>!ids.has(job.id))];
+    const visible=new Set(displayed.map(job=>job.id));
+    for(const job of value.executions||[]){
+        if(job.shared && job.nativeTasks?.length && !visible.has(job.id)){
+            displayed.push({...job,nativeTasks:job.nativeTasks.map(({summary,highlight,...task})=>task)});
+            visible.add(job.id);
+        }
+    }
+    return displayed;
 }
 
 // Status stays outside the message list. Explicit local recovery retries only
 // an already accepted projection through the existing snapshot capability.
-export function createNativeExecutionStatus({ container, api, notify, getSelection, getTopicId, subscribeSelection, subscribeHistory, ownerWindow, createObservedFrame, setInterruptTarget, onSharedProjectionSettled, onSharedRuntimeRecovered, onRetryInput, executePreparedShared, onLiveStreamPressure }) {
+export function createNativeExecutionStatus({ container, api, viewId, notify, getSelection, getTopicId, subscribeSelection, subscribeHistory, ownerWindow, createObservedFrame, setInterruptTarget, onSharedProjectionSettled, onSharedRuntimeRecovered, onRetryInput, executePreparedShared, onLiveStreamPressure }) {
     if (!container || typeof api?.getNativeExecutionStatus !== 'function') return { dispose() {} };
     const document = container.ownerDocument;
     const sharedSessionView = createSharedSessionView(container, createObservedFrame, { api, setInterruptTarget, onLiveStreamPressure });
@@ -137,7 +145,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
     refreshBar.append(observed, button);
     panel.append(summary, local, refreshBar, jobs, resultPanel);
     container.before(panel);
-    const responsibilities = (api.manageCommitment || api.abandonSharedSend) && agentCommitments(container,api,refresh);
+    const responsibilities = !viewId && (api.manageCommitment || api.abandonSharedSend) ? agentCommitments(container,api,refresh) : null;
     const workbench = responsibilities?.dock;
     const reviewList = workbench?.ui.requests;
     const signedWork = job => job.responsibilityWork === true || workbench?.ui.isSigned(job);
@@ -163,6 +171,7 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         return item?.id && getTopicId() && ['agent', 'group'].includes(item.type) ? { ownerType: item.type, ownerId: item.id, topicId: getTopicId() } : null;
     };
     function settleSharedFlowlock(value) {
+        if (viewId) return;
         Promise.resolve(ownerWindow?.flowlockManager?.handleSharedSessionStatus?.(value)).catch(error=>console.error('[NativeExecutionStatus] shared Flowlock status failed',error?.code||error?.message));
     }
     function addAbandonControls(row, scope, job) {
@@ -481,8 +490,8 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
                     });
                     item.append(stop);
                 }
-                if (task.resultRef && typeof api.getNativeTaskResult === 'function') {
-                    const read = document.createElement('button'); read.type = 'button'; read.textContent = '查看已核对报告';
+                if ((task.resultRef || (task.archive==='on-demand' && task.state==='unknown')) && typeof api.getNativeTaskResult === 'function') {
+                    const read = document.createElement('button'); read.type = 'button'; read.textContent = task.archive==='on-demand'?'核验并查看报告':'查看已核对报告';
                     read.dataset.nativeSyncFocusKey = `${item.dataset.nativeSyncKey}:report`;
                     read.addEventListener('click', () => {
                         if (target !== jobs) { panel.hidden = false; panel.open = true; }
@@ -544,16 +553,22 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         if (disposed || !scope) return;
         const turn = ++generation;
         let result;
-        try { result = await api.getNativeExecutionStatus(scope.ownerId, scope.ownerType, scope.topicId, refresh); }
+        try { result = await api.getNativeExecutionStatus(scope.ownerId, scope.ownerType, scope.topicId, viewId ? {viewId} : refresh); }
         catch { result = { success: false, error: 'EXECUTION_STATUS_UNAVAILABLE' }; }
         if (disposed || turn !== generation || key(scope) !== key(selection)) return;
         if (result?.success === false) {
-            if (result.error === 'TOPIC_NOT_ALLOWED' || result.error === 'INVALID_EXECUTION_TOPIC') render(null);
+            if (viewId && ['PAIR_REQUIRED','CORE_REMOTE_PAIR_REQUIRED','CORE_WORKSPACE_FORBIDDEN',
+                'CORE_TOPIC_NOT_FOUND','CORE_CONVERSATION_DELETED'].includes(result.error)) {
+                sharedSessionView.select(null);
+                sharedSessionView.select(scope);
+                render(null);
+            } else if (result.error === 'TOPIC_NOT_ALLOWED' || result.error === 'INVALID_EXECUTION_TOPIC') render(null);
             else if (view) render({ ...view, freshness: observedTime(view.observedAt) ? 'last-known' : 'unavailable', connection: 'error', error: { code: result.error } });
         } else if (!result?.enabled || key(result.topic) === key(scope)) render(result);
     }
     async function refresh() {
         const scope = selection;
+        if (viewId) return query(true, scope);
         await query(false, scope);
         if (!disposed && key(scope) === key(selection)) await query(true, scope);
     }
@@ -625,6 +640,8 @@ export function createNativeExecutionStatus({ container, api, notify, getSelecti
         dispose() {
             disposed = true; generation += 1; clearTimeout(historyTimer); clearTimeout(taskTimer);
             offSelection?.(); offHistory?.(); offChange?.();
+            if (viewId && selection) void api.getNativeExecutionStatus(selection.ownerId, selection.ownerType,
+                selection.topicId, {viewId,detach:true}).catch(() => {});
             button.removeEventListener('click', recover);
             ownerWindow?.removeEventListener('focus', recover);
             ownerWindow?.removeEventListener('online', recover);

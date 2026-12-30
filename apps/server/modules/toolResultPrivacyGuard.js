@@ -227,7 +227,32 @@ function sanitizeToolResult(result, rawConfig = {}) {
     return sanitizeValue(result, config, 0, new WeakSet());
 }
 
+// Shared by the trajectory recorder and the optional tool log. Do not
+// apply this diagnostic projection to a live request or a Core receipt.
+const sensitiveField = key => isSensitiveKey(key) || /api[-_]?key|authorization|password|cookie|^vcp_ephemeral_/i.test(key);
+const privacy = normalizeConfig({ enabled: true, preservePrefix: 0, preserveSuffix: 0, minSecretLength: 4 });
+const privateField = '(?:api[-_]?key|[\\w-]*secret|authorization|password|passwd|pwd|credential[s]?|private[-_]?key|bearer|(?:(?:access|refresh|auth)[-_]?)?token|(?:set[-_]?)?cookie)';
+const jsonString = '"(?:\\\\.|[^"\\\\])*"';
+const jsonSecret = new RegExp('("' + privateField + '"\\s*:\\s*)' + jsonString, 'gi');
+const vcpSecret = new RegExp('(^[ \\t]*' + privateField + '[ \\t]*:[ \\t]*「始」)[\\s\\S]*?(「末」|(?![\\s\\S]))', 'gim');
+const bearerSecret = /\bBearer[ \t]+[A-Za-z0-9._~+/=-]+/gi;
+const urlSecret = /\b(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi;
+const querySecret = new RegExp('([?&]' + privateField + '=)[^#&\\s"<>]+', 'gi');
+
+function redactDiagnosticText(text, credential) {
+    if (typeof text !== 'string') return text;
+    if (credential) text = text.replaceAll(credential, '[REDACTED]');
+    return maskString(text, privacy).replace(jsonSecret, '$1"[REDACTED]"')
+        .replace(vcpSecret, '$1[REDACTED]$2')
+        .replace(bearerSecret, 'Bearer [REDACTED]')
+        .replace(urlSecret, '$1[REDACTED]@')
+        .replace(querySecret, '$1[REDACTED]')
+        .replace(/(\/pw=)[^/\s"'<>?#]+(?=\/(?:images?|files?)\/)/gi, '$1[REDACTED]');
+}
+
 module.exports = {
+    sensitiveField,
+    redactDiagnosticText,
     DEFAULT_CONFIG,
     containsProtectedCredentials,
     sanitizeToolResult,

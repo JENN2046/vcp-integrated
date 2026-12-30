@@ -25,9 +25,11 @@ function topicRequest(args,topic,authority) {
         reject(name,'不支持该 command。');
     if (command!=='ListTopics' && !text(topicId)) reject(name,'缺少有效的 topic_id。');
     if (command==='SearchTopic' && !text(args.query)) reject(name,'缺少检索词 query。');
-    const explicit=['maid','group'].filter(key=>Object.hasOwn(args,key));
+    // This adapter reads agent history only. Never reinterpret a group as an agent.
+    if (Object.hasOwn(args,'group')) reject(name,'群组不能通过个人话题地址读取。');
+    const explicit=['maid','target_maid'].filter(key=>Object.hasOwn(args,key));
     for(const key of explicit)selector(args[key],name);
-    if (explicit.length>1 && args.maid!==args.group) reject(name,'请只指定一个查询主体。');
+    if (args.target_maid) return {...args,command,topic_id:topicId,maid:args.target_maid};
     if (!explicit.length) {
         if (topic.ownerType!=='agent' || authority.agentId!==topic.ownerId)
             reject(name,'当前无法确定查询主体，请指定 maid。');

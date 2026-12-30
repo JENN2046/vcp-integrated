@@ -11,6 +11,7 @@ async function run({ stored, visible = stored, change = () => {} }) {
     let durable = structuredClone(stored);
     let saves = 0;
     const service = createContextCompactionService({
+        getExecutionAuthority: () => ({ success: true, kind: 'local' }),
         historyMutationAuthority: createChatHistoryMutationAuthority({
             repository: {
                 getHistory: async () => structuredClone(durable),

@@ -1,3 +1,4 @@
+import { sideChatQueue } from './helpers/side-chat-history.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -17,19 +18,19 @@ const offersRetry = status => status.getAttribute('role') === 'button' && status
 
 async function fixture(t) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-side-draft-'));
-    const topicDir = path.join(directory, 'agent', 'topics', 'child');
+    const topicDir = path.join(directory, 'agent', 'topics', 'sidechat_1_ab');
     await fs.mkdir(topicDir, { recursive: true });
-    await fs.writeFile(path.join(topicDir, 'sidechat-child.json'), JSON.stringify({ schemaVersion: 1, ephemeral: true }));
+    await fs.writeFile(path.join(topicDir, 'sidechat-child.json'), JSON.stringify({ schemaVersion: 1, ephemeral: true, agentId: 'agent', topicId: 'sidechat_1_ab', parentTopicId: 'parent' }));
     const metadataPath = path.join(topicDir, 'sidechat-metadata.json'), backup = metadataPath + '.backup';
     const historyPath = path.join(topicDir, 'history.json');
     const history = [{ id: 'saved', role: 'user', content: 'saved history is independent' }];
     await fs.writeFile(historyPath, JSON.stringify(history));
     const descriptor = { id: 'side', parent: { itemId: 'agent', topicId: 'parent' },
-        child: { itemId: 'agent', topicId: 'child' }, contextMode: 'references-only', draft: 'old draft', references: [] };
+        child: { itemId: 'agent', topicId: 'sidechat_1_ab' }, contextMode: 'references-only', draft: 'old draft', references: [] };
     await fs.writeFile(metadataPath, JSON.stringify(descriptor));
     const trusted = trustedSenderFixture.createTrustedMainSender();
     const handlers = new Map();
-    initialize({ USER_DATA_DIR: directory, mainWindow: trusted.mainWindow,
+    initialize({ USER_DATA_DIR: directory, historyMutationQueue: await sideChatQueue(t, directory), mainWindow: trusted.mainWindow,
         ipcMain: { handle: (name, handler) => handlers.set(name, handler), removeHandler: name => handlers.delete(name) } });
     const dom = new JSDOM('<textarea></textarea><span id="status"></span><button id="badge" hidden></button>', { url: 'https://side-chat.test', storageQuota: 2048 });
     const drafts = createSideChatDraftStore({ getStorage: () => dom.window.localStorage });
@@ -98,7 +99,7 @@ test('a real side metadata write failure is visible and retry saves the current 
     assert.equal(persisted.model, undefined);
     assert.equal(persisted.references, undefined);
     assert.deepEqual(f.drafts.read(f.descriptor).input, { draft: 'my newest unsent work', model: 'new-model', references: f.store.references });
-    assert.equal(persisted.child.topicId, 'child');
+    assert.equal(persisted.child.topicId, f.descriptor.child.topicId);
     await f.owner.flushInputSave();
     assert.equal(f.status.getAttribute('role'), null);
 });

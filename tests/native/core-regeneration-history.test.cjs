@@ -117,6 +117,8 @@ test('an older-redo Work supplies only the prefix to the native request builder'
     const { workId } = f.redo(target);
     const work = f.store.work(workId);
     const service = runInNewContext('({' + testSource.slice(packetStart, packetEnd) + '})', {
+        require: require('node:module').createRequire(require.resolve('../../apps/server/core/service.js')),
+        native: require('../../apps/server/modules/requestExecutionContext'),
         failure: code => Object.assign(Error(code), { code }),
         effectiveRequest: async (history, _config, anchor) => {
             assert.equal(anchor, f.original[0]);
@@ -127,7 +129,7 @@ test('an older-redo Work supplies only the prefix to the native request builder'
         nativePacket: value => value
     });
     Object.assign(service, { store: f.store, desktopContext: { async prompt() {} },
-        runner: { agentAssistant: { expandResults() {} } } });
+        runner: { chat:{config:{}}, agentAssistant: { expandResults() {} } } });
     const config = JSON.parse(work.frozen_config_json);
     assert.deepEqual(await service.buildPacket(topic, work, config), [f.original[0]]);
     f.store.mutateMessage(topic.key, principal, 'edit-race-one', f.original[3],

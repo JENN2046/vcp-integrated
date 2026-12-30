@@ -46,7 +46,9 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal } = {
         ['../agentMood', require('../modules/agentMood.js')],
         ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}],
         ['../services/topicExecutionAuthority', require('../modules/services/topicExecutionAuthority.js')],
-        ['../services/historyMutationQueue', {}], ['./workspaceHandlers', {}], ['./sideChatHandlers', {}],
+        ['../utils/atomicReplace', require('../modules/utils/atomicReplace')],
+        ['@vcp/core-rules/request-envelope', require('@vcp/core-rules/request-envelope')],
+        ['../services/historyMutationQueue', require('../modules/services/historyMutationQueue')], ['./workspaceHandlers', {}], ['./sideChatHandlers', {}],
         // 桌宠没打开时这些钩子全是空操作，用真实模块。
         ['../hostHooks', require('../modules/hostHooks.js')],
     ]);

@@ -9,8 +9,7 @@ const actor = Object.freeze({ kind: 'desktop', principal: 'desktop:personal', so
 const privateOrigin = source => /^(?:order|dws|jso-dingtalk):/.test(source || '');
 const publicTopics = "origin_source NOT LIKE 'order:%' AND origin_source NOT LIKE 'dws:%' AND origin_source NOT LIKE 'jso-dingtalk:%'";
 const localId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
-const localTopicKey = (ownerType, ownerId, topicId) => 'local_' +
-    createHash('sha256').update(JSON.stringify([ownerType, ownerId, topicId])).digest('hex');
+const { localTopicKey, SIDE_CHAT_CHILD_ID } = require('@vcp/native-history-window/topic-identity');
 const signature = value => createHash('sha256').update(stable(value)).digest('hex');
 
 // Native topic creation uses Unix milliseconds. Do not mistake legacy
@@ -41,6 +40,8 @@ class LocalWorkspace {
         const columns = db.prepare('PRAGMA table_info(core_topics)').all();
         if (!columns.some(column => column.name === 'deleted')) db.exec('ALTER TABLE core_topics ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
         if (!columns.some(column => column.name === 'origin_source')) db.exec("ALTER TABLE core_topics ADD COLUMN origin_source TEXT NOT NULL DEFAULT 'personal'");
+        // Snapshot provenance belongs to the child, not its replaceable definition.
+        if (!columns.some(column => column.name === 'branch_json')) db.exec('ALTER TABLE core_topics ADD COLUMN branch_json TEXT');
         if (!columns.some(column => column.name === 'created_at')) {
             // Schema and backfill are one transaction. Never change hashes,
             // versions, tombstones or use the time of migration as creation.
@@ -71,11 +72,27 @@ class LocalWorkspace {
         this.remote.live(subject?.principal || '', permission);
     }
 
+    rename(key, name, version) {
+        if (typeof name !== 'string' || !name.trim() || name.length > 200 || !Number.isSafeInteger(version))
+            throw failure('INVALID_CORE_TOPIC', 400);
+        const row = this.row(this.workspace, key);
+        if (privateOrigin(row.origin_source)) throw failure('CORE_TOPIC_NOT_FOUND', 404);
+        const def = this.definition(row);
+        if (def.name === name) return { id: key, version: row.version };
+        def.name = name;
+        if (!this.db.prepare('UPDATE core_topics SET configuration=?,hash=?,version=version+1 WHERE id=? AND version=? AND deleted=0')
+            .run(JSON.stringify(def), signature(def), key, version).changes) throw failure('CORE_DEFINITION_CHANGED');
+        return { id: key, version: version + 1 };
+    }
+
     async define(key, body, supportsGroup, subject = actor, reauthorize = () => {}) {
         const { ownerType, ownerId, topicId, name, config } = body || {};
         if (!['agent', 'group'].includes(ownerType) || !localId(ownerId) || !localId(topicId) ||
             key !== localTopicKey(ownerType, ownerId, topicId) ||
             typeof name !== 'string' || !name.trim() || name.length > 200) throw failure('INVALID_CORE_TOPIC', 400);
+        if (ownerType==='agent' && SIDE_CHAT_CHILD_ID.test(topicId) &&
+            !this.db.prepare('SELECT 1 FROM core_topics WHERE id=?').get(key))
+            throw failure('LEGACY_SIDE_CHAT_LOCAL_ONLY',400);
         if (ownerType === 'group' && !supportsGroup(config?.group)) throw failure('CORE_GROUP_MODE_NOT_MIGRATED');
         const value = await this.configValidator.normalize({ ownerType }, config);
         reauthorize();
@@ -99,7 +116,7 @@ class LocalWorkspace {
             delete prior.config.tavernRules;
             if (signature(prior) === hash) return { id: key, version: previous.version };
         }
-        if (subject !== actor && previous?.hash !== hash && (body.version ?? 0) !== (previous?.version ?? 0)) {
+        if ((subject !== actor || body.version !== undefined) && previous?.hash !== hash && (body.version ?? 0) !== (previous?.version ?? 0)) {
             throw failure('CORE_DEFINITION_CHANGED');
         }
         const now = Date.now();
@@ -202,6 +219,7 @@ class LocalWorkspace {
     createMobileTopic(subject, requestId, input, resolveSource, copyAttachments) {
         return this.store.command(subject.principal, requestId, { op: 'createTopic', ...input }, () => {
             const source = resolveSource();
+            if (input.branchFrom && privateOrigin(source.origin_source)) throw failure('CORE_BRANCH_SOURCE_NOT_PORTABLE');
             const { owner_type: ownerType, owner_id: ownerId } = source;
             // Inherit the server-owned execution configuration and derive rules from the current authority.
             const config = { ...this.definition(source).config, tavernRules: [] };
@@ -209,9 +227,10 @@ class LocalWorkspace {
             const topicId = `topic_${createdAt}_${randomUUID()}`;
             const key = this.insertTopic(subject, ownerType, ownerId, topicId, input.name, config, createdAt);
             if (!input.branchFrom) return { key, topicId, ownerType, ownerId };
-            const copiedMessages = this.store.copyTopicPrefix(source.id, key, topicId, input.branchFrom,
+            const branch = this.store.copyTopicPrefix(source.id, key, topicId, input.branchFrom,
                 (sourceId, targetId, files) => copyAttachments(sourceId, { key, ownerType, ownerId, topicId: key }, targetId, files));
-            return { key, topicId, ownerType, ownerId, copiedMessages };
+            this.db.prepare('UPDATE core_topics SET branch_json=? WHERE id=?').run(JSON.stringify(branch), key);
+            return { key, topicId, ownerType, ownerId, copiedMessages: branch.count, branch };
         });
     }
 
@@ -262,6 +281,25 @@ class LocalWorkspace {
         return signature(rows.filter(row => !historyDeleted?.get(row.id)).map(row => [row.id, row.version]));
     }
 
+    // Observe committed message activity independently of configuration versions.
+    // No prompt, deleted row, private source or full History enters this projection.
+    desktopActivity(historyDeleted, since) {
+        const rows = this.db.prepare(`SELECT id, (SELECT max(seq) FROM change_log WHERE conversation_id=t.id) AS head
+            FROM core_topics t WHERE deleted=0 AND ${publicTopics} ORDER BY id`).all()
+            .filter(row => !historyDeleted?.get(row.id));
+        const revision = signature(rows.map(row => [row.id,row.head]));
+        if (since === revision) return {revision, unchanged:true};
+        const times = new Map(this.db.prepare(`SELECT conversation_id, max(created_at) AS at FROM messages
+            WHERE conversation_id IN (SELECT value FROM json_each(?))
+            AND deleted=0 AND role IN ('user','assistant') AND checkpoint_json IS NULL
+            AND coalesce(json_extract(history_metadata_json,'$.missingReplyNotice'),0)=0
+            GROUP BY conversation_id`).all(JSON.stringify(rows.map(row=>row.id))).map(row=>[row.conversation_id,row.at]));
+        return {revision,times:rows.map(({id}) => {
+            const at=times.get(id);
+            return [id,at==null ? 0 : Math.max(1,at)];
+        })};
+    }
+
     desktopDirectory(historyDeleted, canConfigure) {
         const displayConfig = config => canConfigure ? config : {
             name: config.name, model: config.model, ...(config.group && {
@@ -274,6 +312,7 @@ class LocalWorkspace {
             const { tavernRules, ...config } = this.configuration({ workspace: this.workspace, key: row.id }, null);
             return {
                 key: row.id, ownerType: row.owner_type, ownerId: row.owner_id, topicId: row.native_topic,
+                ...(row.branch_json && { branch: JSON.parse(row.branch_json) }),
                 name: this.definition(row).name, createdAt: row.created_at,
                 config: displayConfig(config), version: row.version
             };
@@ -290,6 +329,7 @@ class LocalWorkspace {
             const available = execute && config.group?.mode !== 'game';
             return {
                 key: row.id, ownerType: row.owner_type, ownerId: row.owner_id, topicId: row.native_topic,
+                ...(row.branch_json && { branch: JSON.parse(row.branch_json) }),
                 topicName: def.name, createdAt: row.created_at, agentName: config.name, model: config.model, groupMode: config.group?.mode,
                 ...(config.group && { members: config.group.members.map(id => {
                     const member = config.agents.find(agent => agent.id === id);
@@ -328,10 +368,20 @@ class LocalWorkspace {
     }
 
     findAgent(query, historyDeleted) {
-        return this.findAgents(query, historyDeleted)[0] ?? null;
+        const matches = this.findAgents(query, historyDeleted);
+        return matches.length === 1 ? matches[0] : null;
+    }
+
+    // Identity survives deletion and visibility changes. Only test existence
+    // here; the caller must still authorize every returned topic.
+    hasOwnerId(id, type = null) {
+        return Boolean(this.db.prepare(`SELECT 1 FROM core_owners WHERE id=? AND (? IS NULL OR owner_type=?)
+            UNION ALL SELECT 1 FROM core_topics WHERE owner_id=? AND (? IS NULL OR owner_type=?) LIMIT 1`)
+            .get(id, type, type, id, type, type));
     }
 
     findAgents(query, historyDeleted) {
+        const exactId = this.hasOwnerId(query, 'agent');
         const matches = [];
         const ids = this.db.prepare(`SELECT id FROM core_owners WHERE owner_type='agent' AND deleted=0
             UNION SELECT owner_id FROM core_topics WHERE owner_type='agent' AND deleted=0 ORDER BY 1`).all();
@@ -340,10 +390,34 @@ class LocalWorkspace {
             if (owner?.deleted) continue;
             const topics = this.topicRows('agent', id).filter(row => !historyDeleted?.get(row.id));
             const name = owner ? JSON.parse(owner.configuration).name : topics[0] && this.definition(topics[0]).config.name;
-            if (!name || id !== query && !name.includes(query)) continue;
-            matches.push({ name, uuid: id, topics: topics.map(row => ({ id: row.id, name: this.definition(row).name, createdAt: row.created_at })) });
+            if (!name || (exactId ? id !== query : !name.toLowerCase().includes(query.toLowerCase()))) continue;
+            matches.push({ name, uuid: id, topics: topics.map(row => ({ id: row.id, topicId: row.native_topic, name: this.definition(row).name, createdAt: row.created_at })) });
         }
-        return matches;
+        const exact = matches.filter(agent => agent.name.toLowerCase() === query.toLowerCase());
+        return exact.length ? exact : matches;
+    }
+
+    publicTopicMatches(id, args = {}) {
+        // Formal addresses have one meaning even after deletion. For legacy
+        // aliases, include tombstones and groups before deciding uniqueness.
+        const formal = /^local_[0-9a-f]{64}$/.test(id);
+        const matches = this.db.prepare(`SELECT id,owner_id,owner_type,configuration,deleted FROM core_topics WHERE ${publicTopics}
+            AND ${formal ? 'id' : 'native_topic'}=?`).all(id);
+        if (formal && (!matches.length || matches[0].deleted)) return [];
+        if (formal && this.db.prepare(`SELECT 1 FROM core_topics WHERE native_topic=?
+            AND deleted=0 AND ${publicTopics} LIMIT 1`).get(id)) throw failure('TOPIC_SPONSOR_TARGET_AMBIGUOUS');
+        const selectors = [args.target_agent, args.maid, args.target_maid, args.group].filter(x => x !== undefined);
+        if (args.group !== undefined && args.target_type !== undefined && args.target_type !== 'group')
+            throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
+        const type = args.target_type ?? (args.group !== undefined ? 'group' : undefined);
+        const scoped = matches.filter(row => (!type || type === row.owner_type) && selectors.every(name => {
+            if (name === row.owner_id) return true;
+            if (matches.length !== 1 || name !== this.definition(row).config.name) return false;
+            if (row.owner_type !== 'agent') return true;
+            return this.findAgent(name)?.uuid === row.owner_id;
+        }));
+        if (scoped.length > 1) throw failure('TOPIC_SPONSOR_TARGET_AMBIGUOUS');
+        return scoped.filter(row => !row.deleted);
     }
 
     resolveSponsor(source, sourceName, args, senderId = source.ownerId) {
@@ -355,14 +429,12 @@ class LocalWorkspace {
         if (args.source_topic_id !== undefined && ![origin.id, origin.native_topic].includes(args.source_topic_id) ||
             args.sender_id !== undefined && args.sender_id !== senderId ||
             args.sender_name !== undefined && args.sender_name !== sourceName) throw failure('TOPIC_SPONSOR_SOURCE_CHANGED', 403);
-        const matches = this.db.prepare(`SELECT id FROM core_topics WHERE owner_type='agent' AND deleted=0 AND ${publicTopics} AND
-            (id=? OR native_topic=?) ORDER BY id`).all(args.topic_id, args.topic_id).map(({ id }) => this.row(this.workspace, id));
-        const filtered = matches.filter(row => [args.target_agent, args.maid].every(name =>
-            name === undefined || [row.owner_id, this.definition(row).config.name].includes(name)));
-        if (!filtered.length) throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
-        if (filtered.length !== 1) throw failure('TOPIC_SPONSOR_TARGET_AMBIGUOUS');
-        if (filtered[0].id === origin.id) throw failure('TOPIC_SPONSOR_SELF_TARGET');
-        return { target: filtered[0] };
+        if (args.group !== undefined || args.target_type !== undefined && args.target_type !== 'agent')
+            throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
+        const [target] = this.publicTopicMatches(args.topic_id, args);
+        if (!target || target.owner_type !== 'agent') throw failure('TOPIC_SPONSOR_TARGET_NOT_BOUND', 404);
+        if (target.id === origin.id) throw failure('TOPIC_SPONSOR_SELF_TARGET');
+        return { target: this.row(this.workspace, target.id) };
     }
 
     directory(subject, { sharedSpaceId, after = '', limit }) {

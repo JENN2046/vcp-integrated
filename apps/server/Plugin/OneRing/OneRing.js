@@ -647,6 +647,45 @@ function setupHotConfigWatcher() {
         });
 }
 
+// Live rows share the native ring across topics. Keep a one-way reference in
+// its existing nullable column, never a topic name or a copy of the history.
+const { originHash } = execution;
+
+function omitCheckpointRows(selected, origin, frontendSource, dbHistory) {
+    if (origin?.inheritedCoverage?.size)
+        selected = selected.filter(row => !origin.inheritedCoverage.has(row.postContextHash));
+    if (!origin?.covered?.length || !selected.length) return selected;
+    const pending = new Set(selected);
+    // Legacy Live users have the client's millisecond timestamp. Only associate
+    // a legacy reply through its matched user, adjacent row and exact reply second.
+    const legacy = selected.some(row => !row.postContextHash)
+        ? dbHistory.filter(row => !row.postContextHash && row.frontendSource === frontendSource) : [];
+    const keys = new Set(selected.map(row => row.postContextHash).filter(Boolean));
+    const legacyUsers = legacy.filter(row => row.role === 'user').map(row =>
+        ({ row, text: stripOneRingTailTagText(row.content) }));
+    for (let i = origin.covered.length - 1; i >= 0 && pending.size; i--) {
+        const m = origin.covered[i];
+        if (keys.size) {
+            const key = originHash(origin, m.role, m.role === 'assistant' ? m.sourceWorkId : m.id);
+            if (keys.delete(key)) for (const row of pending) {
+                if (row.postContextHash === key) pending.delete(row);
+            }
+        }
+        if (!legacyUsers.length || m.role !== 'user' || !Number.isFinite(m.timestamp)) continue;
+        const timestamp = formatOneRingTimestamp(new Date(m.timestamp), true);
+        const matches = legacyUsers.filter(entry => entry.row.timestamp === timestamp && m.sameText(entry.text));
+        if (matches.length !== 1) continue;
+        const user = matches[0].row;
+        pending.delete(user);
+        const reply = origin.covered[i + 1];
+        const row = legacy.find(item => item.id === user.id + 1);
+        if (row && reply?.role === 'assistant' && reply.sourceWorkId && Number.isFinite(reply.timestamp) &&
+            row.timestamp === formatOneRingTimestamp(new Date(reply.timestamp)) && row.role === 'assistant' &&
+            reply.sameText(row.content)) pending.delete(row);
+    }
+    return selected.filter(row => pending.has(row));
+}
+
 function getOneRingMaxContextBlocks() {
     return hotConfig.maxContextBlocks;
 }
@@ -1041,7 +1080,10 @@ class OneRingPreprocessor {
         const onlyMode = triggerMode.toLowerCase() === 'only' || !!onlyTriggerMatch;
         // Core Live uses the admitted input and native final hook only. An old topic
         // remains available for inference but is never a source of imports or edits.
-        const live = execution.isCoreTurn() && triggerMode.toLowerCase() === 'live';
+        // A fork carries historical input for inference, not a new import.
+        // Use the native admission-only writer without changing patch permission.
+        const declaredLive = execution.isCoreTurn() && triggerMode.toLowerCase() === 'live';
+        const live = declaredLive || !!execution.currentOwnerOrigin(agentName)?.inherited;
         const effectiveTriggerMode = onlyMode && !triggerMode ? 'Only' : triggerMode;
         systemMsg.content = replaceTriggerWithNotice(systemMsg.content, triggerMatch[0], agentName, frontendSource, effectiveTriggerMode);
         if (onlyTriggerMatch) {
@@ -1052,7 +1094,7 @@ class OneRingPreprocessor {
         const maxUnknownRatio = parseFloat(cfg.ONERING_MAX_UNKNOWN_RATIO ?? '0.35');
         // A blank legacy panel field used to be coerced to false. Use the native
         // default only for Live, keeping both explicit false and other roles intact.
-        const allowPatch = cfg.ONERING_ALLOW_CONTEXT_PATCH === '' ? live
+        const allowPatch = cfg.ONERING_ALLOW_CONTEXT_PATCH === '' ? declaredLive
             : String(cfg.ONERING_ALLOW_CONTEXT_PATCH ?? 'true').toLowerCase() !== 'false';
         const maxBlocks = getOneRingMaxContextBlocks();
         const recordOnly = String(cfg.ONERING_RECORD_ONLY ?? 'true').toLowerCase() !== 'false';
@@ -1301,7 +1343,7 @@ class OneRingPreprocessor {
         // ── 5. 跨端历史补全：先基于统一时间线元数据判定注入点，最后再统一写 OneRing 尾标 ──
         if (allowPatch && !onlyMode && !recordOnly) {
             try {
-                patchMessages = this._doHashOnlyTimestampPatch(patchMessages, agentName, frontendSource, maxBlocks, current?.cleanText);
+                patchMessages = this._doHashOnlyTimestampPatch(patchMessages, agentName, frontendSource, maxBlocks, current?.cleanText, live && execution.currentOwnerOrigin(agentName));
                 summaryStats.injected += patchMessages.__oneRingInjectedCount || 0;
             } catch (e) {
                 console.error('[OneRing] Patch error, using timestamped post messages:', e.message);
@@ -1418,7 +1460,7 @@ class OneRingPreprocessor {
      * 将 hash 缺失的块按时间戳合并补入上下文。
      * 不再使用 Levenshtein fuzzy，避免普通补齐路径阻塞主线程或误判轻微编辑。
      */
-    _doHashOnlyTimestampPatch(messages, agentName, frontendSource, maxBlocks, currentText) {
+    _doHashOnlyTimestampPatch(messages, agentName, frontendSource, maxBlocks, currentText, origin) {
         const histMsgs = messages.filter(m => m.role === 'user' || m.role === 'assistant');
         const remaining = Math.max(0, maxBlocks - histMsgs.length);
         if (remaining <= 0) return isOneRingTimeInsertEnabled()
@@ -1479,7 +1521,11 @@ class OneRingPreprocessor {
             ? mergeConversationByOneRingTimestamp(messages)
             : messages;
 
-        const padded = missing.slice(-remaining).map((item) => markOneRingWorkingKey(markOneRingTimelineMeta(markOneRingInjectedFromDb({
+        // Take the native window first. Do not fill freed slots with older rows.
+        const selected = missing.slice(-remaining);
+        const eligible = omitCheckpointRows(selected, origin, frontendSource, dbHistory);
+        if (eligible.length < selected.length) console.log(`[OneRing] checkpoint covered=${selected.length - eligible.length}`);
+        const padded = eligible.map((item) => markOneRingWorkingKey(markOneRingTimelineMeta(markOneRingInjectedFromDb({
             role: item.role,
             content: stripOneRingTailTagText(item.content)
         }), {
@@ -3224,7 +3270,8 @@ class OneRingPreprocessor {
                     return;
                 }
 
-                const updateResult = db.updateMessageById(meta.agentName, responseId, aiText, projectBasePath);
+                const updateResult = db.updateMessageById(meta.agentName, responseId, aiText, projectBasePath,
+                    originHash(execution.currentOwnerOrigin(meta.agentName), 'assistant'));
                 if (!updateResult || updateResult.changes <= 0) {
                     console.warn(`[OneRing] post回复未写入OneRing：retry更新未命中记录 agent=${meta.agentName} frontend=${meta.frontendSource} dbId=${responseId} turn=${meta.turnId || 'none'} textLen=${aiText.length}`);
                     return;
@@ -3250,6 +3297,7 @@ class OneRingPreprocessor {
                 frontendSource: meta.frontendSource,
                 content: aiText,
                 timestamp,
+                postContextHash: originHash(execution.currentOwnerOrigin(meta.agentName), 'assistant'),
                 maxRecords: getOneRingMaxDbRecords(),
             }, projectBasePath);
             const insertedId = Number(result?.lastInsertRowid || 0);
@@ -3294,7 +3342,8 @@ class OneRingPreprocessor {
                     return;
                 }
 
-                const updateResult = db.updateMessageById(meta.agentName, responseId, aiText, projectBasePath);
+                const updateResult = db.updateMessageById(meta.agentName, responseId, aiText, projectBasePath,
+                    originHash(execution.currentOwnerOrigin(meta.agentName), 'assistant'));
                 if (!updateResult || updateResult.changes <= 0) {
                     console.warn(`[OneRing] post回复未写入OneRing：兼容入口retry更新未命中记录 agent=${meta.agentName} frontend=${meta.frontendSource} dbId=${responseId} turn=${meta.turnId || 'none'} textLen=${aiText.length}`);
                     return;
@@ -3319,6 +3368,7 @@ class OneRingPreprocessor {
                 frontendSource: meta.frontendSource,
                 content: aiText,
                 timestamp,
+                postContextHash: originHash(execution.currentOwnerOrigin(meta.agentName), 'assistant'),
                 maxRecords: getOneRingMaxDbRecords(),
             }, projectBasePath);
             const insertedId = Number(result?.lastInsertRowid || 0);
@@ -3361,7 +3411,8 @@ class OneRingPreprocessor {
                     classified.cleanText,
                     nextTimestamp(),
                     threshold,
-                    block.index === newConversationStartUserIndex
+                    block.index === newConversationStartUserIndex,
+                    null // historical blocks are not the current admitted input
                 );
                 if (userResult === 'insert') stats.inserted++;
                 if (userResult === 'update') stats.updated++;
@@ -3463,7 +3514,8 @@ class OneRingPreprocessor {
      * user 发言入库（在 processMessages 内部确认要入库时调用）。
      * 最近同前端 user 块高度相似时执行 UPDATE，避免 retry / 重新发送导致重复写入。
      */
-    async _recordUserMessage(agentName, frontendSource, senderName, cleanText, timestamp, threshold = 0.92, isNewConversationStart = false) {
+    async _recordUserMessage(agentName, frontendSource, senderName, cleanText, timestamp, threshold = 0.92,
+        isNewConversationStart = false, postContextHash = originHash(execution.currentOwnerOrigin(agentName), 'user')) {
         const timing = createOneRingTimingProbe('record-user-message', { agentName, frontendSource });
         try {
             const dbContent = isNewConversationStart
@@ -3471,14 +3523,16 @@ class OneRingPreprocessor {
                 : cleanText;
             timing.mark('prepareDbContent', `cleanLen=${String(cleanText || '').length} dbLen=${String(dbContent || '').length} newStart=${isNewConversationStart}`);
 
-            const recentRows = db.getRecentMessagesByFrontend(agentName, frontendSource, 12, projectBasePath);
+            const recentRows = postContextHash ? [] : db.getRecentMessagesByFrontend(agentName, frontendSource, 12, projectBasePath);
             timing.mark('getRecentMessagesByFrontend', `rows=${recentRows.length}`);
             const recent = recentRows
                 .filter(item => item.role === 'user')
                 .slice(-1)[0];
             timing.mark('filterRecentUser', `hasRecent=${!!recent}`);
 
-            if (recent) {
+            // Similar text cannot identify a Core turn. Keep the native
+            // heuristic only between two unbound legacy records.
+            if (recent && !postContextHash && !recent.postContextHash?.startsWith('core:')) {
                 const sim = await fuzzyPool.similarity(cleanText, recent.content);
                 timing.mark('similarityRecentUser', `sim=${sim.toFixed(4)} cleanLen=${String(cleanText || '').length} recentLen=${String(recent.content || '').length}`);
                 if (sim >= threshold) {
@@ -3492,16 +3546,18 @@ class OneRingPreprocessor {
                 timing.mark('similarityRecentUser', 'skipped=noRecent');
             }
 
-            db.insertMessage(agentName, {
+            const result = db.insertMessage(agentName, {
                 role: 'user',
                 senderName,
                 frontendSource,
+                postContextHash,
                 content: dbContent,
                 timestamp,
                 maxRecords: getOneRingMaxDbRecords(),
             }, projectBasePath);
             timing.mark('insertMessage', `contentLen=${String(dbContent || '').length}`);
             timing.finish('result=insert');
+            if (result?.changes === 0) return 'replay';
             if (debugMode) console.log(`[OneRing] Recorded user message for agent=${agentName}, sender=${senderName}, frontend=${frontendSource}`);
             return 'insert';
         } catch (e) {

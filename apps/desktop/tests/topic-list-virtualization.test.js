@@ -6,14 +6,14 @@ const { JSDOM } = require('jsdom');
 const source = fs.readFileSync('modules/topicListManager.js', 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-async function fixture({ count = 10000, history, config, ownerType = 'agent' } = {}) {
+async function fixture({ count = 10000, history, config, ownerType = 'agent', api = {} } = {}) {
     const dom = new JSDOM(`<!doctype html><body>
         <aside class="sidebar active vcp-ui-scope">
             <section id="tabContentTopics" class="sidebar-tab-content active">
                 <div class="topics-header-container">
                     <button id="nextUiCreateTopicBtn"></button><button id="nextUiManageTopicsBtn"></button>
                     <button id="nextUiTopicSearchTrigger"></button><button id="nextUiTopicSearchClose"></button>
-                    <input id="topicSearchInput">
+                    <button id="topicSortMode"></button><input id="topicSearchInput">
                 </div>
                 <div class="sidebar-list-scroll"><ul id="topicList" class="topic-list"></ul></div>
                 <div class="next-ui-topic-manage-panel"></div>
@@ -21,7 +21,7 @@ async function fixture({ count = 10000, history, config, ownerType = 'agent' } =
                 <button id="nextUiSelectAllTopicsBtn"><span class="vcp-ui-icon"></span></button>
                 <button id="nextUiDeleteTopicsBtn"></button><button id="nextUiExitTopicManageBtn"></button>
             </section>
-        </aside></body>`, { runScripts: 'outside-only', pretendToBeVisual: true });
+        </aside></body>`, { url: 'https://vcpchat.local/main.html', runScripts: 'outside-only', pretendToBeVisual: true });
     const { window } = dom;
     const doc = window.document;
     const panel = doc.getElementById('tabContentTopics');
@@ -44,6 +44,7 @@ async function fixture({ count = 10000, history, config, ownerType = 'agent' } =
         constructor(element, options) { this.options = options; sorts.push(this); }
         destroy() {}
     };
+    window.eval(fs.readFileSync('modules/shared/topicOrder.js', 'utf8'));
     window.eval(source);
     let configCalls = 0;
     let historyCalls = 0;
@@ -65,7 +66,8 @@ async function fixture({ count = 10000, history, config, ownerType = 'agent' } =
                 return config ? config(selected) : { id: selected.id, topics };
             },
             saveTopicOrder: async (id, ids) => { savedOrder = [...ids]; return { success: true }; },
-            searchTopicsByContent: async () => ({ success: true, matchedTopicIds: [] })
+            searchTopicsByContent: async () => ({ success: true, matchedTopicIds: [] }),
+            ...api
         },
         chatRepository: { getHistory: (...args) => { historyCalls++; return history ? history(...args) : Promise.resolve([]); } },
         refs: {
@@ -413,4 +415,102 @@ test('a queued callback from a disposed subscription cannot refresh a new lifecy
         await f.notify(change); await f.flush();
         assert.equal(f.counts().config, reads + 1);
     } finally { f.close(); }
+});
+
+test('group activity survives a late search reply and superseded list reads cannot publish', async t => {
+    let notify;
+    const search = Promise.withResolvers();
+    const delayed = Promise.withResolvers();
+    let waitForTimes = false;
+    const f = await fixture({ count: 3, ownerType: 'group', api: {
+        onTopicActivityChanged: fn => { notify = fn; },
+        getTopicActivityTimes: async (id, ids, type) => {
+            assert.equal(type, 'group');
+            assert.equal(id, 'agent-a');
+            assert.deepEqual([...ids], ['t0', 't1', 't2']);
+            return waitForTimes ? delayed.promise : [['t0', 1], ['t1', 2], ['t2', 3]];
+        },
+        searchTopicsByContent: () => search.promise
+    } });
+    t.after(f.close);
+    const ids = () => f.rows().map(row => row.dataset.topicId);
+    const bell = f.doc.getElementById('topicSortMode');
+    bell.click();
+    await f.flush();
+    assert.deepEqual(ids(), ['t2', 't1', 't0']);
+    f.doc.getElementById('topicSearchInput').value = 'match';
+    const loading = f.window.topicListManager.loadTopicList();
+    await settle();
+    const event = { itemId: 'agent-a', itemType: 'group', topicId: 't0', time: 5 };
+    notify(event);
+    search.resolve({ success: true, matchedTopicIds: ['t2', 't0'] });
+    await loading;
+    await f.flush();
+    assert.deepEqual(ids(), ['t0', 't2']);
+    notify({ ...event, itemType: 'agent', time: 0 });
+    await f.flush();
+    assert.deepEqual(ids(), ['t0', 't2']);
+    notify({ ...event, time: 0 }); // The last active branch can be deleted.
+    await f.flush();
+    assert.deepEqual(ids(), ['t2', 't0']);
+    f.doc.getElementById('topicSearchInput').value = '';
+    waitForTimes = true;
+    const stale = f.window.topicListManager.loadTopicList();
+    await settle();
+    bell.click();
+    await f.flush();
+    delayed.resolve([['t2', 12]]);
+    await stale;
+    await f.flush();
+    assert.deepEqual(ids(), ['t0', 't1', 't2']);
+});
+
+test('activity during a drag preserves the full model, manual preference and selection hook', async t => {
+    let notify, saved, published;
+    const status = Promise.withResolvers();
+    const toggles = [];
+    const f = await fixture({ count: 4, api: {
+        getSelectionListenerStatus: () => status.promise,
+        toggleSelectionListener: value => toggles.push(value),
+        onTopicActivityChanged: fn => { notify = fn; },
+        getTopicActivityTimes: async () => [['t3', 10]],
+        updateTopicLibrarySort: value => { published = value; },
+        saveTopicOrder: async (id, ids) => {
+            saved = [...ids];
+            const rows = new Map(f.topics.map(topic => [topic.id, topic]));
+            f.topics.splice(0, f.topics.length, ...saved.map(id => rows.get(id)));
+            return { success: true };
+        }
+    } });
+    t.after(f.close);
+    const bell = f.doc.getElementById('topicSortMode');
+    bell.click();
+    await f.flush();
+    const sort = f.sorts.at(-1).options;
+    const item = f.rows().at(-1);
+    const start = sort.onStart({ item });
+    notify({ itemId: 'agent-a', itemType: 'agent', topicId: 't0', time: 20 });
+    f.rows()[0].before(item);
+    await sort.onEnd({ item });
+    status.resolve(true);
+    await start;
+    await f.flush();
+    assert.deepEqual(toggles, []);
+    assert.deepEqual(saved, ['t2', 't3', 't0', 't1']);
+    assert.deepEqual(f.rows().map(row => row.dataset.topicId), saved);
+    assert.equal(published.mode, 'manual');
+    assert.equal(new Map(published.overrides).get('vcp.topicManual.agent:agent-a'), '1');
+    assert.equal(bell.dataset.mode, 'manual');
+});
+
+test('a rejected activity read cannot post an error into a different owner selection', async t => {
+    const delayed = Promise.withResolvers();
+    const f = await fixture({ count: 2, api: { getTopicActivityTimes: () => delayed.promise } });
+    t.after(f.close);
+    f.doc.getElementById('topicSortMode').click();
+    await settle();
+    f.select({ id: 'other', type: 'agent' });
+    delayed.reject(new Error('stale'));
+    await f.flush();
+    assert.doesNotMatch(f.panel.textContent, /无法加载最近对话时间/);
 });

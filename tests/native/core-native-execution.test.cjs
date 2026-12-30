@@ -159,10 +159,18 @@ test('Core Archery waits for a native stdio acceptance and leaves the background
     t.after(() => core.close());
     const tool = 'CoreExecutionAsyncFixture';
     const marker = path.join(f.root, 'async-completed');
+    const release = path.join(f.root, 'parent-settled');
     const script = path.join(f.root, 'async-fixture.cjs');
     await fs.writeFile(script, [
         "console.log(JSON.stringify({ status: 'success', result: 'independently accepted' }));",
-        `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'finished'), 900);`
+        // Keep the real child alive until the test observes parent completion, even on slow runners.
+        "const fs = require('node:fs');",
+        "const deadline = setTimeout(() => process.exit(1), 10000);",
+        "const timer = setInterval(() => {",
+        `    if (!fs.existsSync(${JSON.stringify(release)})) return;`,
+        "    clearInterval(timer); clearTimeout(deadline);",
+        `    fs.writeFileSync(${JSON.stringify(marker)}, 'finished');`,
+        "}, 10);"
     ].join('\n'));
     pluginManager.plugins.set(tool, {
         name: tool, pluginType: 'asynchronous', basePath: f.root,
@@ -171,13 +179,14 @@ test('Core Archery waits for a native stdio acceptance and leaves the background
     });
     try {
         provider.setReply((_body, res) => reply(res, command(tool, 'no_reply')));
-            const work = await f.call(route + '/send', { requestId: 'async-first', text: 'Start isolated local task' }, 202);
+        const work = await f.call(route + '/send', { requestId: 'async-first', text: 'Start isolated local task' }, 202);
         await wait(() => core.store.work(work.workId)?.status === 'completed', 'parent Work completes on accepted handoff');
         assert.equal(core.store.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').get(work.workId).status, 'returned');
         assert.equal(JSON.parse(core.store.db.prepare('SELECT result_json FROM work_invocations WHERE work_id=?')
             .get(work.workId).result_json).asyncAcceptance.state, 'accepted');
         assert.equal(provider.calls.length, 1);
         assert.equal(await fs.stat(marker).then(() => true, () => false), false);
+        await fs.writeFile(release, 'continue', { flag: 'wx' });
         await wait(() => fs.readFile(marker, 'utf8').then(value => value === 'finished', () => false), 'background plugin continues after Work');
     } finally { pluginManager.plugins.delete(tool); }
 });

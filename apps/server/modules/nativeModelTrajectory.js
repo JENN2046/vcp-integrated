@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { createModelTrajectoryRecorder } = require('@vcp/core-rules/trajectory');
-const { maskString, normalizeConfig, isSensitiveKey } = require('./toolResultPrivacyGuard');
+const { sensitiveField, redactDiagnosticText: redact } = require('./toolResultPrivacyGuard');
 const { extractReasoningText } = require('./reasoningContentAdapter');
 const { hasResidentProposalSurface } = require('./vcpLoop/residentPresentation');
 
@@ -15,26 +15,6 @@ const PARAMS = ['model', 'stream', 'stream_options', 'temperature', 'top_p', 'ma
     'max_completion_tokens', 'presence_penalty', 'frequency_penalty', 'seed', 'reasoning_effort',
     'tools', 'tool_choice', 'parallel_tool_calls', 'response_format', 'stop'];
 const responses = new WeakMap();
-const sensitiveField = key => isSensitiveKey(key) || /api[-_]?key|authorization|password|cookie|^vcp_ephemeral_/i.test(key);
-const privacy = normalizeConfig({ enabled: true, preservePrefix: 0, preserveSuffix: 0, minSecretLength: 4 });
-const privateField = '(?:api[-_]?key|[\\w-]*secret|authorization|password|passwd|pwd|credential[s]?|private[-_]?key|bearer|(?:(?:access|refresh|auth)[-_]?)?token|(?:set[-_]?)?cookie)';
-const jsonString = '"(?:\\\\.|[^"\\\\])*"';
-const jsonSecret = new RegExp('("' + privateField + '"\\s*:\\s*)' + jsonString, 'gi');
-const vcpSecret = new RegExp('(^[ \\t]*' + privateField + '[ \\t]*:[ \\t]*「始」)[\\s\\S]*?(「末」|(?![\\s\\S]))', 'gim');
-const bearerSecret = /\bBearer[ \t]+[A-Za-z0-9._~+/=-]+/gi;
-const urlSecret = /\b(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi;
-const querySecret = new RegExp('([?&]' + privateField + '=)[^#&\\s"<>]+', 'gi');
-
-function redact(text, credential) {
-    if (typeof text !== 'string') return text;
-    if (credential) text = text.replaceAll(credential, '[REDACTED]');
-    return maskString(text, privacy).replace(jsonSecret, '$1"[REDACTED]"')
-        .replace(vcpSecret, '$1[REDACTED]$2')
-        .replace(bearerSecret, 'Bearer [REDACTED]')
-        .replace(urlSecret, '$1[REDACTED]@')
-        .replace(querySecret, '$1[REDACTED]')
-        .replace(/(\/pw=)[^/\s"'<>?#]+(?=\/(?:images?|files?)\/)/gi, '$1[REDACTED]');
-}
 
 function sanitizedJson(value, scrub) {
     return JSON.parse(JSON.stringify(value, (key, item) => sensitiveField(key) ? undefined : scrub(item)));

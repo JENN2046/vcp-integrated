@@ -71,6 +71,7 @@ for (const [name, text, pattern] of [
         let saves = 0;
         let resumes = 0;
         const service = createContextCompactionService({
+            getExecutionAuthority: () => ({ success: true, kind: 'local' }),
             historyMutationAuthority: { mutate() { saves++; throw new Error('must not save'); } },
             request: options => requestContextCompaction({ ...options, fetchImpl: async () => response(text) }),
             flowlock: { resumeAfterContextCompaction() { resumes++; } },

@@ -19,7 +19,7 @@ export const serverConnectionSection = section('server-connection', '服务器�
     card('coreConnection', {
         cardKey: 'core-connection',
         title: 'VCP Core',
-        description: '连接同一台持续运行的服务器，继续桌面与手机的正式会话。',
+        description: '主聊和正式分叉的消息由 Core 保存，可同步到已授权的设备。使用远程 Core 时，消息会发送到服务器。即使使用本机 Core，调用云端模型时也会将请求发送到设备外，可能包含消息、相关记忆和工具结果。',
         fields: [custom('coreConnectionControls', buildCoreConnectionPanel)],
     }),
     card('vcpConnection', {

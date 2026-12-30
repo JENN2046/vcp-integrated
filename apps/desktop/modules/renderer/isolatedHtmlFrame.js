@@ -1,3 +1,4 @@
+import { collectStrictAnimationIslands } from './strictAnimationIsland.js';
 import { createHtmlSourceSaveButton } from './htmlSourceSave.js';
 // Model/document HTML is display data. Its scripts run in an opaque browser
 // frame, never in the application's preload/DOM context.
@@ -264,12 +265,112 @@ export async function validatePngSnapshot(data,win,{signal}={}) {
     try{image.src=data.data;await Promise.race([image.decode(),aborted]);if(signal?.aborted)throw Error('Interactive PNG validation cancelled');if(image.naturalWidth!==width||image.naturalHeight!==height)throw Error('Interactive PNG decode mismatch');return {dataUrl:data.data,width,height,bytes:bytes.length};}finally{signal?.removeEventListener('abort',cancel);image.src='';}
 }
 
-export function mountIsolatedHtmlIslands(container,{visibilityOptimizer=null}={}) {
-    const owner=container.ownerDocument,scopeId=container.closest?.('.message-item')?.id||container.id||'',messageItem=container.closest?.('.message-item');let handles=ownerHandles.get(container);if(!handles){handles=new Set();ownerHandles.set(container,handles)}
+// Only ranges identified on the original stream can start early. Parsing a
+// partial fragment into a template would silently synthesize missing end tags.
+const streamMarks = new WeakMap();
+export function prepareAnimationIslands(source, item, { terminal = false } = {}) {
+    if (!item || terminal) return source;
+    const ranges = collectStrictAnimationIslands(source);
+    if (!ranges.length) return source;
+    const mark = streamMarks.get(item) || nonce(item.ownerDocument.defaultView);
+    streamMarks.set(item, mark);
+    let output = '', cursor = 0;
+    for (const { start, end } of ranges) {
+        output += source.slice(cursor, start) + source.slice(start, end).replace(/^<div\b/i,
+            tag => tag + ' data-vcp-animation-island="' + mark + '"');
+        cursor = end;
+    }
+    return output + source.slice(cursor);
+}
+
+const sourceOf = slot => slot.querySelector(':scope > template[data-vcp-isolated-source]');
+const liveHandle = slot => frameHandles.get(slot.querySelector(':scope > iframe[data-vcp-opaque-html]'));
+
+// Removing a frame, even briefly, discards its browsing context. Keep it
+// connected across the canonical render and consume identical siblings FIFO.
+export function retainStreamFrames(from, target, replace = () => {}) {
+    const parent = from.parentElement;
+    if (!parent?.moveBefore || !from.isConnected || !target?.isConnected) return replace();
+    const parked = new Map();
+    try {
+        for (const slot of from.querySelectorAll(SLOT)) {
+            const handle = liveHandle(slot);
+            if (!handle?.early) continue;
+            const key = sourceOf(slot).innerHTML;
+            if (!parked.has(key)) parked.set(key, []);
+            parked.get(key).push(slot);
+            handle.detachOwner();
+            parent.moveBefore(slot, null);
+        }
+        replace();
+        if (!parked.size) return;
+        for (const next of target.querySelectorAll(SLOT)) {
+            if (isDisplayOnly(next) || liveHandle(next)) continue;
+            const slots = parked.get(sourceOf(next)?.innerHTML);
+            if (!slots?.length) continue;
+            const slot = slots[0], handle = liveHandle(slot);
+            next.parentElement.moveBefore(slot, next);
+            next.remove();
+            handle.early = false;
+            handle.attachOwner(target);
+            slots.shift();
+        }
+    } finally {
+        for (const slots of parked.values()) for (const slot of slots) {
+            liveHandle(slot)?.dispose();
+            slot.remove();
+        }
+    }
+}
+
+export function mountIsolatedHtmlIslands(container,{visibilityOptimizer=null, stableOnly=false}={}) {
+    const owner=container.ownerDocument, messageItem=container.closest?.('.message-item');
+    const mark = streamMarks.get(messageItem);
+    if (stableOnly && !mark) return;
+    const scopeId=messageItem?.id||container.id||'';
     const css=[...owner.querySelectorAll('style[data-vcp-scope-id]')].filter(node=>node.getAttribute('data-vcp-scope-id')===scopeId).map(node=>node.textContent).join('\n');
     for(const slot of container.querySelectorAll(SLOT)){
-        if(isDisplayOnly(slot)||retiredSlots.has(slot)||slot.querySelector(':scope > iframe[data-vcp-opaque-html]'))continue;const source=slot.querySelector(':scope > template[data-vcp-isolated-source]');if(!source)continue;
-        const handle=createOpaqueHtmlFrame({html:source.innerHTML,ownerDocument:owner,scopeId,css,wrapScripts:true,paused:Boolean(messageItem&&visibilityOptimizer),onError:error=>{slot.setAttribute('data-vcp-isolated-error',error)}});handles.add(handle);handle.onDispose(()=>{handles.delete(handle);retiredSlots.add(slot)});slot.querySelector('[data-vcp-isolated-waiting]')?.remove();slot.appendChild(handle.frame);
+        if(isDisplayOnly(slot)||retiredSlots.has(slot)||slot.querySelector(':scope > iframe[data-vcp-opaque-html]'))continue;
+        const source=sourceOf(slot);
+        if(!source)continue;
+        if (stableOnly) {
+            const root = source.content.firstElementChild;
+            if (source.content.childElementCount !== 1 || root?.localName !== 'div'
+                || root.dataset.vcpAnimationIsland !== mark) continue;
+            root.removeAttribute('data-vcp-animation-island');
+            if (!container.moveBefore) continue;
+        }
+        const handle=createOpaqueHtmlFrame({html:source.innerHTML,ownerDocument:owner,scopeId,css,wrapScripts:true,
+            paused:Boolean(messageItem && visibilityOptimizer?.registerIsolatedFrame),
+            onError(error) {
+                slot.setAttribute('data-vcp-isolated-error', error);
+                handle.dispose();
+                const notice=owner.createElement('span');
+                notice.textContent='交互内容运行失败';
+                slot.append(notice);
+            }});
+        handle.early = stableOnly;
+        let row, release, item;
+        const register = () => {
+            if (item && !handle.isDestroyed && !release) release=visibilityOptimizer?.registerIsolatedFrame?.(item,handle);
+        };
+        handle.detachOwner = () => {
+            row?.delete(handle);
+            release?.();
+            row = release = item = null;
+        };
+        handle.attachOwner = content => {
+            row = ownerHandles.get(content);
+            if (!row) ownerHandles.set(content, row = new Set());
+            row.add(handle);
+            item = content.closest?.('.message-item');
+            register();
+        };
+        handle.onDispose(()=>{handle.detachOwner();retiredSlots.add(slot)});
+        slot.querySelector('[data-vcp-isolated-waiting]')?.remove();
+        slot.appendChild(handle.frame);
+        handle.attachOwner(container);
+        handle.ready.then(register).catch(()=>{});
         // Only the host offers an export of the inert preview source. No child download bridge.
         if (owner.defaultView?.chatAPI) {
             const save=createHtmlSourceSaveButton(owner,source.innerHTML,{fragment:true});
@@ -277,11 +378,12 @@ export function mountIsolatedHtmlIslands(container,{visibilityOptimizer=null}={}
             slot.appendChild(save);
             handle.onDispose(()=>{save.remove();slotSaveButtons.delete(slot)});
         }
-        if(messageItem&&visibilityOptimizer?.registerIsolatedFrame){const register=()=>{if(!handle.isDestroyed){const release=visibilityOptimizer.registerIsolatedFrame(messageItem,handle);if(release)handle.onDispose(release)}};register();handle.ready.then(register).catch(()=>{});}
     }
 }
 export function ownOpaqueHtmlFrame(container,handle){let handles=ownerHandles.get(container);if(!handles){handles=new Set();ownerHandles.set(container,handles)}handles.add(handle);handle.onDispose(()=>handles.delete(handle));return handle;}
-export function cleanupIsolatedHtmlIslands(container) { const handles=ownerHandles.get(container);if(!handles)return;for(const handle of handles)handle.dispose();handles.clear();ownerHandles.delete(container); }
+export function cleanupIsolatedHtmlIslands(container) {
+    for (const frame of container.querySelectorAll?.('iframe[data-vcp-opaque-html]') || []) frameHandles.get(frame)?.dispose();
+    const handles=ownerHandles.get(container);if(!handles)return;for(const handle of handles)handle.dispose();handles.clear();ownerHandles.delete(container); }
 
 export async function withIsolatedHtmlSnapshots(root,render) {
     const replacements=[],scrolls=[];let total=0,pixels=0,count=0;

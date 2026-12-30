@@ -70,6 +70,20 @@ if (mode) {
         }
     };
 
+    if (mode === 'quit-during-startup') {
+        app.on('browser-window-created', (_event, window) => {
+            window.webContents.once('dom-ready', () => {
+                if (!window.webContents.getURL().endsWith('/main.html')) return;
+                const gate = require(path.join(modules, 'services/quitAdmission.cjs'));
+                // A renderer operation is already admitted when quit arrives.
+                void gate.run(async () => {
+                    await delay(750);
+                    console.info('fixture startup operation completed');
+                });
+                app.quit();
+            });
+        });
+    }
     if (mode === 'restart') {
         const browser = require(path.join(modules, 'ipc/browserHandlers'));
         const attach = browser.attachToWindow;

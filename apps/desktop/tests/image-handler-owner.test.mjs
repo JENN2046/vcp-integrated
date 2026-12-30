@@ -50,3 +50,26 @@ test('clicking a linked image opens one viewer without navigating the chat', () 
         dom.window.close();
     }
 });
+
+test('slow emoji lookup leaves local sticker recovery and recycled messages intact', async () => {
+    const dom = new JSDOM('<section></section>',{url:'https://fixture.invalid/'});
+    const root = dom.window.document.querySelector('section');
+    const catalog = Promise.withResolvers();
+    const handler = createImageHandler({fixUrl: () => 'vcp-emoji://paired/obsolete'});
+    handler.initialize({electronAPI:{}, chatMessagesDiv:root, emoticonsReady:catalog.promise});
+    const stale = '<img src="https://fixture.invalid/表情包/first.png">';
+    handler.setContentAndProcessImages(root, stale, 'first');
+    const detached = root.firstElementChild;
+    assert.equal(detached.hasAttribute('src'),false);
+    const sticker = {src:'/images/表情包/local.png',file:'file:///cache/表情包/local.png'};
+    handler.setContentAndProcessImages(root, '<img src="'+sticker.src+'">'+stale, 'next', [sticker]);
+    const [local,replaced] = root.querySelectorAll('img');
+    replaced.src='file:///cache/replaced.png';
+    catalog.resolve();
+    await catalog.promise;
+    assert.equal(detached.hasAttribute('src'),false);
+    assert.equal(local.getAttribute('src'),sticker.file);
+    assert.equal(replaced.src,'file:///cache/replaced.png');
+    handler.dispose();
+    dom.window.close();
+});

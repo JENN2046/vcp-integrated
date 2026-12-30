@@ -8,7 +8,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { BOX, CHAT, coreFixture, host, localProvider, wait } = require('./fixtures/coreSingleHarness.cjs');
 
-test('phone-origin Core Work waits for approval on another paired device and settles exactly once', { timeout: 30000 }, async t => {
+for (const [mode,title] of [
+    ['phone','phone-origin Core Work waits for approval on another paired device and settles exactly once'],
+    ['branch','formal branch Core Work waits for approval on another paired device and settles exactly once'],
+    ['withdraw','withdrawing the selected Agent device during approval prevents dispatch'],
+    ...['field','agent','malformed','workspace','file'].map(mode=>[mode,'lost '+mode+' during approval cannot reuse the same mobile alias']),
+    ['replace','a new device registration during approval cannot take over the old invocation'],
+    ['late','a late result after re-registration stays unknown with exactly one dispatch']
+]) test(title, { timeout: 30000 }, async t => {
     const provider = await localProvider(t);
     const { chat, pluginManager } = host(provider);
     t.after(() => pluginManager.toolApprovalManager.shutdown());
@@ -36,6 +43,7 @@ test('phone-origin Core Work waits for approval on another paired device and set
             ca: f.certificate, headers: { Origin: f.endpoint, 'X-VCP-WS-Ticket': ticket.ticket }
         });
         ws.coreWs = true;
+        ws.deviceId = paired.deviceId;
         sockets.push(ws);
         await once(ws, 'open');
         return ws;
@@ -49,27 +57,66 @@ test('phone-origin Core Work waits for approval on another paired device and set
             { name, pluginType: 'synchronous', entryPoint: { command: 'fixture' }, description: 'Synthetic echo' }
         ] } }));
         await wait(() => pluginManager.getPlugin(name)?.isDistributed, 'real native registration');
+        const qualified=!['phone','branch'].includes(mode);
+        const routeName=qualified?name+'__node_'+require('node:crypto').createHash('sha256').update(node.deviceId).digest('hex').slice(0,16):name;
+        const grant=ids=>fs.writeFile(path.join(f.directory,'native-capability-grants.json'),JSON.stringify({
+            workspace:f.workspace,version:2,agents:{fixture:{'distributed-node':ids}}
+        }),{mode:0o600});
+        if(qualified)await grant([node.deviceId]);
+        const loss=['field','agent','malformed','workspace','file'].includes(mode);
+        let otherExecutions=0;
+        if(loss){
+            // With two nodes the old qualified name still exists in the legacy catalog.
+            const other=await connect(['distributed-node'],'distributed');
+            other.on('message',raw=>{
+                const frame=JSON.parse(raw);
+                if(frame.type!=='execute_tool')return;
+                otherExecutions++;
+                other.send(JSON.stringify({type:'tool_result',data:{requestId:frame.data.requestId,status:'success',result:'unexpected'}}));
+            });
+            other.send(JSON.stringify({type:'register_tools',data:{tools:[
+                {name,pluginType:'synchronous',entryPoint:{command:'other'},description:'second echo'}
+            ]}}));
+            await wait(()=>hub.getCoreDesktopManifests({deviceId:other.deviceId,workspace:f.workspace,
+                storageId:core.store.storageId})?.has(name),'second qualified recipient');
+        }
         const policy = pluginManager.toolApprovalManager;
         const getDecision = policy.getApprovalDecision.bind(policy);
         t.mock.method(policy, 'getApprovalDecision', (toolName, args) => toolName === name
             ? { requiresApproval: true, notifyAiOnReject: true, matchedRule: name }
             : getDecision(toolName, args));
         let executions = 0;
-        node.on('message', raw => {
+        const replace=async()=>{
+            const prior=pluginManager.getPlugin(name);
+            node.send(JSON.stringify({type:'register_tools',data:{tools:[
+                {name,pluginType:'synchronous',entryPoint:{command:'fixture2'},description:'replaced'}
+            ]}}));
+            await wait(()=>pluginManager.getPlugin(name)!==prior,'replacement');
+        };
+        node.on('message', async raw => {
             const frame = JSON.parse(raw);
             if (frame.type !== 'execute_tool') return;
             assert.equal(frame.data.toolName, name);
             executions++;
+            if(mode==='late')await replace();
             node.send(JSON.stringify({ type: 'tool_result', data: { requestId: frame.data.requestId,
                 status: 'success', result: 'review echo completed' } }));
         });
-        const block = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」' + name + '「末」,', '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+        const block = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」' + routeName + '「末」,', '<<<[END_TOOL_REQUEST]>>>'].join('\n');
         provider.setReply((body, res) => {
-            const content = JSON.stringify(body.messages).includes('review echo completed') ? 'final after approval' : block;
+            const content = provider.calls.length>1 ? 'final after approval' : block;
             res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
         });
-        const { route } = await f.define({ config: { name: 'Fixture', model: 'synthetic', systemPrompt: 'Synthetic only.', streamOutput: false } });
+        const parent = await f.define({ config: { name: 'Fixture', model: 'synthetic', systemPrompt: 'Synthetic only.', streamOutput: false } });
         const phone = await f.mobile();
+        let route = parent.route;
+        if (mode!=='phone') {
+            core.store.ensureConversation(core.topic(core.local.actor,f.workspace,parent.key,'execute'));
+            core.store.insertMessage({key:parent.key,id:'anchor',role:'user',content:'Allowed fixture'});
+            const child=await phone.call('/core/'+f.workspace+'/topic-creation',{sourceKey:parent.key,
+                requestId:randomUUID(),name:'Approval fixture',branchFrom:{messageId:'anchor',revision:1}});
+            route='/core/'+f.workspace+'/'+child.key;
+        }
         let request;
         approver.on('message', raw => {
             const frame = JSON.parse(raw);
@@ -79,19 +126,46 @@ test('phone-origin Core Work waits for approval on another paired device and set
         await wait(() => request, 'actual pending approval');
         const workId = accepted.id || accepted.workId;
         assert.equal(request.workId, workId);
+        assert.equal(core.store.work(workId).conversation_id,route.split('/').at(-1));
         assert.equal(request.workspace, 'personal');
         assert.equal(core.store.work(workId).principal.startsWith('mobile:'), true);
         assert.equal(executions, 0);
         const decision = { type: 'tool_approval_response', data: { requestId: request.requestId, approved: true } };
         assert.equal((await sendCoreApproval(receiver, decision)).code, 'WS_APPROVAL_FORBIDDEN');
         assert.equal(executions, 0);
+        assert.equal(request.toolName,routeName);
+        if(loss){
+            const file=path.join(f.directory,'native-capability-grants.json');
+            if(mode==='file')await fs.unlink(file);
+            else await fs.writeFile(file,mode==='malformed'?'{' : JSON.stringify({
+                version:2,workspace:mode==='workspace'?'wrong':f.workspace,agents:mode==='agent'?{}:{fixture:{}}
+            }));
+        }
+        if(mode==='withdraw')await grant([]);
+        if(mode==='replace')await replace();
         assert.equal((await sendCoreApproval(approver, decision)).accepted, true);
+        if(qualified){
+            await wait(()=>['completed','failed','review_required'].includes(core.store.work(workId)?.status),'settle stale call');
+            const calls=core.store.db.prepare('SELECT status,plugin_name FROM work_invocations WHERE work_id=?').all(workId);
+            assert.equal(otherExecutions,0);
+            assert.equal(executions,mode==='late'?1:0);
+            if(mode==='late'){
+                assert.equal(core.store.work(workId).status,'review_required');
+                assert.deepEqual(calls.map(v=>[v.plugin_name,v.status]),[[routeName,'unknown']]);
+            }else{
+                assert.equal(calls.length,0);
+                assert.notEqual(core.store.work(workId).status,'review_required');
+            }
+            assert.equal((await sendCoreApproval(approver, decision)).accepted,false);
+            return;
+        }
         await wait(() => core.store.work(workId)?.status === 'completed', 'phone Work completes after remote approval');
         assert.equal(executions, 1);
         assert.equal((await sendCoreApproval(approver, decision)).accepted, false);
         assert.equal(executions, 1);
         assert.equal(core.store.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').get(workId).status, 'returned');
         assert.equal(provider.calls.length, 2);
+        assert.match(JSON.stringify(provider.calls[1].messages),/review echo completed/);
     } finally {
         for (const ws of sockets) ws.terminate();
         await hub.shutdown();

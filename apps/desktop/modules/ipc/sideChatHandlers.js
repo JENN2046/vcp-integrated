@@ -103,7 +103,8 @@ async function bindChildParent(queue, topicDir, agentId, topicId, parentTopicId)
         await queue.assertWritable({ itemId: agentId, itemType: 'agent', topicId });
         await queue.assertWritable({ itemId: agentId, itemType: 'agent', topicId: parentTopicId });
         const markerPath = path.join(topicDir, CHILD_MARKER_FILE);
-        const current = await fs.readJson(markerPath);
+        const current = await queue.readSideChatMarker({ itemId: agentId, topicId });
+        if (topicId === parentTopicId) throw new Error('SIDE_CHAT_PARENT_MISMATCH');
         if (current.historyDeleting) throw new Error('HISTORY_DELETION_FENCED');
         if (current.parentTopicId && current.parentTopicId !== parentTopicId) throw new Error('SIDE_CHAT_PARENT_MISMATCH');
         await replaceFile(markerPath, JSON.stringify({ ...current, parentTopicId }, null, 2));
@@ -114,21 +115,33 @@ async function bindChildParent(queue, topicDir, agentId, topicId, parentTopicId)
 const REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
 
 // 标记文件最后删：中途失败时目录里还留着标记，下次还认得出来、还能接着删
-async function removeChildDir(topicDir, historyMutationQueue, agentId, topicId) {
-    if (!historyMutationQueue) throw new Error('HISTORY_QUEUE_REQUIRED');
-    return historyMutationQueue.deleteHistory({ itemId: agentId, itemType: 'agent', topicId }, async lifecycle => {
+async function removeChildDir(queue, agentId, topicId, parentTopicId, affectedParents = null) {
+    if (!queue) throw new Error('HISTORY_QUEUE_REQUIRED');
+    const d = { itemId: agentId, itemType: 'agent', topicId };
+    const topicDir = path.dirname(queue.getHistoryPath(agentId, topicId));
+    return queue.deleteHistory(d, lifecycle => withMetadataLock(`${agentId}:${topicId}`, async () => {
+        // 写队列排空后重新确权。即使父话题已经移除，也可凭原子标记继续上次半删。
+        const marker = await queue.readSideChatMarker(d);
+        if (marker.parentTopicId !== parentTopicId ||
+            (!affectedParents && !parentTopicId && !await isAbandonedCreation(topicDir, marker))) {
+            throw new Error('SIDE_CHAT_PARENT_MISMATCH');
+        }
+        if (parentTopicId) affectedParents?.add(parentTopicId);
         await lifecycle.beforeConfigUpdate?.();
         const markerPath = path.join(topicDir, CHILD_MARKER_FILE);
-        const marker = await fs.readJson(markerPath);
         await replaceFile(markerPath, JSON.stringify({ ...marker, historyDeleting: true }, null, 2));
         await lifecycle.changed?.();
         await lifecycle.destructive?.();
-    for (const name of await fs.readdir(topicDir)) {
-        if (name !== CHILD_MARKER_FILE) await fs.promises.rm(path.join(topicDir, name), REMOVE_OPTIONS);
-    }
-    await fs.promises.rm(path.join(topicDir, CHILD_MARKER_FILE), REMOVE_OPTIONS);
-    await fs.promises.rm(topicDir, REMOVE_OPTIONS);
-    });
+        // 先清理正文，保留分支血缘及标记到最后，防止中途失败导致下一次找不到残留。
+        for (const name of await fs.readdir(topicDir)) {
+            if (name !== CHILD_MARKER_FILE && name !== 'sidechat-metadata.json') {
+                await fs.promises.rm(path.join(topicDir, name), REMOVE_OPTIONS);
+            }
+        }
+        await fs.promises.rm(path.join(topicDir, 'sidechat-metadata.json'), REMOVE_OPTIONS);
+        await fs.promises.rm(markerPath, REMOVE_OPTIONS);
+        await fs.promises.rmdir(topicDir);
+    }));
 }
 
 // 以前删到一半留下的空侧聊目录：已经没有标记，只在名字是侧聊格式且确实为空时才删
@@ -171,20 +184,11 @@ function initialize(paths) {
         return handler(event, ...args);
     });
 
-    async function requireChild(topicDir, agentId, topicId, parentTopicId = null) {
+    async function requireChild(topicDir, agentId, topicId, parentTopicId = null, deleting = false) {
         try {
-            for (const directory of [path.join(USER_DATA_DIR, agentId), path.join(USER_DATA_DIR, agentId, 'topics')]) {
-                const ancestor = await fs.lstat(directory);
-                if (!ancestor.isDirectory() || ancestor.isSymbolicLink()) return null;
-            }
-            const stat = await fs.lstat(topicDir);
-            const base = await fs.realpath(USER_DATA_DIR);
-            const real = await fs.realpath(topicDir);
-            const relative = path.relative(base, real);
-            const marker = await fs.readJson(path.join(topicDir, CHILD_MARKER_FILE));
-            if (!stat.isDirectory() || stat.isSymbolicLink() || relative.startsWith('..') || path.isAbsolute(relative) ||
-                marker.schemaVersion !== 1 || marker.ephemeral !== true ||
-                (marker.agentId && marker.agentId !== agentId) || (marker.topicId && marker.topicId !== topicId)) return null;
+            if (path.resolve(topicDir) !== path.dirname(historyMutationQueue.getHistoryPath(agentId, topicId))) return null;
+            const marker = await historyMutationQueue.readSideChatMarker({ itemId: agentId, topicId });
+            if (marker.historyDeleting && !deleting) return null;
             if (parentTopicId && marker.parentTopicId && marker.parentTopicId !== parentTopicId) return null;
             return marker;
         } catch { return null; }
@@ -415,14 +419,33 @@ function initialize(paths) {
         }
     });
 
-    register('side-chat:delete-child', async (event, agentId, childTopicId) => {
+    register('side-chat:delete-child', async function deleteChild(event, agentId, childTopicId, mode) {
+        const affectedParents = new Set();
         try {
+            // Empty-chat cleanup and closing a tab never authorize deleting a subtree.
+            // Drain writers before checking and keep admission closed through deletion.
+            // A skipped cleanup must not enter deleteHistory, which would fence a live chat.
+            if (mode !== undefined) {
+                if (!['empty', 'close', 'rollback'].includes(mode)) return { success: false, error: 'INVALID_DELETE_MODE' };
+                const authority = require('../services/historyAuthority').authorityForQueue(historyMutationQueue);
+                if (authority && !authority.inChange) {
+                    return await authority.withChange(() => deleteChild(event, agentId, childTopicId, mode));
+                }
+            }
             const topicDir = getTopicDir(agentId, childTopicId);
             if (!topicDir) return { success: false, error: 'INVALID_PATH' };
             if (!await fs.pathExists(topicDir)) return { success: true, removed: false };
             // 拒绝删除没有侧聊标记的目录，避免误删真实话题
-            if (!await requireChild(topicDir, agentId, childTopicId)) {
-                if (await removeEmptyChildDir(topicDir, childTopicId)) return { success: true, removed: true };
+            const rootMarker = await requireChild(topicDir, agentId, childTopicId, null, true);
+            if (!rootMarker) {
+                if (mode) return { success: true, removed: false };
+                if (CHILD_ID_PATTERN.test(childTopicId) && historyMutationQueue &&
+                    (await historyMutationQueue.sideChatDirectories(agentId)).includes(childTopicId) &&
+                    await removeEmptyChildDir(topicDir, childTopicId)) {
+                    historyMutationQueue.invalidateCache({ itemId: agentId, topicId: childTopicId });
+                    return { success: true, removed: true };
+                }
+                if (!await fs.pathExists(topicDir)) return { success: true, removed: false };
                 return { success: false, error: 'NOT_A_SIDE_CHAT_CHILD' };
             }
             // 级联删除：递归收集并清理所有以 childTopicId 为祖先的子分支
@@ -433,13 +456,15 @@ function initialize(paths) {
             const deletionOrder = [];
             const descendantMetadata = new Map();
             async function collectDescendants(parentId, visited) {
+                let hasMetadata = false;
                 const entries = await fs.readdir(topicsDir, { withFileTypes: true });
                 for (const entry of entries) {
                     if (!entry.isDirectory()) continue;
-                    if (entry.name === childTopicId || visited.has(entry.name)) continue;
+                    if ((!mode && entry.name === childTopicId) || visited.has(entry.name)) continue;
                     const metaPath = path.join(topicsDir, entry.name, 'sidechat-metadata.json');
                     try {
-                        await fs.lstat(metaPath);
+                        const stat = await fs.lstat(metaPath);
+                        if (!stat.isFile() || stat.nlink !== 1) throw new Error('UNSAFE_HISTORY_FILE');
                     } catch (statErr) {
                         if (statErr?.code === 'ENOENT') continue;
                         throw new Error(`无法检查侧聊分支元数据 ${entry.name}: ${statErr?.message || statErr}`);
@@ -451,6 +476,15 @@ function initialize(paths) {
                     } catch (readErr) {
                         throw new Error(`无法读取侧聊分支元数据 ${entry.name}: ${readErr?.message || readErr}`);
                     }
+                    if (mode) {
+                        if (entry.name === childTopicId) {
+                            if (meta?.schemaVersion !== 1 || meta.child?.topicId !== childTopicId ||
+                                meta.child.itemId !== agentId || meta.parent?.topicId !== rootMarker.parentTopicId ||
+                                meta.forkFromTopicId || (meta.rootTopicId && meta.rootTopicId !== childTopicId)) return false;
+                            hasMetadata = true;
+                        } else if (meta?.forkFromTopicId === childTopicId || meta?.rootTopicId === childTopicId) return false;
+                        continue;
+                    }
                     if (meta?.forkFromTopicId === parentId) {
                         visited.add(entry.name);
                         descendantMetadata.set(entry.name, meta);
@@ -458,22 +492,35 @@ function initialize(paths) {
                         deletionOrder.push(entry.name);
                     }
                 }
+                // A failed creation has no saved metadata. An IPC acknowledgement
+                // can be lost after a successful save, so never roll that back.
+                return mode === 'rollback' ? !hasMetadata : hasMetadata;
             }
             const doomed = new Set();
             try {
-                await collectDescendants(childTopicId, doomed);
+                const isolated = await collectDescendants(childTopicId, doomed);
+                if (mode && (!isolated || rootMarker.historyDeleting)) {
+                    return { success: true, removed: false };
+                }
             } catch (walkErr) {
                 return { success: false, error: 'CASCADE_SCAN_FAILED', message: walkErr?.message || String(walkErr) };
+            }
+            if (mode === 'empty' || mode === 'rollback') {
+                const d = { itemId: agentId, itemType: 'agent', topicId: childTopicId };
+                const state = await historyMutationQueue.run(d, () => historyMutationQueue.inspect(d));
+                if (!state.exists || state.history.length) return { success: true, removed: false };
             }
             doomed.delete(childTopicId);
             // 确权阶段不删除任何目录；metadata 血缘只用于定位，不构成删除授权。
             let cascaded = 0;
             const failed = [];
+            const parents = new Map();
             for (const descId of deletionOrder) {
                 const descDir = getTopicDir(agentId, descId);
-                if (!descDir || !await requireChild(descDir, agentId, descId)) {
+                const marker = descDir && await requireChild(descDir, agentId, descId, null, true);
+                if (!marker || (rootMarker.parentTopicId && marker.parentTopicId !== rootMarker.parentTopicId)) {
                     failed.push({ topicId: descId, error: 'NOT_A_SIDE_CHAT_CHILD' });
-                }
+                } else parents.set(descId, marker.parentTopicId);
             }
             if (failed.length > 0) {
                 return { success: false, error: 'CASCADE_PARTIAL_FAILED', cascaded, failed };
@@ -482,19 +529,17 @@ function initialize(paths) {
             for (const descId of deletionOrder) {
                 const descDir = getTopicDir(agentId, descId);
                 try {
-                    // 执行前再次确权，避免预校验后目录发生变化。
-                    if (!await requireChild(descDir, agentId, descId)) {
-                        throw new Error('NOT_A_SIDE_CHAT_CHILD');
-                    }
-                    await removeChildDir(descDir, historyMutationQueue, agentId, descId);
+                    await removeChildDir(historyMutationQueue, agentId, descId, parents.get(descId), affectedParents);
                     cascaded += 1;
                     await clearTrajectoryOf({ agentId, topicId: descId });
                 } catch (rmErr) {
                     const failure = { topicId: descId, error: rmErr?.message || 'REMOVE_FAILED' };
                     // rm 可能只删了一部分文件；恢复定位血缘，下一次仍能从根发现残留节点。
-                    if (await requireChild(descDir, agentId, descId)) {
+                    const marker = await requireChild(descDir, agentId, descId, null, true);
+                    const metaPath = path.join(descDir, 'sidechat-metadata.json');
+                    if (marker?.historyDeleting && marker.parentTopicId === parents.get(descId) && !await fs.pathExists(metaPath)) {
                         try {
-                            await fs.writeJson(path.join(descDir, 'sidechat-metadata.json'), descendantMetadata.get(descId), { spaces: 2 });
+                            await fs.writeFile(metaPath, JSON.stringify(descendantMetadata.get(descId), null, 2), { flag: 'wx' });
                         } catch (restoreErr) {
                             failure.restoreError = restoreErr?.message || 'METADATA_RESTORE_FAILED';
                         }
@@ -503,7 +548,7 @@ function initialize(paths) {
                     return { success: false, error: 'CASCADE_PARTIAL_FAILED', cascaded, failed };
                 }
             }
-            await removeChildDir(topicDir, historyMutationQueue, agentId, childTopicId);
+            await removeChildDir(historyMutationQueue, agentId, childTopicId, rootMarker.parentTopicId, affectedParents);
             await clearTrajectoryOf({ agentId, topicId: childTopicId });
             // 契约保持：无级联时不附加字段，旧调用方与测试的 deepEqual 不受影响
             return cascaded > 0
@@ -512,6 +557,12 @@ function initialize(paths) {
         } catch (error) {
             console.error('[SideChatHandlers] delete-child error:', error);
             return { success: false, error: error.message };
+        } finally {
+            // 部分失败也要按当前存活分支重算。刷新失败不改变真实删除结果。
+            for (const id of affectedParents) {
+                try { await historyMutationQueue.refreshTopicActivity(agentId, id); }
+                catch (error) { console.warn('[SideChatHandlers] Failed to refresh parent activity:', error.code || error.name); }
+            }
         }
     });
 
@@ -528,9 +579,10 @@ function initialize(paths) {
                 try {
                     const descriptor = { itemId: agentId, itemType: 'agent', topicId: parentTopicId };
                     const core = historyMutationQueue.coreClient;
-                    const parentIsSideChat = await fs.pathExists(path.join(parentDir, 'sidechat-child.json'));
+                    const parentIsSideChat = CHILD_ID_PATTERN.test(parentTopicId);
+                    if (parentIsSideChat) await historyMutationQueue.assertSideChat(descriptor);
                     rawHistory = !parentIsSideChat && core?.owns(descriptor)
-                        ? (await core.history(descriptor)).history : await historyMutationQueue.read(descriptor);
+                        ? (await core.history(descriptor)).history : await historyMutationQueue.readSerialized(descriptor);
                 } catch (readErr) {
                     console.error('[SideChatHandlers] create-snapshot history read error:', readErr);
                     return { success: false, error: readErr.message || 'HISTORY_READ_FAILED' };
@@ -686,43 +738,37 @@ async function isAbandonedCreation(entryDir, marker) {
 }
 
 // 删除父话题时一并删除挂在它下面的辅助对话；只认带侧聊标记且父话题匹配的目录
-async function removeSideChatChildrenOfParent({ USER_DATA_DIR, agentId, parentTopicId, historyMutationQueue }) {
+async function removeSideChatChildrenOfParent({ USER_DATA_DIR, agentId, parentTopicId, historyMutationQueue: queue, exactOnly = false }) {
     const safeAgentId = validateSegment(String(agentId || ''));
     const safeParentId = validateSegment(String(parentTopicId || ''));
     if (!USER_DATA_DIR || !safeAgentId || !safeParentId) return 0;
-    const topicsDir = path.join(USER_DATA_DIR, safeAgentId, 'topics');
-    let entries;
-    try {
-        const stat = await fs.lstat(topicsDir);
-        if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('UNSAFE_HISTORY_ANCESTOR');
-        entries = await fs.readdir(topicsDir, { withFileTypes: true });
-    } catch (error) {
-        if (error.code === 'ENOENT') return 0;
-        throw error;
-    }
+    if (!queue || path.resolve(USER_DATA_DIR) !== queue.userDataDir) throw new Error('HISTORY_QUEUE_REQUIRED');
+    // Core 删除主话题没经过本地 deleteHistory，撤销已在途的旧父级通知。
+    queue.invalidateCache({ itemId: safeAgentId, topicId: safeParentId });
     let removed = 0;
-    for (const entry of entries) {
-        if (!entry.isDirectory() || !validateSegment(entry.name)) continue;
-        const entryDir = path.join(topicsDir, entry.name);
-        let marker = null;
-        try {
-            marker = await fs.readJson(path.join(entryDir, CHILD_MARKER_FILE));
-        } catch {
-            // 没有标记的空侧聊目录顺手清掉；非空的一律不碰
-            if (await removeEmptyChildDir(entryDir, entry.name)) removed += 1;
+    for (const topicId of await queue.sideChatDirectories(safeAgentId)) {
+        if (!validateSegment(topicId) || topicId === safeParentId) continue;
+        const d = { itemId: safeAgentId, itemType: 'agent', topicId };
+        const entryDir = path.dirname(queue.getHistoryPath(safeAgentId, topicId));
+        let marker;
+        try { marker = await queue.readSideChatMarker(d); }
+        catch (error) {
+            if (!exactOnly && error.code === 'ENOENT' && await removeEmptyChildDir(entryDir, topicId)) {
+                queue.invalidateCache(d);
+                removed += 1;
+            }
+            if (error.code && !['ENOENT', 'SIDE_CHAT_CHILD_UNVERIFIED', 'SIDE_CHAT_CHILD_DELETED',
+                'UNSAFE_HISTORY_FILE', 'INVALID_HISTORY_ID'].includes(error.code)) throw error;
             continue;
         }
+        const bound = marker.parentTopicId === safeParentId;
+        if (!bound && (exactOnly || !await isAbandonedCreation(entryDir, marker))) continue;
         try {
-            if (marker?.schemaVersion !== 1 || marker.ephemeral !== true ||
-                marker.agentId !== safeAgentId || marker.topicId !== entry.name) continue;
-            if (marker.parentTopicId !== safeParentId && !await isAbandonedCreation(entryDir, marker)) continue;
-            await removeChildDir(entryDir, historyMutationQueue, safeAgentId, entry.name);
-            await clearTrajectoryOf({ agentId: safeAgentId, topicId: entry.name });
+            await removeChildDir(queue, safeAgentId, topicId, marker.parentTopicId);
+            await clearTrajectoryOf({ agentId: safeAgentId, topicId });
             removed += 1;
         } catch (error) {
-            // A confirmed child of this parent is part of the deletion.
-            // Its marker is retained until cleanup finishes, so retry can resume.
-            if (historyMutationQueue && marker?.parentTopicId === safeParentId) throw error;
+            if (bound) throw error;
         }
     }
     return removed;

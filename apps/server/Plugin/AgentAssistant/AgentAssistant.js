@@ -6,7 +6,7 @@ const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
 const nativeExecution = require('../../modules/requestExecutionContext');
 const agentManager = require('../../modules/agentManager');
-const { publishOnce, createDelegationContinuity, identityOf, sameIdentity } = require('./delegationContinuity');
+const { publishOnce, createDelegationContinuity, identityOf, sameIdentity, validBaseName } = require('./delegationContinuity');
 const AA_STATE_DIR = process.env.AA_NATIVE_STATE_DIR || __dirname;
 const AA_ARCHIVE_DIR = process.env.AA_NATIVE_STATE_DIR
     ? path.join(AA_STATE_DIR, 'AgentTask')
@@ -728,7 +728,21 @@ function throwToolError(message) {
  * @param {object} args - The arguments for the tool call.
  * @returns {Promise<object>} A promise that resolves to the result of the tool call.
  */
-async function processToolCall(args) {
+// Reuse the configured native peer identity and model check, and keep both
+// the invitation and the project inside the current, revocable opening.
+function invitationTarget(session,args){
+    const scope=session.invitationScope(AGENTS[args?.agent_name],args?.project_access);
+    const peer=assertDelegation(args,scope);
+    if(String(args.task_delegation)!=='true' || args.temporary_contact!==undefined ||
+        typeof args.prompt!=='string' || !args.prompt.trim() || typeof args.project_id!=='string' ||
+        !['read','edit'].includes(args.project_access) ||
+        !module.exports.temporaryPeers(scope.model).some(p=>p.name===peer.name && p.baseName===peer.baseName) ||
+        peer.baseName===scope.owner || peer.configuredPersonaAlias && peer.configuredPersonaAlias===session.engine.activity.owner(scope.owner).agentAlias)
+        throw require('../../core/nativeCapabilityGrants').denied();
+    return {peer,scope};
+}
+
+async function processToolCall(args,context) {
     nativeExecution.assertToolsAllowed('AgentAssistant', args);
     if (!nativeExecution.isCoreTurn() && (!VCP_SERVER_PORT || !VCP_SERVER_ACCESS_KEY)) {
         const errorMsg = "AgentAssistant Critical Error: VCP Server PORT or Access Key is not configured.";
@@ -739,6 +753,8 @@ async function processToolCall(args) {
     const { agent_name, prompt, timely_contact, temporary_contact, maid, task_delegation, query_delegation, cancel_delegation, inject_tools, river_context, __vcp_timed_call } = args;
 
     // A model-supplied ID does not carry authority over a shared child task.
+    const session=nativeExecution.currentResearch();
+    const offered=session?.ownerAuthority && invitationTarget(session,args);
     const targetId = cancel_delegation || query_delegation;
     if (targetId && nativeExecution.isCoreTurn()) {
         if (query_delegation !== undefined && cancel_delegation !== undefined) {
@@ -869,16 +885,24 @@ async function processToolCall(args) {
     // Handle basic Task Delegation request
     if (String(task_delegation).toLowerCase() === 'true') {
         const delegationId = `aa-delegation-${Date.now()}-${uuidv4().slice(0, 8)}`;
-        const delegationSenderName = maid || "系统任务中心";
+        const invitation=offered && await offered.scope.forge.invite({
+            ...offered.scope,taskId:delegationId,agentId:'aa:'+agentConfig.baseName,
+            projectId:args.project_id,access:args.project_access,check(){
+                context?.signal?.throwIfAborted();
+                if(invitationTarget(session,args).peer!==agentConfig)throw Error('CORE_AA_REQUEST_FENCED');
+            }
+        });
+        const delegationSenderName = invitation?.owner || maid || "系统任务中心";
         const temporaryToolsSystemPrompt = buildTemporaryToolsSystemPrompt(inject_tools);
 
         const link = await nativeExecution.acceptNativeTask({
-            pluginName: 'AgentAssistant', nativeTaskId: delegationId, agentBaseName: agentConfig.baseName, agentName: agentConfig.name,
+            pluginName: 'AgentAssistant', nativeTaskId: delegationId, agentBaseName: agentConfig.baseName, agentName: agentConfig.name, invitation,
             configuredPersonaAlias: agentConfig.configuredPersonaAlias,
         });
         if (link) identityOf(link.identity);
+        if(invitation && !link?.core)throw Error('CORE_AA_REQUEST_FENCED');
         activeDelegations.set(delegationId, {
-            id: delegationId, link,
+            id: delegationId, link, invitation,
             status: 'running',
             agentName: agent_name,
             agentBaseName: agentConfig.baseName,
@@ -901,8 +925,26 @@ async function processToolCall(args) {
 
         if (DEBUG_MODE) console.error(`[AgentAssistant Service] Starting async delegation ${delegationId} for ${agent_name}`);
 
-        // Launch the background task un-awaited
-        executeDelegation(delegationId, agentConfig, promptWithRiverAttachment, promptTextForStorage, delegationSenderName, temporaryToolsSystemPrompt).catch(async err => {
+        // Ordinary tasks detach. A project invitation is scoped to this wake.
+        const completion=executeDelegation(delegationId, agentConfig, promptWithRiverAttachment, promptTextForStorage, delegationSenderName,
+            invitation ? '你收到独立工程 '+invitation.projectId+' 的单次邀请，范围 '+invitation.access+'。可自由拒绝。先单独调用 ProjectForge 的 AcceptInvitation 或 DeclineInvitation。接受后可用 ListFiles、ReadCode、Outline'+
+                (invitation.access==='edit'?'、CreateFile、EditCode，修改前自己 ReadCode':'')+'。只提交必要结论，不转发私有资料。' : temporaryToolsSystemPrompt);
+        if(invitation){
+            // The permission ends with this wake. Await the native archive,
+            // rather than leaving a detached writer after the parent settles.
+            try {
+                await completion;
+                invitation.check();
+                const receipt=nativeExecution.verifyNativeTaskArchive('AgentAssistant',link.identity);
+                if(!receipt)throw Error('NATIVE_TASK_RESULT_UNCONFIRMED');
+                return createTextResult(JSON.stringify({task:delegationId,partner:invitation.agentId,project:invitation.projectId,
+                    decision:invitation.decision,status:receipt.state,report:receipt.resultContent.slice(0,800)}));
+            } finally {
+                invitation.close();
+                activeDelegations.delete(delegationId);
+            }
+        }
+        completion.catch(async err => {
             // Never launch or publish a second result after an uncertain final write.
             activeDelegations.delete(delegationId);
             console.error('[AgentAssistant] Background delegation finalization failed:', delegationId, err?.aaFinalPhase || 'NATIVE_RESULT_UNCONFIRMED');
@@ -1330,7 +1372,9 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
     }
 
     state.finalizing = true;
-    const report = finalReport || '未知错误导致无报告';
+    const answer = finalReport || '未知错误导致无报告';
+    // Preserve the host-observed decision separately from the partner's words.
+    const report = state.invitation ? JSON.stringify(state.invitation.receipt())+'\n'+answer : answer;
     state.endTime = Date.now();
     state.updatedAt = state.endTime;
     let controlRevision;
@@ -1450,7 +1494,7 @@ module.exports = {
         const agents=Object.values(AGENTS);
         const valid=s=>typeof s==='string' && s.length>0 && s.length<=128 && s.trim()===s &&
             !/[\p{Cc}{}<>\[\]\u202a-\u202e\u2066-\u2069]/u.test(s);
-        return agents.filter(peer=>peer.id===model && valid(peer.baseName) && valid(peer.name) &&
+        return agents.filter(peer=>peer.id===model && validBaseName(peer.baseName) && valid(peer.baseName) && valid(peer.name) &&
             agents.filter(a=>a.baseName===peer.baseName).length===1)
             .map(({name,baseName})=>({name,baseName})).sort((a,b)=>a.baseName.localeCompare(b.baseName));
     },
@@ -1459,6 +1503,13 @@ module.exports = {
         return peers.length?{peers}:null;
     },
     describeScope(scope) {
+        if(scope.projectInvite){
+            const {owner,alias,access}=scope.projectInvite;
+            const peers=this.temporaryPeers(scope.model).filter(p=>p.baseName!==owner &&
+                (!alias || AGENTS[p.name].configuredPersonaAlias!==alias))
+                .map(p=>({...p,access:access(p.baseName)})).filter(p=>p.access);
+            return peers.length?{peers,usage:'可点名邀请伙伴协作本人的独立工程。先用 ProjectForge ListFiles 获取 projectId。agent_name 选一位伙伴，task_delegation=true，project_id 填原 ID，整个工程内 project_access 为 read 或 edit，不得超过伙伴的 access。prompt 仅含必要的任务说明。伙伴自主接受或拒绝，授权限本次委派。'}:null;
+        }
         if(scope.contact===false)return null;
         const peers=this.temporaryPeers(scope.model).map(a=>a.name);
         if (!peers.length) return null;
@@ -1467,7 +1518,15 @@ module.exports = {
     assertDelegation,
     assertCoreAuthority(args) {
         const session=nativeExecution.currentResearch();
+        if(Object.hasOwn(args||{},'project_access') && !session?.ownerAuthority)
+            throw require('../../core/nativeCapabilityGrants').denied();
         if(session) {
+            if(session.ownerAuthority){
+                const {peer}=invitationTarget(session,args);
+                return {space:session.projectSpace(),access:'read',recheck(){
+                    if(invitationTarget(session,args).peer!==peer)throw Error('CORE_AA_REQUEST_FENCED');
+                }};
+            }
             const peer=session.allowed('AgentAssistant',args);
             session.assertPeer(peer);
             return {session,access:'read',recheck:()=>session.assertPeer(peer)};

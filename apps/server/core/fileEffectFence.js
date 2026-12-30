@@ -24,9 +24,9 @@ function conflicts(a, b, unresolved) {
 
 // A registration UUID proves desktop dispatch, not disjointness by itself.
 // Only an older, stopped remote call from a different owner can be separated
-// from a newly created, private local project with a live signed identity.
+// from a newly created, private local project with a verified live identity.
 function predatesPrivateProject(store, row, scope, progress, work, plugin) {
-    if (!work?.principal?.startsWith('r3:activity:') || !progress?.activity ||
+    if (!work?.principal || !progress?.activity ||
         row.effect_scope_json != null || row.status !== 'unknown' || row.work_status !== 'review_required' ||
         !row.principal.startsWith('desktop:') || row.plugin_name !== plugin || !row.owner_id) return false;
     try {
@@ -36,11 +36,25 @@ function predatesPrivateProject(store, row, scope, progress, work, plugin) {
         const stop=JSON.parse(receipt.result_json);
         if (stop.workId!==row.work_id || stop.status!=='review_required' ||
             !Number.isSafeInteger(stop.at) || stop.at<row.created_at) return false;
-        const {item}=progress.activity.load(work);
-        const {project,spaceIdentity}=item.policy;
-        if (!item.policy.nativeOwner || !project || !spaceIdentity || item.owner===row.owner_id ||
-            progress.activity.projectOffer(item.owner)!==project || progress.spaceIdentity()!==spaceIdentity ||
-            !require('node:util').isDeepStrictEqual(scope,projectEffect(project))) return false;
+        let owner,project;
+        if(work.principal.startsWith('r3:activity:')){
+            const {item}=progress.activity.load(work);
+            owner=item.owner;
+            project=item.policy.project;
+            if(!item.policy.nativeOwner || !project || !item.policy.spaceIdentity || item.policy.spaceIdentity!==progress.spaceIdentity())return false;
+        }else{
+            // Chat already revalidates the admitted physical directory and active
+            // owner's grant via ownerProject(). Never infer either from a path.
+            const turn=require('../modules/requestExecutionContext');
+            const client=turn.currentCoreClientKind();
+            if(plugin!=='ProjectForge' || !client || !work.principal.startsWith(client+':') || !work.id || turn.currentWork()!==work.id ||
+                !turn.isPrivateOwnerTurn() || turn.currentResearch())return false;
+            owner=turn.currentCoreNativeAuthority()?.agentId;
+            project=turn.ownerProject();
+            if(!owner || owner!==progress.spaceOwner || !project)return false;
+        }
+        if(owner===row.owner_id || progress.activity.projectOffer(owner)!==project ||
+            !require('node:util').isDeepStrictEqual(scope,projectEffect(project)))return false;
         const fs=require('node:fs');
         const st=fs.lstatSync(project);
         // Verify a local filesystem, never assume a mounted network share is private.

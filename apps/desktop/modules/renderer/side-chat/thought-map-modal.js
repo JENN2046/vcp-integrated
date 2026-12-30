@@ -144,7 +144,8 @@ export function openThoughtMapModal({
             },
             onNodeDelete: async (topicId, currentTitle, childCount) => {
                 if (typeof onDelete !== 'function') return;
-                const cascadeNote = childCount > 0 ? `\n其下还有 ${childCount} 个子分支，将被一并删除。` : '';
+                const cascadeNote = forest.nodes.get(topicId)?.meta?.formal
+                    ? '会同步到已授权设备，其他分支保留。' : childCount > 0 ? `\n其下还有 ${childCount} 个子分支，将被一并删除。` : '';
                 if (doc.defaultView?.confirm(`确定要删除分支「${currentTitle}」吗？${cascadeNote || '该分支的对话记录将永久消失。'}`)) {
                     close();
                     await onDelete(topicId);

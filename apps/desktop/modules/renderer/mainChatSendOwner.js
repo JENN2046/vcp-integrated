@@ -32,26 +32,29 @@ export function createMainChatSendOwner({
         return Boolean(selected?.id && selected.id === target.itemId &&
             (selected.type || 'agent') === target.itemType && topicIdRef.get() === target.topicId);
     };
-    const getInterruptibleMessage = () => {
+    const composerCard = button?.closest?.('.chat-input-card');
+    const getCurrentProjection = () => {
+        const messageId = streamProjection?.getActiveStreamingMessageId?.();
+        const context = messageId ? streamProjection?.getActiveStreamingContext?.() : null;
+        return { messageId, context };
+    };
+
+    const getInterruptibleMessage = ({ messageId, context } = getCurrentProjection()) => {
         if (interruptTarget && isTargetCurrent(interruptTarget)) return interruptTarget;
         const regenerationTarget = getChatManager()?.getSharedRegenerationInterruptTarget?.();
         if (regenerationTarget && isTargetCurrent(regenerationTarget)) return regenerationTarget;
         const history = historyRef.get();
-        for (let index = history.length - 1; index >= 0; index--) {
-            const message = history[index];
-            if (!message || message.role !== 'assistant') continue;
-            const item = messagesRoot?.querySelector(`.message-item[data-message-id="${message.id}"]`);
-            const isStreaming = Boolean(item?.classList.contains('streaming'));
-            if ((item?.isConnected && message.isThinking === true) || isStreaming) {
-                return { ...message, isStreaming };
-            }
+        if (!messageId || !isContextCurrent(context)) {
+            const item = messagesRoot?.querySelector('.message-item.assistant.streaming, .message-item.assistant.thinking, .message-item.streaming');
+            if (!item?.isConnected) return null;
+            const isStreaming = item.classList.contains('streaming');
+            const message = history.find(entry => entry?.role === 'assistant'
+                && (item.dataset?.messageId ? entry.id === item.dataset.messageId : entry.isThinking === true));
+            return message && (isStreaming || message.isThinking === true)
+                ? { ...message, isStreaming } : null;
         }
-
-        const messageId = streamProjection?.getActiveStreamingMessageId?.();
-        const context = streamProjection?.getActiveStreamingContext?.();
-        if (!messageId || !isContextCurrent(context)) return null;
         const existing = history.find(message => message?.id === messageId && message.role === 'assistant');
-        if (existing) return { ...existing, isStreaming: true };
+        if (existing) return { ...existing, context: existing.context ?? context, isStreaming: true };
         const selected = selectedItemRef.get();
         return {
             id: messageId,
@@ -62,12 +65,17 @@ export function createMainChatSendOwner({
             isGroupMessage: context.isGroupMessage === true,
             avatarUrl: context.avatarUrl || selected?.avatarUrl,
             avatarColor: context.avatarColor || selected?.config?.avatarCalculatedColor,
+            context,
             isStreaming: true,
         };
     };
 
     const update = () => {
         if (disposed || !button) return false;
+        const projection = getCurrentProjection();
+        const active = getInterruptibleMessage(projection);
+        composerCard?.classList.toggle('has-streaming-reply',
+            Boolean((projection.messageId && isContextCurrent(projection.context)) || active?.isSharedSession));
         const compacting = getChatManager()?.isContextCompacting?.() === true;
         button.classList.toggle('context-compacting', compacting);
         if (compacting) {
@@ -89,7 +97,6 @@ export function createMainChatSendOwner({
             button.title=preparing.cancelling?'正在确认停止，已接收内容会保留':'停止本次发送';button.innerHTML=INTERRUPT_BUTTON_HTML;return true;
         }
         if(['preparing','stopping'].includes(button.dataset.mode))button.disabled=false;
-        const active = getInterruptibleMessage();
         const mode = active && !hasDraft() ? 'interrupt' : 'send';
         displayedTarget = mode === 'interrupt' && typeof active?.interrupt === 'function' ? active : null;
         button.dataset.mode = mode;
@@ -179,6 +186,7 @@ export function createMainChatSendOwner({
         dispose() {
             if (disposed) return;
             disposed = true;
+            composerCard?.classList.remove('has-streaming-reply');
             interruptTarget = displayedTarget = null;
         },
     });

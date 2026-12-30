@@ -54,6 +54,8 @@ class CoreSingleClient {
     constructor(runtime) {
         this.runtime = runtime;
         this.previews = new Map();
+        this.observers = new Map(); // one existing Core stream per visible topic
+        this.views = new Map(); // renderer view -> topic, never a Work owner
         this.histories = new Map();
         this.verifiedFiles = new Map();
     }
@@ -247,37 +249,85 @@ class CoreSingleClient {
         return response.uploadId;
     }
 
-    async send(descriptor, message) {
+    async lookupReceipt(mapping, requestId) {
+        const { executions } = await this.runtime.send(this.route(mapping, 'receipt?requestId=' + encodeURIComponent(requestId)));
+        return executions.find(row => row.requestId === requestId && row.topicKey === mapping.sharedId);
+    }
+
+    async send(descriptor, message, phase) {
         if (this.runtime.readOnly) throw fail('SHARED_READ_ONLY');
-        const projected = projectDesktopReferences(message);
+        const dispatch = phase === 'dispatch' || phase === 'resume';
+        const projected = dispatch ? {} : projectDesktopReferences(message);
         const references = projected.desktopReferences || [];
         if (references.some(ref => ref.kind !== 'workspace')) throw fail('CORE_RESOURCE_REFERENCE_NOT_SUPPORTED');
         const mapping = this.mapping(descriptor);
         const r = this.runtime;
         return r.execution.run(mapping.sharedId, async () => {
-            await this.announceResources();
+            if (!dispatch) await this.announceResources();
             const file = this.file(mapping, 'draft');
             let draft = await ownedJson(r.root, file, { optional: true });
-            const signature = stable({ text: message.content, attachments: projected.attachments?.map(item => [
-                item.name, item.hash || item._fileManagerData?.hash, item.size
-            ]) || [], ...(references.length && { desktopReferences: references }) });
-            if (draft?.signature && draft.signature !== signature) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
-            if (!draft?.requestId) {
-                const requestId = randomUUID();
-                const attachments = [];
-                for (const item of projected.attachments || []) attachments.push(await this.upload(mapping, requestId, item));
-                draft = { requestId, signature, text: message.content, attachments, ...(references.length && { desktopReferences: references }) };
-                await durableJson(file, draft);
+            const binding = message.submissionScope && r.captureRedoAuthority();
+            if (binding && binding.submissionScope !== message.submissionScope ||
+                draft?.submissionScope && draft.submissionScope !== r.captureRedoAuthority().submissionScope)
+                throw fail('CORE_SUBMISSION_BINDING_CHANGED');
+            if (draft?.submissionScope && !binding) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
+            if (dispatch) {
+                // Empty lookup is never a rejection. Even explicit recovery
+                // races safely with a late original by using the frozen payload.
+                if (phase === 'resume') {
+                    const receipt = await this.lookupReceipt(mapping,message.requestId);
+                    binding.assertCurrent();
+                    if (receipt) {
+                        if (draft?.requestId === message.requestId) await binding.writeDraft(file,{});
+                        return {handled:true,core:true,serverSession:{executionId:receipt.id}};
+                    }
+                }
+                if (!draft || draft.requestId !== message.requestId || draft.submissionScope !== binding.submissionScope)
+                    throw fail('CORE_SUBMISSION_UNCONFIRMED');
+                // The same serialized draft cannot be replaced after a network
+                // attempt, even if a response (or the whole process) is lost.
+                if (draft.preparedOnly) {
+                    delete draft.preparedOnly;
+                    await binding.writeDraft(file,draft);
+                }
+            } else {
+                const override = message.modelOverride ? {model:message.modelOverride} : {};
+                const signature = stable({ text: message.content, ...override, attachments: projected.attachments?.map(item => [
+                    item.name, item.hash || item._fileManagerData?.hash, item.size
+                ]) || [], ...(references.length && { desktopReferences: references }) });
+                if (draft?.requestId && phase === 'prepare' && draft.requestId !== message.requestId) {
+                    // A failed preparation IPC never authorised /send. The next
+                    // explicit edit can replace only such an unsubmitted draft.
+                    if (!draft.preparedOnly) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
+                    draft = null;
+                }
+                if (draft?.signature && draft.signature !== signature) throw fail('CORE_PREVIOUS_SUBMISSION_UNCONFIRMED');
+                if (!draft?.requestId) {
+                    const requestId = message.viewOwned ? message.requestId : randomUUID();
+                    const attachments = [];
+                    for (const item of projected.attachments || []) attachments.push(await this.upload(mapping, requestId, item));
+                    draft = { requestId, signature, ...(binding && {submissionScope:binding.submissionScope}),
+                        ...(phase === 'prepare' && {preparedOnly:true}), text: message.content, ...override, attachments,
+                        ...(references.length && { desktopReferences: references }) };
+                    if (binding) await binding.writeDraft(file,draft);
+                    else await durableJson(file, draft);
+                }
+                if (phase === 'prepare') return {handled:true,prepared:true};
             }
             let accepted;
             try {
-                accepted = await r.send(this.route(mapping, 'send'), { body: {
-                    requestId: draft.requestId, text: draft.text, attachments: draft.attachments,
+                accepted = await r.send(this.route(mapping, 'send'), { assertBinding:binding?.assertCurrent, body: {
+                    requestId: draft.requestId, text: draft.text, attachments: draft.attachments, ...(draft.model && {model:draft.model}),
                     ...(draft.desktopReferences?.length && { desktopReferences: draft.desktopReferences })
                 } });
             } catch (error) {
-                if (error.status >= 400 && error.status < 500 && error.code !== 'REQUEST_ID_REUSED') await durableJson(file, {});
-                throw error;
+                if (error.status >= 400 && error.status < 500) {
+                    if (error.code !== 'REQUEST_ID_REUSED' && phase !== 'resume') await durableJson(file, {});
+                    throw error;
+                }
+                if (!message.viewOwned) throw error;
+                accepted = await this.lookupReceipt(mapping, draft.requestId).catch(() => null);
+                if (!accepted) throw fail('CORE_SUBMISSION_UNCONFIRMED');
             }
             // Once received, the server identity is authoritative even if the
             // next fetch fails. Keep it available for a retry of this draft.
@@ -285,13 +335,13 @@ class CoreSingleClient {
             const userMessage = snapshot.history.find(row => row.id === accepted.messageId) || accepted.message;
             const history = snapshot.history.some(row => row.id === userMessage.id) ? snapshot.history : [...snapshot.history, userMessage];
             await durableJson(file, {});
-            this.observe(mapping);
+            if (!message.viewOwned) this.observe(mapping);
             return { handled: true, success: true, history, userMessage, replyId: 'reply_' + accepted.id,
                 serverSession: { executionId: accepted.id }, core: true };
         });
     }
 
-    async regenerate(descriptor, target, expectedTail, redoAuthorityStamp) {
+    async regenerate(descriptor, target, expectedTail, redoAuthorityStamp, viewOwned) {
         const mapping = this.mapping(descriptor);
         const r = this.runtime;
         if (target?.missingReplyNotice) throw fail('CORE_REGENERATION_SOURCE_REQUIRED');
@@ -347,7 +397,7 @@ class CoreSingleClient {
                         authority.assertCurrent();
                     } else receipt = await settle();
                     if (receipt?.id) {
-                        this.observe(mapping);
+                        if (!viewOwned) this.observe(mapping);
                         throw fail('CORE_PREVIOUS_REGENERATION_RECOVERED');
                     }
                     // Never resend a request already fenced by /settle.
@@ -376,7 +426,7 @@ class CoreSingleClient {
             if (!receipt?.id) throw fail('SHARED_REGENERATION_RECEIPT_INVALID');
             await writeDraft({});
             authority.assertCurrent();
-            this.observe(mapping);
+            if (!viewOwned) this.observe(mapping);
             return { handled: true, coreRegenerated: true, workId: receipt.id };
         });
     }
@@ -487,7 +537,7 @@ class CoreSingleClient {
         return { ...await this.history(descriptor), handled: true, success: true };
     }
 
-    async compact(descriptor, settings, requestId) {
+    async compact(descriptor, settings, requestId, throughMessageId = null) {
         const mapping = this.mapping(descriptor);
         if (this.runtime.readOnly) throw fail('SHARED_READ_ONLY');
         const r = this.runtime, file = this.file(mapping, 'compaction-command');
@@ -506,13 +556,19 @@ class CoreSingleClient {
             let body = await ownedJson(r.root, file, { optional: true });
             if (!body?.requestId) {
                 const templates = ['contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt'];
-                body = { requestId, model: settings.contextCompactionModel, fallbackModel: settings.contextCompactionFallbackModel || '',
+                body = { requestId, ...(throughMessageId !== null && { throughMessageId }),
+                    model: settings.contextCompactionModel, fallbackModel: settings.contextCompactionFallbackModel || '',
                     ...Object.fromEntries(templates.filter(field => typeof settings[field] === 'string').map(field => [field, settings[field]])) };
                 await durableJson(file, body);
             }
             let result;
             try {
-                result = await r.send(this.route(mapping, 'compact'), { body });
+                // Reconcile the original intent on retry. Older Core releases
+                // must never accept a bounded request as a whole-topic one.
+                const { COMPACTION_TIMEOUT_MS } = await import('../../chat/contextCompactionState.js');
+                result = await r.send(this.route(mapping, body.throughMessageId != null ? 'compact/through' : 'compact'), {
+                    body, signal: AbortSignal.timeout(COMPACTION_TIMEOUT_MS)
+                });
             } catch (error) {
                 if (error.status && !['NETWORK_UNAVAILABLE', 'CORE_COMPACTION_OUTCOME_UNKNOWN', 'CORE_PROVIDER_OUTCOME_UNKNOWN'].includes(error.code)) {
                     await durableJson(file, {});
@@ -595,11 +651,15 @@ class CoreSingleClient {
         return page;
     }
 
-    async status(descriptor) {
+    async status(descriptor, view) {
         const mapping = this.mapping(descriptor);
-        this.observe(mapping);
+        if (!view) this.observe(mapping);
+        else if (this.views.get(view) !== mapping.sharedId) throw fail('CORE_VIEW_CLOSED');
+        else if (!this.observers.has(mapping.sharedId)) this.observe(mapping, false, view);
         const { works, flowlock, otherReviews, responsibilities, responsibilityUnavailable } = await this.runtime.send(this.route(mapping, 'works'));
+        if (view && this.views.get(view) !== mapping.sharedId) throw fail('CORE_VIEW_CLOSED');
         const topic = this.topic(mapping);
+        for (const work of works) if (!active.has(work.status)) this.previews.delete(work.id);
         for (const work of works.filter(work => active.has(work.status))) {
             const known = this.previews.get(work.id) || { executionId: work.id, sharedId: mapping.sharedId, text: '',
                 connection: 'online', native: { kind: 'shared_session', state: work.status } };
@@ -623,17 +683,40 @@ class CoreSingleClient {
         return { ownerType: local.itemType, ownerId: local.itemId, topicId: local.topicId };
     }
 
+    detach(view) {
+        const key = this.views.get(view);
+        this.views.delete(view);
+        if (view === 'main') this.observer = null;
+        if (!key || [...this.views.values()].includes(key)) return;
+        this.observers.get(key)?.controller.abort();
+        this.observers.delete(key);
+        this.reportObservation();
+        for (const [id, preview] of this.previews) if (preview.sharedId === key) this.previews.delete(id);
+    }
+
+    reportObservation() {
+        if (!this.observation) return;
+        const streams = [...this.observers.values()];
+        const state = !streams.length ? 'idle' : streams.some(s => s.state === 'reconnecting') ? 'reconnecting'
+            : streams.some(s => s.state === 'open') ? 'open' : 'connecting';
+        this.runtime.connectionStatus?.observationChanged(this.observation, state);
+        if (!streams.length) this.observation = null;
+    }
+
     resumeObservation() {
-        const current = this.observer;
+        for (const current of [...this.observers.values()]) this.resumeStream(current);
+    }
+
+    resumeStream(current) {
         if (!current || current.controller.signal.aborted || this.runtime.closed) return;
         // Core sends a change_seq at least every 10s. Do not interrupt a
         // recently active stream or reissue any Work on a silent transport.
         clearTimeout(current.wakeTimer);
         const remaining = 12000 - (Date.now() - current.lastFrameAt);
         const restart = () => {
-            if (this.observer !== current || current.controller.signal.aborted || this.runtime.closed ||
+            if (this.observers.get(current.key) !== current || current.controller.signal.aborted || this.runtime.closed ||
                 !this.runtime.connectionStatus?.snapshot().authenticated) return;
-            this.observe(current.mapping, true);
+            this.observe(current.mapping, true, null);
         };
         if (remaining <= 0) return restart();
         // A short drop may precede the next heartbeat. Schedule a single
@@ -642,36 +725,50 @@ class CoreSingleClient {
         current.wakeTimer.unref?.();
     }
 
-    observe(mapping, recovering = false) {
-        if (!recovering && this.observer?.key === mapping.sharedId) return;
-        this.observer?.controller.abort();
+    observe(mapping, recovering = false, view = 'main') {
+        const key = mapping.sharedId;
+        if (view) {
+            if (this.views.get(view) !== key) this.detach(view);
+            this.views.set(view, key);
+        }
+        const existing = this.observers.get(key);
+        if (existing && !recovering) {
+            if (view === 'main') this.observer = existing;
+            return;
+        }
+        existing?.controller.abort();
         const controller = new AbortController();
         const observer = { key: mapping.sharedId, controller, mapping, lastFrameAt: Date.now() };
-        this.observer = observer;
-        this.previews.clear();
+        this.observers.set(key, observer);
+        if (this.views.get('main') === key) this.observer = observer;
+        for (const [id, preview] of this.previews) if (preview.sharedId === key) this.previews.delete(id);
         const r = this.runtime;
-        const observation = r.connectionStatus?.beginObservation();
+        this.observation ||= r.connectionStatus?.beginObservation();
         const signal = r.accessController ? AbortSignal.any([controller.signal, r.accessController.signal]) : controller.signal;
-        const current = () => this.observer === observer && !signal.aborted && !r.closed;
+        const current = () => this.observers.get(key) === observer && !signal.aborted && !r.closed;
         const run = async () => {
             const { consumeSharedEvents } = await import('./sharedEventClient.mjs');
             const route = this.route(mapping, 'observe');
             while (!signal.aborted && !r.closed) {
-                const frames = observeFrames((data, type) => this.onEvent(mapping, data, type), current);
+                const frames = observeFrames((data, type) => this.onEvent(mapping, data, type, observer), current);
                 try {
                     const response = await r.observeRequest(route, signal);
                     await consumeSharedEvents(response, (data, type) => {
                         if (!current()) return;
                         clearTimeout(observer.wakeTimer);
                         observer.lastFrameAt = Date.now();
-                        r.connectionStatus?.observationChanged(observation, 'open');
+                        if (observer.state !== 'open') {
+                            observer.state = 'open';
+                            this.reportObservation();
+                        }
                         frames.write(data, type);
                     }, { signal, envelope: true }).finally(frames.flush);
                 } catch (error) {
                     if (signal.aborted || r.closed || !current()) break;
                     // Core has no observable topic at this key anymore.
                     if (error.status === 404 && ['CORE_TOPIC_NOT_FOUND', 'CORE_CONVERSATION_DELETED'].includes(error.code)) break;
-                    r.connectionStatus?.observationChanged(observation, 'reconnecting');
+                    observer.state = 'reconnecting';
+                    this.reportObservation();
                     if (error.code === 'SHARED_EVENT_PERMISSION_REQUIRED') break;
                     await require('node:timers/promises').setTimeout(1000, null, { signal }).catch(() => {});
                 }
@@ -679,14 +776,15 @@ class CoreSingleClient {
         };
         observer.task = run().catch(() => {}).finally(() => {
             clearTimeout(observer.wakeTimer);
-            if (this.observer === observer) {
-                this.observer = null;
-                r.connectionStatus?.observationChanged(observation, 'idle');
+            if (this.observers.get(key) === observer) {
+                this.observers.delete(key);
+                if (this.observer === observer) this.observer = null;
+                this.reportObservation();
             }
         });
     }
 
-    onEvent(mapping, data, type) {
+    onEvent(mapping, data, type, stream = this) {
         const r = this.runtime;
         const topic = this.topic(mapping);
         if (type === 'jev_session') {
@@ -697,10 +795,15 @@ class CoreSingleClient {
         if (type === 'native_task' || type === 'flowlock_state' || type === 'persistence_error') { r.notifyExecutionStatus({ topic }); return; }
         if (type === 'change_seq') {
             if (data.topicRevision) r.onTopicRevision?.(data.topicRevision);
+            if (data.topicRevision || data.seq !== stream.lastSeq)
+                r.observeActivity?.();
             const local = mapping.local;
-            if (data.seq !== this.lastSeq || this.lastKey !== mapping.sharedId) {
-                this.lastKey = mapping.sharedId;
-                this.lastSeq = data.seq;
+            if (data.seq !== stream.lastSeq) {
+                stream.lastSeq = data.seq;
+                if (stream === this.observer || stream === this) {
+                    this.lastKey = mapping.sharedId;
+                    this.lastSeq = data.seq;
+                }
                 r.notify({ ...topic, ...(local.itemType === 'group' ? { groupId: local.itemId } : { agentId: local.itemId }), revision: 'core:' + data.seq, source: 'native-sync' });
             }
             return;
@@ -736,8 +839,9 @@ class CoreSingleClient {
     }
 
     async close() {
-        this.observer?.controller.abort();
-        await this.observer?.task;
+        const pending = [...this.observers.values()].map(stream => stream.task);
+        for (const view of this.views.keys()) this.detach(view);
+        await Promise.all(pending);
     }
 }
 

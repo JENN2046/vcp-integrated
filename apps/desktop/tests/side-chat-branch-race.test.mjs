@@ -1,3 +1,4 @@
+import { sideChatQueue } from './helpers/side-chat-history.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -24,7 +25,7 @@ async function setup(t) {
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const trusted = trustedSenderFixture.createTrustedMainSender();
     const handlers = new Map();
-    initialize({ USER_DATA_DIR: root, getMainWindow: () => trusted.mainWindow, ipcMain: { handle: (c, h) => handlers.set(c, h) } });
+    initialize({ USER_DATA_DIR: root, historyMutationQueue: await sideChatQueue(t, root), getMainWindow: () => trusted.mainWindow, ipcMain: { handle: (c, h) => handlers.set(c, h) } });
     const call = (channel, ...args) => handlers.get(channel)(trusted.event, ...args);
     const topics = path.join(root, 'agent', 'topics');
     return { root, call, topics };

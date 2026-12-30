@@ -71,6 +71,12 @@ export async function fixture(t, { stream = false, seed = [], onSave = null, onS
             return release;
         } },
         electronAPI: {
+            async getTopicExecutionAuthority(scope) {
+                if (scope.itemId !== descriptor.child.itemId || scope.topicId !== descriptor.child.topicId || scope.itemType !== 'agent') {
+                    throw new Error('Unexpected side chat scope');
+                }
+                return { success: true, kind: 'local' };
+            },
             async getLatestCanvasContent() { return { content: '' }; },
             async sendToVCP(...args) {
                 requests.push(args);

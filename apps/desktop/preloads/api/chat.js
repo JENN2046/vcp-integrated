@@ -9,7 +9,10 @@ module.exports = {
     roles: ['chat'],
     api: {
         openScholar: send('open-scholar'),
-        openTopicLibrary: send('open-topic-library', 'scope'),
+        openTopicLibrary: send('open-topic-library', 'scope', 'sortPreferences'),
+        updateTopicLibrarySort: send('topic-library:sort-source-changed', 'sortPreferences'),
+        getTopicActivityTimes: invoke('get-topic-activity-times', (itemId, topicIds, itemType = 'agent') => [itemId, topicIds, itemType]),
+        onTopicActivityChanged: on('topic-activity-changed'),
 
         // 话题
         getAgentTopics: invoke('get-agent-topics', 'agentId'),

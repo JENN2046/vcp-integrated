@@ -12,7 +12,7 @@ module.exports = {
         saveSideChatMetadata: invoke('side-chat:save-metadata', 'metadata'),
         listSideChatMetadata: invoke('side-chat:list-metadata', 'agentId', 'parentTopicId'),
         createSideChatChild: invoke('side-chat:create-child', 'agentId'),
-        deleteSideChatChild: invoke('side-chat:delete-child', 'agentId', 'childTopicId'),
+        deleteSideChatChild: invoke('side-chat:delete-child', 'agentId', 'childTopicId', 'mode'),
         updateSideChatBranch: invoke('side-chat:update-branch', 'agentId', 'childTopicId', 'patch'),
         exportSideChatNote: invoke('side-chat:export-note', 'payload'),
     },

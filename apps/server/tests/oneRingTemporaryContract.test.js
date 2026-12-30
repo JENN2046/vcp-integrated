@@ -25,6 +25,7 @@ function loadRing(coreAlias) {
             if (name === './nativeState') return require('../Plugin/OneRing/nativeState');
             if (name === '../../modules/requestExecutionContext') return {
                 isCoreTurn: () => coreAlias !== undefined,
+                currentOwnerOrigin: () => null,
                 agentPrompt: alias => alias === coreAlias ? 'fixed persona' : undefined,
             };
             if (name === './OneRingMemo.js') {

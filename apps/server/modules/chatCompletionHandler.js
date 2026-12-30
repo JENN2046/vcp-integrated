@@ -524,7 +524,9 @@ async function fetchWithRetry(
     }
     if (diaryAuthority.isCoreTurn() && typeof attemptOptions.body === 'string' && attemptOptions.body.includes('VCP_RAG_BLOCK_START')) {
       const payload = JSON.parse(attemptOptions.body);
-      attemptOptions.body = JSON.stringify({ ...payload, messages: diaryAuthority.stripOldBlocks(payload.messages, { keepCurrent: true }) });
+      // Keep the refreshable original for retries and subsequent native tool rounds.
+      attemptOptions = { ...attemptOptions, body: JSON.stringify({ ...payload,
+        messages: diaryAuthority.stripOldBlocks(payload.messages, { keepCurrent: true }) }) };
     }
     if (attemptController.signal.aborted) {
       cleanup();
@@ -1222,6 +1224,7 @@ class ChatCompletionHandler {
       const processingContext = {
         hostedNativeFc: !vcpToolUseForbidden && vcpchatExtensions?.hostedNativeFc === 'vcptools-v1' &&
           resolveNativeVcpTools(originalBody, vcpchatExtensions, false, 'false').owned,
+        defaultFcDescription: originalBody.tools?.[0]?.function?.description === require('./hostedNativeFc').DEFAULT_DESCRIPTION,
         pluginManager,
         webSocketServer,
         cachedEmojiLists: this.config.cachedEmojiLists,

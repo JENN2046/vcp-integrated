@@ -60,6 +60,29 @@ async function assertResourcesReleased(result, expectedChildren) {
     console.log(JSON.stringify({ exitCode: result.code, mainPid: result.pid, released: children }));
 }
 
+test('quit during startup releases resources without publishing ready or fatal', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-early-quit-')));
+    try {
+        const profile = path.join(root, 'profile');
+        await fs.mkdir(profile);
+        await fs.writeFile(path.join(profile, 'settings.json'), JSON.stringify({
+            ChatDataServiceEnabled: false, enableDistributedServer: false,
+            enableVcpNotifications: false, useRustAssistant: false,
+        }));
+        const mode = 'quit-during-startup';
+        const result = await run(root, mode, profile);
+        assert.equal(result.code, 0, result.output);
+        assert.match(result.output, /Startup cancelled by quit request/);
+        assert.match(result.output, /fixture startup operation completed/);
+        assert.doesNotMatch(result.output, /Desktop startup failed|UnhandledPromiseRejection|APPLICATION_BUSY/);
+        await assert.rejects(fs.stat(result.ready), { code: 'ENOENT' });
+        await assert.rejects(fs.stat(path.join(result.state, 'diagnostics', 'fatal-'+mode+'.json')), { code: 'ENOENT' });
+        await assertResourcesReleased(result, ['audio']);
+    } finally {
+        await fs.rm(root, { recursive:true, force:true, maxRetries:4 });
+    }
+});
+
 const cases = [
     ['profile-file', 'ENOTDIR', []],
     ['data-directory', 'EEXIST', []],

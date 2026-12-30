@@ -230,12 +230,27 @@ test('a signed new private server project does not settle or inherit an older re
     const item={policy,owner:'self'},work={principal:'r3:activity:fixture',created_at:Date.now()+10};
     const progress={activity:{load:()=>({item}),projectOffer:()=>project},spaceIdentity:()=>fingerprint(project)};
     const check=()=>fence.check(store,projectEffect(project),progress,work,name);
-    const held=()=>assert.throws(check,{code:'FILE_WRITE_REVIEW_REQUIRED'});
+    const held=(probe=check)=>assert.throws(probe,{code:'FILE_WRITE_REVIEW_REQUIRED'});
     held();
     const save=at=>db.prepare("INSERT OR REPLACE INTO idempotency_receipts VALUES ('internal:work-advice-v1',?,'example',?)")
         .run(notice,JSON.stringify({at,status:'review_required',workId:id}));
     save(Date.now()+1);held();
     save(past);check();
+    const runtime=require(BOX+'/modules/requestExecutionContext');
+    progress.spaceOwner='self';
+    const chat=(changes={},clientKind='desktop',target=project,plugin=name)=>runtime.runCoreTurn({
+        workId:'new',clientKind,privateOwnerTurn:true,currentOwnerInput:'fixture',ownerProject:()=>project,
+        coreNativeAuthority:{agentId:'self'},...changes
+    },()=>fence.check(store,projectEffect(target),progress,
+        {id:'new',principal:clientKind+':paired',created_at:work.created_at},plugin));
+    chat();chat({},'mobile');
+    for(const changes of [{workId:'different'},{readOnlyNow:true},{privateOwnerTurn:false},{currentOwnerInput:null},
+        {inlineAssistant:true},{delegation:{}},{ownerProject:()=>undefined},{ownerProject:()=>root},
+        {coreNativeAuthority:{agentId:'another'}}])held(()=>chat(changes));
+    held(()=>chat({},'desktop',root));held(()=>chat({},'desktop',project,'FileOperator'));
+    save(Date.now()+1);held(()=>chat());save(past);
+    db.exec("UPDATE conversations SET owner_id='self'");held(()=>chat());
+    db.exec("UPDATE conversations SET owner_id='another'");chat();
     assert.throws(()=>fence.check(store,projectEffect(project)),{code:'FILE_WRITE_REVIEW_REQUIRED'});
     assert.throws(()=>fence.check(store,projectEffect(root),progress,work,name),{code:'FILE_WRITE_REVIEW_REQUIRED'});
     item.owner='another';held();item.owner='self';

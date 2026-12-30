@@ -25,11 +25,17 @@ class DesktopContext {
         }
     }
 
+    bind(route, name) {
+        return this.toolHost?.bindDistributedTool?.(name, route.routeHash, {
+            deviceId:route.actor.deviceId, workspace:this.workspace, storageId:this.directory.store?.storageId
+        });
+    }
+
     async read(source, request) {
         const route = this.routes.get(source);
         if (!route) throw failure('CORE_RESOURCE_NODE_OFFLINE', 503);
         this.directory.authorize(route.actor, this.workspace, 'execute');
-        const sender = this.toolHost?.bindDistributedTool?.('internal_core_context', route.routeHash);
+        const sender = this.bind(route, 'internal_core_context');
         if (!sender) throw failure('CORE_RESOURCE_NODE_OFFLINE', 503);
         let result;
         try { result = await sender(request, 15000); }
@@ -87,7 +93,7 @@ class DesktopContext {
         const route = this.routes.get(topic.originSource);
         if (!route) throw failure('CORE_RESOURCE_NODE_OFFLINE', 503);
         this.directory.authorize(route.actor, this.workspace, 'execute');
-        const send = this.toolHost?.bindDistributedTool?.('GameController', route.routeHash);
+        const send = this.bind(route, 'GameController');
         if (!send) throw failure('CORE_RESOURCE_NODE_OFFLINE', 503);
         return send;
     }
@@ -119,7 +125,9 @@ class DesktopContext {
                     values.set(activeWorkspacePlaceholder, active.workspaces[0]);
                 } catch (error) {
                     if (!['CORE_RESOURCE_UNAVAILABLE', 'CORE_RESOURCE_NODE_OFFLINE'].includes(error.code)) throw error;
-                    values.set(activeWorkspacePlaceholder, activeWorkspaceUnavailable);
+                    values.set(activeWorkspacePlaceholder, error.code === 'CORE_RESOURCE_NODE_OFFLINE'
+                        ? '[VCPChat 当前没有可用的桌面工作区目录，来源设备离线或连接已变化]'
+                        : activeWorkspaceUnavailable);
                 }
             }
             message.content = message.content.replace(/\{\{VCPChat(?:Canvas|WorkSpace(?::[^{}\r\n]{1,200})?)\}\}/g,

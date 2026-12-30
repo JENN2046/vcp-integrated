@@ -6,6 +6,9 @@ const { stable } = require('../Plugin/NativeSync/sync/protocol');
 
 const failure = (code, status = 409) => Object.assign(new Error(code), { code, status });
 const active = new Set(['queued', 'running', 'waiting_approval', 'cancelling']);
+// Snapshot budget includes attribution, checkpoint metadata and extracted text.
+// Blobs stay in the existing attachment store and are linked transactionally.
+const branchRows = 12, branchBytes = 48 * 1024;
 const json = JSON.stringify;
 const parse = JSON.parse;
 const digest = value => createHash('sha256').update(stable(value)).digest('hex');
@@ -361,8 +364,9 @@ class CoreStore {
             if (blocked && (config.game || config.group || config.sponsoredByWorkId || config.regenerateReply ||
                 externalSource || sourceMessageId || desktopReferences?.length || attachments?.length))
                 throw failure('WORK_REVIEW_REQUIRED');
-            const frozen = blocked ? {reviewDiscussion:1,model:config.model} :
-                {...config,toolBindings:this.captureToolBindings?.(principal)};
+            const frozen = blocked ? {reviewDiscussion:1,model:config.model} : {...config};
+            if (!blocked) frozen.toolBindings = this.captureToolBindings?.(principal,
+                topic.ownerType === 'agent' ? topic.ownerId : null, frozen);
             const group = topic.ownerType === 'group';
             const ordinal = group ? this.nextGroupOrdinal(topic.key) : null;
             if (input.redo && !config.regenerateReply) {
@@ -426,6 +430,10 @@ class CoreStore {
         const { agentId, groupId, topicId, isGroupMessage, finishReason, gameEvent, gameEventId, externalSpeaker } = metadata || {};
         const desktopReferences = includeAttachmentText ? refs : refs?.map(({ sourceId, ...reference }) => reference);
         return { agentId, groupId, topicId, isGroupMessage, finishReason,
+            ...(includeAttachmentText && metadata?.inheritedOrigins && (metadata.inheritedFrom || row.checkpoint_json) &&
+                { inheritedOrigins: metadata.inheritedOrigins }),
+            ...(metadata?.inheritedFrom && { isInherited: true, sourceMessageId: metadata.inheritedFrom.messageId,
+                inheritedFrom: metadata.inheritedFrom }),
             ...(metadata?.missingReplyNotice === true && {missingReplyNotice:true}), ...(externalSpeaker && { externalSpeaker }), ...(gameEvent && { gameEvent, gameEventId }), id: row.id, role: row.role, content: row.content, timestamp: row.created_at,
             ordinal: row.ordinal, ...(row.sender_name && { name: row.sender_name }), ...(desktopReferences && { desktopReferences }), ...(row.checkpoint_json && { contextCompaction: parse(row.checkpoint_json) }), ...(row.source_work_id && { sourceWorkId: row.source_work_id }), revision: row.rev, attachments };
     }
@@ -514,33 +522,99 @@ class CoreStore {
 
     cdsHistory(key) {
         return this.db.prepare(`SELECT id, role, content, created_at AS timestamp, sender_name, history_metadata_json
-            FROM messages WHERE conversation_id=? AND deleted=0 ORDER BY ordinal`).all(key)
+            FROM messages WHERE conversation_id=? AND deleted=0
+            AND json_extract(history_metadata_json,'$.inheritedFrom') IS NULL ORDER BY ordinal`).all(key)
             .map(({ id, role, content, timestamp, sender_name, history_metadata_json }) => {
                 const agentId = history_metadata_json && parse(history_metadata_json).agentId;
                 return { id, role, content, timestamp, ...(sender_name && { name: sender_name }), ...(agentId && { agentId }) };
             });
     }
 
+    // Reuse the exact effective rows already selected for compression. Keep
+    // only whole, one-way event references, newest first within the byte budget.
+    // A previous checkpoint contributes its own proof, never a parent lookup.
+    checkpointOrigins(key, history, budget = branchBytes - 2) {
+        const { originHash } = require('../modules/requestExecutionContext');
+        const refs = new Set();
+        for (let i = history.length - 1; i >= 0; i--) {
+            const m = history[i];
+            const origins = m.inheritedOrigins || (m.contextCompaction || m.inheritedFrom ? [] :
+                [originHash({topic:key}, m.role, m.role === 'assistant' ? m.sourceWorkId : m.id)]);
+            for (let j = origins.length - 1; j >= 0; j--) {
+                const ref = origins[j];
+                if (!ref || refs.has(ref)) continue;
+                // The caller already accounted for the empty JSON array.
+                budget -= Buffer.byteLength(json(ref)) + (refs.size ? 1 : 0);
+                if (budget < 0) return [...refs].reverse();
+                refs.add(ref);
+            }
+        }
+        return [...refs].reverse();
+    }
+
     copyTopicPrefix(sourceKey, key, nativeTopic, { messageId, revision }, copyAttachments) {
+        // Same transaction as the definition, attachment links and creation receipt.
+        // Bound the source read as well as the retained tail. Never split a message
+        // or silently jump over a missing, live or oversized anchor.
         const anchor = this.db.prepare('SELECT ordinal,rev FROM messages WHERE conversation_id=? AND id=? AND deleted=0')
             .get(sourceKey, messageId);
         if (!anchor) throw failure('MESSAGE_NOT_FOUND', 404);
         if (anchor.rev !== revision) throw failure('MESSAGE_REVISION_CONFLICT');
-        const select = this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND deleted=0 AND ordinal<=? ORDER BY ordinal');
-        let count = 0;
-        for (const row of select.iterate(sourceKey, anchor.ordinal)) {
-            // Checkpoints and live desktop references carry source-topic identities.
-            if (row.checkpoint_json || row.desktop_refs_json) throw failure('CORE_BRANCH_SOURCE_NOT_PORTABLE');
+        const { effectiveContextHistory, isContextCheckpoint } = require('@vcp/native-history-window');
+        const { compactionPrefix } = require(require('node:path').resolve(
+            require.resolve('@vcp/native-history-window'), '../../contextCompactionState.js'));
+        const rows = this.db.prepare(`SELECT * FROM messages WHERE conversation_id=? AND deleted=0
+            AND ordinal<=? ORDER BY ordinal DESC LIMIT ?`).all(sourceKey, anchor.ordinal, branchRows + 1);
+        const recent = rows.slice(0, branchRows).reverse().map(row => this.message(row, true));
+        const effective = effectiveContextHistory(compactionPrefix(recent, messageId));
+        const { requiresDesktopContext } = require('../Plugin/NativeSync/mobile/effectiveContext');
+        if (effective.at(-1)?.id !== messageId) throw failure('CORE_BRANCH_SOURCE_NOT_PORTABLE');
+        const selected = [];
+        let bytes = 2; // JSON array delimiters
+        for (const message of effective.reverse()) {
+            // Preserve the original tail and checkpoint before spending spare
+            // bytes on coverage. Older checkpoints only have the bounded prefix.
+            const checkpoint = isContextCheckpoint(message);
+            const evidence = checkpoint && !message.inheritedOrigins
+                ? recent.slice(0, recent.indexOf(message)) : [message];
             const id = randomUUID();
-            const attachments = parse(row.attachments_json);
-            const metadata = row.history_metadata_json && parse(row.history_metadata_json);
-            if (metadata?.topicId) metadata.topicId = nativeTopic;
-            this.insertMessage({ id, key, role: row.role, content: row.content, attachments,
-                senderName: row.sender_name, createdAt: row.created_at, historyMetadata: metadata });
-            if (attachments.length) copyAttachments(row.id, id, attachments);
-            count++;
+            const inheritedFrom = {key:sourceKey, messageId:message.id, revision:message.revision};
+            // Budget the child's attribution too. Its eventual ordinal is assigned
+            // at insertion, so reserve a full safe integer for it.
+            const projected = {...message, id, ordinal:Number.MAX_SAFE_INTEGER, sourceWorkId:undefined,
+                ...(message.topicId && { topicId:nativeTopic }), isInherited:true,
+                sourceMessageId:message.id, inheritedFrom, inheritedOrigins:[]};
+            const base = (selected.length ? 1 : 0) + Math.max(Buffer.byteLength(json(projected)),
+                Buffer.byteLength(json({...message,inheritedOrigins:[]})));
+            const inheritedOrigins = this.checkpointOrigins(sourceKey, evidence,
+                checkpoint ? branchBytes - bytes - base : branchBytes);
+            const size = base + Buffer.byteLength(json(inheritedOrigins)) - 2;
+            if (bytes + size > branchBytes) {
+                if (!selected.length) throw failure('CORE_BRANCH_SOURCE_TOO_LARGE');
+                break;
+            }
+            if (requiresDesktopContext([message]) || message.missingReplyNotice || message.gameEvent ||
+                message.content.includes('{{VCP_ASYNC_RESULT::')) throw failure('CORE_BRANCH_SOURCE_NOT_PORTABLE');
+            bytes += size;
+            selected.push({message,id,inheritedFrom,inheritedOrigins});
         }
-        return count;
+        selected.reverse();
+        for (const {message:m,id,inheritedFrom,inheritedOrigins} of selected) {
+            const checkpoint = isContextCheckpoint(m) ? m.contextCompaction : null;
+            // No source Work, sponsor, pending command, or executable reference
+            // belongs to the child. Preserve only attribution and bound media.
+            this.insertMessage({ id, key, role: m.role, content: m.content, attachments: m.attachments,
+                senderName: m.name, createdAt: m.timestamp, checkpoint, historyMetadata: {
+                    agentId: m.agentId, groupId: m.groupId, isGroupMessage: m.isGroupMessage,
+                    ...(m.topicId && { topicId: nativeTopic }),
+                    inheritedOrigins, inheritedFrom
+                } });
+            if (m.attachments.length) copyAttachments(m.id, id, m.attachments);
+        }
+        const first = selected[0].message;
+        return { sourceKey, messageId, revision, sourceSeq: this.head(sourceKey),
+            startMessageId: first.id, count: selected.length, bounded: rows.length > selected.length,
+            ...(isContextCheckpoint(first) && { checkpointId: first.id }) };
     }
 
     snapshot(key, before, limit) {
@@ -718,7 +792,7 @@ class CoreStore {
         const work = this.work(id);
         const deadline = signed?.issue.category === 'local_grant_deadline';
         const preDispatchNotice = deadline || signed?.issue.category === 'local_context_budget';
-        if (!this.db.isTransaction || !work || (!work.dispatched && !preDispatchNotice) || work.reply_message_id ||
+        if (!this.db.isTransaction || !work || work.conversation_id.startsWith('side_') || (!work.dispatched && !preDispatchNotice) || work.reply_message_id ||
             work.pending_final_json || !['review_required', 'failed', ...(deadline ? ['cancelled'] : [])].includes(work.status) || work.group_ordinal !== null ||
             work.external_source_json || work.external_delivery_json) return;
         // R1.1 owns the review notice and its replay protection.

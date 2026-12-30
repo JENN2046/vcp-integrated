@@ -44,7 +44,7 @@ async function nativeSnapshot(request, values, previous, maxChars) {
 
 // Shared execution events are projections, never History writes or dispatches.
 // The same parser runs in Electron's main process and the mobile browser.
-export async function consumeSharedEvents(response, onEvent, {signal, maxFrameBytes = 2 * 1024 * 1024, idleMs = 45000, onComment, envelope = false} = {}) {
+export async function consumeSharedEvents(response, onEvent, {signal, maxFrameBytes = 2 * 1024 * 1024, idleMs = 45000, onComment, envelope = false, finite = false} = {}) {
     if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
         const code = response.status === 401 || response.status === 403 ? 'SHARED_EVENT_PERMISSION_REQUIRED' : 'SHARED_EVENTS_UNAVAILABLE';
         await response.body?.cancel(); throw problem(code);
@@ -84,7 +84,7 @@ export async function consumeSharedEvents(response, onEvent, {signal, maxFrameBy
             if (new TextEncoder().encode(buffer).length > maxFrameBytes) throw problem('SHARED_EVENT_BUDGET');
             if (done) {
                 if (buffer.trim()) throw problem('SHARED_EVENT_INCOMPLETE');
-                if (!signal?.aborted) throw problem('SHARED_EVENT_DISCONNECTED');
+                if (!finite && !signal?.aborted) throw problem('SHARED_EVENT_DISCONNECTED');
                 break;
             }
         }

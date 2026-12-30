@@ -10,7 +10,10 @@ export function sideChatDraftKey(descriptor) {
 }
 
 function composerInput(value) {
+    const pending = value.pendingSubmission;
     return {
+        ...(typeof pending?.id === 'string' && typeof pending.submissionScope === 'string' &&
+            {pendingSubmission:{id:pending.id, submissionScope:pending.submissionScope}}),
         draft: typeof value?.draft === 'string' ? value.draft : '',
         references: (Array.isArray(value?.references) ? value.references : [])
             .filter(ref => ref && typeof ref.id === 'string' && typeof ref.text === 'string')

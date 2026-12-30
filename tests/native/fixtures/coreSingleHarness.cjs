@@ -157,7 +157,7 @@ async function coreFixture(t, chat, { root, origin, proxyCertificate, ...extensi
         return { key, route: '/core/' + workspace + '/' + key, descriptor: { itemType: ownerType, itemId: ownerId, topicId } };
     }
     const desktopCredentials = new Map();
-    async function desktop(profile = 'A', enrollment, desktopRoot=CHAT) {
+    async function desktop(profile = 'A', enrollment, desktopRoot=CHAT, reviewCommitment) {
         const { HistoryMutationQueue } = require(desktopRoot + '/modules/services/historyMutationQueue');
         const { openLocalCore } = require(desktopRoot + '/modules/services/localCoreRuntime');
         const data = path.join(root, 'desktop-' + profile);
@@ -173,7 +173,7 @@ async function coreFixture(t, chat, { root, origin, proxyCertificate, ...extensi
         desktopCredentials.set(profile, grant);
         const { token } = grant;
         const runtime = await openLocalCore({ queue, appDataRoot: data, workspace, readSettings: async () => ({}),
-            remoteOrigin: endpoint, remoteToken: token, writeOwner,
+            remoteOrigin: endpoint, remoteToken: token, writeOwner, reviewCommitment,
             updateOwnerTopics: async (kind, id, merge) => writeOwner(kind, id, merge(await readOwner(kind, id))),
             notify() {}, notifyExecutionStatus() {}, notifyGroupEvent() {},
             readAgent: id => readOwner('agent', id), readGroup: id => readOwner('group', id), readRules: async () => [],

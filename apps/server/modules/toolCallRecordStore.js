@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const chokidar = require('chokidar');
 const Database = require('better-sqlite3');
+const { sensitiveField, redactDiagnosticText } = require('./toolResultPrivacyGuard');
 const { isInternalToolCall } = require('./toolCallRecordInternalFilter');
 
 const PROJECT_ROOT = path.join(__dirname, '..');
@@ -249,10 +250,40 @@ function createId() {
 
 // Project only the diagnostic copy. The live arguments still reach the verifier.
 const authRecord = Symbol('authRecord');
-const authField = /^(?:requireAdmin|adminCode|authCode|tool_password|USER_AUTH_CODE|DECRYPTED_AUTH_CODE)$/i;
+const authField = /^(?:requireAdmin|admin[-_]?Code|(?:(?:user|decrypted)[-_]?)?auth[-_]?Code|toolPassword|(?:access|refresh|auth)Token|privateKey|clientSecret|webhookSecret)$/i;
+function recordSecret(key, value) {
+  if (typeof value === 'number' && /^(?:token_count|token_usage|token_limit)$/i.test(key)) return false;
+  return authField.test(key) || sensitiveField(key);
+}
+
+// Native trajectory masking covers credential URLs, Bearer, JSON and VCP
+// delimiters. Also handle inline assignments in plugin replies and errors.
+const assignment = /(?<![\w.-])(["']?)([\w.-]{1,96})\1[ \t]*[:=][ \t]*/g;
+const fieldValue = /\[(?:VCP_PRIVACY_)?REDACTED\]|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|「始」[\s\S]*?(?:「末」|$)|[^\s,;&}\]]+/y;
+function recordText(value) {
+  if (typeof value !== 'string') return value;
+  const text = redactDiagnosticText(value)
+    .replace(/(\b(?:Authorization|(?:Set-)?Cookie)[ \t]*:)[^\r\n]*/gi, '$1 [REDACTED]');
+  // Only consume the value of a recognized field. A business label such as
+  // "Error:" must not hide the next assignment from the matcher.
+  let out = '', cursor = 0;
+  for (const match of text.matchAll(assignment)) {
+    const [prefix, quote, key] = match;
+    if (match.index < cursor || !recordSecret(key)) continue;
+    const start = match.index + prefix.length;
+    fieldValue.lastIndex = start;
+    const raw = fieldValue.exec(text)?.[0];
+    if (!raw) continue;
+    const wrap = /^["']/.test(raw) ? raw[0] : quote;
+    out += text.slice(cursor, start) + wrap + '[REDACTED]' + wrap;
+    cursor = start + raw.length;
+  }
+  return out + text.slice(cursor);
+}
+
 function safeJsonStringify(value) {
   try {
-    return JSON.stringify(value, (key, item) => authField.test(key) ? '[REDACTED]' : item);
+    return JSON.stringify(value, (key, item) => recordSecret(key, item) ? '[REDACTED]' : recordText(item));
   } catch (error) {
     return JSON.stringify({
       __serialization_error: 'SERIALIZATION_FAILED',
@@ -346,10 +377,10 @@ function beginRecord({ toolName, args, requestIp = null, sourceNode = null }) {
   `).run({
     id,
     toolName,
-    callerSignature,
+    callerSignature: recordText(callerSignature),
     callerType,
-    requestIp,
-    sourceNode,
+    requestIp: recordText(requestIp),
+    sourceNode: recordText(sourceNode),
     startedAt: nowIso(startedDate),
     startedAtMs: startedDate.getTime(),
     callContentJson: safeJsonStringify(callContent),
@@ -401,7 +432,7 @@ function finishRecord(recordHandle, { success, result = null, error = null }) {
     status,
     success: success ? 1 : 0,
     returnContentJson: safeJsonStringify(returnContent),
-    errorText,
+    errorText: recordText(errorText),
     hasMultimodal: hasReturnMultimodal ? 1 : 0
   });
 

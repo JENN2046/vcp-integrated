@@ -1,3 +1,4 @@
+import { sideChatQueue } from './helpers/side-chat-history.mjs';
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -16,7 +17,7 @@ import { waitFor } from './helpers/wait-for.mjs';
 async function fixture(t, legacyInput = {}) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-side-draft-restore-'));
     const trusted = trustedSenderFixture.createTrustedMainSender(), handlers = new Map();
-    initialize({ USER_DATA_DIR: directory, mainWindow: trusted.mainWindow,
+    initialize({ USER_DATA_DIR: directory, historyMutationQueue: await sideChatQueue(t, directory), mainWindow: trusted.mainWindow,
         ipcMain: { handle: (name, handler) => handlers.set(name, handler), removeHandler: name => handlers.delete(name) } });
     const call = (channel, ...args) => handlers.get(channel)(trusted.event, ...args);
     const child = await call('side-chat:create-child', 'agent');

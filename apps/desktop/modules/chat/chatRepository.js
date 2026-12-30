@@ -35,6 +35,7 @@ export function createChatRepository(electronAPI) {
         if (typeof electronAPI[name] !== 'function') throw new Error(`Missing chat repository capability: ${name}`);
         return electronAPI[name].bind(electronAPI);
     };
+    const saveListeners = new Set();
     const revisions = new Map();
     const key = (id, type, topic) => JSON.stringify([type, id, topic]);
     const tracked = new WeakMap();
@@ -89,8 +90,25 @@ export function createChatRepository(electronAPI) {
                         if(JSON.stringify(value.history)===JSON.stringify(history))tracked.set(history,value.revision);
                     }
                 }
+                // Publish the accepted projection, never an attempted write or a failed receipt.
+                const saved = Array.isArray(value?.history) ? value.history : history;
+                if (Array.isArray(saved) && !(value instanceof Error) && value?.success !== false && !value?.error) {
+                    for (const listener of saveListeners) {
+                        try {
+                            Promise.resolve(listener({ itemId, itemType, topicId, history: saved, count: saved.length, options }))
+                                .catch(error => console.error('[ChatRepository] Async history listener failed:', error));
+                        } catch (listenerError) {
+                            console.error('[ChatRepository] Error in onDidSaveHistory listener:', listenerError);
+                        }
+                    }
+                }
                 return value;
             });
+        },
+        onDidSaveHistory(listener) {
+            if (typeof listener !== 'function') return () => {};
+            saveListeners.add(listener);
+            return () => saveListeners.delete(listener);
         },
         async commitMessages(itemId,itemType,topicId,intent) {
             if (electronAPI.commitNativeHistoryMessages) {

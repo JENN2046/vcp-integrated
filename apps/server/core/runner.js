@@ -15,6 +15,7 @@ const localDelays = [150, 500, 1500, 4000, 10000];
 class CoreRunner {
     constructor({ store, chat, recoveryAdvice, continuity, delegateHighlights, resolveAcceptedTopic, buildPacket, sponsor, send, automaticCompaction, isCompacting, attachments, desktopContext, memoryTool, readNativeGrants, resolveAgentAlias, trajectory, authorizeProvider, recoverAuthority, isExternalWork, grantsForTopic, followup }) {
         this.store = store;
+
         this.followup = followup;
         if (continuity === true) this.continuity = new (require('./invocationContinuity').InvocationContinuity)(this);
         if (recoveryAdvice === true) this.advice = new (require('./recoveryAdvice').RecoveryAdvice)(this);
@@ -40,7 +41,7 @@ class CoreRunner {
         this.observers = new Map();
         const { CoreAgentAssistant } = require('./agentAssistant');
         const publish = (key, type, value) => this.publish(key, type, value);
-        this.agentAssistant = new CoreAgentAssistant({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic: this.grantsForTopic, resolveAgentAlias, trajectory });
+        this.agentAssistant = new CoreAgentAssistant({ store, chat, resolveAcceptedTopic, publish, readNativeGrants, grantsForTopic: this.grantsForTopic, resolveAgentAlias, trajectory, memoryTool });
         if (this.continuity && delegateHighlights === true)
             this.agentAssistant.highlights = new (require('./delegationHighlights').DelegationHighlights)(this);
         const { CoreFlowlock } = require('./flowlock');
@@ -50,9 +51,10 @@ class CoreRunner {
     assistantContext(work, topic, signal, fence) {
         return {
             assertAllowed: (args, baseName) => this.agentAssistant.assertAllowed(args, baseName),
-            session: sessionId => JSON.stringify([topic.workspace, work.principal, sessionId]),
+            session: sessionId => JSON.stringify([topic.workspace, work.principal, topic.key,
+                native.currentCoreNativeAuthority()?.agentId || topic.ownerId, sessionId]),
             contact: (invocation, packet, agent) => this.agentAssistant.contact(work, invocation, packet, agent, signal, fence),
-            accept: (identity, alias) => this.agentAssistant.accept(work, identity, alias),
+            accept: (identity, alias, collaboration) => this.agentAssistant.accept(work, identity, alias, collaboration),
             control: (taskId, action) => this.agentAssistant.controlOwnedTask(work, taskId, action)
         };
     }
@@ -488,6 +490,9 @@ class CoreRunner {
                     trajectory:this.trajectory?.scope(topic,work,{},temporary?undefined:'reply_'+id),
                     ...(temporary?{research,bridge,...(research.ownerAuthority && {
                         coreNativeAuthority:research.ownerAuthority,
+                        ...(research.current().setting && research.projectSpace() && {
+                            coreAA:this.assistantContext(work,topic,signal,fence)
+                        }),
                         toolBindings:this.chat.config.pluginManager.captureToolBindings?.(),
                         ...(research.current().policy.contact==='owner-topic' && {
                             coreSponsor:(invocation,args)=>{
@@ -516,7 +521,8 @@ class CoreRunner {
             const execute = async (agent, turn) => {
                 // Admission fixed this Work's identity and prompt together. Native
                 // persona edits affect later Work, not this Work's stable authority.
-                const persona = { kind: 'owner', ...(agent.promptPolicy === 'native-alias-snapshot' &&
+                const persona = { kind: 'owner', deviceScopeRequired:config.deviceScopeRequired === true,
+                    ...(agent.promptPolicy === 'native-alias-snapshot' &&
                     agent.agentAlias && { alias: agent.agentAlias }) };
                 const progress=this.followup?.();
                 let ownerProject;
@@ -530,6 +536,10 @@ class CoreRunner {
                 fence();
                 return native.runCoreTurn({
                     ownerProject, workId: id, workspace: topic.workspace, clientKind: topic.actor?.kind, signal, fence, observe,
+                    // A phone may select a tool recipient. It never becomes the notification desktop.
+                    ...(topic.actor?.kind === 'mobile' && {toolTarget:{
+                        storageId:this.store.storageId,workspace:topic.workspace,deviceId:null
+                    }}),
                     toolBindings:config.toolBindings,
                     privateOwnerTurn: !followup && !external && !group,
                     // Use the same owner overrides frozen at admission as the native prompt.
@@ -646,7 +656,8 @@ class CoreRunner {
                                 if (index < 0 || this.store.head(key) !== work.admitted_seq) throw failure('CORE_REGENERATION_HISTORY_CHANGED');
                                 history = history.slice(0, index);
                             }
-                            const packet = await buildGroupPacket(topic, step, config, member, history, this.attachments, this.desktopContext);
+                            const view = require('../modules/nodeToolScope').withToolGuides(config, this.chat.config?.pluginManager);
+                            const packet = await buildGroupPacket(topic, step, view, member, history, this.attachments, this.desktopContext);
                             fence();
                             await runTurn(packet.body);
                             if (continuation) {

@@ -49,7 +49,10 @@ class CoreCompaction {
             contextCompactionFallbackModel: body.fallbackModel,
             ...Object.fromEntries(templates.filter(field => body[field] !== undefined).map(field => [field, body[field]])) };
         const key = topic.key, principal = actor.principal;
-        const operation = { op: 'core_compaction', key, config };
+        const through = body.throughMessageId;
+        if (through != null && (typeof through !== 'string' || !through.trim())) throw failure('COMPACTION_FLOOR_MISSING', 400);
+        const { compactionPrefix, prepareCompactionState, serializeCompactionState } = await nativeCompaction();
+        const operation = { op: 'core_compaction', key, config, ...(through != null && { throughMessageId: through }) };
         const prior = this.store.replay(principal, body.requestId, operation);
         if (prior) {
             if (prior.pending) {
@@ -62,15 +65,24 @@ class CoreCompaction {
         }
         if (this.draining || this.running.has(key)) throw failure('CORE_COMPACTION_BUSY');
         this.validateManual(key);
-        const history = effectiveContextHistory(this.store.modelHistory(key));
+        const prefix = () => {
+            try { return compactionPrefix(this.store.modelHistory(key), through); }
+            catch (error) {
+                if (error.code === 'COMPACTION_FLOOR_MISSING') throw failure(error.code);
+                throw error;
+            }
+        };
+        const history = effectiveContextHistory(prefix());
         if (!history.length) throw failure('CORE_COMPACTION_EMPTY');
         if (history.some(message => message.desktopReferences?.length)) throw failure('CORE_COMPACTION_LIVE_REFERENCES');
-        const source = this.sourceHash(topic, principal, body.requestId);
+        const fingerprint = rows => this.sourceHash(topic, principal, body.requestId,
+            through == null ? undefined : serializeCompactionState(prepareCompactionState(rows)));
+        const source = fingerprint(history);
         const fence = () => {
             if (this.draining) throw failure('HOST_DRAINING', 503);
             authorize();
             this.validateManual(key);
-            if (source !== this.sourceHash(topic, principal, body.requestId)) throw failure('SHARED_COMPACTION_SOURCE_CHANGED');
+            if (source !== fingerprint(through == null ? history : prefix())) throw failure('SHARED_COMPACTION_SOURCE_CHANGED');
         };
         const controller = new AbortController();
         const writeReceipt = receipt => this.store.db.prepare('UPDATE idempotency_receipts SET result_json=? WHERE principal=? AND op_id=?')
@@ -83,7 +95,7 @@ class CoreCompaction {
             }),
             fence, phase: () => {}, commit: message => this.store.transaction(() => {
                 fence();
-                const seq = this.insert(topic.key, message);
+                const seq = this.insert(key, message, history, through == null ? {} : { after: this.floorOrdinal(key, through) });
                 const result = { success: true, messageId: message.id, seq };
                 writeReceipt(result);
                 return result;
@@ -139,21 +151,33 @@ class CoreCompaction {
             phase: () => this.store.db.prepare('UPDATE works SET dispatched=1 WHERE id=?').run(work.id),
             commit: message => this.store.transaction(() => {
                 verify();
-                return { seq: this.insert(topic.key, message, { sourceWorkId: work.id, after: input.ordinal - 0.5 }) };
+                return { seq: this.insert(topic.key, message, previous, { sourceWorkId: work.id, after: input.ordinal - 0.5 }) };
             })
         });
         this.publish(topic.key, 'change_seq', { seq: receipt.seq });
     }
 
-    insert(key, message, options = {}) {
+    // An explicit checkpoint has a new change sequence but lives beside
+    // its selected predecessor. Never renumber existing or deleted rows.
+    floorOrdinal(key, id) {
+        const left = this.store.db.prepare('SELECT ordinal FROM messages WHERE conversation_id=? AND id=? AND deleted=0').get(key, id);
+        if (!left) throw failure('COMPACTION_FLOOR_MISSING');
+        const right = this.store.db.prepare('SELECT min(ordinal) AS n FROM messages WHERE conversation_id=? AND ordinal>?').get(key, left.ordinal).n;
+        const ordinal = left.ordinal + (right == null ? 0.5 : (right - left.ordinal) / 2);
+        if (!(ordinal > left.ordinal) || (right != null && ordinal >= right)) throw failure('COMPACTION_ORDER_CONFLICT');
+        return ordinal;
+    }
+
+    insert(key, message, history, options = {}) {
         return this.store.insertMessage({
             ...options, key, id: message.id, role: 'user', content: message.content,
+            historyMetadata: { inheritedOrigins: this.store.checkpointOrigins(key, history) },
             checkpoint: fieldsFrom(message).contextCompaction
         });
     }
 
     async execute({ history, config, requestId, signal, fence, phase, commit, trajectory }) {
-        const { prepareCompactionState, buildCompactionMessages, createCheckpointMessage, compactionSettings } = await nativeCompaction();
+        const { prepareCompactionState, buildCompactionMessages, createCheckpointMessage, compactionSettings, canRetryCompaction } = await nativeCompaction();
         const state = prepareCompactionState(history);
         if (!state.sourceCount) throw failure('CORE_COMPACTION_EMPTY');
         const options = compactionSettings(config);
@@ -164,7 +188,13 @@ class CoreCompaction {
             const settings = { ...config, contextCompactionModel: model };
             let receipt;
             const sink = new CoreTurnSink({ signal, observe: () => {}, present: () => {}, commit: content => {
-                const checkpoint = createCheckpointMessage(state, content, settings, { id: 'checkpoint_' + requestId });
+                let checkpoint;
+                try { checkpoint = createCheckpointMessage(state, content, settings, { id: 'checkpoint_' + requestId }); }
+                catch (error) {
+                    if (!canRetryCompaction(error, true)) throw error;
+                    sink.invalidResult = error;
+                    return false;
+                }
                 receipt = commit(checkpoint);
             } });
             const upstream = sink.onUpstreamError.bind(sink);
@@ -174,7 +204,13 @@ class CoreCompaction {
                     messages: buildCompactionMessages(state, settings) }, signal, clientIp: null }, sink));
             if (receipt) return receipt;
             signal.throwIfAborted();
-            if (![400, 404, 422, 429].includes(sink.upstreamStatus)) throw failure(sink.errorCode || 'CORE_COMPACTION_OUTCOME_UNKNOWN');
+            if (sink.invalidResult && !sink.upstreamStatus) {
+                if (model === models.at(-1)) throw failure(sink.invalidResult.code);
+                continue;
+            }
+            if (!canRetryCompaction({ rejectionStatus: sink.upstreamStatus })) {
+                throw failure(sink.errorCode || 'CORE_COMPACTION_OUTCOME_UNKNOWN');
+            }
         }
         throw failure('CORE_COMPACTION_UPSTREAM_REJECTED');
     }

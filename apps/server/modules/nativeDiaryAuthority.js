@@ -166,7 +166,12 @@ const RAG_BLOCK = /<!--\s*VCP_RAG_BLOCK_START\b[\s\S]*?(?:<!--\s*VCP_RAG_BLOCK_E
 
 function stripOldBlocks(messages, { keepCurrent = false } = {}) {
     if (!execution.isCoreTurn() || !Array.isArray(messages)) return messages;
-    const remove = text => text.replace(RAG_BLOCK, block => keepCurrent && canRefresh(block) ? block : '');
+    const remove = text => text.replace(RAG_BLOCK, block => {
+        if (!keepCurrent || !canRefresh(block)) return '';
+        // Only the model projection omits private refresh parameters. Match
+        // the original block first, and preserve boundaries, text and sources.
+        return block.replace(/^<!-- VCP_RAG_BLOCK_START \{[^\r\n]*?\} -->/, '<!-- VCP_RAG_BLOCK_START -->');
+    });
     const clean = text => typeof text === 'string' && text.includes('VCP_RAG_BLOCK_START') ? remove(text) : text;
     const cleaned = messages.map(message => {
         const { content } = message;

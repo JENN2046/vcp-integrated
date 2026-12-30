@@ -31,6 +31,12 @@ function previousActivity(core,work,owner){
         ON r.principal=? AND r.op_id='schedule_'||i.id
         WHERE i.work_id=? GROUP BY tool,i.status,kind ORDER BY min(i.rowid)`);
     previous.tools=tools.all(w.principal,w.id);
+    if(previous.tools.some(t=>t.tool==='AgentAssistant')){
+        // Resolve only this owner's preceding activity, using AA's existing
+        // verified archive projection. Never load a delegate's conversation.
+        previous.partners=core.runner.agentAssistant.taskSnapshot(w,{verify:true})
+            .map(({id,agent,state,archive,summary})=>({id,agent,state,archive,summary}));
+    }
     // Decision-only recovery has no calls of its own. Keep the original
     // ledger distinct and bind both links through the exact release receipt.
     if(!previous.tools.length && previous.choice==='rest'){

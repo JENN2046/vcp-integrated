@@ -269,3 +269,33 @@ test('mobile admission, persona edit and group-member retirement share the forma
     assert.notEqual(next.personalFolder(), folder);
     assert.equal(next.allows('diaries', folder), false);
 });
+
+test('invitation grants retain exact peer bounds across scope loss, mixed names and malformed ceilings',t=>{
+    const f=fixture(t);
+    const apply=policy=>f.write(null,{Kerr:policy});
+    const fresh=()=>f.create('Kerr',owner);
+    const named={projectInviteRead:['aa:星舟','aa:Reader'],projectInviteEdit:['aa:Editor']};
+    apply(named);
+    const wake=fresh();
+    assert.equal(wake.projectInviteAccess('星舟'),'read');
+    assert.equal(wake.projectInviteAccess('Reader'),'read');
+    assert.equal(wake.projectInviteAccess('reader'),undefined);
+    assert.equal(wake.projectInviteAccess('Editor'),'edit');
+    apply({projectDelegation:'edit'});
+    assert.equal(wake.projectInviteAccess('Reader'),undefined);
+    const next=fresh();
+    assert.equal(next.projectInviteAccess('星舟'),'edit');
+    apply({...named,projectDelegation:'read'});
+    assert.equal(next.projectInviteAccess('Editor'),'read');
+    assert.equal(next.projectInviteAccess('New'),undefined);
+    apply(named);
+    assert.equal(next.projectInviteAccess('Editor'),undefined);
+    for(const bad of [null,true,'all','',[],{}]){
+        apply({...named,projectDelegation:bad});
+        assert.equal(fresh().projectInviteAccess('Editor'),undefined);
+    }
+    apply({projectDelegation:'edit',projectInviteRead:[]});
+    assert.equal(fresh().projectInviteAccess('Reader'),undefined);
+    apply({});
+    assert.equal(fresh().projectInviteAccess('Reader'),undefined);
+});

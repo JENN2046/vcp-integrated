@@ -47,26 +47,89 @@ const lab=require('node:crypto').createHash('sha256').update(JSON.stringify([
 
 const build=require('node:crypto').createHash('sha256').update(lab).update(
     require('node:fs').readFileSync(path.join(__dirname,'develop.cjs'))).digest('hex');
+// An invitation is live only for the named native AA task. It never changes
+// the private owner, daily grants or the database's project membership.
+const decisions=[{command:'AcceptInvitation',description:'接受本次指定工程的邀请。'},
+    {command:'DeclineInvitation',description:'拒绝本次邀请，不读取或修改工程。'}];
+const sharedReads=['ListFiles','ReadCode','Outline'];
+const sharedEdits=['CreateFile','EditCode'];
+async function invite({owner,space,agentId,projectId,access,check,taskId,confirmLegacy}){
+    if(space!==root || owner!==module.exports.personalOwner || !['read','edit'].includes(access))throw denied();
+    check();
+    // After a cold start resolve the existing project, never create one on invitation.
+    const binding=await project(true);
+    const issued=active;
+    if(!binding || binding.projectId!==projectId)throw denied();
+    const items=await binding.forge.gui.listProjects();
+    const item=items[0];
+    if(items.length!==1 || item.id!==projectId || item.workspace_id!=='isolated' ||
+        item.subpath || item.root!==root || item.created_by!==binding.creator ||
+        (item.created_by!=null && item.created_by!==owner))throw denied();
+    // Legacy CreateProject did not set maid. Only the operator's explicit
+    // association may corroborate an unattributed row. Never rewrite its author.
+    let closed=false;
+    const close=()=>{
+        closed=true;
+        for(const key of reads.keys())if(key.startsWith(taskId+'|'))reads.delete(key);
+    };
+    const live=()=>{
+        if(closed)throw denied();
+        try {
+            check();
+            if(active!==issued)throw denied();
+            if(item.created_by==null)confirmLegacy(projectId);
+        } catch(error){close();throw error;}
+    };
+    live();
+    let decision='pending',lastBatch;
+    const allowed=access==='edit'?[...sharedReads,...sharedEdits]:sharedReads;
+    return {owner,agentId,projectId,taskId,access,check:live,close,
+        receipt:()=>({owner,agentId,projectId,access,decision,lastBatch}),
+        written:batch=>{lastBatch=batch;},
+        get decision(){return decision;},
+        cards: [...decisions,...[...commands,...ownerActions.values()].filter(c=>allowed.includes(c.command))],
+        authorize(args){
+            live();
+            if(runtime.currentCoreNativeAuthority()?.agentId!==agentId || !runtime.isAssistantRound() ||
+                runtime.isInlineAssistant() || runtime.currentDelegation() ||
+                ['projectId','project_id','project','id'].some(k=>Object.hasOwn(args,k) && args[k]!==projectId) ||
+                args.maid!==undefined && args.maid!==agentId ||
+                ['workspace','workspaceId','dir','overwrite'].some(k=>Object.hasOwn(args,k)))throw denied();
+            if(decisions.some(c=>c.command===args.command)){
+                if(decision!=='pending')throw denied();
+            }else if(decision!=='accepted'||!allowed.includes(args.command))throw denied();
+        },
+        decide(args){
+            this.authorize(args);
+            decision=args.command==='AcceptInvitation'?'accepted':'declined';
+            return {decision,projectId,agentId,access};
+        }};
+}
 function assertCoreAuthority(args) {
     runtime.assertWorkCurrent();
     const grant=runtime.currentDelegation();
     const personal=runtime.currentResearch();
     const owner=personal?.ownerAuthority;
-    const creative=!!root && runtime.ownerProject()===root;
-    if(owner && !creative && (personal.current?.().policy.project || args.command==='RunTests'))throw denied();
-    if(!root||!runtime.isCoreTurn()||!runtime.currentWork()||
-        runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER||
-        (grant ? grant.space!==root : (!owner && (!runtime.currentCoreClientKind() || !runtime.isPrivateOwnerTurn())) || runtime.isInlineAssistant()))throw denied();
-    if(!creative && args.command==='RunExperiment' && (grant?.lab!==lab || grant.access!=='read'))throw denied();
-    if(!creative && args.command==='Develop' && (grant?.build!==build||grant.access!=='edit'))throw denied();
-    if(args.command==='Develop' && args.operation!=='check' && !!grant?.group!==(args.operation==='group'))throw denied();
-    if(!creative && args.command==='EditCode' && (grant?.access!=='edit'||grant.build))throw denied();
-    if(!commands.some(c=>c.command===args.command) && !(creative && ownerActions.has(args.command)))throw denied();
+    const invitation=runtime.projectInvitation();
+    if(!root || !runtime.isCoreTurn() || !runtime.currentWork())throw denied();
+    if(invitation){
+        invitation.authorize(args);
+    }else{
+        const creative=!!root && runtime.ownerProject()===root;
+        if(owner && !creative && (personal.current?.().policy.project || args.command==='RunTests'))throw denied();
+        if(runtime.currentCoreNativeAuthority()?.agentId!==process.env.VCP_CORE_R3_NATIVE_OWNER||
+            (grant ? grant.space!==root : (!owner && (!runtime.currentCoreClientKind() || !runtime.isPrivateOwnerTurn())) || runtime.isInlineAssistant()))throw denied();
+        if(!creative && args.command==='RunExperiment' && (grant?.lab!==lab || grant.access!=='read'))throw denied();
+        if(!creative && args.command==='Develop' && (grant?.build!==build||grant.access!=='edit'))throw denied();
+        if(args.command==='Develop' && args.operation!=='check' && !!grant?.group!==(args.operation==='group'))throw denied();
+        if(!creative && args.command==='EditCode' && (grant?.access!=='edit'||grant.build))throw denied();
+        if(!commands.some(c=>c.command===args.command) && !(creative && ownerActions.has(args.command)))throw denied();
+    }
     if(['ReadCode','CreateFile','EditCode','Outline','RunExperiment','Develop'].includes(args.command) && (typeof args.path!=='string'||!args.path ||
         args.path.split('/').some(x=>!x||x.startsWith('.')||/[:\\,\x00-\x1f]/.test(x))))throw denied();
     return {space:root,access:writable.has(args.command)?'edit':'read'};
 }
-async function project() {
+async function project(existingOnly=false) {
     if(!active)active=(async()=>{
         const ws={id:'isolated',alias:'isolated',path:root,enabled:true};
         let forge,projects;
@@ -81,10 +144,14 @@ async function project() {
             if (forge) await forge.cleanup().catch(()=>{});
             return null;
         }
+        if(existingOnly && !projects.length){
+            await forge.cleanup();
+            return null;
+        }
         if(projects.length>1)throw Error('AMBIGUOUS_ISOLATED_PROJECT');
-        const item=projects[0]||(await forge.processToolCall({command:'CreateProject',workspace:ws.alias,name:'Isolated'})).details.project;
+        const item=projects[0]||(await forge.processToolCall({command:'CreateProject',workspace:ws.alias,name:'Isolated',maid:runtime.currentCoreNativeAuthority()?.agentId})).details.project;
         if(!item.id||item.workspace_id!==ws.id||item.subpath)throw Error('UNBOUND_PROJECT');
-        return {forge,projectId:item.id};
+        return {forge,projectId:item.id,creator:item.created_by};
     })().catch(error=>{active=null;throw error;});
     const attempt=active;
     const ready=await attempt;
@@ -113,6 +180,8 @@ function todoOperation(fields){
 
 async function processToolCall(args){
     assertCoreAuthority(args);
+    const invitation=runtime.projectInvitation();
+    if(invitation && decisions.some(c=>c.command===args.command))return result(invitation.decide(args));
     const fields=ownerActions.has(args.command) && select(args.command,nativeArgs.lowerKeys(args));
     if(args.command==='UpdateTodos' && !todoOperation(fields))
         throw runtime.notSent('ProjectForge','待办未修改。新增用 add 直接传标题文本，修改已有项用 seq 加 title 或 note。');
@@ -139,7 +208,7 @@ async function processToolCall(args){
         return result(stale?{stale:true,version}:{projectId,version,tests},runTests.receipt(tests,stale));
     }
     const src=state.files.find(x=>x.name===file);
-    const key=runtime.currentWork()+'|'+file;
+    const key=(invitation?.taskId || runtime.currentWork())+'|'+file;
     if(command==='Develop'){
         if(src && reads.get(key)!==src.sha256)return result({requiresRead:true,file,version});
         return result(await require('./develop.cjs')({root,state,src,args,projectId,forge,
@@ -215,16 +284,19 @@ async function writeFile({forge,projectId,file,command,args,version,src}){
         }
     });
     const after=snapshot(root);
+    runtime.projectInvitation()?.written(edit.details.batchId);
     return result({projectId,batch:edit.details.batchId,file,previous:src?.sha256,
         sha256:after.files.find(x=>x.name===file)?.sha256,version:after.version});
 }
-module.exports={personalResource:'workspace',personalWorkspace:root,personalOwner:process.env.VCP_CORE_R3_NATIVE_OWNER,assertCoreAuthority,processToolCall,lab,build,
+module.exports={invite,personalResource:'workspace',personalWorkspace:root,personalOwner:process.env.VCP_CORE_R3_NATIVE_OWNER,assertCoreAuthority,processToolCall,lab,build,
     // A read after an observed edit is a new question. Never vary the idempotency
     // key of a write just because the target now looks different.
     readRevision:args=>['ListFiles','ReadCode','Outline','RunTests','RunExperiment'].includes(args.command) ?
         snapshot(assertCoreAuthority(args).space).version : undefined,
     describeScope,async shutdown(){if(active)await (await active)?.forge.cleanup();active=null;reads.clear();}};
 function describeScope(policy,declared){
+    const invitation=runtime.projectInvitation();
+    if(invitation && policy.chat)return invitation.cards;
     if(policy.chat && (!runtime.isPrivateOwnerTurn() || runtime.isInlineAssistant() || !runtime.currentCoreClientKind()))return null;
     const base=commands.map(c=>declared?.find?.(d=>d.command===c.command) || c);
     return policy.personal && (!root || policy.space!==root ||

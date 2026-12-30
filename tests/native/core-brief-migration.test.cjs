@@ -41,7 +41,9 @@ test('old shared defaults switch to the canonical guide and native query; subseq
     assert.deepEqual(JSON.parse(fs.readFileSync(cfg)),{...DEFAULT_CONFIG,maxExpandedPlugins:0});
     const query=await state.read('ToolQuery');
     const manifest=JSON.parse(fs.readFileSync(source+'/Plugin/ToolQuery/plugin-manifest.json.block'));
-    assert(state.apply({name:'ToolQuery',manifest,enabled:false},query).enabled);
+    const record={name:'ToolQuery',folderName:'ToolQuery',source:'core',manifest,enabled:false};
+    assert(state.apply(record,query).enabled);
+    assert.equal(state.apply({...record,folderName:'Other'},query).staleState,true);
     await state.write('ToolQuery',{...query,enabled:false});
     fs.writeFileSync(cfg,JSON.stringify(DEFAULT_CONFIG));
     assert.equal(await run(),'preserved');

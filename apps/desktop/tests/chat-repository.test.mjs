@@ -83,3 +83,19 @@ test('仓储在成功保存历史后触发 onDidSaveHistory 监听器，并在�
     await repository.saveHistory('agent-1', 'agent', 'topic-1', [{ id: 'm1' }]);
     assert.equal(events.length, 1, '注销后不应再收到通知');
 });
+
+test('save notification uses the accepted History and ignores failed receipts', async () => {
+    const events = [];
+    let result;
+    const repository = createChatRepository({ saveGroupChatHistory: async () => result });
+    repository.onDidSaveHistory(event => events.push(event));
+    const save = () => repository.saveHistory('g', 'group', 'parent', [{ id: 'input' }]);
+    result = { success: false, error: 'HISTORY_CONFLICT' };
+    await save();
+    assert.equal(events.length, 0);
+    result = { success: true, history: [{ id: 'first' }, { id: 'second' }] };
+    await save();
+    assert.equal(events.length, 1);
+    assert.equal(events[0].count, 2);
+    assert.equal(events[0].history, result.history);
+});

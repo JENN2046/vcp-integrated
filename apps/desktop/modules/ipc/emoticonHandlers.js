@@ -6,6 +6,8 @@ const path = require('path');
 const { normalizeVcpServerUrl } = require('../utils/vcpServerRoutes');
 
 let emoticonLibrary = [];
+let loading;
+let emptyUntil = 0;
 let pairedApps;
 async function pairedImage({ url }) {
     const entry = emoticonLibrary.find(item => item.url === url);
@@ -28,6 +30,7 @@ let hasWarnedForCurrentReason = false;
 
 function setDegradedState(reason) {
     emoticonLibrary = [];
+    emptyUntil = 0;
     if (degradedReason === reason && hasWarnedForCurrentReason) {
         return;
     }
@@ -134,6 +137,9 @@ async function generateEmoticonLibrary() {
 
         if (!paired) await fs.writeJson(emoticonLibraryPath, library, { spaces: 2 });
         emoticonLibrary = library;
+        // A valid empty catalog is common on new Cores. Coalesce the startup
+        // burst without hiding a newly populated library for the whole session.
+        emptyUntil = paired && !library.length ? Date.now() + 30000 : 0;
         clearDegradedState();
         console.log(`[EmoticonFixer] Successfully generated emoticon library with ${library.length} items.`);
         return library;
@@ -143,37 +149,33 @@ async function generateEmoticonLibrary() {
     }
 }
 
+function loadLibrary(refresh = false) {
+    if (loading) return loading;
+    if (!refresh && (emoticonLibrary.length || Date.now() < emptyUntil)) return Promise.resolve(emoticonLibrary);
+    loading = readLibrary(refresh).finally(() => { loading = null; });
+    return loading;
+}
+
+async function readLibrary(refresh) {
+    if (!refresh && !await pairedApps?.configured() && await fs.pathExists(emoticonLibraryPath)) {
+        try {
+            const cached = await fs.readJson(emoticonLibraryPath);
+            if (Array.isArray(cached) && cached.length) return (emoticonLibrary = cached);
+        } catch (error) {
+            console.warn('[EmoticonFixer] Cannot read cached library:', error.code || error.name);
+        }
+    }
+    return generateEmoticonLibrary();
+}
+
 function setupEmoticonHandlers() {
     // Prime standalone libraries as before. Paired libraries load on demand.
-    if (!pairedApps) generateEmoticonLibrary();
-    else pairedApps.configured().then(paired => { if (!paired) return generateEmoticonLibrary(); })
+    if (!pairedApps) void loadLibrary(true);
+    else pairedApps.configured().then(paired => { if (!paired) return loadLibrary(true); })
         .catch(() => setDegradedState('Core connection unavailable'));
 
-    ipcMain.handle('get-emoticon-library', async () => {
-        if (emoticonLibrary.length > 0) {
-            return emoticonLibrary;
-        }
-
-        if (!await pairedApps?.configured() && await fs.pathExists(emoticonLibraryPath)) {
-            try {
-                emoticonLibrary = await fs.readJson(emoticonLibraryPath);
-                if (Array.isArray(emoticonLibrary) && emoticonLibrary.length > 0) {
-                    return emoticonLibrary;
-                }
-            } catch (error) {
-                console.warn(`[EmoticonFixer] Failed to read cache ${emoticonLibraryPath}: ${error.message}`);
-            }
-        }
-
-        clearDegradedState();
-        const generatedLibrary = await generateEmoticonLibrary();
-        return Array.isArray(generatedLibrary) ? generatedLibrary : [];
-    });
-
-    ipcMain.on('regenerate-emoticon-library', async () => {
-        clearDegradedState();
-        await generateEmoticonLibrary();
-    });
+    ipcMain.handle('get-emoticon-library', () => loadLibrary());
+    ipcMain.on('regenerate-emoticon-library', () => loadLibrary(true));
 }
 
 module.exports = {

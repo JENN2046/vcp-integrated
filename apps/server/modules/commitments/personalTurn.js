@@ -137,6 +137,8 @@ class PersonalTurn {
                 personal:true,publicWeb:item.policy.publicWeb,
                 publicOrigins:item.policy.publicWeb ? this.ownerAuthority.publicOrigins() : [],
                 hasDiary:!!this.ownerAuthority.personalFolder(),contact:false,
+                projectInvite:item.setting && project && {owner:item.owner,alias:owner.agentAlias,
+                    access:base=>this.ownerAuthority.projectInviteAccess(base)},
                 space:item.policy.project?project:this.engine.space,project,access:'read',model:this.model,
                 sponsor:item.policy.contact==='owner-topic' && ('仅向已授权的用户单聊留言，command=ReplyToTopic，message 为要分享的正文。无需填写目标。'+
                     (this.engine.core.runner.scheduleTimed?'可选 timely_contact 为许可期内的未来当地时间 YYYY-MM-DD-HH:mm。':''))
@@ -259,6 +261,33 @@ class PersonalTurn {
                 '原话题有新发言或修订，本次未留言、未预约。按最新发言重新判断，不要重复已完成的操作。');
         }
     }
+    // Only an enabled owner project can offer a task. Keep the original
+    // activity, physical directory, resource services and dispatch bindings live.
+    invitationScope(peer,access){
+        const {owner,setting}=this.current();
+        const space=this.projectSpace();
+        const pm=this.engine.core.runner.chat.config.pluginManager;
+        const peers=this.toolScope?.tools.find(tool=>tool.name==='AgentAssistant')?.info.peers;
+        const offered=peers?.find(p=>p.name===peer?.name && p.baseName===peer.baseName);
+        const permits=level=>level==='edit'||level==='read' && access==='read';
+        check(setting && space && !this.decisionOnly && offered &&
+            permits(offered.access) && permits(this.ownerAuthority.projectInviteAccess(peer.baseName)));
+        const route=name=>{
+            const bound=this.toolScope.routes.get(name);
+            check(bound && this.toolScope.plugins.has(name) && pm.plugins.get(name)===bound.plugin &&
+                bound.plugin.enabled!==false && bound.plugin.agentCallable!==false &&
+                pm.getServiceModule(name)===bound.service && !pm.toolAvailability(bound.plugin).issue);
+            return bound.service;
+        };
+        check(route('AgentAssistant')===require('../../Plugin/AgentAssistant/AgentAssistant'));
+        const forge=route('ProjectForge');
+        check(forge===require('../../Plugin/ProjectForge/index.cjs'));
+        this.ownerAuthority.assertCurrent();
+        return {owner,space,forge,model:this.model,confirmLegacy:id=>{
+            this.ownerAuthority.beginResourceRead();
+            this.ownerAuthority.assert('legacyProjectIds',id,{track:false});
+        }};
+    }
     nativeTool(name,args){
         return name!=='R3Source' || (this.ownerAuthority && args?.path!=='M1');
     }
@@ -300,6 +329,9 @@ class PersonalTurn {
             const input=digest([name,args]);
             const changedBy=this.reads.get(input)?.changedBy;
             const key=revision ? digest([name,args,revision]) : changedBy ? digest([input,changedBy]) : input;
+            // No second invitation was sent. Keep the original AA receipt
+            // and use the native choice-only finish when the model stalls.
+            if(this.seen.has(key) && name==='AgentAssistant' && args.project_access)this.noteWriteRefusal();
             check(!this.seen.has(key),'ACTIVITY_NO_PROGRESS');
             this.seen.add(key);
             return;
@@ -514,6 +546,10 @@ class PersonalTurn {
     }
     normalize(content){return Investigation.prototype.normalize(content);}
     rejectCorrection(calls){
+        // A stale invitation absent from this wake's scope has not reached
+        // dispatch. Use the existing sealed correction / final choice path.
+        if(this.ownerAuthority && !this.toolScope?.plugins.has('AgentAssistant') &&
+            calls.some(c=>c.name==='AgentAssistant' && c.args?.project_access))return true;
         const target=this.correctionTarget;
         if(!target)return this.seen.has('unexecuted-protocol-error') &&
             calls.some(c=>this.possibleEffects.has(this.effectKey(c.name,c.args)));

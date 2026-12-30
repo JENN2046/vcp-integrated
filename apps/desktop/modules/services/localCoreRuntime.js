@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { filterChatModels } = require('./nativeSync/contracts.generated.cjs');
+const { SIDE_CHAT_CHILD_ID } = require('./historyMutationQueue');
 const { CoreSingleClient } = require('./nativeSync/coreSingleClient');
 const { createCoreConnectionStatus } = require('../nativeSyncDesktopRuntime/coreConnectionStatus');
 const { openCoreWs, SCOPES } = require('./coreWsClient.cjs');
@@ -15,13 +16,15 @@ const { DesktopAttachments } = require('./nativeSync/attachments');
 const { extractAgentDTO } = require('../../VCPDistributedServer/Plugin/VCPMobileSync/dto/agent.dto');
 const { extractGroupDTO } = require('../../VCPDistributedServer/Plugin/VCPMobileSync/dto/group.dto');
 
+const { localTopicKey } = require('../chat/historyWindow/topicIdentity.cjs');
+
 function mapTopic(descriptor) {
     const { itemType = 'agent', itemId, topicId } = descriptor;
     if (!['agent','group'].includes(itemType) || [itemId, topicId].some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id))) {
         throw fail('INVALID_CORE_TOPIC');
     }
     return { local: { itemType, itemId, topicId },
-        sharedId: 'local_' + createHash('sha256').update(JSON.stringify([itemType,itemId,topicId])).digest('hex') };
+        sharedId: localTopicKey(itemType, itemId, topicId) };
 }
 
 const agentConfiguration = config => {
@@ -32,10 +35,24 @@ const agentConfiguration = config => {
 
 class LocalCoreClient extends CoreSingleClient {
     owns(descriptor) {
-        return this.runtime.enabled && ['agent','group'].includes(descriptor?.itemType || 'agent');
+        const type=descriptor?.itemType || 'agent';
+        return this.runtime.enabled && (type==='group' || type==='agent' && !SIDE_CHAT_CHILD_ID.test(descriptor?.topicId));
     }
 
-    mapping(descriptor) { return mapTopic(descriptor); }
+    mapping(descriptor) {
+        const mapping = mapTopic(descriptor);
+        if (mapping.local.itemType === 'agent' && SIDE_CHAT_CHILD_ID.test(mapping.local.topicId))
+            throw fail('LEGACY_SIDE_CHAT_LOCAL_ONLY');
+        return mapping;
+    }
+
+    async getActivityTimes(itemId, topicIds, itemType='agent') {
+        const times = await this.runtime.topicTimes();
+        return topicIds.flatMap(topicId => {
+            const {sharedId} = mapTopic({itemId,itemType,topicId});
+            return times.has(sharedId) ? [[topicId,times.get(sharedId)]] : [];
+        });
+    }
     route(mapping, resource) {
         return this.runtime.base + '/' + encodeURIComponent(this.runtime.workspace) + '/' + mapping.sharedId + '/' + resource;
     }
@@ -55,6 +72,9 @@ class LocalCoreClient extends CoreSingleClient {
     }
 
     async history(descriptor) {
+        // A paired read cannot publish a local-only title, settings or draft.
+        // The standalone Core still bootstraps its own native definitions.
+        if (this.runtime.remote) return super.history(descriptor);
         try { await this.runtime.define(descriptor); }
         catch (error) {
             if (error.code !== 'NETWORK_UNAVAILABLE') throw error;
@@ -62,12 +82,13 @@ class LocalCoreClient extends CoreSingleClient {
         return super.history(descriptor);
     }
 
-    async send(descriptor, message) {
-        await this.runtime.define(descriptor);
-        return super.send(descriptor, message);
+    async send(descriptor, message, phase) {
+        if (!phase || phase === 'prepare') await this.runtime.define(descriptor);
+        return super.send(descriptor, message, phase);
     }
 
     async defineTopic(descriptor) { await this.runtime.define(descriptor); }
+    async renameTopic(descriptor, name) { return this.runtime.renameTopic(descriptor, name); }
     assertCanConfigure() { this.runtime.assertCanConfigure(); }
     groupMode(descriptor) { return this.runtime.groupModes.get(this.mapping(descriptor).sharedId); }
     async invite(descriptor, member, redo) { await this.runtime.define(descriptor); return super.invite(descriptor, member, redo); }
@@ -132,6 +153,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         const ticket = options.connectionTicket || (!Object.hasOwn(options, 'credential') ? status?.startRequest() : null);
         try {
             if (renewal && !Object.hasOwn(options, 'credential')) await renewal.ensure();
+            options.assertBinding?.(); // renewal above can yield to a pairing change
             const requestCredential = Object.hasOwn(options, 'credential') ? options.credential : credential;
             const response = await fetch(endpoint.origin + route, {
                 ...(cloud && {dispatcher:cloud.dispatcher}),
@@ -299,12 +321,47 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     let topicRevision, directoryTimer, directoryTask, directoryEpoch = 0;
     const stopDirectory = new AbortController();
     const confirmedNames = new Map(), changedOwners = new Map();
+    // The existing directory heartbeat covers other topics, including deletions.
+    // Fetch the small time projection only once activity sorting has been used.
+    let activity, readingActivity;
+    async function topicTimes() {
+        runtime.assertSharedAccess();
+        if (!readingActivity) {
+            const identity=remoteSession, since=activity?.revision;
+            const params=new URLSearchParams({activity:'1'});
+            if (since) params.set('activitySince',since);
+            readingActivity = (async () => {
+                const result=await (await request(workspaceRoute+'/desktop-directory?'+params,{
+                    signal:AbortSignal.any([stopDirectory.signal,AbortSignal.timeout(15000)])
+                })).json();
+                runtime.assertSharedAccess();
+                if (identity!==remoteSession) throw fail('CORE_CONNECTION_CHANGED');
+                if (since && result.unchanged && result.revision===since) return activity.times;
+                if (typeof result.revision!=='string' || !Array.isArray(result.times))
+                    throw fail('CORE_ACTIVITY_UNAVAILABLE');
+                const times=new Map(result.times);
+                const old=activity;
+                activity={revision:result.revision,times};
+                if (old) for(const [key,time] of times){
+                    if(old.times.get(key)===time) continue;
+                    const d=runtime.localTopics.get(key)?.local;
+                    if (d) queue.refreshTopicActivity?.(d.itemId,d.topicId,{itemType:d.itemType,coreTime:time})
+                        ?.catch(()=>{});
+                }
+                return times;
+            })().finally(()=>{readingActivity=null;});
+        }
+        return readingActivity;
+    }
+    function observeActivity() {
+        if (activity && !runtime.closed) void topicTimes().catch(()=>{});
+    }
     function watchDirectory() {
         clearTimeout(directoryTimer);
         // Normally the current topic's SSE heartbeat carries the revision.
         // An empty desktop, deleted current topic or lost stream has no heartbeat.
         if (remote && !runtime.closed && topicRevision)
-            directoryTimer = setTimeout(() => observeDirectory(), 16000).unref();
+            directoryTimer = setTimeout(() => { observeActivity(); observeDirectory(); }, 16000).unref();
     }
     function observeDirectory(hint) {
         return refreshDirectory(hint)?.catch(error => {
@@ -333,6 +390,9 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         check();
         if (live && snapshot.unchanged === true && snapshot.topicRevision === topicRevision) return;
         if (!Array.isArray(snapshot.agents) || !Array.isArray(snapshot.topics)) throw fail('CORE_DIRECTORY_INVALID');
+        // Old servers could admit a reserved native child ID. Do not attach
+        // it to a local child directory, even when the user has config rights.
+        snapshot.topics = snapshot.topics.filter(row => row.ownerType !== 'agent' || !SIDE_CHAT_CHILD_ID.test(row.topicId));
         reportStage('directory-projection');
         const owners = new Map();
         for (const item of snapshot.agents) {
@@ -345,10 +405,16 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             const identity = row.ownerType + ':' + row.ownerId;
             let owner = owners.get(identity);
             if (!owner) owners.set(identity, owner = { kind: row.ownerType, id: row.ownerId, topics: [], config: row.config.group || row.config });
-            owner.topics.push({ id: row.topicId, name: row.name, createdAt: row.createdAt ?? null });
+            owner.topics.push({ id: row.topicId, name: row.name, createdAt: row.createdAt ?? null,
+                ...(row.branch && { branch: row.branch }) });
             if (live && versions.get(sharedId) > row.version) throw fail('CORE_DIRECTORY_STALE');
         }
         const last = await ownedJson(root, remoteProjection, { optional: true });
+        // A prior catalog may contain both namespaces. Its disappearance
+        // cannot authorize deleting an ambiguous local entry or its draft.
+        for (const [identity, ids] of Object.entries(last || {})) {
+            if (identity.startsWith('agent:')) last[identity] = ids.filter(id => !SIDE_CHAT_CHILD_ID.test(id));
+        }
         for (const [identity, owner] of owners) {
             const { kind, id, config, topics } = owner;
             const current = await ownedJson(root, nativeFile(kind, id), { optional: true });
@@ -384,8 +450,14 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 continue;
             }
             const kept = (current?.topics || []).filter(topic => !managedTopics.has(topic.id) && !topics.some(row => row.id === topic.id));
+            // A full reconnect updates metadata without resetting the user's drag order.
+            const priorOrder = new Map(current?.topics?.map((t,i)=>[t.id,i]));
+            // Reconcile formal fields only. Classification, markers and drafts
+            // belong to the native owner, including across a cold start.
+            const prior = new Map(current?.topics?.map(t => [t.id,t]));
+            const ordered = [...topics.map(t => ({...prior.get(t.id), ...t})),...kept].sort((a,b)=>(priorOrder.get(a.id) ?? -1)-(priorOrder.get(b.id) ?? -1));
             const projected = {
-                ...current, ...coreProjection(kind, kind === 'agent' && config.promptTemplate ? { ...config, systemPrompt: config.promptTemplate } : config), id, _historyDeleting: false, topics: [...topics, ...kept],
+                ...current, ...coreProjection(kind, kind === 'agent' && config.promptTemplate ? { ...config, systemPrompt: config.promptTemplate } : config), id, _historyDeleting: false, topics: ordered,
                 current_topic_id: topics.some(row => row.id === current?.current_topic_id) ? current.current_topic_id : topics[0]?.id || kept[0]?.id
             };
             await writeOwner(kind, id, projected, Boolean(current));
@@ -419,8 +491,22 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 written.delete(key);
             }
             confirmedNames.set(key, row.name);
-            runtime.localTopics.set(key, mapping);
+            // Provenance is immutable on Core. A local cache entry, including
+            // an unsent draft with a matching name, cannot establish lineage.
+            runtime.localTopics.set(key, row.branch ? {...mapping,branch:row.branch} : mapping);
             if (row.config.group) runtime.groupModes.set(key, row.config.group.mode);
+        }
+        // A directory omission revokes the projection, but is not authority
+        // to delete a different device's private side-chat files.
+        const visible = new Set(snapshot.topics.map(row => row.key));
+        for (const [key,mapping] of runtime.localTopics) {
+            if (visible.has(key)) continue;
+            for (const [view, id] of runtime.coreSingle.views)
+                if (key === id) runtime.coreSingle.detach(view);
+            runtime.localTopics.delete(key);
+            runtime.groupModes.delete(key);
+            queue.invalidateCache(mapping.local);
+            activity?.times.delete(key);
         }
         await durableJson(remoteProjection, Object.fromEntries([...owners].map(([key, row]) => [key, row.topics.map(topic => topic.id)])));
         check();
@@ -454,26 +540,27 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         if (ticket && !status.verifySession(ticket, inspection.permissions, { identityVerified: true })) {
             throw fail('CORE_CONNECTION_CHANGED');
         }
+        activity = undefined;
         credential = candidate;
         permissions = inspection.permissions;
         remoteSession = inspection;
         status.activate(permissions);
         // Reopen only the native observation stream; never replay a Work or command.
-        const observer = runtime.coreSingle.observer;
-        const mapping = observer && runtime.localTopics.get(observer.key);
-        if (observer) {
-            await runtime.coreSingle.close();
-            runtime.assertSharedAccess();
-            if (mapping) runtime.coreSingle.observe(mapping);
+        const subscriptions = [...runtime.coreSingle.views];
+        await runtime.coreSingle.close();
+        runtime.assertSharedAccess();
+        for (const [view, key] of subscriptions) {
+            const mapping = runtime.localTopics.get(key);
+            if (mapping) runtime.coreSingle.observe(mapping, false, view);
         }
         return { remote: true, authenticated: true, read: permissions.has('read'), config: permissions.has('config') };
     }
 
     const runtime = {
-        enabled: true, root, dir, workspace, base, queue, notify, notifyExecutionStatus, notifyGroupEvent, storeAttachment, readOnly: false,
+        enabled: true, remote, root, dir, workspace, base, queue, notify, notifyExecutionStatus, notifyGroupEvent, storeAttachment, readOnly: false,
         notifyTrustedApproval: remote ? (type, event) => notifyTrustedApproval?.(type, event, endpoint.origin, workspace) : undefined,
         connectionStatus: status,
-        groupModes: new Map(), localTopics: new Map(), onTopicRevision: observeDirectory,
+        groupModes: new Map(), localTopics: new Map(), onTopicRevision: observeDirectory, topicTimes, observeActivity,
         attachments: { localFile: DesktopAttachments.prototype.localFile.bind({ root }) },
         execution: { async run(key, fn) {
             const op = (commands.get(key) || Promise.resolve()).catch(() => {}).then(fn);
@@ -500,6 +587,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             assertCurrent();
             return {
                 identity, stamp, assertCurrent,
+                submissionScope: createHash('sha256').update(key).digest('hex'),
                 async send(route, options) {
                     assertCurrent();
                     try {
@@ -720,10 +808,40 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             try { return await operation; }
             finally { if (rulePublication === operation) rulePublication = null; }
         },
+        async renameTopic(descriptor, name) {
+            runtime.assertCanConfigure();
+            const mapping = runtime.coreSingle.mapping(descriptor);
+            const { sharedId, local: { itemType, itemId, topicId } } = mapping;
+            if (!versions.has(sharedId)) {
+                if (remote) throw fail('CORE_TOPIC_NOT_FOUND');
+                await runtime.define(descriptor);
+            }
+            const version = versions.get(sharedId);
+            const result = await runtime.send(runtime.coreSingle.route(mapping, 'definition'), {
+                method: 'PUT', body: { name, version }
+            });
+            if (versions.get(sharedId) > result.version) throw fail('CORE_DEFINITION_CHANGED');
+            directoryEpoch++;
+            versions.set(sharedId, result.version);
+            confirmedNames.set(sharedId, name);
+            written.delete(sharedId);
+            let updated;
+            await updateOwnerTopics(itemType, itemId, value => {
+                if (versions.get(sharedId) > result.version) throw fail('CORE_DEFINITION_CHANGED');
+                const topics = value.topics.map(t => t.id === topicId ? { ...t, name } : t);
+                const topic = topics.find(t => t.id === topicId);
+                if (!topic) throw fail('CORE_TOPIC_NOT_FOUND');
+                updated = topics;
+                baseline.set(sharedId, ownerFingerprint(itemType, value, topic));
+                return { ...value, topics };
+            });
+            notifyDirectory?.({ ownerType:itemType, ownerId:itemId });
+            return { success:true, topics:updated };
+        },
         async define(descriptor, redoAuthority) {
             runtime.assertSharedAccess();
             redoAuthority?.assertCurrent();
-            const mapping = mapTopic(descriptor);
+            const mapping = runtime.coreSingle.mapping(descriptor);
             const { local: { itemType, itemId, topicId }, sharedId } = mapping;
             const prior = pending.get(sharedId) || Promise.resolve();
             const operation = prior.catch(() => {}).then(async () => {
@@ -765,36 +883,67 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 if (written.get(sharedId) !== signature) {
                     const send = redoAuthority ? redoAuthority.send : runtime.send;
                     const result = await send(runtime.coreSingle.route(mapping, 'definition'), { method: 'PUT',
-                        body: { ...body, ...(remote && { version: versions.get(sharedId) ?? 0 }) } });
+                        body: { ...body, ...((remote || versions.has(sharedId)) && { version: versions.get(sharedId) ?? 0 }) } });
                     redoAuthority?.assertCurrent();
                     directoryEpoch++;
                     confirmedNames.set(sharedId, topic.name);
                     versions.set(sharedId, result.version);
                     baseline.set(sharedId, ownerFingerprint(itemType, owner, topic));
                     written.set(sharedId, signature);
-                    runtime.localTopics.set(sharedId, mapping);
+                    if (!runtime.localTopics.has(sharedId)) runtime.localTopics.set(sharedId, mapping);
                 }
             });
             pending.set(sharedId, operation);
             try { await operation; }
             finally { if (pending.get(sharedId) === operation) pending.delete(sharedId); }
         },
-        async prepareSharedSend({ descriptor, message, localOnly, kind, targetMessage, expectedTail, redoAuthorityStamp, name }) {
-            if (localOnly) return { handled: false };
+        async prepareSharedSend({ descriptor, message, localOnly, kind, targetMessage, expectedTail, redoAuthorityStamp, name, resumeFrom, viewOwned }) {
+            if (localOnly || !runtime.coreSingle.owns(descriptor)) return { handled: false };
+            const authority = message?.submissionScope !== undefined ? runtime.captureRedoAuthority() : null;
+            if (authority && authority.submissionScope !== message.submissionScope)
+                throw fail('CORE_SUBMISSION_BINDING_CHANGED');
+            if (kind === 'prepare' || kind === 'resume' || message?.viewOwned) {
+                if (kind !== undefined && kind !== 'prepare' && kind !== 'resume') throw fail('INVALID_CORE_SUBMISSION');
+                if (!runtime.canExecute()) throw fail('CORE_WORKSPACE_FORBIDDEN');
+                if (!authority || !message.viewOwned || typeof message.requestId !== 'string' ||
+                    !/^[0-9a-f-]{36}$/.test(message.requestId)) throw fail('INVALID_REQUEST_ID');
+                return runtime.coreSingle.send(descriptor,message,kind || 'dispatch');
+            }
+            if (kind === 'receipt') {
+                const client = runtime.coreSingle;
+                const mapping = client.mapping(descriptor);
+                return runtime.execution.run(mapping.sharedId, async () => {
+                    authority?.assertCurrent();
+                    const row = await client.lookupReceipt(mapping, message.id);
+                    authority?.assertCurrent();
+                    // A lost HTTPS response can also leave the ordinary submission draft.
+                    // Settle only the matching operation, never the next message.
+                    const file = client.file(mapping,'draft');
+                    const draft = await ownedJson(root,file,{optional:true});
+                    const matches = Boolean(authority && draft?.requestId === message.id &&
+                        draft.submissionScope === message.submissionScope);
+                    if (!row) return {handled:false,canResume:matches && runtime.canExecute()};
+                    if (matches) await authority.writeDraft(file,{});
+                    return {handled:true,core:true,serverSession:{executionId:row.id}};
+                });
+            }
             if (kind !== 'regenerate' && kind !== 'branch') return runtime.coreSingle.send(descriptor, message);
             const client = runtime.coreSingle;
             if (kind === 'regenerate') {
                 if (typeof redoAuthorityStamp !== 'string' || !redoAuthorityStamp) {
                     throw fail('CORE_REGENERATION_AUTHORITY_UNCONFIRMED');
                 }
-                return client.regenerate(descriptor, targetMessage, expectedTail, redoAuthorityStamp);
+                return client.regenerate(descriptor, targetMessage, expectedTail, redoAuthorityStamp, viewOwned);
             }
-            await runtime.define(descriptor);
+            if (!remote && resumeFrom === undefined) await runtime.define(descriptor);
             const mapping = client.mapping(descriptor);
             const target = { messageId: targetMessage?.id, revision: targetMessage?.revision };
+            authority?.assertCurrent();
             const branch = await runtime.send(workspaceRoute + '/topic-creation', {
-                body: { requestId: message.id, name, sourceKey: mapping.sharedId, branchFrom: target }
+                assertBinding:authority?.assertCurrent,
+                body: { requestId: message.id, name, sourceKey: mapping.sharedId, branchFrom: target, ...(resumeFrom !== undefined && { resumeFrom }) }
             });
+            authority?.assertCurrent();
             if (remote) {
                 directoryEpoch++;
                 await directoryTask?.catch(() => {});
@@ -806,11 +955,12 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
                 const owner = await read(itemId);
                 if (!owner.topics.some(topic => topic.id === branch.topicId)) {
                     await writeOwner(itemType, itemId, { ...owner, topics: [...owner.topics,
-                        { id: branch.topicId, name, createdAt: Date.now() }] }, true);
+                        { id: branch.topicId, name, createdAt: Date.now(), ...(branch.branch && { branch: branch.branch }) }] }, true);
                     notifyDirectory?.();
                 }
             }
-            return { handled: true, topicId: branch.topicId };
+            authority?.assertCurrent();
+            return { handled: true, topicId: branch.topicId, key: branch.key, branch: branch.branch, resumeFrom: branch.resumeFrom };
         },
         async saveOwnerConfig(request) {
             runtime.assertSharedAccess();
@@ -832,31 +982,38 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         },
         async removeDefinition({ itemType, itemId, topicId }) {
             runtime.assertSharedAccess();
+            if (topicId) runtime.coreSingle.mapping({itemType,itemId,topicId});
             if (remote && !permissions.has('config')) throw fail('CORE_WORKSPACE_FORBIDDEN');
             const current = await ownedJson(root, nativeFile(itemType, itemId), { optional: true });
             if (!current) throw fail('CORE_TOPIC_NOT_FOUND');
             const requestId = 'remove_' + createHash('sha256').update(JSON.stringify([itemType,itemId,topicId])).digest('hex');
-            if (topicId) await runtime.define({ itemType, itemId, topicId }).catch(error => {
+            if (!remote && topicId) await runtime.define({ itemType, itemId, topicId }).catch(error => {
                 if (error.status !== 404) throw error;
             });
             const { removed } = await runtime.send(workspaceRoute + '/remove-definition', { body: { kind: itemType, id: itemId, topicId, requestId } });
             directoryEpoch++;
-            const observer = runtime.coreSingle.observer;
-            if (observer && removed.some(topic => topic.id === observer.key)) await runtime.coreSingle.close();
+            for (const [view, key] of runtime.coreSingle.views)
+                if (removed.some(row => row.id === key)) runtime.coreSingle.detach(view);
+            for (const row of removed) {
+                runtime.localTopics.delete(row.id);
+                runtime.groupModes.delete(row.id);
+                activity?.times.delete(row.id);
+            }
             const remaining = topicId ? current.topics.filter(topic => topic.id !== topicId) : [];
             await writeOwner(itemType, itemId, { ...current, topics: remaining, ...(!topicId && { _historyDeleting: true }),
                 current_topic_id: remaining.find(topic => topic.id === current.current_topic_id)?.id || remaining[0]?.id || null }, true);
             notifyDirectory?.();
+            // A formal deletion never implies consent to erase legacy local files.
             return { success: true, remainingTopics: remaining, newTopicId: remaining[0]?.id || null };
         },
-        nativeDeletionContext(scope) { return { success: true, kind: 'shared', core: true, ...(scope?.topicId && { sharedId: mapTopic(scope).sharedId }) }; },
+        nativeDeletionContext(scope) { return { success: true, kind: 'shared', core: true, ...(scope?.topicId && { sharedId: runtime.coreSingle.mapping(scope).sharedId }) }; },
         canExecute: () => !remote || permissions.has('execute'),
         async manageCommitment(descriptor, intent) {
             if (intent?.kind==='activityToggle') {
                 if(!remote || !runtime.canExecute() || descriptor?.itemType!=='agent')throw fail('ACTIVITY_UNAVAILABLE');
                 runtime.assertCanConfigure();
                 const {operationId,enabled,expected}=intent;
-                const receipt=await runtime.send(runtime.coreSingle.route(mapTopic(descriptor),'activity'),
+                const receipt=await runtime.send(runtime.coreSingle.route(runtime.coreSingle.mapping(descriptor),'activity'),
                     {body:{operationId,enabled,expected}});
                 if(receipt?.operationId!==operationId || receipt.version!==expected+1 ||
                     receipt.state!==(enabled?'enabled':'paused'))throw fail('ACTIVITY_CHANGED');
@@ -865,16 +1022,16 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
             if (!remote || !reviewCommitment || !runtime.canExecute() || descriptor?.itemType!=='agent')
                 throw fail('RESPONSIBILITY_UNAVAILABLE');
             const deviceId=remoteSession?.deviceId;
-            const topic=mapTopic(descriptor).sharedId;
+            const mapping=runtime.coreSingle.mapping(descriptor);
             const current=()=>{runtime.assertSharedAccess();return !!deviceId && remoteSession?.deviceId===deviceId && runtime.canExecute();};
-            const send=body=>runtime.send(runtime.coreSingle.route(mapTopic(descriptor),'responsibilities'),{body});
-            return reviewCommitment({origin:endpoint.origin,workspace,owner:descriptor.itemId,topic,
+            const send=body=>runtime.send(runtime.coreSingle.route(mapping,'responsibilities'),{body});
+            return reviewCommitment({origin:endpoint.origin,workspace,owner:mapping.local.itemId,topic:mapping.sharedId,
                 storageId,deviceId,current,send},intent);
         },
-        async getExecutionStatus(descriptor) {
+        async getExecutionStatus(descriptor, {view} = {}) {
             if (!descriptor.itemId || !descriptor.topicId) return { enabled: true, core: true };
-            await runtime.define(descriptor);
-            const status = await runtime.coreSingle.status(descriptor);
+            if (!remote) await runtime.define(descriptor);
+            const status = await runtime.coreSingle.status(descriptor, view);
             const daily=runtime.dailySigner();
             if (remote && reviewCommitment && (!reviewCommitment.dailyOnly || daily?.ownerId===descriptor.itemId) &&
                 runtime.canExecute() && descriptor.itemType === 'agent')
@@ -904,15 +1061,10 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
     assertActive();
     const previousPolicy = queue.syncPolicy;
     const reject = () => { throw fail('CORE_ROUTE_REQUIRED'); };
-    const beforeHistoryWrite = async d => {
-        if (d.itemType === 'group' || !d.topicId) return reject();
-        const { local } = mapTopic(d);
-        const owner = await readAgent(local.itemId);
-        if (owner?.topics?.some(topic => topic.id === local.topicId)) return reject();
-        const file = path.join(path.dirname(queue.getHistoryPath(local.itemId, local.topicId)), 'sidechat-child.json');
-        const side = await ownedJson(root, file, { optional: true });
-        if (!/^sidechat_\d+_[0-9a-f]+$/.test(local.topicId) || side?.ephemeral !== true || side?.schemaVersion !== 1 ||
-            side?.agentId !== local.itemId || side?.topicId !== local.topicId || side?.historyDeleting) return reject();
+    // HistoryMutationQueue already checked the marker, owner, parent and
+    // deletion fences inside the write queue. Formal writes belong to Core.
+    const beforeHistoryWrite = d => {
+        if ((d.itemType || 'agent') !== 'agent' || !SIDE_CHAT_CHILD_ID.test(d.topicId)) reject();
     };
     queue.coreClient = runtime.coreSingle;
     queue.configureSync({
@@ -952,6 +1104,7 @@ async function openLocalCore({ queue, appDataRoot, workspace, readSettings, read
         runtime.beginShutdown();
         await renewal?.stop()?.catch(() => {});
         await directoryTask?.catch(() => {});
+        await readingActivity?.catch(() => {});
         await rulePublication?.catch(() => {});
         await runtime.coreSingle.close();
         await queries?.close();

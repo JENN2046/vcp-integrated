@@ -94,13 +94,21 @@ function pruneAgentMessages(agentName, maxRecords = 100, projectBasePath) {
  */
 function insertMessage(agentName, { role, senderName, frontendSource, content, timestamp, postContextHash, maxRecords = 100 }, projectBasePath) {
     const db = getDb(agentName, projectBasePath);
-    const result = db.prepare(
-        `INSERT INTO messages (agentName, role, senderName, frontendSource, content, timestamp, postContextHash)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(agentName, role, senderName || null, frontendSource || null, content, timestamp, postContextHash || null);
-
-    pruneAgentMessages(agentName, maxRecords, projectBasePath);
-    return result;
+    const insert = () => {
+        const result = db.prepare(
+            'INSERT INTO messages (agentName, role, senderName, frontendSource, content, timestamp, postContextHash) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        ).run(agentName, role, senderName || null, frontendSource || null, content, timestamp, postContextHash || null);
+        pruneAgentMessages(agentName, maxRecords, projectBasePath);
+        return result;
+    };
+    if (!/^core:[a-f0-9]{64}$/.test(postContextHash)) return insert();
+    // Replays reference the existing event without changing its original time.
+    // No unique-index migration or reconciliation of ambiguous historical rows.
+    return db.transaction(() => {
+        const prior = db.prepare('SELECT id FROM messages WHERE agentName=? AND role=? AND postContextHash=? ORDER BY id LIMIT 1')
+            .get(agentName, role, postContextHash);
+        return prior ? {changes:0,lastInsertRowid:prior.id} : insert();
+    }).immediate();
 }
 
 /**
@@ -112,9 +120,10 @@ function updateMessageContent(id, content) {
     throw new Error('Use updateMessageById(agentName, id, content, projectBasePath)');
 }
 
-function updateMessageById(agentName, id, content, projectBasePath) {
+function updateMessageById(agentName, id, content, projectBasePath, postContextHash = null) {
     const db = getDb(agentName, projectBasePath);
-    return db.prepare(`UPDATE messages SET content=? WHERE agentName=? AND id=?`).run(content, agentName, id);
+    if (!postContextHash) return db.prepare(`UPDATE messages SET content=? WHERE agentName=? AND id=?`).run(content, agentName, id);
+    return db.prepare(`UPDATE messages SET content=?, postContextHash=? WHERE agentName=? AND id=?`).run(content, postContextHash, agentName, id);
 }
 
 function updateMessageTimestampById(agentName, id, timestamp, projectBasePath) {

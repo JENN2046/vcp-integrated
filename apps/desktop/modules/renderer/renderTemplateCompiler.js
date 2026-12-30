@@ -4,6 +4,7 @@ import { createMermaidPlaceholderTransform } from '../chat/contentTransforms.js'
 import { transformChartReferences } from '../chat/chartEmbedTransform.js';
 import { replaceToolRequestBlocks, readToolRequestField } from './toolRequestScanner.js';
 import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
+import { replaceLatexMathDomains } from './inlineDollarMath.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
 import { splitToolBatchDomains, composeToolBatchHtml } from './toolBatchDomains.js';
 import { collectClosedToolResultRanges, isToolResultHidden } from './toolResultRegions.js';
@@ -11,7 +12,9 @@ import { sanitizeToolDataHtml } from './toolDataHtml.js';
 import { parseJevToolUse } from './jevToolUse.js';
 import { findMalformedToolFields, describeToolRequestMarkerProblem } from './toolRequestMarkers.js';
 import { escapeHtml as escapeTopicQuoteHtml } from '../ui-system/text-escape.js';
+import { parseMarkdownWithInlineTagGuard } from './inlineCodeTagGuard.js';
 import { renderDailyNoteCard } from './dailyNoteCard.js';
+import { parseHostedToolSummaryEntry, getHostedToolStatusLabel } from './hostedToolSummary.js';
 
 // Decode one layer only. The result is escaped as HTML by renderTopicRiverQuote.
 const decodeTopicQuoteText = text => text.replace(/&#(\d{1,5});/g, (entity, digits) => {
@@ -71,17 +74,59 @@ export function renderTopicRiverQuote(rows) {
     return `<details class="vcp-topic-river" data-vcp-block-type="topic-river" data-vcp-preserve-children="true"><summary class="vcp-topic-river-summary">随附上下文 · ${rows.length} 条</summary><div class="vcp-topic-river-body">${body}</div></details>`;
 }
 
+export function protectLatexBlocks(text) {
+    const map = new Map();
+    if (typeof text !== 'string' || (!text.includes('$') && !text.includes('\\(') && !text.includes('\\['))) {
+        return { text, map };
+    }
+
+    const createLatexPlaceholder = (latexSource) => {
+        const placeholder = `%%LATEX_BLOCK_${map.size}%%`;
+        map.set(placeholder, latexSource);
+        return placeholder;
+    };
+
+    // 复用单真源公式域扫描器（覆盖代码域隔离、独立行 $$...$$、\[...\]、配平括号 \(...\) 与安全单美元 $...$）。
+    let processed = replaceLatexMathDomains(text, (raw, meta) =>
+        createLatexPlaceholder(meta.syntax === '$' ? `\\(${meta.body}\\)` : raw));
+
+    // 如果安全单美元公式原本是缩进独立行，Markdown 会把它当作缩进代码块。
+    // 这里仅对“整行只有 LaTeX 占位符”的行去缩进，不影响列表项、引用块或普通缩进文本。
+    if (map.size > 0) {
+        processed = processed.replace(/(^|\n)[ \t]{4,}(%%LATEX_BLOCK_\d+%%)(?=[ \t]*(?:\r?\n|$))/g, (match, linePrefix, placeholder) => {
+            return `${linePrefix}${placeholder}`;
+        });
+    }
+
+    return { text: processed, map };
+}
+
+export function restoreLatexBlocks(html, map) {
+    if (!map || map.size === 0 || typeof html !== 'string') return html;
+
+    // P1-5：单遍恢复 LaTeX 占位符，避免公式数量较多时按占位符多次全 HTML 扫描。
+    return html.replace(/%%LATEX_BLOCK_(\d+)%%/g, (placeholder) => {
+        const original = map.get(placeholder);
+        return original === undefined
+            ? placeholder
+            : original.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    });
+}
+
 // Shared synchronous text compiler. No DOM initialization or script execution.
-export function createRenderTemplateCompiler({ mainRendererReferences, contentProcessor, fixEmoticonUrlsInMarkdown = text => text, registerLazyTool, toolResultFullContentMap = new Map() }) {
+export function createRenderTemplateCompiler({ mainRendererReferences, contentProcessor, fixEmoticonUrlsInMarkdown = text => text, registerLazyTool, toolResultFullContentMap = null }) {
 function deferToolRequest(_block, source) {
+    if (!registerLazyTool) return null;
     const field = key => readToolRequestField(source, key);
     const name = field('tool_name') || source.match(/<tool_name>([\s\S]*?)<\/tool_name>/i)?.[1]?.trim() || '';
     if (name.toLowerCase() === 'dailynote') return null;
     const jev = parseJevToolUse(field('JEV'));
+    const malformedFields = findMalformedToolFields(source);
+    const isJev = Boolean(jev) || (!name && malformedFields.some(key => key.toLowerCase() === 'jev'));
     const problem = describeToolRequestMarkerProblem({
         toolName: name,
-        malformedFields: findMalformedToolFields(source),
-        isJev: Boolean(jev),
+        malformedFields,
+        isJev,
         content: source
     });
     const displayName = jev?.displayName || problem.displayName;
@@ -91,12 +136,12 @@ function deferToolRequest(_block, source) {
             return value ? `${key}:「始」${value.slice(0, 240)}「末」` : '';
         }).filter(Boolean).join('\n');
     const id = registerLazyTool({ type: 'request', raw: source, meta: { summarySource, fingerprint: hashStringFNV1a(source) } });
-    const kind = jev ? 'jev-tool-use' : 'tool-use';
+    const kind = isJev ? 'jev-tool-use' : 'tool-use';
     const hint = problem.hint ? ` <span class="vcp-tool-malformed-hint">${escapeHtml(problem.hint)}</span>` : '';
-    const label = jev ? (displayName ? 'JEVToolUse:' : 'JEVToolUse') : 'VCP-ToolUse:';
+    const label = isJev ? (displayName ? 'JEVToolUse:' : 'JEVToolUse') : 'VCP-ToolUse:';
     const nameHtml = displayName ? ` <span class="vcp-tool-name-highlight">${escapeHtml(displayName)}</span>` : '';
-    const bubbleClass = `vcp-tool-use-bubble${jev ? ' vcp-jev-tool-use-bubble' : ''}${problem.isMalformed ? ' is-malformed' : ''}`;
-    return `<div class="${bubbleClass}" data-vcp-block-type="${kind}" data-vcp-preserve-children="true" data-vcp-lazy-tool-id="${id}"><div class="vcp-tool-summary"><span class="vcp-tool-label">${label}</span>${nameHtml}${hint}</div><div class="vcp-tool-details"></div></div>`;
+    const bubbleClass = `vcp-tool-use-bubble${isJev ? ' vcp-jev-tool-use-bubble' : ''}${problem.isMalformed ? ' is-malformed' : ''}`;
+    return `<div class="${bubbleClass}" data-vcp-block-type="${kind}" data-vcp-preserve-children="true" data-vcp-lazy-tool-id="${id}" data-vcp-tool-request-hash="${hashStringFNV1a(source)}"><div class="vcp-tool-summary"><span class="vcp-tool-label">${label}</span>${nameHtml}${hint}</div><div class="vcp-tool-details"></div></div>`;
 }
 let contentPipeline, contentRuntime;
 let toolResultContentIdCounter = 0;
@@ -129,7 +174,8 @@ const FENCE_LINE_REGEX = /^\s*(`{3,}|~{3,})/;
 const FENCE_LANG_LINE_REGEX = /^\s*(`{3,}|~{3,})(.*)$/;
 const TOOL_RESULT_SAFE_MARKDOWN_OPTIONS = Object.freeze({
     mangle: false,
-    headerIds: false
+    headerIds: false,
+    breaks: true
 });
 
 const TOOL_RESULT_HIDE_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`;
@@ -137,195 +183,6 @@ const TOOL_RESULT_HIDE_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" f
 // 显示/恢复图标（Eye：当前已被隐藏，点击后恢复注入上下文）
 const TOOL_RESULT_SHOW_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
 
-
-function protectLatexBlocks(text) {
-    const map = new Map();
-    let id = 0;
-
-    const createLatexPlaceholder = (latexSource) => {
-        const placeholder = `%%LATEX_BLOCK_${id}%%`;
-        map.set(placeholder, latexSource);
-        id++;
-        return placeholder;
-    };
-
-    const looksLikeSafeSingleDollarMath = (content) => {
-        const trimmedContent = (content || '').trim();
-        if (!trimmedContent) return false;
-
-        const hasExplicitMathSignal = /\\|[\^_=+\-*/<>]|[A-Za-z]\s*\(|\b(?:lim|sum|int|frac|sqrt|alpha|beta|gamma|theta|lambda|mu|sigma|pi|infty)\b/i.test(trimmedContent);
-        const isSimpleNumericMath = /^[+-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:\s*(?:%|\\%|‰|°))?$/.test(trimmedContent);
-        const isSimpleIdentifierMath = /^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedContent);
-
-        // 数字开头的候选仍需严格检查，避免把价格与价格单位误当作公式。
-        // `$1$`、`$20\%$`、`$2^n$`、`$1/2$` 等明确闭合数学保持放行；
-        // 真正的价格通常是 `$123` 后接普通文本而没有闭合 `$`。
-        if (/^\d/.test(trimmedContent) && !hasExplicitMathSignal && !isSimpleNumericMath) return false;
-
-        // 路径、模板表达式与 Markdown 表格跨列候选继续排除。
-        // 闭合的 `$x$`、`$n$`、`$abc$` 视为标准行内数学；
-        // 不闭合的 `$PATH` 不会被扫描器选为候选，因此无需按标识符统一拒绝。
-        if (trimmedContent.startsWith('/')) return false;
-        if (trimmedContent.startsWith('{') && trimmedContent.endsWith('}')) return false;
-        if (trimmedContent.includes('|')) return false;
-
-        return hasExplicitMathSignal || isSimpleNumericMath || isSimpleIdentifierMath;
-    };
-
-    const protectInlineDollarMathInText = (source) => {
-        let result = '';
-        let index = 0;
-
-        while (index < source.length) {
-            const openIndex = source.indexOf('$', index);
-            if (openIndex === -1) {
-                result += source.slice(index);
-                break;
-            }
-
-            result += source.slice(index, openIndex);
-
-            const previousChar = source[openIndex - 1] || '';
-            const nextOpenChar = source[openIndex + 1] || '';
-
-            // 开始符不能是转义美元、双美元、单词内部美元。
-            if (previousChar === '\\' || previousChar === '$' || nextOpenChar === '$' || /\w/.test(previousChar)) {
-                result += '$';
-                index = openIndex + 1;
-                continue;
-            }
-
-            let closeIndex = -1;
-            let cursor = openIndex + 1;
-            const newline = source.indexOf('\n', openIndex + 1);
-            const limit = Math.min(source.length, newline < 0 ? source.length : newline, openIndex + 1202);
-            while (cursor < limit) {
-                let dollarIndex = cursor;
-                while (dollarIndex < limit && source[dollarIndex] !== '$') dollarIndex++;
-                if (dollarIndex >= limit) break;
-
-                if (source[dollarIndex - 1] === '\\') {
-                    cursor = dollarIndex + 1;
-                    continue;
-                }
-
-                const nextCloseChar = source[dollarIndex + 1] || '';
-                if (!/\w/.test(nextCloseChar)) {
-                    closeIndex = dollarIndex;
-                    break;
-                }
-
-                cursor = dollarIndex + 1;
-            }
-
-            if (closeIndex === -1) {
-                result += '$';
-                index = openIndex + 1;
-                continue;
-            }
-
-            const content = source.slice(openIndex + 1, closeIndex);
-            if (content.length > 1200 || content.includes('\n') || !looksLikeSafeSingleDollarMath(content)) {
-                // 不安全候选只释放开头 $，不吞掉到下一个 $ 的整段文本；
-                // 这样 "$12.5 ... $2.49 ... $\Delta...$" 不会因价格误配而跳过后续真公式。
-                result += '$';
-                index = openIndex + 1;
-                continue;
-            }
-
-            result += createLatexPlaceholder(`\\(${content.trim()}\\)`);
-            index = closeIndex + 1;
-        }
-
-        return result;
-    };
-
-    const protectInlineDollarMath = (source) => {
-        // HTML 标签是硬边界：美元定界符只能在同一个纯文本片段内闭合。
-        // 这既避免读取 style/data 属性中的 `$`，也避免把
-        // `<strong>$35.50</strong> ... <span>$12.25</span>` 跨元素配成公式。
-        // 仅识别形似真实标签的片段，数学表达式中的比较运算符 `<`、`>` 仍留在文本中。
-        const htmlTagRegex = /<!--[\s\S]*?-->|<\/?[A-Za-z][A-Za-z0-9:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?\s*\/?>/g;
-        let result = '';
-        let cursor = 0;
-        let tagMatch;
-
-        while ((tagMatch = htmlTagRegex.exec(source)) !== null) {
-            result += protectInlineDollarMathInText(source.slice(cursor, tagMatch.index));
-            result += tagMatch[0];
-            cursor = tagMatch.index + tagMatch[0].length;
-        }
-
-        result += protectInlineDollarMathInText(source.slice(cursor));
-        return result;
-    };
-
-    // 公式保护与结构修正共享代码域规则，包含行内代码、可变长围栏和波浪号。
-    // 保留此处保护：特殊块转换可能生成新内容，不能假定流水线早期的代码占位符仍覆盖全部输入。
-    const codeFenceMap = new Map();
-    let processed = replaceMarkdownCodeDomains(text, block => {
-        const placeholder = `%%CODEFENCE_FOR_LATEX_${codeFenceMap.size}%%`;
-        codeFenceMap.set(placeholder, block);
-        return placeholder;
-    });
-
-    // 保护顺序很重要：先保护 display math ($$...$$)，再保护 inline math。
-    // 块级 $$ 只接受“独占一行”的定界符，避免把 `$10`、`$$` 字符串或表格内容误贪成跨段公式。
-    // 同时保护 \[...\] 和 \(...\)。
-
-    // 1. 保护 $$...$$ (display math)。
-    // 支持两种常见模型输出：
-    //   A) 定界符独占行：
-    //      $$
-    //      ...
-    //      $$
-    //   B) 整个块压在同一独立行：
-    //      $$...$$
-    // 同时保持“定界符所在行必须独立”，避免把 `$10`、代码字符串或表格内容误吞成跨段公式。
-    processed = processed.replace(/(^|\n)([ \t]*)\$\$[ \t]*\n([\s\S]*?)\n[ \t]*\$\$[ \t]*(?=\n|$)/g, (match, linePrefix) => {
-        return `${linePrefix}${createLatexPlaceholder(match.slice(linePrefix.length))}`;
-    });
-    processed = processed.replace(/(^|\n)([ \t]*)\$\$([^\n]*?\S[^\n]*?)\$\$[ \t]*(?=\n|$)/g, (match, linePrefix) => {
-        return `${linePrefix}${createLatexPlaceholder(match.slice(linePrefix.length))}`;
-    });
-
-    // 2. 保护 \[...\] (display math) - 支持多行
-    processed = processed.replace(/(^|\n)([ \t]*)\\\[[ \t]*\n?([\s\S]*?)\n?[ \t]*\\\][ \t]*(?=\n|$)/g, (match, linePrefix) => {
-        return `${linePrefix}${createLatexPlaceholder(match.slice(linePrefix.length))}`;
-    });
-
-    // 3. 保护 \(...\) (inline math)
-    processed = processed.replace(/\\\(([\s\S]*?)\\\)/g, (match) => {
-        return createLatexPlaceholder(match);
-    });
-
-    // 4. 保护安全的 $...$ (inline math)。
-    // 为避免 KaTeX auto-render 的单美元误触发，这里把安全单美元公式转换为 \( ... \) 形式交给后处理渲染。
-    // 闭合的 $x$、$n$、$abc$ 与 $O(L^2) \to O(1)$ 会渲染；
-    // 不闭合的 $10、$PATH、模板 ${value}、表格跨列 $...|...$ 不会触发。
-    // 行内公式内部允许出现转义美元 \$，并且不安全价格候选不会吞掉后续真实公式。
-    processed = protectInlineDollarMath(processed);
-
-    // 如果安全单美元公式原本是缩进独立行，Markdown 会把它当作缩进代码块。
-    // 这里仅对“整行只有 LaTeX 占位符”的行去缩进，不影响列表项、引用块或普通缩进文本。
-    processed = processed.replace(/(^|\n)[ \t]{4,}(%%LATEX_BLOCK_\d+%%)(?=[ \t]*(?:\n|$))/g, (match, linePrefix, placeholder) => {
-        return `${linePrefix}${placeholder}`;
-    });
-
-    // 🟢 恢复代码围栏（占位符 → 原始代码块）
-    processed = processed.replace(/%%CODEFENCE_FOR_LATEX_\d+%%/g, token => codeFenceMap.get(token) ?? token);
-
-    return { text: processed, map };
-}
-
-function restoreLatexBlocks(html, map) {
-    if (!map || map.size === 0 || typeof html !== 'string') return html;
-
-    // P1-5：单遍恢复 LaTeX 占位符，避免公式数量较多时按占位符多次全 HTML 扫描。
-    return html.replace(/%%LATEX_BLOCK_(\d+)%%/g, (placeholder) => {
-        return map.get(placeholder) ?? placeholder;
-    });
-}
 
 function escapeRawHtmlOutsideCodeFences(markdownText) {
     if (typeof markdownText !== 'string' || !TOOL_RESULT_RAW_HTML_LINE_REGEX.test(markdownText)) {
@@ -488,7 +345,13 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
         const restoredText = restoreBlocks(rawText || '');
         if (mainRendererReferences.markedInstance) {
             try {
-                return mainRendererReferences.markedInstance.parse(restoredText);
+                const { text: latexProtectedText, map: latexMap } = protectLatexBlocks(restoredText);
+                const sealedMarkdown = escapeRawHtmlOutsideCodeFences(latexProtectedText);
+                const renderedMarkdown = mainRendererReferences.markedInstance.parse(
+                    sealedMarkdown,
+                    TOOL_RESULT_SAFE_MARKDOWN_OPTIONS
+                );
+                return restoreLatexBlocks(renderedMarkdown, latexMap);
             } catch (e) {
                 return escapeHtml(restoredText);
             }
@@ -550,6 +413,7 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
         // 保护阶段已把「始」「末」字段值转义过一次（日记分支仍按这份交给 Markdown）。
         // 工具气泡在输出处自己转义，必须用原文，否则引号等会显示成 &#039;。
         const source = toolRequestSourceMap?.get(match) ?? content;
+        const requestHash = hashStringFNV1a(source);
         const detectedToolName = extractMarkedField(content, /tool_name:\s*/i);
         const detectedCommand = extractMarkedField(content, /command:\s*/i);
         const detectedJev = parseJevToolUse(extractMarkedField(source, /JEV:\s*/i));
@@ -561,27 +425,27 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
         // 2) 如果没有 create/update 指令，但同时存在 target 和 replace 字段，也按 update 渲染；
         // 3) tool_name 为 DailyNote 且 command 为 create 时渲染为日记创建；
         // 4) 如果没有 create/update 指令，但存在 content 字段，也按 create 渲染。
-        const dailyNoteContent = extractMarkedField(content, /Content:\s*/i);
-        const dailyNoteTarget = extractMarkedField(content, /target:\s*/i);
-        const dailyNoteReplace = extractMarkedField(content, /replace:\s*/i);
         const isDailyNoteTool = normalizedToolName === 'dailynote';
+        const dailyNoteContent = isDailyNoteTool ? readToolRequestField(source, 'Content') : null;
+        const dailyNoteTarget = isDailyNoteTool ? readToolRequestField(source, 'target') : null;
+        const dailyNoteReplace = isDailyNoteTool ? readToolRequestField(source, 'replace') : null;
         const isDailyNoteUpdate = isDailyNoteTool && (normalizedCommand === 'update' || (!normalizedCommand && dailyNoteTarget && dailyNoteReplace));
         const isDailyNoteCreate = isDailyNoteTool && !isDailyNoteUpdate && (normalizedCommand === 'create' || (!normalizedCommand && dailyNoteContent));
 
         if (isDailyNoteCreate || isDailyNoteUpdate) {
             const card = renderDailyNoteCard({
                 command: isDailyNoteUpdate ? 'update' : 'create',
-                maid: extractMarkedField(content, /(?:maid|maidName):\s*/i),
-                valet: extractMarkedField(content, /(?:valet|valetName):\s*/i),
-                date: extractMarkedField(content, /Date:\s*/i),
-                fileName: extractMarkedField(content, /fileName:\s*/i),
-                folder: extractMarkedField(content, /folder:\s*/i),
+                maid: readToolRequestField(source, 'maid') || readToolRequestField(source, 'maidName'),
+                valet: readToolRequestField(source, 'valet') || readToolRequestField(source, 'valetName'),
+                date: readToolRequestField(source, 'Date'),
+                fileName: readToolRequestField(source, 'fileName'),
+                folder: readToolRequestField(source, 'folder'),
                 content: dailyNoteContent,
-                tag: extractMarkedField(content, /Tag:\s*/i),
+                tag: readToolRequestField(source, 'Tag'),
                 target: dailyNoteTarget,
                 replace: dailyNoteReplace,
             }, renderMarkdownField);
-            return `\n\n${card}\n\n`;
+            return `\n\n${card.replace('<div ', `<div data-vcp-tool-request-hash="${requestHash}" `)}\n\n`;
         } else if (detectedJev) {
             // JEV 是自然语言工具入口的兼容展示分支，不替代既有 tool_name/XML 协议。
             // 显式单引号工具名优先；未显式指定时才展示能力名称。
@@ -591,7 +455,7 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
             const jevNameHtml = detectedJev.displayName
                 ? ` <span class="vcp-tool-name-highlight">${escapeHtml(detectedJev.displayName)}</span>`
                 : '';
-            return `\n\n<div class="vcp-tool-use-bubble vcp-jev-tool-use-bubble" data-vcp-block-type="jev-tool-use" data-vcp-preserve-children="true">` +
+            return `\n\n<div class="vcp-tool-use-bubble vcp-jev-tool-use-bubble" data-vcp-block-type="jev-tool-use" data-vcp-preserve-children="true" data-vcp-tool-request-hash="${requestHash}">` +
                 `<div class="vcp-tool-summary">` +
                 `<span class="vcp-tool-label">${jevLabel}</span>` +
                 jevNameHtml +
@@ -634,7 +498,7 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
              * <template> 的 DocumentFragment 不参与样式、布局、绘制与合成；
              * 点击展开时才将其克隆到 .vcp-tool-details，收起时再次释放。
              */
-            return `\n\n<div class="vcp-tool-use-bubble${malformedClass}" data-vcp-block-type="tool-use" data-vcp-preserve-children="true">` +
+            return `\n\n<div class="vcp-tool-use-bubble${malformedClass}" data-vcp-block-type="tool-use" data-vcp-preserve-children="true" data-vcp-tool-request-hash="${requestHash}">` +
                 `<div class="vcp-tool-summary">` +
                 `<span class="vcp-tool-label">VCP-ToolUse:</span> ` +
                 `<span class="vcp-tool-name-highlight">${escapeHtml(toolName)}</span>` +
@@ -662,7 +526,7 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
         // The rest of the text after "Content:", or the full text if "Content:" is not found
         const diaryContent = contentMatch ? contentMatch[1].trim() : content;
 
-        let html = `<div class="maid-diary-bubble" data-vcp-block-type="maid-diary" data-vcp-preserve-children="true">`;
+        let html = `<div class="maid-diary-bubble" data-vcp-block-type="maid-diary" data-vcp-preserve-children="true" data-vcp-legacy-note-hash="${hashStringFNV1a(match)}">`;
         html += `<div class="diary-header">`;
         html += `<span class="diary-title">Maid's Diary</span>`;
         if (date) {
@@ -677,16 +541,7 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
             html += `</div>`;
         }
 
-        let processedDiaryContent;
-        if (mainRendererReferences.markedInstance) {
-            try {
-                processedDiaryContent = mainRendererReferences.markedInstance.parse(restoreBlocks(diaryContent));
-            } catch (e) {
-                processedDiaryContent = escapeHtml(restoreBlocks(diaryContent));
-            }
-        } else {
-            processedDiaryContent = escapeHtml(restoreBlocks(diaryContent));
-        }
+        const processedDiaryContent = renderMarkdownField(diaryContent);
         html += `<div class="diary-content">${processedDiaryContent}</div>`;
         html += `</div>`;
 
@@ -932,7 +787,7 @@ function renderMarkdownToHtmlUncached(text, options = {}) {
     const { text: processedText, toolResultMap, rawScriptMap, placeholders } = preprocessFullContent(text, globalSettings, messageRole, depth);
     try {
         const { text: protectedText, map: latexMap } = protectLatexBlocks(processedText);
-        let html = markedInstance.parse(protectedText);
+        let html = parseMarkdownWithInlineTagGuard(markedInstance, protectedText);
         html = restoreLatexBlocks(html, latexMap);
         html = restoreRenderedToolResults(html, toolResultMap, options.resultOrdinal || 0, placeholders);
         if (rawScriptMap?.size) {
@@ -1007,6 +862,7 @@ function renderToolResultBlock(fullMatch, ordinal = -1, deferred = true) {
     const rich = details.some(({ key, value }) =>
         /^(?:可访问URL|返回内容|url|image)$/.test(key) && /^https?:\/\/[^\s]+$/i.test(value) && /\.(jpeg|jpg|png|gif|webp)([?&#]|$)/i.test(value)
         || markdownFieldKeys.has(key) && /!\[[^\]]*\]\([^)\n]+\)/.test(value));
+    deferred = deferred && Boolean(registerLazyTool);
     const lazyId = deferred ? registerLazyTool({ type: 'result', raw: fullMatch, ordinal, meta: { preview, rich } }) : null;
     let html = `<div class="vcp-tool-result-bubble collapsible${isHidden ? ' vcp-tool-result-bubble--hidden' : ''}" data-vcp-block-type="tool-result" data-vcp-preserve-children="true"${lazyId ? ` data-vcp-lazy-tool-id="${lazyId}"` : ''} data-vcp-tool-result-index="${Number.isInteger(ordinal) ? ordinal : -1}" data-vcp-tool-result-hash="${toolResultHash}">`;
     html += `<div class="vcp-tool-result-header">`;
@@ -1039,7 +895,7 @@ function renderToolResultBlock(fullMatch, ordinal = -1, deferred = true) {
             // 支持表格、代码围栏、列表等完整 Markdown 语法，不再需要 escapeHtml + <pre> 的妥协方案
 
             // 🟢 性能优化：大内容二级截断
-            const isLargeContent = value.length > TOOL_RESULT_TRUNCATE_THRESHOLD;
+            const isLargeContent = toolResultFullContentMap && value.length > TOOL_RESULT_TRUNCATE_THRESHOLD;
             let valueToRender = value;
             let truncationNotice = '';
 
@@ -1100,7 +956,7 @@ function renderToolResultBlock(fullMatch, ordinal = -1, deferred = true) {
 }
 
 function renderToolCallSummaryHtml(rawContent) {
-    const statuses = [
+    const legacyStatuses = [
         [/拒绝|被拒|denied|rejected|refused/i, 'rejected', '拒绝'],
         [/失败|错误|异常|error|failed/i, 'failure', '失败'],
         [/超时|timeout/i, 'timeout', '超时'],
@@ -1108,11 +964,31 @@ function renderToolCallSummaryHtml(rawContent) {
         [/取消|中止|cancel/i, 'cancelled', '取消'],
         [/跳过|skip/i, 'skipped', '跳过'],
     ];
-    const entries = String(rawContent || '').trim().split(/[；;。]\s*/u).map(value => value.trim()).filter(Boolean);
+    const entries = String(rawContent || '').trim().split(/[；;。\r\n]+/u).map(value => value.trim()).filter(Boolean);
     const chips = entries.map(entry => {
-        const [, key, label] = statuses.find(([pattern]) => pattern.test(entry)) || [null, 'unknown', '未知'];
-        const name = (entry.match(/^(.+?)\s*调用/u)?.[1] || entry.replace(/调用.*/u, '') || 'Tool').trim();
-        return `<span class="vcp-tool-call-summary-chip status-${key}"><span class="vcp-tool-call-summary-tool">${escapeHtml(name)}</span><span class="vcp-tool-call-summary-status">${label}</span></span>`;
+        const parsed = parseHostedToolSummaryEntry(entry);
+        let key;
+        let label;
+        let name;
+        let tcrId;
+        if (parsed) {
+            key = parsed.status || 'unknown';
+            label = getHostedToolStatusLabel(key);
+            name = parsed.toolName || 'Tool';
+            tcrId = parsed.tcrId || '';
+        } else {
+            const idMatch = /(?:[（(]\s*记录\s*ID\s*[:：]\s*([^)\s）]+)\s*[）)]|[,，]\s*记录\s*ID\s*[:：]\s*([^\s,，;；。]+))/iu.exec(entry);
+            tcrId = idMatch ? (idMatch[1] || idMatch[2] || '').trim() : '';
+            const cleanEntry = idMatch
+                ? `${entry.slice(0, idMatch.index)} ${entry.slice(idMatch.index + idMatch[0].length)}`.trim()
+                : entry;
+            [, key, label] = legacyStatuses.find(([pattern]) => pattern.test(cleanEntry)) || [null, 'unknown', '未知'];
+            name = (cleanEntry.match(/^(.+?)\s*调用/u)?.[1] || cleanEntry.replace(/调用.*/u, '') || 'Tool').trim();
+        }
+        const safeName = escapeHtml(name);
+        const safeSummary = escapeHtml(entry);
+        const tcrAttr = tcrId ? ` data-tcr-id="${escapeHtml(tcrId)}"` : '';
+        return `<span class="vcp-tool-call-summary-chip status-${key} is-clickable" role="button" tabindex="0" data-tool-name="${safeName}" data-tool-status="${escapeHtml(key)}"${tcrAttr} data-tool-summary="${safeSummary}" title="点击查看 ${safeName} 调用详情"><span class="vcp-tool-call-summary-tool">${safeName}</span><span class="vcp-tool-call-summary-status">${label}</span></span>`;
     }).join('');
     return `<div class="vcp-tool-call-summary-bubble" data-vcp-block-type="tool-call-summary" data-vcp-preserve-children="true"><div class="vcp-tool-call-summary-header"><span class="vcp-tool-call-summary-icon">🧾</span><span class="vcp-tool-call-summary-title">本轮工具调用摘要</span></div>${chips ? `<div class="vcp-tool-call-summary-list">${chips}</div>` : '<div class="vcp-tool-call-summary-raw">无摘要内容</div>'}</div>`;
 }

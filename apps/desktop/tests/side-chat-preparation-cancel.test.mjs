@@ -12,8 +12,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => Promise.withResolvers();
 let fixtureId = 0;
 
-async function fixture(t, { stage = null, error = null, stream = false } = {}) {
-    const dom = new JSDOM('<div id="mount"></div>', { pretendToBeVisual: true });
+async function fixture(t, { stage = null, error = null, stream = false, paired = false } = {}) {
+    const dom = new JSDOM('<div id="mount"></div>', { pretendToBeVisual: true, url:'https://fixture.invalid/' });
     const oldWindow = globalThis.window;
     globalThis.window = dom.window;
     const { chatManager } = await import(`../modules/chatManager.js?side-cancel=${++fixtureId}`);
@@ -73,6 +73,11 @@ async function fixture(t, { stage = null, error = null, stream = false } = {}) {
             return release;
         } },
         electronAPI: {
+            async getTopicExecutionAuthority({itemId,topicId}) {
+                assert.equal(itemId,'agent');
+                assert.equal(topicId,'child');
+                return paired ? {success:false,code:'LEGACY_SIDE_CHAT_LOCAL_ONLY'} : {success:true,kind:'local'};
+            },
             async getLatestCanvasContent() { await waitStage('prepare'); return { content: 'canvas' }; },
             async sendToVCP(...args) {
                 requests.push(args);
@@ -87,7 +92,7 @@ async function fixture(t, { stage = null, error = null, stream = false } = {}) {
         uiHelper: { showToastNotification() {}, autoResizeTextarea() {} },
         modules: { messageRenderer: renderer },
         refs: { currentSelectedItemRef: { get: () => null }, currentTopicIdRef: { get: () => null }, currentChatHistoryRef: { get: () => [], set() {} },
-            attachedFilesRef: { get: () => [] }, globalSettingsRef: { get: () => ({ vcpServerUrl: 'http://fixture.invalid/v1/chat/completions' }) } },
+            attachedFilesRef: { get: () => [] }, globalSettingsRef: { get: () => paired ? {} : ({ vcpServerUrl: 'http://fixture.invalid/v1/chat/completions' }) } },
         elements: {}, mainRendererFunctions: {},
     });
     t.after(async () => { gate.resolve(); await handle.dispose(); await chatManager.dispose(); await bridge.dispose(); routes.dispose(); dom.window.close(); globalThis.window = oldWindow; });
@@ -208,4 +213,13 @@ test('a retracted question is put back in front of a draft written while it was 
     f.stop(); f.gate.resolve();
     await f.untilIdle();
     assert.equal(f.textarea.value, 'unsent question\nwritten meanwhile');
+});
+
+test('legacy local composer under Core cannot send the private history through IPC', async t => {
+    const f = await fixture(t, { paired:true, error:'fixture reached IPC' });
+    f.submit('paired question');
+    await f.untilIdle();
+    assert.equal(f.requests.length,0);
+    assert.deepEqual(f.getHistory(),[]);
+    assert.equal(f.textarea.value,'paired question');
 });

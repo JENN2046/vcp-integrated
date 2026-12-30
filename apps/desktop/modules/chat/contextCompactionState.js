@@ -6,6 +6,9 @@ import { checkpointFailure, COMPACTION_KIND, effectiveContextHistory, isContextC
 
 export { COMPACTION_KIND, effectiveContextHistory, isContextCheckpoint };
 
+// The desktop transport and the native summary operation share one budget.
+export const COMPACTION_TIMEOUT_MS = 600_000;
+
 function removeRanges(text, ranges) {
     let output = '';
     let cursor = 0;
@@ -176,6 +179,28 @@ export function prepareCompactionState(history = []) {
     };
 }
 
+// The renderer and Core must use the same inclusive history boundary.
+export function compactionPrefix(entries, throughMessageId = null) {
+    if (throughMessageId === null) return entries;
+    const index = entries.findIndex(message => message?.id === throughMessageId);
+    if (index < 0) throw Object.assign(new Error('压缩截止楼层不存在或已变化，请重新选择'), { code: 'COMPACTION_FLOOR_MISSING' });
+    if (entries[index].isThinking) throw new Error('请等待当前回复结束后再压缩');
+    return entries.slice(0, index + 1);
+}
+
+/** Compare consumed state, not renderer/runtime metadata or JSON object key order. */
+export function serializeCompactionState(state) {
+    return JSON.stringify(state, (_key, value) => {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+        return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+    });
+}
+
+// Only retry a definite rejection or a completed, unusable text-only summary.
+export function canRetryCompaction(error, completed = false) {
+    return (completed && error?.code === 'COMPACTION_INVALID_RESULT') || [400, 404, 422, 429].includes(error?.rejectionStatus);
+}
+
 export function validateCheckpoint(value) {
     if (Array.isArray(value)) {
         if (value.some(part => !['text', 'output_text'].includes(part?.type) || typeof part.text !== 'string')) {
@@ -184,7 +209,7 @@ export function validateCheckpoint(value) {
         value = value.map(part => part.text).join('');
     }
     const failure = checkpointFailure(value);
-    if (failure) throw new Error(failure);
+    if (failure) throw Object.assign(new Error(failure), { code: 'COMPACTION_INVALID_RESULT' });
     // Report quality belongs to the prompt. Metadata, not model-authored tags,
     // owns the context boundary. Preserve every character of the returned report.
     return value;

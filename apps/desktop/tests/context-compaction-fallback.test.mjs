@@ -27,6 +27,7 @@ function fixture(options = {}) {
     const interrupts = [];
     let writes = 0;
     const service = createContextCompactionService({
+        getExecutionAuthority: () => ({ success: true, kind: 'local' }),
         timeoutMs: options.timeoutMs ?? 1000,
         historyMutationAuthority: {
             async mutate(_scope, callback) {
@@ -120,32 +121,55 @@ test('shared authentication failure and commit failure do not switch models', as
     assert.equal(f.writes(), 1);
 });
 
-test('timeout aborts only the first attempt; cancelling the backup targets its own request ID', async () => {
-    const attempts = [];
-    let backupStarted;
-    const ready = new Promise(resolve => { backupStarted = resolve; });
-    let resolveLate;
-    const late = new Promise(resolve => { resolveLate = resolve; });
-    const f = fixture({
-        timeoutMs: 15,
-        request(attempt) {
-            attempts.push(attempt);
-            if (attempts.length === 2) backupStarted();
-            return late;
-        },
+test('Core timeout interrupts once without losing the original timeout reason or committing late text', async () => {
+    const calls = [];
+    const late = Promise.withResolvers();
+    const service = createContextCompactionService({
+        historyMutationAuthority: { mutate() { assert.fail('no local writes'); } },
+        timeoutMs: 25,
+        getExecutionAuthority: () => ({ success: true, kind: 'shared', core: true }),
+        sharedCompaction: { coreCompact(request) {
+            calls.push(request.action);
+            assert.deepEqual(request.descriptor, scope);
+            return request.action === 'execute' ? late.promise : { success: true };
+        } },
     });
-    const pending = f.run();
-    const rejected = assert.rejects(pending, /已取消/);
-    await ready;
+    let published = false;
+    await assert.rejects(service.compact({scope, settings, history: [{ id:'h',role:'user',content:'one' }],
+        onCommitted() { published = true; }}), /超时/);
+    late.resolve({success:true, history:[], message:{contextCompaction:{}}});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ['execute','cancel']);
+    assert.equal(published, false);
+    assert.equal(service.isBusy(scope), false);
+});
+
+test('unconfirmed timeout aborts without reissue, late text cannot publish a checkpoint', async () => {
+    const late = Promise.withResolvers();
+    const attempts = [];
+    const f = fixture({ timeoutMs: 15, request(attempt) { attempts.push(attempt); return late.promise; } });
+    await assert.rejects(f.run(), /超时|取消/);
+    assert.equal(attempts.length, 1);
     assert.equal(attempts[0].signal.aborted, true);
-    assert.equal(attempts[1].signal.aborted, false);
+    late.resolve(report);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.writes(), 0);
+});
+
+test('confirmed primary rejection uses a distinct backup id and cancellation targets only that attempt', async () => {
+    const attempts = [], ready = Promise.withResolvers();
+    const f = fixture({ request(attempt) {
+        attempts.push(attempt);
+        if (attempts.length === 1) throw Object.assign(new Error('rejected'), { rejectionStatus: 429 });
+        ready.resolve();
+        return new Promise(() => {});
+    } });
+    const pending = assert.rejects(f.run(), /已取消/);
+    await ready.promise;
     assert.notEqual(attempts[0].requestId, attempts[1].requestId);
     assert.equal(f.service.cancel(scope), true);
-    await rejected;
-    resolveLate(report);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(attempts[1].signal.aborted, true);
-    assert.deepEqual(f.interrupts, attempts.map(attempt => attempt.requestId));
+    await pending;
+    assert.deepEqual(f.interrupts, [attempts[1].requestId]);
     assert.equal(f.writes(), 0);
 });
 

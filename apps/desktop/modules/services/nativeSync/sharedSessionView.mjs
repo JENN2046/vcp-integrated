@@ -1,7 +1,7 @@
 import { renderResidentEphemeralPresentation } from '../../renderer/residentEphemeralPresentation.mjs';
 import { createSharedStopTarget } from './sharedStopTarget.mjs';
 const scopeKey = value => JSON.stringify([value?.ownerType, value?.ownerId, value?.topicId]);
-const labels = {accepted:'已受理，等待执行',queued:'已受理，等待执行',preparing:'正在准备原生请求',dispatched:'原生执行中',running:'原生执行中',waiting_approval:'等待原生审批',publishing:'结果提交中',completed:'已完成',review_required:'结果需要核对',failed:'执行失败',cancelled:'已取消',abandoned:'已结清'};
+const labels = {accepted:'已受理，等待执行',queued:'已受理，等待执行',preparing:'正在准备原生请求',dispatched:'原生执行中',running:'原生执行中',waiting_approval:'等待原生审批',publishing:'结果提交中',cancelling:'正在取消',completed:'已完成',review_required:'结果需要核对',failed:'执行失败',cancelled:'已取消',abandoned:'已结清'};
 const pressureActiveStates = new Set(['running', 'waiting_approval', 'cancelling']);
 const activityLabels = {tool:{started:'原生工具执行中',accepted:'原生任务已接收',settled:'原生工具已返回',observed:'原生任务状态已更新'},approval:{waiting_approval:'等待原生审批',running:'原生审批等待已结束'}};
 
@@ -43,20 +43,25 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
         }
     }
     const cards = new Map();
-    const historyMessages = container.querySelector('#chatMessages');
+    const historyMessages = container.querySelector('#chatMessages') || container.querySelector('.side-chat-messages-container');
     const messages = createObservedFrame && historyMessages;
-    function showOrdinaryBody(session) {
+    function showOrdinaryBody(session, state) {
         const id = session.executionId;
         const previous = views.get(id);
         if (!messages || scope.ownerType !== 'agent' || session.native?.kind !== 'shared_session'
-            || session.nativeRequestId || session.partialResult || session.gap || !session.text) return false;
+            || session.nativeRequestId || session.partialResult || session.gap) return false;
+        // The native frame already owns the thinking indicator and its transition
+        // to visible text. Tool progress alone must not replace or restart it.
+        const body = session.text || '';
+        if (!body.trim() && (previous?.hasBody || !['queued','running'].includes(state)
+            || session.connection === 'offline' || session.activity?.state === 'waiting_approval')) return false;
         if (previous?.setText) {
-            previous.setText(session.text);
+            previous.setText(body);
             return true;
         }
         const messageId = 'reply_' + id;
         const committed = () => [...messages.querySelectorAll('.message-item[data-message-id]')]
-            .some(node => node.dataset.messageId === messageId);
+            .find(node => node.dataset.messageId === messageId);
         remove(id);
         if (committed()) { retired.add(id); return true; }
         const element = document.createElement('article'), content = document.createElement('div');
@@ -65,7 +70,7 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
         content.className = 'md-content';
         element.append(content);
         let paint = createObservedFrame(messageId, element, content);
-        let latest = '', painted = '', frame = 0;
+        let latest = '', painted = null, frame = 0;
         const win = document.defaultView;
         const setText = text => {
             latest = text;
@@ -74,13 +79,14 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
                 frame = 0;
                 if (committed()) { retired.add(id); remove(id); return; }
                 if (!element.isConnected) messages.append(element);
-                if (!latest.startsWith(painted)) {
+                if (painted?.trim() && !latest.startsWith(painted)) {
+                    paint.dispose?.();
                     content.replaceChildren();
                     paint = createObservedFrame(messageId, element, content);
                 }
                 paint(latest);
                 painted = latest;
-                win.uiHelperFunctions?.scrollToBottom?.();
+                if (messages.id === 'chatMessages') win.uiHelperFunctions?.scrollToBottom?.();
             });
         };
         const observer = new win.MutationObserver(() => {
@@ -89,11 +95,12 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
         });
         messages.append(element);
         observer.observe(messages, {childList:true});
-        views.set(id, {element, executionId:id, setText, release() {
+        views.set(id, {element, executionId:id, setText, get hasBody() { return Boolean(latest.trim()); }, release() {
             observer.disconnect();
+            paint.dispose?.(committed()?.querySelector?.('.md-content'));
             if (frame) win.cancelAnimationFrame(frame);
         }});
-        setText(session.text);
+        setText(body);
         return true;
     }
     return {
@@ -121,7 +128,10 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
                         remove(previewId);
                     }
                 }
-                if (views.get(execution.id)?.setText && [execution.phase, execution.state].includes('completed')) continue;
+                const preview = views.get(execution.id);
+                if (preview?.setText && !preview.hasBody && ['review_required','waiting_approval','cancelling'].includes(execution.state))
+                    remove(execution.id);
+                if (preview?.hasBody && [execution.phase, execution.state].includes('completed')) continue;
                 const groupNeedsReview = execution.state === 'review_required' && views.get(execution.id)?.element.dataset.coreSpeaker;
                 if (groupNeedsReview || ['completed','abandoned','failed','cancelled'].some(state=>execution.phase===state||execution.state===state)){retired.add(execution.id);remove(execution.id);}
             }
@@ -142,7 +152,7 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
             for (const work of [...sessions, ...reviewed.values()]) {
                 if(retired.has(work.executionId))continue;
                 const parts=work.nativeBodies?.length?work.nativeBodies.map(body=>({...work,...body,text:body.text,gap:body.gap,viewId:work.executionId+'/'+body.nativeRequestId})): [work];
-                if(parts.length>1||parts[0]?.nativeRequestId){const base=views.get(work.executionId);if(base){base.stopObserving?.();base.element.remove();views.delete(work.executionId);}}
+                if(parts.length>1||parts[0]?.nativeRequestId){const base=views.get(work.executionId);if(base){base.release?.();base.stopObserving?.();base.element.remove();views.delete(work.executionId);}}
                 for (const session of parts) {
                 if (!session.executionId || retired.has(session.viewId)) continue;
                 if (scope.ownerType === 'group' && ['group-member-handoff-v1','group-member-handoff-v2'].includes(session.request?.turn?.controlMode) && session.nativeRequestId) {
@@ -151,7 +161,7 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
                         .some(node => node.dataset.messageId === replyId && !node.classList.contains('streaming') && !node.classList.contains('thinking'));
                     if (committed) { retired.add(session.viewId); remove(session.viewId); continue; }
                 }
-                if (session.projectionSynced && views.get(session.executionId)?.setText && session.request?.state !== 'abandoned') continue;
+                if (session.projectionSynced && views.get(session.executionId)?.hasBody && session.request?.state !== 'abandoned') continue;
                 if (session.projectionSynced || session.request?.state === 'abandoned') { retired.add(session.executionId);remove(session.executionId); continue; }
                 if (session.presentation && !cards.has(session.executionId)) {
                     const card = renderResidentEphemeralPresentation({
@@ -162,9 +172,12 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
                         cards.set(session.executionId, { element: card.element, timer });
                     }
                 }
-                if (showOrdinaryBody(session)) continue;
-                if (views.get(session.executionId)?.setText) {
-                    if (!session.partialResult && !session.gap && !['failed','cancelled','review_required'].includes(session.native?.state)) continue;
+                const state = (scope.ownerType === 'agent' && change.executions?.find(row => row.id === session.executionId)?.state)
+                    || session.native?.state || session.request?.state || 'accepted';
+                if (showOrdinaryBody(session, state)) continue;
+                const live = views.get(session.executionId);
+                if (live?.setText) {
+                    if (live.hasBody && !session.partialResult && !session.gap && !['failed','cancelled','review_required'].includes(state)) continue;
                     remove(session.executionId);
                 }
                 const viewId=session.viewId||session.executionId;
@@ -183,9 +196,8 @@ export function createSharedSessionView(container, createObservedFrame, { api, s
                     // existing follow controller observe their layout as well.
                     view.stopObserving ??= win?.uiHelperFunctions?.observeChatScrollContent?.(view.element);
                 }
-                const state = session.native?.state || session.request?.state || 'accepted';
                 const backend=['shared_session','group_message','group_invitation'].includes(session.native?.kind);
-                const activity=activityLabels[session.activity?.type]?.[session.activity?.state];
+                const activity=state === 'running' && session.connection !== 'offline' && activityLabels[session.activity?.type]?.[session.activity?.state];
                 const partial=session.partialResult?.kind==='length'&&session.partialResult?.committed===false;
                 view.localGroupReview = session.localGroupReview === true;
                 view.element.dataset.nativeSyncPreview=partial||view.localGroupReview?'pending-review':'live';

@@ -163,6 +163,13 @@ const emoticonManager = (() => {
         if (y < 0) y = rect.bottom + 10;
 
         populateAndShowPanel(x, y);
+        // A failed first lookup must not leave an open panel permanently empty.
+        if (!availableEmoticons.length) {
+            void loadUserEmoticons().then(() => {
+                if (currentTargetInput === input && availableEmoticons.length && emoticonPanel.style.display === 'flex')
+                    populateAndShowPanel(x, y);
+            });
+        }
     }
 
     return {

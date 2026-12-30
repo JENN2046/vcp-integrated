@@ -404,6 +404,9 @@ function failStartup(error) {
     isFinalizingQuit = true;
     app.isQuitting = true;
     startupTeardownStarted = true;
+    if (error?.code === 'STARTUP_LIFECYCLE_TIMEOUT') {
+        console.warn('[Main] Startup phase timings (ms)', JSON.stringify(launchMarks.summary()));
+    }
     console.error('[Main] Desktop startup failed:', error);
     recordFatal(error, 'desktop-startup');
     startupFailurePromise = Promise.resolve().then(async () => {
@@ -444,8 +447,14 @@ function removeNativeSplashReady() {
 }
 
 function finishStartup(checks) {
+    // A quit request can arrive while the renderer is consuming startup IPC.
+    // Keep the ordinary busy/ProjectForge guard and the normal shutdown queue.
     if (startupQuitRequested) {
-        throw Object.assign(Error('Desktop quit requested during startup'), { code: 'STARTUP_CANCELLED' });
+        startupFinished = true;
+        startupCleanups.length = 0;
+        console.info('[Main] Startup cancelled by quit request');
+        void quitAdmission.whenIdle().then(() => app.quit());
+        return false;
     }
     if (managedBootstrapOperationId) {
         bootstrapLaunchProtocol.writeReadyRecord({
@@ -462,6 +471,7 @@ function finishStartup(checks) {
     startupFinished = true;
     startupCleanups.length = 0;
     if (nativeLauncherProgressEnabled) reportLauncherProgress('renderer-ready', 1, '准备完成');
+    return true;
 }
 
 async function loadStartupSurface({ window, load, waitForMainRenderer = false }) {
@@ -1668,6 +1678,11 @@ if (!gotTheLock) {
             fileWatcher,
             logger: console
         });
+        historyMutationQueue.onActivity = activity => {
+            if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())
+                mainWindow.webContents.send('topic-activity-changed', activity);
+            require('./modules/ipc/topicLibraryHandlers').publishTopicActivity(activity);
+        };
         const authorityModule = require('./modules/services/nativeSync/historyAuthority');
         onStartupCleanup('History queue', () => historyMutationQueue.dispose());
         onStartupCleanup('History watcher', () => historyWatcherLeases.dispose());
@@ -2704,7 +2719,7 @@ if (!gotTheLock) {
         }
         await loadStartupSurface({ window: mainWindow, load: loadMainWindow, waitForMainRenderer: true });
         if (historyRequired) historyAuthority.assertNativeAdmission();
-        finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' });
+        if (!finishStartup({ mainWindow: 'visible', preload: 'ready', renderer: 'ready' })) return;
         markMainRendererStable();
         if (ownsProfileLock && (app.isPackaged || process.platform === 'darwin')) {
             // Only the owned, opt-in installation is eligible on normal launches.

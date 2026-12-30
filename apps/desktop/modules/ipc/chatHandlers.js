@@ -25,7 +25,7 @@ const {
 const topicTitleManager = require('../../Groupmodules/topicTitleManager');
 const { beginTrajectoryCall, clearTrajectoryOf, sessionKeyFromContext, sourceFromContext } = require('../modelTrajectory');
 const { observeAgentMood, teeCall } = require('../agentMood');
-const { HistoryMutationQueue } = require('../services/historyMutationQueue');
+const { HistoryMutationQueue, SIDE_CHAT_CHILD_ID } = require('../services/historyMutationQueue');
 const workspaceHandlers = require('./workspaceHandlers');
 const { removeSideChatChildrenOfParent } = require('./sideChatHandlers');
 const { hostHooks } = require('../hostHooks');
@@ -508,6 +508,8 @@ function initialize(mainWindow, context) {
         try {
             const core = historyMutationQueue?.coreClient;
             core?.assertCanConfigure();
+            const descriptor = { itemType: 'agent', itemId: agentId, topicId };
+            if (core?.renameTopic && core.owns(descriptor)) return await core.renameTopic(descriptor, newTitle);
             if (agentConfigManager) {
                 await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
                     if (!existingConfig.topics || !Array.isArray(existingConfig.topics)) {
@@ -619,6 +621,11 @@ function initialize(mainWindow, context) {
     ipcMain.handle('get-chat-history', async (event, agentId, topicId) => {
         if (!topicId) return { error: `获取Agent ${agentId} 聊天历史失败: topicId 未提供。` };
         try {
+            if (SIDE_CHAT_CHILD_ID.test(topicId)) {
+                const d={itemId:agentId,itemType:'agent',topicId};
+                await historyMutationQueue.assertSideChat(d);
+                return await historyMutationQueue.readSerialized(d);
+            }
             const historyFile = path.join(USER_DATA_DIR, agentId, 'topics', topicId, 'history.json');
             // 只读获取历史绝不创建目录，防止已删除的话题被并发的列表未读统计或懒加载重新创建出空文件夹
             if (await fs.pathExists(historyFile)) {
@@ -642,6 +649,12 @@ function initialize(mainWindow, context) {
             console.error(`保存Agent ${agentId} 话题 ${topicId} 聊天历史失败:`, error);
             return { success: false, error: error.code || error.message }; // 同群组：调用方都按 success === false 判失败
         }
+    });
+
+    ipcMain.handle('get-topic-activity-times', (event, itemId, topicIds, itemType = 'agent') => {
+        if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame)
+            throw new Error('MAIN_WINDOW_REQUIRED');
+        return historyMutationQueue.getActivityTimes(itemId, topicIds, itemType);
     });
 
     ipcMain.handle('get-agent-topics', async (event, agentId) => {
@@ -668,8 +681,27 @@ function initialize(mainWindow, context) {
 
             if (config && config.topics && Array.isArray(config.topics)) {
                 // Part A: 历史数据兼容处理 - 自动为缺少新字段的话题添加默认值
-                const normalizedTopics = config.topics.map(topic => ({
+                const core = historyMutationQueue.coreClient;
+                // Resolve only against this Agent's visible directory. Keep provenance
+                // immutable even if its parent no longer has a navigation target.
+                const parents = new Map();
+                const directory = core?.runtime?.remote && core.runtime.localTopics;
+                const topics = !core || (!directory && !config.topics.some(t=>t.branch?.sourceKey))
+                    ? config.topics : config.topics.map(topic => {
+                    const d = {itemType:'agent',itemId:agentId,topicId:topic.id};
+                    const key = core.owns(d) && core.mapping(d).sharedId;
+                    const confirmed = key && (!directory || directory.has(key));
+                    if (confirmed) parents.set(key,topic.id);
+                    if (!directory) return topic;
+                    // Never promote cached branch metadata into a shared link.
+                    // Preserve the original file for local use and reconciliation.
+                    const {branch,branchParentId,...local} = topic;
+                    const origin=confirmed && directory.get(key).branch;
+                    return origin ? {...local,branch:origin} : local;
+                });
+                const normalizedTopics = topics.map(topic => ({
                     ...topic,
+                    ...(core && topic.branch && {branchParentId:parents.get(topic.branch.sourceKey) || null}),
                     locked: topic.locked !== undefined ? topic.locked : true,
                     unread: topic.unread !== undefined ? topic.unread : false,
                     creatorSource: topic.creatorSource || 'unknown'
@@ -1100,6 +1132,8 @@ function initialize(mainWindow, context) {
 
         // 🔧 数据验证和规范化
         try {
+            if (historyMutationQueue.coreClient && SIDE_CHAT_CHILD_ID.test(context?.topicId))
+                return {error:'旧本机侧聊仅供本机回读，本次未发送。',errorCode:'LEGACY_SIDE_CHAT_LOCAL_ONLY'};
             if (modelConfig?.stream === true) {
                 streamTask = vcpStreamTasks.begin(event.sender, messageId, 'chat:stream', {
                     cancelOnNavigation: true,

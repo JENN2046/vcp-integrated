@@ -32,6 +32,7 @@ function collectGallery(root, selectedImage) {
 /** Creates one image interaction owner for one MessageRenderer instance. */
 export function createImageHandler({ fixUrl = value => value } = {}) {
     let imageHandlerRefs = null;
+    let pendingCatalog;
     const ownedContentListeners = new Map();
 
     function cleanupContent(contentDiv) {
@@ -45,6 +46,9 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
         if (!refs?.electronAPI || !refs?.chatMessagesDiv) {
             throw new TypeError('ImageHandler requires Electron transport and a Surface root');
         }
+        const ready = pendingCatalog = refs.emoticonsReady;
+        const settled = () => { if (pendingCatalog === ready) pendingCatalog = null; };
+        ready?.then(settled, settled);
         imageHandlerRefs = Object.freeze({
             electronAPI: refs.electronAPI,
             uiHelper: refs.uiHelper || null,
@@ -64,29 +68,45 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
     cleanupContent(contentDiv);
     cleanupChatMedia(contentDiv);
     // Parse in an inert template before any autoplay attribute reaches live DOM.
-    contentDiv.innerHTML = prepareChatMediaHtml(rawHtml, contentDiv.ownerDocument, nativeStickerFiles);
+    const html = prepareChatMediaHtml(rawHtml, contentDiv.ownerDocument, nativeStickerFiles);
+    const deferred = new Map();
+    if (pendingCatalog && typeof html === 'string' && isEmoticonSource(html)) {
+        // Keep unresolved URLs inert, including when a former server address
+        // is embedded in old Markdown. Verified local stickers take precedence.
+        const template = contentDiv.ownerDocument.createElement('template');
+        template.innerHTML = html;
+        for (const img of template.content.querySelectorAll('img[src]')) {
+            const raw = img.getAttribute('src');
+            if (!isEmoticonSource(raw) || nativeStickerFiles?.some(entry => entry.file === raw)) continue;
+            deferred.set(img,raw);
+            img.removeAttribute('src');
+        }
+        contentDiv.replaceChildren(template.content);
+    } else contentDiv.innerHTML = html;
     const { electronAPI: transport, chatMessagesDiv } = imageHandlerRefs;
     const listenerDisposers = [];
 
-    // 🟢 然后对所有 <img> 添加事件监听
-    const images = contentDiv.querySelectorAll('img');
-    images.forEach((img, index) => {
+    contentDiv.querySelectorAll('img').forEach(img => {
         let src = img.src;
-        
-        // 修复表情包 URL
-        if (fixUrl && src.includes('表情包')) {
-            const fixedSrc = fixUrl(src);
-            if (fixedSrc !== src) {
-                img.src = fixedSrc;
-                src = fixedSrc;
-            }
+        if (deferred.has(img)) {
+            const raw = deferred.get(img);
+            const restore = () => {
+                if (ownedContentListeners.get(contentDiv) !== listenerDisposers ||
+                    !contentDiv.contains(img) || img.hasAttribute('src')) return;
+                img.src = fixUrl(raw);
+                src = img.src;
+            };
+            pendingCatalog.then(restore, restore);
+        } else if (isEmoticonSource(src) && !nativeStickerFiles?.some(entry=>entry.file===img.getAttribute('src'))) {
+            const fixed = fixUrl(src);
+            if (fixed !== src) src = img.src = fixed;
         }
-        
+
         // 添加交互事件
         img.style.cursor = 'pointer';
         img.title = `点击在新窗口预览\n右键可复制图片`;
         
-        const sticker = nativeStickerFiles?.find(entry => entry.file === img.getAttribute('src'));
+        const sticker = !deferred.has(img) && nativeStickerFiles?.find(entry => entry.file === img.getAttribute('src'));
         const verify = reason => sticker && interact?.({
             reason, wrapper:img, messageId, sticker:sticker.src,
             attachment:{hash:sticker.hash,src:sticker.file},
@@ -98,6 +118,7 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
             listenerDisposers.push(() => img.removeEventListener('error', retry));
         }
         const onClick = async (e) => {
+            if (!img.hasAttribute('src') && deferred.has(img)) { e.preventDefault(); return; }
             e.preventDefault(); // The viewer handles this click, including images inside anchors.
             e.stopPropagation();
             const pending = verify('open');
@@ -113,7 +134,7 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
         const onContextMenu = (e) => {
             e.preventDefault();
             e.stopPropagation();
-            transport.showImageContextMenu(src);
+            if (src) transport.showImageContextMenu(src);
         };
         img.addEventListener('click', onClick);
         img.addEventListener('contextmenu', onContextMenu);

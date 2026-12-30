@@ -1178,7 +1178,13 @@ function renderStreamFrame(messageId) {
 // Observing a Core Work only paints its received text. The observer owns no History writer.
 function createObservedFrame(messageId, messageItem, contentDiv) {
     const state = newStreamSegmentState();
-    return text => paintStreamContent(messageId, messageItem, contentDiv, state, text, true);
+    const paint = text => paintStreamContent(messageId, messageItem, contentDiv, state, text, true);
+    refs.observePreview?.(messageItem);
+    paint.dispose = target => {
+        refs.releasePreview?.(messageItem, contentDiv, target);
+        refs.cleanupStreamContent?.(contentDiv);
+    };
+    return paint;
 }
 
 function paintStreamContent(messageId, messageItem, contentDiv, segmentState, textForRendering, observing = false) {

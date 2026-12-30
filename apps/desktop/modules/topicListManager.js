@@ -20,7 +20,6 @@ window.topicListManager = (() => {
     let uiManager;
     let itemListManager;
     let renderListenerDisposers = [];
-    let wasSelectionListenerActive = false; // To store the state of the selection listener before dragging
     let topicListRenderGeneration = 0;
     let topicListScrollCleanup = null;
     let topicCountObserver = null;
@@ -35,7 +34,7 @@ window.topicListManager = (() => {
     let topicSortMode = 'manual';
     let preferredSortMode = 'created';
     let pinnedPositions = new Map();
-    let draggingTopic = false;
+    let draggingTopic = null;
     let activityDuringDrag = false;
     let stopTopicActivity = null;
     let stopDirectory = null, directoryEpoch = 0, queuedDirectory;
@@ -103,8 +102,9 @@ window.topicListManager = (() => {
     let topicSearchTimer = null;
 
     const addListener = (target, type, handler, options) => {
+        if (!target) return false;
         if (listenerOwner) return listenerOwner.add(target, type, handler, options);
-        target?.addEventListener?.(type, handler, options);
+        target.addEventListener?.(type, handler, options);
         return true;
     };
 
@@ -167,7 +167,7 @@ window.topicListManager = (() => {
 
         addListener(document.getElementById('nextUiTopicLibrary'), 'click', () => {
             const item = currentSelectedItemRef.get();
-            electronAPI.openTopicLibrary?.(item && { itemId: item.id, itemType: item.type });
+            electronAPI.openTopicLibrary?.(item && { itemId: item.id, itemType: item.type }, librarySortPreferences());
         });
 
         surfaceActive = isTopicSurfaceVisible();
@@ -196,8 +196,11 @@ window.topicListManager = (() => {
             });
         }
         stopTopicActivity?.();
-        stopTopicActivity = electronAPI.onTopicActivityChanged?.(onTopicActivityChanged);
         observeDirectory();
+        const epoch = directoryEpoch;
+        stopTopicActivity = electronAPI.onTopicActivityChanged?.(event => {
+            if (epoch === directoryEpoch) onTopicActivityChanged(event);
+        });
 
         chatRepositorySubscription?.();
         chatRepositorySubscription = null;
@@ -340,13 +343,13 @@ window.topicListManager = (() => {
         };
         await Promise.all(Array.from({ length: Math.min(TOPIC_COUNT_CONCURRENCY, topics.length) }, worker));
         if (generation !== topicListRenderGeneration) return topics;
-        const unreadTopics = [];
-        const readTopics = [];
+        const unread = new Set();
         results.forEach(({ topic, isUnread, calculatedUnreadCount }) => {
             topic.__calculatedUnreadCount = calculatedUnreadCount;
-            (isUnread ? unreadTopics : readTopics).push(topic);
+            if (isUnread) unread.add(topic.id);
         });
-        return unreadTopics.concat(readTopics);
+        const ordered = sortTopics(topics);
+        return ordered.filter(topic => unread.has(topic.id)).concat(ordered.filter(topic => !unread.has(topic.id)));
     }
 
     function ensureTopicUnreadIndicator(li, unreadCount = -1) {
@@ -423,11 +426,16 @@ window.topicListManager = (() => {
         }
     }
 
+    function endTopicDrag() {
+        if (draggingTopic?.selectionPaused) electronAPI.toggleSelectionListener?.(true);
+        draggingTopic = null;
+    }
+
     function cleanupProgressiveTopicRendering() {
         topicListRenderGeneration++;
         topicSortFade?.cancel();
         topicSortFade = null;
-        draggingTopic = false;
+        endTopicDrag();
         activityDuringDrag = false;
         if (renderFrame !== null) {
             cancelAnimationFrame(renderFrame);
@@ -503,7 +511,7 @@ window.topicListManager = (() => {
         }
     }
 
-    function loadTopicMessageCount(li, retry = true) {
+    function loadTopicMessageCount(li, retry = 0) {
         if (!isTopicSurfaceVisible() || !li?.isConnected || li.dataset.countLoaded === 'true' || li.dataset.countLoading === 'true') return;
         const key = JSON.stringify([li.dataset.itemType, li.dataset.itemId, li.dataset.topicId]);
         const cached = topicSummaryCache.get(key);
@@ -527,12 +535,17 @@ window.topicListManager = (() => {
             const isCurrent = () => ownsRow() && revision === (li.__countRevision || 0);
             Promise.resolve().then(() => getHistory(li.dataset.itemId, li.dataset.itemType, li.dataset.topicId)).then(async history => {
                 if (!isCurrent()) return;
-                if (job.retry && history?.error === 'HISTORY_SCOPE_TRANSITION_PENDING') {
-                    setTimeout(() => { if (isCurrent()) loadTopicMessageCount(li, false); }, 80);
+                if (['HISTORY_SCOPE_TRANSITION_PENDING', 'HISTORY_AUTHORITY_PENDING'].includes(history?.error)) {
+                    if (job.retry < 3) {
+                        setTimeout(() => { if (isCurrent()) loadTopicMessageCount(li, job.retry + 1); }, 80 * (job.retry + 1));
+                    } else {
+                        li.querySelector('.message-count').textContent = 'N/A';
+                    }
                     return;
                 }
                 if (!Array.isArray(history)) throw new Error('Invalid topic history');
                 await clearStalePersistentUnreadMarker(li.__topicData, li.dataset.itemId, history);
+                if (!isCurrent()) return;
                 if (!isCurrent()) return;
                 const summary = { count: history.length, unreadCount: calculateTopicUnreadCount(li.__topicData, history), at: Date.now() };
                 topicSummaryCache.delete(key);
@@ -555,11 +568,37 @@ window.topicListManager = (() => {
         try { return window.localStorage.getItem(key); } catch { return null; }
     }
 
-    function writeSortPreference(key, value) {
+    function librarySortPreferences() {
+        const overrides = [];
+        try {
+            const storage = window.localStorage;
+            for (let i = 0; i < storage.length; i++) {
+                const key = storage.key(i);
+                if (key?.startsWith('vcp.topicManual.') || key?.startsWith('vcp.topicPins.')) {
+                    overrides.push([key, storage.getItem(key)]);
+                }
+            }
+        } catch { /* Current in-memory mode still works if local storage is disabled. */ }
+        return { preferred: preferredSortMode, current: managedItemKey, mode: topicSortMode,
+            pins: [...pinnedPositions], overrides };
+    }
+
+    let librarySortQueued = false;
+    function publishLibrarySort() {
+        if (!electronAPI?.updateTopicLibrarySort || librarySortQueued) return;
+        librarySortQueued = true;
+        queueMicrotask(() => {
+            librarySortQueued = false;
+            if (topicListContainer) electronAPI?.updateTopicLibrarySort?.(librarySortPreferences());
+        });
+    }
+
+    function writeSortPreference(key, value, publish = true) {
         try {
             if (value === null) window.localStorage.removeItem(key);
             else window.localStorage.setItem(key, value);
         } catch { /* Keep the current session usable without persistent storage. */ }
+        if (publish) publishLibrarySort();
     }
 
     function nextBellMode() {
@@ -577,44 +616,42 @@ window.topicListManager = (() => {
         bell.setAttribute('aria-label', '话题排序：' + bell.title);
     }
 
-    // Insert fixed rows at their full-list positions; search filters this order afterwards.
     function keepPinnedPositions(topics) {
-        if (!pinnedPositions.size) return topics;
-        const fixed = topics.filter(t => pinnedPositions.has(t.id))
-            .sort((a, b) => pinnedPositions.get(a.id) - pinnedPositions.get(b.id));
-        const result = topics.filter(t => !pinnedPositions.has(t.id));
-        for (const topic of fixed) result.splice(Math.min(pinnedPositions.get(topic.id), result.length), 0, topic);
-        return result;
-    }
-
-    // A native desktop clock may be slightly ahead of Core. For ordering
-    // only, use the original topic ID when Core left creation time unknown.
-    function topicOrderTime(topic, now) {
-        if (topic.createdAt != null) return Number(topic.createdAt) || 0;
-        const match = /^topic_(\d{13})_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.exec(topic.id);
-        return match && Number(match[1]) <= now + 60000 ? Number(match[1]) : 0;
+        return window.topicOrder.keepPinnedPositions(topics, pinnedPositions);
     }
 
     function sortTopics(topics) {
-        const now = Date.now();
-        if (topicSortMode === 'manual') return keepPinnedPositions(topics);
-        return keepPinnedPositions([...topics].sort((a, b) =>
-            (topicSortMode === 'activity' && ((activityTimes.get(b.id) || 0) - (activityTimes.get(a.id) || 0)))
-            || topicOrderTime(b, now) - topicOrderTime(a, now)));
+        return window.topicOrder.sortTopics(topics, { mode: topicSortMode, activity: activityTimes, pins: pinnedPositions });
     }
 
     function onTopicActivityChanged({ itemId, itemType, topicId, time }) {
         const selected = currentSelectedItemRef.get();
-        if (topicSortMode !== 'activity' || selected?.id !== itemId || selected.type !== itemType) return;
-        if (activityTimes.get(topicId) === time) return;
+        if (selected?.id !== itemId || selected.type !== itemType || managedItemKey !== `${itemType}:${itemId}`) return;
+        if (topicSortMode !== 'activity' || activityTimes.get(topicId) === time) {
+            refreshTopicMessageCount({ itemId, itemType, topicId });
+            return;
+        }
         activityTimes.set(topicId, time);
+        topicSummaryCache.delete(JSON.stringify([itemType, itemId, topicId]));
         if (draggingTopic) { activityDuringDrag = true; return; }
-        if (!surfaceActive) { snapshotDirty = true; return; }
-        if (snapshotDirty || managedItemKey !== `${itemType}:${itemId}`) return;
+        if (!surfaceActive || !isTopicSurfaceVisible()) { snapshotDirty = true; return; }
+        if (snapshotDirty) return;
+        const editing = topicListContainer.querySelector('.topic-title-edit-input');
+        if (editing) {
+            const generation = topicListRenderGeneration;
+            snapshotDirty = true;
+            editing.addEventListener('blur', () => {
+                if (generation === topicListRenderGeneration && snapshotDirty) void loadTopicList();
+            }, { once: true });
+            return;
+        }
         if (parseTopicSearchQuery(snapshotSearch).prioritizeUnread) { void loadTopicList(); return; }
         const visibleIds = new Set(displayedTopics.map(topic => topic.id));
         const sorted = sortTopics(availableTopics).filter(topic => visibleIds.has(topic.id));
-        if (sorted.every((topic, i) => topic === displayedTopics[i])) return;
+        if (sorted.every((topic, i) => topic === displayedTopics[i])) {
+            refreshTopicMessageCount({ itemId, itemType, topicId });
+            return;
+        }
         savedScrollTop = virtualView?.scrollContainer.scrollTop ?? savedScrollTop;
         cleanupProgressiveTopicRendering();
         displayedTopics = sorted;
@@ -665,7 +702,8 @@ window.topicListManager = (() => {
         }
 
         const li = findTopicListItem(topicId);
-        if (!li) return;
+        if (!li || li.dataset.itemId !== itemId || li.dataset.itemType !== itemType) return;
+        li.__countRevision = (li.__countRevision || 0) + 1;
         const unreadCount = options.unreadCount !== undefined
             ? options.unreadCount
             : (isCurrent ? 0 : undefined);
@@ -673,7 +711,6 @@ window.topicListManager = (() => {
             count: numericCount,
             unreadCount: unreadCount !== undefined ? unreadCount : 0
         });
-        li.dataset.countLoading = 'false';
     }
 
     function createTopicListItem(topic, currentSelectedItem, currentTopicId, itemConfigFull) {
@@ -1038,6 +1075,9 @@ window.topicListManager = (() => {
             return;
         }
 
+        const ownsLoad = () => loadGeneration === topicListRenderGeneration &&
+            currentSelectedItemRef.get()?.id === currentSelectedItem.id &&
+            currentSelectedItemRef.get()?.type === currentSelectedItem.type;
         const nextItemKey = `${currentSelectedItem.type}:${currentSelectedItem.id}`;
         const sameItem = managedItemKey === nextItemKey;
         if (managedItemKey && !sameItem) {
@@ -1045,7 +1085,8 @@ window.topicListManager = (() => {
         }
         if (managedItemKey !== nextItemKey && document.getElementById('topicSortMode')) {
             try {
-                pinnedPositions = new Map(JSON.parse(readSortPreference('vcp.topicPins.' + nextItemKey) || '[]'));
+                pinnedPositions = new Map(JSON.parse(readSortPreference('vcp.topicPins.' + nextItemKey) || '[]')
+                    .filter(slot => Array.isArray(slot) && Number.isSafeInteger(slot[1]) && slot[1] >= 0));
             } catch { pinnedPositions = new Map(); }
             topicSortMode = readSortPreference('vcp.topicManual.' + nextItemKey) === '1' ? 'manual' : preferredSortMode;
             syncSortBell();
@@ -1085,11 +1126,7 @@ window.topicListManager = (() => {
             itemConfigFull = { error: error?.message || String(error) };
         }
 
-        if (loadGeneration !== topicListRenderGeneration ||
-            currentSelectedItemRef.get()?.id !== currentSelectedItem.id ||
-            currentSelectedItemRef.get()?.type !== currentSelectedItem.type) {
-            return;
-        }
+        if (!ownsLoad()) return;
 
         if (itemConfigFull && !itemConfigFull.error) {
             mainRendererFunctions.updateCurrentItemConfig(itemConfigFull);
@@ -1116,21 +1153,21 @@ window.topicListManager = (() => {
 
             if (topicSortMode === 'activity') {
                 try {
-                    const times = await electronAPI.getTopicActivityTimes(currentSelectedItem.id, topicsToProcess.map(t => t.id));
-                    if (loadGeneration !== topicListRenderGeneration) return;
+                    const times = await electronAPI.getTopicActivityTimes(currentSelectedItem.id,
+                        topicsToProcess.map(t => t.id), currentSelectedItem.type);
+                    if (!ownsLoad()) return;
                     for (const [id, time] of times) {
                         // A commit received during the disk read is newer than the snapshot.
                         if (!activityTimes.has(id)) activityTimes.set(id, time);
                     }
                 } catch (error) {
-                    if (loadGeneration !== topicListRenderGeneration) return;
+                    if (!ownsLoad()) return;
                     renderTopicListStatus(topicListUl, '无法加载最近对话时间，请重新选择排序方式。');
                     console.error('[TopicListManager] Cannot load activity times:', error);
                     return;
                 }
             }
 
-            topicsToProcess = sortTopics(topicsToProcess);
             if (contentQueryTerm) {
                 let frontendFilteredTopics = topicsToProcess.filter(topic => {
                     const normalizedTopicTitle = normalizeTopicTitle(topic.name || '');
@@ -1160,18 +1197,16 @@ window.topicListManager = (() => {
                 const finalFilteredTopicIds = new Set(frontendFilteredTopics.map(t => t.id));
                 contentMatchedTopicIds.forEach(id => finalFilteredTopicIds.add(id));
 
-                topicsToProcess = topicsToProcess.filter(topic => finalFilteredTopicIds.has(topic.id));
-            }
-
-            if (searchQuery.prioritizeUnread) {
+                if (!ownsLoad()) return;
+                // A commit may arrive during the search. Sort the full list before filtering pins.
+                topicsToProcess = sortTopics(topicsToProcess).filter(topic => finalFilteredTopicIds.has(topic.id));
+            } else if (searchQuery.prioritizeUnread) {
                 topicsToProcess = await prioritizeUnreadTopics(topicsToProcess, currentSelectedItem);
+            } else {
+                topicsToProcess = sortTopics(topicsToProcess);
             }
 
-            if (loadGeneration !== topicListRenderGeneration ||
-                currentSelectedItemRef.get()?.id !== currentSelectedItem.id ||
-                currentSelectedItemRef.get()?.type !== currentSelectedItem.type) {
-                return;
-            }
+            if (!ownsLoad()) return;
 
             displayedTopics = [...topicsToProcess];
             snapshotSearch = searchTerm;
@@ -1447,32 +1482,22 @@ window.topicListManager = (() => {
             chosenClass: 'sortable-chosen-topic',
             dragClass: 'sortable-drag-topic',
             onStart: async function (evt) {
-                draggingTopic = true;
+                if (sortGeneration !== topicListRenderGeneration) return;
+                const drag = draggingTopic = { selectionPaused: false };
                 virtualView?.setDragging(true);
-                // Check original state, store it, and then disable if it was active.
-                if (electronAPI?.getSelectionListenerStatus) {
-                    wasSelectionListenerActive = await electronAPI.getSelectionListenerStatus();
-                    if (wasSelectionListenerActive) {
-                        electronAPI.toggleSelectionListener(false);
-                    }
+                if (await electronAPI.getSelectionListenerStatus?.() && drag === draggingTopic) {
+                    drag.selectionPaused = true;
+                    electronAPI.toggleSelectionListener?.(false);
                 }
             },
             onEnd: async function (evt) {
-                // Re-enable selection hook only if it was active before the drag.
-                if (electronAPI?.toggleSelectionListener) {
-                    if (wasSelectionListenerActive) {
-                        electronAPI.toggleSelectionListener(true);
-                    }
-                    wasSelectionListenerActive = false; // Reset state
-                }
-
+                if (sortGeneration !== topicListRenderGeneration) return;
+                endTopicDrag();
                 // The DOM contains only a window. Move the dragged topic in the
                 // complete model; never persist spacers or a truncated catalog.
-                if (sortGeneration !== topicListRenderGeneration ||
-                    currentSelectedItemRef.get()?.id !== targetItemId ||
+                if (currentSelectedItemRef.get()?.id !== targetItemId ||
                     currentSelectedItemRef.get()?.type !== targetItemType) return;
                 const movedId = evt.item?.dataset.topicId;
-                draggingTopic = false;
                 const oldIndex = displayedTopics.findIndex(topic => topic.id === movedId);
                 if (oldIndex < 0) { virtualView?.setDragging(false); return; }
                 const nextId = evt.item.nextElementSibling?.dataset.topicId;
@@ -1496,7 +1521,7 @@ window.topicListManager = (() => {
                 const priorMode = topicSortMode;
                 const manualKey = 'vcp.topicManual.' + targetItemType + ':' + targetItemId;
                 const previousPreference = readSortPreference(manualKey);
-                writeSortPreference(manualKey, '1');
+                writeSortPreference(manualKey, '1', false);
                 topicSortMode = 'manual';
                 syncSortBell();
                 const reloadAfterSave = activityDuringDrag;
@@ -1515,7 +1540,8 @@ window.topicListManager = (() => {
                     }
 
                     if (!result?.success) throw new Error(result?.error || '未知错误');
-                    if (reloadAfterSave) void loadTopicList();
+                    publishLibrarySort();
+                    if (reloadAfterSave && sortGeneration === topicListRenderGeneration) void loadTopicList();
                 } catch (error) {
                     if (sortGeneration === topicListRenderGeneration && topicSortMode === 'manual') {
                         writeSortPreference(manualKey, previousPreference);

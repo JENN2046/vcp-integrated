@@ -400,6 +400,7 @@ function createOwnedInternalChatRenderer({ root, mode = 'readonly', handleSendMe
     return Object.freeze({
         renderer,
         mode,
+        createObservedFrame: streamProjection.createObservedFrame,
         conversation: conversationCapability,
         async dispose() {
             if (disposed) return;

@@ -91,11 +91,11 @@ class SenderTaskRegistry {
         }
     }
 
-    cancel(sender, requestIdValue, reason = 'cancelled') {
+    cancel(sender, requestIdValue, reason = 'cancelled', operation) {
         const owner = this.owners.get(sender?.id);
         if (!owner || owner.sender !== sender) return false;
         const entry = owner.tasks.get(String(requestIdValue || ''));
-        if (!entry) return false;
+        if (!entry || (operation && entry.operation!==operation)) return false;
         if (!entry.controller.signal.aborted) entry.controller.abort(reason);
         entry.state = 'cancelling';
         return true;

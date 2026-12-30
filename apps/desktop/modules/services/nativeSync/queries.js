@@ -25,7 +25,18 @@ function registerNativeSyncQueries({ipcMain,getRuntime,getMainWindow,projectRoot
     const trusted = mainWindowSender(getMainWindow, projectRoot);
     if (owners.has(ipcMain)) throw Object.assign(Error('SYNC_ALREADY_ATTACHED'),{code:'SYNC_ALREADY_ATTACHED'});
     const owner = {}, registered = [], pending = new Set();
-    let stopped = false, closing;
+    let stopped = false, closing, viewSender;
+    function onNavigation(_event, _url, sameDocument, mainFrame) {
+        if (mainFrame && !sameDocument) releaseViews();
+    }
+    function releaseViews() {
+        if (!viewSender) return;
+        viewSender.off?.('did-start-navigation', onNavigation);
+        viewSender.off?.('destroyed', releaseViews);
+        viewSender = null;
+        const client = getRuntime()?.coreSingle;
+        if (client?.views) for (const view of client.views.keys()) if (view !== 'main') client.detach(view);
+    }
     owners.set(ipcMain,owner);
     const register = (name, action, fallback) => {
         ipcMain.handle(name, (...args) => {
@@ -49,6 +60,28 @@ function registerNativeSyncQueries({ipcMain,getRuntime,getMainWindow,projectRoot
         register('native-sync:prepare-send',async (_event,payload)=>{const runtime=getRuntime();if(!runtime?.prepareSharedSend)return {handled:false};return runtime.prepareSharedSend(payload);},'SHARED_SEND_UNAVAILABLE');
         register('native-sync:executions',async (_event,itemId,itemType,topicId,refresh=true)=>{
             if(refresh&&typeof refresh==='object'&&!Array.isArray(refresh)){
+                if (Object.hasOwn(refresh, 'viewId')) {
+                    const runtime = getRuntime(), client = runtime?.coreSingle;
+                    const descriptor = {itemId,itemType,topicId};
+                    if (!client?.owns(descriptor) || typeof refresh.viewId !== 'string' || !/^view_[a-f0-9-]{36}$/.test(refresh.viewId))
+                        throw fail('INVALID_EXECUTION_QUERY');
+                    const view = refresh.viewId;
+                    if (refresh.detach === true) {
+                        client.detach(view);
+                        return {success:true};
+                    }
+                    const mapping = client.mapping(descriptor);
+                    if (!client.views.has(view)) {
+                        if (viewSender !== _event.sender) {
+                            releaseViews();
+                            viewSender = _event.sender;
+                            viewSender.on?.('did-start-navigation', onNavigation);
+                            viewSender.once?.('destroyed', releaseViews);
+                        }
+                        client.views.set(view, mapping.sharedId);
+                    }
+                    return {success:true,...await runtime.getExecutionStatus(descriptor,{view})};
+                }
                 const runtime=getRuntime();if(!runtime?.getExecutionPage)throw Object.assign(Error(),{code:'EXECUTION_PAGINATION_UNAVAILABLE'});
                 return {success:true,...await runtime.getExecutionPage({itemId,itemType,topicId},refresh)};
             }
@@ -68,10 +101,10 @@ function registerNativeSyncQueries({ipcMain,getRuntime,getMainWindow,projectRoot
             if (!client?.owns(descriptor)) throw fail('CORE_TOPIC_NOT_FOUND');
             return client.acknowledgeDisplayedHistory(descriptor, seq);
         }, 'CORE_TOPIC_NOT_FOUND');
-        register('native-sync:core-compact', async (_event, { descriptor, action, settings, requestId }) => {
+        register('native-sync:core-compact', async (_event, { descriptor, action, settings, requestId, throughMessageId }) => {
             const client = getRuntime()?.coreSingle;
             if (!client?.owns(descriptor)) throw fail('CORE_COMPACTION_UNAVAILABLE');
-            return action === 'cancel' ? client.cancelCompact(descriptor) : client.compact(descriptor, settings, requestId);
+            return action === 'cancel' ? client.cancelCompact(descriptor) : client.compact(descriptor, settings, requestId, throughMessageId);
         }, 'CORE_COMPACTION_UNAVAILABLE');
         register('native-sync:commitment', async (_event,{descriptor,intent})=>{
             const runtime=getRuntime();
@@ -108,6 +141,7 @@ function registerNativeSyncQueries({ipcMain,getRuntime,getMainWindow,projectRoot
         close() {
             if (closing) return closing;
             stopped=true;
+            releaseViews();
             closing=(async()=>{
                 await Promise.allSettled([...pending]);
                 if (owners.get(ipcMain) === owner) {

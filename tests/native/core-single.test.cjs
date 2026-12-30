@@ -426,6 +426,7 @@ test('Core executes manual compression in-process and reconciles a lost command 
 
     const send = runtime.send;
     runtime.send = async (url, options) => {
+        if (url.endsWith('/compact')) assert.ok(options.signal instanceof AbortSignal);
         const result = await send(url, options);
         if (url.endsWith('/compact')) throw Object.assign(Error('Receipt lost'), { code: 'NETWORK_UNAVAILABLE' });
         return result;
@@ -961,4 +962,46 @@ test('single reply regeneration and desktop branching use the Core ledger and ex
     const failed = await phone.call(route + '/messages/' + fresh.id + '/redo', { requestId: 'phone-rerun-failure', revision: fresh.revision }, 202);
     await wait(() => ['failed','review_required'].includes(f.core.store.work(failed.id)?.status), 'failed regeneration settles');
     assert.deepEqual((await phone.call(route + '/messages')).messages, replacement.messages);
+});
+
+test('Core compacts a selected prefix and keeps a concurrently edited tail on a second desktop', async t => {
+    const provider = await localProvider(t);
+    const f = await coreFixture(t, host(provider).chat);
+    const { core } = f;
+    const { route, descriptor } = await f.define({ config: fixtureConfig });
+    const a = await f.desktop('A'), b = await f.desktop('B'), phone = await f.mobile();
+    let pending;
+    provider.setReply((body, res) => {
+        if (body.model === 'floor-summary') { pending = res; return; }
+        res.end(JSON.stringify({choices:[{message:{content:'tail-after-selected'},finish_reason:'stop'}]}));
+    });
+    const input = await phone.call(route + '/send', {requestId:'floor-source', text:'SELECTED-PREFIX'}, 202);
+    await wait(() => core.store.work(input.id)?.status === 'completed', 'turn completed');
+    const settings = {enableContextCompaction:true, contextCompactionModel:'floor-summary'};
+    const client = a.runtime.coreSingle;
+    const original = await client.history(descriptor);
+    const last = original.history.at(-1);
+    const {createContextCompactionService} = await import(CHAT+'/modules/chat/contextCompactionService.js');
+    const ui = createContextCompactionService({
+        historyMutationAuthority:{mutate(){assert.fail('must not publish locally');}},
+        getExecutionAuthority:()=>({success:true,kind:'shared',core:true}),
+        sharedCompaction:{coreCompact:args=>client.compact(args.descriptor,args.settings,args.requestId,args.throughMessageId)}
+    });
+    const value = ui.compact({scope:descriptor,history:original.history,settings,throughMessageId:input.messageId});
+    await wait(()=>pending,'selected model input');
+    const sent=JSON.stringify(provider.calls.at(-1).messages);
+    assert.match(sent,/SELECTED-PREFIX/);
+    assert.doesNotMatch(sent,/tail-after-selected/);
+    await phone.call(route+'/messages/'+last.id,{requestId:'floor-tail-edit',revision:last.revision,text:'kept-tail'});
+    pending.setHeader('Content-Type','text/event-stream');
+    pending.end('data: '+JSON.stringify({choices:[{delta:{content:'PREFIX-CHECKPOINT'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
+    const result=await value;
+    const expected=[input.messageId,result.message.id,last.id];
+    assert.deepEqual(result.history.map(m=>m.id),expected);
+    const second=await b.runtime.coreSingle.history(descriptor);
+    assert.deepEqual(second.history.map(m=>m.id),expected);
+    assert.equal(second.history.at(-1).content,'kept-tail');
+    assert.equal(second.history[1].contextCompaction.checkpoint,'PREFIX-CHECKPOINT');
+    await assert.rejects(client.compact(descriptor,settings,'floor-missing','absent'), {code:'COMPACTION_FLOOR_MISSING'});
+    assert.equal(provider.calls.filter(row=>row.model==='floor-summary').length,1);
 });

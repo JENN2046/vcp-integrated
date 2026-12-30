@@ -1,3 +1,5 @@
+import { fixture } from './helpers/document-content-fixture.mjs';
+import {prepareIsolatedHtmlMarkup} from '../modules/renderer/isolatedHtmlFrame.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -35,11 +37,11 @@ test('text viewer keeps $ patterns inside code blocks', () => {
     const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>');
     try {
         const render = new Function(
-            'document', 'window', 'collectToolBatchRanges', 'sanitizeToolDataHtml',
+            'prepareIsolatedHtmlMarkup','document', 'window', 'collectToolBatchRanges', 'sanitizeToolDataHtml',
             'replaceMarkdownCodeDomains', 'TOOL_RESULT_START_MARKER', 'TOOL_RESULT_END_MARKER',
             'collectClosedToolResultRanges', 'parseJevToolUse', 'splitToolBatchDomains', 'composeToolBatchHtml',
             functions + '\nreturn renderViewerContent;'
-        )(dom.window.document, { marked }, collectToolBatchRanges, sanitizeToolDataHtml,
+        )(prepareIsolatedHtmlMarkup,dom.window.document, { marked }, collectToolBatchRanges, sanitizeToolDataHtml,
             replaceMarkdownCodeDomains, TOOL_RESULT_START_MARKER, TOOL_RESULT_END_MARKER,
             collectClosedToolResultRanges, parseJevToolUse, splitToolBatchDomains, composeToolBatchHtml);
         const root = dom.window.document.createElement('div');
@@ -54,11 +56,16 @@ test('text viewer keeps $ patterns inside code blocks', () => {
     }
 });
 
-test('notes keep $ patterns inside protected html blocks', () => {
-    const functions = between(read('../Notemodules/notes.js'), '  function deIndentHtml(text)', '  function renderMarkdown(markdown)');
-    const preprocess = new Function(functions + '\nreturn preprocessFullContent;')();
-    const block = "```html\n<script>const price = '$$5'; const tail = \"$'\";</script>\n```";
-    assert.equal(preprocess(`前文\n\n${block}\n\n后文`), `前文\n\n${block}\n\n后文`);
+test('shared document compiler keeps dollar sequences in fenced code', () => {
+    const { root, surface, close } = fixture();
+    try {
+        const body = '<script>const price = \'$$5\'; const tail = "$\'";</script>';
+        surface.mount(`前文\n\n${shellCode}\n\n${jsCode}\n\n\`\`\`html\n${body}\n\`\`\`\n\n后文`);
+        const codes = [...root.querySelectorAll('pre code')].map(node => node.textContent);
+        assert.deepEqual(codes, [shellCode.split('\n').slice(1, -1).join('\n') + '\n',
+            jsCode.split('\n').slice(1, -1).join('\n') + '\n', body + '\n']);
+        assert.equal(root.querySelector('script'), null);
+    } finally { close(); }
 });
 
 const loadForum = () => {

@@ -312,8 +312,18 @@ test("certificate observation uses authenticated localhost TLS, including explic
     t.after(()=>new Promise(resolve=>server.close(resolve)));
     const origin="https://127.0.0.1:"+server.address().port;
     const {verifyLeaf}=require("../modules/services/pairedAdminHandoff.cjs");
+    let connections=0;
+    server.on('connection',()=>connections++);
     await assert.rejects(verifyLeaf(origin),{code:"R3_ADMIN_TLS_UNVERIFIED"});
+    assert.equal(connections,1,'untrusted certificates never retry');
+    server.prependOnceListener('connection',socket=>socket.destroy());
     assert.equal(await verifyLeaf(origin,pem),new X509Certificate(pem).fingerprint256);
+    assert.equal(connections,3,'first socket closed, second handshake authenticated');
+    const resets=require('node:net').createServer(socket=>{ connections++; socket.destroy(); });
+    await new Promise(resolve=>resets.listen(0,'127.0.0.1',resolve));
+    t.after(()=>new Promise(resolve=>resets.close(resolve)));
+    await assert.rejects(verifyLeaf('https://127.0.0.1:'+resets.address().port,pem),{code:'R3_ADMIN_TLS_CONNECTION_FAILED'});
+    assert.equal(connections,5);
 });
 
 test("Owner handoff uses server time across desktop clock skew, retaining strict lifetime bounds",async()=>{
@@ -374,4 +384,18 @@ test("close and reopen validates live Owner, shares only the runtime's memory ca
     const independent=await use(other);
     assert.notEqual(afterLogout.webContents.session,independent.webContents.session);
     for(const w of [afterLogout,independent])w.webContents.session.complete({webContentsId:1,url:identity.origin+'/admin_api/logout',statusCode:200});
+});
+
+test('a stalled TLS peer times out before any handoff or session exchange', {timeout:16000}, async t=>{
+    const {verifyLeaf}=require('../modules/services/pairedAdminHandoff.cjs');
+    const peers=[];
+    const server=require('node:net').createServer(s=>{peers.push(s);s.resume();});
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    t.after(()=>{for(const s of peers)s.destroy();server.close();});
+    let issued=0;
+    const endpoint='https://127.0.0.1:'+server.address().port;
+    await assert.rejects(beginPairedAdmin({...openedOptions(),identity:{...identity,origin:endpoint},
+        certificate:verifyLeaf, request:()=>{issued++;}}),{code:'R3_ADMIN_TLS_TIMEOUT'});
+    assert.equal(issued,0);
+    assert.equal(peers.length,2);
 });
