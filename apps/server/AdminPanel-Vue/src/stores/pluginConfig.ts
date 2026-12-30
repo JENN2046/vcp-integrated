@@ -226,17 +226,26 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
   }
 
   let editorGeneration = 0
+  // A lost response can leave both list caches older than the persisted config.
+  // Remember only names, never drafts or config values, for this store's lifetime.
+  const submitted = new Set<string>()
+  let pendingSave: { name: string; done: Promise<void> } | undefined
   async function loadPluginConfig(pluginName: string, options: { forceRefresh?: boolean } = {}) {
-    editorGeneration++
+    const generation = ++editorGeneration
     statusMessage.value = ''
     clearTransientUiState()
     pluginData.value = null
     configEntries.value = []
 
     try {
+      if (pendingSave?.name === pluginName) await pendingSave.done
+      if (generation !== editorGeneration) return
       const plugins = options.forceRefresh
-        ? await appStore.refreshPlugins()
-        : await appStore.ensurePluginsLoaded()
+        ? await appStore.refreshPlugins(true)
+        : submitted.has(pluginName)
+          ? await pluginApi.readConfigSnapshot()
+          : await appStore.ensurePluginsLoaded()
+      if (generation !== editorGeneration) return
       const plugin = plugins.find((item) => item.manifest.name === pluginName || item.name === pluginName)
 
       if (!plugin) {
@@ -269,6 +278,7 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
       })
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error)
+      if (generation !== editorGeneration) return
       showMessage(`加载插件配置失败：${errorMessage}`, 'error')
     }
   }
@@ -457,8 +467,11 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
       showMessage('请在提供工具的设备上打开 VCPChat 插件管理器。', 'warning')
       return
     }
+    if (savingConfig.value || !pluginData.value) return
     const configString = serializeDraft()
-    if (savingConfig.value) return
+    submitted.add(pluginName)
+    let finish!: () => void
+    pendingSave = { name: pluginName, done: new Promise<void>(resolve => { finish = resolve }) }
     savingConfig.value = true
     statusType.value = 'info'
     statusMessage.value = '正在保存并核对配置版本…'
@@ -495,6 +508,8 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
         await appStore.refreshPlugins(true).catch(() => undefined)
       }
     } finally {
+      pendingSave = undefined
+      finish()
       savingConfig.value = false
     }
   }

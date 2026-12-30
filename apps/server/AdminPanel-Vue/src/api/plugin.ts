@@ -77,6 +77,15 @@ export const pluginApi = {
     return pluginListInflight;
   },
 
+  // The navigation list may have an earlier GET in flight. Never use it for
+  // a reopened editor after a write, or populate either cache with this read.
+  async readConfigSnapshot(): Promise<PluginInfo[]> {
+    return normalizePluginList(await requestWithUi<PluginListResponse | PluginInfo[]>(
+      { url: "/admin_api/plugins", retry: { maxRetries: 0 } },
+      { showLoader: false, suppressErrorMessage: true }
+    ));
+  },
+
   async getPluginReadme(
     pluginName: string,
     uiOptions: RequestUiOptions = DEFAULT_READ_UI_OPTIONS
