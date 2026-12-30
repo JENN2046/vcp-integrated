@@ -225,7 +225,9 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
     showMessage(`已添加自定义配置项 "${normalizedKey}"`, 'success')
   }
 
+  let editorGeneration = 0
   async function loadPluginConfig(pluginName: string, options: { forceRefresh?: boolean } = {}) {
+    editorGeneration++
     statusMessage.value = ''
     clearTransientUiState()
     pluginData.value = null
@@ -405,11 +407,7 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
     return String(entry.value ?? '').trim() !== ''
   }
 
-  async function savePluginConfig(pluginName: string) {
-    if (pluginData.value?.isDistributed) {
-      showMessage('请在提供工具的设备上打开 VCPChat 插件管理器。', 'warning')
-      return
-    }
+  function serializeDraft() {
     const allEntriesMap = new Map<string, ConfigEntry>()
 
     schemaEntries.value.forEach((entry) => {
@@ -451,30 +449,43 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
       finalLines.push(serializeConfigEntry(entry))
     })
 
-    const configString = finalLines.join('\n')
+    return finalLines.join('\n')
+  }
 
+  async function savePluginConfig(pluginName: string) {
+    if (pluginData.value?.isDistributed) {
+      showMessage('请在提供工具的设备上打开 VCPChat 插件管理器。', 'warning')
+      return
+    }
+    const configString = serializeDraft()
     if (savingConfig.value) return
     savingConfig.value = true
     statusType.value = 'info'
     statusMessage.value = '正在保存并核对配置版本…'
     const current = pluginData.value
+    const generation = editorGeneration
     try {
       const result = await pluginApi.savePluginConfig(pluginName, configString, {
         loadingKey: 'plugin-config.save'
       }).catch(() => ({ state: 'unknown' as const }))
-      if (pluginData.value !== current) return
+      if (pluginData.value !== current || generation !== editorGeneration) return
+      if (serializeDraft() !== configString) {
+        statusType.value = 'info'
+        statusMessage.value = '提交后内容已更改，当前草稿未保存。请先核对上次提交结果。'
+        return
+      }
       const state = result?.state ?? 'unknown'
       let message = {
-        loaded: '配置已保存，Core 已加载该版本。',
-        pending: '配置已保存，尚未确认加载。请先核对插件状态。',
+        loaded: '配置已保存，Core 清单已识别该版本。运行实例是否生效待核对。',
+        pending: '配置已保存，清单识别或范围一致性待核对。请先核对运行实例。',
         rejected: '配置未获受理，请检查配置和插件状态。',
         unknown: '未能确认本次保存结果，请先回读配置，勿重复提交。'
       }[state]
       if (result && 'scope' in result && result.scope) {
         const { savedCount, activeCount, matches } = result.scope
-        const active = activeCount == null ? '当前加载范围待核对' :
-          `当前加载 ${activeCount} 个目录，${matches ? '范围一致' : '范围不一致，旧授权可能仍在使用'}`
-        message = `已保存 ${savedCount} 个目录。${active}。${state === 'pending' ? '配置版本加载待核对。' : ''}`
+        const active = activeCount == null ? '清单范围待核对' :
+          `清单识别 ${activeCount} 个目录，${matches ? '范围一致' : '范围不一致，旧授权可能仍在使用'}`
+        message = `已保存 ${savedCount} 个目录。${active}。${state === 'pending' ? '配置版本待核对。' : ''}运行实例是否生效待核对。`
       }
       statusType.value = state === 'loaded' ? 'success' : state === 'rejected' ? 'error' : 'info'
       statusMessage.value = message

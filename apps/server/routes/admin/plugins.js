@@ -45,7 +45,7 @@ module.exports = function(options) {
         }
     }
 
-    function manage(update) {
+    function manage(update, isConfig = false) {
         return (req, res, next) => {
             if (!nativePluginState.configured()) return next();
             const mutation = pendingMutation.then(async () => {
@@ -59,7 +59,13 @@ module.exports = function(options) {
                 if (record.staleState) return res.status(409).json({ error: '插件发行契约已变化，请先核对原配置。' });
                 const old = record.managedState || null;
                 const patch = update(req.body || {}, req.params, record, old || {});
-                if (!patch) return res.status(400).json({ error: 'Invalid plugin settings.' });
+                if (!patch) {
+                    // Bind only an explicit pre-write refusal to the submitted intent.
+                    const revision = req.body?.configRevision;
+                    const refusal = isConfig && typeof revision === 'string' && /^[a-f0-9-]{36}$/i.test(revision)
+                        ? { code: 'PLUGIN_CONFIG_NOT_ACCEPTED', configRevision: revision } : {};
+                    return res.status(400).json({ error: 'Invalid plugin settings.', ...refusal });
+                }
                 if (patch.enabled === true && !record.enabled) {
                     const { missing } = await nativePluginState.dependencyStatus(record.pluginPath);
                     if (missing.length) return res.status(409).json({
@@ -139,7 +145,7 @@ module.exports = function(options) {
         if (typeof configRevision !== 'string' ||
             !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(configRevision)) return null;
         return { configText: content, configRevision };
-    }));
+    }, true));
     router.post('/plugins/:pluginName/description', manage(body =>
         typeof body.description === 'string' ? { description: body.description } : null));
     router.post([

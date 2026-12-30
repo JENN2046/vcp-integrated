@@ -102,8 +102,9 @@ export const pluginApi = {
         { ...uiOptions, suppressErrorMessage: true }
       );
     } catch (error) {
-      const status = (error as {status?: number})?.status;
-      if (status && [400, 401, 403, 404, 409, 422].includes(status)) return {state: 'rejected'};
+      const refusal = error as {status?: number; details?: {code?: string; configRevision?: string}};
+      if (refusal?.status === 400 && refusal.details?.code === 'PLUGIN_CONFIG_NOT_ACCEPTED' &&
+          refusal.details.configRevision === configRevision) return {state: 'rejected'};
     } finally {
       invalidatePluginListCache();
     }

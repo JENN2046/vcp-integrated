@@ -75,14 +75,15 @@ test('019 FileInfo: capture both side channel and caller receipt', async t => {
         else assert.doesNotMatch(visible, /File info of undefined/);
     }
 });
-for (const drop of [false,true]) test('002 managed save, drop response='+drop,async t=>{
+for (const mode of ['ordinary','drop','restore','invalid']) test('002 managed save '+mode,async t=>{
+    const drop=mode==='drop';
     const root=temp(t);
     process.env.VCP_NATIVE_PLUGIN_STATE_DIR=root;
     const state=require(S+'/modules/nativePluginState');
     const manifest=JSON.parse(fs.readFileSync(S+'/Plugin/FileOperator/plugin-manifest.json.block'));
     await state.write('FileOperator',{name:manifest.name,enabled:true,contract:state.contract(manifest),configText:'ALLOWED_DIRECTORIES='});
     const express=require('express'), app=express();
-    const content='ALLOWED_DIRECTORIES='+root;
+    const content='ALLOWED_DIRECTORIES='+(mode==='invalid'?'relative':root);
     let saves=0,loads=0,active;
     app.use(express.json(),(req,res,next)=>{
         if(req.method!=='POST') return next();
@@ -93,6 +94,7 @@ for (const drop of [false,true]) test('002 managed save, drop response='+drop,as
     const plugins=new Map();
     app.use(require(S+'/routes/admin/plugins')({pluginManager:{plugins,loadedConfigRevision:p=>p.revision,async loadPlugins(){
         loads++;
+        if(mode==='restore' && loads===1) return {ok:false};
         const saved=await state.read('FileOperator');
         active=saved.configText;
         plugins.set(manifest.name,{basePath:S+'/Plugin/FileOperator',revision:saved.configRevision});
@@ -105,12 +107,30 @@ for (const drop of [false,true]) test('002 managed save, drop response='+drop,as
         const res=await fetch(origin+'/plugins/'+manifest.name+'/config',{method:'POST',
             headers:{'content-type':'application/json'},body:JSON.stringify({content,configRevision})});
         received=res.status;
+        if(mode==='invalid'){
+            const body=await res.json();
+            assert.equal(received,400);
+            assert.equal(body.code,'PLUGIN_CONFIG_NOT_ACCEPTED');
+            assert.equal(body.configRevision,configRevision);
+        }
     } catch(err) { if (!drop) throw err; }
     const stored=(await state.read('FileOperator')).configText;
     console.log('002', {saves,loads,received,stored:stored===content,simulatedActive:active===content});
     const readback=await fetch(origin+'/plugins/'+manifest.name+'/config-status');
     assert.equal(readback.status,200);
     const status=await readback.json();
+    if(mode==='restore' || mode==='invalid') {
+        assert.equal(saves,1);
+        assert.equal(stored,'ALLOWED_DIRECTORIES=');
+        assert.equal(status.savedRevision,null);
+        assert.equal(status.loadedRevision,null);
+        if(mode==='restore'){
+            assert.equal(received,500);
+            assert.equal(loads,2);
+            assert.equal(active,stored);
+        } else assert.equal(loads,0);
+        return;
+    }
     assert.equal(status.savedRevision,configRevision);
     assert.equal(status.loadedRevision,configRevision);
     assert.ok(!JSON.stringify(status).includes(root));
