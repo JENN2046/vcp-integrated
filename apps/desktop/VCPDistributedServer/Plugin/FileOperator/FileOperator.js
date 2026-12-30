@@ -1636,7 +1636,7 @@ async function processBatchRequest(request) {
         case 'FileInfo':
           result = await getFileInfo(getPathParameter(parameters));
           if (result.success && result.data.content) {
-            aggregatedContent.push({ type: 'text', text: `--- File info of ${parameters.filePath} ---` });
+            aggregatedContent.push({ type: 'text', text: `--- #${i} FileInfo ---` });
             aggregatedContent.push(...result.data.content);
           }
           break;

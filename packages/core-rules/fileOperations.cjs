@@ -66,6 +66,20 @@ async function fileRequest(request, processRequest) {
         result.success = false;
         result.error ||= result.data?.content?.[0]?.text || 'File operation failed';
     }
+    // Both adapters continue through numbered commands. Show the same ordered
+    // receipt in text even when the caller only receives the error channel.
+    // Never copy read bodies or private settlement fields into that channel.
+    if (names.length > 1 && names.every(name => reads.has(name))) {
+        const rows = names.map((name, i) => {
+            const item = result.items?.[i];
+            const matches = item?.index === i + 1 && item.command === name;
+            const status = matches && ['success', 'error'].includes(item.status) ? item.status : 'unknown';
+            return `#${i + 1} ${name}=${status}`;
+        });
+        const summary = '只读批次（遇错继续）：' + rows.join(' · ');
+        if (result.success) result.data.content.unshift({ type: 'text', text: summary });
+        else result.error = summary + '\n' + (result.error || 'File operation failed');
+    }
     result.items = items;
     return result;
 }

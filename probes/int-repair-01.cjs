@@ -56,7 +56,13 @@ test('019 FileInfo: capture both side channel and caller receipt', async t => {
         assert.deepEqual(out.items.map(x=>x.index),[1,2,3]);
         assert.deepEqual(separate.map(x=>x.ok),expected.map(x=>x==='success'));
         assert.equal(out.ok,!missing);
-        if (missing) assert.equal(!!out.result,false,'recheck if partial result now surfaces');
+        const visible = missing ? out.error : JSON.stringify(out.result.content);
+        assert.match(visible, /只读批次.*遇错继续/);
+        for (const [i,status] of expected.entries()) {
+            assert.ok(visible.includes('#' + (i+1) + ' FileInfo=' + status));
+        }
+        if (missing) assert.match(visible, /ENOENT/);
+        else assert.doesNotMatch(visible, /File info of undefined/);
     }
 });
 for (const drop of [false,true]) test('002 managed save, drop response='+drop,async t=>{
