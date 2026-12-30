@@ -213,6 +213,9 @@ function statusOf(result) {
 }
 
 function filesOf(result) {
+    if (['dryRun', 'conflict'].includes(statusOf(result)) && Array.isArray(result.changes) && result.changes.length) {
+        return result.changes;
+    }
     return Array.isArray(result?.files) ? result.files : [];
 }
 
@@ -282,6 +285,11 @@ function renderFileResult(command, result, context = {}) {
         lines.push('### 文件');
         for (const file of files) {
             const pathLabel = file.filePath || file.file_path || '（未回传路径）';
+            if (status === 'dryRun' || status === 'conflict') {
+                const version = hash => hash === null ? '不存在' : hash?.slice(0, 12) || '未知';
+                lines.push(`- \`${pathLabel}\` · 当前 ${version(file.beforeHash)} → 目标 ${version(file.afterHash)} · 预计操作 ${file.op || '未知'} · ${file.summary || '未提供摘要'}`);
+                continue;
+            }
             const op = file.op || 'edit';
             const before = file.beforeHash ? ` · before \`${file.beforeHash.slice(0, 12)}\`` : '';
             const after = file.afterHash ? ` · after \`${file.afterHash.slice(0, 12)}\`` : '';
@@ -312,10 +320,18 @@ function renderFileResult(command, result, context = {}) {
         lines.push(`### 错误\n${result.errors.map(item => `- ${typeof item === 'string' ? item : item.message || JSON.stringify(item)}`).join('\n')}`);
     }
     if (result?.message) lines.push(`- ${result.message}`);
-    const review = renderReview(result?.review);
+    if (status === 'dryRun' || status === 'conflict') {
+        if (!files.length && !result.items?.length) lines.push('- 影响文件：未知');
+        lines.push('- 行级差分未提供，未写入。');
+    }
+    if (status === 'dryRun') {
+        const conflicts = result.conflicts;
+        const verdict = !Array.isArray(conflicts) ? '冲突状态未知' : conflicts.length ? '有冲突' : '无冲突';
+        lines.push(`- ${verdict}，预演不代表已通过代码审查。`);
+    }
+    const review = status === 'dryRun' ? '' : renderReview(result?.review);
     if (review) lines.push(review);
     if (status === 'conflict') lines.push('- 确认覆盖请加 force=true；文件当前内容会先进入快照，仍可再回退。');
-    if (status === 'dryRun') lines.push('- 去掉 dryRun 即可执行。');
     return { text: lines.join('\n'), details: detailsFor(command, result, context) };
 }
 
