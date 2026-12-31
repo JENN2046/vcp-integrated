@@ -60,6 +60,7 @@ function normalizeTask(raw = {}) {
     const hostId = raw.hostId || 'local';
     const runId = raw.runId || createRunId(hostId);
     const startTime = Number(raw.startTime) || Date.now();
+    const savedZero = isFinalStatus(raw.status) && (raw.durationMs === 0 || raw.durationMs === '0');
     const terminalId = raw.terminalId || 'default';
     const task = {
         runId,
@@ -78,7 +79,7 @@ function normalizeTask(raw = {}) {
         startTime,
         endTime: raw.endTime || null,
         exitCode: raw.exitCode === undefined ? null : raw.exitCode,
-        durationMs: Number(raw.durationMs) || Math.max(0, Date.now() - startTime),
+        durationMs: savedZero ? 0 : Number(raw.durationMs) || Math.max(0, Date.now() - startTime),
         timeout: Number(raw.timeout) || null,
         lastOutput: typeof raw.lastOutput === 'string' ? raw.lastOutput : '',
         lastCheckedAt: Number(raw.lastCheckedAt) || null,
