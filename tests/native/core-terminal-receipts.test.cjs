@@ -63,7 +63,8 @@ async function run(t, {stream=false, batches=1, limit=batches, desktop=false, ta
     if(fault) assert(injected);
     const snapshot=()=>f.core.store.db.prepare("SELECT id,ordinal,content,json_extract(history_metadata_json,'$.missingReplyNotice') AS notice FROM messages WHERE source_work_id=? AND role=?").all(id,'assistant');
     const first=snapshot();
-    const invocationRows=store.db.prepare('SELECT status FROM work_invocations WHERE work_id=?').all(id);
+    const invocations=()=>f.core.store.db.prepare('SELECT id,status FROM work_invocations WHERE work_id=? ORDER BY id').all(id);
+    const invocationRows=invocations();
     assert.equal(invocationRows.length,batches*2);
     assert.equal(invocationRows.filter(r=>r.status==='error').length,1);
     assert.equal(effects.length,batches*2);
@@ -74,6 +75,7 @@ async function run(t, {stream=false, batches=1, limit=batches, desktop=false, ta
     assert.equal(provider.calls.at(-1).messages.at(-1).role,'tool');
     assert(!JSON.stringify(provider.calls.at(-1).messages).includes('本轮工具调用已结束'));
     assert.equal(effects.length,batches*2);
+    assert.deepEqual(invocations(),invocationRows);
     const saved=snapshot();
     if (first.length) assert.deepEqual(saved,first);
     if (desktop) {
@@ -82,7 +84,7 @@ async function run(t, {stream=false, batches=1, limit=batches, desktop=false, ta
         const records=(await page.json()).records;
         assert.equal(records.length,batches+1);
         assert.ok(records.slice(0,-1).every(x=>!x.response.hostFinishReason));
-        assert.equal(records.at(-1).response.finishReason,'stop');
+        assert.equal(records.at(-1).response.finishReason,tail.finish_reason);
         assert.equal(records.at(-1).response.hostFinishReason,batches===limit?'tool-limit':undefined);
     }
     return {saved,work:f.core.store.work(id)};
@@ -164,3 +166,18 @@ for (const stream of [false,true]) for(const readOnly of [true,false]){
         }
     });
 }
+
+for (const stream of [false,true]) test('INT007 exhausted tool budget preserves receipts without another dispatch / stream='+stream,async t=>{
+    const {saved,work}=await run(t,{stream,desktop:true,tail:{finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:[part('Again',0)]}}});
+    assert.notEqual(work.status,'completed');
+    if(stream){
+        assert.equal(work.status,'review_required');
+        assert.equal(saved.length,0); // Stream has no daily notice. The trajectory carries both reasons.
+        return;
+    }
+    assert.equal(saved.length,1);
+    assert.equal(saved[0].notice,1);
+    assert.match(saved[0].content,/工具轮数已达上限/);
+    assert.match(saved[0].content,/收到 1 条原工具回执.*不会自动重做/);
+    assert.doesNotMatch(saved[0].content,/synthetic receipt|fixture rejected|Again/);
+});

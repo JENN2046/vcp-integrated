@@ -48,7 +48,10 @@ export function effectiveFinishReason(response) {
     return reason === 'stop' && response?.hostFinishReason === 'tool-limit' ? 'tool-limit' : reason;
 }
 
-export function finishReasonLabel(reason) {
+export function finishReasonLabel(reason, hostReason) {
+    if (hostReason === 'tool-limit' && reason && reason !== 'tool-limit') {
+        return finishReasonLabel(reason) + ' · ' + FINISH_LABELS['tool-limit'];
+    }
     const key = String(reason || '').toLowerCase().replaceAll('_', '-');
     return FINISH_LABELS[key] || String(reason || '');
 }

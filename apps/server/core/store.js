@@ -828,7 +828,7 @@ class CoreStore {
             const details = returned
                 ? `收到 ${returned} 条原工具回执。仅凭回执不能确认业务是否办成。`
                 : receipts.length ? '有原工具调用记录，但没有返回回执。' : '没有可核实的执行结果。';
-            content = '这次没有收到可确认的最终答复。' + describeReply(diagnostic) + details + '我不会自动重做。';
+            content = '这次没有收到可确认的最终答复。' + (diagnostic?.hostToolLimit ? '工具轮数已达上限。' : '') + describeReply(diagnostic) + details + '我不会自动重做。';
         } else {
             const receipts = require('./workRecovery').readEvidence(this, id);
             const returned = receipts.filter(row => row.state === 'returned').length;
