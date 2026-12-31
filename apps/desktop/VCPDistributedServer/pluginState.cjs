@@ -3,7 +3,7 @@
 const fs = require('node:fs/promises');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
-const { durableJson } = require('../modules/utils/durableJson');
+const { durableJson, durableWrite } = require('../modules/utils/durableJson');
 const { isDeepStrictEqual } = require('node:util');
 
 const manifestFileName = 'plugin-manifest.json';
@@ -108,6 +108,54 @@ function metadataChanges(manifest, edited) {
     return metadata;
 }
 
+// Keep revision compatibility with the guided editor without adding defaults.
+function fileGuide(record, profile, rawState) {
+    const source = typeof record.state?.configText === 'string' ? 'profile'
+        : record.hasConfigEnv ? 'config.env' : 'missing';
+    const text = record.configEnvContent;
+    const revision = require('node:crypto').createHash('sha256').update(JSON.stringify([
+        profile, source, rawState, record.releaseManifestFileName, record.baseManifest, text
+    ])).digest('hex');
+    return { source, revision };
+}
+
+// Let the installed dotenv parser distinguish assignments from quoted text.
+// Rename only tokens in a scratch string so duplicate keys survive parse().
+function directoryKeyCount(content) {
+    const prefix = 'SCOPE_' + require('node:crypto').randomUUID().replaceAll('-', '') + '_';
+    let n = 0;
+    const marked = content.replace(/\bALLOWED_DIRECTORIES\b/g, () => prefix + n++);
+    return Object.keys(require('dotenv').parse(marked)).filter(key =>
+        key.startsWith(prefix) && /^\d+$/.test(key.slice(prefix.length))).length;
+}
+
+// All cooperating writers take the same sidecar before reading the revision.
+// Busy or abandoned sidecars block the edit. Never reclaim on age alone.
+async function withFileEdit(file, action) {
+    const lock = file + '.edit.lock';
+    const owner = require('node:crypto').randomUUID();
+    try { await durableWrite(lock, owner, { exclusive: true }); }
+    catch (error) {
+        if (error.code === 'EEXIST') throw Object.assign(Error('配置正被占用'), {code:'FILE_EDIT_CONFLICT'});
+        throw error;
+    }
+    try { return await action(); }
+    finally {
+        if (await optionalText(lock) === owner) await fs.unlink(lock);
+    }
+}
+
+function checkFileEdit(record, content, revision) {
+    if (typeof revision !== 'string' || !record?.guide || record.guide.revision !== revision)
+        throw Object.assign(Error('配置已变更，请重新打开核对'), {code:'FILE_EDIT_CONFLICT'});
+    if (directoryKeyCount(content) > 1)
+        throw Object.assign(Error('目录键重复，请先合并'), {code:'FILE_SCOPE_DUPLICATE'});
+    if (record.guide.source === 'missing' &&
+        !Object.hasOwn(require('dotenv').parse(content), 'ALLOWED_DIRECTORIES')) {
+        throw Object.assign(Error('请明确填写目录，确认不授权请填写 ALLOWED_DIRECTORIES='), {code:'FILE_SCOPE_REQUIRED'});
+    }
+}
+
 function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profileRoot } = {}) {
     const pending = new Map();
 
@@ -132,7 +180,7 @@ function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profil
         const enabled = typeof state?.enabled === 'boolean' ? state.enabled : enabledText !== undefined;
         const configText = typeof state?.configText === 'string' ? state.configText : await optionalText(path.join(pluginDir, 'config.env'));
         const manifest = withMetadata(baseManifest, state);
-        return {
+        const record = {
             folderName: folder, pluginDir, baseManifest, state, enabled, manifest, parseError,
             manifestFileName: enabled ? manifestFileName : blockedManifestFileName,
             releaseManifestFileName: enabledText !== undefined ? manifestFileName : blockedManifestFileName,
@@ -140,14 +188,20 @@ function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profil
             rawManifest: state?.metadata ? JSON.stringify(manifest, null, 2) : raw,
             pluginType: manifest.pluginType || 'unknown',
         };
+        if (folder === 'FileOperator') record.guide = fileGuide(record, !!profileRoot, stored);
+        return record;
     }
 
     async function update(folder, changes) {
         if (!profileRoot) throw new Error('插件 Profile 未设置');
         safeFolder(folder);
-        const operation = (pending.get(folder) ?? Promise.resolve()).catch(() => {}).then(async () => {
+        const commit = async () => {
             const record = await read(folder);
             if (!record || record.parseError || !record.baseManifest?.name) throw new Error('缺少有效的发行清单');
+            if (record.baseManifest.name === 'FileOperator' && folder !== 'FileOperator')
+                throw Error('插件目录名与清单不一致');
+            if (folder === 'FileOperator' && typeof changes.configText === 'string')
+                checkFileEdit(record, changes.configText, changes.expectedRevision);
             const next = { ...record.state, name: record.baseManifest.name };
             if (next.enabled === undefined) next.enabled = record.enabled;
             if (next.configText === undefined && record.hasConfigEnv) next.configText = record.configEnvContent;
@@ -155,13 +209,25 @@ function createPluginState({ pluginRoot = path.join(__dirname, 'Plugin'), profil
             if (typeof changes.configText === 'string') next.configText = changes.configText;
             if (changes.manifest) next.metadata = metadataChanges(record.baseManifest, changes.manifest);
             await durableJson(stateFile(folder), next);
-        });
+        };
+        const operation = (pending.get(folder) ?? Promise.resolve()).catch(() => {}).then(() =>
+            folder === 'FileOperator' ? withFileEdit(stateFile(folder), commit) : commit());
         pending.set(folder, operation);
         try { await operation; }
         finally { if (pending.get(folder) === operation) pending.delete(folder); }
     }
 
-    return { read, update, profileRoot };
+    async function saveLocalFileConfig(content, revision) {
+        if (profileRoot) throw Error('需要通过 Profile 保存');
+        const file = path.join(pluginRoot, 'FileOperator', 'config.env');
+        await withFileEdit(file, async () => {
+            const record = await read('FileOperator');
+            checkFileEdit(record, content, revision);
+            await durableWrite(file, content, { exclusive: !record.hasConfigEnv });
+        });
+        return file;
+    }
+    return { read, update, profileRoot, saveLocalFileConfig };
 }
 
 function fileScopeStatus(record, active) {
@@ -171,4 +237,4 @@ function fileScopeStatus(record, active) {
     return compareFileScopes(fileScope(saved ?? (record.hasConfigEnv ? '' : undefined)), active);
 }
 
-module.exports = { fileScopeStatus, createPluginState, bindPackagedProfile, readPluginConfigSync, readReleaseManifestSync, packagedPluginReports };
+module.exports = { checkFileEdit, fileScopeStatus, createPluginState, bindPackagedProfile, readPluginConfigSync, readReleaseManifestSync, packagedPluginReports };

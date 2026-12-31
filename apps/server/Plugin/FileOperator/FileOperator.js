@@ -815,7 +815,7 @@ async function listDirectory(dirPath, showHidden = ENABLE_HIDDEN_FILES) {
     for (const item of result) {
       const typeStr = item.type === 'directory' ? '📁' : '📄';
       const sizeStr = item.sizeFormatted || '-';
-      const timeStr = new Date(item.lastModified).toLocaleString();
+      const timeStr = item.lastModified;
       const hiddenStr = item.isHidden ? '是' : '否';
       markdownTable += `| ${typeStr} **${item.name}** | ${item.type} | ${sizeStr} | ${timeStr} | ${hiddenStr} |\n`;
     }
@@ -876,11 +876,11 @@ async function getFileInfo(filePath) {
 - **路径**: \`${fileData.path}\`
 - **目录**: \`${fileData.directory}\`
 - **类型**: ${fileData.type === 'directory' ? '📁 目录' : '📄 文件'}
-- **大小**: ${fileData.sizeFormatted} (${fileData.size} Bytes)
-- **修改时间**: ${new Date(fileData.lastModified).toLocaleString()}
-- **访问时间**: ${new Date(fileData.lastAccessed).toLocaleString()}
-- **创建时间**: ${new Date(fileData.created).toLocaleString()}
-- **权限**: ${fileData.permissions.toString(8)}
+- **大小**: ${fileData.sizeFormatted} (${fileData.size} 字节)
+- **修改时间**: ${fileData.lastModified}
+- **访问时间**: ${fileData.lastAccessed}
+- **创建时间**: ${fileData.created}
+- **权限位（八进制）**: ${(fileData.permissions & 0o7777).toString(8).padStart(4, '0')}
 - **状态**: ${fileData.isDirectory ? '目录' : ''}${fileData.isFile ? '文件' : ''}${fileData.isSymbolicLink ? ' 符号链接' : ''}`;
 
     return {
@@ -1192,7 +1192,7 @@ async function searchFiles(searchPath, pattern, options = {}) {
         const typeIcon = item.type === 'directory' ? '📁' : '📄';
         markdownList += `${index + 1}. ${typeIcon} **${item.name}**\n   - 相对路径: \`${item.relativePath}\`\n   - 绝对路径: \`${item.path}\`\n`;
         if (item.type === 'file') {
-          markdownList += `   - 大小: ${item.sizeFormatted} | 修改时间: ${new Date(item.lastModified).toLocaleString()}\n`;
+          markdownList += `   - 大小: ${item.sizeFormatted} | 修改时间: ${item.lastModified}\n`;
         }
       }
     }

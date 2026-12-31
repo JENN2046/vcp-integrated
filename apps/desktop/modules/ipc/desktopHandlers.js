@@ -192,7 +192,7 @@ async function readVcpPluginEntry(entry) {
     const scopeStatus = folderName === 'FileOperator' ? fileScopeStatus(record,
         require.cache[require.resolve('../../VCPDistributedServer/Plugin.js')]?.exports
             ?.getServiceModule('FileOperator')?.fileScope) : undefined;
-    return { folderName, scopeStatus, relativePath: path.relative(PROJECT_ROOT, pluginDir).replace(/\\/g, '/'),
+    return { folderName, scopeStatus, guide: record.guide, relativePath: path.relative(PROJECT_ROOT, pluginDir).replace(/\\/g, '/'),
         enabled, manifestFileName, hasConfigEnv, configEnvContent, manifest, rawManifest, parseError, pluginType };
 }
 
@@ -2678,8 +2678,17 @@ function initialize(params) {
         try {
             if (getFeatureName(data.folderName)) return { success: false, error: '应用功能模块没有 config.env' };
             const content = String(data.content ?? '');
+            const guarded = data.folderName === 'FileOperator';
+            if (!guarded && String(data.folderName).toLowerCase() === 'fileoperator')
+                throw Error('插件目录名与清单不一致');
+            if (guarded && typeof data.expectedRevision !== 'string') throw Error('请重新打开配置');
+            if (guarded && !distributedPluginState.profileRoot) {
+                const file = await distributedPluginState.saveLocalFileConfig(content, data.expectedRevision);
+                return { success: true, path: file, restartRequired: true };
+            }
             if (distributedPluginState.profileRoot) {
-                await distributedPluginState.update(data.folderName, { configText: content });
+                await distributedPluginState.update(data.folderName, { configText: content,
+                    ...(guarded && {expectedRevision:data.expectedRevision}) });
                 return { success: true, restartRequired: true };
             }
             const pluginDir = getPluginManagerPluginDir(data.folderName);
@@ -2688,6 +2697,7 @@ function initialize(params) {
             await fs.writeFile(envPath, content, 'utf-8');
             return { success: true, path: envPath };
         } catch (err) {
+            if (['FILE_SCOPE_REQUIRED','FILE_SCOPE_DUPLICATE','FILE_EDIT_CONFLICT'].includes(err.code)) return {success:false, code:err.code};
             console.error('[PluginManager] Save config.env error:', err);
             return { success: false, error: err.message };
         }

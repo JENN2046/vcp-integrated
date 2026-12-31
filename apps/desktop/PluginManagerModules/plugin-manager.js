@@ -628,16 +628,39 @@ async function saveCurrentEnv() {
     if (!currentEditingPlugin || els.saveEnvBtn?.disabled) return;
     const editing = currentEditingPlugin;
     if (els.saveEnvBtn) els.saveEnvBtn.disabled = true;
+    const allowRetry = !editing.guide;
+    if (editing.guide && els.envEditor.value === editing.configEnvContent.replace(/\r\n?/g,'\n')) {
+        els.saveEnvBtn.disabled = false;
+        showToast('编辑区没有修改，未写入配置。','success');
+        return;
+    }
 
     try {
         if (!api?.pluginManagerSaveConfigEnv) {
             throw new Error('config.env 保存 API 不可用');
         }
 
+        const submitted = els.envEditor.value;
         const result = await api.pluginManagerSaveConfigEnv({
             folderName: currentEditingPlugin.folderName,
-            content: els.envEditor.value
+            ...(editing.guide && {expectedRevision:editing.guide.revision}),
+            content: submitted
         });
+        if (editing !== currentEditingPlugin) return;
+        if (result?.code === 'FILE_EDIT_CONFLICT') {
+            showToast('未写入，配置已变更或被占用。请保留草稿，刷新并重新打开核对。','error');
+            return;
+        }
+        if (result?.code === 'FILE_SCOPE_DUPLICATE') {
+            els.saveEnvBtn.disabled = false;
+            showToast('未写入。目录键重复，请合并为一个 ALLOWED_DIRECTORIES 后再保存。','error');
+            return;
+        }
+        if (result?.code === 'FILE_SCOPE_REQUIRED') {
+            els.saveEnvBtn.disabled = false;
+            showToast('未写入。首次配置请明确填写目录，确认不授权请填写 ALLOWED_DIRECTORIES=。','error');
+            return;
+        }
 
         if (!result?.success) {
             throw new Error(result?.error || '保存失败');
@@ -646,15 +669,23 @@ async function saveCurrentEnv() {
         const refreshed = await refreshPlugins();
         if (editing !== currentEditingPlugin) return;
         if (editing.folderName === 'FileOperator') {
-            showFileScope(refreshed?.find(item => item.folderName === 'FileOperator') || {folderName:'FileOperator'});
+            const latest = refreshed?.find(item => item.folderName === 'FileOperator');
+            if (!latest?.guide || latest.configEnvContent !== submitted) throw Error('未确认配置');
+            currentEditingPlugin = latest;
+            showFileScope(latest);
+            els.saveEnvBtn.disabled = false;
+            if (els.envEditor.value !== submitted) {
+                showToast('上一版已保存，编辑区保留了尚未保存的新修改。','success');
+                return;
+            }
             showToast('目录配置已保存。请完全退出并重启 VCPChat，再核对加载范围。', 'success');
         } else {
             showToast(result.restartRequired ? '插件配置已保存，重启后生效' : 'config.env 已保存', 'success');
         }
     } catch (error) {
-        showToast('未确认配置保存结果，请先刷新核对，勿重复提交。', 'error');
+        showToast('配置可能已变更或保存结果未知。请先保留当前草稿，再刷新并重新打开核对，勿重复提交。', 'error');
     } finally {
-        if (els.saveEnvBtn && editing === currentEditingPlugin) els.saveEnvBtn.disabled = false;
+        if (allowRetry && els.saveEnvBtn && editing === currentEditingPlugin) els.saveEnvBtn.disabled = false;
     }
 }
 
