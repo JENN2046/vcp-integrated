@@ -1027,7 +1027,11 @@ fn build_transfer(
         String::new()
     };
     let shifted = shift_indent(&block_text, request.indent.as_ref(), &ref_indent)?;
-    let indent_note = if shifted != block_text { " · 缩进已调整" } else { "" };
+    // A terminal newline added by shift_indent is not an indentation change.
+    let changed_indent = block_text.lines().zip(shifted.lines()).any(|(old, new)| {
+        !old.trim().is_empty() && leading_indent(old) != leading_indent(new)
+    });
+    let indent_note = if changed_indent { " · 缩进已调整" } else { "" };
 
     if same_file {
         let mut steps = Vec::new();
@@ -1109,7 +1113,7 @@ fn build_transfer(
         todo_id,
     }];
     let mut text_reviews = vec![TextReview {
-        path: target.relative,
+        path: target.relative.clone(),
         before: destination_change.1,
         after: destination_after_text,
     }];
@@ -1133,7 +1137,7 @@ fn build_transfer(
             op: "edit".into(),
             summary: Some(format!(
                 "剪切 L{}-{} → {}",
-                range.start, range.end, source.relative
+                range.start, range.end, target.relative
             )),
             todo_id,
         });
