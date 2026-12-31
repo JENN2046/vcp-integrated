@@ -58,3 +58,26 @@ test('native catalog separates selector, payload and interpreter', () => {
     assert.match(help('ExecutePowerShell'),/不切换.*解释器/);
     assert.match(help('ExecuteCommand'),/command=ExecuteCommand.*script/);
 });
+
+test('terminal help identifies the actual platform shell before normal or interactive use', () => {
+    for (const [file, platform] of [
+        ['PowerShellExecutor/plugin-manifest.json', /macOS 和 Linux.*Bash/],
+        ['MacPowerShell/plugin-manifest.json.block', /macOS.*未找到 pwsh.*Bash/],
+    ]) {
+        const plugin = JSON.parse(fs.readFileSync(path.join(dir, '..', file), 'utf8'));
+        query.initialize({}, {pluginManager:{plugins:new Map([[plugin.name, plugin]])}});
+        for (const targetCommand of ['ExecutePowerShell', 'StartInteractive']) {
+            const text = query.processToolCall({targetTool:plugin.name, targetCommand});
+            assert.match(text, platform);
+            assert.doesNotMatch(text, /真pwsh\(PowerShell 7\.6\.3\)/);
+        }
+    }
+});
+
+test('the built-in desktop tool form avoids suggesting PowerShell syntax on Bash hosts', async () => {
+    const source = fs.readFileSync(path.resolve(dir, '../../../VCPHumanToolBox/renderer_modules/config.js'));
+    const { tools } = await import('data:text/javascript;base64,' + source.toString('base64'));
+    const tool = tools.PowerShellExecutor;
+    assert.match(tool.description, /Windows.*PowerShell.*macOS.*Linux.*Bash/);
+    assert.doesNotMatch(tool.params.find(p => p.name === 'command').placeholder, /Get-ChildItem/);
+});
