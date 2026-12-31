@@ -2024,6 +2024,7 @@ if (!gotTheLock) {
             {
                 label: '开发者',
                 submenu: [
+                    ...(isMac ? [] : [{ label: '关于 ' + app.name, click: () => app.showAboutPanel() }]),
                     {
                         label: '切换开发者工具',
                         accelerator: 'Ctrl+Shift+I',
@@ -2046,6 +2047,7 @@ if (!gotTheLock) {
                 ]
             }
         ];
+        void require('./modules/bootstrap/build-about.cjs').configureBuildAbout(app);
         const menu = Menu.buildFromTemplate(menuTemplate);
         Menu.setApplicationMenu(menu);
 
