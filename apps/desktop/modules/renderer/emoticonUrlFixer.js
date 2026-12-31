@@ -4,7 +4,6 @@
 export function createEmoticonUrlFixer() {
 let emoticonLibrary = [];
 let isInitialized = false;
-let electronAPI;
 let initializationPromise = null;
 
 // A simple string similarity function (Jaro-Winkler might be better, but this is simple)
@@ -173,49 +172,42 @@ function getLibraryPackageSet() {
     return libraryPackageSet;
 }
 
-function subscribeToLibraryUpdates() {
-    if (typeof electronAPI?.onEmoticonLibraryUpdated !== 'function') return;
-
-    electronAPI.onEmoticonLibraryUpdated(async () => {
-        try {
-            const library = await electronAPI.getEmoticonLibrary();
-            if (Array.isArray(library) && library.length > 0) {
-                emoticonLibrary = library;
-                console.log(`[EmoticonFixer] Library refreshed with ${library.length} items.`);
-            }
-        } catch (error) {
-            console.warn(`[EmoticonFixer] Refresh failed: ${error.message || error}`);
-        }
-    });
-}
+let subscribed = false;
+let generation = 0;
 
 function initialize(api) {
-    if (initializationPromise) {
-        return initializationPromise;
-    }
-
-    initializationPromise = new Promise(async (resolve, reject) => {
-        electronAPI = api;
-        try {
-            console.log('[EmoticonFixer] Initializing and fetching library...');
-            const library = await electronAPI.getEmoticonLibrary();
-            emoticonLibrary = Array.isArray(library) ? library : [];
-            isInitialized = true;
-            subscribeToLibraryUpdates();
-            if (emoticonLibrary.length > 0) {
-                console.log(`[EmoticonFixer] Library loaded with ${emoticonLibrary.length} items.`);
-            } else {
-                console.log('[EmoticonFixer] Library unavailable, fixer running in degraded passthrough mode.');
-            }
-            resolve();
-        } catch (error) {
-            emoticonLibrary = [];
-            isInitialized = true;
-            console.warn(`[EmoticonFixer] Library fetch failed, skipping URL repair: ${error.message || error}`);
-            resolve();
+    if (initializationPromise) return initializationPromise;
+    const request = ++generation;
+    // Keep the existing image owner's pendingCatalog alive through one short
+    // retry. Only an explicit transient result merits replay, never a valid [].
+    initializationPromise = Promise.resolve().then(async () => {
+        if (!subscribed && typeof api?.onEmoticonLibraryUpdated === 'function') {
+            subscribed = true;
+            api.onEmoticonLibraryUpdated(() => {
+                initializationPromise = null;
+                return initialize(api);
+            });
         }
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const result = await api.getEmoticonLibrary('retry-status');
+            if (request !== generation) return initializationPromise;
+            if (Array.isArray(result)) {
+                emoticonLibrary = result;
+                isInitialized = true;
+                return;
+            }
+            if (result?.retryable !== true || attempt) break;
+            await new Promise(resolve => setTimeout(resolve, 300));
+            if (request !== generation) return initializationPromise;
+        }
+        emoticonLibrary = [];
+        initializationPromise = null;
+    }).catch(() => {
+        if (request !== generation) return initializationPromise;
+        emoticonLibrary = [];
+        initializationPromise = null;
+        console.warn('[EmoticonFixer] Catalog unavailable, skipping URL repair.');
     });
-
     return initializationPromise;
 }
 
