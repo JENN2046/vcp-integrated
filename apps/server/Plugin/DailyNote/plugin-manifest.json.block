@@ -18,17 +18,17 @@
     "invocationCommands": [
       {
         "commandIdentifier": "create",
-        "description": "“创建日记”: 用于创建一篇新的日记。AI必须提供maid, Date, 和 Content。可选提供folder字段直接指定存储目录（例如 folder: 小克的知识, maid: 小克），也兼容旧的maid中[文件夹]署名格式。可选提供fileName字段，作为文件名后缀追加到时间戳命名之后（例如：2026-04-08-05_11_20-测试日记创建功能）。标签(Tag)可以通过两种方式提供：1) 作为Content的最后一行 (例如 'Tag: ...')。2) 使用独立的'Tag'字段。如果同时提供，独立的'Tag'字段将覆盖Content中的标签行。文件夹路径优先使用folder字段；未提供folder时根据maid中的[tag]自动归类。\n调用格式 (三种方式):\n1. 使用folder字段指定目录，maid作为署名:\n\n2. 标签在Content末尾:\n\n3. 使用独立Tag字段:\n",
+        "description": "创建日记。提供 Date 和 Content。Core 已授权的本人日记省略 maid 和 folder，由宿主绑定本人身份和默认目录。其他目录须明确获准写入并提供署名。独立插件调用须提供 maid，可用 folder 或旧式 [文件夹]署名指定目录。可选 fileName 作为文件名后缀。Tag 可写在正文末行，独立 Tag 字段优先。",
         "parameters": [
           {
             "name": "maid",
-            "description": "作者署名，支持使用[文件夹]署名格式来指定存储目录。",
-            "required": true,
+            "description": "Core 本人域由宿主填写，请省略，不要填显示名。独立插件或其他获准目录须提供署名。",
+            "required": false,
             "type": "string"
           },
           {
             "name": "folder",
-            "description": "可选存储目录。提供后会优先使用此字段作为文件夹名，maid只作为正文署名；例如 folder=小克的知识, maid=小克。未提供时仍兼容maid的[文件夹]署名格式。",
+            "description": "Core 本人域默认省略。显式目录须有对应写权，不能从角色名推断。独立插件优先采用 folder。",
             "required": false,
             "type": "string"
           },
@@ -57,7 +57,7 @@
             "type": "string"
           }
         ],
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNote「末」,\ncommand:「始」create「末」,\nfolder:「始」小克的知识「末」,\nmaid:「始」小克「末」,\nDate:「始」2025-11-23「末」,\nfileName:「始」知识记录「末」,\nContent:「始」今天记录了一条知识...\\nTag: 知识, 小克「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNote「末」,\ncommand:「始」create「末」,\nmaid:「始」[VCP开发]Roo「末」,\nDate:「始」2025-11-23「末」,\nfileName:「始」重构记录「末」,\nContent:「始」今天我重构了DailyNote插件...\\nTag: VCP开发, 插件重构, Node.js「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNote「末」,\ncommand:「始」create「末」,\nmaid:「始」[VCP开发]Roo「末」,\nDate:「始」2025-11-23「末」,\nfileName:「始」重构记录「末」,\nContent:「始」今天我重构了DailyNote插件...「末」,\nTag:「始」VCP开发, 插件重构, Node.js「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "Core 本人域已获准时（日期和内容按实际填写）\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNote「末」,\ncommand:「始」create「末」,\nDate:「始」2025-11-23「末」,\nContent:「始」今天确认了日记的归档方法。「末」,\nTag:「始」日记, 归档「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "commandIdentifier": "update",
