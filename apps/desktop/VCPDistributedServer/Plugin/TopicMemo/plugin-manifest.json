@@ -16,6 +16,17 @@
     "invocationCommands": [
       {
         "commandIdentifier": "ListTopics",
+        "parameters": {
+          "type": "object",
+          "required": ["maid"],
+          "properties": {
+            "maid": {"type": "string"},
+            "query": {"type": "string"},
+            "unreadOnly": {"type": "boolean"},
+            "limit": {"type": "integer"},
+            "offset": {"type": "integer"}
+          }
+        },
         "description": "获取指定 Agent 或群组（Group）的话题列表。支持可选过滤 query、仅看未读 unreadOnly 及分页 limit/offset。\n\n**参数说明:**\n1. `tool_name`:「始」TopicMemo「末」 (必需)\n2. `command`:「始」ListTopics「末」 (必需)\n3. `maid`:「始」[Agent或群组的名称/ID]「末」 (必需)\n4. `query` / `unreadOnly` / `limit` / `offset`: 可选过滤与分页参数",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」ListTopics「末」\nmaid:「始」小克「末」\n<<<[END_TOOL_REQUEST]>>>"
       },

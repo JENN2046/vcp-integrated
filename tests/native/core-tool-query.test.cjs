@@ -255,3 +255,39 @@ test('one native catalog per agent turn, no replacement or new device after admi
         next.assertTarget(name);
     });
 });
+
+// INT-008: use actual device manifests, never the command implementations.
+const desktopHelp = name => require('../../apps/desktop/VCPDistributedServer/Plugin/'+name+'/plugin-manifest.json');
+for (const [name, command, required, optional, detail] of [
+    ['ProjectForge', 'Bash', ['projectId','script'], ['workdir','timeoutMs','maxBytes'], /projectId、script 必填/],
+    ['ProjectForge', 'MoveCode', ['projectId','from','reason'], ['to','after','before','indent'], /projectId、from、reason 必需/],
+    ['TopicMemo', 'ListTopics', ['maid'], ['query','unreadOnly','limit','offset'], /\x60maid\x60[^\n]*必需/],
+]) {
+    test('INT-008 compact and detailed help agree for '+name+'.'+command, () => {
+        const plugin=desktopHelp(name);
+        const plugins=new Map([[name,plugin]]);
+        query.initialize({}, {pluginManager:{plugins,requestToolScope:()=>({plugins})}});
+        const ask=opts=>query.processToolCall(opts);
+        const full=ask({targetTool:name,targetCommand:command});
+        assert.match(full, detail);
+        for (const args of [{targetTool:name},{targetTools:name+',ToolQuery'}]) {
+            const compact=ask({...args,mode:'inf'});
+            const line=compact.split('\n').find(s=>s.startsWith('- '+command+'('));
+            assert.ok(line,command);
+            const fields=line.split('(')[1].split(')')[0].split(', ').map(s=>s.split(':')[0]);
+            assert.deepEqual(fields.filter(f=>!f.endsWith('?')),required);
+            for(const opt of optional)assert.ok(fields.includes(opt+'?'),opt);
+            assert.ok(!fields.includes('command') && !fields.includes('tool_name'));
+        }
+    });
+}
+
+test('INT-008 unrelated maid signatures stay filtered and no out-of-scope owner is exposed',()=>{
+    const {compileInfPlugin}=require(BOX+'/modules/manifestContractCompiler');
+    const topic=desktopHelp('TopicMemo');
+    const renamed={...topic,name:'Other'};
+    assert.doesNotMatch(compileInfPlugin(renamed).infText,/ListTopics\([^)]*\bmaid\??:/);
+    const plugins=new Map([['TopicMemo',topic]]);
+    query.initialize({}, {pluginManager:{plugins,requestToolScope:()=>({plugins:new Map()})}});
+    assert.doesNotMatch(query.processToolCall({targetTool:'TopicMemo',mode:'inf'}),/ListTopics\(/);
+});

@@ -660,6 +660,8 @@ function compileInfCommand(pluginManifest, cmd, options = {}) {
         injectCommand: route.injectCommand,
         routeKey: route.routeKey,
         routeValue: route.routeValue,
+        // ListTopics uses maid as the query owner, not as a caller signature.
+        preserveExplicitMaid: pluginManifest?.name === 'TopicMemo' && route.routeValue === 'ListTopics',
         fallbackExtractFromDescription: fallbackExtract
     });
 
