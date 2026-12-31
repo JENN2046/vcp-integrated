@@ -178,8 +178,7 @@ let generation = 0;
 function initialize(api) {
     if (initializationPromise) return initializationPromise;
     const request = ++generation;
-    // Keep the existing image owner's pendingCatalog alive through one short
-    // retry. Only an explicit transient result merits replay, never a valid [].
+    // Keep pending images inert until the main process settles the catalog.
     initializationPromise = Promise.resolve().then(async () => {
         if (!subscribed && typeof api?.onEmoticonLibraryUpdated === 'function') {
             subscribed = true;
@@ -188,17 +187,12 @@ function initialize(api) {
                 return initialize(api);
             });
         }
-        for (let attempt = 0; attempt < 2; attempt++) {
-            const result = await api.getEmoticonLibrary('retry-status');
-            if (request !== generation) return initializationPromise;
-            if (Array.isArray(result)) {
-                emoticonLibrary = result;
-                isInitialized = true;
-                return;
-            }
-            if (result?.retryable !== true || attempt) break;
-            await new Promise(resolve => setTimeout(resolve, 300));
-            if (request !== generation) return initializationPromise;
+        const result = await api.getEmoticonLibrary('retry-status');
+        if (request !== generation) return initializationPromise;
+        if (Array.isArray(result)) {
+            emoticonLibrary = result;
+            isInitialized = true;
+            return;
         }
         emoticonLibrary = [];
         initializationPromise = null;

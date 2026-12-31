@@ -30,11 +30,9 @@ async function pairedImage({ url }) {
 let settingsFilePath;
 let emoticonLibraryPath;
 let degradedReason = null;
-let retryable = false;
 let hasWarnedForCurrentReason = false;
 
-function setDegradedState(reason, transient = false) {
-    retryable = transient;
+function setDegradedState(reason) {
     emoticonLibrary = [];
     emptyUntil = 0;
     if (degradedReason === reason && hasWarnedForCurrentReason) {
@@ -47,7 +45,6 @@ function setDegradedState(reason, transient = false) {
 }
 
 function clearDegradedState() {
-    retryable = false;
     degradedReason = null;
     hasWarnedForCurrentReason = false;
 }
@@ -59,22 +56,34 @@ async function initialize(paths) {
     emoticonLibraryPath = path.join(paths.APP_DATA_ROOT_IN_PROJECT, 'emoticon_library.json');
 }
 
+// Only replay this idempotent lookup, under the original paired authority.
+async function readPairedCatalog(access) {
+    let response;
+    try {
+        response = await pairedApps.request('/emojis/list');
+        if (![502,503,504].includes(response.status) || !access) return response;
+        await response.body?.cancel();
+    } catch (error) {
+        const code = error?.cause?.code ?? error?.code;
+        if (!access || response || !['ECONNRESET','ECONNREFUSED','ETIMEDOUT','ENETUNREACH',
+            'UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET'].includes(code)) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 300));
+    access.assertCurrent();
+    if (await pairedApps.session() !== access) throw Error('CORE_CONNECTION_CHANGED');
+    access.assertCurrent();
+    return pairedApps.request('/emojis/list');
+}
+
 async function generateEmoticonLibrary() {
     console.log('[EmoticonFixer] Starting to generate emoticon library...');
 
     try {
         const paired = await pairedApps?.configured();
         let response, baseUrl, fileKey;
+        const access = paired ? await pairedApps.session?.() : null;
         if (paired) {
-            try {
-                response = await pairedApps.request('/emojis/list');
-            } catch (error) {
-                // Retry transport loss only, not an authentication or owner change.
-                const transient = error instanceof TypeError || error?.name === 'TimeoutError' ||
-                    ['ECONNRESET','ECONNREFUSED','ETIMEDOUT','ENETUNREACH'].includes(error?.code);
-                setDegradedState('paired catalog request failed', transient);
-                return [];
-            }
+            response = await readPairedCatalog(access);
         } else {
             const settings = await fs.readJson(settingsFilePath);
             const vcpServerUrl = settings.vcpServerUrl;
@@ -118,11 +127,12 @@ async function generateEmoticonLibrary() {
             const authHint = response.status === 401 || response.status === 403
                 ? ' (admin auth required, please login in Forum page)'
                 : '';
-            setDegradedState(`failed to fetch emoji list: HTTP ${response.status}${authHint}`, response.status >= 500);
+            setDegradedState(`failed to fetch emoji list: HTTP ${response.status}${authHint}`);
             return [];
         }
 
         const payload = await response.json();
+        access?.assertCurrent();
         if (!payload?.success || !payload?.data || typeof payload.data !== 'object') {
             setDegradedState('invalid emoji list response payload');
             return [];
@@ -192,7 +202,7 @@ function setupEmoticonHandlers() {
     ipcMain.handle('get-emoticon-library', async (_event, mode) => {
         const rows = await loadLibrary();
         // Legacy callers always receive an array. Never send diagnostic text.
-        if (mode === 'retry-status' && !rows.length && degradedReason) return { retryable };
+        if (mode === 'retry-status' && !rows.length && degradedReason) return { unavailable: true };
         return rows;
     });
     ipcMain.on('regenerate-emoticon-library', () => loadLibrary(true));

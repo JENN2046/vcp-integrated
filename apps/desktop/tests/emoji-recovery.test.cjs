@@ -4,15 +4,16 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 
-function fixture(request) {
+function fixture(request, paired) {
     const handlers=new Map(), ipcMain={handle:(k,h)=>handlers.set(k,h),on:(k,h)=>handlers.set(k,h)};
     const filename=require.resolve('../modules/ipc/emoticonHandlers');
     const load=require('node:module').createRequire(filename), mod={exports:{}};
     const init=vm.runInThisContext('(function(require,module){'+fs.readFileSync(filename,'utf8')+'\n})');
     init(id=>id==='electron'?{ipcMain}:load(id),mod);
     let configured=true;
+    const access={assertCurrent(){if(!configured)throw Error('CORE_CONNECTION_CHANGED')}};
     mod.exports.initialize({APP_DATA_ROOT_IN_PROJECT:__dirname,
-        protocol:{handle:(k,h)=>handlers.set(k,h)},pairedApps:{configured:async()=>configured,request}});
+        protocol:{handle:(k,h)=>handlers.set(k,h)},pairedApps:paired ?? {session:async()=>access,configured:async()=>configured,request}});
     mod.exports.setupEmoticonHandlers();
     return {get:handlers.get('get-emoticon-library'),image:handlers.get('vcp-emoji'),disconnect(){configured=false}};
 }
@@ -27,7 +28,7 @@ test('paired image distinguishes missing, unavailable and invalid without forwar
             'Content-Type':status==='ok'?'image/png':'text/plain','X-Internal':'private'}});
     });
     const [row]=await api.get();
-    for (const [input,expected] of [[404,404],[401,404],[403,404],[503,503],['offline',503],[200,502],['ok',200]]) {
+    for (const [input,expected] of [[404,404],[401,404],[403,404],[429,503],[503,503],['offline',503],[200,502],['ok',200]]) {
         status=input;
         const res=await api.image(row);
         assert.equal(res.status,expected);
@@ -38,7 +39,7 @@ test('paired image distinguishes missing, unavailable and invalid without forwar
     assert.equal((await api.image({url:'vcp-emoji://paired/unknown'})).status,404);
     api.disconnect();
     assert.equal((await api.image(row)).status,404);
-    assert.equal(calls,7);
+    assert.equal(calls,8);
 });
 
 const entry=require('../preloads/api/emoticons').api.getEmoticonLibrary;
@@ -56,7 +57,7 @@ test('same pending chat image recovers through preload and IPC with one coalesce
     const {createImageHandler}=await import('../modules/renderer/imageHandler.js');
     let calls=0;
     const api=transport(fixture(async()=>{
-        if(++calls===1)throw new TypeError('synthetic offline');
+        if(++calls===1)throw new TypeError('synthetic offline',{cause:{code:'ECONNRESET'}});
         return catalog();
     }));
     const owner=await fixer(),ready=owner.initialize(api);
@@ -127,4 +128,63 @@ test('a paired owner change is not replayed and legacy readers keep array shape'
     assert.equal(calls,1);
     assert.deepEqual(await api.getEmoticonLibrary(),[]);
     assert.equal(calls,2);
+});
+
+test('ordinary TypeError is not a transport failure',async()=>{
+    let calls=0;
+    const api=transport(fixture(async()=>{calls++;throw new TypeError('bad option')}));
+    const owner=await fixer();
+    await owner.initialize(api);
+    assert.equal(calls,1);
+    assert.deepEqual(owner.snapshot(),[]);
+});
+
+test('disconnect during backoff prevents replay and index publication',async()=>{
+    let calls=0;
+    const first=Promise.withResolvers();
+    const endpoint=fixture(async()=>{
+        if(++calls===1){
+            first.resolve();
+            return new Response(null,{status:503});
+        }
+        return catalog();
+    });
+    const owner=await fixer();
+    const ready=owner.initialize(transport(endpoint));
+    await first.promise;
+    await new Promise(resolve=>setTimeout(resolve,30));
+    endpoint.disconnect();
+    await ready;
+    assert.equal(calls,1);
+    assert.deepEqual(owner.snapshot(),[]);
+});
+
+test('revocation while reading retry body prevents stale publication',async()=>{
+    let calls=0;
+    const endpoint=fixture(async()=>{
+        if(++calls===1)return new Response(null,{status:503});
+        return {ok:true,async json(){endpoint.disconnect();return {success:true,data:{common:['old.png']}}}};
+    });
+    const owner=await fixer();
+    await owner.initialize(transport(endpoint));
+    assert.equal(calls,2);
+    assert.deepEqual(owner.snapshot(),[]);
+});
+
+test('real paired client rejects changed owner even when both origins match',async()=>{
+    const {createPairedApps}=require('../modules/services/pairedDesktopApps.cjs');
+    const origin='https://fixture.invalid';
+    const runtime=()=>({getNativeWsAccess:()=>({origin}),async beginPairedAdmin(){
+        return {origin,assertCurrent(){},cookie:'fixture',csrf:'fixture',expiresAt:Date.now()+60000};
+    }});
+    let current=runtime(),calls=0;
+    const paired=createPairedApps({runtime:()=>current,fetchImpl:async()=>{
+        calls++;
+        setTimeout(()=>{current=runtime()},30);
+        return new Response(null,{status:503});
+    }});
+    const owner=await fixer();
+    await owner.initialize(transport(fixture(null,paired)));
+    assert.equal(calls,1);
+    assert.deepEqual(owner.snapshot(),[]);
 });
