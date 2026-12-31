@@ -202,3 +202,43 @@ test('the management weather endpoint refuses expired data and serves fresh norm
   assert.equal(fresh.status, 200);
   assert.equal((await fresh.json()).now.temp, '0');
 });
+
+// City dates can be ahead of or behind UTC. All requests stay on loopback.
+test('QWeather uses the city calendar date for both moon and sun', async t => {
+  const https = require('node:https');
+  const options = { WeatherProvider: 'qweather', WeatherUrl: 'fixture.invalid', WeatherKey: 'fixture', VarCity: 'Fixture' };
+  for (const [name, value] of Object.entries(options)) {
+    const previous = process.env[name];
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+    process.env[name] = value;
+  }
+  t.mock.method(fs, 'readFile', async () => { throw Object.assign(new Error('no cache'), { code: 'ENOENT' }); });
+  t.mock.method(fs, 'appendFile', async () => {});
+  t.mock.method(fs, 'writeFile', async () => {});
+  t.mock.method(fs, 'rename', async () => {});
+  let dates;
+  let city;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname.includes('/astronomy/')) dates[url.pathname.split('/').pop()] = url.searchParams.get('date');
+    res.end(JSON.stringify({ code: '200', location: [city], now: { obsTime: new Date().toISOString(), text: 'clear' },
+      moonPhase: [{ name: 'test' }], hourly: [], daily: [], warning: [] }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  t.mock.method(https, 'request', url => http.request({
+    host: '127.0.0.1', port: server.address().port, path: new URL(url).pathname + new URL(url).search,
+  }));
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  for (const [tz, utcOffset, instant, expected] of [
+    ['Asia/Shanghai', '+08:00', '2026-12-31T16:15:00Z', '20270101'],
+    ['America/Los_Angeles', '-08:00', '2027-01-01T07:45:00Z', '20261231'],
+  ]) {
+    dates = {};
+    city = { name: 'Fixture', id: '123', lat: '30', lon: '112', tz, utcOffset };
+    t.mock.timers.setTime(Date.parse(instant));
+    await require('./weather-reporter').fetchAndCacheWeather();
+    assert.equal(dates['solar-elevation-angle'], expected);
+    assert.equal(dates.moon, expected);
+  }
+});
