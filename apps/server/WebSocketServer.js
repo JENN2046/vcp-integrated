@@ -1503,6 +1503,8 @@ function coreDesktopStatus(target, deviceId) {
     const state = server ? (validUntil && now >= validUntil ? 'expired' : 'online')
         : seen ? 'disconnected' : 'unknown';
     return { deviceId, observedAt: now, state,
+        heartbeat: !desktopHeartbeatMs ? 'disabled' : !server ? 'unknown' :
+            state === 'expired' ? 'expired' : seen.lastHeartbeat ? 'fresh' : 'awaiting',
         basis: matches.length > 1 ? 'ambiguous' : server ? 'authenticated_socket' : seen ? 'closed' : 'unobserved',
         connectedAt: seen?.connectedAt ?? null, lastHeartbeat: seen?.lastHeartbeat ?? null,
         validUntil: server ? validUntil : null,

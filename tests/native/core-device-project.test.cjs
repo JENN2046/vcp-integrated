@@ -219,6 +219,7 @@ test('a paired project peer coexists with the private host and cannot cross devi
         assert.equal(row.state,'online');
         assert.deepEqual(row.routes,[{tool:selectedA,ready:true}]);
         assert.equal(row.validUntil,null,'heartbeat disabled');
+        assert.equal(row.heartbeat,'disabled');
         assert.equal(dispatch.length,before);
         assert.doesNotMatch(query.processToolCall({mode:'devices',deviceId:'absent'}),/deviceId/);
         const answers=await Promise.all([call(scope,selectedA),call(scope,selectedB)]);
@@ -507,6 +508,58 @@ test('a paired project peer coexists with the private host and cannot cross devi
             await forge.cleanup();
         }
     });
+});
+
+test('paired presence distinguishes transport, heartbeat, registration, replacement and Core restart',async t=>{
+    const hub=require(BOX+'/WebSocketServer');
+    const {chat,pluginManager:pm}=host(await localProvider(t),{webSocketServer:hub});
+    pm.setWebSocketServer(hub);
+    const f=await coreFixture(t,chat,{jevService:null});
+    const start=()=>{
+        hub.initialize(f.server,{coreWsAccess:f.core.remote,vcpKey:'fixture-only',heartbeatEnabled:true,heartbeatIntervalMs:1000});
+        hub.setPluginManager(pm);
+    };
+    start();
+    t.after(()=>hub.shutdown());
+    const pair=await f.pair('desktop',['read','execute','distributed-node']);
+    const headers={authorization:'Bearer '+pair.token,'x-vcp-core-storage-id':f.core.store.storageId};
+    const target={workspace:'personal',storageId:f.core.store.storageId,deviceId:pair.deviceId};
+    const status=()=>hub.coreDesktopStatus(target,pair.deviceId);
+    const open=async()=>{
+        const ticket=await (await f.request('/core/api/personal/ws-ticket',{headers,body:{channel:'distributed'}})).json();
+        const socket=new (require(BOX+'/node_modules/ws'))(f.endpoint.replace('https:','wss:')+ticket.wsPath,{
+            ca:f.certificate,headers:{Origin:f.endpoint,'X-VCP-WS-Ticket':ticket.ticket}});
+        await once(socket,'open');
+        t.after(()=>socket.terminate());
+        return socket;
+    };
+    assert.equal(status().state,'unknown');
+    const first=await open();
+    assert.equal(status().state,'online');
+    assert.equal(status().registered,false);
+    await wait(()=>status().lastHeartbeat!==null,'authenticated pong');
+    const live=status();
+    assert.equal(live.heartbeat,'fresh');
+    assert.equal(live.validUntil,live.lastHeartbeat+2000);
+    const clock=t.mock.method(Date,'now',()=>live.validUntil+1);
+    try {
+        assert.equal(status().state,'expired');
+        assert.equal(status().heartbeat,'expired');
+    } finally {clock.mock.restore();}
+    await wait(()=>status().lastHeartbeat>live.lastHeartbeat,'next pong');
+    assert.equal(status().heartbeat,'fresh');
+    const closed=once(first,'close');
+    const second=await open();
+    assert.equal((await closed)[0],4408,'overlap retires the prior socket');
+    assert.equal(status().state,'online');
+    second.close();await once(second,'close');
+    await wait(()=>status().state==='disconnected','disconnect');
+    await hub.shutdown();
+    await f.restart();
+    start();
+    assert.equal(status().state,'unknown');
+    assert.equal(status().lastHeartbeat,null);
+    assert.equal(status().connectedAt,null);
 });
 
 test('active workspace status crosses an announced route without selecting a root or divulging names',async()=>{
