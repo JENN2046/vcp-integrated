@@ -3,13 +3,13 @@
   "displayName": "插件指令查询",
   "version": "1.0.0",
   "author": "VCP",
-  "description": "只读查询说明。mode=list 可按 keyword 找工具，targetTools 可批量查询，mode=inf 看紧凑参数。targetTool 指定插件，detail=index 查目录，detail=full 查全文，targetCommand 查单项。",
+  "description": "只读查询说明。mode=project 核对本轮工程入口及命令。mode=devices 查询本轮授权设备，可选 deviceId、targetTool 只读预检，不派发。mode=list 可按 keyword 找工具，targetTools 可批量查询，mode=inf 看紧凑参数。targetTool 指定插件，detail=index 查目录，detail=full 查全文，targetCommand 查单项。",
   "pluginType": "hybridservice",
   "entryPoint": { "script": "index.js" },
   "communication": { "protocol": "direct" },
   "capabilities": { "invocationCommands": [{
     "commandIdentifier": "ToolQuery",
-    "description": "mode=list 按 keyword 搜索本轮目录，origin 可选 local 或 distributed。targetTools 用逗号分隔或数组，最多 25 项。mode=inf 看精简参数，mode=full 查全文。targetTool 为插件名或 JEV 别名。默认长说明先列指令目录，短说明和单指令直接返回用法。已知指令名时加 targetCommand，只查该指令的参数与示例。省略 targetCommand 时可传 detail=index 只列名称或 detail=full 查看完整说明。无需 command，不执行目标。",
+    "description": "委托前和受托后分别用 mode=project 只读核对自身工程入口，普通咨询不继承调用方设备。mode=devices 仅本人配对会话查询授权设备；可传稳定 deviceId 和 targetTool 查看本轮工具名与连接状态，使用返回的完整工具名，执行时可附 targetDeviceId 约束本次目标；不按显示名选择。未返回工具不代表设备关机。mode=list 按 keyword 搜索本轮目录，origin 可选 local 或 distributed。targetTools 用逗号分隔或数组，最多 25 项。mode=inf 看精简参数，mode=full 查全文。targetTool 为插件名或 JEV 别名。默认长说明先列指令目录，短说明和单指令直接返回用法。已知指令名时加 targetCommand，只查该指令的参数与示例。省略 targetCommand 时可传 detail=index 只列名称或 detail=full 查看完整说明。无需 command，不执行目标。",
     "example": "{\"tool_name\":\"ToolQuery\",\"targetTool\":\"DailyNote\",\"detail\":\"index\"}"
   }] }
 }
