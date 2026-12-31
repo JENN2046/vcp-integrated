@@ -11,17 +11,21 @@ let emptyUntil = 0;
 let pairedApps;
 async function pairedImage({ url }) {
     const entry = emoticonLibrary.find(item => item.url === url);
-    if (entry && await pairedApps?.configured()) {
-        try {
-            const file = encodeURIComponent(entry.category + '/' + entry.filename);
-            const res = await pairedApps.request('/emojis/file?path=' + file);
-            const type = res.headers.get('content-type')?.split(';')[0];
-            if (res.ok && /^image\/(png|gif|jpeg|webp|avif)$/i.test(type))
-                return new Response(res.body, {headers:{'Content-Type': type, 'Cache-Control':'no-store'}});
-            await res.body?.cancel();
-        } catch {}
-    }
-    return new Response(null, {status:404});
+    const failure = status => new Response(null, {status, headers:{'Cache-Control':'no-store'}});
+    if (!entry) return failure(404);
+    try {
+        if (!await pairedApps?.configured()) return failure(404);
+        const file = encodeURIComponent(entry.category + '/' + entry.filename);
+        const res = await pairedApps.request('/emojis/file?path=' + file);
+        const type = res.headers.get('content-type')?.split(';')[0];
+        if (res.ok && res.body && /^image\/(png|gif|jpeg|webp|avif)$/i.test(type))
+            return new Response(res.body, {headers:{'Content-Type': type, 'Cache-Control':'no-store'}});
+        // Do not expose upstream authorization, body or response headers.
+        const status = [401,403,404].includes(res.status) ? 404 :
+            res.status >= 500 || res.status === 429 ? 503 : 502;
+        try { await res.body?.cancel(); } catch { /* preserve the response classification */ }
+        return failure(status);
+    } catch { return failure(503); }
 }
 let settingsFilePath;
 let emoticonLibraryPath;
@@ -52,14 +56,34 @@ async function initialize(paths) {
     emoticonLibraryPath = path.join(paths.APP_DATA_ROOT_IN_PROJECT, 'emoticon_library.json');
 }
 
+// Only replay this idempotent lookup, under the original paired authority.
+async function readPairedCatalog(access) {
+    let response;
+    try {
+        response = await pairedApps.request('/emojis/list');
+        if (![502,503,504].includes(response.status) || !access) return response;
+        await response.body?.cancel();
+    } catch (error) {
+        const code = error?.cause?.code ?? error?.code;
+        if (!access || response || !['ECONNRESET','ECONNREFUSED','ETIMEDOUT','ENETUNREACH',
+            'UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET'].includes(code)) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 300));
+    access.assertCurrent();
+    if (await pairedApps.session() !== access) throw Error('CORE_CONNECTION_CHANGED');
+    access.assertCurrent();
+    return pairedApps.request('/emojis/list');
+}
+
 async function generateEmoticonLibrary() {
     console.log('[EmoticonFixer] Starting to generate emoticon library...');
 
     try {
         const paired = await pairedApps?.configured();
         let response, baseUrl, fileKey;
+        const access = paired ? await pairedApps.session?.() : null;
         if (paired) {
-            response = await pairedApps.request('/emojis/list');
+            response = await readPairedCatalog(access);
         } else {
             const settings = await fs.readJson(settingsFilePath);
             const vcpServerUrl = settings.vcpServerUrl;
@@ -108,6 +132,7 @@ async function generateEmoticonLibrary() {
         }
 
         const payload = await response.json();
+        access?.assertCurrent();
         if (!payload?.success || !payload?.data || typeof payload.data !== 'object') {
             setDegradedState('invalid emoji list response payload');
             return [];
@@ -174,7 +199,12 @@ function setupEmoticonHandlers() {
     else pairedApps.configured().then(paired => { if (!paired) return loadLibrary(true); })
         .catch(() => setDegradedState('Core connection unavailable'));
 
-    ipcMain.handle('get-emoticon-library', () => loadLibrary());
+    ipcMain.handle('get-emoticon-library', async (_event, mode) => {
+        const rows = await loadLibrary();
+        // Legacy callers always receive an array. Never send diagnostic text.
+        if (mode === 'retry-status' && !rows.length && degradedReason) return { unavailable: true };
+        return rows;
+    });
     ipcMain.on('regenerate-emoticon-library', () => loadLibrary(true));
 }
 

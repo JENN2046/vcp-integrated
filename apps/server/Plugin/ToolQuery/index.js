@@ -25,7 +25,7 @@ exports.assertCoreAuthority = args => {
         return {access:'read',catalog:session.toolScope.plugins};
     if (!execution.readOnlyNow()) return;
     const allowed = ['targetTool','toolName','toolname','targetCommand','detail','maid','valet',
-        'targetTools','mode','keyword','query','origin'];
+        'targetTools','mode','keyword','query','origin','deviceId'];
     if (['list','catalog','inf','full'].includes(args?.command)) allowed.push('command');
     const batch = args?.targetTools;
     if (execution.currentDelegation() || execution.currentResearch() ||
@@ -81,7 +81,7 @@ function normalizeTargetList(targetTools, fallbackInput) {
     return [];
 }
 
-exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, detail, targetTools, mode, keyword, query, origin, command }) => {
+exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, detail, targetTools, mode, keyword, query, origin, command, deviceId }) => {
     require('../../modules/toolQueryDiagnostics').count('plugin_enter');
     const input = targetTool ?? toolName ?? toolname;
     const session=require('../../modules/requestExecutionContext').currentResearch();
@@ -91,6 +91,8 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
     // A personal discovery request with no target is a request for this
     // turn's directory. No host action is performed by a help lookup.
     const format=String(mode??command??'').trim().toLowerCase();
+    if (format === 'devices') return desktopReport(plugins, deviceId, input);
+    if (format === 'project') return projectReport(plugins);
     if(format==='list'||format==='catalog'||(!input && !targetTools && !targetCommand)){
         return compileInfCatalog(plugins.values(),{keyword:keyword??query??input,origin});
     }
@@ -106,6 +108,57 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
     }
     return render(input);
 };
+
+// The caller sees only its own scoped routes. No lookup of other agents' grants.
+function projectReport(plugins) {
+    const execution = require('../../modules/requestExecutionContext');
+    const routes = [];
+    if (execution.isCoreTurn()) {
+        for (const [key, manifest] of plugins) {
+            if (!/^ProjectForge(?:__node_[a-f0-9]{16})?$/.test(key) || manifest.documentationOnly) continue;
+            const desktop = manifest.isDistributed === true;
+            routes.push({tool:key, kind:desktop ? 'desktop' : 'host',
+                platform:desktop ? manifest.platform ?? null : null,
+                commands:(Array.isArray(manifest.capabilities?.invocationCommands) ? manifest.capabilities.invocationCommands : [])
+                    .map(c=>c?.command ?? c?.commandIdentifier).filter(v=>typeof v==='string')});
+        }
+    }
+    return JSON.stringify({preflightOnly:true, routes, guidance:routes.length
+        ? '仅表示本轮工具入口，不保证具体工程可读写。普通委托不继承设备，受托者须核对自己的入口，并原样使用 routes[].tool 完整工具名。独属工程邀请须另行接受。'
+        : '本轮没有可用工程入口，未发起工程读取。请核对受托者自身设备授权或独属工程邀请。'});
+}
+
+function desktopReport(plugins, deviceId, tool) {
+    const execution = require('../../modules/requestExecutionContext');
+    const target = execution.currentToolTarget();
+    const authority = execution.currentCoreNativeAuthority();
+    const hub = manager.webSocketServer;
+    const unavailable = '设备未获授权或不可用，未执行目标。';
+    if (!execution.isPrivateOwnerTurn() || !execution.currentCoreClientKind() ||
+        execution.currentDelegation() || execution.currentResearch() || execution.isInlineAssistant() ||
+        execution.isAssistantRound() || !authority?.agentId || !target?.storageId || !hub?.coreDesktopStatus)
+        return unavailable;
+    authority.beginResourceRead?.();
+    const allowed = authority.desktopTargets?.() ?? (target.deviceId ? [target.deviceId] : []);
+    const rows = [];
+    for (const id of new Set(allowed)) {
+        if (deviceId !== undefined && deviceId !== id) continue;
+        const row = hub.coreDesktopStatus(target,id);
+        if (!row) continue;
+        const live = hub.getCoreDesktopManifests({...target,deviceId:id});
+        const routes = [];
+        for (const [key, view] of plugins) {
+            if (!view.isDistributed || view.documentationOnly || !view.registrationId) continue;
+            const name = key.replace(/__node_[a-f0-9]{16}$/, '');
+            if (tool && tool !== key && tool !== name) continue;
+            const manifest = live?.get(name);
+            if (manifest?.registrationId !== view.registrationId) continue;
+            routes.push({tool:key,ready:row.state === 'online' && !manager.toolAvailability?.(manifest)?.issue});
+        }
+        rows.push({...row, deviceAuthorized:true, routes});
+    }
+    return rows.length ? JSON.stringify({preflightOnly:true,devices:rows}) : unavailable;
+}
 
 function renderSingle(plugins,input,targetCommand,detail,compact){
     const names = jev.queryToolNames(input.trim(), plugins);
