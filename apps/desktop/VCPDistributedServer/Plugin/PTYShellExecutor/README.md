@@ -28,8 +28,8 @@
 
 | 指令名称 | 必需参数 | 可选参数 | 功能描述 |
 |---|---|---|---|
-| **ExecutePowerShell / execute** | `command` | `requireAdmin`, `newSession`, `terminalTarget` | 同步执行命令，支持持久目录保留与原子回执 |
-| **StartInteractive** | `command` | `newSession`, `terminalTarget` | 启动交互式 TUI 程序并锁定会话 |
+| **ExecuteCommand / ExecutePowerShell** | `script` 或 `powershell`（别名不切换解释器） | `requireAdmin`, `newSession`, `terminalTarget` | 同步执行命令，支持持久目录保留与原子回执 |
+| **StartInteractive** | `powershell`（旧格式为 `action=startinteractive` 加 `command` 文本） | `newSession`, `terminalTarget` | 启动交互式 TUI 程序并锁定会话 |
 | **SendInteractiveKey** | `key` | `terminalTarget` | 发送原生终端按键（如 enter, up, ctrl+c*2） |
 | **PasteInteractiveText** | `text` | `submit`, `terminalTarget` | 通过 Bracketed Paste 协议无损注入文本 |
 | **RunInteractiveSequence** | 步骤编号 | `terminalTarget` | 编排 commandN, waitN, keyN, pasteN, queryVisibleN |
