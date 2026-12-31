@@ -332,14 +332,13 @@ async function getWeatherWarning(latitude, longitude, weatherKey, weatherUrl) {
 }
 
 // Function to get Moon Phase from City ID
-async function getMoonPhase(cityId, weatherKey, weatherUrl) {
+async function getMoonPhase(cityId, weatherKey, weatherUrl, date) {
   if (!cityId || !weatherKey || !weatherUrl) {
     console.error('[WeatherReporter] City ID, Weather Key or Weather URL is missing for getMoonPhase.');
     return { success: false, data: null, error: new Error('Missing parameters for getMoonPhase.') };
   }
 
-  const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const moonPhaseUrlEndpoint = `https://${weatherUrl}/v7/astronomy/moon?location=${cityId}&date=${today}&key=${weatherKey}`;
+  const moonPhaseUrlEndpoint = `https://${weatherUrl}/v7/astronomy/moon?location=${cityId}&date=${date}&key=${weatherKey}`;
 
   try {
     console.error(`[WeatherReporter] Fetching moon phase for city ID: ${cityId}`);
@@ -560,7 +559,7 @@ async function fetchQWeather() {
 
   const { id: cityId, lat: latitude, lon: longitude, alt: altitude = '50', tz: timezoneName, utcOffset } = cityInfo;
 
-  // Prepare params for solar angle
+  // Use the same city-local day for both astronomy requests.
   const now = new Date();
   // Use 'sv-SE' format which is 'YYYY-MM-DD HH:mm:ss' and easy to parse
   const localTimeStr = now.toLocaleString('sv-SE', { timeZone: timezoneName });
@@ -575,7 +574,7 @@ async function fetchQWeather() {
     get24HourForecast(cityId, weatherKey, weatherUrl),
     getWeatherWarning(latitude, longitude, weatherKey, weatherUrl),
     getNDayForecast(cityId, weatherKey, weatherUrl, forecastDays),
-    getMoonPhase(cityId, weatherKey, weatherUrl),
+    getMoonPhase(cityId, weatherKey, weatherUrl, date),
   ]);
   const results = [nowResult, hourlyResult, forecastResult, warningResult, airQualityResult, solarAngleResult, moonResult];
   lastError = results.find(r => !r.success)?.error || null;
