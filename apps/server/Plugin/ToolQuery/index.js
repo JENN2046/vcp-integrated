@@ -119,12 +119,12 @@ function projectReport(plugins) {
             const desktop = manifest.isDistributed === true;
             routes.push({tool:key, kind:desktop ? 'desktop' : 'host',
                 platform:desktop ? manifest.platform ?? null : null,
-                commands:(manifest.capabilities?.invocationCommands ?? [])
-                    .map(c=>c.command ?? c.commandIdentifier).filter(v=>typeof v==='string')});
+                commands:(Array.isArray(manifest.capabilities?.invocationCommands) ? manifest.capabilities.invocationCommands : [])
+                    .map(c=>c?.command ?? c?.commandIdentifier).filter(v=>typeof v==='string')});
         }
     }
     return JSON.stringify({preflightOnly:true, routes, guidance:routes.length
-        ? '仅表示本轮工具入口，不保证具体工程可读写。普通委托不继承设备，受托者须核对自己的入口。独属工程邀请须另行接受。'
+        ? '仅表示本轮工具入口，不保证具体工程可读写。普通委托不继承设备，受托者须核对自己的入口，并原样使用 routes[].tool 完整工具名。独属工程邀请须另行接受。'
         : '本轮没有可用工程入口，未发起工程读取。请核对受托者自身设备授权或独属工程邀请。'});
 }
 

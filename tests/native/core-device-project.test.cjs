@@ -422,7 +422,7 @@ test('a paired project peer coexists with the private host and cannot cross devi
         });
         assert.deepEqual(dispatch.slice(count),['A']);
     });
-    await t.test('one ordinary ProjectForge project across authorized agents, no grant from created_by or maid',async()=>{
+    await t.test('one ordinary ProjectForge project across authorized agents, no grant from created_by or maid',async projectTest=>{
         const forge=require(CHAT+'/VCPDistributedServer/Plugin/ProjectForge/ProjectForgeService');
         const root=fs.mkdtempSync(f.root+'/ordinary-');
         const workspace={id:'shared',alias:'shared',enabled:true,path:root};
@@ -475,6 +475,73 @@ test('a paired project peer coexists with the private host and cannot cross devi
             const file=root+'/sample.js';
             await invoke('Alpha','CreateFile',{projectId,path:'sample.js',content:source});
             assert.equal(fs.readFileSync(file,'utf8'),source);
+            await projectTest.test('ordinary asynchronous AA discovers and reads the shared project only with its own live grant',async child=>{
+                const previous=process.env.AA_NATIVE_STATE_DIR;
+                const dir=fs.mkdtempSync(f.root+'/aa-');
+                process.env.AA_NATIVE_STATE_DIR=dir;
+                child.after(()=>{
+                    if(previous===undefined)delete process.env.AA_NATIVE_STATE_DIR;
+                    else process.env.AA_NATIVE_STATE_DIR=previous;
+                });
+                const model='isolated-child';
+                fs.writeFileSync(dir+'/config.json',JSON.stringify({delegationMaxRounds:2,delegationTimeout:60000,
+                    agents:[{baseName:'SHARED',modelId:model,chineseName:'SharedReader',systemPrompt:'Read fixture only.'}]}));
+                const assistant=require(BOX+'/Plugin/AgentAssistant/AgentAssistant');
+                pm.plugins.set('AgentAssistant',{name:'AgentAssistant',pluginType:'hybridservice',communication:{protocol:'direct'}});
+                pm.serviceModules.set('AgentAssistant',{module:assistant});
+                pm.plugins.set('ToolQuery',JSON.parse(fs.readFileSync(BOX+'/Plugin/ToolQuery/plugin-manifest.json.block')));
+                pm.serviceModules.set('ToolQuery',{module:query});
+                assistant.initialize({PORT:new URL(f.endpoint).port,Key:'fixture-only'},{});
+                const original=JSON.parse(fs.readFileSync(f.directory+'/native-capability-grants.json')).agents;
+                child.after(()=>{
+                    assistant.shutdown();
+                    for(const name of ['AgentAssistant','ToolQuery']){
+                        pm.plugins.delete(name);
+                        pm.serviceModules.delete(name);
+                    }
+                    write(original);
+                });
+                const block=params=>['<<<[TOOL_REQUEST]>>>',Object.entries(params).map(([k,v])=>k+':「始」'+v+'「末」').join(',\n'),
+                    '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+                for(const revoke of [false,true]){
+                    write({...original,'aa:SHARED':{'distributed-node':[a.target.deviceId]}});
+                    const topic=await f.define({ownerId:'Beta',topicId:randomUUID(),config:{name:'Beta',model:'synthetic',systemPrompt:'{{VCPDynamicTools}}',streamOutput:false}});
+                    let parent=0;
+                    const rounds=[],prior=results.length;
+                    provider.setReply((body,res)=>{
+                        let content;
+                        if(body.model!==model)content=parent++?'done':block({tool_name:'AgentAssistant',agent_name:'SharedReader',
+                            task_delegation:'true',prompt:'Read the synthetic project.'});
+                        else{
+                            rounds.push(JSON.stringify(body.messages));
+                            if(rounds.length===1)content=block({tool_name:'ToolQuery',mode:'project'});
+                            else if(rounds.length===2){
+                                if(revoke)write(original);
+                                const route=rounds[1].match(/ProjectForge__node_[a-f0-9]{16}/)?.[0];
+                                content=block({tool_name:route,command:'ReadCode',projectId,path:'sample.js',maid:'SharedReader',reason:'fixture'});
+                            }else content='[[Flowlock::Complete]]\nFinished.';
+                        }
+                        res.end(JSON.stringify({choices:[{message:{role:'assistant',content},finish_reason:'stop'}]}));
+                    });
+                    const response=await f.request('/core/api/personal/'+topic.key+'/send',{headers:a.headers,
+                        body:{requestId:randomUUID(),text:'Delegate reading.'}});
+                    assert.equal(response.status,202);
+                    const work=await response.json();
+                    const task=()=>f.core.store.db.prepare('SELECT state FROM core_aa_tasks WHERE work_id=?').get(work.id);
+                    await wait(()=>['completed','failed','review_required'].includes(task()?.state),'async read');
+                    assert.match(rounds[1],/ReadCode/);
+                    assert.match(rounds[1],/ProjectForge__node_[a-f0-9]{16}/);
+                    assert.equal(results.length,prior+Number(!revoke));
+                    if(!revoke){
+                        assert.equal(task().state,'completed');
+                        assert.match(rounds[2],/const value = 17/);
+                    }else {
+                        assert.ok(task().state==='failed'||rounds.length>=3);
+                        assert.doesNotMatch(JSON.stringify(rounds),/const value = 17/);
+                    }
+                    assert.doesNotMatch(JSON.stringify(rounds),/Alpha-private-input/);
+                }
+            });
             const edit={projectId,path:'sample.js',target:'17',content:'29',
                 expectedHash:require('node:crypto').createHash('sha256').update(source).digest('hex')};
             await invoke('Gamma','EditCode',{...edit,maid:'Alpha'},false);
