@@ -20,6 +20,7 @@ async function configureBuildAbout(app, runtime = process) {
         app.setAboutPanelOptions(runtime.platform === 'darwin'
             ? {version: shortId}
             : {applicationVersion: manifest.appVersion + ' · ' + shortId});
+        return shortId;
     } catch {
         // Keep Electron's native version display on unsupported or incomplete builds.
     }

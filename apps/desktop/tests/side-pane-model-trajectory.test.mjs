@@ -697,3 +697,18 @@ test('background statistics explain why there is no transcript',async()=>{
     assert.doesNotMatch(view.textContent,/没有记录到内容|其他桌面/);
     handle.dispose();
 });
+
+test('protected main calls and unmarked historical calls are distinct without guessing why',async()=>{
+    const recs=[true,false].map((protectedCall,i)=>({
+        ...records()[0],id:'status'+i,source:{kind:'main',...(protectedCall && {metadataOnly:true})},
+        request:{messages:[]},response:{usage:{inputTokens:15,outputTokens:3},finishReason:'stop'}
+    }));
+    const {provider,view}=makeEnv({recs});
+    const handle=await provider.mountTab({id:'model-trajectory:main'},view);
+    try {
+        assert.equal(view.querySelectorAll('.side-traj-call-note').length,1);
+        assert.match(view.querySelector('.side-traj-call-note').textContent,/受保护.*省略/);
+        assert.match(view.querySelector('.side-traj-call-empty').textContent,/原因未知/);
+        assert.match(view.textContent,/IN 15/);
+    } finally { handle.dispose(); }
+});

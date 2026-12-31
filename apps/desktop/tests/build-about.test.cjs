@@ -50,3 +50,20 @@ test('missing, malformed, mismatched or development builds preserve native defau
     await configureBuildAbout({...app,setAboutPanelOptions(){throw Error('unsupported')}},runtime);
     assert.deepEqual(calls,[]);
 });
+
+test('tool registration reports the installed About revision and drops it if unknown',async t=>{
+    const {app,runtime,write,calls}=await fixture(t);
+    const source=await fs.readFile(path.join(__dirname,'../VCPDistributedServer/VCPDistributedServer.js'),'utf8');
+    const method=source.slice(source.indexOf('    registerTools() {'),source.indexOf('    async reportIPAddress('));
+    const manager={getAllPluginManifests:()=>[{name:'Fixture'}],getServiceModule:()=>null};
+    const register=Function('pluginManager','return ({'+method+'}).registerTools')(manager);
+    const frames=[];
+    for (const id of ['a'.repeat(40),'c'.repeat(40),'invalid']) {
+        await write({buildId:id});
+        const buildId=await configureBuildAbout(app,runtime);
+        const owner={buildId,sendMessage:frame=>frames.push(frame.data.capabilities.buildId)};
+        register.call(owner);
+        register.call(owner);
+    }
+    assert.deepEqual(frames,[calls[0].version,calls[0].version,calls[1].version,calls[1].version,undefined,undefined]);
+});

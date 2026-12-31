@@ -49,9 +49,9 @@ test('a paired project peer coexists with the private host and cannot cross devi
             socket.send(JSON.stringify({type:'tool_result',data:{requestId:frame.data.requestId,status:'success',result:label}}));
         });
         const target={workspace:'personal',storageId:f.core.store.storageId,deviceId:pair.deviceId};
-        async function register(){
+        async function register(buildId){
             const prior=hub.getCoreDesktopManifests(target)?.get('ProjectForge');
-            socket.send(JSON.stringify({type:'register_tools',data:{toolRouteId,capabilities:{platform:label==='A'?'win32':'darwin'},
+            socket.send(JSON.stringify({type:'register_tools',data:{toolRouteId,capabilities:{buildId,platform:label==='A'?'win32':'darwin'},
                 tools:[desktop,{...desktop,name:'Protected'},{name:'internal_core_context'},
                     {name:'PeerEcho',entryPoint:{command:'fixture'},pluginType:'synchronous',description:'echo',
                         capabilities:{invocationCommands:[{command:'Echo',description:'peer-'+label}]}}]}}));
@@ -327,13 +327,14 @@ test('a paired project peer coexists with the private host and cannot cross devi
         hub.getCoreDesktopManifests(b.target).get('PeerEcho').registrationId);
     await native.runCoreTurn(mobileTurn(),async()=>{
         const scope=pm.requestToolScope();
-        await b.register();
+        await b.register('abcd1234abcd');
         await assert.rejects(async()=>call(scope,selectedB));
     });
     await native.runCoreTurn(mobileTurn(),async()=>{
         const scope=pm.requestToolScope();
         const statusB = () => JSON.parse(query.processToolCall({mode:'devices',deviceId:b.target.deviceId})).devices[0];
         assert.equal(statusB().state,'online');
+        assert.equal(statusB().buildId,'abcd1234abcd');
         b.socket.close();await once(b.socket,'close');
         await wait(()=>statusB().state==='disconnected','retain paired offline row');
         assert.deepEqual(statusB().routes,[]);
@@ -341,6 +342,7 @@ test('a paired project peer coexists with the private host and cannot cross devi
         assert.equal(dispatch.length,5);
         const again=await connect('B',b.pair);
         assert.equal(statusB().state,'online');
+        assert.equal(statusB().buildId,null,'prior desktop build must not survive reconnection');
         assert.deepEqual(statusB().routes,[],'replacement is not admitted into this Work');
         await assert.rejects(async()=>call(scope,selectedB));
         assert.equal(dispatch.length,5);

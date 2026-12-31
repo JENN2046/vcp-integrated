@@ -108,7 +108,7 @@ function beginAttempt(scope, bodyText) {
         // must never receive the packet, choice, tool arguments or provider text.
         if (scope.metadataOnly || require('./requestExecutionContext').authExpanded()) {
             const model = typeof body.model === 'string' ? redact(body.model, scope.credential) : '';
-            const call = scope.recorder.begin({ sessionKey: scope.sessionKey, source: scope.source,
+            const call = scope.recorder.begin({ sessionKey: scope.sessionKey, source: { ...scope.source, metadataOnly: true },
                 model, showPendingResponse: false });
             const attempt = { call, pending: scope.pending, metadataOnly: true };
             scope.pending.add(attempt);

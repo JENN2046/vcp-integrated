@@ -594,7 +594,7 @@ function startDistributedServerAfterRenderer() {
     return distributedServerStartPromise;
 }
 
-function createNativeDistributedServer(settings, onConnectionStatus, coreWsAccess = null) {
+function createNativeDistributedServer(settings, onConnectionStatus, coreWsAccess = null, buildId) {
     const DistributedServer = require('./VCPDistributedServer/VCPDistributedServer.js');
     let nativeConversationWebSocket = false;
     try {
@@ -606,6 +606,7 @@ function createNativeDistributedServer(settings, onConnectionStatus, coreWsAcces
     }
     const profileRoot = app.isPackaged ? app.getPath('userData') : distributedPluginState.profileRoot;
     return new DistributedServer({
+        buildId,
         configPath: profileRoot ? path.join(profileRoot, 'VCPDistributedServer', 'config.env') : undefined,
         appDataRoot: profileRoot,
         pluginState: distributedPluginState,
@@ -1771,10 +1772,12 @@ if (!gotTheLock) {
         });
         agentConfigManager.startCleanupTimer();
 
+        const installedBuildId = await require('./modules/bootstrap/build-about.cjs').configureBuildAbout(app);
         nativeConnections = require('./modules/services/nativeConnections.cjs').createNativeConnections({
             readSettings: () => appSettingsManager.readSettings(),
             WebSocket: require('ws'),
-            createDistributedServer: createNativeDistributedServer,
+            createDistributedServer: (settings, status, access) =>
+                createNativeDistributedServer(settings, status, access, installedBuildId),
             powerMonitor: process.platform === 'darwin' ? powerMonitor : null,
             getCoreAccess,
             onDistributedServer: server => { distributedServer = server; },
@@ -2047,7 +2050,6 @@ if (!gotTheLock) {
                 ]
             }
         ];
-        void require('./modules/bootstrap/build-about.cjs').configureBuildAbout(app);
         const menu = Menu.buildFromTemplate(menuTemplate);
         Menu.setApplicationMenu(menu);
 

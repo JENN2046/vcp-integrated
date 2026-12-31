@@ -31,6 +31,8 @@ test('only the turn expanding UserAuth omits diagnostic bodies, including pendin
             const response={ok:true};
             const attempt=trace.beginAttempt({recorder,pending:new Set(),source:{kind:'main'}},JSON.stringify(body));
             assert.equal(attempt.metadataOnly,true);
+            assert.equal(records.filter(r=>r.source).at(-1).source.metadataOnly,true);
+            assert.equal(records.filter(r=>r.source).at(-1).source.kind,'main');
             trace.acceptResponse(attempt,response);
             const packet={choices:[{[stream?'delta':'message']:{content:marker},finish_reason:'stop'}],usage:{total_tokens:9}};
             if(stream){trace.streamChunk(response,packet);trace.endStream(response);}
