@@ -6,13 +6,15 @@ const { vcpChatUrl } = require('../utils/vcpServerRoutes');
 
 'use strict';
 
+const { activePrompt } = require('../utils/activePrompt');
+
 const fs = require('fs-extra');
 const idleChat = require('./idleChat');
 
 const IDLE_TICK_MS = 60 * 1000;
 
 function promptText(config) {
-    return String(config?.systemPrompt ?? config?.originalSystemPrompt ?? '');
+    return String(activePrompt(config));
 }
 
 /**
@@ -125,13 +127,16 @@ function createIdleRunner(deps) {
         try { config = await agentOps.readAgent(agentId); } catch { return fail('no-agent'); }
         const agentName = config?.name || agentId;
         const history = await recentHistory(agentId, config);
-        const messages = idleChat.buildMessages({
-            config,
-            agentName,
-            history,
-            promptAppend: deps.promptAppend(agentId, promptText(config)),
-            userName: appSettings.userName || '用户',
-        });
+        let messages;
+        try {
+            messages = idleChat.buildMessages({
+                config,
+                agentName,
+                history,
+                promptAppend: deps.promptAppend(agentId, promptText(config)),
+                userName: appSettings.userName || '用户',
+            });
+        } catch { return fail('prompt'); }
         let line;
         try {
             line = idleChat.cleanLine(await idleChat.generate({
