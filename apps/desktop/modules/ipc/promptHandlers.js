@@ -4,6 +4,7 @@
 const { ipcMain, dialog } = require('electron');
 const fs = require('fs-extra');
 const path = require('path');
+const { activePrompt } = require('../utils/activePrompt');
 
 let AGENT_DIR = null;
 let APP_DATA_ROOT = null;
@@ -179,45 +180,9 @@ function setupHandlers() {
 
             const promptMode = config.promptMode || 'original';
 
-            let systemPrompt = '';
-
-            switch (promptMode) {
-                case 'original':
-                    systemPrompt = config.originalSystemPrompt || config.systemPrompt || '';
-                    break;
-
-                case 'modular':
-                    // 格式化积木块
-                    if (config.advancedSystemPrompt && typeof config.advancedSystemPrompt === 'object') {
-                        const blocks = config.advancedSystemPrompt.blocks || [];
-                        systemPrompt = blocks
-                            .filter(block => !block.disabled)
-                            .map(block => {
-                                if (block.type === 'newline') {
-                                    return '\n';
-                                } else {
-                                    let content = block.content || '';
-                                    // 如果有轮换文本，使用选中的版本
-                                    if (block.variants && block.variants.length > 0) {
-                                        const selectedIndex = block.selectedVariant || 0;
-                                        content = block.variants[selectedIndex] || content;
-                                    }
-                                    return content;
-                                }
-                            })
-                            .join('');
-                    } else if (typeof config.advancedSystemPrompt === 'string') {
-                        systemPrompt = config.advancedSystemPrompt;
-                    }
-                    break;
-
-                case 'preset':
-                    systemPrompt = config.presetSystemPrompt || '';
-                    break;
-
-                default:
-                    systemPrompt = config.systemPrompt || '';
-            }
+            const systemPrompt = ['original', 'modular', 'preset'].includes(promptMode)
+                ? activePrompt(config, promptMode)
+                : config.systemPrompt || '';
 
             return { success: true, systemPrompt, mode: promptMode };
         } catch (error) {
