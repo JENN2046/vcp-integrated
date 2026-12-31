@@ -8,6 +8,6 @@ module.exports = {
     handlers: ['modules/ipc/emoticonHandlers.js'],
     roles: ['chat', 'utility'],
     api: {
-        getEmoticonLibrary: invoke('get-emoticon-library'),
+        getEmoticonLibrary: invoke('get-emoticon-library', mode => mode === 'retry-status' ? [mode] : []),
     },
 };
