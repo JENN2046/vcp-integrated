@@ -2013,10 +2013,8 @@ class LinuxShellExecutor {
             try {
                 receipt = JSON.parse(parsed.receipt);
             } catch (_) {}
-            const exitCode = Number.isFinite(Number(receipt.exit))
-                ? Number(receipt.exit)
-                : (raw.code || 0);
-            const endTime = normalizeReceiptTime(receipt.ts);
+            const exitCode = Number.isInteger(receipt?.exit) ? receipt.exit : null;
+            const endTime = normalizeReceiptTime(receipt?.ts);
             taskStore.updateTask(task.runId, {
                 status: 'completed',
                 exitCode,
@@ -2175,10 +2173,8 @@ class LinuxShellExecutor {
             try {
                 receipt = JSON.parse(parsed.receipt);
             } catch (_) {}
-            const exitCode = Number.isFinite(Number(receipt.exit))
-                ? Number(receipt.exit)
-                : 0;
-            const endTime = normalizeReceiptTime(receipt.ts);
+            const exitCode = Number.isInteger(receipt?.exit) ? receipt.exit : null;
+            const endTime = normalizeReceiptTime(receipt?.ts);
             const updated = taskStore.updateTask(task.runId, {
                 status: 'completed',
                 exitCode,
@@ -2379,7 +2375,7 @@ class LinuxShellExecutor {
             if (needsAudit) {
                 security.auditEntry.status = block.status === 'error'
                     ? 'failed'
-                    : (block.status === 'completed' ? 'success' : block.status);
+                    : (block.status === 'completed' ? HostOutputFormatter.commandOutcome(block) : block.status);
                 security.auditEntry.duration = block.durationMs;
                 security.auditEntry.outputLength = (block.output || '').length;
                 try {
@@ -2420,7 +2416,7 @@ class LinuxShellExecutor {
         const outputParts = blocks.map((block) => block.output).filter(Boolean);
 
         let status = 'completed';
-        let exitCode = last.exitCode === undefined ? 0 : last.exitCode;
+        const exitCode = last.exitCode ?? null;
         let taskId = null;
         let note = null;
 
@@ -2446,6 +2442,7 @@ class LinuxShellExecutor {
             terminalId,
             note,
             commandCount: blocks.length,
+            exitCodes: blocks.map(block => block.exitCode ?? null),
             ...(last.auditDenied && { auditDenied: true }),
             preset: presetInfo || undefined,
             executionType: hostConfig.type || 'local'
@@ -2721,7 +2718,8 @@ function buildDetachedBody(task, partialLog, waitMs, immediate = false) {
 }
 
 function makeMultiToolResult(blocks, extra = {}) {
-    const normalized = (blocks || []).filter(Boolean);
+    const normalized = (blocks || []).filter(Boolean).map(block => block.status === 'completed'
+        ? { ...block, commandOutcome: HostOutputFormatter.commandOutcome(block) } : block);
     const text = HostOutputFormatter.renderBlocks(normalized);
     const result = HostOutputFormatter.buildToolResult(text, normalized, extra);
     if (normalized.some(block => block.auditPending || block.auditDenied)) {
@@ -2775,14 +2773,14 @@ function buildTaskBlock(task, { lines = 50, log = null } = {}) {
 
     switch (task.status) {
         case 'completed': {
-            const exitCode = task.exitCode === undefined || task.exitCode === null ? 0 : task.exitCode;
+            const exitCode = task.exitCode ?? null;
             const duration = task.durationMs || 0;
             return {
                 ...base,
                 status: 'completed',
                 exitCode,
                 durationMs: duration,
-                meta: `completed, exit: ${exitCode}, totalDuration: ${duration}ms`
+                meta: `completed, exit: ${exitCode ?? 'unknown'}, totalDuration: ${duration}ms`
             };
         }
         case 'cancelled':
@@ -3003,13 +3001,13 @@ async function handleListTasks(executor, args = {}) {
         ];
 
         if (task.status === 'completed') {
-            metaLines.push(`状态: completed (exit ${task.exitCode === null ? 0 : task.exitCode})`);
+            metaLines.push(`状态: completed (exit ${task.exitCode ?? 'unknown'})`);
             const tail = tailLines(task.lastOutput, 8);
             if (tail) metaLines.push('', tail);
             return {
                 hostId: task.hostId,
                 status: 'completed',
-                exitCode: task.exitCode === null ? 0 : task.exitCode,
+                exitCode: task.exitCode ?? null,
                 durationMs: task.durationMs || 0,
                 output: metaLines.join('\n'),
                 maxLines: 20
@@ -3062,7 +3060,7 @@ async function handleCancelTask(executor, args = {}, options = {}) {
         return makeToolResult({
             hostId: task.hostId,
             status: 'completed',
-            exitCode: task.exitCode === undefined ? 0 : task.exitCode,
+            exitCode: task.exitCode ?? null,
             durationMs: task.durationMs || 0,
             output: `任务已自然结束，无需取消。\n任务: ${task.runId}`,
             taskId: task.runId

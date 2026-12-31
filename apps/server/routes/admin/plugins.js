@@ -45,7 +45,7 @@ module.exports = function(options) {
         }
     }
 
-    function manage(update) {
+    function manage(update, isConfig = false) {
         return (req, res, next) => {
             if (!nativePluginState.configured()) return next();
             const mutation = pendingMutation.then(async () => {
@@ -59,7 +59,13 @@ module.exports = function(options) {
                 if (record.staleState) return res.status(409).json({ error: '插件发行契约已变化，请先核对原配置。' });
                 const old = record.managedState || null;
                 const patch = update(req.body || {}, req.params, record, old || {});
-                if (!patch) return res.status(400).json({ error: 'Invalid plugin settings.' });
+                if (!patch) {
+                    // Bind only an explicit pre-write refusal to the submitted intent.
+                    const revision = req.body?.configRevision;
+                    const refusal = isConfig && typeof revision === 'string' && /^[a-f0-9-]{36}$/i.test(revision)
+                        ? { code: 'PLUGIN_CONFIG_NOT_ACCEPTED', configRevision: revision } : {};
+                    return res.status(400).json({ error: 'Invalid plugin settings.', ...refusal });
+                }
                 if (patch.enabled === true && !record.enabled) {
                     const { missing } = await nativePluginState.dependencyStatus(record.pluginPath);
                     if (missing.length) return res.status(409).json({
@@ -102,6 +108,30 @@ module.exports = function(options) {
         };
     }
 
+    // Read the settled state, including any restoration, without repeating the mutation.
+    router.get('/plugins/:pluginName/config-status', async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        if (!nativePluginState.configured()) return res.status(404).end();
+        try {
+            await pendingMutation;
+            const matches = (await managedRecords()).records.filter(r => r.name === req.params.pluginName);
+            if (matches.length !== 1 || matches[0].staleState) return res.status(409).end();
+            const record = matches[0];
+            const active = pluginManager.plugins?.get(record.name);
+            const local = active && !active.isDistributed && active.basePath === record.pluginPath;
+            const savedRevision = record.managedState?.configRevision ?? null;
+            const loadedRevision = local ? pluginManager.loadedConfigRevision?.(active) ?? null : null;
+            const saved = localScope({ ...record.manifest, basePath: record.pluginPath }, () =>
+                nativePluginState.parseConfig(record.managedState?.configText ?? '', record.manifest));
+            const current = saved && local && pluginManager._getPluginConfig
+                ? localScope(active, () => pluginManager._getPluginConfig(active)) : undefined;
+            const scope = saved && require('@vcp/core-rules/file-operations').compareFileScopes(saved, current);
+            res.json({ savedRevision, loadedRevision, scope });
+        } catch {
+            res.status(503).end();
+        }
+    });
+
     router.post('/plugins/:pluginName/toggle', manage(body =>
         typeof body.enable === 'boolean' ? { enabled: body.enable } : null));
     router.post('/plugins/:pluginName/config', manage((body, _params, record) => {
@@ -109,8 +139,13 @@ module.exports = function(options) {
         const scope = localScope({ ...record.manifest, basePath: record.pluginPath },
             () => nativePluginState.parseConfig(body.content, record.manifest));
         if (scope?.state === 'invalid') return null;
-        return { configText: body.content };
-    }));
+        // Removing the directory key in a managed save is an explicit revocation.
+        const content = scope?.state === 'unconfigured' ? body.content + '\nALLOWED_DIRECTORIES=' : body.content;
+        const configRevision = body.configRevision ?? require('node:crypto').randomUUID();
+        if (typeof configRevision !== 'string' ||
+            !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(configRevision)) return null;
+        return { configText: content, configRevision };
+    }, true));
     router.post('/plugins/:pluginName/description', manage(body =>
         typeof body.description === 'string' ? { description: body.description } : null));
     router.post([
@@ -131,6 +166,12 @@ module.exports = function(options) {
     // GET plugin list
     router.get('/plugins', async (req, res) => {
         try {
+            // A disconnected writer may still be saving or restoring the old state.
+            // Only reopened editors need this barrier. Keep navigation independent.
+            if (req.query.settled === '1') {
+                res.set('Cache-Control', 'no-store');
+                await pendingMutation;
+            }
             const pluginDataMap = new Map();
             const PLUGIN_DIR = path.join(__dirname, '..', '..', 'Plugin');
 

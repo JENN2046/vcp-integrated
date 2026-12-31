@@ -257,6 +257,8 @@
       "VCPDistributedServer/Plugin/PowerShellExecutor/PowerShellExecutor.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/commandRunStore.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/commandCapture.js",
+      "VCPDistributedServer/Plugin/PowerShellExecutor/commandSecurityCheck.js",
+      "VCPDistributedServer/Plugin/PowerShellExecutor/secretRedactor.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/terminalOutputSanitizer.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/command-output-parser.js",
       "VCPDistributedServer/Plugin/PowerShellExecutor/plugin-manifest.json",

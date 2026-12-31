@@ -37,6 +37,26 @@ function turn(manager, name, run, bindings = manager.captureToolBindings(), scop
         events, dispatches));
 }
 
+test('019 read summary does not infer missing items or include internal receipt fields', async () => {
+    const { fileRequest } = require('node:module').createRequire(BOX + '/Plugin.js')('@vcp/core-rules/file-operations');
+    const args = {command1:'ReadFile', command2:'FileInfo'};
+    const result = await fileRequest(args, async () => ({
+        success:false, error:'ENOENT', items:[
+            {index:1, command:'ReadFile', status:'success', objectIdentity:'internal-only'},
+            {index:3, command:'FileInfo', status:'error'}
+        ], data:{content:[{type:'text',text:'private-read-body'}]}
+    }));
+    assert.match(result.error, /#1 ReadFile=success.*#2 FileInfo=unknown/);
+    assert.doesNotMatch(result.error, /internal-only|private-read-body/);
+    const missingError = await fileRequest(args, async () => ({
+        success:false, items:[{index:1,command:'ReadFile',status:'success'}, {index:2,command:'FileInfo',status:'error'}],
+        data:{content:[{type:'text',text:'private-read-body'}]}
+    }));
+    assert.doesNotMatch(missingError.error, /private-read-body/);
+    const legacy = await fileRequest(args, async () => ({success:false,error:'ENOENT'}));
+    assert.match(legacy.error, /#1 ReadFile=unknown.*#2 FileInfo=unknown/);
+});
+
 async function fileCases(manager, name, dir) {
     const missing = { command: 'ReadFile', path: path.join(dir, 'missing') };
     await turn(manager, name, async (invoke, events, dispatches) => {
@@ -47,7 +67,11 @@ async function fileCases(manager, name, dir) {
         await assert.rejects(invoke(missing), /ALREADY_FAILED/);
         await assert.rejects(invoke({ path:missing.path, command:missing.command }), /ALREADY_FAILED/);
         assert.equal(dispatches.length, 1);
-        await assert.rejects(invoke({ command1: 'ReadFile', path1: missing.path, command2: 'FileInfo', path2: dir }), /ENOENT/);
+        await assert.rejects(invoke({ command1: 'ReadFile', path1: missing.path, command2: 'FileInfo', path2: dir }), err => {
+            assert.match(err.message, /#1 ReadFile=error.*#2 FileInfo=success/);
+            assert.match(err.message, /ENOENT/);
+            return true;
+        });
         assert.deepEqual(events[1].value.items.map(item => item.status), ['error', 'success']);
         assert.equal(events[1].errorCode, 'TOOL_READ_FAILED');
         assert.match(JSON.stringify(await invoke({ command: 'ReadFile', path: path.join(dir, 'note') })), /sample/);
@@ -203,6 +227,30 @@ test('authenticated Core WS reaches the Linux desktop file service, preserving t
         assert.match(JSON.stringify(provider.calls[2].messages), /file missing/);
         assert.equal(executions, before + 1);
         assert.equal((await sendCoreApproval(approver, decision)).accepted, false);
+
+        fs.writeFileSync(path.join(dir,'private-note'),'SYNTHETIC-BODY-019');
+        // 019: an error-only tool transport must still tell the next model turn
+        // which FileInfo calls finished. Use a new input, not a replay.
+        const batch = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」FileOperator「末」,',
+            ...['private-note', 'batch-missing', 'private-note'].flatMap((file, i) => [
+                `command${i+1}:「始」ReadFile「末」,`, `path${i+1}:「始」${path.join(dir,file)}「末」,`
+            ]), '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+        let feedback;
+        provider.setReply((body, res) => {
+            const content = feedback ? 'batch checked' : batch;
+            feedback = body.messages;
+            res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+        });
+        challenge = null;
+        const mixed = await phone.call(route + '/send', { requestId: 'file-batch', text: 'Inspect three fixture paths.' }, 202);
+        await wait(() => challenge, 'native batch approval');
+        const approval = { type: 'tool_approval_response', data: { requestId: challenge.requestId, approved: true } };
+        assert.equal((await sendCoreApproval(approver, approval)).accepted, true);
+        await wait(() => f.core.store.work(mixed.id || mixed.workId)?.status === 'completed', 'batch reaches model');
+        assert.match(JSON.stringify(feedback), /#1 ReadFile=success.*#2 ReadFile=error.*#3 ReadFile=success/);
+        assert.match(JSON.stringify(feedback), /ENOENT/);
+        assert.doesNotMatch(JSON.stringify(feedback), /SYNTHETIC-BODY-019/);
+        assert.equal(executions, before + 2);
         ws.off('message', handler);
         const other = await connect();
         const args = { command: 'ReadFile', path: path.join(dir, 'missing') };

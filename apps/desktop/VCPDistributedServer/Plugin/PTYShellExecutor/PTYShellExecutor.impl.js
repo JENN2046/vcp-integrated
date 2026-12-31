@@ -1,3 +1,4 @@
+const commandReceipt = require('../../shared/commandReceipt.cjs');
 // PTYShellExecutor.impl.js - Linux / POSIX 桌面环境下的高性能持久化 Shell 执行器
 // 完全对齐 VCPCLI 标准架构：持久化共享会话、commandCapture 日志分流、原子回执、
 // commandUnresolved 状态锁、全套交互式 TUI 指令、视图解耦 (terminalTarget) 与侧栏联动。
@@ -520,7 +521,7 @@ let captureParser = parseCaptureReceipt;
                 if (!callerSettled) {
                     callerSettled = true;
                     const isCleanSuccess = state === "completed"
-                        && (receipt.nativeExitCode === 0 || receipt.nativeExitCode === null || receipt.nativeExitCode === undefined)
+                        && receipt.nativeExitCode === 0 && output.trim().length > 0
                         && !receipt.terminatingError
                         && !receipt.truncated
                         && (!receipt.errorCount || receipt.errorCount === 0);
@@ -528,9 +529,8 @@ let captureParser = parseCaptureReceipt;
                     if (isCleanSuccess) {
                         resolve(output);
                     } else {
-                        const integrity = receipt.truncated ? "truncated" : "complete";
                         const hint = receipt.nativeExitCode === 127 ? "[PTY_COMMAND_EXIT_127: 请核对命令与 PATH，不能据此排除先前写入]\n" : "";
-                        resolve(hint + "[execution=" + state + "; output=" + integrity + "; errors=" + receipt.errorCount + "; terminatingError=" + receipt.terminatingError + "; nativeExit=" + (receipt.nativeExitCode ?? "n/a") + "; durationMs=" + receipt.durationMs + "]\\n"
+                        resolve(hint + commandReceipt(state, receipt)
                             + (receipt.truncated ? "[输出超过容量限制，仅保留开头内容]\\n" : "")
                             + output);
                     }

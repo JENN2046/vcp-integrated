@@ -368,13 +368,13 @@ async function pathExists(targetPath) {
     }
 }
 
-function createThumbnailCacheKey(relativePath, size, stat) {
+function createThumbnailCacheKey(sourcePath, size, stat) {
     return crypto
         .createHash('sha1')
         .update(
             [
                 THUMBNAIL_CACHE_VERSION,
-                relativePath,
+                sourcePath,
                 size,
                 Math.round(Number(stat?.mtimeMs) || 0),
                 Number(stat?.size) || 0,
@@ -383,10 +383,10 @@ function createThumbnailCacheKey(relativePath, size, stat) {
         .digest('hex');
 }
 
-async function renderThumbnailToCache(sourcePath, relativePath, stat, size) {
+async function renderThumbnailToCache(sourcePath, stat, size) {
     await fs.mkdir(THUMBNAIL_CACHE_DIR, { recursive: true });
 
-    const cacheKey = createThumbnailCacheKey(relativePath, size, stat);
+    const cacheKey = createThumbnailCacheKey(sourcePath, size, stat);
     const cachedPath = path.join(THUMBNAIL_CACHE_DIR, `${cacheKey}.png`);
     if (await pathExists(cachedPath)) {
         return cachedPath;
@@ -734,6 +734,8 @@ async function collectImageEntries(rootDir) {
 
 module.exports = function(options) {
     const router = express.Router();
+    // Read-only deployment binding. Never trust a symlink just because it resolves.
+    const approvedRoot = process.env.VCP_EMOJI_IMAGE_ROOT;
     const uploadStorage = multer.diskStorage({
         destination(req, file, callback) {
             fs.mkdir(TMP_UPLOAD_DIR, { recursive: true })
@@ -1430,7 +1432,8 @@ module.exports = function(options) {
         const requestedVariant = typeof req.query.variant === 'string'
             ? req.query.variant.trim().toLowerCase()
             : '';
-        const resolved = resolveInsideRoot(IMAGE_ROOT_DIR, requestedPath);
+        const readRoot = approvedRoot || IMAGE_ROOT_DIR;
+        const resolved = resolveInsideRoot(readRoot, requestedPath);
 
         if (!resolved) {
             return res.status(400).json({
@@ -1448,7 +1451,14 @@ module.exports = function(options) {
         }
 
         try {
-            await assertSafePath(IMAGE_ROOT_DIR, resolved.resolvedPath);
+            // Resolve the deployment alias on each request, then serve from the
+            // pinned path itself. Descendant links remain disallowed.
+            if (approvedRoot && (!path.isAbsolute(approvedRoot) ||
+                path.resolve(approvedRoot) === path.parse(approvedRoot).root ||
+                await fs.realpath(IMAGE_ROOT_DIR) !== path.resolve(approvedRoot))) {
+                return res.status(404).json({ success: false, error: 'Emoji file not found' });
+            }
+            await assertSafePath(readRoot, resolved.resolvedPath);
             const stat = await fs.stat(resolved.resolvedPath);
             if (!stat.isFile()) {
                 return res.status(404).json({
@@ -1463,7 +1473,6 @@ module.exports = function(options) {
                 try {
                     const thumbnailPath = await renderThumbnailToCache(
                         resolved.resolvedPath,
-                        resolved.safeRelativePath,
                         stat,
                         thumbnailSize
                     );

@@ -31,6 +31,16 @@ function invalidatePluginListCache(): void {
   pluginListInflight = null;
 }
 
+type ScopeStatus = {
+  savedCount: number;
+  activeCount: number | null;
+  matches: boolean | null;
+};
+type ConfigReceipt = {
+  state: 'loaded' | 'pending' | 'unknown' | 'rejected';
+  scope?: ScopeStatus;
+};
+
 export const pluginApi = {
   async getPlugins(
     uiOptions: RequestUiOptions = DEFAULT_READ_UI_OPTIONS,
@@ -67,6 +77,15 @@ export const pluginApi = {
     return pluginListInflight;
   },
 
+  // The navigation list may have an earlier GET in flight. Never use it for
+  // a reopened editor after a write, or populate either cache with this read.
+  async readConfigSnapshot(): Promise<PluginInfo[]> {
+    return normalizePluginList(await requestWithUi<PluginListResponse | PluginInfo[]>(
+      { url: "/admin_api/plugins", query: { settled: 1 }, retry: { maxRetries: 0 } },
+      { showLoader: false, suppressErrorMessage: true }
+    ));
+  },
+
   async getPluginReadme(
     pluginName: string,
     uiOptions: RequestUiOptions = DEFAULT_READ_UI_OPTIONS
@@ -83,19 +102,35 @@ export const pluginApi = {
     pluginName: string,
     content: string,
     uiOptions: RequestUiOptions = {}
-  ): Promise<void> {
+  ): Promise<ConfigReceipt> {
+    const url = `/admin_api/plugins/${encodeURIComponent(pluginName)}`;
+    const configRevision = crypto.randomUUID();
     try {
       await requestWithUi(
-        {
-          url: `/admin_api/plugins/${encodeURIComponent(pluginName)}/config`,
-          method: "POST",
-          body: { content },
-        },
-        uiOptions
+        { url: url + "/config", method: "POST", body: { content, configRevision }, retry: {maxRetries: 0} },
+        { ...uiOptions, suppressErrorMessage: true }
       );
+    } catch (error) {
+      const refusal = error as {status?: number; details?: {code?: string; configRevision?: string}};
+      if (refusal?.status === 400 && refusal.details?.code === 'PLUGIN_CONFIG_NOT_ACCEPTED' &&
+          refusal.details.configRevision === configRevision) return {state: 'rejected'};
     } finally {
       invalidatePluginListCache();
     }
+    try {
+      const current = await requestWithUi<{savedRevision?: string; loadedRevision?: string; scope?: ScopeStatus}>(
+        { url: url + "/config-status", retry: {maxRetries: 0} },
+        { showLoader: false, suppressErrorMessage: true }
+      );
+      if (current.savedRevision === configRevision) {
+        const loaded = current.loadedRevision === configRevision &&
+          (!current.scope || current.scope.matches === true);
+        return {state: loaded ? 'loaded' : 'pending', scope: current.scope};
+      }
+    } catch {
+      // The original request may have committed. Never issue a second POST.
+    }
+    return {state: 'unknown'};
   },
 
   async togglePlugin(

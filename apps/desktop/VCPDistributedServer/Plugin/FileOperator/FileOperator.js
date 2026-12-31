@@ -12,7 +12,7 @@ const fileKit = require('../../shared/fileKit');
 // Load environment variables with fallback chain: config.env → .env → defaults
 // 本插件以 direct 方式运行在宿主进程内，与其他插件共用 process.env，
 // 因此配置只解析给本插件读取，不写入 process.env。
-// 与原 dotenv.config() 一致，进程环境中已有的同名变量优先于文件中的值。
+// 目录授权不得超过宿主显式上限，其余设置保留进程环境优先级。
 const dotenv = require('dotenv');
 const configEnv = require('../../pluginState.cjs').readPluginConfigSync(__dirname);
 const dotEnvPath = path.join(__dirname, '.env');
@@ -30,8 +30,23 @@ function getConfigValue(key) {
 
 // Configuration
 const CANVAS_DIRECTORY = path.join(__dirname, '..', '..', '..', 'AppData', 'Canvas');
-const { fileScope, fileRequest, itemResult } = require('@vcp/core-rules/file-operations');
-const scope = fileScope(getConfigValue('ALLOWED_DIRECTORIES'));
+const { fileScope, fileRequest, itemResult, isRead } = require('@vcp/core-rules/file-operations');
+// Preserve the previous fallback chain until a profile/config.env exists.
+// A defined host grant (including empty) remains a ceiling across upgrades.
+function desktopScope() {
+  if (configEnv === undefined) return fileScope(getConfigValue('ALLOWED_DIRECTORIES'));
+  const requested = fileScope(fileConfig.ALLOWED_DIRECTORIES ?? '');
+  if (requested.state !== 'ready' || process.env.ALLOWED_DIRECTORIES === undefined) return requested;
+  const host = fileScope(process.env.ALLOWED_DIRECTORIES);
+  if (host.state !== 'ready') return host;
+  // For nested roots keep the narrower path. Recheck both root identities at use.
+  const roots = [...new Set([...requested.directories, ...host.directories])]
+    .filter(dir => requested.allows(dir) && host.allows(dir));
+  const effective = fileScope(roots.join(','));
+  return { ...effective, allows: target =>
+    effective.allows(target) && requested.allows(target) && host.allows(target) };
+}
+const scope = desktopScope();
 const ALLOWED_DIRECTORIES = scope.directories;
 const MAX_FILE_SIZE = parseInt(getConfigValue('MAX_FILE_SIZE')) || 20971520; // 20MB default
 const MAX_DIRECTORY_ITEMS = parseInt(getConfigValue('MAX_DIRECTORY_ITEMS')) || 1000;
@@ -1636,7 +1651,7 @@ async function processBatchRequest(request) {
         case 'FileInfo':
           result = await getFileInfo(getPathParameter(parameters));
           if (result.success && result.data.content) {
-            aggregatedContent.push({ type: 'text', text: `--- File info of ${parameters.filePath} ---` });
+            aggregatedContent.push({ type: 'text', text: `--- #${i} FileInfo ---` });
             aggregatedContent.push(...result.data.content);
           }
           break;
@@ -1724,6 +1739,9 @@ async function processBatchRequest(request) {
 
   return {
     success: failureCount === 0,
+    // Only the explicit failure summary may cross a read batch's error channel.
+    ...(failureCount && items.length > 1 && items.every(item => isRead(item.command))
+      ? { error: 'Batch Operations Summary:\n- ' + summaryMessages.join('\n- ') } : {}),
     items,
     data: {
       message: `Batch processing complete. Succeeded: ${successCount}, Failed: ${failureCount}.`,

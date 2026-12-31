@@ -82,6 +82,12 @@ function pickFence(text) {
     return '`'.repeat(longest + 1);
 }
 
+function commandOutcome(block) {
+    const codes = block.exitCodes || [block.exitCode];
+    if (codes.some(code => Number.isInteger(code) && code !== 0)) return 'failed';
+    return codes.length && codes.every(code => code === 0) ? 'success' : 'unknown';
+}
+
 function buildMeta(options = {}) {
     if (options.meta) return String(options.meta);
 
@@ -101,7 +107,7 @@ function buildMeta(options = {}) {
 
     switch (status) {
         case 'completed':
-            return `exit: ${exitCode === undefined || exitCode === null ? 0 : exitCode}, ${duration}ms`;
+            return `exit: ${exitCode ?? 'unknown'}, ${duration}ms`;
         case 'detached':
             return `detached, taskId: ${taskId}`;
         case 'running':
@@ -149,13 +155,17 @@ function buildMeta(options = {}) {
  */
 function formatHostBlock(options = {}) {
     const hostId = String(options.hostId || 'local');
-    const meta = buildMeta(options);
+    let meta = buildMeta(options);
 
     const truncated = truncateOutput(options.output, {
         maxLines: options.maxLines,
         maxBytes: options.maxBytes
     });
 
+    if (options.status === 'completed') {
+        const output = truncated.truncated ? 'truncated' : truncated.output ? 'present' : 'empty';
+        meta += `, command=${commandOutcome(options)}, output=${output}`;
+    }
     let body = truncated.output;
     if (!body) {
         body = options.emptyText === undefined
@@ -211,5 +221,6 @@ module.exports = {
     renderBlocks,
     buildToolResult,
     formatErrorBlock,
+    commandOutcome,
     buildMeta
 };

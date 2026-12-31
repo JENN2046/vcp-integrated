@@ -213,7 +213,18 @@ function statusOf(result) {
 }
 
 function filesOf(result) {
+    if (['dryRun', 'conflict'].includes(statusOf(result)) && Array.isArray(result.changes) && result.changes.length) {
+        return result.changes;
+    }
     return Array.isArray(result?.files) ? result.files : [];
+}
+
+function conflictLabel(item) {
+    if (typeof item === 'string') return item;
+    const reasons = Array.isArray(item?.reasons) ? item.reasons.filter(r => typeof r === 'string') : [];
+    const reason = reasons.join('；') || (typeof item?.message === 'string' && item.message) || '原因未知';
+    const path = item?.filePath || item?.file_path;
+    return (path ? path + ' · ' : '') + reason;
 }
 
 function filePathLabel(params) {
@@ -282,6 +293,11 @@ function renderFileResult(command, result, context = {}) {
         lines.push('### 文件');
         for (const file of files) {
             const pathLabel = file.filePath || file.file_path || '（未回传路径）';
+            if (status === 'dryRun' || status === 'conflict') {
+                const version = hash => hash === null ? '不存在' : hash?.slice(0, 12) || '未知';
+                lines.push(`- \`${pathLabel}\` · 当前 ${version(file.beforeHash)} → 目标 ${version(file.afterHash)} · 预计操作 ${file.op || '未知'} · ${file.summary || '未提供摘要'}`);
+                continue;
+            }
             const op = file.op || 'edit';
             const before = file.beforeHash ? ` · before \`${file.beforeHash.slice(0, 12)}\`` : '';
             const after = file.afterHash ? ` · after \`${file.afterHash.slice(0, 12)}\`` : '';
@@ -298,12 +314,12 @@ function renderFileResult(command, result, context = {}) {
         for (const item of result.items) {
             const filePath = item.rel || item.file || item.filePath || item.file_path || '（未回传路径）';
             const action = item.action || '（未回传动作）';
-            const conflicts = Array.isArray(item.conflicts) && item.conflicts.length ? ` · 冲突：${item.conflicts.join('；')}` : '';
+            const conflicts = Array.isArray(item.conflicts) && item.conflicts.length ? ` · 冲突：${item.conflicts.map(conflictLabel).join('；')}` : '';
             lines.push(`- \`${filePath}\` · ${action}${conflicts}`);
         }
     }
     if (Array.isArray(result?.conflicts) && result.conflicts.length) {
-        lines.push(`### 冲突\n${result.conflicts.map(item => `- ${item}`).join('\n')}`);
+        lines.push(`### 冲突\n${result.conflicts.map(item => `- ${conflictLabel(item)}`).join('\n')}`);
     }
     if (Array.isArray(result?.failed) && result.failed.length) {
         lines.push(`### 失败\n${result.failed.map(item => `- ${item}`).join('\n')}`);
@@ -312,10 +328,25 @@ function renderFileResult(command, result, context = {}) {
         lines.push(`### 错误\n${result.errors.map(item => `- ${typeof item === 'string' ? item : item.message || JSON.stringify(item)}`).join('\n')}`);
     }
     if (result?.message) lines.push(`- ${result.message}`);
-    const review = renderReview(result?.review);
+    if (status === 'dryRun' || status === 'conflict') {
+        if (!files.length && !result.items?.length) lines.push('- 影响文件：未知');
+        lines.push('- 本摘要未展示行级差分，未写入。');
+    }
+    if (status === 'dryRun') {
+        const conflicts = result.conflicts;
+        const nested = Array.isArray(result.items) &&
+            result.items.some(item => Array.isArray(item?.conflicts) && item.conflicts.length);
+        const verdict = nested || (Array.isArray(conflicts) && conflicts.length) ? '有冲突'
+            : Array.isArray(conflicts) ? '无冲突' : '冲突状态未知';
+        lines.push(`- ${verdict}，预演不代表已通过代码审查。`);
+    }
+    const review = status === 'dryRun' ? '' : renderReview(result?.review);
     if (review) lines.push(review);
-    if (status === 'conflict') lines.push('- 确认覆盖请加 force=true；文件当前内容会先进入快照，仍可再回退。');
-    if (status === 'dryRun') lines.push('- 去掉 dryRun 即可执行。');
+    if (status === 'conflict') {
+        const batch = params.batch;
+        if (Number.isInteger(batch)) lines.push(`- 请求撤销批次：b${batch}`);
+        lines.push('- 预期版本：未知，关联后续节点 ID：未知。请核对历史后再决定。');
+    }
     return { text: lines.join('\n'), details: detailsFor(command, result, context) };
 }
 

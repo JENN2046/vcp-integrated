@@ -15,7 +15,7 @@ const WINDOW_APP_IDS = require('../services/windowAppIds');
 const { PRELOAD_ROLES, resolveAppPreload, resolveChildPreload } = require('../services/preloadPaths');
 const { installProjectForgeCloseGuard } = require('./projectForgeCloseGuard');
 const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
-const { createPluginState } = require('../../VCPDistributedServer/pluginState.cjs');
+const { createPluginState, fileScopeStatus } = require('../../VCPDistributedServer/pluginState.cjs');
 
 // --- 模块状态 ---
 let desktopWindow = null;
@@ -188,7 +188,11 @@ async function readVcpPluginEntry(entry) {
     if (!record) return null;
     const { folderName, pluginDir, enabled, manifestFileName, hasConfigEnv,
         configEnvContent, manifest, rawManifest, parseError, pluginType } = record;
-    return { folderName, relativePath: path.relative(PROJECT_ROOT, pluginDir).replace(/\\/g, '/'),
+    // Inspect only the running adapter. Opening settings must not launch it.
+    const scopeStatus = folderName === 'FileOperator' ? fileScopeStatus(record,
+        require.cache[require.resolve('../../VCPDistributedServer/Plugin.js')]?.exports
+            ?.getServiceModule('FileOperator')?.fileScope) : undefined;
+    return { folderName, scopeStatus, relativePath: path.relative(PROJECT_ROOT, pluginDir).replace(/\\/g, '/'),
         enabled, manifestFileName, hasConfigEnv, configEnvContent, manifest, rawManifest, parseError, pluginType };
 }
 

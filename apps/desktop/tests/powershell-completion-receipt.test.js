@@ -28,6 +28,7 @@ function fixture() {
         beginCommandRun: () => run,
         appendCommandRunOutput: (_, text) => { run.raw += text; },
         finishCommandRun: (_, state, receipt) => { run.status = state; states.push({ state, receipt }); },
+        commandReceipt: require('../VCPDistributedServer/shared/commandReceipt.cjs'),
         buildCaptureWrapper, parseCaptureReceipt,
         pendingCommandCleanup: null, activeCommandAbort: null, commandUnresolved: false,
         purgeExecutionQueue() {}, console

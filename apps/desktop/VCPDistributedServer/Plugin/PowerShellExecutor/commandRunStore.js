@@ -8,7 +8,10 @@
 'use strict';
 
 const { sanitizeTerminalOutput } = require('./terminalOutputSanitizer');
-const { redactSecrets } = require('./secretRedactor');
+// Reading the run list must not initialize configuration. Redact before every write.
+function redactSecrets(text) {
+    return require('./secretRedactor').redactSecrets(text);
+}
 
 const COMMAND_RUN_LIMIT = 30;
 const COMMAND_RUN_RAW_LIMIT = 512 * 1024;

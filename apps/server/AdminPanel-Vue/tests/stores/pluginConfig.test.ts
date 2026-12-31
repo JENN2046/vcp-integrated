@@ -12,7 +12,7 @@ type EnvEntry = {
 const { mockGetPlugins, mockSavePluginConfig, mockParseEnvToList, mockShowMessage } =
   vi.hoisted(() => ({
     mockGetPlugins: vi.fn(async () => []),
-    mockSavePluginConfig: vi.fn(async () => undefined),
+    mockSavePluginConfig: vi.fn<() => Promise<{state:string} | undefined>>(),
     mockParseEnvToList: vi.fn<(content: string) => EnvEntry[]>(),
     mockShowMessage: vi.fn<(message: string, type: string) => void>(),
   }));
@@ -148,7 +148,7 @@ describe("plugin config store", () => {
     ];
 
     mockGetPlugins.mockResolvedValue(pluginList);
-    mockSavePluginConfig.mockResolvedValueOnce(undefined);
+    mockSavePluginConfig.mockResolvedValueOnce({state:"loaded"});
 
     mockParseEnvToList.mockReturnValue([
       {
@@ -205,7 +205,7 @@ describe("plugin config store", () => {
     expect(saveCall[1]).toContain("TITLE=DefaultTitle");
     const { parseEnvToList } = await vi.importActual<typeof UtilsModule>("@/utils");
     expect(parseEnvToList(saveCall[1]).find(entry => entry.key === "CUSTOM_KEY")?.value).toBe(customEntry.value);
-    expect(mockShowMessage).toHaveBeenCalledWith("插件配置已保存！", "success");
+    expect(mockShowMessage).toHaveBeenCalledWith("配置已保存，Core 清单已识别该版本。运行实例是否生效待核对。", "success");
   });
 
   it("omits unset optional schema keys without defaults when saving so global env values are inherited", async () => {
@@ -252,5 +252,23 @@ describe("plugin config store", () => {
     expect(saveCall[1]).not.toContain("USE_PUBLIC_URL=");
     expect(saveCall[1]).not.toContain("HTTP_PROXY=");
     expect(saveCall[1]).not.toContain("DebugMode=");
+    expect(mockShowMessage).toHaveBeenCalledWith(expect.stringContaining("未能确认"), "warning");
+  });
+  it("does not acknowledge a newer draft or submit twice while the first save is in flight", async () => {
+    const store = usePluginConfigStore();
+    mockGetPlugins.mockResolvedValue([{manifest:{name:"fixture"},enabled:true,configEnvContent:"A=1"}]);
+    mockParseEnvToList.mockReturnValue([{key:"A",value:"1",isCommentOrEmpty:false,isMultilineQuoted:false}]);
+    await store.loadPluginConfig("fixture");
+    let finish!: (v:{state:string})=>void;
+    mockSavePluginConfig.mockReturnValueOnce(new Promise(resolve=>{finish=resolve}));
+    const first=store.savePluginConfig("fixture");
+    store.configEntries[0].value="2";
+    await store.savePluginConfig("fixture");
+    finish({state:"loaded"});
+    await first;
+    expect(mockSavePluginConfig).toHaveBeenCalledTimes(1);
+    expect(store.statusType).toBe("info");
+    expect(store.statusMessage).toContain("当前草稿未保存");
+    expect(store.configEntries[0].value).toBe("2");
   });
 });

@@ -61,12 +61,37 @@ function itemResult(index, command, result) {
 async function fileRequest(request, processRequest) {
     const names = commands(request);
     const result = await processRequest(request);
-    const items = result.items || [itemResult(1, names[0], result)];
+    const readBatch = names.length > 1 && names.every(name => reads.has(name));
+    const items = result.items || (readBatch ? [] : [itemResult(1, names[0], result)]);
     if (items.some(item => item.status === 'error')) {
         result.success = false;
-        result.error ||= result.data?.content?.[0]?.text || 'File operation failed';
+        result.error ||= (!readBatch && result.data?.content?.[0]?.text) || 'File operation failed';
+    }
+    // Both adapters continue through numbered commands. Show the same ordered
+    // receipt in text even when the caller only receives the error channel.
+    // Never copy read bodies or private settlement fields into that channel.
+    if (readBatch) {
+        const rows = names.map((name, i) => {
+            const item = items[i];
+            const matches = item?.index === i + 1 && item.command === name;
+            const status = matches && ['success', 'error'].includes(item.status) ? item.status : 'unknown';
+            return `#${i + 1} ${name}=${status}`;
+        });
+        const summary = '只读批次（遇错继续）：' + rows.join(' · ');
+        if (result.success) result.data.content.unshift({ type: 'text', text: summary });
+        else result.error = summary + '\n' + (result.error || 'File operation failed');
     }
     result.items = items;
     return result;
 }
-module.exports = { fileScope, commands, itemResult, fileRequest, isRead: command => reads.has(command) };
+// Report only the comparison to administrators, never directory paths.
+function compareFileScopes(saved, active) {
+    return {
+        savedCount: saved.directories.length,
+        savedState: saved.state,
+        activeState: active?.state ?? 'unknown',
+        activeCount: active?.directories?.length ?? null,
+        matches: active ? saved.revision === active.revision : null
+    };
+}
+module.exports = { fileScope, compareFileScopes, commands, itemResult, fileRequest, isRead: command => reads.has(command) };

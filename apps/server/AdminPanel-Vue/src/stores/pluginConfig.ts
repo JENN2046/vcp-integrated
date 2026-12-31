@@ -29,6 +29,7 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
   const appStore = useAppStore()
   const pluginData = ref<PluginInfo | null>(null)
   const configEntries = ref<ConfigEntry[]>([])
+  const savingConfig = ref(false)
   const statusMessage = ref('')
   const statusType = ref<'info' | 'success' | 'error'>('info')
   const sensitiveFields = reactive<Record<string, boolean>>({})
@@ -224,15 +225,27 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
     showMessage(`已添加自定义配置项 "${normalizedKey}"`, 'success')
   }
 
+  let editorGeneration = 0
+  // A lost response can leave both list caches older than the persisted config.
+  // Remember only names, never drafts or config values, for this store's lifetime.
+  const submitted = new Set<string>()
+  let pendingSave: { name: string; done: Promise<void> } | undefined
   async function loadPluginConfig(pluginName: string, options: { forceRefresh?: boolean } = {}) {
+    const generation = ++editorGeneration
+    statusMessage.value = ''
     clearTransientUiState()
     pluginData.value = null
     configEntries.value = []
 
     try {
+      if (pendingSave?.name === pluginName) await pendingSave.done
+      if (generation !== editorGeneration) return
       const plugins = options.forceRefresh
-        ? await appStore.refreshPlugins()
-        : await appStore.ensurePluginsLoaded()
+        ? await appStore.refreshPlugins(true)
+        : submitted.has(pluginName)
+          ? await pluginApi.readConfigSnapshot()
+          : await appStore.ensurePluginsLoaded()
+      if (generation !== editorGeneration) return
       const plugin = plugins.find((item) => item.manifest.name === pluginName || item.name === pluginName)
 
       if (!plugin) {
@@ -265,6 +278,7 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
       })
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error)
+      if (generation !== editorGeneration) return
       showMessage(`加载插件配置失败：${errorMessage}`, 'error')
     }
   }
@@ -403,11 +417,7 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
     return String(entry.value ?? '').trim() !== ''
   }
 
-  async function savePluginConfig(pluginName: string) {
-    if (pluginData.value?.isDistributed) {
-      showMessage('请在提供工具的设备上打开 VCPChat 插件管理器。', 'warning')
-      return
-    }
+  function serializeDraft() {
     const allEntriesMap = new Map<string, ConfigEntry>()
 
     schemaEntries.value.forEach((entry) => {
@@ -449,25 +459,63 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
       finalLines.push(serializeConfigEntry(entry))
     })
 
-    const configString = finalLines.join('\n')
+    return finalLines.join('\n')
+  }
 
+  async function savePluginConfig(pluginName: string) {
+    if (pluginData.value?.isDistributed) {
+      showMessage('请在提供工具的设备上打开 VCPChat 插件管理器。', 'warning')
+      return
+    }
+    if (savingConfig.value || !pluginData.value) return
+    const configString = serializeDraft()
+    submitted.add(pluginName)
+    let finish!: () => void
+    pendingSave = { name: pluginName, done: new Promise<void>(resolve => { finish = resolve }) }
+    savingConfig.value = true
+    statusType.value = 'info'
+    statusMessage.value = '正在保存并核对配置版本…'
+    const current = pluginData.value
+    const generation = editorGeneration
     try {
-      await pluginApi.savePluginConfig(pluginName, configString, {
+      const result = await pluginApi.savePluginConfig(pluginName, configString, {
         loadingKey: 'plugin-config.save'
-      })
-      statusMessage.value = '插件配置已保存！'
-      statusType.value = 'success'
-      showMessage('插件配置已保存！', 'success')
-      await loadPluginConfig(pluginName, { forceRefresh: true })
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
-      statusMessage.value = `保存失败：${errorMessage}`
-      statusType.value = 'error'
-      showMessage(`保存失败：${errorMessage}`, 'error')
+      }).catch(() => ({ state: 'unknown' as const }))
+      if (pluginData.value !== current || generation !== editorGeneration) return
+      if (serializeDraft() !== configString) {
+        statusType.value = 'info'
+        statusMessage.value = '提交后内容已更改，当前草稿未保存。请先核对上次提交结果。'
+        return
+      }
+      const state = result?.state ?? 'unknown'
+      let message = {
+        loaded: '配置已保存，Core 清单已识别该版本。运行实例是否生效待核对。',
+        pending: '配置已保存，清单识别或范围一致性待核对。请先核对运行实例。',
+        rejected: '配置未获受理，请检查配置和插件状态。',
+        unknown: '未能确认本次保存结果，请先回读配置，勿重复提交。'
+      }[state]
+      if (result && 'scope' in result && result.scope) {
+        const { savedCount, activeCount, matches } = result.scope
+        const active = activeCount == null ? '清单范围待核对' :
+          `清单识别 ${activeCount} 个目录，${matches ? '范围一致' : '范围不一致，旧授权可能仍在使用'}`
+        message = `已保存 ${savedCount} 个目录。${active}。${state === 'pending' ? '配置版本待核对。' : ''}运行实例是否生效待核对。`
+      }
+      statusType.value = state === 'loaded' ? 'success' : state === 'rejected' ? 'error' : 'info'
+      statusMessage.value = message
+      showMessage(message, statusType.value === 'info' ? 'warning' : statusType.value)
+      // Refresh the list only. Never discard a draft on a broken readback.
+      if (state === 'loaded' || state === 'pending') {
+        await appStore.refreshPlugins(true).catch(() => undefined)
+      }
+    } finally {
+      pendingSave = undefined
+      finish()
+      savingConfig.value = false
     }
   }
 
   return {
+    savingConfig,
     pluginData,
     configEntries,
     statusMessage,
