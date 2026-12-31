@@ -531,13 +531,13 @@ async function listTopics(agentInfo, options = {}, currentTopicId) {
     if (current) result += `当前话题（可信会话）：${current.name || '(未命名话题)'}，ID: ${JSON.stringify(current.id)}\n\n`;
     result += `共 ${allTopics.length} 个话题`;
     if (queryText || unreadOnly) result += `，筛选命中 ${totalMatched} 个`;
-    if (page.length < totalMatched || offset > 0) {
+    if (page.length && (page.length < totalMatched || offset > 0)) {
         result += `（当前展示第 ${offset + 1}–${offset + page.length} 个）`;
     }
     result += '：\n\n';
 
     if (page.length === 0) {
-        return `${result}（无匹配话题）`;
+        return result + (totalMatched ? '（没有更多话题）' : '（无匹配话题）');
     }
 
     page.forEach((topic, idx) => {
@@ -564,7 +564,8 @@ async function outlineTopic(vchatPath, agentInfo, topicId, userName, options = {
     }
 
     const limit = clampInt(options.limit, DEFAULT_OUTLINE_LIMIT, 1, MAX_OUTLINE_LIMIT);
-    let startSeq = clampInt(options.startSeq ?? options.start_seq, Math.max(1, total - limit + 1), 1, total);
+    const startSeq = clampInt(options.startSeq ?? options.start_seq, Math.max(1, total - limit + 1), 1, total + 1);
+    if (startSeq > total) return `## 话题大纲：${topicInfo.name}\n\n共 ${total} 楼，没有更多楼层。`;
     let endSeq = clampInt(options.endSeq ?? options.end_seq, Math.min(total, startSeq + limit - 1), startSeq, total);
     if (endSeq - startSeq + 1 > MAX_OUTLINE_LIMIT) endSeq = startSeq + MAX_OUTLINE_LIMIT - 1;
 
@@ -694,7 +695,8 @@ async function getTopicContent(vchatPath, agentInfo, topicId, userName, options 
         windowMode = 'range';
     } else if (hasExplicitRange) {
         windowMode = 'range';
-        startSeq = clampInt(options.startSeq ?? options.start_seq, 1, 1, total);
+        startSeq = clampInt(options.startSeq ?? options.start_seq, 1, 1, total + 1);
+        if (startSeq > total) return `## 话题：${topicInfo.name}\n\n共 ${total} 楼，没有更多楼层。`;
         endSeq = clampInt(options.endSeq ?? options.end_seq, total, startSeq, total);
     } else if (hasExplicitTail) {
         windowMode = 'tail';

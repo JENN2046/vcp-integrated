@@ -1186,10 +1186,13 @@ class CoreService {
             if (!Number.isFinite(before) || before < 1 || before > Number.MAX_SAFE_INTEGER ||
                 !Number.isInteger((before % 1) * 16)) throw failure('INVALID_CORE_CURSOR', 400);
             if (req.query.before === undefined) this.runner.advice?.resume(actor.principal, topic.key);
-            const rows = this.store.snapshot(topic.key, before, limit);
+            // snapshot returns the newest matching rows in chronological order.
+            const rows = this.store.snapshot(topic.key, before, limit + 1);
+            const hasMore = rows.length > limit;
+            if (hasMore) rows.shift();
             const messages = actor.kind === 'mobile' ? rows.map(message => projectMessage(message, this.nativeStickers))
                 : actor.kind === 'desktop' && this.nativeStickers?.root ? rows.map(desktopStickerReferences) : rows;
-            res.json({ messages, seq: this.store.head(topic.key), nextBefore: messages[0]?.ordinal, hasMore: messages.length === limit });
+            res.json({ messages, seq: this.store.head(topic.key), nextBefore: messages[0]?.ordinal, hasMore });
         }));
         router.get('/:workspace/:key/changes', route((req, res) => {
             const { actor, topic } = scope(req, 'read');

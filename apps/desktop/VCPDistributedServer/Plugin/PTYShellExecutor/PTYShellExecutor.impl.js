@@ -41,6 +41,7 @@ const {
     INTERACTIVE_SEQUENCE_LIMITS,
     TERMINAL_KEY_SEQUENCES,
     delay,
+    interactivePayload,
     parseWaitDuration,
     parseTerminalKey,
     parseInteractiveSequence
@@ -702,8 +703,7 @@ async function processToolCall(rawArgs = {}) {
     }
 
     if (commandName === "startinteractive" || args.action === "startinteractive") {
-        const cmd = args.powershell || args.command;
-        if (!cmd) throw new Error("StartInteractive 缺少 command 参数。");
+        const cmd = interactivePayload(args);
         const ptyProc = await ensureInteractiveTerminal(args.newSession === true, terminalTarget(args));
         ptyProc.write(cmd + "\r");
         return { content: [{ type: "text", text: "交互程序已启动：" + cmd + "，已在终端中接管。" }] };
