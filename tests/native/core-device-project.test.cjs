@@ -86,7 +86,20 @@ test('a paired project peer coexists with the private host and cannot cross devi
             assert.match(ask(),/CreateProject/);
             assert.equal(withToolGuides(config,pm),config);
             assert.equal(pm.getPlugin('ProjectForge').registrationId,ctx.toolBindings.ProjectForge);
-            await pm.requestToolScope().processToolCall('ProjectForge',{command:'ListWorkspaces'},null,null,{toolCallRecordHandle:{id:randomUUID()}});
+            const select = options=>pm.requestToolScope().processToolCall('ProjectForge',
+                {command:'ListWorkspaces',...options},null,null,{toolCallRecordHandle:{id:randomUUID()}});
+            const count = dispatch.length;
+            const other = device === a ? b : a;
+            await assert.rejects(async()=>select({targetDeviceId:other.target.deviceId}),/TOOL_NOT_SENT/);
+            await assert.rejects(async()=>select({targetDevice:'ambiguous'}),/TOOL_NOT_SENT/);
+            await assert.rejects(async()=>select({targetNode:'jenn-home'}),/TOOL_NOT_SENT/);
+            await native.runCoreTurn({...ctx,bridge:undefined},async()=>{
+                await assert.rejects(async()=>select({targetDeviceId:device.target.deviceId}),/TOOL_NOT_SENT/);
+            });
+            assert.equal(dispatch.length,count);
+            const answer = await select({targetDeviceId:device.target.deviceId});
+            assert.deepEqual(answer.deviceReceipt,{requestedDeviceId:device.target.deviceId,
+                actualDeviceId:device.target.deviceId,workId:ctx.workId,execution:'returned',business:'unknown'});
         });
     }
     assert.deepEqual(dispatch,['A','B']);
@@ -199,10 +212,21 @@ test('a paired project peer coexists with the private host and cannot cross devi
         const text=withToolGuides(config,pm).tavernRules[0].content;
         assert.ok(projects.every(name=>text.includes(name)));
         assert.doesNotMatch(text,/没有可执行/);
+        const before = dispatch.length;
+        const directory = JSON.parse(query.processToolCall({mode:'devices',targetTool:'PeerEcho'}));
+        assert.equal(directory.devices.length,2);
+        const row = directory.devices.find(x=>x.deviceId===a.target.deviceId);
+        assert.equal(row.state,'online');
+        assert.deepEqual(row.routes,[{tool:selectedA,ready:true}]);
+        assert.equal(row.validUntil,null,'heartbeat disabled');
+        assert.equal(row.heartbeat,'disabled');
+        assert.equal(dispatch.length,before);
+        assert.doesNotMatch(query.processToolCall({mode:'devices',deviceId:'absent'}),/deviceId/);
         const answers=await Promise.all([call(scope,selectedA),call(scope,selectedB)]);
         assert.ok(JSON.stringify(answers[0]).includes('A'));
         assert.ok(JSON.stringify(answers[1]).includes('B'));
         grants(a);
+        assert.doesNotMatch(query.processToolCall({mode:'devices',deviceId:b.target.deviceId}),/deviceId/);
         assert.match(query.processToolCall({targetTool:selectedB}),/未找到/);
         await assert.rejects(async()=>call(scope,selectedB));
     });
@@ -308,17 +332,25 @@ test('a paired project peer coexists with the private host and cannot cross devi
     });
     await native.runCoreTurn(mobileTurn(),async()=>{
         const scope=pm.requestToolScope();
+        const statusB = () => JSON.parse(query.processToolCall({mode:'devices',deviceId:b.target.deviceId})).devices[0];
+        assert.equal(statusB().state,'online');
         b.socket.close();await once(b.socket,'close');
+        await wait(()=>statusB().state==='disconnected','retain paired offline row');
+        assert.deepEqual(statusB().routes,[]);
         await assert.rejects(async()=>call(scope,selectedB));
         assert.equal(dispatch.length,5);
         const again=await connect('B',b.pair);
+        assert.equal(statusB().state,'online');
+        assert.deepEqual(statusB().routes,[],'replacement is not admitted into this Work');
         await assert.rejects(async()=>call(scope,selectedB));
         assert.equal(dispatch.length,5);
         await native.runCoreTurn(mobileTurn(),async()=>{
             const fresh=pm.requestToolScope();
+            assert.ok(statusB().routes.some(r=>r.tool===selectedB && r.ready));
             await call(fresh,selectedB);
             assert.deepEqual(dispatch.slice(5),['B']);
             f.core.store.db.prepare('UPDATE mobile_sessions SET expires=0 WHERE id=?').run(again.target.deviceId);
+            assert.doesNotMatch(query.processToolCall({mode:'devices',deviceId:b.target.deviceId}),/deviceId/);
             await assert.rejects(async()=>call(fresh,selectedB));
             assert.equal(dispatch.length,6);
         });
@@ -329,6 +361,24 @@ test('a paired project peer coexists with the private host and cannot cross devi
     native.runCoreTurn(stale,()=>{
         assert.match(ask(),/未找到/);
         assert.doesNotMatch(withToolGuides(config,pm).tavernRules[0].content,/desktop manual/);
+    });
+    await t.test('a correlated WS success never upgrades command failure or unknown to business success',async()=>{
+        const ctx=turn('other',a);
+        const before=dispatch.length;
+        try {
+            for(const nativeExitCode of [0,127,null]){
+                forgeReply=(socket,{requestId})=>socket.send(JSON.stringify({type:'tool_result',
+                    data:{requestId,status:'success',result:{nativeExitCode,command:nativeExitCode===0?'success':
+                        nativeExitCode===127?'failed':'unknown',deviceReceipt:{business:'success'}}}}));
+                const answer=await native.runCoreTurn(ctx,()=>pm.requestToolScope().processToolCall('ProjectForge',
+                    {command:'ListWorkspaces',targetDeviceId:a.target.deviceId},null,null,{toolCallRecordHandle:{id:randomUUID()}}));
+                assert.equal(answer.nativeExitCode,nativeExitCode);
+                assert.equal(answer.command,nativeExitCode===0?'success':nativeExitCode===127?'failed':'unknown');
+                assert.equal(answer.deviceReceipt.business,'unknown');
+                assert.equal(answer.deviceReceipt.actualDeviceId,a.target.deviceId);
+            }
+            assert.deepEqual(dispatch.slice(before),['A','A','A']);
+        } finally { forgeReply=null; }
     });
     assert.equal(guide.content,'desktop manual');
     await t.test('S5 native AA has no implicit paired device, can use its own registration and loses it on revocation',async()=>{
@@ -345,23 +395,34 @@ test('a paired project peer coexists with the private host and cannot cross devi
         });
         const onlyCaller={other:{'distributed-node':[a.target.deviceId]}};
         write(onlyCaller);
-        await invoke(scope=>assert.deepEqual(keys(scope,'PeerEcho'),[]));
+        const preflight = () => JSON.parse(query.processToolCall({mode:'project'}));
+        await invoke(scope=>{
+            assert.deepEqual(keys(scope,'PeerEcho'),[]);
+            assert.deepEqual(preflight().routes,[]);
+            assert.match(preflight().guidance,/未发起工程读取/);
+        });
         write({other:{'distributed-node':[]},[id]:{'distributed-node':[a.target.deviceId]}});
         const count=dispatch.length;
         await invoke(async scope=>{
             assert.equal(native.currentNotificationTarget(),undefined);
             assert.equal(native.currentCoreNativeAuthority().agentId,id);
             assert.equal(native.ownerProject(),undefined);
+            const routes = preflight().routes;
+            assert.equal(routes.length,1);
+            assert.equal(routes[0].kind,'desktop');
+            assert.ok(routes[0].commands.includes('ReadCode'));
+            assert.doesNotMatch(query.processToolCall({mode:'devices'}),/deviceId/);
             assert.deepEqual(keys(scope,'PeerEcho'),[selectedA]);
             assert.match(query.processToolCall({targetTool:selectedA}),/peer-A/);
             await call(scope,selectedA);
             write(onlyCaller);
+            assert.deepEqual(preflight().routes,[]);
             assert.match(query.processToolCall({targetTool:selectedA}),/未找到/);
             await assert.rejects(async()=>call(scope,selectedA));
         });
         assert.deepEqual(dispatch.slice(count),['A']);
     });
-    await t.test('one ordinary ProjectForge project across authorized agents, no grant from created_by or maid',async()=>{
+    await t.test('one ordinary ProjectForge project across authorized agents, no grant from created_by or maid',async projectTest=>{
         const forge=require(CHAT+'/VCPDistributedServer/Plugin/ProjectForge/ProjectForgeService');
         const root=fs.mkdtempSync(f.root+'/ordinary-');
         const workspace={id:'shared',alias:'shared',enabled:true,path:root};
@@ -414,11 +475,79 @@ test('a paired project peer coexists with the private host and cannot cross devi
             const file=root+'/sample.js';
             await invoke('Alpha','CreateFile',{projectId,path:'sample.js',content:source});
             assert.equal(fs.readFileSync(file,'utf8'),source);
+            await projectTest.test('ordinary asynchronous AA discovers and reads the shared project only with its own live grant',async child=>{
+                const previous=process.env.AA_NATIVE_STATE_DIR;
+                const dir=fs.mkdtempSync(f.root+'/aa-');
+                process.env.AA_NATIVE_STATE_DIR=dir;
+                child.after(()=>{
+                    if(previous===undefined)delete process.env.AA_NATIVE_STATE_DIR;
+                    else process.env.AA_NATIVE_STATE_DIR=previous;
+                });
+                const model='isolated-child';
+                fs.writeFileSync(dir+'/config.json',JSON.stringify({delegationMaxRounds:2,delegationTimeout:60000,
+                    agents:[{baseName:'SHARED',modelId:model,chineseName:'SharedReader',systemPrompt:'Read fixture only.'}]}));
+                const assistant=require(BOX+'/Plugin/AgentAssistant/AgentAssistant');
+                pm.plugins.set('AgentAssistant',{name:'AgentAssistant',pluginType:'hybridservice',communication:{protocol:'direct'}});
+                pm.serviceModules.set('AgentAssistant',{module:assistant});
+                pm.plugins.set('ToolQuery',JSON.parse(fs.readFileSync(BOX+'/Plugin/ToolQuery/plugin-manifest.json.block')));
+                pm.serviceModules.set('ToolQuery',{module:query});
+                assistant.initialize({PORT:new URL(f.endpoint).port,Key:'fixture-only'},{});
+                const original=JSON.parse(fs.readFileSync(f.directory+'/native-capability-grants.json')).agents;
+                child.after(()=>{
+                    assistant.shutdown();
+                    for(const name of ['AgentAssistant','ToolQuery']){
+                        pm.plugins.delete(name);
+                        pm.serviceModules.delete(name);
+                    }
+                    write(original);
+                });
+                const block=params=>['<<<[TOOL_REQUEST]>>>',Object.entries(params).map(([k,v])=>k+':「始」'+v+'「末」').join(',\n'),
+                    '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+                for(const revoke of [false,true]){
+                    write({...original,'aa:SHARED':{'distributed-node':[a.target.deviceId]}});
+                    const topic=await f.define({ownerId:'Beta',topicId:randomUUID(),config:{name:'Beta',model:'synthetic',systemPrompt:'{{VCPDynamicTools}}',streamOutput:false}});
+                    let parent=0;
+                    const rounds=[],prior=results.length;
+                    provider.setReply((body,res)=>{
+                        let content;
+                        if(body.model!==model)content=parent++?'done':block({tool_name:'AgentAssistant',agent_name:'SharedReader',
+                            task_delegation:'true',prompt:'Read the synthetic project.'});
+                        else{
+                            rounds.push(JSON.stringify(body.messages));
+                            if(rounds.length===1)content=block({tool_name:'ToolQuery',mode:'project'});
+                            else if(rounds.length===2){
+                                if(revoke)write(original);
+                                const route=rounds[1].match(/ProjectForge__node_[a-f0-9]{16}/)?.[0];
+                                content=block({tool_name:route,command:'ReadCode',projectId,path:'sample.js',maid:'SharedReader',reason:'fixture'});
+                            }else content='[[Flowlock::Complete]]\nFinished.';
+                        }
+                        res.end(JSON.stringify({choices:[{message:{role:'assistant',content},finish_reason:'stop'}]}));
+                    });
+                    const response=await f.request('/core/api/personal/'+topic.key+'/send',{headers:a.headers,
+                        body:{requestId:randomUUID(),text:'Delegate reading.'}});
+                    assert.equal(response.status,202);
+                    const work=await response.json();
+                    const task=()=>f.core.store.db.prepare('SELECT state FROM core_aa_tasks WHERE work_id=?').get(work.id);
+                    await wait(()=>['completed','failed','review_required'].includes(task()?.state),'async read');
+                    assert.match(rounds[1],/ReadCode/);
+                    assert.match(rounds[1],/ProjectForge__node_[a-f0-9]{16}/);
+                    assert.equal(results.length,prior+Number(!revoke));
+                    if(!revoke){
+                        assert.equal(task().state,'completed');
+                        assert.match(rounds[2],/const value = 17/);
+                    }else {
+                        assert.ok(task().state==='failed'||rounds.length>=3);
+                        assert.doesNotMatch(JSON.stringify(rounds),/const value = 17/);
+                    }
+                    assert.doesNotMatch(JSON.stringify(rounds),/Alpha-private-input/);
+                }
+            });
             const edit={projectId,path:'sample.js',target:'17',content:'29',
                 expectedHash:require('node:crypto').createHash('sha256').update(source).digest('hex')};
             await invoke('Gamma','EditCode',{...edit,maid:'Alpha'},false);
             assert.equal(fs.readFileSync(file,'utf8'),source);
-            await invoke('Beta','EditCode',edit);
+            await invoke('Beta','ReadCode',{projectId,path:'sample.js'});
+            const edited = await invoke('Beta','EditCode',edit);
             assert.equal(fs.readFileSync(file,'utf8'),'const value = 29;');
             await forge.cleanup();
             forge.initialize(options);
@@ -430,6 +559,13 @@ test('a paired project peer coexists with the private host and cannot cross devi
             const changes=log.nodes.filter(n=>n.file_path==='sample.js');
             assert.deepEqual(changes.map(n=>n.maid).sort(),['Alpha','Beta']);
             assert.ok(changes.every(n=>n.project_id===projectId));
+            const undo={projectId,batch:'b'+edited.batchId};
+            assert.equal((await invoke('Beta','Rollback',{...undo,dryRun:'true'})).status,'dryRun');
+            assert.equal(fs.readFileSync(file,'utf8'),'const value = 29;');
+            assert.equal((await invoke('Beta','Rollback',undo)).status,'ok');
+            assert.equal(fs.readFileSync(file,'utf8'),source);
+            write({Beta:{'distributed-node':[]}});
+            await invoke('Beta','ReadCode',{projectId,path:'sample.js'},false);
             workspace.enabled=false;
             await assert.rejects(forge.processToolCall({command:'CreateFile',projectId,path:'blocked.txt',
                 content:'no',maid:'Alpha',reason:'fixture'}),/只读|停用/);
@@ -439,6 +575,58 @@ test('a paired project peer coexists with the private host and cannot cross devi
             await forge.cleanup();
         }
     });
+});
+
+test('paired presence distinguishes transport, heartbeat, registration, replacement and Core restart',async t=>{
+    const hub=require(BOX+'/WebSocketServer');
+    const {chat,pluginManager:pm}=host(await localProvider(t),{webSocketServer:hub});
+    pm.setWebSocketServer(hub);
+    const f=await coreFixture(t,chat,{jevService:null});
+    const start=()=>{
+        hub.initialize(f.server,{coreWsAccess:f.core.remote,vcpKey:'fixture-only',heartbeatEnabled:true,heartbeatIntervalMs:1000});
+        hub.setPluginManager(pm);
+    };
+    start();
+    t.after(()=>hub.shutdown());
+    const pair=await f.pair('desktop',['read','execute','distributed-node']);
+    const headers={authorization:'Bearer '+pair.token,'x-vcp-core-storage-id':f.core.store.storageId};
+    const target={workspace:'personal',storageId:f.core.store.storageId,deviceId:pair.deviceId};
+    const status=()=>hub.coreDesktopStatus(target,pair.deviceId);
+    const open=async()=>{
+        const ticket=await (await f.request('/core/api/personal/ws-ticket',{headers,body:{channel:'distributed'}})).json();
+        const socket=new (require(BOX+'/node_modules/ws'))(f.endpoint.replace('https:','wss:')+ticket.wsPath,{
+            ca:f.certificate,headers:{Origin:f.endpoint,'X-VCP-WS-Ticket':ticket.ticket}});
+        await once(socket,'open');
+        t.after(()=>socket.terminate());
+        return socket;
+    };
+    assert.equal(status().state,'unknown');
+    const first=await open();
+    assert.equal(status().state,'online');
+    assert.equal(status().registered,false);
+    await wait(()=>status().lastHeartbeat!==null,'authenticated pong');
+    const live=status();
+    assert.equal(live.heartbeat,'fresh');
+    assert.equal(live.validUntil,live.lastHeartbeat+2000);
+    const clock=t.mock.method(Date,'now',()=>live.validUntil+1);
+    try {
+        assert.equal(status().state,'expired');
+        assert.equal(status().heartbeat,'expired');
+    } finally {clock.mock.restore();}
+    await wait(()=>status().lastHeartbeat>live.lastHeartbeat,'next pong');
+    assert.equal(status().heartbeat,'fresh');
+    const closed=once(first,'close');
+    const second=await open();
+    assert.equal((await closed)[0],4408,'overlap retires the prior socket');
+    assert.equal(status().state,'online');
+    second.close();await once(second,'close');
+    await wait(()=>status().state==='disconnected','disconnect');
+    await hub.shutdown();
+    await f.restart();
+    start();
+    assert.equal(status().state,'unknown');
+    assert.equal(status().lastHeartbeat,null);
+    assert.equal(status().connectedAt,null);
 });
 
 test('active workspace status crosses an announced route without selecting a root or divulging names',async()=>{

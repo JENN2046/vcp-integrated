@@ -1,4 +1,13 @@
 const diaryAuthority = require('../../modules/nativeDiaryAuthority');
+const diarySelection = require('node:diagnostics_channel').channel('vcp.rag.diary.selection');
+
+// Opt-in Core diagnostics only. Never include queries, targets, hits or exception details.
+function reportSelection(status, before, after) {
+    if (diarySelection.hasSubscribers && diaryAuthority.isCoreTurn()) {
+        diarySelection.publish(before === undefined ? { status } : { status, before, after });
+    }
+}
+
 // Plugin/MessagePreprocessor/RAGDiaryPlugin/RAGDiaryPlugin.js
 
 const fs = require('fs').promises;
@@ -1870,6 +1879,7 @@ class RAGDiaryPlugin {
             const aggregateInfo = this._parseAggregateSyntax(rawName, modifiers);
             aggregateInfo.diaryNames = diaryAuthority.allowedNames(aggregateInfo.diaryNames);
             if (aggregateInfo.diaryNames.length === 0) {
+                reportSelection('no_allowed_target');
                 processingPromises.push(Promise.resolve({ placeholder, content: '' }));
                 continue;
             }
@@ -1885,6 +1895,7 @@ class RAGDiaryPlugin {
 
                 // 🌟 V4.2: RoleValve 检查
                 if (!this._evaluateRoleValve(modifiers, messages)) {
+                    reportSelection('role_blocked');
                     console.log(`[RAGDiaryPlugin] RoleValve blocked aggregate retrieval for: ${aggregateInfo.diaryNames.join('|')}`);
                     processingPromises.push(Promise.resolve({ placeholder, content: '' }));
                     continue;
@@ -1920,6 +1931,7 @@ class RAGDiaryPlugin {
                             });
                             return { placeholder, content: retrievedContent };
                         } catch (error) {
+                            reportSelection('retrieval_failed');
                             console.error(`[RAGDiaryPlugin] 聚合检索处理失败:`, error);
                             return { placeholder, content: `[聚合检索处理失败: ${error.message}]` };
                         }
@@ -1947,6 +1959,7 @@ class RAGDiaryPlugin {
 
             // 🌟 V4.2: RoleValve 检查
             if (!this._evaluateRoleValve(modifiers, messages)) {
+                reportSelection('role_blocked');
                 console.log(`[RAGDiaryPlugin] RoleValve blocked [[${dbName}]] retrieval.`);
                 processingPromises.push(Promise.resolve({ placeholder, content: '' }));
                 continue;
@@ -1974,6 +1987,7 @@ class RAGDiaryPlugin {
                         });
                         return { placeholder, content: retrievedContent };
                     } catch (error) {
+                        reportSelection('retrieval_failed');
                         console.error(`[RAGDiaryPlugin] 处理占位符时出错 (${dbName}):`, error);
                         return { placeholder, content: `[处理失败: ${error.message}]` };
                     }
@@ -3737,10 +3751,17 @@ class RAGDiaryPlugin {
         }
 
         // 🌟 应用 Truncate 过滤逻辑
+        const beforeTruncate = finalResultsForBroadcast?.length ?? 0;
         if (truncateThreshold > 0 && finalResultsForBroadcast && finalResultsForBroadcast.length > 0) {
             const beforeCount = finalResultsForBroadcast.length;
             finalResultsForBroadcast = finalResultsForBroadcast.filter(r => {
-                const score = r.rerank_score ?? r.score ?? 0;
+                // Degraded warped ANN ranks by negative distance. Use its paired cosine
+                // only for the relevance cutoff, preserving order and postprocessing.
+                const distanceRank = !useTimeDecay && metadata.retrievalEngine === 'warped_ann'
+                    && r.retrievalEngine === 'warped_ann' && Number.isFinite(r.warpedDistance)
+                    && r.warpedDistance >= 0 && r.score === -r.warpedDistance && r.score === r.warpedScore
+                    && Number.isFinite(r.vectorScore) && Math.abs(r.vectorScore) <= 1;
+                const score = r.rerank_score ?? (distanceRank ? r.vectorScore : r.score) ?? 0;
                 return score >= truncateThreshold;
             });
             const afterCount = finalResultsForBroadcast.length;
@@ -3767,6 +3788,11 @@ class RAGDiaryPlugin {
         if (returnRawResults) {
             return finalResultsForBroadcast || [];
         }
+
+        // Selection is upstream of attachment handling and final prompt injection.
+        const afterTruncate = finalResultsForBroadcast?.length ?? 0;
+        reportSelection(!beforeTruncate ? 'empty_before_filter' : !afterTruncate ? 'filtered_all' : 'retained',
+            beforeTruncate, afterTruncate);
 
         // 🌟 V7: Base64Memo 附件提取逻辑（保留单篇日记 file:/// 超栈追踪路径与日记本名）
         if (modifiers.includes('::Base64Memo') && (retrievedContent || (finalResultsForBroadcast && finalResultsForBroadcast.length > 0))) {
