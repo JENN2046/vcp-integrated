@@ -1254,6 +1254,7 @@ async function handleDistributedServerMessage(serverId, message) {
             }
             clearTimeout(pending.timeout);
             if (message.data.status === 'success') {
+                binding?.confirmDevice?.(pending.server.ws.coreWsBinding.deviceId);
                 pending.resolve(message.data.result);
             } else {
                 pending.reject(new Error(message.data.error || 'Distributed tool execution failed.'));
@@ -1335,7 +1336,9 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
     let server = distributedServers.get(serverIdOrName); // 优先尝试通过 ID 查找
 
     // 如果通过 ID 找不到，则遍历并尝试通过 name 查找
-    if ((acceptsServer && !acceptsServer(server)) || (binding && binding.plugin !== plugin)) {
+    if ((acceptsServer && !acceptsServer(server)) || (binding && binding.plugin !== plugin) ||
+        (binding?.requestedDeviceId && (server?.ws.coreWsBinding?.deviceId !== binding.requestedDeviceId ||
+            coreDesktopStatus(server.ws.coreWsBinding,binding.requestedDeviceId)?.state !== 'online'))) {
         binding?.report('not_sent');
         throw Object.assign(new Error('Distributed tool recipient is no longer available.'), {code: 'DISTRIBUTED_TOOL_RECIPIENT_UNAVAILABLE'});
     }

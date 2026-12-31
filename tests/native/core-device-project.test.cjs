@@ -86,7 +86,16 @@ test('a paired project peer coexists with the private host and cannot cross devi
             assert.match(ask(),/CreateProject/);
             assert.equal(withToolGuides(config,pm),config);
             assert.equal(pm.getPlugin('ProjectForge').registrationId,ctx.toolBindings.ProjectForge);
-            await pm.requestToolScope().processToolCall('ProjectForge',{command:'ListWorkspaces'},null,null,{toolCallRecordHandle:{id:randomUUID()}});
+            const select = options=>pm.requestToolScope().processToolCall('ProjectForge',
+                {command:'ListWorkspaces',...options},null,null,{toolCallRecordHandle:{id:randomUUID()}});
+            const count = dispatch.length;
+            const other = device === a ? b : a;
+            await assert.rejects(async()=>select({targetDeviceId:other.target.deviceId}),/TOOL_NOT_SENT/);
+            await assert.rejects(async()=>select({targetDevice:'ambiguous'}),/TOOL_NOT_SENT/);
+            assert.equal(dispatch.length,count);
+            const answer = await select({targetDeviceId:device.target.deviceId});
+            assert.deepEqual(answer.deviceReceipt,{requestedDeviceId:device.target.deviceId,
+                actualDeviceId:device.target.deviceId,workId:ctx.workId,execution:'returned',business:'success'});
         });
     }
     assert.deepEqual(dispatch,['A','B']);

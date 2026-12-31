@@ -2301,6 +2301,12 @@ class PluginManager extends EventEmitter {
         const pluginSpecificArgs = { ...toolArgs };
         const binding = this._toolBinding(plugin);
         const bindings = nativeExecution.toolBindings();
+        // A device selection constrains the admitted route. Never reinterpret a name as a device.
+        const explicitDevice = nativeExecution.isCoreTurn() && Object.hasOwn(pluginSpecificArgs,'targetDeviceId');
+        const requestedDeviceId = explicitDevice ? pluginSpecificArgs.targetDeviceId : undefined;
+        if (explicitDevice) delete pluginSpecificArgs.targetDeviceId;
+        const deviceWorkId = explicitDevice && nativeExecution.currentWork();
+        let deviceReceipt;
         // These Core routes never send to a registered desktop. A registration
         // change cannot replace their server-authorized memory or topic owner.
         const localRoute = nativeExecution.isCoreTurn() && (
@@ -2319,6 +2325,16 @@ class PluginManager extends EventEmitter {
         };
         if (plugin.requiresAdmin && managedAuthDenied()) refuse('USER_AUTH_UNAVAILABLE');
         if (!sameTarget()) refuse('TOOL_TARGET_CHANGED: 原设备或授权目录已变化，未派发。');
+        if (nativeExecution.isCoreTurn() && (plugin.isDistributed || toolName === 'ProjectForge') &&
+            ['targetDevice','targetNodeId','targetServerId'].some(k=>Object.hasOwn(pluginSpecificArgs,k)))
+            refuse('TOOL_NOT_SENT: 不能按名称或临时节点选择设备，请用 ToolQuery mode=devices 核对完整工具名及 targetDeviceId。');
+        if (explicitDevice) {
+            const target = nativeExecution.currentToolTarget();
+            if (!target || !plugin.isDistributed || !binding || !bindings || typeof requestedDeviceId !== 'string' ||
+                !requestedDeviceId || !this.webSocketServer?.matchesCoreDesktop?.(plugin.serverId,{...target,deviceId:requestedDeviceId}) ||
+                this.webSocketServer.coreDesktopStatus?.(target,requestedDeviceId)?.state !== 'online')
+                refuse('TOOL_NOT_SENT: 设备与本轮工具不匹配或不可用，未派发。');
+        }
         let timedRequest;
         if (nativeExecution.isCoreTurn() && toolName==='TimedTaskQuery' && !plugin.isDistributed) {
             timedRequest=require('./Plugin/TimedTaskQuery/TimedTaskQuery').coreRequest(
@@ -2555,6 +2571,10 @@ class PluginManager extends EventEmitter {
                 ? plugin.fileScope : localScope(plugin, () => this._getPluginConfig(plugin)));
             const transportEffect = fileEffect(fileScope, pluginSpecificArgs);
             const executionContext = {
+                ...(explicitDevice && { requestedDeviceId, confirmDevice: actualDeviceId => {
+                    deviceReceipt = { requestedDeviceId, actualDeviceId, workId:deviceWorkId,
+                        execution:'returned', business:'success' };
+                }}),
                 toolName, routeName,
                 requestIp,
                 sourceNode,
@@ -2764,6 +2784,7 @@ class PluginManager extends EventEmitter {
 
             // Host metadata belongs to a writable result envelope.
             if (Object.isFrozen(finalResultObject)) finalResultObject = { ...finalResultObject };
+            if (deviceReceipt) finalResultObject = { ...finalResultObject, deviceReceipt };
 
             if (maidNameFromArgs) {
                 finalResultObject.MaidName = maidNameFromArgs;
