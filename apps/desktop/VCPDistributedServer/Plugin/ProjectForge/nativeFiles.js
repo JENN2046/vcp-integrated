@@ -194,15 +194,16 @@ function renderReview(review) {
     const version = review.validatorVersion ?? review.validator_version;
     if (version) lines.push(`- 校验器：${version}`);
     if (review.supported === false) {
-        lines.push('- 当前语言未执行语法校验');
-        return lines.join('\n');
+        const partial = Array.isArray(review.files) && review.files.some(file => file?.supported === true);
+        lines.push(partial ? '- 部分文件未执行语法校验' : '- 当前语言未执行语法校验');
+        if (!partial) return lines.join('\n');
     }
     const introduced = Array.isArray(review.introduced) ? review.introduced : [];
     lines.push(`- 新增问题：${introduced.length}${Number.isInteger(review.existing) ? ` · 原有 ${review.existing}` : ''}`);
     for (const item of introduced) {
-        const icon = item.severity === 'error' || item.fatal ? '❌' : '⚠️';
+        const label = item.fatal ? '❌ 语法错误' : `⚠️ 静态诊断（${item.severity}）`;
         const rule = item.ruleId ? ` \`${item.ruleId}\`` : '';
-        lines.push(`  - ${icon} L${item.line || '?'}:${item.column || '?'}${rule} ${item.message}`);
+        lines.push(`  - ${label} L${item.line || '?'}:${item.column || '?'}${rule} ${item.message}`);
     }
     return lines.join('\n');
 }
@@ -279,6 +280,7 @@ function renderFileResult(command, result, context = {}) {
             : status === 'dryRun' ? '回退预演（dryRun）'
                 : status === 'conflict' ? '存在冲突，未执行'
                     : status === 'noop' ? '无需操作'
+                        : status === 'syntaxRejected' ? '语法校验拒绝，未写入'
                         : status === 'rejected' ? '已拒绝写入'
                             : status === 'unknown' ? '结果未回传' : '执行失败';
     const lines = [`## ${icon} ${label} · ${title}${where ? ` · ${where}` : ''}`];
