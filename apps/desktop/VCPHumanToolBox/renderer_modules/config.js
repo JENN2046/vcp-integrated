@@ -1111,10 +1111,10 @@ export const tools = {
     },
     'PowerShellExecutor': {
         displayName: 'PowerShell (前端)',
-        description: '在前端执行PowerShell命令。[前端分布式: PowerShellExecutor]',
+        description: '共享终端在 Windows 使用 PowerShell，在 macOS 和 Linux 使用 Bash。请先确认目标设备和解释器。[前端分布式: PowerShellExecutor]',
         params: [
             { name: 'maid', type: 'text', required: true, placeholder: '你的名字' },
-            { name: 'command', type: 'textarea', required: true, placeholder: 'Get-ChildItem' },
+            { name: 'command', type: 'textarea', required: true, placeholder: '请输入与目标解释器匹配的命令' },
             { name: 'executionType', type: 'select', options: ['blocking', 'background'], required: false, placeholder: 'blocking' },
             { name: 'newSession', type: 'checkbox', required: false, default: false },
             { name: 'requireAdmin', type: 'checkbox', required: false, default: false }
