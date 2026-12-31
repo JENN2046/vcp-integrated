@@ -1089,6 +1089,8 @@ class NonStreamHandler {
         completed = true;
       }
     }
+    if (recursionDepth >= maxRecursion && !completed && !delegationBudgetStop &&
+        !abortController?.signal.aborted && !sink.isClosed()) sink.onToolLimit?.();
     const finalFinishReason = recursionDepth < maxRecursion ? 'stop' : completed ? 'tool-limit' : 'length';
     const finalContentForClient = conversationHistoryForClient.join('');
     let finalJsonResponse;

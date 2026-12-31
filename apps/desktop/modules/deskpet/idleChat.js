@@ -63,11 +63,10 @@ function trimForContext(text) {
     return plain.length > HISTORY_CHARS ? `${plain.slice(0, HISTORY_CHARS)}…` : plain;
 }
 
+const { activePrompt } = require('../utils/activePrompt');
+
 function promptOf(config) {
-    const mode = config?.promptMode || 'original';
-    if (mode === 'preset' && typeof config?.presetSystemPrompt === 'string') return config.presetSystemPrompt;
-    if (mode === 'modular' && typeof config?.advancedSystemPrompt === 'string') return config.advancedSystemPrompt;
-    return String(config?.originalSystemPrompt ?? config?.systemPrompt ?? '');
+    return String(activePrompt(config));
 }
 
 /** 拼请求：助手自己的系统提示词 + 最近几句 + 一条说明。 */

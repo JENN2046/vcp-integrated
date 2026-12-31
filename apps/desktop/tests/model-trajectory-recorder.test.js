@@ -340,3 +340,24 @@ test('a call still running when its topic is cleared does not write the file bac
         assert.deepEqual(fs.readdirSync(rootDir), ['agent_a__topic_2.jsonl']);
     } finally { cleanup(); }
 });
+
+test('INT007 host cap never replaces the provider reason, cancellation or errors',async t=>{
+    const {recorder,cleanup}=tempRecorder();
+    t.after(cleanup);
+    let i=0;
+    for (const finishReason of ['stop','tool_calls','function_call','length',undefined]) {
+        for(const fault of ['normal','abort','upstream','incomplete','below']) {
+            const sessionKey='agent_test__topic_'+(++i);
+            const call=recorder.begin({sessionKey});
+            call.chunk(chunk({content:'synthetic'},{finish_reason:finishReason}));
+            const error=fault==='upstream'?{message:'HTTP_503'}:fault==='incomplete'?{message:'UPSTREAM_STREAM_INCOMPLETE'}:null;
+            await call.finish({toolLimit:fault!=='below',aborted:fault==='abort',error});
+            const [r]=(await recorder.list(sessionKey)).records;
+            const expected=(fault==='normal' && finishReason==='stop') ||
+                (['normal','incomplete'].includes(fault) && ['tool_calls','function_call'].includes(finishReason));
+            assert.equal(r.response.finishReason,finishReason);
+            assert.equal(r.response.hostFinishReason,expected?'tool-limit':undefined);
+            assert.equal(r.status,fault==='abort'?'aborted':error?'error':'completed');
+        }
+    }
+});

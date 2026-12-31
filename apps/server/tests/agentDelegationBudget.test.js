@@ -75,24 +75,32 @@ test('delegation falls back to a configured limit without changing regular reque
     }
 });
 
-for (const agentDelegation of [true, false]) {
-    test(`non-stream tool result stops before next upstream fetch (delegation=${agentDelegation})`, async () => {
+for (const maxVCPLoopNonStream of [undefined, 1]) for (const agentDelegation of [true, false]) {
+    test(`non-stream tool result stops before next upstream fetch (delegation=${agentDelegation}, limit=${maxVCPLoopNonStream})`, async () => {
+        let dispatched = 0;
         const res = { send(buf) { this.body = JSON.parse(buf.toString()); } };
         const originalBody = { model: 'budget-test', messages: [msg('user', 'task')] };
         const handler = new NonStreamHandler({
             originalBody,
+            maxVCPLoopNonStream,
             agentDelegation,
             budgetGuard: contextBudget.createBudgetGuard({ limit: 100, mode: 'enforce' }),
             pluginManager: { messagePreprocessors: new Map() },
             abortController: new AbortController(),
             ToolCallParser: { parse: () => [{ name: 'demo' }], separate: normal => ({ normal, archery: [] }) },
-            toolExecutor: { executeAll: async () => [{ success: true, content: [{ type: 'text', text: 'x'.repeat(6000) }] }] },
+            toolExecutor: { executeAll: async () => { dispatched++; return [{ success: true, content: [{ type: 'text', text: 'x'.repeat(6000) }] }]; } },
             isToolResultError: () => false,
             fetchWithRetry: () => assert.fail('oversized tool payload reached upstream'),
             apiRetries: 1
         });
         const initial = { choices: [{ message: msg('assistant', 'call demo'), finish_reason: 'stop' }] };
-        const result = await handler.handle({}, res, { ok: true, arrayBuffer: async () => Buffer.from(JSON.stringify(initial)) });
+        const HttpTurnSink = require('../modules/handlers/httpTurnSink');
+        const sink = new HttpTurnSink({}, res);
+        let limitNotices = 0;
+        sink.onToolLimit = () => { limitNotices++; };
+        const result = await handler.execute(sink, { ok: true, arrayBuffer: async () => Buffer.from(JSON.stringify(initial)) });
+        assert.equal(dispatched, 1);
+        assert.equal(limitNotices, 0);
         assert.equal(result.completed, false);
         assert.match(res.body.choices[0].message.content, /工具循环在此停止/);
         if (agentDelegation) {

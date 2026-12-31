@@ -109,3 +109,11 @@ test('a VCP server error relayed as a normal stream is not reported as a clean f
     assert.equal(effectiveFinishReason({ finishReason: 'length', text: '[ERROR] x' }), 'length');
     assert.equal(effectiveFinishReason(undefined), undefined);
 });
+
+test('INT007 shows both provider stop cause and host budget without duplicate labels',()=>{
+    for (const [reason,label] of [['length','达到长度限制'],['tool_calls','工具调用'],['调用失败','调用失败']]) {
+        assert.equal(finishReasonLabel(reason,'tool-limit'),label+' · 工具轮数上限');
+        assert.equal(finishReasonLabel(reason,undefined),label);
+    }
+    assert.equal(finishReasonLabel('tool-limit','tool-limit'),'工具轮数上限');
+});

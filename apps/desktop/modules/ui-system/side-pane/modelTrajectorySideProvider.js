@@ -440,10 +440,10 @@ export function createModelTrajectorySideProvider({
                 } else if (status === 'aborted') {
                     sourceWrap.appendChild(h('span', 'side-traj-pill aborted', '已中断'));
                 } else if (status === 'error') {
-                    sourceWrap.appendChild(h('span', 'side-traj-pill', '调用失败'));
+                    sourceWrap.appendChild(h('span', 'side-traj-pill', finishReasonLabel('调用失败', record.response?.hostFinishReason)));
                 } else if (record.response?.finishReason) {
                     const finishReason = effectiveFinishReason(record.response);
-                    const pill = h('span', 'side-traj-pill', finishReasonLabel(finishReason));
+                    const pill = h('span', 'side-traj-pill', finishReasonLabel(finishReason, record.response.hostFinishReason));
                     pill.dataset.finishReason = finishReason;
                     sourceWrap.appendChild(pill);
                 }

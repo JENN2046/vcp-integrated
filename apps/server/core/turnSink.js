@@ -13,6 +13,10 @@ class CoreTurnSink {
         };
     }
 
+    onToolLimit() {
+        this.replyDiagnostic = { ...this.replyDiagnostic, hostToolLimit: true };
+    }
+
     isClosed() { return this.signal.aborted; }
     hasEnded() { return this.signal.aborted; }
     isDestroyed() { return false; }

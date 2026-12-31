@@ -233,19 +233,26 @@ function createNewPtySession(preferredShell) {
         })
     });
 
-    ptyProcess.onData(data => {
-        dispatchPtyData(data);
+    // A retired PTY can still deliver queued data and an asynchronous exit.
+    const session = ptyProcess;
+    session.onData(data => {
+        if (ptyProcess === session) dispatchPtyData(data);
     });
 
-    ptyProcess.onExit(({ exitCode, signal }) => {
-        notifyMirrors("onExit", exitCode, signal);
+    session.onExit(({ exitCode, signal }) => {
+        if (ptyProcess !== session) return;
         ptyProcess = null;
+        interactiveMode = false;
+        purgeExecutionQueue("Shell 会话已退出，已取消尚未派发的排队任务。");
+        if (pendingCommandCleanup) pendingCommandCleanup(true);
+        notifyMirrors("onExit", exitCode, signal);
     });
 
     return ptyProcess;
 }
 
 function ensureMirrorSession(preferredShell) {
+    if (!ptyProcess && commandUnresolved) throw new Error("Shell 上次执行结果未决，请确认后显式重建会话。");
     if (!ptyProcess) {
         createNewPtySession(preferredShell);
     }
@@ -480,10 +487,14 @@ function executeSingleCommandInPty(targetPty, singleCommand) {
             }
         };
 
-        const abandon = () => {
+        const abandon = (exited = false) => {
             if (closed) return;
-            finishCommandRun(run, "cancelled");
+            // The shell may have published a receipt between the last poll and exit.
+            if (exited) poll();
+            if (closed) return;
+            finishCommandRun(run, exited ? "unconfirmed" : "cancelled");
             release();
+            if (exited) commandUnresolved = true;
             if (!callerSettled) {
                 callerSettled = true;
                 reject(new Error("Shell 会话已退出或重置，执行未收到完成回执。"));
@@ -503,9 +514,7 @@ function executeSingleCommandInPty(targetPty, singleCommand) {
             return true;
         };
 
-        pendingCommandCleanup = abandon;
-        activeCommandAbort = abort;
-let captureParser = parseCaptureReceipt;
+        let captureParser = parseCaptureReceipt;
 
         const poll = () => {
             if (closed) return;
@@ -546,6 +555,8 @@ let captureParser = parseCaptureReceipt;
             }
 };
 
+        pendingCommandCleanup = abandon;
+        activeCommandAbort = abort;
         try {
             try {
                 delete require.cache[require.resolve('./commandCapture')];
@@ -620,7 +631,12 @@ async function ensureInteractiveTerminal(newSession = false, target = "sidebar")
     if (isExecutingCommand || queueProcessing || executionQueue.length > 0 || (commandUnresolved && !newSession)) {
         throw new Error("共享终端正被未决或同步任务占用，无法进入交互模式。");
     }
+    const previous = ptyProcess;
     await prepareTerminalView(target, true);
+    if (previous && previous !== ptyProcess) throw new Error("Shell 会话已切换或退出。");
+    if (isExecutingCommand || queueProcessing || executionQueue.length || (commandUnresolved && !newSession)) {
+        throw new Error("共享终端已被其他任务占用。");
+    }
     if (newSession || !ptyProcess) {
         createNewPtySession();
     }
@@ -679,7 +695,11 @@ async function processToolCall(rawArgs = {}) {
         const ptyProc = await ensureInteractiveTerminal(args.newSession === true, terminalTarget(args));
         const receipts = [];
 
+        const assertSession = () => {
+            if (ptyProc !== ptyProcess || !interactiveMode) throw new Error("Shell 会话已切换或退出，未继续执行后续步骤。");
+        };
         for (const step of steps) {
+            assertSession();
             if (step.type === "command") {
                 ptyProc.write(step.value + "\r");
                 receipts.push("[Step " + step.index + "] 执行命令: " + step.value);
@@ -699,6 +719,7 @@ async function processToolCall(rawArgs = {}) {
                 receipts.push("[Step " + step.index + "] 可见屏幕:\n" + visible);
             }
         }
+        assertSession();
         return { content: [{ type: "text", text: receipts.join("\n") }] };
     }
 
@@ -751,6 +772,7 @@ async function processToolCall(rawArgs = {}) {
     }
 
     await prepareTerminalView(terminalTarget(args), false);
+    if (commandUnresolved) throw new Error("共享 Shell 终端执行结果未决，请确认后显式重建会话。");
 
     return new Promise((resolve, reject) => {
         executionQueue.push({
@@ -764,6 +786,7 @@ async function processToolCall(rawArgs = {}) {
 }
 
 function cleanup() {
+    purgeExecutionQueue("Shell 已关闭，已取消排队任务。");
     if (pendingCommandCleanup) pendingCommandCleanup();
     if (ptyProcess) {
         try { killProcessGroup(ptyProcess.pid); } catch (_) {}
