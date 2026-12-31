@@ -11,17 +11,21 @@ let emptyUntil = 0;
 let pairedApps;
 async function pairedImage({ url }) {
     const entry = emoticonLibrary.find(item => item.url === url);
-    if (entry && await pairedApps?.configured()) {
-        try {
-            const file = encodeURIComponent(entry.category + '/' + entry.filename);
-            const res = await pairedApps.request('/emojis/file?path=' + file);
-            const type = res.headers.get('content-type')?.split(';')[0];
-            if (res.ok && /^image\/(png|gif|jpeg|webp|avif)$/i.test(type))
-                return new Response(res.body, {headers:{'Content-Type': type, 'Cache-Control':'no-store'}});
-            await res.body?.cancel();
-        } catch {}
-    }
-    return new Response(null, {status:404});
+    const failure = status => new Response(null, {status, headers:{'Cache-Control':'no-store'}});
+    if (!entry) return failure(404);
+    try {
+        if (!await pairedApps?.configured()) return failure(404);
+        const file = encodeURIComponent(entry.category + '/' + entry.filename);
+        const res = await pairedApps.request('/emojis/file?path=' + file);
+        const type = res.headers.get('content-type')?.split(';')[0];
+        if (res.ok && res.body && /^image\/(png|gif|jpeg|webp|avif)$/i.test(type))
+            return new Response(res.body, {headers:{'Content-Type': type, 'Cache-Control':'no-store'}});
+        // Do not expose upstream authorization, body or response headers.
+        const status = [401,403,404].includes(res.status) ? 404 :
+            res.status >= 500 || res.status === 429 ? 503 : 502;
+        try { await res.body?.cancel(); } catch { /* preserve the response classification */ }
+        return failure(status);
+    } catch { return failure(503); }
 }
 let settingsFilePath;
 let emoticonLibraryPath;
