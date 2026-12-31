@@ -19,6 +19,8 @@ try {
 }
 
 async function processToolCall(args) {
+    // Validate before reload can dispose of an existing session.
+    require('./terminalKeyParser').interactivePayload(args || {});
     const isNewSession = args && (args.newSession === true || args.newSession === "true" || args.reload === true || args.reload === "true");
     if (isNewSession) {
         try {

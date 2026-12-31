@@ -155,7 +155,21 @@ function parseInteractiveSequence(args) {
     return steps;
 }
 
+// command is a selector in structured calls and a payload only in the legacy action form.
+function interactivePayload(args = {}) {
+    const selector = typeof args.command === 'string' && args.command.trim().toLowerCase() === 'startinteractive';
+    const actionOnly = !args.command && typeof args.action === 'string' &&
+        args.action.trim().toLowerCase() === 'startinteractive';
+    if (!selector && !actionOnly && args.action !== 'startinteractive') return;
+    const text = selector ? args.powershell : args.powershell || args.command;
+    if (typeof text !== 'string' || !text.trim()) {
+        throw new Error('StartInteractive 需要非空的 powershell 文本参数。');
+    }
+    return text;
+}
+
 module.exports = {
+    interactivePayload,
     INTERACTIVE_SEQUENCE_LIMITS,
     TERMINAL_KEY_SEQUENCES,
     delay,
