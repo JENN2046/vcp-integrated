@@ -199,10 +199,20 @@ test('a paired project peer coexists with the private host and cannot cross devi
         const text=withToolGuides(config,pm).tavernRules[0].content;
         assert.ok(projects.every(name=>text.includes(name)));
         assert.doesNotMatch(text,/没有可执行/);
+        const before = dispatch.length;
+        const directory = JSON.parse(query.processToolCall({mode:'devices',targetTool:'PeerEcho'}));
+        assert.equal(directory.devices.length,2);
+        const row = directory.devices.find(x=>x.deviceId===a.target.deviceId);
+        assert.equal(row.state,'online');
+        assert.deepEqual(row.routes,[{tool:selectedA,ready:true}]);
+        assert.equal(row.validUntil,null,'heartbeat disabled');
+        assert.equal(dispatch.length,before);
+        assert.doesNotMatch(query.processToolCall({mode:'devices',deviceId:'absent'}),/deviceId/);
         const answers=await Promise.all([call(scope,selectedA),call(scope,selectedB)]);
         assert.ok(JSON.stringify(answers[0]).includes('A'));
         assert.ok(JSON.stringify(answers[1]).includes('B'));
         grants(a);
+        assert.doesNotMatch(query.processToolCall({mode:'devices',deviceId:b.target.deviceId}),/deviceId/);
         assert.match(query.processToolCall({targetTool:selectedB}),/未找到/);
         await assert.rejects(async()=>call(scope,selectedB));
     });
@@ -308,17 +318,25 @@ test('a paired project peer coexists with the private host and cannot cross devi
     });
     await native.runCoreTurn(mobileTurn(),async()=>{
         const scope=pm.requestToolScope();
+        const statusB = () => JSON.parse(query.processToolCall({mode:'devices',deviceId:b.target.deviceId})).devices[0];
+        assert.equal(statusB().state,'online');
         b.socket.close();await once(b.socket,'close');
+        await wait(()=>statusB().state==='disconnected','retain paired offline row');
+        assert.deepEqual(statusB().routes,[]);
         await assert.rejects(async()=>call(scope,selectedB));
         assert.equal(dispatch.length,5);
         const again=await connect('B',b.pair);
+        assert.equal(statusB().state,'online');
+        assert.deepEqual(statusB().routes,[],'replacement is not admitted into this Work');
         await assert.rejects(async()=>call(scope,selectedB));
         assert.equal(dispatch.length,5);
         await native.runCoreTurn(mobileTurn(),async()=>{
             const fresh=pm.requestToolScope();
+            assert.ok(statusB().routes.some(r=>r.tool===selectedB && r.ready));
             await call(fresh,selectedB);
             assert.deepEqual(dispatch.slice(5),['B']);
             f.core.store.db.prepare('UPDATE mobile_sessions SET expires=0 WHERE id=?').run(again.target.deviceId);
+            assert.doesNotMatch(query.processToolCall({mode:'devices',deviceId:b.target.deviceId}),/deviceId/);
             await assert.rejects(async()=>call(fresh,selectedB));
             assert.equal(dispatch.length,6);
         });

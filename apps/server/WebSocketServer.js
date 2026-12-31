@@ -18,6 +18,9 @@ let coreAuthorityInterval = null;
 let isDraining = false;
 let shutdownPromise = null;
 
+// Presence is process-local. A pairing is never itself evidence of a live socket.
+const lastDesktopClose = new Map();
+let desktopHeartbeatMs = null;
 const WEBSOCKET_HEARTBEAT_INTERVAL_MS = 20 * 1000;
 const NATIVE_WEBSOCKET_HEARTBEAT_INTERVAL_MS = 60 * 1000;
 const CORE_AUTHORITY_INTERVAL_MS = 10 * 1000;
@@ -171,6 +174,12 @@ function cleanupClient(ws) {
     if (cleanedClients.has(ws)) return;
     cleanedClients.add(ws);
     if (ws.clientType === 'DistributedServer') {
+        if (ws.coreWsBinding?.channel === 'distributed' && ws.desktopSeen) {
+            const key = coreBindingKey(ws.coreWsBinding);
+            lastDesktopClose.delete(key);
+            lastDesktopClose.set(key, ws.desktopSeen);
+            if (lastDesktopClose.size > 1024) lastDesktopClose.delete(lastDesktopClose.keys().next().value);
+        }
         distributedServers.delete(ws.serverId);
         distributedServerIPs.delete(ws.serverId);
         try {
@@ -298,6 +307,8 @@ function initialize(httpServer, config) {
         clearInterval(coreAuthorityInterval);
         coreAuthorityInterval = null;
     }
+    desktopHeartbeatMs = null;
+    lastDesktopClose.clear();
     serverConfig = { ...serverConfig, ...config, coreWsAccess: config?.coreWsAccess || null };
     attachedHttpServer = httpServer;
     isDraining = false;
@@ -475,6 +486,8 @@ function initialize(httpServer, config) {
                 if (clientType === 'DistributedServer') {
                     const serverId = `dist-${clientId}`;
                     ws.serverId = serverId;
+                    if (ws.coreWsBinding?.channel === 'distributed')
+                        ws.desktopSeen = { connectedAt: Date.now(), lastHeartbeat: null };
                     distributedServers.set(serverId, {
                         ws,
                         tools: [],
@@ -551,6 +564,7 @@ function initialize(httpServer, config) {
     wssInstance.on('connection', (ws, request) => {
         ws.isAlive = true;
         ws.on('pong', () => {
+            if (ws.desktopSeen) ws.desktopSeen.lastHeartbeat = Date.now();
             ws.isAlive = true;
         });
 
@@ -812,6 +826,7 @@ function initialize(httpServer, config) {
             ? intervalMs
             : WEBSOCKET_HEARTBEAT_INTERVAL_MS;
 
+        desktopHeartbeatMs = effectiveHeartbeatIntervalMs;
         ordinaryHeartbeatInterval = setInterval(() => {
             if (!wssInstance || isDraining) return;
             let pingedClientCount = 0;
@@ -1469,6 +1484,31 @@ function findServersByConnectionIp(ip) {
 // Use the authenticated Core binding, never a device id from the model.
 // A snapshot of live native registrations, scoped to this Core. Never
 // choose between overlapping connections of one device during reconnect.
+// The caller supplies one device from its current grant, never a server name.
+function coreDesktopStatus(target, deviceId) {
+    const binding = { workspace: target.workspace, storageId: target.storageId, deviceId, channel: 'distributed' };
+    if (!serverConfig.coreWsAccess) return null;
+    try { serverConfig.coreWsAccess.nativeWsAuthority(binding); }
+    catch { return null; }
+    const now = Date.now();
+    const matches = [...distributedServers.values()].filter(s =>
+        s.ws.coreWsBinding?.channel === 'distributed' && coreBindingKey(s.ws.coreWsBinding) === coreBindingKey(binding)
+        && s.ws.readyState === WebSocket.OPEN && !s.ws.coreWsRetired);
+    const server = matches.length === 1 ? matches[0] : null;
+    const seen = server?.ws.desktopSeen || (!matches.length && lastDesktopClose.get(coreBindingKey(binding)));
+    const validUntil = desktopHeartbeatMs && seen ? (seen.lastHeartbeat ?? seen.connectedAt) + 2 * desktopHeartbeatMs : null;
+    const state = server ? (validUntil && now >= validUntil ? 'expired' : 'online')
+        : seen ? 'disconnected' : 'unknown';
+    return { deviceId, observedAt: now, state,
+        basis: matches.length > 1 ? 'ambiguous' : server ? 'authenticated_socket' : seen ? 'closed' : 'unobserved',
+        connectedAt: seen?.connectedAt ?? null, lastHeartbeat: seen?.lastHeartbeat ?? null,
+        validUntil: server ? validUntil : null,
+        platform: ['darwin','linux','win32'].includes(server?.capabilities?.platform) ? server.capabilities.platform : null,
+        displayName: typeof server?.serverName === 'string' ? server.serverName.slice(0,80) : null,
+        buildId: typeof server?.capabilities?.buildId === 'string' && /^[a-f0-9]{7,64}$/.test(server.capabilities.buildId) ? server.capabilities.buildId : null,
+        registered: !!server?.toolManifests };
+}
+
 function getCoreDesktopCatalogs(target) {
     const catalogs = new Map();
     for (const [id, server] of distributedServers) {
@@ -1587,6 +1627,7 @@ module.exports = {
     findServersByReportedIp,
     findServersByConnectionIp,
     getDistributedServerSnapshot,
+    coreDesktopStatus,
     getCoreDesktopCatalogs,
     getCoreDesktopManifests,
     matchesCoreDesktop,
