@@ -372,17 +372,28 @@ test('a paired project peer coexists with the private host and cannot cross devi
         });
         const onlyCaller={other:{'distributed-node':[a.target.deviceId]}};
         write(onlyCaller);
-        await invoke(scope=>assert.deepEqual(keys(scope,'PeerEcho'),[]));
+        const preflight = () => JSON.parse(query.processToolCall({mode:'project'}));
+        await invoke(scope=>{
+            assert.deepEqual(keys(scope,'PeerEcho'),[]);
+            assert.deepEqual(preflight().routes,[]);
+            assert.match(preflight().guidance,/未发起工程读取/);
+        });
         write({other:{'distributed-node':[]},[id]:{'distributed-node':[a.target.deviceId]}});
         const count=dispatch.length;
         await invoke(async scope=>{
             assert.equal(native.currentNotificationTarget(),undefined);
             assert.equal(native.currentCoreNativeAuthority().agentId,id);
             assert.equal(native.ownerProject(),undefined);
+            const routes = preflight().routes;
+            assert.equal(routes.length,1);
+            assert.equal(routes[0].kind,'desktop');
+            assert.ok(routes[0].commands.includes('ReadCode'));
+            assert.doesNotMatch(query.processToolCall({mode:'devices'}),/deviceId/);
             assert.deepEqual(keys(scope,'PeerEcho'),[selectedA]);
             assert.match(query.processToolCall({targetTool:selectedA}),/peer-A/);
             await call(scope,selectedA);
             write(onlyCaller);
+            assert.deepEqual(preflight().routes,[]);
             assert.match(query.processToolCall({targetTool:selectedA}),/未找到/);
             await assert.rejects(async()=>call(scope,selectedA));
         });
@@ -445,7 +456,8 @@ test('a paired project peer coexists with the private host and cannot cross devi
                 expectedHash:require('node:crypto').createHash('sha256').update(source).digest('hex')};
             await invoke('Gamma','EditCode',{...edit,maid:'Alpha'},false);
             assert.equal(fs.readFileSync(file,'utf8'),source);
-            await invoke('Beta','EditCode',edit);
+            await invoke('Beta','ReadCode',{projectId,path:'sample.js'});
+            const edited = await invoke('Beta','EditCode',edit);
             assert.equal(fs.readFileSync(file,'utf8'),'const value = 29;');
             await forge.cleanup();
             forge.initialize(options);
@@ -457,6 +469,13 @@ test('a paired project peer coexists with the private host and cannot cross devi
             const changes=log.nodes.filter(n=>n.file_path==='sample.js');
             assert.deepEqual(changes.map(n=>n.maid).sort(),['Alpha','Beta']);
             assert.ok(changes.every(n=>n.project_id===projectId));
+            const undo={projectId,batch:'b'+edited.batchId};
+            assert.equal((await invoke('Beta','Rollback',{...undo,dryRun:'true'})).status,'dryRun');
+            assert.equal(fs.readFileSync(file,'utf8'),'const value = 29;');
+            assert.equal((await invoke('Beta','Rollback',undo)).status,'ok');
+            assert.equal(fs.readFileSync(file,'utf8'),source);
+            write({Beta:{'distributed-node':[]}});
+            await invoke('Beta','ReadCode',{projectId,path:'sample.js'},false);
             workspace.enabled=false;
             await assert.rejects(forge.processToolCall({command:'CreateFile',projectId,path:'blocked.txt',
                 content:'no',maid:'Alpha',reason:'fixture'}),/只读|停用/);

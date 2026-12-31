@@ -92,6 +92,7 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
     // turn's directory. No host action is performed by a help lookup.
     const format=String(mode??command??'').trim().toLowerCase();
     if (format === 'devices') return desktopReport(plugins, deviceId, input);
+    if (format === 'project') return projectReport(plugins);
     if(format==='list'||format==='catalog'||(!input && !targetTools && !targetCommand)){
         return compileInfCatalog(plugins.values(),{keyword:keyword??query??input,origin});
     }
@@ -107,6 +108,25 @@ exports.processToolCall = ({ targetTool, toolName, toolname, targetCommand, deta
     }
     return render(input);
 };
+
+// The caller sees only its own scoped routes. No lookup of other agents' grants.
+function projectReport(plugins) {
+    const execution = require('../../modules/requestExecutionContext');
+    const routes = [];
+    if (execution.isCoreTurn()) {
+        for (const [key, manifest] of plugins) {
+            if (!/^ProjectForge(?:__node_[a-f0-9]{16})?$/.test(key) || manifest.documentationOnly) continue;
+            const desktop = manifest.isDistributed === true;
+            routes.push({tool:key, kind:desktop ? 'desktop' : 'host',
+                platform:desktop ? manifest.platform ?? null : null,
+                commands:(manifest.capabilities?.invocationCommands ?? [])
+                    .map(c=>c.command ?? c.commandIdentifier).filter(v=>typeof v==='string')});
+        }
+    }
+    return JSON.stringify({preflightOnly:true, routes, guidance:routes.length
+        ? '仅表示本轮工具入口，不保证具体工程可读写。普通委托不继承设备，受托者须核对自己的入口。独属工程邀请须另行接受。'
+        : '本轮没有可用工程入口，未发起工程读取。请核对受托者自身设备授权或独属工程邀请。'});
+}
 
 function desktopReport(plugins, deviceId, tool) {
     const execution = require('../../modules/requestExecutionContext');
