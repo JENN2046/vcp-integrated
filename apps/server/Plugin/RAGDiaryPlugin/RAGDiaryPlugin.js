@@ -3740,7 +3740,13 @@ class RAGDiaryPlugin {
         if (truncateThreshold > 0 && finalResultsForBroadcast && finalResultsForBroadcast.length > 0) {
             const beforeCount = finalResultsForBroadcast.length;
             finalResultsForBroadcast = finalResultsForBroadcast.filter(r => {
-                const score = r.rerank_score ?? r.score ?? 0;
+                // Degraded warped ANN ranks by negative distance. Use its paired cosine
+                // only for the relevance cutoff, preserving order and postprocessing.
+                const distanceRank = !useTimeDecay && metadata.retrievalEngine === 'warped_ann'
+                    && r.retrievalEngine === 'warped_ann' && Number.isFinite(r.warpedDistance)
+                    && r.warpedDistance >= 0 && r.score === -r.warpedDistance && r.score === r.warpedScore
+                    && Number.isFinite(r.vectorScore) && Math.abs(r.vectorScore) <= 1;
+                const score = r.rerank_score ?? (distanceRank ? r.vectorScore : r.score) ?? 0;
                 return score >= truncateThreshold;
             });
             const afterCount = finalResultsForBroadcast.length;
