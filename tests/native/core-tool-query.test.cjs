@@ -261,6 +261,10 @@ const desktopHelp = name => require('../../apps/desktop/VCPDistributedServer/Plu
 for (const [name, command, required, optional, detail] of [
     ['ProjectForge', 'Bash', ['projectId','script'], ['workdir','timeoutMs','maxBytes'], /projectId、script 必填/],
     ['ProjectForge', 'MoveCode', ['projectId','from','reason'], ['to','after','before','indent'], /projectId、from、reason 必需/],
+    ['ProjectForge', 'Query', ['projectId','code'], ['timeoutMs'], /projectId、code 必填/],
+    ['ProjectForge', 'EvalSymbol', ['projectId','path'], ['symbol','pick','line','args','kwargs','setup','testPick','features','timeoutMs'], /必需 projectId、path/],
+    ['ProjectForge', 'CopyCode', ['projectId','from','reason'], ['to','after','before','indent'], /参数与 MoveCode 相同/],
+    ['TopicMemo', 'GetTopicContent', ['topic_id'], ['maid','tail','startSeq','endSeq','maxCharsPerTurn','includeTools'], /\x60topic_id\x60[^\n]*必需/],
     ['TopicMemo', 'ListTopics', ['maid'], ['query','unreadOnly','limit','offset'], /\x60maid\x60[^\n]*必需/],
 ]) {
     test('INT-008 compact and detailed help agree for '+name+'.'+command, () => {

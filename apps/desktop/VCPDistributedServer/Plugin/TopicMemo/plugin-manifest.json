@@ -42,6 +42,19 @@
       },
       {
         "commandIdentifier": "GetTopicContent",
+        "parameters": {
+          "type": "object",
+          "required": ["topic_id"],
+          "properties": {
+            "topic_id": {"type": "string"},
+            "maid": {"type": "string"},
+            "tail": {"type": "integer"},
+            "startSeq": {"type": "integer"},
+            "endSeq": {"type": "integer"},
+            "maxCharsPerTurn": {"type": "integer"},
+            "includeTools": {"type": "boolean"}
+          }
+        },
         "description": "根据话题ID获取单聊或群聊的历史对话记录，长话题默认自动截取尾部窗口（支持 `tail`、`startSeq`、`endSeq`、`maxCharsPerTurn`、`includeTools` 渐进点读）。\n\n**参数说明:**\n1. `tool_name`:「始」TopicMemo「末」 (必需)\n2. `command`:「始」GetTopicContent「末」 (必需)\n3. `topic_id`:「始」[话题ID]「末」 (必需)\n4. `maid`:「始」[Agent或群组的名称/ID]「末」 (可选，省略时按 topic_id 全域自动反查)\n5. `tail` / `startSeq` / `endSeq` / `maxCharsPerTurn` / `includeTools`: 可选切片控制；`messageId` 可精确回读 DeepMemo 提供的消息 ID（优先于楼层和尾部切片）",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」GetTopicContent「末」\ntopic_id:「始」topic_1766100505346「末」\ntail:「始」15「末」\n<<<[END_TOOL_REQUEST]>>>"
       }
