@@ -229,28 +229,33 @@ test('authenticated Core WS reaches the Linux desktop file service, preserving t
         assert.equal((await sendCoreApproval(approver, decision)).accepted, false);
 
         fs.writeFileSync(path.join(dir,'private-note'),'SYNTHETIC-BODY-019');
-        // 019: an error-only tool transport must still tell the next model turn
-        // which FileInfo calls finished. Use a new input, not a replay.
-        const batch = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」FileOperator「末」,',
-            ...['private-note', 'batch-missing', 'private-note'].flatMap((file, i) => [
-                `command${i+1}:「始」ReadFile「末」,`, `path${i+1}:「始」${path.join(dir,file)}「末」,`
-            ]), '<<<[END_TOOL_REQUEST]>>>'].join('\n');
-        let feedback;
-        provider.setReply((body, res) => {
-            const content = feedback ? 'batch checked' : batch;
-            feedback = body.messages;
-            res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
-        });
-        challenge = null;
-        const mixed = await phone.call(route + '/send', { requestId: 'file-batch', text: 'Inspect three fixture paths.' }, 202);
-        await wait(() => challenge, 'native batch approval');
-        const approval = { type: 'tool_approval_response', data: { requestId: challenge.requestId, approved: true } };
-        assert.equal((await sendCoreApproval(approver, approval)).accepted, true);
-        await wait(() => f.core.store.work(mixed.id || mixed.workId)?.status === 'completed', 'batch reaches model');
-        assert.match(JSON.stringify(feedback), /#1 ReadFile=success.*#2 ReadFile=error.*#3 ReadFile=success/);
-        assert.match(JSON.stringify(feedback), /ENOENT/);
-        assert.doesNotMatch(JSON.stringify(feedback), /SYNTHETIC-BODY-019/);
-        assert.equal(executions, before + 2);
+        // Check the newest feedback only. An earlier turn also contains ENOENT.
+        for (const command of ['ReadFile', 'FileInfo']) {
+            const sent = executions;
+            const batch = ['<<<[TOOL_REQUEST]>>>', 'tool_name:「始」FileOperator「末」,',
+                ...['private-note', 'batch-missing', 'private-note'].flatMap((file, i) => [
+                    `command${i+1}:「始」${command}「末」,`, `path${i+1}:「始」${path.join(dir,file)}「末」,`
+                ]), '<<<[END_TOOL_REQUEST]>>>'].join('\n');
+            let feedback;
+            provider.setReply((body, res) => {
+                const content = feedback ? 'batch checked' : batch;
+                feedback = body.messages;
+                res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+            });
+            challenge = null;
+            const mixed = await phone.call(route + '/send', { requestId: 'file-batch-' + command, text: 'Inspect three fixture paths.' }, 202);
+            await wait(() => challenge, 'native batch approval');
+            const approval = { type: 'tool_approval_response', data: { requestId: challenge.requestId, approved: true } };
+            assert.equal((await sendCoreApproval(approver, approval)).accepted, true);
+            await wait(() => f.core.store.work(mixed.id || mixed.workId)?.status === 'completed', 'batch reaches model');
+            const summary = JSON.stringify(feedback.at(-1));
+            assert.match(summary, new RegExp('#1 ' + command + '=success.*#2 ' + command + '=error.*#3 ' + command + '=success'));
+            assert.match(summary, /ENOENT/);
+            assert.doesNotMatch(JSON.stringify(feedback), /SYNTHETIC-BODY-019/);
+            assert.equal(executions, sent + 1);
+            const rows = f.core.store.db.prepare('SELECT status,error_code FROM work_invocations WHERE work_id=?').all(mixed.id || mixed.workId);
+            assert.deepEqual(rows.map(row => [row.status, row.error_code]), [['error', 'TOOL_READ_FAILED']]);
+        }
         ws.off('message', handler);
         const other = await connect();
         const args = { command: 'ReadFile', path: path.join(dir, 'missing') };
