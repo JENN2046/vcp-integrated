@@ -920,7 +920,7 @@ async function getFileInfo(filePath) {
 - **创建时间**: ${fileData.created}
 - **修改时间**: ${fileData.lastModified}
 - **访问时间**: ${fileData.lastAccessed}
-- **权限掩码**: ${fileData.permissions}`;
+- **权限位（八进制）**: ${(fileData.permissions & 0o7777).toString(8).padStart(4, '0')}`;
 
     return {
       success: true,
