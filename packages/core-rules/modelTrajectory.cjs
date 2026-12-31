@@ -533,7 +533,9 @@ function createModelTrajectoryRecorder({
                             call.usage = { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, estimated: true };
                         }
                         // Preserve the provider's reason independently of the host's dispatch limit.
-                        call.toolLimit = toolLimit && !aborted && !error && call.finishReason === 'stop';
+                        call.toolLimit = toolLimit && !aborted && (!error ||
+                            (error.message === 'UPSTREAM_STREAM_INCOMPLETE' && call.finishReason !== 'stop')) &&
+                            ['stop', 'tool_calls', 'function_call'].includes(call.finishReason);
                         const status = aborted ? 'aborted' : error ? 'error' : 'completed';
                         const record = snapshotOf(call, status);
                         pending.get(call.sessionKey)?.delete(call.id);

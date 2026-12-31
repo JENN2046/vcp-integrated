@@ -387,3 +387,27 @@ test('B01 Agent timeout remains pending through late success and reload', async 
     await assert.rejects(mod.triggerTask(id), /待核/);
     assert.equal(dispatch.mock.callCount(), 1);
 });
+
+test('LinuxShellExecutor keeps terminal durations across reloads, including zero', async t => {
+    const { TaskStore, FINAL_STATUSES } = require('../Plugin/LinuxShellExecutor/core/TaskStore');
+    const stateDir = path.join(root, 'duration');
+    const start = Date.parse('2026-12-31T12:00:00Z');
+    t.mock.method(Date, 'now', () => start);
+    const store = new TaskStore({ stateDir });
+    const make = () => store.createTask({ hostId: 'local', command: 'fixture' }).runId;
+    const ids = Array.from(FINAL_STATUSES, status => {
+        const id = make();
+        store.updateTask(id, { status, endTime: start });
+        return id;
+    });
+    const positive = make();
+    store.updateTask(positive, { status: 'completed', endTime: start + 17 });
+    const active = make();
+    await store.flush();
+
+    Date.now.mock.mockImplementation(() => start + 3600000);
+    const restored = new TaskStore({ stateDir });
+    for (const id of ids) assert.equal(restored.getTask(id).durationMs, 0);
+    assert.equal(restored.getTask(positive).durationMs, 17);
+    assert.equal(restored.getTask(active).durationMs, 3600000);
+});
