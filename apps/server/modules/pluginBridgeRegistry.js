@@ -258,6 +258,8 @@ function createDefaultExecutionBridgeRegistry() {
                 `on server ${plugin.serverId}`
             );
             const dispatch = async (invocation, report) => {
+                if (context.requestedDeviceId && (!invocation?.invocationId || !context.confirmDevice))
+                    throw new Error('TOOL_NOT_SENT: 缺少本轮设备派发上下文，未执行。');
                 const options = invocation ? [undefined,
                     server => !!server && server.tools.includes(context.toolName), context.signal,
                     { invocationId: invocation.invocationId, plugin, routeName:context.routeName, scope: context.fileScope, report,

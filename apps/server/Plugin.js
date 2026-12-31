@@ -2326,11 +2326,11 @@ class PluginManager extends EventEmitter {
         if (plugin.requiresAdmin && managedAuthDenied()) refuse('USER_AUTH_UNAVAILABLE');
         if (!sameTarget()) refuse('TOOL_TARGET_CHANGED: 原设备或授权目录已变化，未派发。');
         if (nativeExecution.isCoreTurn() && (plugin.isDistributed || toolName === 'ProjectForge') &&
-            ['targetDevice','targetNodeId','targetServerId'].some(k=>Object.hasOwn(pluginSpecificArgs,k)))
+            ['targetDevice','targetNode','targetNodeId','targetServerId'].some(k=>Object.hasOwn(pluginSpecificArgs,k)))
             refuse('TOOL_NOT_SENT: 不能按名称或临时节点选择设备，请用 ToolQuery mode=devices 核对完整工具名及 targetDeviceId。');
         if (explicitDevice) {
             const target = nativeExecution.currentToolTarget();
-            if (!target || !plugin.isDistributed || !binding || !bindings || typeof requestedDeviceId !== 'string' ||
+            if (!deviceWorkId || !target || !plugin.isDistributed || !binding || !bindings || typeof requestedDeviceId !== 'string' ||
                 !requestedDeviceId || !this.webSocketServer?.matchesCoreDesktop?.(plugin.serverId,{...target,deviceId:requestedDeviceId}) ||
                 this.webSocketServer.coreDesktopStatus?.(target,requestedDeviceId)?.state !== 'online')
                 refuse('TOOL_NOT_SENT: 设备与本轮工具不匹配或不可用，未派发。');
@@ -2573,7 +2573,7 @@ class PluginManager extends EventEmitter {
             const executionContext = {
                 ...(explicitDevice && { requestedDeviceId, confirmDevice: actualDeviceId => {
                     deviceReceipt = { requestedDeviceId, actualDeviceId, workId:deviceWorkId,
-                        execution:'returned', business:'success' };
+                        execution:'returned', business:'unknown' };
                 }}),
                 toolName, routeName,
                 requestIp,

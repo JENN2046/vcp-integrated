@@ -92,10 +92,14 @@ test('a paired project peer coexists with the private host and cannot cross devi
             const other = device === a ? b : a;
             await assert.rejects(async()=>select({targetDeviceId:other.target.deviceId}),/TOOL_NOT_SENT/);
             await assert.rejects(async()=>select({targetDevice:'ambiguous'}),/TOOL_NOT_SENT/);
+            await assert.rejects(async()=>select({targetNode:'jenn-home'}),/TOOL_NOT_SENT/);
+            await native.runCoreTurn({...ctx,bridge:undefined},async()=>{
+                await assert.rejects(async()=>select({targetDeviceId:device.target.deviceId}),/TOOL_NOT_SENT/);
+            });
             assert.equal(dispatch.length,count);
             const answer = await select({targetDeviceId:device.target.deviceId});
             assert.deepEqual(answer.deviceReceipt,{requestedDeviceId:device.target.deviceId,
-                actualDeviceId:device.target.deviceId,workId:ctx.workId,execution:'returned',business:'success'});
+                actualDeviceId:device.target.deviceId,workId:ctx.workId,execution:'returned',business:'unknown'});
         });
     }
     assert.deepEqual(dispatch,['A','B']);
@@ -356,6 +360,24 @@ test('a paired project peer coexists with the private host and cannot cross devi
     native.runCoreTurn(stale,()=>{
         assert.match(ask(),/未找到/);
         assert.doesNotMatch(withToolGuides(config,pm).tavernRules[0].content,/desktop manual/);
+    });
+    await t.test('a correlated WS success never upgrades command failure or unknown to business success',async()=>{
+        const ctx=turn('other',a);
+        const before=dispatch.length;
+        try {
+            for(const nativeExitCode of [0,127,null]){
+                forgeReply=(socket,{requestId})=>socket.send(JSON.stringify({type:'tool_result',
+                    data:{requestId,status:'success',result:{nativeExitCode,command:nativeExitCode===0?'success':
+                        nativeExitCode===127?'failed':'unknown',deviceReceipt:{business:'success'}}}}));
+                const answer=await native.runCoreTurn(ctx,()=>pm.requestToolScope().processToolCall('ProjectForge',
+                    {command:'ListWorkspaces',targetDeviceId:a.target.deviceId},null,null,{toolCallRecordHandle:{id:randomUUID()}}));
+                assert.equal(answer.nativeExitCode,nativeExitCode);
+                assert.equal(answer.command,nativeExitCode===0?'success':nativeExitCode===127?'failed':'unknown');
+                assert.equal(answer.deviceReceipt.business,'unknown');
+                assert.equal(answer.deviceReceipt.actualDeviceId,a.target.deviceId);
+            }
+            assert.deepEqual(dispatch.slice(before),['A','A','A']);
+        } finally { forgeReply=null; }
     });
     assert.equal(guide.content,'desktop manual');
     await t.test('S5 native AA has no implicit paired device, can use its own registration and loses it on revocation',async()=>{
