@@ -1510,7 +1510,11 @@ module.exports = function(options) {
                 }
             });
         } catch (error) {
-            if (error && error.code === 'ENOENT') {
+            // A refused path is unavailable like an unapproved root, not a service outage.
+            if (error?.code === 'UNSAFE_PATH') {
+                console.warn('[EmojisRoute] Emoji file unavailable: UNSAFE_PATH');
+            }
+            if (error?.code === 'ENOENT' || error?.code === 'UNSAFE_PATH') {
                 return res.status(404).json({
                     success: false,
                     error: 'Emoji file not found',

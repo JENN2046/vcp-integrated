@@ -179,7 +179,8 @@ test('001 compare real and linked image roots through admin, paired client and p
     let protocol;
     await handlers.initialize({APP_DATA_ROOT_IN_PROJECT:root,pairedApps,protocol:{handle(k,v){protocol=v;}}});
     handlers.setupEmoticonHandlers();
-    const entries=await require(ipc+'/node_modules/electron').ipcMain.get();
+    const getLibrary=require(ipc+'/node_modules/electron').ipcMain.get;
+    const entries=await getLibrary();
     assert.equal(entries.length,2);
     async function observe(response,label,status) {
         const bytes=Buffer.from(await response.arrayBuffer());
@@ -193,8 +194,12 @@ test('001 compare real and linked image roots through admin, paired client and p
             fs.renameSync(images,root+'/assets');
             fs.symlinkSync(root+'/assets',images,'dir');
             const denied=await pairedApps.request('/emojis/file?path=sample/x.png');
-            assert.equal(denied.ok,false);
-            await denied.body.cancel();
+            const url=entries[0].url;
+            const response=await protocol({url});
+            assert.equal(response.status,404);
+            assert.equal(await getLibrary(null,'image-status',url),'表情资源不可用');
+            assert.equal(denied.status,404);
+            assert.deepEqual(await denied.json(),{success:false,error:'Emoji file not found'});
             handler=approved;
         }
         for(const entry of entries) {
@@ -207,10 +212,11 @@ test('001 compare real and linked image roots through admin, paired client and p
             await observe(await protocol({url:entry.url}),'protocol/'+linked+'/'+entry.filename,200);
         }
     }
+    assert.equal(await getLibrary(null,'image-status',entries[0].url),null);
     fs.symlinkSync(images+'/sample/x.png',images+'/sample/linked.png');
     const nested=await pairedApps.request('/emojis/file?path=sample/linked.png');
-    assert.equal(nested.ok,false);
-    await nested.body.cancel();
+    assert.equal(nested.status,404);
+    assert.deepEqual(await nested.json(),{success:false,error:'Emoji file not found'});
     fs.unlinkSync(images);
     fs.mkdirSync(root+'/other');
     fs.symlinkSync(root+'/other',images,'dir');
