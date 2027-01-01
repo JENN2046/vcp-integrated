@@ -76,3 +76,32 @@ test('tool records omit nested authentication fields and late sensitive results,
     assert.ok(!JSON.stringify(row).includes(marker));
     assert.equal(row.status,'failure');
 });
+
+test('desktop omission marker survives reopening without hiding the next ordinary response', async t=>{
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'desktop-omission-'));
+    t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+    const topic={key:'test',topicId:'topic',actor:{kind:'desktop',principal:'desktop:test'}};
+    const writer=trace.openTrajectory(root,'fixture');
+    for(const id of ['protected','ordinary']) {
+        await native.runCoreTurn({workId:id},async()=>{
+            const text=id==='protected'?await expand():'ordinary-example';
+            const scope=writer.scope(topic,{id},{kind:'main'},id);
+            const attempt=trace.beginAttempt({...scope,pending:new Set()},JSON.stringify({
+                model:'test',messages:[{role:'user',content:text}]}));
+            const response={ok:true};
+            trace.acceptResponse(attempt,response);
+            trace.endNonStream(response,JSON.stringify({choices:[{message:{content:text},finish_reason:'stop'}]}));
+        });
+    }
+    await writer.flush();
+    const reader=trace.openTrajectory(root,'fixture');
+    const {records}=await reader.list(topic,topic.actor,10);
+    assert.equal(records.length,2);
+    const redacted=records.find(row=>row.replyMessageId==='protected');
+    const ordinary=records.find(row=>row.replyMessageId==='ordinary');
+    assert.equal(redacted.source.metadataOnly,true);
+    assert.equal(redacted.status,'completed');
+    assert.ok(!JSON.stringify(records).includes(marker));
+    assert.ok(!ordinary.source.metadataOnly);
+    assert.equal(ordinary.response.text,'ordinary-example');
+});
