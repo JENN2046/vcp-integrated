@@ -660,6 +660,9 @@ function compileInfCommand(pluginManifest, cmd, options = {}) {
         injectCommand: route.injectCommand,
         routeKey: route.routeKey,
         routeValue: route.routeValue,
+        // Here maid identifies the topic owner, not the caller signature.
+        preserveExplicitMaid: pluginManifest?.name === 'TopicMemo' &&
+            ['ListTopics', 'GetTopicContent'].includes(route.routeValue),
         fallbackExtractFromDescription: fallbackExtract
     });
 
