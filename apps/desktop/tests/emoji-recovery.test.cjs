@@ -188,3 +188,54 @@ test('real paired client rejects changed owner even when both origins match',asy
     assert.equal(calls,1);
     assert.deepEqual(owner.snapshot(),[]);
 });
+
+test('paired thumbnails and chat show a safe cause without retrying an image or losing alt text',async t=>{
+    const {JSDOM}=require('jsdom');
+    const {createImageHandler}=await import('../modules/renderer/imageHandler.js');
+    let status=503,calls=0;
+    const protocol=fixture(async route=>{
+        if(route==='/emojis/list') return catalog();
+        calls++;
+        return new Response('internal fixture detail',{status,headers:{'Content-Type':'image/png'}});
+    });
+    const api={...transport(protocol),loadSettings:async()=>({})};
+    const [row]=await api.getEmoticonLibrary();
+    const dom=new JSDOM('<section></section><aside></aside><button></button><textarea></textarea>',{runScripts:'outside-only'});
+    const {window}=dom,{document}=window;
+    t.after(()=>window.close());
+    window.chatAPI=api;
+    window.eval(fs.readFileSync(require.resolve('../modules/emoticonManager.js'),'utf8'));
+    const panel=document.querySelector('aside');
+    await window.emoticonManager.initialize({emoticonPanel:panel,messageInput:document.querySelector('textarea')});
+    window.emoticonManager.togglePanel(document.querySelector('button'));
+    const img=panel.querySelector('img');
+    assert.equal(img.src,row.url);
+    const root=document.querySelector('section');
+    const handler=createImageHandler();
+    t.after(()=>handler.dispose());
+    handler.initialize({electronAPI:api,chatMessagesDiv:root});
+    handler.setContentAndProcessImages(root,'<img alt="sample" src="'+row.url+'">','example');
+    const message=root.querySelector('img');
+    const event=async (target,type)=>{
+        target.dispatchEvent(new window.Event(type));
+        await new Promise(resolve=>setImmediate(resolve));
+    };
+    assert.equal((await protocol.image(row)).status,503);
+    await event(img,'error');
+    assert.match(panel.textContent,/暂不可用/);
+    status=403;
+    assert.equal((await protocol.image(row)).status,404);
+    await event(message,'error');
+    assert.match(root.textContent,/资源不可用/);
+    assert.equal(message.alt,'sample');
+    assert.doesNotMatch(root.textContent+panel.textContent,/internal|paired|403|授权|https?:/);
+    status=200;
+    assert.equal((await protocol.image(row)).status,200);
+    await event(message,'load');
+    assert.equal(root.textContent,'');
+    await event(message,'error');
+    assert.match(root.textContent,/原因未知/);
+    handler.cleanupContent(root);
+    assert.equal(root.textContent,'');
+    assert.equal(calls,3);
+});

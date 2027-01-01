@@ -485,7 +485,7 @@ export function createModelTrajectorySideProvider({
 
             function buildBody(item, record, status, body, rows) {
                 if (record.source?.metadataOnly) {
-                    body.appendChild(h('div', 'side-traj-call-note', '仅记录模型、时间、状态和用量。私人思考、输入、回复及工具内容不进入轨迹。'));
+                    body.appendChild(h('div', 'side-traj-call-note', '本次调用受保护，正文已省略。仅记录模型、时间、状态和用量。私人思考、输入、回复及工具内容不进入轨迹。'));
                 }
                 const omitted = record.request?.omittedMessages;
                 if (omitted) body.appendChild(h('div', 'side-traj-call-note', `这次调用有 ${omitted} 条上下文未能显示`));
@@ -526,7 +526,7 @@ export function createModelTrajectorySideProvider({
                     block.appendChild(text);
                     body.appendChild(block);
                 }
-                if (!body.childNodes.length) body.appendChild(h('div', 'side-traj-call-empty', status === 'running' ? '等待模型响应…' : '这次调用没有记录到内容'));
+                if (!body.childNodes.length) body.appendChild(h('div', 'side-traj-call-empty', status === 'running' ? '等待模型响应…' : '本次调用没有可显示的正文，原因未知。'));
             }
 
             /** 构建某次调用的卡片内容（已构建时什么也不做）。 */

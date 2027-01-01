@@ -155,6 +155,8 @@ function createCrownEvidenceService() {
 
 class DistributedServer {
     constructor(config = {}) {
+        this.buildId = typeof config.buildId === 'string' && /^[0-9a-f]{12}$/.test(config.buildId)
+            ? config.buildId : undefined;
         this.mainServerUrl = config.mainServerUrl;
         this.nativeSyncRouteId = config.nativeSyncRouteId || null;
         this.nativeConversationWebSocket = config.nativeConversationWebSocket === true;
@@ -628,6 +630,7 @@ class DistributedServer {
                     ...(this.nativeSyncRouteId ? { nativeSyncRouteId: this.nativeSyncRouteId } : {}),
                     serverName: this.serverName,
                     capabilities: { platform: process.platform, arch: process.arch,
+                        ...(this.buildId && { buildId: this.buildId }),
                         ...(pluginManager.getServiceModule('FileOperator')?.fileScope && {
                             fileScope: { version: 1, ...pluginManager.getServiceModule('FileOperator').fileScope }
                         })

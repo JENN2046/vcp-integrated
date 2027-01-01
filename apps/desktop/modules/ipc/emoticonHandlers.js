@@ -9,9 +9,29 @@ let emoticonLibrary = [];
 let loading;
 let emptyUntil = 0;
 let pairedApps;
+// Bound to the current catalog entry. Report only the sanitized protocol outcome,
+// never replay a resource request or return upstream response details.
+const imageFailures = new WeakMap();
+function imageFailure(url) {
+    const entry = emoticonLibrary.find(item => item.url === url);
+    const recent = entry && imageFailures.get(entry);
+    if (!recent || Date.now() - recent.at > 10000) return null;
+    switch (recent.status) {
+        case 404: return '表情资源不可用';
+        case 503: return '表情服务暂不可用';
+        case 502: return '表情响应无效';
+        default: return null;
+    }
+}
 async function pairedImage({ url }) {
     const entry = emoticonLibrary.find(item => item.url === url);
-    const failure = status => new Response(null, {status, headers:{'Cache-Control':'no-store'}});
+    const outcome = {};
+    if (entry) imageFailures.set(entry, outcome);
+    const failure = status => {
+        outcome.status = status;
+        outcome.at = Date.now();
+        return new Response(null, {status, headers:{'Cache-Control':'no-store'}});
+    };
     if (!entry) return failure(404);
     try {
         if (!await pairedApps?.configured()) return failure(404);
@@ -199,7 +219,9 @@ function setupEmoticonHandlers() {
     else pairedApps.configured().then(paired => { if (!paired) return loadLibrary(true); })
         .catch(() => setDegradedState('Core connection unavailable'));
 
-    ipcMain.handle('get-emoticon-library', async (_event, mode) => {
+    ipcMain.handle('get-emoticon-library', async (_event, mode, url) => {
+        if (mode === 'image-status') return typeof url === 'string' && url.startsWith('vcp-emoji://paired/')
+            ? imageFailure(url) : null;
         const rows = await loadLibrary();
         // Legacy callers always receive an array. Never send diagnostic text.
         if (mode === 'retry-status' && !rows.length && degradedReason) return { unavailable: true };

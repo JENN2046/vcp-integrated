@@ -117,6 +117,30 @@ export function createImageHandler({ fixUrl = value => value } = {}) {
             img.addEventListener('error', retry, {once:true});
             listenerDisposers.push(() => img.removeEventListener('error', retry));
         }
+        if (!sticker && (deferred.has(img) || isEmoticonSource(src) || src.startsWith('vcp-emoji://paired/'))) {
+            let note;
+            const clear = () => { note?.remove(); note = null; };
+            const failed = async () => {
+                clear();
+                const current = note = img.ownerDocument.createElement('span');
+                current.textContent = '图片加载失败，原因未知';
+                img.after(current);
+                const url = img.currentSrc || img.src;
+                if (!url.startsWith('vcp-emoji://paired/')) return;
+                try {
+                    const cause = await transport.getEmoticonLibrary?.('image-status', url);
+                    if (note === current && (img.currentSrc || img.src) === url && typeof cause === 'string' && cause)
+                        current.textContent = cause;
+                } catch { /* Preserve the original alt text and generic fallback. */ }
+            };
+            img.addEventListener('error', failed);
+            img.addEventListener('load', clear);
+            listenerDisposers.push(() => {
+                img.removeEventListener('error', failed);
+                img.removeEventListener('load', clear);
+                clear();
+            });
+        }
         const onClick = async (e) => {
             if (!img.hasAttribute('src') && deferred.has(img)) { e.preventDefault(); return; }
             e.preventDefault(); // The viewer handles this click, including images inside anchors.

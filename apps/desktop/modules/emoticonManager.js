@@ -91,6 +91,19 @@ const emoticonManager = (() => {
         } else {
             availableEmoticons.forEach((emoticon) => {
                 const img = document.createElement('img');
+                img.alt = emoticon.filename;
+                img.addEventListener('error', async () => {
+                    const note = document.createElement('span');
+                    note.className = 'emoticon-item-placeholder';
+                    note.title = emoticon.filename;
+                    note.textContent = '图片加载失败，原因未知';
+                    img.replaceWith(note);
+                    if (!emoticon.url.startsWith('vcp-emoji://paired/')) return;
+                    try {
+                        const cause = await emoticonManagerApi.getEmoticonLibrary('image-status', emoticon.url);
+                        if (typeof cause === 'string' && cause) note.textContent = cause;
+                    } catch { /* Keep the generic fallback. */ }
+                }, {once:true});
                 img.src = emoticon.url;
                 img.title = emoticon.filename;
                 img.className = 'emoticon-item';
